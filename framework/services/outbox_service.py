@@ -31,25 +31,39 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 import contextlib
+from dataclasses import dataclass
 from inspect import Parameter, signature
 import json
+import time
 from typing import Any
+import uuid
 
 import sqlalchemy as sa
 
+from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.metrics import safe_histogram
 from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
 
 
-OutboxHandler = Callable[..., Awaitable[None]]
+@dataclass(frozen=True)
+class OutboxPostCommit:
+    """An optional low-latency action backed by a side effect committed by the handler."""
+
+    callback: Callable[[], Awaitable[None]]
+    description: str
+
+
+OutboxHandler = Callable[..., Awaitable[OutboxPostCommit | None]]
 
 # Registry populated at import time. Single-process — each worker / request
 # handler imports the handler modules at startup so every replica agrees on
 # which handler names are valid.
 _handlers: dict[str, OutboxHandler] = {}
+_LLM_USAGE_HANDLER = "record_llm_usage"
 
 
 # Cap on backoff. One hour matches "if it's broken this long, an operator
@@ -96,11 +110,21 @@ def _handler_accepts_session(handler: OutboxHandler) -> bool:
     return False
 
 
-async def _invoke_handler(handler: OutboxHandler, payload: dict[str, Any], *, session: Any) -> None:
+async def _invoke_handler(
+    handler: OutboxHandler,
+    payload: dict[str, Any],
+    *,
+    session: Any,
+) -> OutboxPostCommit | None:
     if _handler_accepts_session(handler):
-        await handler(payload, session=session)
-    else:
-        await handler(payload)
+        return await handler(payload, session=session)
+    return await handler(payload)
+
+
+def _schedule_post_commit(action: OutboxPostCommit | None) -> None:
+    if action is None:
+        return
+    fire_and_forget(action.callback(), description=action.description)
 
 
 def _handler_transaction_scope(session: Any) -> Any:
@@ -135,37 +159,113 @@ async def enqueue_outbox(
     at enqueue time rather than silently accumulate orphaned rows. The
     payload must be JSON-serializable.
     """
+    enqueue_started = time.perf_counter()
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        outbox_id = await enqueue_outbox_in_session(session, handler_name, payload)
+        await session.commit()
+    safe_histogram(
+        "outbox.enqueue.duration_ms",
+        (time.perf_counter() - enqueue_started) * 1000.0,
+        tags=[f"handler:{handler_name}"],
+    )
+
+    if apply_inline:
+        schedule_outbox_apply(outbox_id, handler_name, payload)
+
+    return outbox_id
+
+
+async def enqueue_outbox_in_session(session: Any, handler_name: str, payload: dict[str, Any]) -> str:
+    """Insert an outbox row using the caller's transaction."""
     if handler_name not in _handlers:
         raise ValueError(f"Unknown outbox handler {handler_name!r}. Registered handlers: {sorted(_handlers)}")
 
+    usage_columns = ""
+    usage_values = ""
+    usage_params: dict[str, Any] = {}
+    conflict_sql = ""
+    if handler_name == _LLM_USAGE_HANDLER:
+        usage_event = LlmUsageOutboxPayload.decode(payload)
+        payload = usage_event.to_payload()
+        usage_params = usage_event.indexed_column_projection()
+        usage_columns = (
+            ", usage_event_key, usage_tenant_name, usage_user_id, usage_principal_type, "
+            "usage_created_at, usage_total_cost_usd"
+        )
+        usage_values = (
+            ", :usage_event_key, :usage_tenant_name, :usage_user_id, :usage_principal_type, "
+            ":usage_created_at, :usage_total_cost_usd"
+        )
+        conflict_sql = (
+            " ON CONFLICT (handler, usage_tenant_name, usage_event_key) "
+            "WHERE handler = 'record_llm_usage' AND usage_event_key IS NOT NULL DO NOTHING"
+        )
     payload_json = json.dumps(payload)
-
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        row = await session.execute(
-            sa.text(
-                "INSERT INTO persistence_outbox (handler, payload) "
-                "VALUES (:handler, CAST(:payload AS jsonb)) "
-                "RETURNING id"
-            ),
-            {"handler": handler_name, "payload": payload_json},
+    row = await session.execute(
+        sa.text(
+            "INSERT INTO persistence_outbox (handler, payload"
+            f"{usage_columns}) VALUES (:handler, CAST(:payload AS jsonb)"
+            f"{usage_values}){conflict_sql} RETURNING id"
+        ),
+        {"handler": handler_name, "payload": payload_json, **usage_params},
+    )
+    if handler_name != _LLM_USAGE_HANDLER:
+        return str(row.scalar_one())
+    inserted_id = row.scalar_one_or_none()
+    if inserted_id is not None:
+        return str(inserted_id)
+    existing = await session.execute(
+        sa.text(
+            "SELECT id, payload = CAST(:payload AS jsonb) AS payload_matches FROM persistence_outbox "
+            "WHERE handler = :handler AND usage_tenant_name = :usage_tenant_name "
+            "AND usage_event_key = :usage_event_key "
+            "ORDER BY created_at ASC LIMIT 1"
+        ),
+        {
+            "handler": handler_name,
+            "usage_tenant_name": usage_params["usage_tenant_name"],
+            "usage_event_key": usage_params["usage_event_key"],
+            "payload": payload_json,
+        },
+    )
+    existing_row = existing.mappings().one_or_none()
+    if existing_row is None:
+        # The conflicting row was drained (applied and deleted) between our
+        # INSERT ... ON CONFLICT DO NOTHING and this lookup. The original write
+        # is already durably applied, so there is nothing left to enqueue. Return
+        # a non-colliding token: the caller's inline apply then no-ops against a
+        # row id that cannot exist, mirroring the already-deleted path in
+        # ``_apply_with_claim``.
+        logger.info(
+            "record_llm_usage conflict row already drained; treating enqueue as already applied",
+            event="outbox.record_llm_usage.conflict_already_drained",
+            data={
+                "usage_event_key": usage_params["usage_event_key"],
+                "usage_tenant_name": usage_params["usage_tenant_name"],
+            },
         )
-        outbox_id = row.scalar_one()
-        await session.commit()
-
-    outbox_id_str = str(outbox_id)
-
-    if apply_inline:
-        # Happy-path optimisation: apply the row immediately. The
-        # ``fire_and_forget`` task inherits the current tenant / request
-        # context (Python 3.11+ ``asyncio.create_task`` copies
-        # contextvars), so the apply runs under the right tenant DB.
-        fire_and_forget(
-            _apply_with_claim(outbox_id_str, handler_name, payload),
-            description=f"outbox.apply_inline[{handler_name}]",
+        return str(uuid.uuid4())
+    if not existing_row["payload_matches"]:
+        raise ValueError(
+            f"Conflicting record_llm_usage payload for existing usage_event_key={usage_params['usage_event_key']!r}"
         )
+    return str(existing_row["id"])
 
-    return outbox_id_str
+
+def schedule_outbox_apply(outbox_id: str, handler_name: str, payload: dict[str, Any]) -> None:
+    """Apply an already-committed outbox row on the happy path."""
+    if handler_name not in _handlers:
+        raise ValueError(f"Unknown outbox handler {handler_name!r}. Registered handlers: {sorted(_handlers)}")
+
+    # Happy-path optimisation: apply the row immediately. The
+    # ``fire_and_forget`` task inherits the current tenant / request
+    # context (Python 3.11+ ``asyncio.create_task`` copies
+    # contextvars), so the apply runs under the right tenant DB.
+    fire_and_forget(
+        _apply_with_claim(outbox_id, handler_name, payload),
+        description=f"outbox.apply_inline[{handler_name}]",
+    )
 
 
 async def enqueue_outbox_and_apply(handler_name: str, payload: dict[str, Any]) -> str:
@@ -230,7 +330,7 @@ async def _apply_with_claim(outbox_id: str, handler_name: str, payload: dict[str
 
             try:
                 async with _handler_transaction_scope(session):
-                    await _invoke_handler(handler, payload, session=session)
+                    post_commit = await _invoke_handler(handler, payload, session=session)
             except Exception as exc:  # noqa: BLE001 — handler failures must not escape fire_and_forget
                 attempts = await _park_and_commit(
                     session,
@@ -256,6 +356,7 @@ async def _apply_with_claim(outbox_id: str, handler_name: str, payload: dict[str
                     {"id": row_id},
                 )
                 await session.commit()
+                _schedule_post_commit(post_commit)
             except Exception as exc:  # noqa: BLE001 — row remains durable when delete/commit fails
                 logger.warning(
                     "Outbox inline-apply handler succeeded but row release failed; worker will retry",
@@ -352,7 +453,7 @@ async def drain_outbox(limit: int = 50) -> int:
 
             try:
                 async with session.begin_nested():
-                    await _invoke_handler(handler, payload, session=session)
+                    post_commit = await _invoke_handler(handler, payload, session=session)
             except Exception as exc:  # noqa: BLE001 — handler failures MUST NOT raise to the worker loop
                 attempts = await _park_and_commit(
                     session,
@@ -371,6 +472,7 @@ async def drain_outbox(limit: int = 50) -> int:
                 {"id": row["id"]},
             )
             await session.commit()
+            _schedule_post_commit(post_commit)
             processed += 1
 
     return processed
@@ -472,10 +574,13 @@ async def _park_row_with_error(
 
 __all__ = [
     "OutboxHandler",
+    "OutboxPostCommit",
     "drain_outbox",
     "enqueue_outbox",
     "enqueue_outbox_and_apply",
+    "enqueue_outbox_in_session",
     "get_outbox_queue_depth",
     "get_registered_handlers",
     "register_outbox_handler",
+    "schedule_outbox_apply",
 ]

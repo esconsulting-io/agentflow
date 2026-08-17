@@ -11,45 +11,23 @@ from framework.utils.serialization import cleanup_json_response, safe_json_loads
 
 
 class TestCleanupJsonResponse:
-    def test_plain_json_unchanged(self):
-        assert cleanup_json_response('{"a": 1}') == '{"a": 1}'
+    def test_cleanup_cases(self):
+        cases = [
+            ('{"a": 1}', '{"a": 1}'),
+            ('  {"a": 1}  ', '{"a": 1}'),
+            ('```json\n{"key": "value"}\n```', '{"key": "value"}'),
+            ('```\n{"key": "value"}\n```', '{"key": "value"}'),
+            ("```JSON\n[1, 2, 3]\n```", "[1, 2, 3]"),
+            ('{"outer": {"inner": [1, 2]}}', '{"outer": {"inner": [1, 2]}}'),
+            ('```json\n  {"a": 1}  \n```', '{"a": 1}'),
+            ("", ""),
+            ("   \n  ", ""),
+            ('`not fenced` {"a": 1}', '`not fenced` {"a": 1}'),
+            ('```json\n{"a": 1}', '```json\n{"a": 1}'),
+        ]
 
-    def test_strips_whitespace(self):
-        assert cleanup_json_response('  {"a": 1}  ') == '{"a": 1}'
-
-    def test_strips_json_code_fence(self):
-        raw = '```json\n{"key": "value"}\n```'
-        assert cleanup_json_response(raw) == '{"key": "value"}'
-
-    def test_strips_plain_code_fence(self):
-        raw = '```\n{"key": "value"}\n```'
-        assert cleanup_json_response(raw) == '{"key": "value"}'
-
-    def test_strips_code_fence_with_language_tag(self):
-        raw = "```JSON\n[1, 2, 3]\n```"
-        assert cleanup_json_response(raw) == "[1, 2, 3]"
-
-    def test_nested_json_preserved(self):
-        nested = '{"outer": {"inner": [1, 2]}}'
-        assert cleanup_json_response(nested) == nested
-
-    def test_code_fence_with_inner_whitespace(self):
-        raw = '```json\n  {"a": 1}  \n```'
-        assert cleanup_json_response(raw) == '{"a": 1}'
-
-    def test_empty_string(self):
-        assert cleanup_json_response("") == ""
-
-    def test_whitespace_only(self):
-        assert cleanup_json_response("   \n  ") == ""
-
-    def test_non_fenced_backticks_untouched(self):
-        raw = '`not fenced` {"a": 1}'
-        assert cleanup_json_response(raw) == raw.strip()
-
-    def test_incomplete_fence_untouched(self):
-        raw = '```json\n{"a": 1}'
-        assert cleanup_json_response(raw) == raw.strip()
+        for raw, expected in cases:
+            assert cleanup_json_response(raw) == expected, f"cleanup failed for {raw!r}"
 
     def test_multiline_json_in_fence(self):
         raw = '```json\n{\n  "a": 1,\n  "b": 2\n}\n```'
@@ -62,74 +40,58 @@ class TestCleanupJsonResponse:
 
 
 class TestSafeJsonLoads:
-    def test_valid_json_object(self):
-        assert safe_json_loads('{"a": 1}') == {"a": 1}
+    def test_parses_valid_json_shapes(self):
+        cases = [
+            ('{"a": 1}', {"a": 1}),
+            ("[1, 2, 3]", [1, 2, 3]),
+            ('"hello"', "hello"),
+            ("42", 42),
+            ('```json\n{"key": "value"}\n```', {"key": "value"}),
+            ('  {"a": 1}  ', {"a": 1}),
+        ]
 
-    def test_valid_json_array(self):
-        assert safe_json_loads("[1, 2, 3]") == [1, 2, 3]
+        for raw, expected in cases:
+            assert safe_json_loads(raw) == expected, f"JSON parsing failed for {raw!r}"
 
-    def test_valid_json_string(self):
-        assert safe_json_loads('"hello"') == "hello"
+    def test_invalid_json_uses_original_or_explicit_fallback(self):
+        cases = [
+            ("not json at all", None, "not json at all"),
+            ('{"a": 1', None, '{"a": 1'),
+            ("bad", {"default": True}, {"default": True}),
+            ("", "fb", "fb"),
+            ("", None, ""),
+        ]
 
-    def test_valid_json_number(self):
-        assert safe_json_loads("42") == 42
+        for raw, fallback, expected in cases:
+            result = safe_json_loads(raw) if fallback is None else safe_json_loads(raw, fallback=fallback)
+            assert result == expected, f"fallback handling failed for {raw!r}"
 
-    def test_invalid_json_returns_original_string(self):
-        bad = "not json at all"
-        assert safe_json_loads(bad) == bad
-
-    def test_invalid_json_with_explicit_fallback(self):
-        assert safe_json_loads("bad", fallback={"default": True}) == {"default": True}
-
-    def test_non_string_input_returned_as_is(self):
-        assert safe_json_loads(42) == 42
-        assert safe_json_loads(None) is None
-        assert safe_json_loads([1, 2]) == [1, 2]
-        assert safe_json_loads({"k": "v"}) == {"k": "v"}
-
-    def test_json_inside_code_fence(self):
-        raw = '```json\n{"key": "value"}\n```'
-        assert safe_json_loads(raw) == {"key": "value"}
-
-    def test_json_with_surrounding_whitespace(self):
-        assert safe_json_loads('  {"a": 1}  ') == {"a": 1}
-
-    def test_empty_string_returns_fallback(self):
-        assert safe_json_loads("", fallback="fb") == "fb"
-
-    def test_empty_string_default_fallback_is_original(self):
-        assert safe_json_loads("") == ""
+    def test_non_string_inputs_are_returned_unchanged(self):
+        values = [42, None, [1, 2], {"k": "v"}]
+        for value in values:
+            assert safe_json_loads(value) == value, f"non-string input changed: {value!r}"
 
     def test_context_does_not_affect_result(self):
-        assert safe_json_loads('{"a": 1}', context="test_ctx") == {"a": 1}
-        assert safe_json_loads("bad", context="test_ctx") == "bad"
+        cases = [('{"a": 1}', {"a": 1}), ("bad", "bad")]
+        for raw, expected in cases:
+            assert safe_json_loads(raw, context="test_ctx") == expected
 
     def test_nested_json_parsed(self):
         raw = '{"outer": {"inner": [1, 2, 3]}}'
         result = safe_json_loads(raw)
         assert result["outer"]["inner"] == [1, 2, 3]
 
-    def test_malformed_json_missing_closing_brace(self):
-        bad = '{"a": 1'
-        assert safe_json_loads(bad) == bad
-
 
 # ── utc_now_naive ──
 
 
 class TestUtcNowNaive:
-    def test_returns_datetime(self):
-        result = utc_now_naive()
-        assert isinstance(result, datetime)
-
-    def test_no_timezone_info(self):
-        result = utc_now_naive()
-        assert result.tzinfo is None
-
-    def test_close_to_utc_now(self):
+    def test_returns_current_naive_utc_datetime(self):
         before = datetime.now(timezone.utc).replace(tzinfo=None)
         result = utc_now_naive()
         after = datetime.now(timezone.utc).replace(tzinfo=None)
+        assert isinstance(result, datetime)
+        assert result.tzinfo is None
         assert before <= result <= after
 
 
@@ -137,66 +99,54 @@ class TestUtcNowNaive:
 
 
 class TestIconResolver:
-    def test_none_icon_returns_default(self):
-        result = resolve_icon(None)
-        assert result["type"] == "heroicon"
-        assert result["icon"] == "beaker"
-        assert result["url"] is None
-        assert result["display"] == "beaker"
+    def test_resolves_supported_icon_types(self):
+        cases = [
+            (None, None, {}, {"type": "heroicon", "icon": "beaker", "url": None, "display": "beaker"}),
+            ("envelope", None, {}, {"type": "heroicon", "icon": "envelope", "url": None, "display": "envelope"}),
+            (
+                "envelope",
+                "heroicon",
+                {},
+                {"type": "heroicon", "icon": "envelope", "url": None, "display": "envelope"},
+            ),
+            (
+                "salesforce",
+                "custom",
+                {},
+                {"type": "custom", "icon": "salesforce", "url": None, "display": "salesforce"},
+            ),
+            ("openai", "provider", {}, {"type": "provider", "url": None, "variant": "white"}),
+            ("openai", "provider", {"variant": "black"}, {"type": "provider", "url": None, "variant": "black"}),
+            (
+                "\U0001f4da",
+                "emoji",
+                {},
+                {"type": "emoji", "icon": "\U0001f4da", "url": None, "display": "\U0001f4da"},
+            ),
+            (
+                "https://example.com/icon.png",
+                "url",
+                {},
+                {
+                    "type": "url",
+                    "url": "https://example.com/icon.png",
+                    "display": "https://example.com/icon.png",
+                },
+            ),
+        ]
 
-    def test_heroicon_default_type(self):
-        result = resolve_icon("envelope")
-        assert result["type"] == "heroicon"
-        assert result["icon"] == "envelope"
-        assert result["url"] is None
-        assert result["display"] == "envelope"
+        for icon, icon_type, kwargs, expected in cases:
+            result = resolve_icon(icon, icon_type=icon_type, **kwargs)
+            assert all(result[key] == value for key, value in expected.items()), (
+                f"unexpected {icon_type or 'default'} icon metadata for {icon!r}: {result!r}"
+            )
 
-    def test_heroicon_explicit_type(self):
-        result = resolve_icon("envelope", icon_type="heroicon")
-        assert result["type"] == "heroicon"
-        assert result["url"] is None
-
-    def test_custom_svg(self):
-        result = resolve_icon("salesforce", icon_type="custom")
-        assert result["type"] == "custom"
-        assert result["icon"] == "salesforce"
-        assert result["url"] is None
-        assert result["display"] == "salesforce"
-
-    def test_custom_svg_strips_extension(self):
-        result = resolve_icon("salesforce.svg", icon_type="custom")
-        assert result["icon"] == "salesforce"
-        assert result["url"] is None
-
-    def test_provider_icon_default_white(self):
-        result = resolve_icon("openai", icon_type="provider")
-        assert result["type"] == "provider"
-        assert result["url"] is None
-        assert result["variant"] == "white"
-
-    def test_provider_icon_black_variant(self):
-        result = resolve_icon("openai", icon_type="provider", variant="black")
-        assert result["url"] is None
-        assert result["variant"] == "black"
-
-    def test_provider_icon_strips_extension(self):
-        result = resolve_icon("openai.svg", icon_type="provider")
-        assert result["icon"] == "openai"
-        assert result["url"] is None
-
-    def test_emoji_type(self):
-        result = resolve_icon("\U0001f4da", icon_type="emoji")
-        assert result["type"] == "emoji"
-        assert result["icon"] == "\U0001f4da"
-        assert result["url"] is None
-        assert result["display"] == "\U0001f4da"
-
-    def test_url_type(self):
-        url = "https://example.com/icon.png"
-        result = resolve_icon(url, icon_type="url")
-        assert result["type"] == "url"
-        assert result["url"] == url
-        assert result["display"] == url
+    def test_svg_extensions_are_removed_from_named_icons(self):
+        cases = [("salesforce.svg", "custom", "salesforce"), ("openai.svg", "provider", "openai")]
+        for icon, icon_type, expected in cases:
+            result = resolve_icon(icon, icon_type=icon_type)
+            assert result["icon"] == expected
+            assert result["url"] is None
 
     def test_unknown_type_falls_back_to_heroicon(self):
         result = resolve_icon("some-icon", icon_type="nonexistent")

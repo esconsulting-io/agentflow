@@ -20,11 +20,16 @@ from app.endpoints.knowledge_bases.helpers import (
 )
 from app.endpoints.knowledge_bases.serialization import search_documents_payload
 from app.endpoints.principal_guards import is_tenant_admin_user_principal, require_tenant_admin_principal
-from app.endpoints.shared import MessageResponse, get_agent_by_id
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.endpoints.shared import (
+    MessageResponse,
+    attach_agent_resource_with_required_tools,
+    detach_agent_resource,
+    get_agent_by_id,
+)
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from app.schemas.knowledge_bases import AgentKBSearchRequest as KBSearchRequest
 from framework.database.connection import get_database
-from framework.knowledge.website_refresh_guard import raise_if_website_requires_refresh
+from framework.knowledge.search_contract import score_kind_for_search
 from framework.knowledge_bases import KnowledgeBase, get_knowledge_base, list_knowledge_bases
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 
@@ -37,14 +42,14 @@ def _kb_to_dict(kb: KnowledgeBase) -> dict:
     return {"id": kb.id, "name": kb.name, "description": kb.description}
 
 
-async def _require_agent_kb_admin(current_user: Auth0User) -> None:
+async def _require_agent_kb_admin(current_user: AuthenticatedPrincipal) -> None:
     await require_tenant_admin_principal(
         current_user,
         detail=_AGENT_KB_ADMIN_DETAIL,
     )
 
 
-async def _is_agent_kb_admin(current_user: Auth0User) -> bool:
+async def _is_agent_kb_admin(current_user: AuthenticatedPrincipal) -> bool:
     return await is_tenant_admin_user_principal(current_user, detail=_AGENT_KB_ADMIN_DETAIL)
 
 
@@ -61,7 +66,7 @@ def _require_agent_db_id(agent, agent_label: str) -> str:
 )
 async def get_agent_knowledge_bases(
     id: str = Path(..., description="The agent ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     agent = await get_agent_by_id(id)
     agent_db_id = _require_agent_db_id(agent, id)
@@ -69,7 +74,7 @@ async def get_agent_knowledge_bases(
     kbs = await list_knowledge_bases(
         db=db,
         agent_id=agent_db_id,
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
         include_private=await _is_agent_kb_admin(current_user),
         enforce_read_policy=True,
     )
@@ -84,7 +89,7 @@ async def get_agent_knowledge_bases(
 async def attach_knowledge_base_to_agent(
     id: str = Path(..., description="The agent ID"),
     knowledge_base_id: str = Path(..., description="Knowledge base ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     await _require_agent_kb_admin(current_user)
     agent = await get_agent_by_id(id)
@@ -92,7 +97,13 @@ async def attach_knowledge_base_to_agent(
     db = await get_database()
     if await get_knowledge_base(db, knowledge_base_id) is None:
         raise HTTPException(status_code=404, detail=f"Knowledge base '{knowledge_base_id}' not found")
-    await db.assign_knowledge_base(agent_db_id, knowledge_base_id)
+    await attach_agent_resource_with_required_tools(
+        db,
+        agent_db_id,
+        resource_type="knowledge_base",
+        resource_id=knowledge_base_id,
+        operation="knowledge base attachment",
+    )
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)
     return MessageResponse(message=f"Knowledge base '{knowledge_base_id}' attached to agent '{id}'")
 
@@ -105,18 +116,18 @@ async def attach_knowledge_base_to_agent(
 async def detach_knowledge_base_from_agent(
     id: str = Path(..., description="The agent ID"),
     knowledge_base_id: str = Path(..., description="Knowledge base ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     await _require_agent_kb_admin(current_user)
     agent = await get_agent_by_id(id)
     agent_db_id = _require_agent_db_id(agent, id)
     db = await get_database()
-    removed = await db.unassign_knowledge_base(agent_db_id, knowledge_base_id)
-    if not removed:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Knowledge base '{knowledge_base_id}' not assigned to agent '{id}'",
-        )
+    await detach_agent_resource(
+        agent_db_id,
+        unassign=lambda: db.unassign_knowledge_base(agent_db_id, knowledge_base_id),
+        not_assigned_detail=f"Knowledge base '{knowledge_base_id}' not assigned to agent '{id}'",
+        operation="knowledge base detachment",
+    )
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)
     return MessageResponse(message=f"Knowledge base '{knowledge_base_id}' detached from agent '{id}'")
 
@@ -129,7 +140,7 @@ async def search_agent_knowledge_base(
     request: KBSearchRequest,
     id: str = Path(..., description="The agent ID"),
     knowledge_base_id: str = Path(..., description="Knowledge base ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     agent = await get_agent_by_id(id)
     agent_db_id = _require_agent_db_id(agent, id)
@@ -141,16 +152,26 @@ async def search_agent_knowledge_base(
             detail=f"Agent does not have access to knowledge base '{knowledge_base_id}'",
         )
 
-    kb = await get_authorized_kb_from_database(knowledge_base_id, current_user)
-    raise_if_website_requires_refresh(kb)
+    kb = await get_authorized_kb_from_database(
+        knowledge_base_id,
+        current_user,
+        require_available=True,
+    )
     history = await resolve_history_for_rewrite(
         conversation_id=request.conversation_id,
         enable_query_rewrite=bool(request.enable_query_rewrite),
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
     )
     params = request.to_search_params(conversation_history=history)
     docs = await kb.search(query=params.query, params=params)
-    documents = search_documents_payload(docs)
+    # Same identity/scoring args as /knowledge-bases/{id}/search so results
+    # carry citation_id/source/viewer_locator regardless of entry point.
+    documents = search_documents_payload(
+        docs,
+        kb_id=kb.id,
+        score_kind=score_kind_for_search(request.search_type),
+        default_source_type=getattr(kb, "source_type", None),
+    )
     return {
         "agent_id": id,
         "knowledge_base_id": knowledge_base_id,

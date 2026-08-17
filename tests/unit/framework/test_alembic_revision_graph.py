@@ -1,6 +1,15 @@
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 
+_ARTIFACT_REVIEW_REVISION = "0146_backfill_artifact_review_markers"
+_DATABASE_TELEMETRY_REVISION = "0148_database_query_telemetry"
+_ARTIFACT_REVIEW_MERGE_REVISION = "0149_merge_artifact_review_heads"
+_PROMPT_CHIP_ICON_REVISION = "0147_prompt_chip_icons"
+_PROMPT_CHIP_ICON_MERGE_REVISION = "0150_merge_prompt_chip_icon_heads"
+_LEGACY_MONTHLY_SPEND_REVISION = "0182_llm_monthly_spend"
+_CURRENT_ABOUT_USER_REVISION = "0182_move_about_user_into_current_user"
+_MEMORY_METADATA_REVISION = "0183_remove_legacy_user_memory_snapshot_metadata"
+
 
 def _script_directory() -> ScriptDirectory:
     return ScriptDirectory.from_config(Config("alembic.ini"))
@@ -31,6 +40,40 @@ def test_alembic_has_single_head() -> None:
     assert len(_script_directory().get_heads()) == 1
 
 
+def test_artifact_review_merge_runs_pending_backfill_after_database_telemetry() -> None:
+    script = _script_directory()
+    merge_revision = script.get_revision(_ARTIFACT_REVIEW_MERGE_REVISION)
+
+    assert _down_revisions(merge_revision) == (
+        _DATABASE_TELEMETRY_REVISION,
+        _ARTIFACT_REVIEW_REVISION,
+    )
+    assert _ARTIFACT_REVIEW_REVISION not in _ancestors(script, _DATABASE_TELEMETRY_REVISION)
+
+    upgrade_revisions = [
+        step.revision.revision
+        for step in script._upgrade_revs(_ARTIFACT_REVIEW_MERGE_REVISION, _DATABASE_TELEMETRY_REVISION)
+    ]
+    assert upgrade_revisions == [_ARTIFACT_REVIEW_REVISION, _ARTIFACT_REVIEW_MERGE_REVISION]
+
+
+def test_prompt_chip_icon_merge_runs_pending_data_migration_after_artifact_review_merge() -> None:
+    script = _script_directory()
+    merge_revision = script.get_revision(_PROMPT_CHIP_ICON_MERGE_REVISION)
+
+    assert _down_revisions(merge_revision) == (
+        _ARTIFACT_REVIEW_MERGE_REVISION,
+        _PROMPT_CHIP_ICON_REVISION,
+    )
+    assert _PROMPT_CHIP_ICON_REVISION not in _ancestors(script, _ARTIFACT_REVIEW_MERGE_REVISION)
+
+    upgrade_revisions = [
+        step.revision.revision
+        for step in script._upgrade_revs(_PROMPT_CHIP_ICON_MERGE_REVISION, _ARTIFACT_REVIEW_MERGE_REVISION)
+    ]
+    assert upgrade_revisions == [_PROMPT_CHIP_ICON_REVISION, _PROMPT_CHIP_ICON_MERGE_REVISION]
+
+
 def test_merge_revisions_do_not_reference_ancestor_and_descendant() -> None:
     script = _script_directory()
 
@@ -46,3 +89,20 @@ def test_merge_revisions_do_not_reference_ancestor_and_descendant() -> None:
             assert parent not in other_parent_ancestors, (
                 f"{revision.revision} lists {parent} as a merge parent, but it is an ancestor of another parent"
             )
+
+
+def test_reused_0182_revision_remains_an_upgrade_path_for_legacy_databases() -> None:
+    script = _script_directory()
+    memory_metadata_revision = script.get_revision(_MEMORY_METADATA_REVISION)
+
+    assert _down_revisions(memory_metadata_revision) == (
+        _CURRENT_ABOUT_USER_REVISION,
+        _LEGACY_MONTHLY_SPEND_REVISION,
+    )
+    assert [
+        step.revision.revision
+        for step in script._upgrade_revs(_MEMORY_METADATA_REVISION, _LEGACY_MONTHLY_SPEND_REVISION)
+    ] == [
+        _CURRENT_ABOUT_USER_REVISION,
+        _MEMORY_METADATA_REVISION,
+    ]

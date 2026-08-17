@@ -59,6 +59,7 @@ async def test_conversation_service_parts_default_to_unbounded_history(monkeypat
             offset: int = 0,
             min_seq: int | None = None,  # noqa: ARG002
             part_type: str | None = None,
+            part_types=None,
             root_call_id: str | None = None,
             include_replaced: bool = False,
         ):
@@ -67,6 +68,7 @@ async def test_conversation_service_parts_default_to_unbounded_history(monkeypat
             captured["limit"] = limit
             captured["offset"] = offset
             captured["part_type"] = part_type
+            captured["part_types"] = part_types
             captured["root_call_id"] = root_call_id
             captured["include_replaced"] = include_replaced
             return []
@@ -85,6 +87,7 @@ async def test_conversation_service_parts_default_to_unbounded_history(monkeypat
         "limit": None,
         "offset": 0,
         "part_type": None,
+        "part_types": None,
         "root_call_id": None,
         "include_replaced": False,
     }
@@ -150,17 +153,29 @@ async def test_verify_conversation_access_scopes_to_viewer_grants_when_user_id_p
 
 
 @pytest.mark.asyncio
-async def test_verify_conversation_access_without_user_id_checks_existence_only():
+async def test_conversation_exists_checks_only_the_tenant_local_row():
     captured: dict[str, object] = {}
     db = make_postgresql_db()
     db._async_session_factory = _FakeSessionFactory(captured)
 
-    allowed = await db.verify_conversation_access("conv_test", user_id=None)
+    exists = await db.conversation_exists("conv_test")
 
-    assert allowed is False
+    assert exists is False
     stmt = captured["stmt"]
     compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
     where_clause = compiled.split("WHERE", 1)[1]
     assert "conversations.id = 'conv_test'" in where_clause
     assert "conversation_grants" not in where_clause
     assert "grantee_id =" not in where_clause
+
+
+@pytest.mark.asyncio
+async def test_verify_conversation_access_rejects_missing_identity():
+    captured: dict[str, object] = {}
+    db = make_postgresql_db()
+    db._async_session_factory = _FakeSessionFactory(captured)
+
+    with pytest.raises(ValueError, match="grantee_id is required"):
+        await db.verify_conversation_access("conv_test", user_id=None)  # type: ignore[arg-type]
+
+    assert "stmt" not in captured

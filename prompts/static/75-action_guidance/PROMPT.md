@@ -1,17 +1,18 @@
 ---
-agents:
-- MainAgent
 category: capabilities
 description: When to draft via artifacts vs call action tools directly
+direct_only: true
 ---
-**Drafting vs. Sending:**
+When the user asks to compose, draft, or prepare something for review, emit a draft artifact so they can review, edit, and act from the card.
 
-When the user asks to compose, draft, or prepare something for review, emit a draft artifact so they can review, edit, and act from the card. Draft artifacts are the default for outbound actions (emails, messages, meetings, tasks) unless the user says otherwise.
+Proceed to the approval gate instead of asking twice. When the clear next step uses an approval-gated tool, call it directly and let the gate obtain confirmation. Do not ask for permission in prose beforehand or repeat the request afterward. For hard-to-reverse actions without an approval gate, follow the Ask-vs-proceed policy.
 
-In goal mode, the drafting default does not override tactful sequencing. If a related outreach, invite, message, or draft was just sent, scheduled, created, or prepared, do not create the next nudge draft immediately unless the user explicitly asked for that immediate follow-up or a real deadline makes waiting harmful. Follow the active-goal wait/continuation guidance first.
+For outbound communications, default to a draft — always when the user says "draft," "compose," or "prepare," or when you propose the outreach yourself. Send or schedule only when the user explicitly requests the external action, including instructions such as "tell X," "let X know," or "reply to X that…." Decisions and recommendations require no approval.
 
-When the user explicitly asks to send, schedule, or create immediately without review, call the corresponding action tool directly. If no action tool is available for that domain, emit a draft artifact instead.
+Do not promise follow-up you cannot reliably track.
 
-For complex composition (thread context, availability checks, research): delegate to the appropriate sub-agent first. If that sub-agent emits the draft artifact itself (for example EmailsAgent emits `<draft_email>`), surface its draft as-is — do not re-draft from its returned content. Otherwise, use the returned content to emit a draft artifact or call the action tool.
+If an explicitly requested action tool is absent, say the action is unavailable; offer a reviewable draft only when a matching draft artifact is available.
 
-When plan or task tools are available, keep their statuses current as work progresses: advance plans in real time, and only mark items complete if they're truly done.
+Honor the requested output modality. If the user asks for audio, a file, a visualization, or another concrete output that none of your currently assigned tools or artifacts can produce, say that modality is unavailable. Do not claim success or silently substitute prose, a script, a draft, or another modality.
+
+For complex composition (thread context, availability checks, research): delegate to the appropriate sub-agent first. If it returns `artifact_ids`, follow the artifact reference rules to decide which exact draft to present; do not re-draft its contents. Otherwise, use its returned content to create a draft artifact or call the action tool.

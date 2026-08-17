@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -10,8 +11,14 @@ from framework.integrations.tool_dependencies import (
 )
 from framework.services import customer_toolkit_service as module
 from framework.services.tool_service import ToolData, tool_runtime_from_data
+from framework.tools.sandbox.deno_argv import deno_executable_ready
 
 pytestmark = pytest.mark.unit
+
+requires_deno = pytest.mark.skipif(
+    not deno_executable_ready(),
+    reason="Deno executable not installed; sandbox tool discovery requires the bundled Deno binary.",
+)
 
 _SAMPLE_SOURCE = """
 /**
@@ -36,6 +43,14 @@ class _NoopAsyncTransaction:
         return False
 
 
+class _NoopResult:
+    def first(self):
+        return None
+
+    def fetchall(self):
+        return []
+
+
 class _NoopAsyncSession:
     def begin(self):
         return _NoopAsyncTransaction()
@@ -47,12 +62,18 @@ class _NoopAsyncSession:
         return False
 
     async def execute(self, *_args, **_kwargs):
-        return None
+        return _NoopResult()
 
 
 class _ToolkitDbSessionMixin:
     def async_session_factory(self):
         return _NoopAsyncSession()
+
+    async def assign_tool_to_agent(self, agent_id, tool_id, *, session):
+        assert agent_id == "agent-1"
+        assert tool_id == "tool-1"
+        assert isinstance(session, _NoopAsyncSession)
+        return True
 
 
 @pytest.fixture(autouse=True)
@@ -60,6 +81,7 @@ def _clear_customer_tool_deps() -> None:
     clear_customer_tool_integration_dependencies()
 
 
+@requires_deno
 def test_preview_customer_toolkit_source_accepts_jsdoc_module() -> None:
     preview = module.preview_customer_toolkit_source(_SAMPLE_SOURCE, module_name="acme-tools")
 
@@ -80,9 +102,8 @@ async def test_list_customer_toolkits_groups_by_module_name(monkeypatch: pytest.
                     name="customer_echo",
                     description="Echo",
                     function_code="",
-                    tool_type="customer_toolkit",
+                    source="toolkit",
                     metadata={
-                        "origin": "customer_toolkit",
                         "module_name": "acme-tools",
                         "module_sha256": "abc123",
                         "module_s3_key": "toolkits/modules/acme-tools/abc123/module.ts",
@@ -115,16 +136,28 @@ async def test_list_customer_toolkits_groups_by_module_name(monkeypatch: pytest.
 
 
 @pytest.mark.asyncio
+@requires_deno
 async def test_import_customer_toolkit_persists_deno_tools(monkeypatch: pytest.MonkeyPatch) -> None:
     created_kwargs: dict[str, Any] = {}
     archived: dict[str, Any] = {}
+    registrations: list[tuple[str, list[dict[str, str]]]] = []
+
+    class _CommitCheckingTransaction(_NoopAsyncTransaction):
+        async def __aexit__(self, exc_type, exc, traceback):
+            assert registrations == []
+            return False
+
+    class _CommitCheckingSession(_NoopAsyncSession):
+        def begin(self):
+            return _CommitCheckingTransaction()
+
+    class _CommitCheckingDb(_ToolkitDbSessionMixin):
+        def async_session_factory(self):
+            return _CommitCheckingSession()
 
     async def fake_archive(**kwargs):
         archived.update(kwargs)
         return "toolkits/modules/acme-tools/deadbeef/module.ts"
-
-    async def fake_resolve_target_agent_ids(_target_agent_ids):
-        return ["MainAgent"]
 
     async def fake_create_tool(**kwargs):
         created_kwargs.update(kwargs)
@@ -133,7 +166,7 @@ async def test_import_customer_toolkit_persists_deno_tools(monkeypatch: pytest.M
             name=kwargs["name"],
             description=kwargs["description"],
             function_code=kwargs["function_code"],
-            tool_type=kwargs.get("tool_type"),
+            source=kwargs["source"],
             configuration={
                 "sandbox_mode": kwargs.get("sandbox_mode"),
                 "export_name": kwargs.get("export_name"),
@@ -144,7 +177,6 @@ async def test_import_customer_toolkit_persists_deno_tools(monkeypatch: pytest.M
         )
 
     monkeypatch.setattr(module, "_archive_module_source", fake_archive)
-    monkeypatch.setattr(module, "_resolve_target_agent_ids", fake_resolve_target_agent_ids)
 
     async def fake_load_existing(*_args, **_kwargs):
         return {}
@@ -156,20 +188,24 @@ async def test_import_customer_toolkit_persists_deno_tools(monkeypatch: pytest.M
 
     monkeypatch.setattr(module, "_lock_tool_names_for_import", fake_lock)
 
-    async def fake_assign(*_args, **_kwargs):
-        return ["MainAgent"]
-
-    monkeypatch.setattr(module, "_assign_tool_to_agents", fake_assign)
     monkeypatch.setattr(module.ToolService, "create_tool", fake_create_tool)
 
     async def fake_get_database():
-        return _ToolkitDbSessionMixin()
+        return _CommitCheckingDb()
 
     monkeypatch.setattr(module, "get_database", fake_get_database)
+    register_dependencies = module.register_customer_tool_integration_dependencies
+
+    def record_registration(name: str, dependencies: list[dict[str, str]]) -> None:
+        registrations.append((name, dependencies))
+        register_dependencies(name, dependencies)
+
+    monkeypatch.setattr(module, "register_customer_tool_integration_dependencies", record_registration)
 
     result = await module.import_customer_toolkit(
         tenant_id="tenant-a",
         user_id="user-1",
+        agent_id="agent-1",
         source=_SAMPLE_SOURCE,
         module_name="acme-tools",
     )
@@ -179,8 +215,15 @@ async def test_import_customer_toolkit_persists_deno_tools(monkeypatch: pytest.M
     assert created_kwargs["function_code"] == ""
     assert created_kwargs["export_name"] == "customer_echo"
     assert created_kwargs["network_allowlist"] == ["api.example.com"]
+    assert created_kwargs["source"] == "toolkit"
     assert created_kwargs["integration_dependencies"] == [
         {"integration_id": "perplexity", "mode": "required"},
+    ]
+    assert registrations == [
+        (
+            "customer_echo",
+            [{"integration_id": "perplexity", "mode": "required"}],
+        )
     ]
     assert get_tool_integration_dependencies("customer_echo")[0].integration_id == "perplexity"
     assert result.tools[0].export_name == "customer_echo"
@@ -193,14 +236,14 @@ def test_tool_runtime_from_data_registers_customer_integration_dependencies() ->
             name="customer_echo",
             description="Echo",
             function_code="",
-            tool_type="customer_toolkit",
+            source="toolkit",
             configuration={
                 "sandbox_mode": "deno",
                 "export_name": "customer_echo",
                 "integration_dependencies": [{"integration_id": "perplexity", "mode": "required"}],
                 "network_allowlist": ["api.example.com"],
             },
-            metadata={"origin": "customer_toolkit", "module_name": "acme-tools"},
+            metadata={"module_name": "acme-tools"},
         )
     )
 
@@ -210,16 +253,16 @@ def test_tool_runtime_from_data_registers_customer_integration_dependencies() ->
 
 
 @pytest.mark.asyncio
+@requires_deno
 async def test_import_customer_toolkit_revives_uninstalled_tool(monkeypatch: pytest.MonkeyPatch) -> None:
     inactive_tool = ToolData(
         id="tool-1",
         name="customer_echo",
         description="Old echo",
         function_code="",
-        tool_type="customer_toolkit",
+        source="toolkit",
         is_active=False,
         metadata={
-            "origin": "customer_toolkit",
             "module_name": "acme-tools",
             "inactive_reason": "deleted",
             "version": 2,
@@ -230,9 +273,6 @@ async def test_import_customer_toolkit_revives_uninstalled_tool(monkeypatch: pyt
 
     async def fake_archive(**_kwargs):
         return "toolkits/modules/acme-tools/deadbeef/module.ts"
-
-    async def fake_resolve_target_agent_ids(_target_agent_ids):
-        return ["MainAgent"]
 
     async def fake_load_existing(_session, module_name):
         assert module_name == "acme-tools"
@@ -248,9 +288,9 @@ async def test_import_customer_toolkit_revives_uninstalled_tool(monkeypatch: pyt
             name="customer_echo",
             description=kwargs["description"],
             function_code="",
-            tool_type="customer_toolkit",
+            source="toolkit",
             is_active=False,
-            metadata={"origin": "customer_toolkit", "module_name": "acme-tools", "version": 3},
+            metadata={"module_name": "acme-tools", "version": 3},
             configuration=kwargs.get("configuration_patch"),
         )
 
@@ -261,23 +301,20 @@ async def test_import_customer_toolkit_revives_uninstalled_tool(monkeypatch: pyt
             name="customer_echo",
             description="Echo a value.",
             function_code="",
-            tool_type="customer_toolkit",
+            source="toolkit",
             is_active=True,
-            metadata={"origin": "customer_toolkit", "module_name": "acme-tools", "version": 3},
+            metadata={"module_name": "acme-tools", "version": 3},
         )
 
-    async def fake_reactivate_tool(_session, tool_id, tool_name, agent_ids):
+    async def fake_reactivate_tool(_session, tool_id):
         nonlocal reactivate_called
         reactivate_called = True
         assert tool_id == "tool-1"
-        assert tool_name == "customer_echo"
-        assert agent_ids == ["MainAgent"]
 
     async def fake_create_tool(**_kwargs):
         raise AssertionError("create_tool should not run when an uninstalled tool row already exists")
 
     monkeypatch.setattr(module, "_archive_module_source", fake_archive)
-    monkeypatch.setattr(module, "_resolve_target_agent_ids", fake_resolve_target_agent_ids)
     monkeypatch.setattr(module, "_load_existing_module_tools", fake_load_existing)
 
     async def fake_lock(*_args, **_kwargs):
@@ -285,10 +322,6 @@ async def test_import_customer_toolkit_revives_uninstalled_tool(monkeypatch: pyt
 
     monkeypatch.setattr(module, "_lock_tool_names_for_import", fake_lock)
 
-    async def fake_assign(*_args, **_kwargs):
-        return ["MainAgent"]
-
-    monkeypatch.setattr(module, "_assign_tool_to_agents", fake_assign)
     monkeypatch.setattr(module, "_reactivate_tool", fake_reactivate_tool)
     monkeypatch.setattr(module.ToolService, "update_tool", fake_update_tool)
     monkeypatch.setattr(module.ToolService, "get_tool", fake_get_tool)
@@ -302,6 +335,7 @@ async def test_import_customer_toolkit_revives_uninstalled_tool(monkeypatch: pyt
     result = await module.import_customer_toolkit(
         tenant_id="tenant-a",
         user_id="user-1",
+        agent_id="agent-1",
         source=_SAMPLE_SOURCE,
         module_name="acme-tools",
     )
@@ -312,6 +346,48 @@ async def test_import_customer_toolkit_revives_uninstalled_tool(monkeypatch: pyt
     assert result.tools[0].name == "customer_echo"
 
 
+class _ConflictLookupSession(_NoopAsyncSession):
+    def __init__(self, row: object) -> None:
+        self._row = row
+        self.params: dict[str, Any] | None = None
+
+    async def execute(self, _statement, params=None, **_kwargs):
+        self.params = params
+        return SimpleNamespace(first=lambda: self._row)
+
+
+@pytest.mark.asyncio
+async def test_reject_conflicting_tool_name_allows_unused_name() -> None:
+    session = _ConflictLookupSession(None)
+
+    await module._reject_conflicting_tool_name(session, "customer_echo", "acme-tools")
+
+    assert session.params == {"name": "customer_echo"}
+
+
+@pytest.mark.asyncio
+async def test_reject_conflicting_tool_name_blocks_non_toolkit_owner() -> None:
+    session = _ConflictLookupSession(SimpleNamespace(source="system", module_name=None))
+
+    with pytest.raises(module.CustomerToolkitError, match="already exists in the system catalog"):
+        await module._reject_conflicting_tool_name(session, "customer_echo", "acme-tools")
+
+
+@pytest.mark.asyncio
+async def test_reject_conflicting_tool_name_blocks_other_module_owner() -> None:
+    session = _ConflictLookupSession(SimpleNamespace(source="toolkit", module_name="other-tools"))
+
+    with pytest.raises(module.CustomerToolkitError, match="not owned by module 'acme-tools'"):
+        await module._reject_conflicting_tool_name(session, "customer_echo", "acme-tools")
+
+
+@pytest.mark.asyncio
+async def test_reject_conflicting_tool_name_allows_same_module_toolkit_row() -> None:
+    session = _ConflictLookupSession(SimpleNamespace(source="toolkit", module_name="acme-tools"))
+
+    await module._reject_conflicting_tool_name(session, "customer_echo", "acme-tools")
+
+
 @pytest.mark.asyncio
 async def test_uninstall_customer_toolkit_marks_tools_deleted(monkeypatch: pytest.MonkeyPatch) -> None:
     tool = ToolData(
@@ -319,8 +395,8 @@ async def test_uninstall_customer_toolkit_marks_tools_deleted(monkeypatch: pytes
         name="customer_echo",
         description="Echo",
         function_code="",
-        tool_type="customer_toolkit",
-        metadata={"origin": "customer_toolkit", "module_name": "acme-tools"},
+        source="toolkit",
+        metadata={"module_name": "acme-tools"},
     )
     executed: list[tuple[str, dict[str, Any]]] = []
 
@@ -351,11 +427,13 @@ async def test_uninstall_customer_toolkit_marks_tools_deleted(monkeypatch: pytes
     assert any(
         params.get("inactive_reason") == "deleted" for statement, params in executed if "inactive_reason" in statement
     )
+    assignment_update_sql = next(statement for statement, _params in executed if "UPDATE agent_tools" in statement)
+    assert "assignment_source" not in assignment_update_sql
     assert get_tool_integration_dependencies("customer_echo") == ()
 
 
 @pytest.mark.asyncio
-async def test_reactivate_tool_scopes_agent_assignments_to_target_agents() -> None:
+async def test_reactivate_tool_only_restores_the_global_catalog_row() -> None:
     executed: list[tuple[str, dict[str, Any]]] = []
 
     class _RecordingSession(_NoopAsyncSession):
@@ -366,16 +444,11 @@ async def test_reactivate_tool_scopes_agent_assignments_to_target_agents() -> No
     await module._reactivate_tool(
         _RecordingSession(),
         "tool-1",
-        "customer_echo",
-        ["agent-a", "agent-b"],
     )
 
-    agent_tool_updates = [
-        (statement, params)
-        for statement, params in executed
-        if "UPDATE agent_tools" in statement and params.get("tool_name") == "customer_echo"
-    ]
-    assert len(agent_tool_updates) == 1
-    _, params = agent_tool_updates[0]
-    assert params["agent_ids"] == ["agent-a", "agent-b"]
-    assert "agent_id = ANY(:agent_ids)" in agent_tool_updates[0][0]
+    assert len(executed) == 1
+    statement, params = executed[0]
+    assert "UPDATE tools" in statement
+    assert "source = 'toolkit'" in statement
+    assert "agent_tools" not in statement
+    assert params == {"tool_id": "tool-1"}

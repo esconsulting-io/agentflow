@@ -4,6 +4,7 @@ import pytest
 
 from framework.agents import conversation_memory as conversation_memory_module
 from framework.agents.conversation_memory import (
+    HISTORY_GAP_RETRIEVAL_DIRECTIVE,
     ConversationMemoryManager,
     MemoryCheckpoint,
     MemoryConfig,
@@ -29,8 +30,7 @@ class _FakeLLMService:
         temperature,  # noqa: ARG002
         stream,  # noqa: ARG002
         max_tokens,  # noqa: ARG002
-        reasoning_effort=None,
-        model_use_case=None,  # noqa: ARG002
+        reasoning_effort=None,  # noqa: ARG002
         context=None,  # noqa: ARG002
     ):
         prompt = messages[0]["content"]
@@ -51,11 +51,25 @@ class _FailingLLMService:
         temperature,  # noqa: ARG002
         stream,  # noqa: ARG002
         max_tokens,  # noqa: ARG002
-        reasoning_effort=None,  # noqa: ARG002
-        model_use_case=None,  # noqa: ARG002
+        reasoning_effort=None,  # noqa: ARG002  # noqa: ARG002
         context=None,  # noqa: ARG002
     ):
         raise RuntimeError("simulated llm failure")
+
+
+class _WhitespaceLLMService:
+    async def create_chat_completion(
+        self,
+        *,
+        messages,  # noqa: ARG002
+        model,  # noqa: ARG002
+        temperature,  # noqa: ARG002
+        stream,  # noqa: ARG002
+        max_tokens,  # noqa: ARG002
+        reasoning_effort=None,  # noqa: ARG002
+        context=None,  # noqa: ARG002
+    ):
+        return types.SimpleNamespace(choices=[types.SimpleNamespace(message=types.SimpleNamespace(content="   "))])
 
 
 def _stamp_seqs(history: list[dict]) -> list[dict]:
@@ -95,6 +109,10 @@ def _assert_conversation_summary_event(message: dict) -> None:
     assert "<conversation_summary>" in message["content"]
 
 
+def _assert_history_gap_notice(content: str) -> None:
+    assert HISTORY_GAP_RETRIEVAL_DIRECTIVE in content
+
+
 @pytest.mark.asyncio
 async def test_compaction_notice_is_hidden_system_event(monkeypatch):
     captured: dict = {}
@@ -104,15 +122,21 @@ async def test_compaction_notice_is_hidden_system_event(monkeypatch):
 
     monkeypatch.setattr(ConversationService, "add_system_event_part", staticmethod(_add_system_event_part))
 
-    await ConversationMemoryManager._write_compaction_context("conv_hidden_summary", 42)
+    await ConversationMemoryManager._write_compaction_context("conv_hidden_summary", 42, 7)
 
     assert captured["conversation_id"] == "conv_hidden_summary"
     assert captured["part_id"] == "ctx_compaction_conv_hidden_summary_42"
     assert "<system_events>" in captured["content"]
     assert "<history_compacted>" in captured["content"]
     assert captured["extra_metadata"]["covered_until_seq"] == 42
+    assert captured["extra_metadata"]["compacted_count"] == 7
     assert captured["extra_metadata"]["show_in_timeline"] is False
     assert captured["extra_metadata"]["summary_storage"] == "conversation.metadata.llm_memory_checkpoint.summary_text"
+    # ``show_in_history=False`` means no model ever reads this body: it must be
+    # a bookkeeping marker, not model-directed guidance nobody sees.
+    assert "History summary checkpoint recorded." in captured["content"]
+    assert "summarized to manage context length" not in captured["content"]
+    assert HISTORY_GAP_RETRIEVAL_DIRECTIVE not in captured["content"]
 
 
 @pytest.mark.asyncio
@@ -493,7 +517,85 @@ async def test_summarization_failure_falls_back_to_recent_messages(monkeypatch):
     # that earlier messages were dropped, followed by the recent tail.
     assert len(pruned) == 4
     assert pruned[0] == {"role": "system", "content": "system prompt"}
-    assert "earlier messages could not be summarized" in pruned[1]["content"]
+    assert "Some earlier messages in this chat could not be summarized" in pruned[1]["content"]
+    assert "dropped from the current context" in pruned[1]["content"]
+    _assert_history_gap_notice(pruned[1]["content"])
+    assert pruned[2]["content"] == "a2"
+    assert pruned[3]["content"] == "u3"
+
+
+@pytest.mark.asyncio
+async def test_blank_summary_is_a_visible_retrieval_gap_not_silent_history_loss(monkeypatch):
+    async def _get_checkpoint(_conversation_id: str) -> None:
+        return None
+
+    monkeypatch.setattr(
+        ConversationService,
+        "get_memory_checkpoint",
+        staticmethod(_get_checkpoint),
+    )
+
+    async def _unexpected_compare_and_set(_cid: str, _cp: dict, _ea: str | None):
+        raise AssertionError("checkpoint save should not run for a blank summary")
+
+    monkeypatch.setattr(
+        ConversationService,
+        "compare_and_set_memory_checkpoint",
+        staticmethod(_unexpected_compare_and_set),
+    )
+    manager = ConversationMemoryManager(
+        config=MemoryConfig(max_conversation_messages=4, keep_messages=2),
+        llm_service=_WhitespaceLLMService(),
+    )
+
+    pruned = await manager.manage_conversation_history(
+        _history(
+            ("user", "u1"),
+            ("assistant", "a1"),
+            ("user", "u2"),
+            ("assistant", "a2"),
+            ("user", "u3"),
+        ),
+        conversation_id="conv_blank_summary",
+    )
+
+    assert len(pruned) == 4
+    assert "could not be summarized" in pruned[1]["content"]
+    _assert_history_gap_notice(pruned[1]["content"])
+    assert [message["content"] for message in pruned[2:]] == ["a2", "u3"]
+
+
+@pytest.mark.asyncio
+async def test_no_summarizer_drop_notice_directs_retrieval_before_answering(monkeypatch):
+    async def _unexpected_get_checkpoint(_conversation_id: str) -> None:
+        # If this guard trips, the llm_service=None branch touched checkpoint state before returning.
+        raise AssertionError("checkpoint load should not run when llm_service is None")
+
+    monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_unexpected_get_checkpoint))
+
+    manager = ConversationMemoryManager(
+        config=MemoryConfig(
+            max_conversation_messages=4,
+            keep_messages=2,
+        ),
+        llm_service=None,
+    )
+    history = _history(
+        ("user", "u1"),
+        ("assistant", "a1"),
+        ("user", "u2"),
+        ("assistant", "a2"),
+        ("user", "u3"),
+    )
+
+    pruned = await manager.manage_conversation_history(history, conversation_id="conv_no_summarizer")
+
+    assert len(pruned) == 4
+    assert pruned[0] == {"role": "system", "content": "system prompt"}
+    assert not any("<conversation_summary>" in (m.get("content") or "") for m in pruned)
+    assert "Some earlier messages in this chat were dropped from the current context" in pruned[1]["content"]
+    assert "summarization is not available" in pruned[1]["content"]
+    _assert_history_gap_notice(pruned[1]["content"])
     assert pruned[2]["content"] == "a2"
     assert pruned[3]["content"] == "u3"
 
@@ -1628,7 +1730,8 @@ async def test_stale_checkpoint_gap_notice_emitted_with_synthetic_boundary_seq(m
     # No synchronous summarize — stale checkpoint reused immediately.
     assert len(llm.prompts) == 0
     contents = [m["content"] for m in pruned]
-    gap_notices = [c for c in contents if "are being summarized" in c and "may not be fully reflected" in c]
+    gap_notices = [c for c in contents if "not fully reflected in the summary above yet" in c]
     assert len(gap_notices) == 1, "stale-branch gap notice must be emitted even with a synthetic boundary seq"
+    _assert_history_gap_notice(gap_notices[0])
     # The stale summary is still surfaced ahead of the recent tail.
     _assert_conversation_summary_event(pruned[1])

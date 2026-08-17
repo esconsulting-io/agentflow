@@ -23,19 +23,15 @@ from typing import Any
 from dotenv import load_dotenv
 import httpx
 
+from scripts.eval.utils import build_dashboard_headers
+
 load_dotenv(override=True)
 
 DEFAULT_DASHBOARD_API = "https://agentflow-evals.syncly-prod.workers.dev/api"
 
 
 def _build_headers() -> dict[str, str]:
-    headers: dict[str, str] = {"Accept": "application/json"}
-    cf_client_id = os.environ.get("CF_ACCESS_CLIENT_ID")
-    cf_client_secret = os.environ.get("CF_ACCESS_CLIENT_SECRET")
-    if cf_client_id and cf_client_secret:
-        headers["CF-Access-Client-Id"] = cf_client_id
-        headers["CF-Access-Client-Secret"] = cf_client_secret
-    return headers
+    return {"Accept": "application/json", **build_dashboard_headers()}
 
 
 def _parse_tool_calls(value: Any) -> list[str]:
@@ -69,6 +65,7 @@ def _normalize_turn(turn: dict[str, Any]) -> dict[str, Any]:
         "user_message": str(turn.get("user_message") or ""),
         "reference_response": str(turn.get("reference_response") or ""),
         "reference_tool_calls": _parse_tool_calls(turn.get("reference_tool_calls")),
+        "required_tool_calls": _parse_tool_calls(turn.get("required_tool_calls")),
         "reference_cost": _to_float_or_none(turn.get("reference_cost")),
         "reference_latency_ms": _to_float_or_none(turn.get("reference_latency_ms")),
         "reference_model": turn.get("reference_model"),
@@ -76,10 +73,14 @@ def _normalize_turn(turn: dict[str, Any]) -> dict[str, Any]:
 
 
 def _normalize_scenario(detail: dict[str, Any]) -> dict[str, Any]:
+    tags = detail.get("tags") or []
+    if not isinstance(tags, list):
+        tags = []
     return {
         "id": str(detail.get("id") or ""),
         "source_conversation_id": str(detail.get("source_conversation_id") or "imported"),
         "agent": str(detail.get("agent") or "MainAgent"),
+        "tags": [str(tag).strip() for tag in tags if str(tag).strip()],
         "turns": [_normalize_turn(turn) for turn in detail.get("turns") or []],
     }
 

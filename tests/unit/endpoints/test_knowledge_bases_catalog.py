@@ -1,39 +1,23 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
+from fastapi import HTTPException
 import pytest
 
-from app.endpoints import knowledge_bases_catalog as catalog
-from app.middleware.auth0_middleware import Auth0User
+from app.endpoints import knowledge_bases_catalog as catalog, shared as shared_endpoint
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.knowledge_bases import KnowledgeBase
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = pytest.mark.unit
 
 
-@pytest.fixture(autouse=True)
-def _stub_core_permission_lookup():
-    """Resolve non-admin principals deterministically.
-
-    The non-admin ``_user()`` reaches ``require_tenant_admin_principal``, which
-    resolves ``permissionType`` through the Syncly Core API. Stubbing the lookup
-    to ``default`` keeps these tests hermetic and order-independent instead of
-    relying on an unset ``GRAPHQL_DEFAULT_URL`` plus a clean cross-test cache.
-    The dev-bypass admin ``_user(admin=True)`` short-circuits before the lookup.
-    """
-    with patch(
-        "app.endpoints.principal_guards.get_user_permission_type",
-        new=AsyncMock(return_value="default"),
-    ):
-        yield
-
-
-def _user(*, admin: bool = False) -> Auth0User:
-    """Admin path uses the dev-bypass user ID so the guard skips the Core API."""
-    return Auth0User(
-        auth0_user_id="dev|local-dev-user" if admin else "auth0|kb-user",
+def _user(*, admin: bool = False) -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|kb-user"),
         email="kb-user@example.com",
         tenant_name="test-tenant",
-        token_scopes=[],
+        token_scopes=["agentflow:admin"] if admin else [],
         raw_token=None,
     )
 
@@ -69,19 +53,14 @@ async def test_agent_kb_listing_uses_resolved_agent_database_id(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_agent_kb_assignment_uses_resolved_agent_database_id(monkeypatch):
-    assigned: list[tuple[str, str]] = []
-
-    class _Db:
-        async def assign_knowledge_base(self, agent_id: str, knowledge_base_id: str) -> bool:
-            assigned.append((agent_id, knowledge_base_id))
-            return True
+async def test_agent_kb_assignment_validates_before_assigning_and_provisions(monkeypatch):
+    db = object()
 
     async def _get_agent_by_id(_agent_id: str):
         return _agent()
 
     async def _get_database():
-        return _Db()
+        return db
 
     async def _get_knowledge_base(_db, _knowledge_base_id: str):
         return KnowledgeBase(id="kb-1", name="Knowledge", description=None)
@@ -89,13 +68,98 @@ async def test_agent_kb_assignment_uses_resolved_agent_database_id(monkeypatch):
     monkeypatch.setattr(catalog, "get_agent_by_id", _get_agent_by_id)
     monkeypatch.setattr(catalog, "get_database", _get_database)
     monkeypatch.setattr(catalog, "get_knowledge_base", _get_knowledge_base)
+    transaction = AsyncMock()
+    monkeypatch.setattr(shared_endpoint, "attach_agent_resource_with_required_tools_in_transaction", transaction)
+    runtime_cache = AsyncMock()
+    monkeypatch.setattr(shared_endpoint, "invalidate_agent_resource_runtime_cache", runtime_cache)
     monkeypatch.setattr(catalog, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
 
     await catalog.attach_knowledge_base_to_agent(
         id="MainAgent", knowledge_base_id="kb-1", current_user=_user(admin=True)
     )
 
-    assert assigned == [("agent-db-id", "kb-1")]
+    transaction.assert_awaited_once_with(
+        db,
+        "agent-db-id",
+        resource_type="knowledge_base",
+        resource_id="kb-1",
+    )
+    runtime_cache.assert_awaited_once_with(
+        "agent-db-id",
+        tools=True,
+        operation="knowledge base attachment",
+    )
+
+
+@pytest.mark.asyncio
+async def test_agent_kb_assignment_rejects_globally_unavailable_kb(monkeypatch):
+    db = object()
+
+    async def _get_agent_by_id(_agent_id: str):
+        return _agent()
+
+    async def _get_database():
+        return db
+
+    async def _get_knowledge_base(_db, _knowledge_base_id: str):
+        return None
+
+    monkeypatch.setattr(catalog, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(catalog, "get_database", _get_database)
+    monkeypatch.setattr(catalog, "get_knowledge_base", _get_knowledge_base)
+    attach = AsyncMock()
+    monkeypatch.setattr(catalog, "attach_agent_resource_with_required_tools", attach)
+
+    with pytest.raises(HTTPException) as exc:
+        await catalog.attach_knowledge_base_to_agent(
+            id="MainAgent",
+            knowledge_base_id="kb-1",
+            current_user=_user(admin=True),
+        )
+
+    assert exc.value.status_code == 404
+    attach.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_agent_kb_assignment_409_leaves_assignment_unpersisted(monkeypatch):
+    db = object()
+
+    async def _get_agent_by_id(_agent_id: str):
+        return _agent()
+
+    async def _get_database():
+        return db
+
+    async def _get_knowledge_base(_db, _knowledge_base_id: str):
+        return KnowledgeBase(id="kb-1", name="Knowledge", description=None)
+
+    monkeypatch.setattr(catalog, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(catalog, "get_database", _get_database)
+    monkeypatch.setattr(catalog, "get_knowledge_base", _get_knowledge_base)
+    monkeypatch.setattr(
+        shared_endpoint,
+        "attach_agent_resource_with_required_tools_in_transaction",
+        AsyncMock(side_effect=ValueError("Required tools are missing or inactive: retrieval")),
+    )
+    monkeypatch.setattr(
+        shared_endpoint,
+        "invalidate_agent_resource_runtime_cache",
+        AsyncMock(side_effect=AssertionError("nothing changed, nothing to invalidate")),
+    )
+    monkeypatch.setattr(
+        catalog,
+        "invalidate_tenant_prompt_block_cache",
+        lambda _tenant: pytest.fail("nothing changed, prompt cache must stay untouched"),
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await catalog.attach_knowledge_base_to_agent(
+            id="MainAgent", knowledge_base_id="kb-1", current_user=_user(admin=True)
+        )
+
+    assert exc.value.status_code == 409
+    assert "Required tools are missing or inactive" in exc.value.detail
 
 
 @pytest.mark.asyncio
@@ -108,6 +172,9 @@ async def test_agent_kb_search_scope_uses_resolved_agent_database_id(monkeypatch
             return ["kb-1"]
 
     class _Kb:
+        id = "kb-1"
+        source_type = "file"
+
         async def search(self, *, query: str, params):
             return []
 
@@ -117,7 +184,13 @@ async def test_agent_kb_search_scope_uses_resolved_agent_database_id(monkeypatch
     async def _get_database():
         return _Db()
 
-    async def _get_authorized_kb_from_database(_kb_id: str, _current_user: Auth0User):
+    async def _get_authorized_kb_from_database(
+        _kb_id: str,
+        _current_user: AuthenticatedPrincipal,
+        *,
+        require_available: bool,
+    ):
+        assert require_available is True
         return _Kb()
 
     async def _resolve_history_for_rewrite(**_kwargs):
@@ -137,3 +210,55 @@ async def test_agent_kb_search_scope_uses_resolved_agent_database_id(monkeypatch
 
     assert seen_agent_ids == ["agent-db-id"]
     assert result["documents"] == []
+
+
+@pytest.mark.asyncio
+async def test_agent_kb_search_results_carry_citation_identity(monkeypatch):
+    """Agent-scoped search must serialize the same citation identity as /knowledge-bases/{id}/search."""
+
+    class _Db:
+        async def get_knowledge_bases(self, _agent_id: str) -> list[str]:
+            return ["kb-1"]
+
+    class _Kb:
+        id = "kb-1"
+        source_type = "file"
+
+        async def search(self, *, query: str, params):  # noqa: ARG002
+            return [
+                {
+                    "id": "chunk-1",
+                    "content": "Renewal terms",
+                    "metadata": {"source_file": "renewals.txt", "chunk_index": 0, "document_id": "doc-1"},
+                }
+            ]
+
+    async def _get_agent_by_id(_agent_id: str):
+        return _agent()
+
+    async def _get_database():
+        return _Db()
+
+    async def _get_authorized_kb_from_database(_kb_id, _current_user, *, require_available):  # noqa: ARG001
+        return _Kb()
+
+    async def _resolve_history_for_rewrite(**_kwargs):
+        return None
+
+    monkeypatch.setattr(catalog, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(catalog, "get_database", _get_database)
+    monkeypatch.setattr(catalog, "get_authorized_kb_from_database", _get_authorized_kb_from_database)
+    monkeypatch.setattr(catalog, "resolve_history_for_rewrite", _resolve_history_for_rewrite)
+
+    result = await catalog.search_agent_knowledge_base(
+        request=catalog.KBSearchRequest(query="find renewal notes", search_type="hybrid"),
+        id="MainAgent",
+        knowledge_base_id="kb-1",
+        current_user=_user(),
+    )
+
+    chunk = result["documents"][0]
+    assert chunk["citation_id"] == "kb-1:chunk-1:0"
+    assert chunk["source"] == "kb://kb-1/doc-1"
+    assert chunk["kb_id"] == "kb-1"
+    assert chunk["score_kind"] == "rrf"

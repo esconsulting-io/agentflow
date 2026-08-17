@@ -1,5 +1,6 @@
 import json
 import math
+from unittest.mock import AsyncMock
 
 from fastapi import HTTPException
 import pytest
@@ -83,6 +84,20 @@ def test_website_crawl_config_allows_seed_only_without_delay() -> None:
     validate_website_crawl_config(max_crawl_depth=0, max_crawl_pages=1, crawl_delay=0)
 
 
+def test_legacy_chunk_overlap_with_auto_chunk_size_is_unprocessable() -> None:
+    with pytest.raises(HTTPException) as exc:
+        resolve_overlap_percentage(chunk_size=None, overlap_percentage=0.15, chunk_overlap=300)
+
+    assert exc.value.status_code == 422
+    assert "chunk_overlap requires an explicit chunk_size" in exc.value.detail
+
+
+def test_auto_chunk_size_passes_chunking_validation() -> None:
+    validate_chunking_parameters(chunk_size=None, overlap_percentage=0.15, chunking_strategy="recursive")
+
+    assert resolve_overlap_percentage(chunk_size=None, overlap_percentage=0.15) == 0.15
+
+
 def test_chunking_validation_matches_chunking_model_limits() -> None:
     validate_chunking_parameters(
         chunk_size=MAX_KB_CHUNK_SIZE,
@@ -101,9 +116,10 @@ def test_chunking_validation_matches_chunking_model_limits() -> None:
     assert f"between 100 and {MAX_KB_CHUNK_SIZE}" in exc.value.detail
 
 
-def test_chunking_strategy_validation_rejects_unknown_values() -> None:
+@pytest.mark.parametrize("strategy", ["made-up"])
+def test_chunking_strategy_validation_rejects_unknown_values(strategy: str) -> None:
     with pytest.raises(HTTPException) as exc:
-        validate_chunking_strategy("made-up")
+        validate_chunking_strategy(strategy)
 
     assert exc.value.status_code == 400
     assert "Invalid chunking_strategy" in exc.value.detail
@@ -131,3 +147,31 @@ async def test_kb_config_rejects_invalid_strategy_before_database_lookup(monkeyp
 
     assert exc.value.status_code == 400
     assert "Invalid chunking_strategy" in exc.value.detail
+
+
+@pytest.mark.asyncio
+async def test_kb_config_rejects_duplicate_name_when_existing_kb_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lookup = AsyncMock(return_value=object())
+    monkeypatch.setattr(
+        "app.endpoints.knowledge_bases.helpers.load_knowledge_base_by_name",
+        lookup,
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await validate_kb_config(
+            name="disabled-kb",
+            description="",
+            chunk_size=1000,
+            overlap_percentage=0.15,
+            vector_db_type="pgvector",
+            chunking_strategy="recursive",
+        )
+
+    assert exc.value.status_code == 400
+    assert exc.value.detail == "Knowledge base 'disabled-kb' already exists"
+    lookup.assert_awaited_once_with(
+        "disabled-kb",
+        include_unavailable=True,
+    )

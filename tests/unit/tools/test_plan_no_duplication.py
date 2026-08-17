@@ -4,74 +4,49 @@ Reproduces the user-reported duplication scenario at the tool boundary: ask for
 a plan (``planning``), then ask to change it (``update_plan``). The assertions
 prove a single ``draft_plan`` artifact is created and the *same* artifact is
 mutated in place (version bumped, step status changed) — never a second plan.
-
-The companion ``tests/unit/framework/test_planning_no_auto_run.py`` proves the
-other half: with ``enable_planning=True`` the agent no longer auto-invokes the
-planning capability before the turn loop, which is what used to mint the
-invisible second plan.
 """
 
-import json
 from types import SimpleNamespace
 
 import pytest
 
+from agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
+from config.settings import MAIN_AGENT_NAME
 from framework.agents.agent import Agent
-from framework.registry import tool_registry
 from framework.services.artifact_service import ArtifactService
+from framework.tools.catalog import PLANNING_TOOL_NAMES
+from framework.tools.runtime_context import build_tool_runtime_context
 from tools.internal import plan_update, planning
 
 pytestmark = [pytest.mark.unit]
 
 
-def test_planning_tool_registered_without_enable_planning():
-    """The decoupled planning tool attaches to its target agents via the normal
-    registration path with enable_planning OFF, and is not exposed to agents that
-    are not decorator-targeted."""
-    main = Agent(name="MainAgent", llm_service=None, enable_planning=False, enable_reflection=False)
-    main._ensure_initialized()
-    assert "planning" in main.tool_manager.tools
-    assert "update_plan" in main.tool_manager.tools
-
-    other = Agent(name="UnrelatedAgent", llm_service=None, enable_planning=False)
-    other._ensure_initialized()
-    assert "planning" not in other.tool_manager.tools
+def test_planning_and_update_plan_share_agent_scope():
+    """The plan artifact tools belong only to MainAgent."""
+    for tool_name in PLANNING_TOOL_NAMES:
+        targets = {name for name, tools in SYSTEM_AGENT_TOOL_DEFAULTS.items() if tool_name in tools}
+        assert targets == {MAIN_AGENT_NAME}, tool_name
 
 
-def test_planning_is_a_normal_tool_not_a_capability():
-    """`planning` is decoupled from `enable_planning`: it is a normal, always-available
-    decorator-targeted tool (like `update_plan`), disablable via the tool catalog.
-    `reflection` remains the only capability tool (it has no LLM-callable tool)."""
-    assert tool_registry.is_capability_tool("planning") is False
-    assert "planning" not in tool_registry.get_capability_tools()
-    assert tool_registry.is_capability_tool("reflection") is True
-    # Attached to the same agents like any normal tool, not gated by a flag.
-    assert "MainAgent" in tool_registry._decorator_declared_targets.get("planning", set())
+def test_planning_is_a_normal_assignable_tool_and_reflection_is_not_catalogued():
+    from framework.registry import tool_registry
+
+    assert tool_registry.get_tool("planning") is not None
+    assert tool_registry.get_tool("reflection") is None
+    assert "planning" in SYSTEM_AGENT_TOOL_DEFAULTS["MainAgent"]
 
 
-def _llm_stream_chunk(content: str) -> SimpleNamespace:
-    return SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=content))])
+def test_selected_planning_tool_includes_update_plan_tool():
+    """Selecting planning also exposes update_plan so the model can revise a draft."""
+    agent = Agent(name="MainAgent", llm_service=None, enable_reflection=False)
+    agent.register_tool(planning.planning._tool)
+    agent.register_tool(plan_update.update_plan._tool)
 
+    tool_names = {
+        definition["function"]["name"] for definition in agent._resolve_selected_tool_definitions(["planning"])
+    }
 
-async def _llm_stream(*pieces: str):
-    for piece in pieces:
-        yield _llm_stream_chunk(piece)
-
-
-def _planning_response_payload(response_format: dict, steps: list[str]) -> str:
-    schema = response_format["json_schema"]["schema"]
-    properties = schema["properties"]
-    return json.dumps(
-        {
-            "plan_uuid": properties["plan_uuid"]["enum"][0],
-            "version": 1,
-            "original_query": properties["original_query"]["enum"][0],
-            "steps": [
-                {"id": f"step_{i + 1}", "content": step, "status": "pending", "order": i}
-                for i, step in enumerate(steps)
-            ],
-        }
-    )
+    assert {"planning", "update_plan"} <= tool_names
 
 
 class _FakeArtifactStore:
@@ -145,62 +120,57 @@ def _install_store(monkeypatch: pytest.MonkeyPatch, store: _FakeArtifactStore) -
         monkeypatch.setattr(ArtifactService, name, getattr(store, name))
 
 
-class _PlanningLLM:
-    def __init__(self, steps: list[str]) -> None:
-        self._steps = steps
-
-    async def create_chat_completion(self, **kwargs):
-        payload = _planning_response_payload(kwargs["response_format"], self._steps)
-        # Split across chunks to exercise the streaming JSON assembler.
-        return _llm_stream(payload[:90], payload[90:200], payload[200:])
-
-
 @pytest.mark.asyncio
 async def test_create_then_update_mutates_a_single_plan(monkeypatch: pytest.MonkeyPatch) -> None:
     conversation_id = "conv-plan-dup"
     store = _FakeArtifactStore()
     _install_store(monkeypatch, store)
-    monkeypatch.setattr(
-        planning.ServiceRegistry,
-        "get",
-        lambda *_a, **_k: _PlanningLLM(["Gather requirements", "Draft outline"]),
-    )
 
-    # 1) User asks for a plan -> exactly one draft_plan artifact is created.
+    # 1) Agent authors a plan -> exactly one draft_plan artifact is created, no LLM call.
     plan_results = [
         item
         async for item in planning.planning(
-            query="Plan a launch",
-            conversation_id=conversation_id,
-            message_id="msg-1",
+            title="Launch plan",
+            steps=["Gather requirements", "Draft outline"],
+            runtime=build_tool_runtime_context(
+                call_id="call_planning",
+                conversation_id=conversation_id,
+                message_id="msg-1",
+            ),
         )
     ]
     tool_result = plan_results[-1]
-    plan_uuid = tool_result["plan_uuid"]
+    [artifact_id] = tool_result["artifact_ids"]
 
+    assert "artifact_id" not in tool_result, "artifact_ids is the only plan reference contract"
+    assert "plan_uuid" not in tool_result, "artifact_ids is the only plan reference contract"
     assert len(store.create_calls) == 1, "asking for a plan must create exactly one artifact"
     assert len(store.artifacts) == 1
-    created = store.artifacts[next(iter(store.artifacts))]
-    created_version = created.content["version"]
-    assert created_version == 1
+    created = store.artifacts[artifact_id]
+    assert created.content["version"] == 1
+    assert created.content["title"] == "Launch plan"
     assert [s["status"] for s in created.content["steps"]] == ["pending", "pending"]
 
-    # 2) User asks to update that plan -> the SAME artifact is mutated, no new plan.
+    # 2) Update that plan by its artifact_id -> the SAME artifact is mutated, no new plan.
     update_results = [
         item
         async for item in plan_update.update_plan(
-            plan_uuid=plan_uuid,
+            artifact_id=artifact_id,
             updates=[{"operation": "complete_step", "step_id": "step_1"}],
-            conversation_id=conversation_id,
-            message_id="msg-2",
+            runtime=build_tool_runtime_context(
+                call_id="call_plan_update",
+                conversation_id=conversation_id,
+                message_id="msg-2",
+            ),
         )
     ]
     updated = update_results[-1]
 
     assert len(store.create_calls) == 1, "updating a plan must NOT create a second artifact"
     assert len(store.artifacts) == 1, "still exactly one plan after the update"
-    assert updated["plan_uuid"] == plan_uuid, "update targets the same plan_uuid"
-    assert updated["artifact_id"] == created.id, "update targets the same artifact id"
+    assert "artifact_id" not in updated, "update result carries only artifact_ids"
+    assert "plan_uuid" not in updated, "update result carries no plan_uuid"
+    assert updated["artifact_ids"] == [artifact_id], "update targets the same artifact id"
     assert updated["version"] == 2, "the single plan's version is bumped in place"
     step_status = {s["id"]: s["status"] for s in updated["steps"]}
     assert step_status == {"step_1": "completed", "step_2": "pending"}

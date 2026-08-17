@@ -8,6 +8,7 @@ set -euo pipefail
 
 DATASET="core_workflows"
 ARTIFACT_DIR="tmp/evals"
+MODEL="${EVAL_MODEL:-}"
 RESULTS="$ARTIFACT_DIR/results_baseline.tsv"
 SCORED="$ARTIFACT_DIR/scored_baseline.tsv"
 HISTORY="$ARTIFACT_DIR/history.tsv"
@@ -20,7 +21,11 @@ echo "=== Capturing Baseline ==="
 echo ""
 
 echo "--- Step 1: Run ---"
-python3 -m scripts.eval.run --dataset "$DATASET" --tag baseline --output "$RESULTS"
+RUN_ARGS=(--dataset "$DATASET" --tag baseline --output "$RESULTS")
+if [ -n "$MODEL" ]; then
+  RUN_ARGS+=(--model "$MODEL")
+fi
+python3 -m scripts.eval.run "${RUN_ARGS[@]}"
 echo ""
 
 echo "--- Step 2: Judge ---"

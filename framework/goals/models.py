@@ -13,14 +13,17 @@ from typing import Annotated, Any, Literal, TypeAlias, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from framework.utils.datetime_utils import utc_now_naive
+
 JsonObject: TypeAlias = Annotated[dict[str, Any], Field(strict=True)]
 StrictPositiveInt: TypeAlias = Annotated[int, Field(strict=True, ge=1)]
 StrictNonNegativeInt: TypeAlias = Annotated[int, Field(strict=True, ge=0)]
+StrictBool: TypeAlias = Annotated[bool, Field(strict=True)]
 
 GoalRunStatus: TypeAlias = Literal["in_progress", "waiting", "blocked", "paused", "completed", "cancelled"]
 GoalCriterionStatus: TypeAlias = Literal["pending", "in_progress", "satisfied", "failed", "skipped"]
 GoalContinuationStatus: TypeAlias = Literal["active", "completed", "cancelled", "failed"]
-GoalContinuationWaitKind: TypeAlias = Literal["delay", "wait_until", "wait_for_any"]
+GoalContinuationWaitKind: TypeAlias = Literal["delay", "wait_until", "wait_for_any", "system_recheck"]
 GoalEventType: TypeAlias = Literal[
     "created",
     "checkpointed",
@@ -29,10 +32,13 @@ GoalEventType: TypeAlias = Literal[
     "reopened",
     "archived",
     "criteria_updated",
+    "details_updated",
+    "journal_updated",
     "continuation_started",
     "continuation_closed",
     "continuation_requested",
     "continuation_ignored",
+    "drift_flagged",
 ]
 GoalActorType: TypeAlias = Literal["user", "agent", "system", "workflow"]
 GoalCheckpointOutcome: TypeAlias = Literal["continue", "ask_user", "wait", "block", "complete", "cancel"]
@@ -45,6 +51,7 @@ GoalEvidenceSourceType: TypeAlias = Literal[
     "user_confirmation",
     "system_check",
 ]
+GoalTurnReviewEvidenceSourceType: TypeAlias = Literal["conversation_part", "tool_result", "workflow_event"]
 
 GOAL_ACTIVE_STATUS_VALUES = ("in_progress", "waiting", "blocked")
 GOAL_OPEN_STATUS_VALUES = (*GOAL_ACTIVE_STATUS_VALUES, "paused")
@@ -78,6 +85,7 @@ OBJECTIVE_MAX_CHARS = 4000
 CRITERION_TITLE_MAX_CHARS = 500
 SUMMARY_MAX_CHARS = 4000
 SHORT_TEXT_MAX_CHARS = 500
+GOAL_JOURNAL_MAX_CHARS = 8000
 
 
 class GoalContractError(ValueError):
@@ -114,6 +122,21 @@ def _validate_optional_canonical_string(
     if value is None:
         return None
     return _validate_canonical_string(value, field_name, max_chars=max_chars)
+
+
+def _validate_future_utc_naive(value: datetime | None, field_name: str) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is not None:
+        raise ValueError(f"{field_name} must be UTC-naive without timezone info")
+    if value <= utc_now_naive():
+        raise ValueError(f"{field_name} must be in the future")
+    return value
+
+
+def _require_attributable_actor(actor_type: GoalActorType, actor_id: str | None) -> None:
+    if actor_type != "system" and actor_id is None:
+        raise ValueError("actor_id is required unless actor_type is system")
 
 
 def _json_object(value: Mapping[str, Any], field_name: str) -> dict[str, Any]:
@@ -165,6 +188,31 @@ class GoalEvidence(_StrictGoalModel):
         return _validate_canonical_string(value, "evidence.source_id", max_chars=SHORT_TEXT_MAX_CHARS)
 
 
+class GoalTurnReviewEvidence(_StrictGoalModel):
+    """One persisted source cited by an advisory goal review."""
+
+    source_type: GoalTurnReviewEvidenceSourceType
+    source_id: str = Field(min_length=1, max_length=255)
+
+    @field_validator("source_id")
+    @classmethod
+    def _validate_source_id(cls, value: str) -> str:
+        return _validate_canonical_string(value, "review_evidence.source_id", max_chars=255)
+
+
+class GoalTurnReviewFinding(_StrictGoalModel):
+    """A validated advisory finding persisted with a drift flag."""
+
+    inconsistency: str = Field(min_length=1, max_length=1000)
+    recommendation: str = Field(min_length=1, max_length=1000)
+    evidence: list[GoalTurnReviewEvidence] = Field(min_length=1, max_length=5)
+
+    @field_validator("inconsistency", "recommendation")
+    @classmethod
+    def _validate_text(cls, value: str, info: Any) -> str:
+        return _validate_canonical_string(value, info.field_name, max_chars=1000)
+
+
 class GoalCriterionDraft(_StrictGoalModel):
     """Criterion supplied when a goal is created."""
 
@@ -211,6 +259,9 @@ class GoalCreate(_StrictGoalModel):
     conversation_id: str = Field(min_length=1, max_length=255)
     objective: str = Field(min_length=1, max_length=OBJECTIVE_MAX_CHARS)
     created_by_user_id: str | None = Field(default=None, max_length=255)
+    actor_type: GoalActorType
+    actor_id: str | None = Field(max_length=255)
+    deadline_at: datetime | None = None
     criteria: list[GoalCriterionDraft] = Field(default_factory=list, max_length=50)
     metadata: JsonObject = Field(default_factory=dict)
 
@@ -224,10 +275,67 @@ class GoalCreate(_StrictGoalModel):
     def _validate_objective(cls, value: str) -> str:
         return _validate_canonical_string(value, "objective", max_chars=OBJECTIVE_MAX_CHARS)
 
-    @field_validator("created_by_user_id")
+    @field_validator("created_by_user_id", "actor_id")
     @classmethod
-    def _validate_created_by_user_id(cls, value: str | None) -> str | None:
-        return _validate_optional_canonical_string(value, "created_by_user_id", max_chars=255)
+    def _validate_optional_ids(cls, value: str | None, info) -> str | None:
+        return _validate_optional_canonical_string(value, info.field_name, max_chars=255)
+
+    @field_validator("deadline_at")
+    @classmethod
+    def _validate_deadline_at(cls, value: datetime | None) -> datetime | None:
+        return _validate_future_utc_naive(value, "deadline_at")
+
+    @model_validator(mode="after")
+    def _require_attributable_actor(self) -> GoalCreate:
+        _require_attributable_actor(self.actor_type, self.actor_id)
+        return self
+
+
+class GoalDetailsUpdate(_StrictGoalModel):
+    """Update the goal definition without changing lifecycle status."""
+
+    expected_version: StrictPositiveInt
+    actor_type: GoalActorType
+    actor_id: str | None = Field(default=None, max_length=255)
+    summary: str = Field(min_length=1, max_length=SUMMARY_MAX_CHARS)
+    objective: str | None = Field(default=None, min_length=1, max_length=OBJECTIVE_MAX_CHARS)
+    deadline_at: datetime | None = None
+    clear_deadline: StrictBool = False
+    metadata: JsonObject = Field(default_factory=dict)
+    idempotency_key: str | None = Field(default=None, max_length=255)
+
+    @field_validator("actor_id")
+    @classmethod
+    def _validate_actor_id(cls, value: str | None) -> str | None:
+        return _validate_optional_canonical_string(value, "actor_id", max_chars=255)
+
+    @field_validator("summary")
+    @classmethod
+    def _validate_summary(cls, value: str) -> str:
+        return _validate_canonical_string(value, "summary", max_chars=SUMMARY_MAX_CHARS)
+
+    @field_validator("objective")
+    @classmethod
+    def _validate_objective(cls, value: str | None) -> str | None:
+        return _validate_optional_canonical_string(value, "objective", max_chars=OBJECTIVE_MAX_CHARS)
+
+    @field_validator("deadline_at")
+    @classmethod
+    def _validate_deadline_at(cls, value: datetime | None) -> datetime | None:
+        return _validate_future_utc_naive(value, "deadline_at")
+
+    @field_validator("idempotency_key")
+    @classmethod
+    def _validate_idempotency_key(cls, value: str | None) -> str | None:
+        return _validate_optional_canonical_string(value, "idempotency_key", max_chars=255)
+
+    @model_validator(mode="after")
+    def _validate_meaningful_update(self) -> GoalDetailsUpdate:
+        if self.deadline_at is not None and self.clear_deadline:
+            raise ValueError("deadline_at and clear_deadline cannot both be set")
+        if self.objective is None and self.deadline_at is None and not self.clear_deadline and not self.metadata:
+            raise ValueError("goal details update must include objective, deadline_at, clear_deadline, or metadata")
+        return self
 
 
 class GoalCheckpoint(_StrictGoalModel):
@@ -239,6 +347,7 @@ class GoalCheckpoint(_StrictGoalModel):
     actor_id: str | None = Field(default=None, max_length=255)
     status_message: str | None = Field(default=None, max_length=SUMMARY_MAX_CHARS)
     summary: str | None = Field(default=None, max_length=SUMMARY_MAX_CHARS)
+    expected_fire_at: datetime | None = None
     criterion_updates: list[GoalCriterionUpdate] = Field(default_factory=list, max_length=50)
     evidence: list[GoalEvidence] = Field(default_factory=list, max_length=20)
     source_event_id: str | None = Field(default=None, max_length=255)
@@ -289,7 +398,7 @@ class GoalCheckpoint(_StrictGoalModel):
 
 
 class GoalContinuationRequest(_StrictGoalModel):
-    """Durable callback request for a goal continuation."""
+    """Durable wake request for a goal wait."""
 
     actor_type: GoalActorType = "workflow"
     actor_id: str | None = Field(default=None, max_length=255)
@@ -320,10 +429,12 @@ class GoalContinuationRequest(_StrictGoalModel):
 
 
 class GoalContinuationCreate(_StrictGoalModel):
-    """Input contract for a durable external workflow continuation."""
+    """Input contract for a durable goal wait."""
 
     goal_id: str = Field(max_length=255)
     summary: str = Field(min_length=1, max_length=SUMMARY_MAX_CHARS)
+    actor_type: GoalActorType
+    actor_id: str | None = Field(max_length=255)
     workflow_id: str | None = Field(default=None, max_length=255)
     workflow_run_id: str | None = Field(default=None, max_length=255)
     wait_kind: GoalContinuationWaitKind | None = None
@@ -343,7 +454,7 @@ class GoalContinuationCreate(_StrictGoalModel):
     def _validate_summary(cls, value: str) -> str:
         return _validate_canonical_string(value, "continuation.summary", max_chars=SUMMARY_MAX_CHARS)
 
-    @field_validator("workflow_id", "workflow_run_id")
+    @field_validator("actor_id", "workflow_id", "workflow_run_id")
     @classmethod
     def _validate_optional_ids(cls, value: str | None, info) -> str | None:
         return _validate_optional_canonical_string(value, info.field_name, max_chars=255)
@@ -352,6 +463,11 @@ class GoalContinuationCreate(_StrictGoalModel):
     @classmethod
     def _validate_idempotency_key(cls, value: str) -> str:
         return _validate_canonical_string(value, "idempotency_key", max_chars=255)
+
+    @model_validator(mode="after")
+    def _require_attributable_actor(self) -> GoalContinuationCreate:
+        _require_attributable_actor(self.actor_type, self.actor_id)
+        return self
 
 
 class GoalRunData(_StrictGoalModel):
@@ -365,6 +481,7 @@ class GoalRunData(_StrictGoalModel):
     created_by_user_id: str | None = None
     current_summary: str | None = None
     current_status_message: str | None = None
+    deadline_at: datetime | None = None
     extra_metadata: JsonObject = Field(default_factory=dict)
     created_at: datetime
     updated_at: datetime
@@ -410,7 +527,7 @@ class GoalEventData(_StrictGoalModel):
 
 
 class GoalContinuationData(_StrictGoalModel):
-    """Persisted external workflow continuation row."""
+    """Persisted goal wait row."""
 
     id: str
     goal_id: str
@@ -456,7 +573,7 @@ def validate_goal_transition(from_status: GoalRunStatus, to_status: GoalRunStatu
         raise GoalContractError(f"Unsupported goal status: {to_status}")
     if from_status in GOAL_TERMINAL_STATUSES:
         raise GoalContractError("Terminal goals cannot be checkpointed")
-    if from_status == "paused":
+    if from_status == "paused" and to_status != "cancelled":
         raise GoalContractError("Paused goals must be resumed before checkpointing")
 
 
@@ -464,10 +581,15 @@ def validate_completed_checkpoint(criteria: Iterable[GoalCriterionData], checkpo
     """Reject completion that lacks evidence or contradicts open criteria."""
     if goal_status_for_checkpoint(checkpoint) != "completed":
         return
+    future_statuses = {criterion.id: criterion.status for criterion in criteria}
+    if not future_statuses:
+        raise GoalContractError(
+            "This goal has no success criteria. Define what done means with update_goal_criteria "
+            "(or confirm criteria with the user), then complete with evidence per criterion."
+        )
     if not checkpoint.evidence and not any(update.evidence for update in checkpoint.criterion_updates):
         raise GoalContractError("completed checkpoints require completion-grade evidence")
 
-    future_statuses = {criterion.id: criterion.status for criterion in criteria}
     for update in checkpoint.criterion_updates:
         if update.status is not None:
             future_statuses[update.criterion_id] = update.status

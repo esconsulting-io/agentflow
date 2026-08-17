@@ -14,6 +14,7 @@ from app.slack_turn_handler import (
     _replace_assistant_context_refs,
 )
 from config.settings import MAIN_AGENT_NAME
+from framework.identity.principal import PrincipalRef
 from framework.slack.events import SlackAssistantContext, normalize_slack_event
 from framework.slack.interactive import (
     INTERRUPTED_NOTICE_TEXT,
@@ -27,9 +28,18 @@ from framework.slack.stream_sink import SlackStreamError
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only, pytest.mark.asyncio]
 
+_CANONICAL_ALICE_ID = PrincipalRef(
+    provider="auth0",
+    issuer="https://tenant.auth0.test",
+    subject="auth0|alice",
+    kind="human",
+).user_id
+
 
 @pytest.fixture(autouse=True)
 def _default_agent_resolver(monkeypatch) -> None:
+    monkeypatch.setattr("app.slack_turn_handler.settings.AUTH0_ISSUER", "https://tenant.auth0.test/")
+
     async def resolve_agent(agent_ref: str) -> str | None:
         assert agent_ref == MAIN_AGENT_NAME
         return "agent-db-main"
@@ -272,10 +282,10 @@ async def test_slack_turn_handler_reuses_thread_binding_and_grants_user_access(m
     assert captured["grant"] == {
         "conversation_id": "conv-slack-thread",
         "grantee_type": "user",
-        "grantee_id": "auth0|alice",
+        "grantee_id": _CANONICAL_ALICE_ID,
         "access_level": "editor",
         "grant_source": "slack_thread",
-        "granted_by_user_id": "auth0|alice",
+        "granted_by_user_id": _CANONICAL_ALICE_ID,
     }
     assert captured["bridge_init"]["agent_ref"] == "agent-db-main"
     assert captured["conversation_id"] == "conv-slack-thread"
@@ -889,7 +899,7 @@ async def test_slack_turn_handler_claims_thread_binding_before_first_turn(monkey
 
     assert captured["conversation_id"] == "conv-new"
     assert captured["conversation"] == {
-        "owner_user_id": "auth0|alice",
+        "owner_user_id": _CANONICAL_ALICE_ID,
         "origin_type": "slack_thread",
         "origin_id": turn.origin_id,
         "title": "Slack D123",
@@ -904,7 +914,7 @@ async def test_slack_turn_handler_claims_thread_binding_before_first_turn(monkey
         "slack_thread_ts": "1737678000.123456",
         "conversation_id": "conv-new",
         "created_by_slack_user_id": "U123",
-        "created_by_user_id": "auth0|alice",
+        "created_by_user_id": _CANONICAL_ALICE_ID,
         "extra_metadata": {"origin_id": turn.origin_id, "route": "message.im"},
     }
     assert captured["grant"]["conversation_id"] == "conv-new"

@@ -1,4 +1,4 @@
-"""Tool for producing inline podcast episode artifacts with xAI TTS."""
+"""Tool for producing durable podcast episode artifacts with xAI TTS."""
 
 from __future__ import annotations
 
@@ -10,15 +10,23 @@ import math
 import os
 import re
 import shutil
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any
 import warnings
 
 import httpx
 from pydantic import Field
 
+from artifacts.podcast_episode.progress import PODCAST_EPISODE_PROGRESS_UPDATES as _PODCAST_EPISODE_PROGRESS_UPDATES
 from config.settings import LLM_LONG_TOOL_REQUEST_TIMEOUT
-from framework import tool
-from framework.artifacts.progress import artifact_progress_payload, artifact_progress_state
+from framework import ToolRuntimeContext, tool
+from framework.artifacts.progress import (
+    advance_artifact_progress,
+    mark_artifact_cancelled,
+    require_artifact_progress_payload,
+    require_artifact_progress_state,
+    truncate_artifact_text,
+    validate_artifact_text_limit,
+)
 from framework.attachments import ingest_bytes
 from framework.context.tool_context import get_agent_id, get_tenant_id, get_user_id
 from framework.exceptions import ToolError
@@ -122,68 +130,6 @@ _SCRIPT_SCHEMA = strict_json_schema(
 )
 
 
-def _progress_state(index: int, fallback_phase: str, fallback_status: str) -> dict[str, str]:
-    state = artifact_progress_state(_ARTIFACT_TYPE, index=index)
-    if state:
-        return state
-    return {"progress_phase": fallback_phase, "status_label": fallback_status}
-
-
-def _progress_payload(
-    artifact_id: str,
-    index: int,
-    fallback_phase: str,
-    fallback_status: str,
-    **extra: Any,
-) -> dict[str, Any]:
-    payload = artifact_progress_payload(artifact_id, _ARTIFACT_TYPE, index=index)
-    if payload:
-        payload.update(extra)
-        return payload
-    return {
-        "type": "artifact_progress",
-        "artifact_id": artifact_id,
-        "artifact_type": _ARTIFACT_TYPE,
-        "phase": fallback_phase,
-        "status": fallback_status,
-        "status_label": fallback_status,
-        **extra,
-    }
-
-
-async def _advance_progress(
-    artifact_id: str,
-    index: int,
-    fallback_phase: str,
-    fallback_status: str,
-    **extra: Any,
-) -> dict[str, Any]:
-    await ArtifactService.update_artifact_state(
-        artifact_id,
-        {
-            "stream_status": "executing",
-            **_progress_state(index, fallback_phase, fallback_status),
-        },
-    )
-    return _progress_payload(artifact_id, index, fallback_phase, fallback_status, **extra)
-
-
-async def _mark_cancelled(artifact_id: str) -> None:
-    await ArtifactService.update_artifact_state(
-        artifact_id,
-        {"stream_status": "cancelled", "status_label": "Cancelled", "progress_phase": None},
-    )
-
-
-def _truncate(value: str | None, limit: int) -> str:
-    if not isinstance(value, str):
-        return ""
-    text = value.strip()
-    if len(text) <= limit:
-        return text
-    return text[:limit] + "\n\n[truncated]"
-
-
 def _duration_minutes(value: float | int | None) -> float:
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise ToolError("duration_minutes must be a number between 2 and 10.", tool_name=_TOOL_NAME)
@@ -271,12 +217,20 @@ def _script_prompt(
     style_instruction: str | None,
 ) -> str:
     target_words = int(duration_minutes * 135)
-    safe_brief = _truncate(brief, _BRIEF_CHAR_LIMIT)
-    safe_title = _truncate(title, _TITLE_CHAR_LIMIT)
-    safe_style = _truncate(style_instruction, _STYLE_INSTRUCTION_CHAR_LIMIT)
+    # truncate_artifact_text includes its marker inside each cap, so these
+    # prompt fragments never exceed their declared character limits.
+    validate_artifact_text_limit(_BRIEF_CHAR_LIMIT, owner_label="podcast_episode._BRIEF_CHAR_LIMIT")
+    validate_artifact_text_limit(_TITLE_CHAR_LIMIT, owner_label="podcast_episode._TITLE_CHAR_LIMIT")
+    validate_artifact_text_limit(
+        _STYLE_INSTRUCTION_CHAR_LIMIT,
+        owner_label="podcast_episode._STYLE_INSTRUCTION_CHAR_LIMIT",
+    )
+    safe_brief = truncate_artifact_text(brief, _BRIEF_CHAR_LIMIT)
+    safe_title = truncate_artifact_text(title, _TITLE_CHAR_LIMIT)
+    safe_style = truncate_artifact_text(style_instruction, _STYLE_INSTRUCTION_CHAR_LIMIT)
     title_line = f"\nRequested title: {safe_title}" if safe_title else ""
     style_line = f"\nStyle instruction: {safe_style}" if safe_style else ""
-    return f"""Write a concise two-host podcast episode script for a generated Syncly audio artifact.
+    return f"""Write a concise two-host podcast episode script for a generated AgentFlow audio artifact.
 
 Return strict JSON with:
 - title: short episode title
@@ -437,7 +391,7 @@ async def _generate_script(
     effective_script_model = resolved_model.model
     prompt = _script_prompt(
         brief=brief,
-        source_context=_truncate(source_context, _SOURCE_CONTEXT_LIMIT),
+        source_context=truncate_artifact_text(source_context, _SOURCE_CONTEXT_LIMIT),
         title=title,
         duration_minutes=duration_minutes,
         style_instruction=style_instruction,
@@ -460,7 +414,6 @@ async def _generate_script(
             stream=False,
             reasoning_effort=reasoning_effort,
             tenant_id=get_tenant_id(),
-            model_use_case="tool",
             allow_model_policy_fallback=False,
             request_timeout=LLM_LONG_TOOL_REQUEST_TIMEOUT,
         )
@@ -609,11 +562,10 @@ def _stitch_mp3_segments(chunks: list[bytes]) -> tuple[bytes, float]:
 
 
 @tool(
-    agent=["MainAgent"],
     name=_TOOL_NAME,
     label="Create Podcast Episode",
     description=(
-        "Create a durable inline podcast episode artifact with generated MP3 audio and a transcript. "
+        "Create a durable podcast episode artifact with generated MP3 audio and a transcript, then return its ID. "
         "Use for short briefing, explainer, recap, or narrative audio up to 10 minutes."
     ),
     tags=["artifact", "audio", "podcast", "tts"],
@@ -631,8 +583,8 @@ async def create_podcast_episode(
     voice_a_id: XAITTSVoiceId | None = None,
     voice_b_id: XAITTSVoiceId | None = None,
     language: LanguageCode = _DEFAULT_LANGUAGE,
-    format: Literal["two_host_dialogue"] = "two_host_dialogue",
-    **kwargs: Any,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> AsyncGenerator[Any, None]:
     """
     Create a podcast episode artifact.
@@ -645,20 +597,15 @@ async def create_podcast_episode(
         style_instruction: Optional tone or format direction.
         script_model: Optional supported model id for script writing. Defaults
             to xai/grok-4.3 and may be remapped by tenant policy only when omitted.
-        voice_a_id: Optional xAI voice id for host A. Built-ins: eve, ara, rex, sal, leo.
-            Valid 8-character custom voice ids are also accepted.
-        voice_b_id: Optional xAI voice id for host B. Built-ins: eve, ara, rex, sal, leo.
-            Valid 8-character custom voice ids are also accepted.
+        voice_a_id: Host A xAI voice id; built-in enum values or an 8-character custom id.
+        voice_b_id: Host B xAI voice id; built-in enum values or an 8-character custom id.
         language: BCP-47 language code for xAI TTS.
-        format: Reserved for future formats. V1 supports two_host_dialogue.
     """
-    if format != "two_host_dialogue":
-        raise ToolError("Only format='two_host_dialogue' is supported for podcast episodes.", tool_name=_TOOL_NAME)
     if not isinstance(brief, str) or not brief.strip():
         raise ToolError("brief is required.", tool_name=_TOOL_NAME)
 
-    conversation_id = kwargs.get("conversation_id")
-    message_id = kwargs.get("message_id")
+    conversation_id = runtime.conversation.conversation_id
+    message_id = runtime.conversation.message_id
     if not conversation_id or not message_id:
         raise ToolError(f"{_TOOL_NAME} requires conversation_id and message_id.", tool_name=_TOOL_NAME)
 
@@ -714,14 +661,25 @@ async def create_podcast_episode(
         created_by_part_id=message_id,
         state={
             "stream_status": "in_progress",
-            **_progress_state(0, "script", "Writing the episode script..."),
+            **require_artifact_progress_state(
+                _ARTIFACT_TYPE,
+                index=0,
+                progress_updates=_PODCAST_EPISODE_PROGRESS_UPDATES,
+                owner_label=_TOOL_NAME,
+            ),
         },
         validate_content=False,
     )
     artifact_id = artifact.id
 
     try:
-        yield _progress_payload(artifact_id, 0, "script", "Writing the episode script...")
+        yield require_artifact_progress_payload(
+            artifact_id,
+            _ARTIFACT_TYPE,
+            index=0,
+            progress_updates=_PODCAST_EPISODE_PROGRESS_UPDATES,
+            owner_label=_TOOL_NAME,
+        )
         content = await _generate_script(
             brief=brief,
             source_context=source_context,
@@ -732,25 +690,39 @@ async def create_podcast_episode(
             allow_model_policy_fallback=not explicit_script_model,
             voice_a_id=host_a_voice,
             voice_b_id=host_b_voice,
-            reasoning_effort=kwargs.get("reasoning_effort"),
+            reasoning_effort=None,
         )
-        await ArtifactService.update_artifact_content(artifact_id, content, message_id)
+        scripted_artifact = await ArtifactService.update_artifact_content(artifact_id, content, message_id)
+        if scripted_artifact is None:
+            raise RuntimeError(f"Artifact {artifact_id} disappeared before its script was saved")
         content_before_audio = dict(content)
 
-        yield await _advance_progress(
+        yield await advance_artifact_progress(
             artifact_id,
+            _ARTIFACT_TYPE,
             1,
-            "voiceover",
-            "Recording the voiceover...",
-            segment_count=len(content["script"]),
+            progress_updates=_PODCAST_EPISODE_PROGRESS_UPDATES,
+            owner_label=_TOOL_NAME,
         )
         api_key = await _resolve_xai_api_key(tenant)
         chunks = await _synthesize_segments(content, api_key=api_key, language=language_code)
 
-        yield await _advance_progress(artifact_id, 2, "stitching", "Stitching the audio...")
+        yield await advance_artifact_progress(
+            artifact_id,
+            _ARTIFACT_TYPE,
+            2,
+            progress_updates=_PODCAST_EPISODE_PROGRESS_UPDATES,
+            owner_label=_TOOL_NAME,
+        )
         audio_bytes, duration_seconds = await asyncio.to_thread(_stitch_mp3_segments, chunks)
 
-        yield await _advance_progress(artifact_id, 3, "saving", "Saving the MP3...")
+        yield await advance_artifact_progress(
+            artifact_id,
+            _ARTIFACT_TYPE,
+            3,
+            progress_updates=_PODCAST_EPISODE_PROGRESS_UPDATES,
+            owner_label=_TOOL_NAME,
+        )
         filename = f"{_slugify(content['title'])}.mp3"
         result = await ingest_bytes(
             content_bytes=audio_bytes,
@@ -772,25 +744,29 @@ async def create_podcast_episode(
             "size_bytes": result["size"],
         }
         content = {**content, **audio_content_delta}
-        await ArtifactService.merge_artifact_content(
+        merged_artifact = await ArtifactService.merge_artifact_content(
             artifact_id,
             audio_content_delta,
             message_id,
             base_content=content_before_audio,
         )
-        yield await _advance_progress(
+        if merged_artifact is None:
+            raise RuntimeError(f"Artifact {artifact_id} disappeared before audio was saved")
+        yield await advance_artifact_progress(
             artifact_id,
+            _ARTIFACT_TYPE,
             4,
-            "ready",
-            "Podcast episode ready.",
-            duration_seconds=duration_seconds,
+            progress_updates=_PODCAST_EPISODE_PROGRESS_UPDATES,
+            owner_label=_TOOL_NAME,
         )
-        await ArtifactService.update_artifact_state(
+        completed_artifact = await ArtifactService.update_artifact_state(
             artifact_id,
             {"stream_status": "complete", "status_label": None, "progress_phase": None},
         )
+        if completed_artifact is None:
+            raise RuntimeError(f"Artifact {artifact_id} disappeared while marking it complete")
     except (asyncio.CancelledError, GeneratorExit):
-        await _mark_cancelled(artifact_id)
+        await mark_artifact_cancelled(artifact_id)
         raise
     except Exception as exc:
         safe_error = redact_text(str(exc))
@@ -799,16 +775,22 @@ async def create_podcast_episode(
             event="podcast_episode.creation_failed",
             data={"artifact_id": artifact_id, "error": safe_error},
         )
-        await ArtifactService.update_artifact_state(
-            artifact_id,
-            {"stream_status": "error", "status_label": safe_error[:160]},
-        )
+        try:
+            await ArtifactService.update_artifact_state(
+                artifact_id,
+                {"stream_status": "error", "status_label": "Podcast generation failed"},
+            )
+        except Exception as cleanup_error:  # noqa: BLE001 - preserve the creation failure
+            logger.warning(
+                "Failed to mark incomplete podcast artifact as errored",
+                event="podcast_episode.cleanup_failed",
+                data={"artifact_id": artifact_id, "error": redact_text(str(cleanup_error))},
+            )
         raise
 
     yield {
         "type": "podcast_episode_result",
-        "artifact_id": artifact_id,
-        "artifact_type": _ARTIFACT_TYPE,
+        "artifact_ids": [artifact_id],
         "title": content["title"],
         "audio_file_id": content["audio_file_id"],
         "duration_seconds": content["duration_seconds"],

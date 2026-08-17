@@ -18,7 +18,10 @@ pytestmark = [pytest.mark.unit]
 
 def _schema_branch(schema: dict, field_name: str, schema_type: str) -> dict:
     field = schema["properties"][field_name]
-    if field.get("type") == schema_type:
+    declared = field.get("type")
+    # Optional fields are emitted as ``type: [X, "null"]`` after schema
+    # compaction; the constraints stay on the same object.
+    if declared == schema_type or (isinstance(declared, list) and schema_type in declared):
         return field
     for branch in field.get("anyOf", []):
         if isinstance(branch, dict) and branch.get("type") == schema_type:
@@ -37,6 +40,16 @@ def test_calculator_schema_and_approval_are_side_effect_free() -> None:
 @pytest.mark.asyncio
 async def test_calculator_sqrt_does_not_require_dummy_operand() -> None:
     assert await calculator.calculator(9, operator="sqrt") == "Result: 3"
+
+
+@pytest.mark.asyncio
+async def test_calculator_missing_second_operand_fails_before_division_by_zero() -> None:
+    with pytest.raises(ToolError) as exc_info:
+        await calculator.calculator(1, operator="/")
+
+    error = exc_info.value
+    assert error.error_type == "VALIDATION_ERROR"
+    assert error.message == "number2 is required for +, -, *, /, and ^ operations"
 
 
 def test_file_tool_schemas_expose_bounds_and_write_requires_approval() -> None:
@@ -60,12 +73,29 @@ def test_file_tool_schemas_expose_bounds_and_write_requires_approval() -> None:
     assert read_schema["properties"]["path"]["maxLength"] == file_operations.MAX_FILE_PATH_CHARS
     assert read_schema["properties"]["max_lines"]["maximum"] == file_operations.MAX_FILE_MAX_LINES
 
+    kb_read_schema = file_operations.read_kb_document.get().input_schema_openai
+    assert kb_read_schema["required"] == ["source"]
+    assert "path" not in kb_read_schema["properties"]
+    assert kb_read_schema["properties"]["source"]["maxLength"] == file_operations.MAX_FILE_PATH_CHARS
+
     search_schema = file_operations.search_attachments.get().input_schema_openai
     assert search_schema["properties"]["limit"]["maximum"] == file_operations.MAX_ATTACHMENT_SEARCH_LIMIT
     assert search_schema["properties"]["query"]["maxLength"] == file_operations.MAX_ATTACHMENT_SEARCH_CHARS
 
     directory_schema = file_operations.list_directory.get().input_schema_openai
     assert "*.yaml" in directory_schema["properties"]["pattern"]["enum"]
+
+
+def test_file_tool_descriptions_preserve_source_ownership() -> None:
+    read_description = file_operations.read_file.get().description.lower()
+    search_description = file_operations.search_attachments.get().description.lower()
+    directory_description = file_operations.list_directory.get().description.lower()
+
+    assert "uuid" in read_description
+    assert "not the filename" in read_description
+    assert "file_id" in search_description
+    assert "uuid" in search_description
+    assert "search_attachments" in directory_description
 
 
 @pytest.mark.asyncio
@@ -93,32 +123,16 @@ async def test_file_tools_reject_padded_structured_inputs() -> None:
         await file_operations.edit_file(" notes.txt ", "hello", "hi")
     with pytest.raises(ToolError, match="query must not have surrounding whitespace"):
         await file_operations.search_attachments(query=" sales ")
-    with pytest.raises(ToolError, match="conversation_id must not have surrounding whitespace"):
-        await file_operations.search_attachments(conversation_id=" conv-123 ")
-
-
-@pytest.mark.asyncio
-async def test_kb_s3_size_guard_rejects_oversized_object_before_download() -> None:
-    class FakeS3:
-        async def get_file_metadata(self, _s3_key: str) -> dict:
-            return {"size": file_operations.MAX_KB_DOCUMENT_BYTES + 1}
-
-    with pytest.raises(ToolError, match="too large"):
-        await file_operations._ensure_kb_s3_size_allowed(FakeS3(), "large-object")
+    with pytest.raises(ToolError, match="attachment_conversation_id must not have surrounding whitespace"):
+        await file_operations.search_attachments(attachment_conversation_id=" conv-123 ")
 
 
 def test_location_schema_does_not_offer_ip_mode() -> None:
     schema = location.get_user_location.get().input_schema_openai
 
-    assert schema["properties"]["method"]["enum"] == ["auto", "manual"]
+    assert "method" not in schema["properties"]
     assert _schema_branch(schema, "latitude", "number")["minimum"] == -90
     assert _schema_branch(schema, "longitude", "number")["maximum"] == 180
-
-
-@pytest.mark.asyncio
-async def test_location_rejects_ip_mode_direct_call() -> None:
-    with pytest.raises(ToolError, match="method must be"):
-        await location.get_user_location(method="ip")
 
 
 def test_weather_provider_error_is_redacted_and_bounded() -> None:
@@ -136,6 +150,22 @@ def test_weather_provider_error_is_redacted_and_bounded() -> None:
     assert len(message) < 700
 
 
+def test_weather_provider_payload_error_handles_keyerror_without_args() -> None:
+    with pytest.raises(ToolError) as exc_info:
+        weather._raise_provider_payload_error(KeyError(), tool_name="get_current_weather", location="Boston")
+
+    assert exc_info.value.error_type == "PROVIDER_ERROR"
+    assert "(missing field)" in exc_info.value.message
+
+
+def test_weather_tools_share_default_units() -> None:
+    current_schema = weather.get_current_weather.get().input_schema_openai
+    forecast_schema = weather.get_weather_forecast.get().input_schema_openai
+
+    assert current_schema["properties"]["units"]["default"] == "imperial"
+    assert forecast_schema["properties"]["units"]["default"] == "imperial"
+
+
 @pytest.mark.asyncio
 async def test_weather_rejects_padded_location_before_provider(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fail_resolve_external_api_key(_provider: str) -> str:
@@ -145,6 +175,91 @@ async def test_weather_rejects_padded_location_before_provider(monkeypatch: pyte
 
     with pytest.raises(ToolError, match="location must not have surrounding whitespace"):
         await weather.get_current_weather(" Boston, Massachusetts ")
+
+
+class _WeatherResponse:
+    status_code = 200
+    text = "{}"
+
+    def __init__(self, data: dict) -> None:
+        self._data = data
+
+    def json(self) -> dict:
+        return self._data
+
+
+class _WeatherClient:
+    def __init__(self, response: _WeatherResponse, **_kwargs) -> None:
+        self._response = response
+
+    async def __aenter__(self) -> _WeatherClient:
+        return self
+
+    async def __aexit__(self, *_args) -> None:
+        return None
+
+    async def get(self, *_args, **_kwargs) -> _WeatherResponse:
+        return self._response
+
+
+@pytest.mark.parametrize(
+    ("tool_func", "response_payload"),
+    [
+        (
+            weather.get_current_weather,
+            {
+                "name": "Boston",
+                "sys": {"country": "US"},
+                "main": {
+                    "temp": 70,
+                    "feels_like": 70,
+                    "temp_min": 68,
+                    "temp_max": 72,
+                    "humidity": 55,
+                    "pressure": 1010,
+                },
+                "weather": [{"main": "Clouds", "description": "cloudy"}],
+                "wind": None,
+            },
+        ),
+        (
+            weather.get_weather_forecast,
+            {
+                "city": {"name": "Boston", "country": "US"},
+                "list": [
+                    {
+                        "dt": 1_700_000_000,
+                        "weather": [{"main": "Clouds", "description": "cloudy"}],
+                        "wind": {},
+                    }
+                ],
+            },
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_weather_missing_provider_field_raises_tool_error(
+    monkeypatch: pytest.MonkeyPatch,
+    tool_func,
+    response_payload: dict,
+) -> None:
+    async def fake_resolve_external_api_key(_provider: str) -> str:
+        return "openweather-key"
+
+    def fake_async_client(**_kwargs) -> _WeatherClient:
+        return _WeatherClient(_WeatherResponse(response_payload))
+
+    monkeypatch.setattr(weather, "resolve_external_api_key", fake_resolve_external_api_key)
+    monkeypatch.setattr(weather.httpx, "AsyncClient", fake_async_client)
+
+    with pytest.raises(ToolError) as exc_info:
+        await tool_func("Boston, Massachusetts")
+
+    error = exc_info.value
+    assert error.error_type == "PROVIDER_ERROR"
+    assert error.is_retryable is True
+    assert "incomplete response" in error.message
+    assert "'main'" not in error.message
 
 
 def test_youtube_tool_schemas_expose_bounds() -> None:

@@ -22,6 +22,7 @@ import uuid
 
 from config.settings import settings
 from framework.logging.enhanced_logger import get_logger
+from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, validate_terminal_outcome
 from framework.utils.redis_pool import redis_key_segment
 
 logger = get_logger()
@@ -35,6 +36,7 @@ class _ActiveCall:
     user_id: str | None
     generation: str | None = None
     poll_task: asyncio.Task[None] | None = None
+    terminal_outcome: str = TERMINAL_OUTCOME_USER_STOPPED
 
 
 # Global registry of active calls: call_id → _ActiveCall
@@ -51,10 +53,19 @@ _DISTRIBUTED_ACTIVE_KEY_PREFIX = f"agentflow:{_DISTRIBUTED_KEY_NAMESPACE}:active
 
 
 class OperationCancelled(Exception):
-    """Exception raised when an operation is cancelled by user request."""
+    """Exception raised when an operation is cancelled.
 
-    def __init__(self, call_id: str):
+    ``terminal_outcome`` comes from the in-process cancel registry when the
+    caller omits it (guardrail blocks record ``blocked`` via ``cancel_call``).
+    """
+
+    def __init__(self, call_id: str, *, terminal_outcome: str | None = None):
         self.call_id = call_id
+        if terminal_outcome is not None:
+            self.terminal_outcome = terminal_outcome
+        else:
+            active = ACTIVE_CALLS.get(call_id)
+            self.terminal_outcome = active.terminal_outcome if active is not None else TERMINAL_OUTCOME_USER_STOPPED
         super().__init__(f"Operation {call_id} was cancelled")
 
 
@@ -198,24 +209,59 @@ async def _read_distributed_active_call(call_id: str) -> _ActiveCall | None:
     )
 
 
-async def _set_distributed_cancel(call_id: str, generation: str | None = None) -> bool:
+async def _set_distributed_cancel(
+    call_id: str,
+    generation: str | None = None,
+    *,
+    terminal_outcome: str = TERMINAL_OUTCOME_USER_STOPPED,
+) -> bool:
     redis = await _get_redis()
     if redis is None:
         return False
-    await redis.setex(_cancel_key(call_id), _DISTRIBUTED_CANCEL_TTL_SECONDS, generation or "1")
+    validated_outcome = validate_terminal_outcome(terminal_outcome)
+    if validated_outcome is None:
+        raise ValueError("terminal_outcome is required for distributed cancellation")
+    payload = json.dumps(
+        {"generation": generation, "terminal_outcome": validated_outcome},
+        separators=(",", ":"),
+    )
+    await redis.setex(_cancel_key(call_id), _DISTRIBUTED_CANCEL_TTL_SECONDS, payload)
     return True
 
 
-async def _is_distributed_cancelled(call_id: str, generation: str | None = None) -> bool:
+async def _distributed_cancel_outcome(call_id: str, generation: str | None = None) -> str | None:
     redis = await _get_redis()
     if redis is None:
-        return False
+        return None
     raw = await redis.get(_cancel_key(call_id))
     if not raw:
-        return False
-    if generation is None:
-        return True
-    return _decode_redis_text(raw) == generation
+        return None
+
+    raw_text = _decode_redis_text(raw)
+    try:
+        payload = json.loads(raw_text)
+    except json.JSONDecodeError:
+        payload = None
+
+    if isinstance(payload, dict):
+        payload_generation = payload.get("generation")
+        if payload_generation is not None and not isinstance(payload_generation, str):
+            return None
+        if generation is not None and payload_generation != generation:
+            return None
+        raw_outcome = payload.get("terminal_outcome")
+        if not isinstance(raw_outcome, str):
+            return None
+        try:
+            return validate_terminal_outcome(raw_outcome)
+        except ValueError:
+            return None
+
+    # Cancel markers written before the structured payload rollout contain
+    # only the generation. They can remain in Redis for up to 24 hours.
+    if generation is not None and raw_text != generation:
+        return None
+    return TERMINAL_OUTCOME_USER_STOPPED
 
 
 async def _delete_distributed_active_call(call_id: str) -> None:
@@ -250,8 +296,14 @@ async def _scan_distributed_active_calls() -> list[tuple[str, _ActiveCall]]:
 async def _poll_distributed_cancel(call_id: str, token: asyncio.Event, generation: str | None = None) -> None:
     while not token.is_set():
         try:
-            if await _is_distributed_cancelled(call_id, generation):
-                token.set()
+            terminal_outcome = await _distributed_cancel_outcome(call_id, generation)
+            if terminal_outcome is not None:
+                async with _ACTIVE_CALLS_LOCK:
+                    active = ACTIVE_CALLS.get(call_id)
+                    if active is None or active.token is not token or active.generation != generation:
+                        return
+                    active.terminal_outcome = terminal_outcome
+                    token.set()
                 logger.info(f"Distributed cancellation observed for call: {call_id}")
                 return
         except Exception as exc:  # noqa: BLE001 — Redis is optional; local cancellation still works
@@ -355,13 +407,21 @@ async def cancel_call(
     *,
     tenant: str | None = None,
     user_id: str | None = None,
+    terminal_outcome: str = TERMINAL_OUTCOME_USER_STOPPED,
 ) -> bool:
     """Request cancellation of an active call.
 
     If `tenant` or `user_id` are provided, the call is only cancelled when the
     owner recorded at registration matches. Callers acting on behalf of a user
     MUST pass both so they can't cancel calls belonging to others.
+
+    ``terminal_outcome`` is recorded on the local active call so cooperative
+    ``OperationCancelled`` raises carry the correct reason (e.g. ``blocked``).
     """
+    validated_outcome = validate_terminal_outcome(terminal_outcome)
+    if validated_outcome is None:
+        raise ValueError("terminal_outcome is required for cancellation")
+
     async with _ACTIVE_CALLS_LOCK:
         active = ACTIVE_CALLS.get(call_id)
         if active is not None and not _matches_owner(active, tenant, user_id):
@@ -370,6 +430,7 @@ async def cancel_call(
         if active is not None:
             # Flip the token under the lock so a concurrent deregister/register
             # can't swap ACTIVE_CALLS[call_id] between the ownership check and set().
+            active.terminal_outcome = validated_outcome
             active.token.set()
             generation = active.generation
         else:
@@ -388,7 +449,11 @@ async def cancel_call(
             logger.warning(f"Cancellation of {call_id} denied for non-owner")
             return False
         try:
-            delivered = await _set_distributed_cancel(call_id, distributed_active.generation)
+            delivered = await _set_distributed_cancel(
+                call_id,
+                distributed_active.generation,
+                terminal_outcome=validated_outcome,
+            )
         except Exception as exc:  # noqa: BLE001 — remote cancellation has no local fallback
             logger.warning(f"Distributed cancellation delivery failed for {call_id}: {exc}")
             return False
@@ -397,7 +462,7 @@ async def cancel_call(
             return False
     else:
         with contextlib.suppress(Exception):
-            await _set_distributed_cancel(call_id, generation)
+            await _set_distributed_cancel(call_id, generation, terminal_outcome=validated_outcome)
 
     logger.info(f"Cancellation requested for call: {call_id}")
     return True
@@ -415,6 +480,7 @@ async def cancel_all_calls(
     async with _ACTIVE_CALLS_LOCK:
         items = [(cid, active) for cid, active in ACTIVE_CALLS.items() if _matches_owner(active, tenant, user_id)]
         for _, active in items:
+            active.terminal_outcome = TERMINAL_OUTCOME_USER_STOPPED
             active.token.set()
     cancelled_calls = [cid for cid, _ in items]
     local_ids = set(cancelled_calls)
@@ -472,6 +538,47 @@ async def is_call_active(call_id: str) -> bool:
         return False
 
 
+async def _call_activity_state(call_id: str) -> bool | None:
+    """Return active/inactive, or None when distributed visibility is unknown."""
+    async with _ACTIVE_CALLS_LOCK:
+        if call_id in ACTIVE_CALLS:
+            return True
+    try:
+        return await _read_distributed_active_call(call_id) is not None
+    except Exception as exc:  # noqa: BLE001 — unknown state must remain conservative for settlement waits
+        logger.debug(f"Distributed active call lookup failed for {call_id}: {exc}")
+        return None
+
+
+async def wait_for_call_inactive(
+    call_id: str,
+    *,
+    timeout: float,
+    poll_interval: float = 0.05,
+) -> bool:
+    """Wait for local and distributed registries to agree that a call is inactive.
+
+    Returns ``True`` only after a known inactive observation. A transient
+    distributed lookup failure is an unknown state and cannot satisfy the
+    wait. ``False`` means this bounded wait expired; callers may retry.
+    """
+    if isinstance(timeout, bool) or not isinstance(timeout, int | float) or timeout < 0:
+        raise ValueError("timeout must be a non-negative number")
+    if isinstance(poll_interval, bool) or not isinstance(poll_interval, int | float) or poll_interval <= 0:
+        raise ValueError("poll_interval must be a positive number")
+
+    deadline = time.monotonic() + float(timeout)
+    while True:
+        activity = await _call_activity_state(call_id)
+        if activity is False:
+            return True
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        await asyncio.sleep(min(float(poll_interval), remaining))
+
+
 async def is_call_cancelled(call_id: str) -> bool:
     """Check if a call has been cancelled."""
     async with _ACTIVE_CALLS_LOCK:
@@ -481,7 +588,7 @@ async def is_call_cancelled(call_id: str) -> bool:
     if locally_cancelled:
         return True
     try:
-        return await _is_distributed_cancelled(call_id, generation)
+        return await _distributed_cancel_outcome(call_id, generation) is not None
     except Exception as exc:  # noqa: BLE001 — Redis cancellation visibility is best-effort
         logger.debug(f"Distributed cancellation lookup failed for {call_id}: {exc}")
         return False

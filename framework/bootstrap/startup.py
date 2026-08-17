@@ -23,9 +23,6 @@ from config.settings import (
     MAIN_AGENT_NAME,
     NON_PRODUCTION_ENVIRONMENTS,
 )
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.database_registry import DatabaseBackedRegistry
-from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.database.connection import get_database, tenant_context
 from framework.logging.enhanced_logger import get_logger
 from framework.services import ServiceRegistry
@@ -129,20 +126,47 @@ class Application:
 
         # ===== Phase 1: Tenant-agnostic initialization =====
 
+        from framework.extensions import load_configured_extensions
+
+        extension_discovery = load_configured_extensions()
+        loaded_extensions = [
+            f"{loaded.descriptor.id}@{loaded.descriptor.version}" for loaded in extension_discovery.loaded_extensions
+        ]
+        logger.info(
+            f"Loaded {extension_discovery.loaded_count} AgentFlow extensions",
+            data={"extensions": loaded_extensions},
+        )
+
+        # ASGI endpoint imports can initialize prompt discovery before the
+        # lifespan starts. Refresh descriptor-owned roots now that every
+        # configured extension is registered; discovery is idempotent.
+        from framework.prompts.blocks import discover_extension_prompts
+
+        discover_extension_prompts()
+
+        # Extension descriptors must be registered before importing agent
+        # implementations. Agent imports initialize prompt and artifact
+        # discovery, which resolves descriptor-owned content roots.
         from agents import register_agent_implementations
+        from framework.agents.agent_factory import AgentFactory
+        from framework.agents.database_registry import DatabaseBackedRegistry
 
         register_agent_implementations()
 
         registered = AgentFactory.list_implementations()
         logger.info(f"Registered {len(registered)} agent types: {list(registered.keys())}")
 
-        from framework.plugins.loader import load_configured_plugins
-
-        plugin_discovery = load_configured_plugins()
-        logger.info(f"Loaded {plugin_discovery.loaded_count} AgentFlow plugin extension modules")
-
         await self._create_litellm_service()
         await self._load_application_tools()
+
+        # Built-in clients register through import-time decorators while tool
+        # modules load. Apply explicit extension ownership only after those
+        # imports complete so module order cannot silently reclaim a client.
+        from framework.extensions.contributions import extension_contribution_registry
+
+        extension_contribution_registry.apply_client_overrides()
+
+        self._validate_composed_registries(registered)
 
         # Step 3b: Validate every registered content item's agent targeting
         # and emit the one-line startup summary (prompt/artifact/skill counts).
@@ -187,6 +211,45 @@ class Application:
         self._initialized = True
         logger.info("AgentFlow startup completed successfully")
         self._log_startup_summary()
+
+    @staticmethod
+    def _validate_composed_registries(registered_agents: dict[str, type]) -> None:
+        """Validate built-in and customer registrations as one startup composition."""
+        from agents.tool_defaults import validate_system_agent_tool_defaults
+        from config.settings import AGENTFLOW_STRICT_DISCOVERY
+        from framework.artifacts.defaults import load_artifact_defaults
+        from framework.extensions.contributions import extension_contribution_registry
+        from framework.integrations.manifests import validate_integration_manifest_agent_bindings
+        from framework.integrations.probes import validate_integration_probe_bindings
+        from framework.registry import tool_registry
+        from framework.streaming.artifact_parsers import UI_COMPONENT_TAGS, UNBUFFERED_UI_COMPONENT_TAGS
+        from framework.workers.scheduled_job_handlers import get_scheduled_job_specs
+
+        registered_tool_names = {tool.name for tool in tool_registry.list_all_tools()}
+        validate_integration_manifest_agent_bindings(registered_agents.keys())
+        validate_system_agent_tool_defaults(registered_tool_names)
+        extension_contribution_registry.validate_agent_tool_defaults(
+            registered_agent_names=registered_agents,
+            registered_tool_names=registered_tool_names,
+        )
+        extension_contribution_registry.validate_agent_relationship_defaults(
+            registered_agent_names=registered_agents,
+        )
+        extension_contribution_registry.validate_new_agent_tool_recommendations(
+            registered_tool_names=registered_tool_names,
+        )
+        artifact_defaults = load_artifact_defaults(strict=AGENTFLOW_STRICT_DISCOVERY)
+        extension_contribution_registry.validate_agent_artifact_defaults(
+            registered_agent_names=registered_agents,
+            registered_artifact_names={default.name for default in artifact_defaults},
+        )
+        extension_contribution_registry.validate_streaming_tags(
+            reserved_tags={default.name for default in artifact_defaults}
+            | UI_COMPONENT_TAGS
+            | UNBUFFERED_UI_COMPONENT_TAGS,
+        )
+        get_scheduled_job_specs()
+        validate_integration_probe_bindings()
 
     @staticmethod
     def _startup_tenant_names() -> list[str]:
@@ -243,6 +306,8 @@ class Application:
         ``asyncio.create_task(...)``; a leaked tenant here pollutes every
         background loop that asserts a clean baseline between iterations.
         """
+        from framework.agents.registry_errors import AgentRegistryUnavailable
+
         logger.info(f"Pre-warming for startup tenant: {tenant_name}")
 
         try:
@@ -332,12 +397,12 @@ class Application:
         # user-created tools are loaded lazily via TenantToolState.
         try:
             from framework.tools.discovery import (
-                import_internal_capability_modules,
+                import_internal_tool_modules,
                 import_tool_modules,
             )
 
-            # Import core capability tools deterministically first.
-            import_internal_capability_modules(raise_on_failure=AGENTFLOW_STRICT_DISCOVERY)
+            # Import core catalog tools deterministically first.
+            import_internal_tool_modules(raise_on_failure=AGENTFLOW_STRICT_DISCOVERY)
 
             # Best-effort import of the rest of the tools package.
             discovery = import_tool_modules("tools", raise_on_failure=AGENTFLOW_STRICT_DISCOVERY)
@@ -353,6 +418,22 @@ class Application:
                 logger.warning(
                     f"Failed to load {toolkit_discovery.failed_count} ToolKit modules: "
                     f"{toolkit_discovery.failed_modules}"
+                )
+
+            from framework.mentions.defaults import load_mention_definitions
+
+            mention_discovery = load_mention_definitions(strict=AGENTFLOW_STRICT_DISCOVERY)
+            if mention_discovery.loaded_count:
+                logger.info(f"Loaded {mention_discovery.loaded_count} mention content modules")
+            if mention_discovery.failed_count:
+                if AGENTFLOW_STRICT_DISCOVERY:
+                    raise RuntimeError(
+                        f"Failed to load {mention_discovery.failed_count} mention content modules: "
+                        f"{mention_discovery.failed_modules}"
+                    )
+                logger.warning(
+                    f"Failed to load {mention_discovery.failed_count} mention content modules: "
+                    f"{mention_discovery.failed_modules}"
                 )
 
             # Discover context blocks and entity resolvers.

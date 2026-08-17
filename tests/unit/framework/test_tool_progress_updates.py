@@ -8,6 +8,8 @@ from typing import Any
 
 import pytest
 
+from framework.tools.runtime_context import build_tool_runtime_context
+
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 
@@ -18,7 +20,6 @@ async def test_tool_decorator_normalizes_progress_phrases() -> None:
 
     @tool(
         name="_test_tool_phrases",
-        agent="TestAgent",
         progress_updates=(
             ProgressPhrase(phase="a", status="alpha"),
             ("b", "beta"),
@@ -45,7 +46,6 @@ async def test_tool_decorator_rejects_invalid_progress_phrase() -> None:
 
         @tool(
             name="_test_tool_invalid_phrase",
-            agent="TestAgent",
             progress_updates=(("", "empty-phase"),),
         )
         async def _bad() -> str:
@@ -59,7 +59,7 @@ async def test_tool_redecoration_preserves_legacy_retry_resilience(monkeypatch: 
     async def _body() -> str:
         return "ok"
 
-    decorated = tool(name="_test_tool_redecorate_retry_resilience", agent="TestAgent")(_body)
+    decorated = tool(name="_test_tool_redecorate_retry_resilience")(_body)
     tool_instance = decorated.get()
 
     def _raise_retry_config() -> None:
@@ -69,7 +69,6 @@ async def test_tool_redecoration_preserves_legacy_retry_resilience(monkeypatch: 
 
     redecorated = tool(
         name="_test_tool_redecorate_retry_resilience",
-        agent="TestAgent",
         retry_config={"max_retries": 1},
     )(_body)
 
@@ -83,12 +82,11 @@ async def test_tool_redecoration_still_rejects_invalid_progress_phrase() -> None
     async def _body() -> str:
         return "ok"
 
-    tool(name="_test_tool_redecorate_invalid_progress", agent="TestAgent")(_body)
+    tool(name="_test_tool_redecorate_invalid_progress")(_body)
 
     with pytest.raises(ValueError, match="non-empty phase and status"):
         tool(
             name="_test_tool_redecorate_invalid_progress",
-            agent="TestAgent",
             progress_updates=(("", "bad"),),
         )(_body)
 
@@ -201,7 +199,13 @@ async def test_tool_do_emits_declared_progress_events() -> None:
     collected: list[Any] = []
 
     async def _drain() -> None:
-        async for event in tool_instance.run(input="{}", call_id="call-1", stream=True, verbose=True):
+        async for event in tool_instance.run(
+            runtime=build_tool_runtime_context(call_id="call-1"),
+            input="{}",
+            call_id="call-1",
+            stream=True,
+            verbose=True,
+        ):
             collected.append(event)
 
     drain_task = asyncio.create_task(_drain())
@@ -238,7 +242,9 @@ async def test_tool_do_skips_progress_when_no_phrases_declared() -> None:
     )
 
     collected: list[Any] = []
-    async for event in tool_instance.run(input="{}", call_id="call-x", stream=True, verbose=True):
+    async for event in tool_instance.run(
+        runtime=build_tool_runtime_context(call_id="call-x"), input="{}", call_id="call-x", stream=True, verbose=True
+    ):
         collected.append(event)
 
     progress_events = [
@@ -290,7 +296,9 @@ async def test_async_generator_tool_emits_full_progress_rotation() -> None:
     )
 
     collected: list[Any] = []
-    async for event in tool_instance.run(input="{}", call_id="call-1", stream=True, verbose=True):
+    async for event in tool_instance.run(
+        runtime=build_tool_runtime_context(call_id="call-1"), input="{}", call_id="call-1", stream=True, verbose=True
+    ):
         collected.append(event)
 
     progress_events = [
@@ -339,7 +347,9 @@ async def test_external_cancellation_cleans_up_execute_task() -> None:
     )
 
     async def _runner() -> None:
-        async for _event in tool_instance.run(input="{}", call_id="call-cancel", stream=True):
+        async for _event in tool_instance.run(
+            runtime=build_tool_runtime_context(call_id="call-cancel"), input="{}", call_id="call-cancel", stream=True
+        ):
             pass
 
     runner = asyncio.create_task(_runner())
@@ -423,7 +433,12 @@ async def test_concurrent_tool_calls_have_isolated_progress_streams() -> None:
     events_b: list[Any] = []
 
     async def _drain(context: ExecutionContext, sink: list[Any], label: str) -> None:
-        async for event in tool_instance._do(input=f'{{"label": "{label}"}}', context=context):
+        runtime = build_tool_runtime_context(
+            call_id=context.call_id,
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+        )
+        async for event in tool_instance._do(input=f'{{"label": "{label}"}}', context=context, runtime=runtime):
             sink.append(event)
 
     task_a = asyncio.create_task(_drain(context_a, events_a, "call-A"))
@@ -518,7 +533,15 @@ async def test_emitter_task_cancelled_when_tool_body_raises() -> None:
     )
 
     with pytest.raises(RuntimeError, match="boom"):
-        async for _event in tool_instance._do(input="{}", context=context):
+        async for _event in tool_instance._do(
+            input="{}",
+            context=context,
+            runtime=build_tool_runtime_context(
+                call_id=context.call_id,
+                parent_call_id=context.parent_call_id,
+                root_call_id=context.root_call_id,
+            ),
+        ):
             pass
 
     # Allow the cancellation triggered by the ``finally`` block to settle.

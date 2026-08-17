@@ -1,54 +1,27 @@
-import sys
-
 from pydantic import ValidationError
 import pytest
 
 from framework.plugins import (
     AuthPrincipal,
     DuplicatePluginProviderError,
-    PluginModuleLoadError,
     PluginProviderNotFoundError,
     PluginProviderSelection,
     PluginRegistry,
     ScopeOption,
     ScopePath,
     ScopeRef,
-    import_plugin_modules,
-    load_configured_plugins,
-    plugin_registry,
 )
 from framework.plugins.defaults import register_default_providers
 
 pytestmark = pytest.mark.unit
 
 
-def _remove_modules(module_prefix: str) -> None:
-    for name in list(sys.modules):
-        if name == module_prefix or name.startswith(f"{module_prefix}."):
-            sys.modules.pop(name, None)
-
-
-@pytest.fixture(autouse=True)
-def restore_plugin_registry():
-    snapshot = plugin_registry.snapshot()
-    try:
-        yield
-    finally:
-        plugin_registry.restore(snapshot)
-
-
 @pytest.mark.asyncio
 async def test_default_providers_keep_tenant_only_behavior_available():
     registry = PluginRegistry()
+    register_default_providers(registry)
+    registry.validate_provider_selection(PluginProviderSelection())
 
-    result = load_configured_plugins(
-        module_names=[],
-        provider_selection=PluginProviderSelection(),
-        registry=registry,
-        raise_on_failure=True,
-    )
-
-    assert result.loaded_modules == ()
     assert registry.providers_by_kind() == {
         "admin_auth": ("default", "noop"),
         "runtime_auth": ("default", "noop"),
@@ -57,7 +30,7 @@ async def test_default_providers_keep_tenant_only_behavior_available():
         "tenant_mapping": ("default", "noop"),
     }
 
-    principal = AuthPrincipal(provider="agentflow", subject="auth0|user")
+    principal = AuthPrincipal(provider="agentflow", issuer="https://issuer.example", subject="auth0|user")
     scope = ScopeRef(provider="agentflow", scope_type="tenant", scope_id="tenant_a")
 
     assert await registry.get_admin_auth_provider("default").authenticate(token=None) is None
@@ -75,7 +48,6 @@ def test_registry_lists_provider_ids_deterministically_and_rejects_duplicates():
             return None
 
     provider = RuntimeProvider()
-
     registry.register_runtime_auth_provider("beta", provider)
     registry.register_runtime_auth_provider("alpha", RuntimeProvider())
 
@@ -88,76 +60,15 @@ def test_registry_lists_provider_ids_deterministically_and_rejects_duplicates():
 
 def test_missing_configured_provider_error_lists_available_defaults():
     registry = PluginRegistry()
+    register_default_providers(registry)
 
     with pytest.raises(PluginProviderNotFoundError) as exc_info:
-        load_configured_plugins(
-            module_names=[],
-            provider_selection=PluginProviderSelection(runtime_auth_provider="external"),
-            registry=registry,
-            raise_on_failure=True,
-        )
+        registry.validate_provider_selection(PluginProviderSelection(runtime_auth_provider="external"))
 
     assert str(exc_info.value) == (
         "Configured runtime_auth provider 'external' is not registered. "
         "Available runtime_auth providers: default, noop."
     )
-
-
-@pytest.mark.asyncio
-async def test_load_configured_plugin_module_registers_provider(tmp_path, monkeypatch):
-    package_root = tmp_path / "sample_plugin"
-    package_root.mkdir()
-    (package_root / "__init__.py").write_text("", encoding="utf-8")
-    (package_root / "providers.py").write_text(
-        """
-from framework.plugins import AuthPrincipal, register_runtime_auth_provider
-
-
-class SampleRuntimeAuthProvider:
-    async def authenticate(self, *, token, headers=None, metadata=None):
-        return AuthPrincipal(
-            provider="sample",
-            subject=token or "anonymous",
-            user_id="sample-user",
-        )
-
-
-register_runtime_auth_provider("sample", SampleRuntimeAuthProvider())
-""".lstrip(),
-        encoding="utf-8",
-    )
-    monkeypatch.syspath_prepend(str(tmp_path))
-    plugin_registry.clear()
-
-    try:
-        result = load_configured_plugins(
-            module_names=["sample_plugin.providers"],
-            provider_selection=PluginProviderSelection(runtime_auth_provider="sample"),
-            raise_on_failure=True,
-        )
-
-        assert result.loaded_modules == ("sample_plugin.providers",)
-        principal = await plugin_registry.get_runtime_auth_provider("sample").authenticate(token="runtime-subject")
-        assert principal == AuthPrincipal(provider="sample", subject="runtime-subject", user_id="sample-user")
-    finally:
-        _remove_modules("sample_plugin")
-
-
-def test_import_plugin_modules_reports_or_raises_failures(tmp_path, monkeypatch):
-    package_root = tmp_path / "broken_plugin"
-    package_root.mkdir()
-    (package_root / "__init__.py").write_text("", encoding="utf-8")
-    (package_root / "providers.py").write_text("raise RuntimeError('boom')\n", encoding="utf-8")
-    monkeypatch.syspath_prepend(str(tmp_path))
-
-    result = import_plugin_modules(["broken_plugin.providers"], raise_on_failure=False)
-    assert result.loaded_modules == ()
-    assert result.failed_modules == {"broken_plugin.providers": "RuntimeError: boom"}
-
-    with pytest.raises(PluginModuleLoadError, match="broken_plugin.providers: RuntimeError: boom"):
-        import_plugin_modules(["broken_plugin.providers"], raise_on_failure=True)
-
-    _remove_modules("broken_plugin")
 
 
 def test_scope_path_contract_rejects_mixed_providers():

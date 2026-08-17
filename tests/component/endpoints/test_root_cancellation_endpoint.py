@@ -8,12 +8,13 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.endpoints import cancellation
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
-def _test_user() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="auth0|user_123",
+def _test_user() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|user_123"),
         email="user@example.com",
         tenant_name="tenant-a",
         name="Test User",
@@ -114,9 +115,9 @@ def test_cancel_execution_marks_active_child_execution_parts_cancelled():
     assert response.json()["success"] is True
     cancel_call_mock.assert_has_awaits(
         [
-            call("root_call_1", tenant="tenant-a", user_id="auth0|user_123"),
-            call("tool_call_1", tenant="tenant-a", user_id="auth0|user_123"),
-            call("sub_call_1", tenant="tenant-a", user_id="auth0|user_123"),
+            call("root_call_1", tenant="tenant-a", user_id=canonical_test_user_id("auth0|user_123")),
+            call("tool_call_1", tenant="tenant-a", user_id=canonical_test_user_id("auth0|user_123")),
+            call("sub_call_1", tenant="tenant-a", user_id=canonical_test_user_id("auth0|user_123")),
         ]
     )
     mark_cancelled_mock.assert_has_awaits(

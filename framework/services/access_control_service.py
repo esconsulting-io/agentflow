@@ -2,45 +2,64 @@
 Access control service for resource authorization.
 """
 
+from typing import cast
+
 from fastapi import HTTPException, status
 
+from framework.database.base import ConversationGrantAccessLevel, validate_conversation_grant_values
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
 
-async def verify_conversation_access(
-    conversation_id: str,
-    user_id: str | None = None,
-    *,
-    required_access_level: str = "viewer",
-) -> bool:
-    """Verify tenant-local conversation access.
-
-    With ``user_id`` this requires an active grant at ``required_access_level`` or better.
-    Without ``user_id`` this only checks that the conversation row exists.
-    """
+def _validate_conversation_id(conversation_id: str) -> str:
     if not isinstance(conversation_id, str):
         raise ValueError("conversation_id must be a string")
     if not conversation_id:
         raise ValueError("conversation_id is required")
     if conversation_id != conversation_id.strip():
         raise ValueError("conversation_id cannot include leading or trailing whitespace")
+    return conversation_id
+
+
+async def conversation_exists(conversation_id: str) -> bool:
+    """Return whether a tenant-local conversation row exists."""
+    validated_conversation_id = _validate_conversation_id(conversation_id)
+
+    db = await get_database()
+    return await db.conversation_exists(validated_conversation_id)
+
+
+async def verify_conversation_access(
+    conversation_id: str,
+    user_id: str,
+    *,
+    required_access_level: ConversationGrantAccessLevel = "viewer",
+) -> bool:
+    """Verify that an identified principal has tenant-local conversation access."""
+    validated_conversation_id = _validate_conversation_id(conversation_id)
+    _, validated_user_id, validated_access_level = validate_conversation_grant_values(
+        "user",
+        user_id,
+        required_access_level,
+        allow_owner_grant=True,
+    )
+    access_level = cast(ConversationGrantAccessLevel, validated_access_level)
 
     db = await get_database()
     return await db.verify_conversation_access(
-        conversation_id,
-        user_id,
-        required_access_level=required_access_level,
+        validated_conversation_id,
+        validated_user_id,
+        required_access_level=access_level,
     )
 
 
 async def require_conversation_access(
     conversation_id: str,
-    user_id: str | None = None,
+    user_id: str,
     *,
-    required_access_level: str = "viewer",
+    required_access_level: ConversationGrantAccessLevel = "viewer",
 ) -> None:
     """Require conversation access or raise 404."""
     has_access = await verify_conversation_access(

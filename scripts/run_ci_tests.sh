@@ -25,11 +25,15 @@ if ! "${PYTHON_CMD[@]}" -c "import pytest" >/dev/null 2>&1; then
     PYTHON_CMD=(python)
   fi
 fi
-CI_TEST_MARK_EXPRESSION="${CI_TEST_MARK_EXPRESSION:-not real_api and not flaky and not slow and not very_slow and not live and not component}"
+CI_TEST_MARK_EXPRESSION="${CI_TEST_MARK_EXPRESSION:-not real_api and not flaky and not slow and not very_slow and not live and not performance}"
+CI_TEST_SHARD="${CI_TEST_SHARD:-all}"
+CI_UNIT_SHARD_INDEX="${CI_UNIT_SHARD_INDEX:-0}"
+CI_UNIT_SHARD_TOTAL="${CI_UNIT_SHARD_TOTAL:-2}"
+CI_FAIL_ON_SKIP="${CI_FAIL_ON_SKIP:-1}"
 AWS_EC2_METADATA_DISABLED="${AWS_EC2_METADATA_DISABLED:-true}"
 CI_REPORT_DIR="${CI_REPORT_DIR:-test-reports}"
 
-export AWS_EC2_METADATA_DISABLED
+export AWS_EC2_METADATA_DISABLED CI_FAIL_ON_SKIP CI_TEST_SHARD CI_UNIT_SHARD_INDEX CI_UNIT_SHARD_TOTAL
 mkdir -p "${CI_REPORT_DIR}"
 
 # Shared CI test command used by both GitHub Actions and local agents.
@@ -38,12 +42,10 @@ mkdir -p "${CI_REPORT_DIR}"
 "${PYTHON_CMD[@]}" scripts/check_unconditional_test_skips.py
 
 "${PYTHON_CMD[@]}" -m pytest tests/ \
+  -o "addopts=--strict-markers" \
   -m "${CI_TEST_MARK_EXPRESSION}" \
-  --cov=framework --cov=app --cov=tools \
-  --cov-report=term-missing \
-  --cov-report=xml:"${CI_REPORT_DIR}/coverage.xml" \
+  -p scripts.ci_test_sharding \
   --junitxml="${CI_REPORT_DIR}/pytest-junit.xml" \
-  --cov-fail-under=0 \
   -v --tb=short \
   --timeout=300 \
   "$@"

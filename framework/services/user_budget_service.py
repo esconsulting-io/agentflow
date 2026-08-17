@@ -25,7 +25,7 @@ _MAX_UNFILTERED_USER_BUDGETS = 500
 _cache: OrderedDict[tuple[str, str], tuple[float | None, float]] = OrderedDict()
 
 
-def _normalize_user_id(user_id: str) -> str:
+def _validate_user_id(user_id: str) -> str:
     if not isinstance(user_id, str) or not user_id:
         raise ValueError("user_id must be a non-empty string")
     if user_id != user_id.strip():
@@ -37,7 +37,7 @@ def _tenant_cache_key(user_id: str) -> tuple[str, str]:
     tenant = get_current_tenant()
     if not tenant:
         raise RuntimeError("Tenant ContextVar is not set - cannot resolve user_budget_config cache key")
-    return tenant, _normalize_user_id(user_id)
+    return tenant, _validate_user_id(user_id)
 
 
 def _cache_get(key: tuple[str, str]) -> tuple[bool, float | None]:
@@ -74,11 +74,11 @@ def invalidate_user_budget_cache(user_id: str | None = None, tenant: str | None 
         for key in [key for key in _cache if key[0] == resolved_tenant]:
             _cache.pop(key, None)
         return
-    _cache.pop((resolved_tenant, _normalize_user_id(user_id)), None)
+    _cache.pop((resolved_tenant, _validate_user_id(user_id)), None)
 
 
-async def get_effective_user_monthly_budget(user_id: str) -> float:
-    """Return the cap enforced for ``user_id`` after fallback resolution."""
+async def get_user_monthly_cap(user_id: str) -> float:
+    """Return the resolved monthly cap for ``user_id``."""
     from config.settings import LLM_BUDGET_PER_USER
 
     override = await get_user_monthly_budget(user_id)
@@ -118,15 +118,15 @@ async def list_user_monthly_budgets(
     whole tenant table.
     """
     if user_ids is not None:
-        normalized_ids = list(dict.fromkeys(_normalize_user_id(user_id) for user_id in user_ids))
-        if not normalized_ids:
+        validated_ids = list(dict.fromkeys(_validate_user_id(user_id) for user_id in user_ids))
+        if not validated_ids:
             return {}
     else:
-        normalized_ids = []
+        validated_ids = []
     resolved_limit = max(1, min(limit, _MAX_UNFILTERED_USER_BUDGETS))
     db = await get_database()
     async with db.async_session_factory() as session:
-        if normalized_ids:
+        if validated_ids:
             stmt = sa_text(
                 """
                 SELECT user_id, monthly_budget_usd
@@ -134,7 +134,7 @@ async def list_user_monthly_budgets(
                 WHERE user_id IN :user_ids
                 """
             ).bindparams(bindparam("user_ids", expanding=True))
-            rows = (await session.execute(stmt, {"user_ids": normalized_ids})).mappings().all()
+            rows = (await session.execute(stmt, {"user_ids": validated_ids})).mappings().all()
         else:
             result = await session.execute(
                 sa_text(
@@ -153,21 +153,21 @@ async def list_user_monthly_budgets(
         str(row["user_id"]): float(row["monthly_budget_usd"]) if row["monthly_budget_usd"] is not None else None
         for row in rows
     }
-    if normalized_ids:
-        for user_id in normalized_ids:
+    if validated_ids:
+        for user_id in validated_ids:
             values.setdefault(user_id, None)
     return values
 
 
 async def set_user_monthly_budget(user_id: str, value: float | None, *, updated_by: str) -> float | None:
     """Upsert a user's monthly LLM cap override."""
-    normalized_user_id = _normalize_user_id(user_id)
+    validated_user_id = _validate_user_id(user_id)
     db = await get_database()
     async with db.async_session_factory() as session:
         if value is None:
             await session.execute(
                 sa_text("DELETE FROM user_budget_config WHERE user_id = :user_id"),
-                {"user_id": normalized_user_id},
+                {"user_id": validated_user_id},
             )
             stored_value = None
         else:
@@ -183,15 +183,15 @@ async def set_user_monthly_budget(user_id: str, value: float | None, *, updated_
                     RETURNING monthly_budget_usd
                     """
                 ),
-                {"user_id": normalized_user_id, "value": value, "updated_by": updated_by},
+                {"user_id": validated_user_id, "value": value, "updated_by": updated_by},
             )
             stored_value = result.scalar_one()
         await session.commit()
     stored_budget = float(stored_value) if stored_value is not None else None
-    invalidate_user_budget_cache(normalized_user_id)
+    invalidate_user_budget_cache(validated_user_id)
     logger.info(
-        f"User monthly budget updated: user_id={normalized_user_id} value={stored_budget} by={updated_by}",
+        f"User monthly budget updated: user_id={validated_user_id} value={stored_budget} by={updated_by}",
         event="user_budget.updated",
-        data={"user_id": normalized_user_id, "monthly_budget_usd": stored_budget, "updated_by": updated_by},
+        data={"user_id": validated_user_id, "monthly_budget_usd": stored_budget, "updated_by": updated_by},
     )
     return stored_budget

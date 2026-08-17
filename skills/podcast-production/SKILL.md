@@ -6,11 +6,13 @@ tags:
   - audio
   - podcast
   - briefing
+required_tools:
+  - create_podcast_episode
 ---
 
 # Podcast Production
 
-Create concise, useful podcast episodes with `create_podcast_episode`. The tool writes a two-host script, generates xAI text-to-speech audio, stores the MP3 as a scoped attachment, and renders an inline player with transcript in chat.
+Create concise, useful podcast episodes with `create_podcast_episode`. The tool writes a two-host script, generates xAI text-to-speech audio, stores the MP3 as a scoped attachment, and returns its ID in `artifact_ids`.
 
 Use this skill when the user wants:
 - A listenable recap of account activity, research, meeting notes, a report, or a decision.
@@ -60,6 +62,8 @@ create_podcast_episode(
   style_instruction="Crisp executive briefing. Conversational, but not chatty."
 )
 ```
+
+Include `<artifact ref="RETURNED_ID" />` in the response to show the episode, using the ID returned in `artifact_ids`.
 
 If the user asks to attach the generated MP3 to an email or Slack draft, call:
 

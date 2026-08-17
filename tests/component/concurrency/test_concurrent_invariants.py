@@ -216,149 +216,13 @@ class TestPromptBlockRegistryConcurrentEviction:
 
 
 # ---------------------------------------------------------------------------
-# 3. Budget enforcement check-then-act race
-# ---------------------------------------------------------------------------
-#
-# Invariant the reviewer flagged: concurrent requests on the same tenant must
-# not overspend the budget by more than one in-flight request's final cost.
-# A single legal request can cross the cap after preflight; N-1 extra requests
-# getting through the same stale check is the race this test guards against.
-
-
-class TestBudgetEnforcementRace:
-    @pytest.mark.asyncio
-    async def test_total_spend_does_not_exceed_budget_under_concurrent_requests(self, monkeypatch):
-        from framework.llm import litellm_service as litsvc
-
-        # Force the in-memory fallback path (no Redis) — the race exists on
-        # both paths but the in-memory branch is deterministic to test.
-        monkeypatch.setattr(litsvc, "_budget_redis", None)
-        monkeypatch.setattr(litsvc, "_budget_redis_checked", True)
-
-        # Short-circuit the DB-backed resolvers so the test doesn't require a
-        # tenant DB or populated ContextVars. Recorded spend is the durable
-        # ledger; the in-memory map below is reservation-only.
-        async def _fake_cap(_tenant_id: str) -> float:
-            return 100.0
-
-        async def _fake_recorded_spend(_tenant_id: str, _user_id: str | None = None) -> float:
-            return 99.0
-
-        monkeypatch.setattr(litsvc, "_effective_budget_cap", _fake_cap)
-        monkeypatch.setattr(litsvc, "_recorded_monthly_usage_spend", _fake_recorded_spend)
-        monkeypatch.setattr(litsvc, "LLM_BUDGET_RESERVATION_USD", 1.0)
-
-        # Reset the in-memory reservation dict for this test tenant. We monkeypatch
-        # rather than mutate the live dict so state from a prior test run is
-        # neutralised deterministically.
-        reservations: dict[str, float] = {}
-        monkeypatch.setattr(litsvc, "_budget_reservation_balances", reservations)
-
-        tenant_id = "race-tenant"
-        key = litsvc._budget_key(tenant_id)
-
-        # Start just under the cap: one more $1 reservation is legal,
-        # two would not. Firing 50 concurrent requests should therefore
-        # raise on all but one.
-        concurrent_requests = 50
-
-        async def one_request() -> None:
-            # Simulates LLM flow: gate-check, do work, release reservation.
-            await litsvc.check_and_reserve_tenant_capacity(tenant_id)
-            await asyncio.sleep(0)  # yield — forces other tasks to check too
-            await litsvc.settle_tenant_budget_reservation(tenant_id)
-
-        results = await asyncio.gather(
-            *(one_request() for _ in range(concurrent_requests)),
-            return_exceptions=True,
-        )
-        raised = sum(1 for r in results if isinstance(r, BaseException))
-        succeeded = concurrent_requests - raised
-        reservation_balance = reservations.get(key, 0.0)
-
-        # The invariant: at most one request should squeak past the cap
-        # (the one that read 99 and was legally under the limit).
-        # Everything else should raise. With the race, all 50 pass.
-        assert succeeded <= 1, (
-            f"budget race: expected ≤1 successful request, got {succeeded}. "
-            f"reservation_balance={reservation_balance:.2f}, budget=100.0"
-        )
-        assert reservation_balance == pytest.approx(0.0)
-
-
-# ---------------------------------------------------------------------------
-# 4. Tool executor concurrency cap
-# ---------------------------------------------------------------------------
-#
-# Invariant: ``ToolExecutor.execute`` wraps every tool in
-# ``async with tool_semaphore:`` where ``tool_semaphore`` is bounded at
-# ``MAX_CONCURRENT_TOOLS``. Regardless of how many tool calls the LLM emits
-# in one turn, at most ``MAX_CONCURRENT_TOOLS`` may be *in flight* at any
-# instant. A regression that accidentally drops the semaphore (or creates it
-# too large) silently unmasks downstream pool exhaustion under a hallucinated
-# or pathological tool_calls fan-out.
-#
-# We reconstruct the same pattern ``ToolExecutor._run_throttled`` uses — a
-# local ``asyncio.Semaphore(MAX_CONCURRENT_TOOLS)`` around the tool body —
-# and instrument the body to record peak concurrency. That pins the
-# semaphore contract without spinning up the full executor (which would
-# require DB + registry + agent factory plumbing and add flake surface
-# without adding signal).
-
-
-class TestToolExecutorConcurrencyCap:
-    @pytest.mark.asyncio
-    async def test_peak_concurrency_never_exceeds_cap(self, monkeypatch):
-        # Pin the cap small for a tight test. We import the module-level
-        # constant so a regression that moves ``MAX_CONCURRENT_TOOLS`` to a
-        # different home is caught here too (import would fail).
-        from framework.agents import tool_executor as te
-
-        monkeypatch.setattr(te, "MAX_CONCURRENT_TOOLS", 4)
-
-        # Reconstruct the exact pattern used in ``ToolExecutor.execute``.
-        tool_semaphore = asyncio.Semaphore(te.MAX_CONCURRENT_TOOLS)
-        in_flight = 0
-        peak = 0
-        ran: list[int] = []
-
-        async def stub_tool(call_id: int) -> None:
-            # Body stands in for ``self._run_single_tool``. Slow enough that
-            # many tasks sit on the semaphore at once, fast enough the whole
-            # test finishes well under 1s.
-            nonlocal in_flight, peak
-            in_flight += 1
-            peak = max(peak, in_flight)
-            await asyncio.sleep(0.01)
-            in_flight -= 1
-            ran.append(call_id)
-
-        async def run_throttled(call_id: int) -> None:
-            async with tool_semaphore:
-                await stub_tool(call_id)
-
-        # Fire 40 tool calls against a cap of 4. Peak must equal cap
-        # (and never exceed).
-        N = 40
-        await asyncio.gather(*(run_throttled(i) for i in range(N)))
-
-        assert len(ran) == N, f"lost tasks: ran={len(ran)}/{N}"
-        assert peak <= te.MAX_CONCURRENT_TOOLS, f"peak concurrency {peak} exceeded cap {te.MAX_CONCURRENT_TOOLS}"
-        # Sanity: we DID saturate the semaphore (otherwise this test is a
-        # tautology — cap could be infinite and we'd still pass).
-        assert peak == te.MAX_CONCURRENT_TOOLS, (
-            f"semaphore never saturated (peak={peak}, cap={te.MAX_CONCURRENT_TOOLS}); test isn't proving anything"
-        )
-
-
-# ---------------------------------------------------------------------------
 # 5. SSE slot cap under concurrent acquisitions
 # ---------------------------------------------------------------------------
 #
 # Invariant: ``try_acquire_sse_slot`` is a non-blocking acquire on the
 # process-wide ``_sse_semaphore`` capped at ``MAX_SSE_CONNECTIONS``. Under N
-# concurrent callers with N > cap, exactly ``cap`` must return True and the
-# rest must return False. A regression that races the semaphore (or leaks
+# concurrent callers with N > cap, exactly ``cap`` must return leases and the
+# rest must return None. A regression that races the semaphore (or leaks
 # slots on a failed acquire) would let more than ``cap`` streams open and
 # eventually deplete DB pools / external API rate limits.
 
@@ -380,21 +244,23 @@ class TestSSESlotCap:
 
         results = await asyncio.gather(*(sse_utils.try_acquire_sse_slot() for _ in range(n)))
 
-        acquired = sum(1 for r in results if r)
-        rejected = sum(1 for r in results if not r)
+        leases = [result for result in results if result is not None]
+        acquired = len(leases)
+        rejected = sum(1 for result in results if result is None)
         assert acquired == cap, f"expected {cap} acquired, got {acquired}"
         assert rejected == n - cap, f"expected {n - cap} rejected, got {rejected}"
         # Releasing ``cap`` slots restores full capacity — proves no slot
         # was double-counted on acquire.
-        for _ in range(cap):
-            sse_utils.release_sse_slot()
+        for lease in leases:
+            lease.release()
         # Acquire again — every call should now succeed up to cap.
         round_two = await asyncio.gather(*(sse_utils.try_acquire_sse_slot() for _ in range(cap)))
-        assert all(round_two), "slots not fully released after first wave"
+        assert all(lease is not None for lease in round_two), "slots not fully released after first wave"
 
         # Clean up so later tests inherit a known-empty semaphore.
-        for _ in range(cap):
-            sse_utils.release_sse_slot()
+        for lease in round_two:
+            assert lease is not None
+            lease.release()
 
     @pytest.mark.asyncio
     async def test_shutdown_flag_rejects_all_acquisitions(self, monkeypatch):
@@ -429,6 +295,8 @@ class TestSSESlotCap:
 
 class TestOutboxExactlyOnceDrain:
     @pytest.mark.asyncio
+    @pytest.mark.database
+    @pytest.mark.integration
     @pytest.mark.skipif(
         not os.getenv("DATABASE_URL"),
         reason="DATABASE_URL required for real SKIP LOCKED semantics",

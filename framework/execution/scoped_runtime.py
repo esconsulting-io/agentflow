@@ -11,16 +11,15 @@ import copy
 from dataclasses import dataclass
 from typing import Any
 
-from framework.logging.enhanced_logger import get_logger
+from framework.services.settings_service import SETTINGS_SECTION_MODELS, SettingsPatch
 from framework.services.tenant_llm_service import TenantModelPolicy
 
-logger = get_logger()
-
-_USER_SETTING_KEYS = frozenset(("model", "general", "personalization", "tools"))
 _MODEL_ACCESS_KEYS = ("modelAccess", "model_access", "llm", "models")
+_EFFECTIVE_RESOURCE_BINDINGS_KEY = "effectiveResourceBindings"
 _RESOURCE_BINDINGS_KEY = "resourceBindings"
 _RESOURCE_BINDINGS_SNAKE_KEY = "resource_bindings"
 _EFFECTIVE_CONFIG_DETAIL_KEY = "effectiveConfigDetail"
+_GOVERNED_RESOURCE_TYPES_KEY = "governedResourceTypes"
 _RESOURCES_KEY = "resources"
 _SETTINGS_KEY = "settings"
 _NOOP_RUNTIME_PROVIDERS = frozenset(("", "default", "noop", "none"))
@@ -43,6 +42,15 @@ class ScopedRuntimeResources:
     artifacts: list[str] | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class RuntimeModelPolicyOverlay:
+    """Request-scoped model availability detached from the authenticated principal."""
+
+    allowed_models: frozenset[str] | None = None
+    disabled_providers: frozenset[str] | None = None
+    disabled_models: frozenset[str] | None = None
+
+
 def has_runtime_scope_context(principal: Any) -> bool:
     """Return whether an authenticated principal carries a resolved scope path."""
     runtime_context = getattr(principal, "runtime_context", None)
@@ -51,7 +59,7 @@ def has_runtime_scope_context(principal: Any) -> bool:
     if not isinstance(provider, str) or provider.strip().lower() in _NOOP_RUNTIME_PROVIDERS:
         return False
     scope_path = getattr(principal, "runtime_scope_path", None)
-    return isinstance(scope_path, list) and bool(scope_path)
+    return isinstance(scope_path, (list, tuple)) and bool(scope_path)
 
 
 def merge_runtime_effective_settings(user_settings: dict[str, Any], principal: Any) -> dict[str, Any]:
@@ -60,8 +68,8 @@ def merge_runtime_effective_settings(user_settings: dict[str, Any], principal: A
     Expected effective-config shape:
       {"settings": {"model": {...}, "general": {...}, ...}}
 
-    For compatibility with early admin/demo payloads, top-level user-setting
-    buckets are also accepted when no ``settings`` object is present.
+    Runtime-session authentication validates the scoped settings document
+    before placing it on the principal, so this consumer only merges it.
     """
     if not has_runtime_scope_context(principal):
         return user_settings
@@ -74,11 +82,20 @@ def merge_runtime_effective_settings(user_settings: dict[str, Any], principal: A
     if not scoped_settings:
         return user_settings
 
-    try:
-        return _merge_json_objects(user_settings, scoped_settings)
-    except Exception as exc:  # noqa: BLE001 - scoped config should not break tenant-level chat
-        logger.warning(f"Skipping malformed runtime scoped settings: {exc}", exc_info=True)
-        return user_settings
+    return _merge_json_objects(user_settings, scoped_settings)
+
+
+def validate_runtime_effective_config(effective_config: dict[str, Any]) -> dict[str, Any]:
+    """Validate settings embedded in a signed runtime effective config."""
+    misplaced_sections = sorted(SETTINGS_SECTION_MODELS.keys() & effective_config.keys())
+    if misplaced_sections:
+        joined = ", ".join(misplaced_sections)
+        raise ValueError(f"runtime effective settings must be nested under settings: {joined}")
+
+    validated = copy.deepcopy(effective_config)
+    if _SETTINGS_KEY in effective_config:
+        validated[_SETTINGS_KEY] = SettingsPatch.model_validate(effective_config[_SETTINGS_KEY]).to_update_dict()
+    return validated
 
 
 def merge_runtime_effective_model_policy(policy: TenantModelPolicy, principal: Any) -> TenantModelPolicy:
@@ -88,40 +105,51 @@ def merge_runtime_effective_model_policy(policy: TenantModelPolicy, principal: A
     camelCase availability fields. Treat those scoped fields as the final
     effective availability when present; otherwise keep the tenant policy.
     """
+    overlay = runtime_model_policy_overlay(principal)
+    return apply_runtime_model_policy_overlay(policy, overlay) if overlay is not None else policy
+
+
+def runtime_model_policy_overlay(principal: Any) -> RuntimeModelPolicyOverlay | None:
+    """Snapshot request-scoped model availability without retaining principal credentials."""
     if not has_runtime_scope_context(principal):
-        return policy
+        return None
 
     effective_config = getattr(principal, "runtime_effective_config", None)
     if not isinstance(effective_config, dict) or not effective_config:
-        return policy
+        return None
 
     model_access = _model_access_document(effective_config)
     if not model_access:
-        return policy
+        return None
 
-    disabled_providers = _string_set_field(
-        model_access,
-        "disabled_providers",
-        "disabledProviders",
-    )
-    disabled_models = _string_set_field(
-        model_access,
-        "disabled_models",
-        "disabledModels",
-    )
+    disabled_providers = _string_set_field(model_access, "disabled_providers", "disabledProviders")
+    disabled_models = _string_set_field(model_access, "disabled_models", "disabledModels")
     allowed_models = _string_set_field(model_access, "allowed_models", "allowedModels")
-
     if disabled_providers is None and disabled_models is None and allowed_models is None:
-        return policy
+        return None
+
+    return RuntimeModelPolicyOverlay(
+        allowed_models=frozenset(allowed_models) if allowed_models is not None else None,
+        disabled_providers=frozenset(disabled_providers) if disabled_providers is not None else None,
+        disabled_models=frozenset(disabled_models) if disabled_models is not None else None,
+    )
+
+
+def apply_runtime_model_policy_overlay(
+    policy: TenantModelPolicy,
+    overlay: RuntimeModelPolicyOverlay,
+) -> TenantModelPolicy:
+    """Apply a previously authenticated runtime model-policy snapshot."""
 
     return TenantModelPolicy(
         mode=policy.mode,
         configured_providers=policy.configured_providers,
-        allowed_models=frozenset(allowed_models) if allowed_models is not None else policy.allowed_models,
-        disabled_providers=frozenset(disabled_providers)
-        if disabled_providers is not None
-        else policy.disabled_providers,
-        disabled_models=frozenset(disabled_models) if disabled_models is not None else policy.disabled_models,
+        allowed_models=overlay.allowed_models if overlay.allowed_models is not None else policy.allowed_models,
+        enabled_models=policy.enabled_models,
+        disabled_providers=(
+            overlay.disabled_providers if overlay.disabled_providers is not None else policy.disabled_providers
+        ),
+        disabled_models=overlay.disabled_models if overlay.disabled_models is not None else policy.disabled_models,
     )
 
 
@@ -144,7 +172,8 @@ def runtime_effective_resources(principal: Any) -> ScopedRuntimeResources:
 
     effective_config = getattr(principal, "runtime_effective_config", None)
     config_resources = _resources_document(effective_config if isinstance(effective_config, dict) else {})
-    binding_resources = _resources_from_bindings(_effective_resource_bindings(principal))
+    effective_bindings, governed_resource_types = _effective_resource_binding_projection(principal)
+    binding_resources = _resources_from_bindings(effective_bindings, governed_resource_types)
 
     return ScopedRuntimeResources(
         knowledge_bases=binding_resources.knowledge_bases
@@ -159,9 +188,7 @@ def runtime_effective_resources(principal: Any) -> ScopedRuntimeResources:
 
 def _settings_document(effective_config: dict[str, Any]) -> dict[str, Any]:
     settings = effective_config.get(_SETTINGS_KEY)
-    if isinstance(settings, dict):
-        return copy.deepcopy(settings)
-    return {key: copy.deepcopy(value) for key, value in effective_config.items() if key in _USER_SETTING_KEYS}
+    return copy.deepcopy(settings) if isinstance(settings, dict) else {}
 
 
 def _model_access_document(effective_config: dict[str, Any]) -> dict[str, Any]:
@@ -202,20 +229,68 @@ def _resources_document(effective_config: dict[str, Any]) -> ScopedRuntimeResour
     )
 
 
-def _effective_resource_bindings(principal: Any) -> list[dict[str, Any]]:
+def _effective_resource_binding_projection(
+    principal: Any,
+) -> tuple[list[dict[str, Any]] | None, set[str] | None]:
     runtime_context = getattr(principal, "runtime_context", None)
     if not isinstance(runtime_context, dict):
-        return []
+        return None, None
     detail = runtime_context.get(_EFFECTIVE_CONFIG_DETAIL_KEY)
     if not isinstance(detail, dict):
-        return []
-    bindings = detail.get(_RESOURCE_BINDINGS_KEY) or detail.get(_RESOURCE_BINDINGS_SNAKE_KEY)
-    if not isinstance(bindings, list):
-        return []
-    return [binding for binding in bindings if isinstance(binding, dict)]
+        return None, None
+
+    if _EFFECTIVE_RESOURCE_BINDINGS_KEY in detail:
+        bindings = detail[_EFFECTIVE_RESOURCE_BINDINGS_KEY]
+        if bindings is None:
+            return None, None
+        governed_resource_types = detail.get(_GOVERNED_RESOURCE_TYPES_KEY)
+        if not isinstance(bindings, list) or not isinstance(governed_resource_types, list):
+            return [], set(_RESOURCE_FIELD_BY_TYPE)
+        return (
+            [binding for binding in bindings if isinstance(binding, dict)],
+            {_normalize_resource_type(resource_type) for resource_type in governed_resource_types},
+        )
+
+    return _legacy_effective_resource_binding_projection(detail)
 
 
-def _resources_from_bindings(bindings: list[dict[str, Any]]) -> ScopedRuntimeResources:
+def _legacy_effective_resource_binding_projection(
+    detail: dict[str, Any],
+) -> tuple[list[dict[str, Any]] | None, set[str] | None]:
+    """Safely reduce bindings from runtime tokens issued before the effective projection existed."""
+    bindings = detail.get(_RESOURCE_BINDINGS_KEY)
+    if bindings is None:
+        bindings = detail.get(_RESOURCE_BINDINGS_SNAKE_KEY)
+    if not isinstance(bindings, list) or not bindings:
+        return None, None
+
+    governed_resource_types: set[str] = set()
+    effective: dict[tuple[str, str], dict[str, Any]] = {}
+    for binding in bindings:
+        if not isinstance(binding, dict):
+            continue
+        resource_type = _normalize_resource_type(binding.get("resource_type") or binding.get("resourceType"))
+        resource_id = binding.get("resource_id") or binding.get("resourceId")
+        if not resource_type or not isinstance(resource_id, str) or not resource_id:
+            continue
+        governed_resource_types.add(resource_type)
+        key = (resource_type, resource_id)
+        action = binding.get("binding_action") or binding.get("bindingAction")
+        if action == "remove":
+            effective.pop(key, None)
+        elif action in {"add", "override"}:
+            effective[key] = binding
+
+    return list(effective.values()), governed_resource_types
+
+
+def _resources_from_bindings(
+    bindings: list[dict[str, Any]] | None,
+    governed_resource_types: set[str] | None,
+) -> ScopedRuntimeResources:
+    if bindings is None or governed_resource_types is None:
+        return ScopedRuntimeResources()
+
     grouped: dict[str, list[str]] = {"knowledge_bases": [], "skills": [], "artifacts": []}
     for binding in bindings:
         resource_type = _normalize_resource_type(binding.get("resource_type") or binding.get("resourceType"))
@@ -225,10 +300,15 @@ def _resources_from_bindings(bindings: list[dict[str, Any]]) -> ScopedRuntimeRes
         resource_id = binding.get("resource_id") or binding.get("resourceId")
         if isinstance(resource_id, str) and resource_id and resource_id not in grouped[field]:
             grouped[field].append(resource_id)
+    governed_fields = {
+        field
+        for resource_type in governed_resource_types
+        if (field := _RESOURCE_FIELD_BY_TYPE.get(_normalize_resource_type(resource_type))) is not None
+    }
     return ScopedRuntimeResources(
-        knowledge_bases=grouped["knowledge_bases"] or None,
-        skills=grouped["skills"] or None,
-        artifacts=grouped["artifacts"] or None,
+        knowledge_bases=grouped["knowledge_bases"] if "knowledge_bases" in governed_fields else None,
+        skills=grouped["skills"] if "skills" in governed_fields else None,
+        artifacts=grouped["artifacts"] if "artifacts" in governed_fields else None,
     )
 
 

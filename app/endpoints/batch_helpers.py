@@ -7,7 +7,7 @@ import uuid
 from fastapi import HTTPException
 import sqlalchemy.exc as sa_exc
 
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.batch.job_store import JobMetadata, create_job, find_job_by_idempotency_key
 from framework.batch.models import CompletionRequest, OperationJobResponse
 from framework.batch.provider_batches import (
@@ -19,23 +19,15 @@ from framework.batch.provider_batches import (
 MAX_RESULTS_LIMIT = 10_000
 
 
-def _tenant_id(user: Auth0User) -> str | None:
-    return user.tenant_name
-
-
-def _user_id(user: Auth0User) -> str | None:
-    return user.auth0_user_id
-
-
 async def submit_async_operation(
     request: CompletionRequest,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     idempotency_key: str | None = None,
     retry_of_job_id: str | None = None,
     retry_item_indexes: list[int] | None = None,
 ) -> OperationJobResponse:
-    tenant = _tenant_id(current_user)
-    user_id = _user_id(current_user)
+    tenant = current_user.tenant_name
+    user_id = current_user.user_id
     if is_provider_batch_request(request):
         try:
             await validate_provider_batch_request(request, tenant)

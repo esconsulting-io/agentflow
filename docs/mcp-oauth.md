@@ -76,10 +76,11 @@ simply running the start/exchange flow again — it replaces the credential in p
 
 ## Deployment configuration
 
-- `MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS` — comma-separated origins permitted as `redirect_uri`
-  (exact-origin match; `https` required except `localhost`/`127.0.0.1`/`::1`). Empty = flow
-  disabled with an explicit 422. Add every client app origin that hosts a callback route, e.g.
-  `https://agentflow-chat.honeycomb.esconsulting.io,http://127.0.0.1:5173`.
+- `MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS` — comma-separated origins permitted as `redirect_uri`.
+  Exact origins are supported, along with HTTPS single-label wildcards such as
+  `https://*.next.syncly-dev.net`; that pattern matches `https://tenant.next.syncly-dev.net` but
+  not the apex domain, nested subdomains, or origins with explicit ports. HTTPS is required except
+  for exact `localhost`/`127.0.0.1`/`::1` origins. Empty = flow disabled with an explicit 422.
 - CORS: client origins outside the default regex need `CORS_ALLOWED_ORIGINS` (exact CSV) or
   `CORS_ALLOWED_ORIGIN_REGEX` (full replacement). Apps that proxy AgentFlow through their own
   backend/worker (the `agentflow-chat` pattern) don't need CORS changes.

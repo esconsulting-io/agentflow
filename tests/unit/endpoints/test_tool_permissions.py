@@ -4,14 +4,15 @@ from fastapi import HTTPException
 import pytest
 
 from app.endpoints.tool_permissions import require_tool_scope_for_machine
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = pytest.mark.unit
 
 
-def _principal(*, principal_type: str, scopes: list[str]) -> Auth0User:
-    return Auth0User(
-        auth0_user_id="auth0|test",
+def _principal(*, principal_type: str, scopes: list[str]) -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id="auth0|test",
         email="test@example.com",
         tenant_name="test-tenant",
         principal_type=principal_type,  # type: ignore[arg-type]

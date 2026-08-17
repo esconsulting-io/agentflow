@@ -38,7 +38,7 @@ async def check_relationships():
             if len(relationships) == 0:
                 print("  ⚠️  NO SUBAGENT RELATIONSHIPS FOUND!")
                 print("\n  This is the problem - sub-agents are not linked to MainAgent in the database.")
-                print("  Run the seed scripts to populate relationships.")
+                print("  Run `make sync-code` to converge agent relationships.")
             else:
                 print(f"Found {len(relationships)} subagent relationships:")
                 for row in relationships:
@@ -53,13 +53,18 @@ async def check_relationships():
     try:
         async with db.async_session_factory() as session, session.begin():
             result = await session.execute(
-                text("SELECT agent_id, tool_name, is_active FROM agent_tools ORDER BY agent_id")
+                text(
+                    "SELECT at.agent_id, tools.name, at.is_active "
+                    "FROM agent_tools at "
+                    "JOIN tools ON tools.id = at.tool_id "
+                    "ORDER BY at.agent_id, tools.name"
+                )
             )
             tool_assignments = result.fetchall()
 
             if len(tool_assignments) == 0:
                 print("  ⚠️  NO TOOL ASSIGNMENTS FOUND!")
-                print("\n  Run seed_system_tools.py to populate tool assignments.")
+                print("\n  Run `make sync-code` to converge the system catalog and tool assignments.")
             else:
                 print(f"Found {len(tool_assignments)} tool assignments:")
                 for row in tool_assignments:

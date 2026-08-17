@@ -8,7 +8,7 @@ alwaysApply: true
 Production AI agent framework: FastAPI backend with modular agents, tool-sharing, knowledge base integration, and real-time streaming. No frontend in this repo.
 
 ## Companion Repo Context
-- AgentFlow lives in its own upstream repo: `https://github.com/esconsulting-io/agentflow/`; use `main` as the base branch unless the user says otherwise.
+- AgentFlow lives in its own upstream repo: `https://github.com/esconsulting-io/agentflow/`. Open PRs against its `main` branch (`es/main` is the local tracking ref for that upstream); use it as the base unless the user says otherwise.
 - Syncly SPA lives at `/Users/justinswansburg/Syncly/snc-spa`; use `main` as the base branch for SPA work.
 - Syncly API lives at `/Users/justinswansburg/Syncly/api`; use `main` as the base branch for API work.
 - Agent chat mention changes usually span all three: SPA trigger/search/render/drawers, API GraphQL/data providers, and AgentFlow `context_refs` hydration/enrichment.
@@ -23,13 +23,13 @@ app/middleware/            # FastAPI/ASGI auth, compression, tracing, and public
 app/schemas/               # Shared API request/response schemas not owned by a single router
 agents/                    # Agent implementations
   main_agent.py            # MainAgent — central orchestrator
-  meetings_agent.py        # MeetingsAgent — scheduling
-  emails_agent.py          # EmailsAgent — email workflows
   records_agent.py         # RecordsAgent — record management
   research_agent.py        # ResearchAgent — research tasks
   tasks_agent.py           # TasksAgent — task management
-  jedi_agent.py            # JediAgent — Jedi Council debater (tool-only invocation)
   snowflake_agent.py       # SnowflakeAgent — tenant Snowflake analytics SQL
+  slack_agent.py           # SlackAgent — Slack thread interpretation and drafting
+  model_council_agent.py   # ModelCouncilAgent — Model Council debater (tool-only invocation)
+  default_sub_agent.py     # DefaultSubAgent — general-purpose delegated worker
 
 framework/                 # Core framework
   bootstrap/               # Application startup and tenant bootstrap convergence
@@ -46,7 +46,7 @@ framework/                 # Core framework
   services/                # Service registry, approval manager, conversation/agent persistence, usage/budget helpers
   streaming/               # Artifact middleware, parsers, context builder, plan payloads
   observability/           # DataDog APM metrics and tracing
-  workers/                 # Background: base, batch_worker, scheduled_job_worker, scheduled_wake_worker, scheduled_job_handlers
+  workers/                 # Background: base, batch_worker, scheduled_job_worker, scheduled_job_handlers
   batch/                   # Batch processing: job store, processor
   context/                 # Context assembly: CRM, knowledge, personalization, Slack/email/meeting mention resolvers
   vision/                  # Image analysis and processing
@@ -65,11 +65,9 @@ tools/                     # Tool implementations by domain
   calls/                   # Call management
   conversations/           # Conversation tools
   data/                    # Data analysis
-  emails/                  # Email tools
   graphql/                 # GraphQL tools
   internal/                # Reasoning, planning, retrieval
   memory/                  # User memory tools
-  meetings/                # Meeting tools
   records/                 # Record management
   reminders/               # Reminder tools
   research/                # Research tools
@@ -84,10 +82,9 @@ app/endpoints/             # FastAPI route handlers (30+ files)
   knowledge_bases/         # KB sub-package (21 files)
 skills/                    # Prompt-based agent playbooks
 clients/                   # Client-specific integrations and one-off pipelines
-demos/                     # Partner demos (env-gated, loaded from `agents/__init__.py`)
 config/                    # Settings, search/chunking defaults
 scripts/                   # DB migration, seeding, diagnostics, evaluation scripts
-migrations/versions/       # Alembic migrations (currently through 0064_memory_fts_columns)
+migrations/versions/       # Alembic migrations (currently through 0116_mention_manifest_display_contract)
 docker/                    # Docker startup scripts
 sql/                       # SQL init scripts (extensions, tenant DB creation)
 credentials/               # Service account credentials (SHOULD be gitignored)
@@ -109,9 +106,10 @@ knowledge_bases/           # Top-level KB data files
 **Factory pattern** — `agents/__init__.py` discovers decorated agent modules and registers them via `AgentFactory.register_implementation()`. This replaces the old decorator-only registration. The `@sub_agent` decorator is still used for configuration (system prompt, capabilities, parents), but discovery/factory registration is what makes a class available at runtime.
 
 ### Deployment (Production)
-- **AWS ECS** — two services: API + Scheduled Wake Worker
+- **AWS ECS** — two services: API + Slack Socket Mode worker
 - **Fargate migration task** — deploy workflow registers a migration task revision and runs tenant-aware migrations
-  before ECS services deploy
+  before ECS services deploy. Its default `strict-maintenance` mode stops both services first; use `compatible`
+  only for migrations proven safe against the running revision.
 - **Startup DB policy** — production requires `DATABASE_URL` or the complete `AURORA_*` set; non-production or
   `AGENTFLOW_ALLOW_NO_DATABASE=true` can boot in health/docs-only mode with readiness reporting unhealthy.
 - **Tenant pre-warm** — `PREWARM_TENANTS` (comma/whitespace separated) or `TENANT` controls optional startup tenant

@@ -9,18 +9,19 @@ import asyncio
 import contextlib
 from contextvars import ContextVar, Token
 import os
-from pathlib import Path
 import re
+from typing import cast
 
-from alembic.config import Config as AlembicConfig
-from alembic.script import ScriptDirectory
 import sqlalchemy as sa
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.engine.url import URL, make_url
 from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 
 from config.settings import local_development_features_enabled
-from framework.database.base import DatabaseConfig, DatabaseInterface, db_pgbouncer_mode_enabled, parse_env_bool
+from framework.database.base import DatabaseConfig, db_pgbouncer_mode_enabled, parse_env_bool
 from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
+from framework.extensions.migrations import ExtensionMigrationError, build_migration_plan
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -32,11 +33,7 @@ logger = get_logger()
 # (and cache) a tenant-scoped database instance whose DATABASE_URL points at
 # that tenant's database.
 _current_tenant: ContextVar[str | None] = ContextVar("agentflow_current_tenant", default=None)
-_tenant_database_instances: dict[str, DatabaseInterface] = {}
-_tenant_database_instances_guard = asyncio.Lock()
-_tenant_init_locks: dict[str, asyncio.Lock] = {}
-_tenant_init_locks_guard = asyncio.Lock()
-_healthcheck_database_instance: DatabaseInterface | None = None
+_healthcheck_database_instance: PostgreSQLDatabase | None = None
 _healthcheck_database_lock = asyncio.Lock()
 MAX_TENANT_DATABASE_INSTANCES = int(os.getenv("MAX_TENANT_DATABASE_INSTANCES", "200"))
 # Errors that mean "the database is unreachable right now" — safe to report as
@@ -48,10 +45,8 @@ MAX_TENANT_DATABASE_INSTANCES = int(os.getenv("MAX_TENANT_DATABASE_INSTANCES", "
 # to the unscoped fallback via ``_is_missing_tenant_error``.
 DATABASE_CONNECTIVITY_ERRORS = (ConnectionError, OSError, SQLAlchemyError)
 _MISSING_TENANT_MESSAGE = "Tenant is required"
-_EXPECTED_ALEMBIC_HEADS: frozenset[str] | None = None
-
-
 _VALID_TENANT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
+_POSTGRESQL_IDENTIFIER_PREPARER = postgresql.dialect().identifier_preparer
 
 
 def _int_env(name: str, default: int, *, minimum: int) -> int:
@@ -113,17 +108,7 @@ async def tenant_context(tenant_name: str):
 
 def get_initialized_tenants() -> list[str]:
     """Return a snapshot of tenant names with initialized database instances in this process."""
-    return list(_tenant_database_instances.copy())
-
-
-async def _get_tenant_lock(tenant_name: str) -> asyncio.Lock:
-    """Get/create a per-tenant initialization lock."""
-    async with _tenant_init_locks_guard:
-        lock = _tenant_init_locks.get(tenant_name)
-        if lock is None:
-            lock = asyncio.Lock()
-            _tenant_init_locks[tenant_name] = lock
-        return lock
+    return list(_tenant_database_registry.instances.copy())
 
 
 def _build_tenant_database_url(tenant_name: str) -> str:
@@ -222,11 +207,30 @@ def parse_database_url(database_url: str) -> DatabaseConfig:
     )
 
 
-def create_database_instance(config: DatabaseConfig) -> DatabaseInterface:
+def create_database_instance(config: DatabaseConfig) -> PostgreSQLDatabase:
     """Create the configured PostgreSQL database instance."""
     if config.database_type != "postgresql":
         raise ValueError(f"Unsupported database type: {config.database_type}")
     return PostgreSQLDatabase(config)
+
+
+def _create_tenant_database(tenant_name: str) -> PostgreSQLDatabase:
+    tenant_url = _build_tenant_database_url(tenant_name)
+    return create_database_instance(parse_database_url(tenant_url))
+
+
+_tenant_database_registry = TenantDatabaseRegistry(
+    create_database=_create_tenant_database,
+    max_instances=MAX_TENANT_DATABASE_INSTANCES,
+    settings=TenantDatabaseRegistrySettings.from_env(),
+)
+# Compatibility for diagnostics/tests that inspect the process cache directly.
+_tenant_database_instances = _tenant_database_registry.instances
+_tenant_init_locks = _tenant_database_registry._creation_locks
+
+
+def _reset_tenant_registry_for_testing() -> None:
+    _tenant_database_registry.reset_for_testing()
 
 
 def _parse_healthcheck_database_config() -> DatabaseConfig:
@@ -239,7 +243,7 @@ def _parse_healthcheck_database_config() -> DatabaseConfig:
     )
 
 
-async def _healthcheck_database() -> DatabaseInterface:
+async def _healthcheck_database() -> PostgreSQLDatabase:
     """Return the singleton unscoped readiness database instance."""
     global _healthcheck_database_instance
     async with _healthcheck_database_lock:
@@ -250,7 +254,7 @@ async def _healthcheck_database() -> DatabaseInterface:
         return _healthcheck_database_instance
 
 
-async def get_database() -> DatabaseInterface:
+async def get_database() -> PostgreSQLDatabase:
     """
     Get a database instance, creating it if necessary.
 
@@ -278,32 +282,11 @@ async def get_database() -> DatabaseInterface:
         raise RuntimeError(f"{_MISSING_TENANT_MESSAGE}. Set tenant via Auth0 request context or set TENANT env var.")
     tenant_name = validate_tenant_name(tenant_name)
 
-    existing = _tenant_database_instances.get(tenant_name)
-    if existing is not None:
-        return existing
-
     try:
-        lock = await _get_tenant_lock(tenant_name)
-        async with lock:
-            existing = _tenant_database_instances.get(tenant_name)
-            if existing is not None:
-                return existing
-
-            async with _tenant_database_instances_guard:
-                # Serialize cross-tenant cache growth so the capacity check and insertion remain one critical section.
-                existing = _tenant_database_instances.get(tenant_name)
-                if existing is not None:
-                    return existing
-                if len(_tenant_database_instances) >= MAX_TENANT_DATABASE_INSTANCES:
-                    raise RuntimeError("Tenant database instance cache is at capacity")
-
-                tenant_url = _build_tenant_database_url(tenant_name)
-                config = parse_database_url(tenant_url)
-                instance = create_database_instance(config)
-                await instance.initialize()
-                _tenant_database_instances[tenant_name] = instance
-                logger.info(f"Tenant database initialized: {tenant_name}")
-                return instance
+        # Preserve the established test/operator override surface while the
+        # registry remains the single owner of capacity enforcement.
+        _tenant_database_registry._max_instances = MAX_TENANT_DATABASE_INSTANCES
+        return cast(PostgreSQLDatabase, await _tenant_database_registry.get_or_create(tenant_name))
     except Exception as e:
         logger.error(f"Failed to initialize database for tenant {tenant_name}: {e}")
         raise
@@ -329,16 +312,13 @@ async def get_async_session():
 async def close_database() -> None:
     """Close all database connections (tenant-scoped)."""
     global _healthcheck_database_instance
-    async with _tenant_database_instances_guard:
-        if _tenant_database_instances:
-            for tenant_name, db in list(_tenant_database_instances.items()):
-                try:
-                    await db.close()
-                except DATABASE_CONNECTIVITY_ERRORS as e:
-                    logger.warning(f"Failed closing tenant database '{tenant_name}': {e}")
-            _tenant_database_instances.clear()
-            logger.info("Tenant database connections closed")
-        _tenant_init_locks.clear()
+    await _tenant_database_registry.shutdown()
+    registry_reset = await _tenant_database_registry.reset_after_shutdown()
+    logger.info(
+        "Tenant database connections closed",
+        event="database.registry.closed",
+        data={"registry_reset": registry_reset},
+    )
     if _healthcheck_database_instance is not None:
         try:
             await _healthcheck_database_instance.close()
@@ -389,17 +369,7 @@ async def health_check_database() -> bool:
         return False
 
 
-def _expected_alembic_heads() -> frozenset[str]:
-    global _EXPECTED_ALEMBIC_HEADS
-    if _EXPECTED_ALEMBIC_HEADS is None:
-        repo_root = Path(__file__).resolve().parents[2]
-        config = AlembicConfig(str(repo_root / "alembic.ini"))
-        script = ScriptDirectory.from_config(config)
-        _EXPECTED_ALEMBIC_HEADS = frozenset(script.get_heads())
-    return _EXPECTED_ALEMBIC_HEADS
-
-
-async def _readiness_database() -> DatabaseInterface:
+async def _readiness_database() -> PostgreSQLDatabase:
     try:
         return await get_database()
     except RuntimeError as exc:
@@ -412,18 +382,29 @@ async def _readiness_database() -> DatabaseInterface:
 
 
 async def check_migrations_current() -> bool:
-    """Return whether the connected database has all Alembic heads applied."""
+    """Return whether core and every configured extension are at their exact heads."""
     try:
-        expected_heads = _expected_alembic_heads()
-        if not expected_heads:
-            logger.warning("Alembic script directory has no heads")
-            return False
+        plan = build_migration_plan()
+        selects: list[str] = []
+        for index, target in enumerate(plan.targets):
+            if target.version_table_schema is None:
+                version_table = "alembic_version"
+            else:
+                schema_identifier = _POSTGRESQL_IDENTIFIER_PREPARER.quote_identifier(target.version_table_schema)
+                table_identifier = _POSTGRESQL_IDENTIFIER_PREPARER.quote_identifier("alembic_version")
+                version_table = f"{schema_identifier}.{table_identifier}"
+            selects.append(f"SELECT {index} AS target_index, version_num FROM {version_table}")
 
         db = await _readiness_database()
         async with db.async_session_factory() as session:
-            result = await session.execute(sa.text("SELECT version_num FROM alembic_version"))
-            applied_heads = frozenset(str(row.version_num) for row in result.fetchall())
-        return applied_heads == expected_heads
+            result = await session.execute(sa.text(" UNION ALL ".join(selects)))
+            applied_by_target: dict[int, set[str]] = {}
+            for row in result.fetchall():
+                applied_by_target.setdefault(int(row.target_index), set()).add(str(row.version_num))
+        return all(applied_by_target.get(index, set()) == {target.head} for index, target in enumerate(plan.targets))
+    except ExtensionMigrationError as exc:
+        logger.error(f"Migration readiness configuration is invalid: {exc}")
+        return False
     except DATABASE_CONNECTIVITY_ERRORS as exc:
         logger.warning(f"Migration readiness check failed: {exc}")
         return False

@@ -2,25 +2,36 @@
 
 External sources feed validated numeric facts — per-1k pricing, long-context
 tiers, context windows, max output tokens — that are overlaid onto the
-code-owned registry via :func:`framework.llm.model_registry.set_spec_overrides`:
+code-owned registry. LiteLLM deprecation dates also remove sunset models from
+the AgentFlow catalog. The same refresh retains provider-specific discoveries
+for credential-scoped BYO without changing the code-owned platform defaults:
 
 - LiteLLM raw map (primary): per-token USD rates and token limits.
 - xAI first-party API (authoritative for ``xai/*`` models): prices in USD
   cents per 100 million tokens.
+- OpenRouter API: route catalog, modalities, supported params, and rates.
 - models.dev (cross-check only, never applied): USD per 1M tokens.
 
-Identity, display, and capability fields (name, description, reasoning
-efforts, temperature bounds, vision) stay code-owned, and the model allowlist
-is never modified. A snapshot that fails validation is discarded and the
-previously applied snapshot (or the pure code registry) keeps serving.
+For code-owned models, identity/display/capability fields stay code-owned and
+only validated facts are overlaid. Newly discovered LiteLLM models become
+eligible from the same live set after passing the AgentFlow runtime contract;
+they do not need a code release or static registry entry. A snapshot that fails
+validation is discarded and the previous snapshot is retained for diagnostics,
+but catalog endpoints are gated until a successful live refresh verifies the
+model set. Before the first successful live or persisted snapshot, catalog
+endpoints stay empty rather than exposing an unverified static model list.
 """
 
 import asyncio
-from dataclasses import dataclass, replace
+import contextlib
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from functools import cache
+import json
+import math
 import os
+from pathlib import Path
 import re
 from typing import Any, NamedTuple
 
@@ -28,11 +39,17 @@ import httpx
 
 from config import settings as config_settings
 from framework.llm.model_registry import (
+    GEMINI_REASONING_EFFORTS,
+    TEXT_VERBOSITY_VALUES,
     ModelSpec,
+    get_canonical_model_id,
     get_code_model_spec,
+    get_model_id_aliases,
     get_model_spec,
     get_supported_model_ids,
-    set_spec_overrides,
+    is_provider_qualified_catalog_model_id,
+    set_catalog_model_specs,
+    set_model_catalog_ready,
 )
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.llm.usage_helpers import model_cost_candidates
@@ -57,6 +74,10 @@ _CROSS_CHECK_DISAGREEMENT_RATIO = 0.10
 _XAI_PRICE_DIVISOR = 10_000_000
 # models.dev costs are USD per 1M tokens; $/1k = value / 1000.
 _MODELS_DEV_PRICE_DIVISOR = 1000
+_DISCOVERY_REJECTION_LIMIT = 100
+_PERSISTED_SNAPSHOT_SCHEMA_VERSION = 3
+_PERSISTED_SNAPSHOT_MAX_BYTES = 10 * 1024 * 1024
+_RATE_BUCKET_KEYS = frozenset({"input", "output", "cached", "cache_write"})
 
 _TIER_KEY_RE = re.compile(
     r"^(input_cost_per_token|output_cost_per_token|cache_read_input_token_cost"
@@ -82,14 +103,28 @@ _OVERLAY_FIELDS = (
 # input) — the cache_write rate must come from the map or the code registry,
 # never be guessed from the input rate.
 _ANTHROPIC_BILLED_PROVIDERS = frozenset({"anthropic", "bedrock"})
+_LITELLM_DISCOVERY_PROVIDERS = frozenset({"openai", "anthropic", "gemini", "xai", "bedrock", "openrouter"})
+_LITELLM_APP_PROVIDER_BY_ROUTE_PROVIDER = {"gemini": "google"}
+_LITELLM_CANONICAL_PREFIX_BY_PROVIDER = {
+    "openai": "openai",
+    "anthropic": "anthropic",
+    "gemini": "gemini",
+    "xai": "xai",
+    "bedrock": "bedrock",
+    "openrouter": "openrouter",
+}
 
 
 class ModelCatalogRefreshError(Exception):
-    """A refresh attempt failed; the previously applied snapshot stays active."""
+    """A refresh attempt failed; user-facing catalog lists are gated."""
 
 
 class ModelCatalogDisabledError(Exception):
     """Refresh requested while MODEL_CATALOG_AUTO_REFRESH is off."""
+
+
+class ModelCatalogSnapshotLoadError(Exception):
+    """A persisted catalog snapshot was present but invalid/unreadable."""
 
 
 @dataclass(frozen=True)
@@ -103,12 +138,12 @@ class CatalogFacts:
     """
 
     cost_per_1k_tokens: dict[str, float]
-    long_context_token_threshold: int | None
-    long_context_cost_per_1k_tokens: dict[str, float] | None
-    service_tier_cost_per_1k_tokens: dict[str, dict[str, float]] | None
-    long_context_service_tier_cost_per_1k_tokens: dict[str, dict[str, float]] | None
-    context_window: int | None
-    max_tokens: int | None
+    long_context_token_threshold: int | None = None
+    long_context_cost_per_1k_tokens: dict[str, float] | None = None
+    service_tier_cost_per_1k_tokens: dict[str, dict[str, float]] | None = None
+    long_context_service_tier_cost_per_1k_tokens: dict[str, dict[str, float]] | None = None
+    context_window: int | None = None
+    max_tokens: int | None = None
 
 
 @dataclass(frozen=True)
@@ -119,10 +154,12 @@ class CatalogSnapshot:
     fetched_at: str
     facts: dict[str, CatalogFacts]
     provenance: dict[str, str]
+    discovered: dict[str, ModelSpec] = field(default_factory=dict)
+    available_model_ids: frozenset[str] = frozenset()
     # Non-blocking applied findings. The admin status API exposes this as
     # "warnings" for compatibility, but startup logs them at INFO.
-    warnings: list[dict[str, Any]]
-    rejected: list[dict[str, Any]]
+    warnings: list[dict[str, Any]] = field(default_factory=list)
+    rejected: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _utc_now_iso() -> str:
@@ -131,10 +168,383 @@ def _utc_now_iso() -> str:
 
 def _snapshot_age_seconds(fetched_at: str) -> float | None:
     try:
-        fetched = datetime.fromisoformat(fetched_at.replace("Z", "+00:00")).astimezone(timezone.utc)
+        fetched = datetime.fromisoformat(fetched_at).astimezone(timezone.utc)
     except ValueError:
         return None
     return max(0.0, (datetime.now(timezone.utc) - fetched).total_seconds())
+
+
+def _model_catalog_snapshot_path() -> Path:
+    return Path(config_settings.MODEL_CATALOG_SNAPSHOT_PATH).expanduser()
+
+
+def _dataclass_payload(value: Any) -> dict[str, Any]:
+    return {key: item for key, item in asdict(value).items() if item is not None}
+
+
+def _catalog_snapshot_to_payload(snapshot: CatalogSnapshot) -> dict[str, Any]:
+    return {
+        "schema_version": _PERSISTED_SNAPSHOT_SCHEMA_VERSION,
+        "stored_at": _utc_now_iso(),
+        "snapshot": {
+            "snapshot_id": snapshot.snapshot_id,
+            "fetched_at": snapshot.fetched_at,
+            "facts": {model_id: _dataclass_payload(facts) for model_id, facts in snapshot.facts.items()},
+            "provenance": snapshot.provenance,
+            "discovered": {model_id: _dataclass_payload(spec) for model_id, spec in snapshot.discovered.items()},
+            "available_model_ids": sorted(snapshot.available_model_ids),
+            "warnings": snapshot.warnings,
+            "rejected": snapshot.rejected,
+        },
+    }
+
+
+def _require_mapping(value: Any, *, field_name: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ModelCatalogSnapshotLoadError(f"Persisted model catalog field {field_name!r} must be an object")
+    return value
+
+
+def _require_string_keyed_mapping(value: Any, *, field_name: str) -> dict[str, Any]:
+    mapping = _require_mapping(value, field_name=field_name)
+    invalid_keys = [key for key in mapping if not isinstance(key, str)]
+    if invalid_keys:
+        raise ModelCatalogSnapshotLoadError(f"Persisted model catalog field {field_name!r} has non-string keys")
+    return mapping
+
+
+def _require_string_value_mapping(value: Any, *, field_name: str) -> dict[str, str]:
+    mapping = _require_string_keyed_mapping(value, field_name=field_name)
+    invalid_values = [
+        key for key, item in mapping.items() if not isinstance(item, str) or not item or item != item.strip()
+    ]
+    if invalid_values:
+        raise ModelCatalogSnapshotLoadError(
+            f"Persisted model catalog field {field_name!r} must map strings to non-empty exact strings"
+        )
+    return dict(mapping)
+
+
+def _require_finding_list(value: Any, *, field_name: str) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        raise ModelCatalogSnapshotLoadError(f"Persisted model catalog field {field_name!r} must be a list")
+    for item in value:
+        if not isinstance(item, dict):
+            raise ModelCatalogSnapshotLoadError(f"Persisted model catalog field {field_name!r} must contain objects")
+        for key in ("model", "field", "kind"):
+            raw = item.get(key)
+            if not isinstance(raw, str) or not raw or raw != raw.strip():
+                raise ModelCatalogSnapshotLoadError(
+                    f"Persisted model catalog field {field_name!r} has invalid finding {key!r}"
+                )
+        for key in ("source", "reason"):
+            raw = item.get(key)
+            if raw is not None and (not isinstance(raw, str) or not raw or raw != raw.strip()):
+                raise ModelCatalogSnapshotLoadError(
+                    f"Persisted model catalog field {field_name!r} has invalid finding {key!r}"
+                )
+    return value
+
+
+def _finite_number_is_valid(value: Any) -> bool:
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+
+
+def _rate_table_is_valid(value: Any) -> bool:
+    if not isinstance(value, dict) or set(value) != _RATE_BUCKET_KEYS:
+        return False
+    return all(_finite_number_is_valid(rate) and rate >= 0 for rate in value.values())
+
+
+def _service_tier_table_is_valid(value: Any) -> bool:
+    if value is None:
+        return True
+    if not isinstance(value, dict):
+        return False
+    return all(
+        isinstance(tier, str) and bool(tier) and tier.strip() == tier and _rate_table_is_valid(rates)
+        for tier, rates in value.items()
+    )
+
+
+def _optional_positive_int_is_valid(value: Any) -> bool:
+    return value is None or (type(value) is int and value > 0)
+
+
+def _number_is_valid(value: Any) -> bool:
+    return _finite_number_is_valid(value)
+
+
+def _validate_catalog_facts_from_payload(facts: CatalogFacts, *, model_id: str) -> None:
+    if not _rate_table_is_valid(facts.cost_per_1k_tokens):
+        raise ModelCatalogSnapshotLoadError(f"Persisted model catalog facts for {model_id!r} have invalid base rates")
+    if facts.long_context_cost_per_1k_tokens is not None and not _rate_table_is_valid(
+        facts.long_context_cost_per_1k_tokens
+    ):
+        raise ModelCatalogSnapshotLoadError(
+            f"Persisted model catalog facts for {model_id!r} have invalid long-context rates"
+        )
+    if not _service_tier_table_is_valid(facts.service_tier_cost_per_1k_tokens):
+        raise ModelCatalogSnapshotLoadError(
+            f"Persisted model catalog facts for {model_id!r} have invalid service-tier rates"
+        )
+    if not _service_tier_table_is_valid(facts.long_context_service_tier_cost_per_1k_tokens):
+        raise ModelCatalogSnapshotLoadError(
+            f"Persisted model catalog facts for {model_id!r} have invalid long-context service-tier rates"
+        )
+    if not _optional_positive_int_is_valid(facts.long_context_token_threshold):
+        raise ModelCatalogSnapshotLoadError(
+            f"Persisted model catalog facts for {model_id!r} have invalid long-context threshold"
+        )
+    if not _optional_positive_int_is_valid(facts.context_window):
+        raise ModelCatalogSnapshotLoadError(
+            f"Persisted model catalog facts for {model_id!r} have invalid context window"
+        )
+    if not _optional_positive_int_is_valid(facts.max_tokens):
+        raise ModelCatalogSnapshotLoadError(f"Persisted model catalog facts for {model_id!r} have invalid max tokens")
+
+
+def _catalog_facts_from_payload(value: Any, *, model_id: str) -> CatalogFacts:
+    payload = _require_mapping(value, field_name=f"facts.{model_id}")
+    try:
+        facts = CatalogFacts(**payload)
+    except TypeError as exc:
+        raise ModelCatalogSnapshotLoadError(f"Persisted model catalog facts for {model_id!r} are invalid") from exc
+    _validate_catalog_facts_from_payload(facts, model_id=model_id)
+    return facts
+
+
+def _string_list_is_valid(value: Any) -> bool:
+    return value is None or isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def _require_exact_string_list(value: Any, *, field_name: str) -> list[str]:
+    if not isinstance(value, list) or any(
+        not isinstance(item, str) or not item or item != item.strip() for item in value
+    ):
+        raise ModelCatalogSnapshotLoadError(
+            f"Persisted model catalog field {field_name!r} must contain non-empty exact strings"
+        )
+    if len(value) != len(set(value)):
+        raise ModelCatalogSnapshotLoadError(f"Persisted model catalog field {field_name!r} must not contain duplicates")
+    return value
+
+
+def _string_tuple_is_valid(value: Any) -> bool:
+    return value is None or isinstance(value, tuple) and all(isinstance(item, str) for item in value)
+
+
+def _validate_discovered_spec_from_payload(spec: ModelSpec, *, model_id: str) -> None:
+    if not isinstance(spec.name, str) or not spec.name.strip():
+        raise ModelCatalogSnapshotLoadError(f"Persisted model catalog spec for {model_id!r} has invalid name")
+    if type(spec.context_window) is not int or spec.context_window <= 0:
+        raise ModelCatalogSnapshotLoadError(f"Persisted model catalog spec for {model_id!r} has invalid context window")
+    if not isinstance(spec.provider, str) or not spec.provider or spec.provider != spec.provider.strip():
+        raise ModelCatalogSnapshotLoadError(f"Persisted model catalog spec for {model_id!r} has invalid provider")
+    if not isinstance(spec.description, str):
+        raise ModelCatalogSnapshotLoadError(f"Persisted model catalog spec for {model_id!r} has invalid description")
+    if not _rate_table_is_valid(spec.cost_per_1k_tokens):
+        raise ModelCatalogSnapshotLoadError(f"Persisted model catalog spec for {model_id!r} has invalid base rates")
+    if spec.long_context_cost_per_1k_tokens is not None and not _rate_table_is_valid(
+        spec.long_context_cost_per_1k_tokens
+    ):
+        raise ModelCatalogSnapshotLoadError(
+            f"Persisted model catalog spec for {model_id!r} has invalid long-context rates"
+        )
+    if not _service_tier_table_is_valid(spec.service_tier_cost_per_1k_tokens):
+        raise ModelCatalogSnapshotLoadError(
+            f"Persisted model catalog spec for {model_id!r} has invalid service-tier rates"
+        )
+    if not _service_tier_table_is_valid(spec.long_context_service_tier_cost_per_1k_tokens):
+        raise ModelCatalogSnapshotLoadError(
+            f"Persisted model catalog spec for {model_id!r} has invalid long-context service-tier rates"
+        )
+    if not _optional_positive_int_is_valid(spec.long_context_token_threshold):
+        raise ModelCatalogSnapshotLoadError(
+            f"Persisted model catalog spec for {model_id!r} has invalid long-context threshold"
+        )
+    if not _optional_positive_int_is_valid(spec.max_tokens):
+        raise ModelCatalogSnapshotLoadError(f"Persisted model catalog spec for {model_id!r} has invalid max tokens")
+    if (
+        not all(
+            _number_is_valid(value) for value in (spec.min_temperature, spec.default_temperature, spec.max_temperature)
+        )
+        or not spec.min_temperature <= spec.default_temperature <= spec.max_temperature
+    ):
+        raise ModelCatalogSnapshotLoadError(
+            f"Persisted model catalog spec for {model_id!r} has invalid temperature bounds"
+        )
+    if any(
+        not isinstance(value, bool)
+        for value in (
+            spec.supports_vision,
+            spec.supports_tools,
+            spec.supports_json_schema_response_format,
+            spec.supports_prompt_caching,
+            spec.supports_sampling_params,
+        )
+    ):
+        raise ModelCatalogSnapshotLoadError(f"Persisted model catalog spec for {model_id!r} has invalid bool flags")
+    if not _string_list_is_valid(spec.supported_reasoning_efforts):
+        raise ModelCatalogSnapshotLoadError(
+            f"Persisted model catalog spec for {model_id!r} has invalid reasoning efforts"
+        )
+    if not _string_tuple_is_valid(spec.supported_text_verbosity):
+        raise ModelCatalogSnapshotLoadError(
+            f"Persisted model catalog spec for {model_id!r} has invalid supported_text_verbosity"
+        )
+    if spec.thinking_mechanism not in {None, "budget", "adaptive"}:
+        raise ModelCatalogSnapshotLoadError(
+            f"Persisted model catalog spec for {model_id!r} has invalid thinking mechanism"
+        )
+    if not isinstance(spec.released_at, str) or not spec.released_at or spec.released_at != spec.released_at.strip():
+        raise ModelCatalogSnapshotLoadError(f"Persisted model catalog spec for {model_id!r} has invalid release date")
+    try:
+        datetime.fromisoformat(spec.released_at)
+    except ValueError as exc:
+        raise ModelCatalogSnapshotLoadError(
+            f"Persisted model catalog spec for {model_id!r} has invalid release date"
+        ) from exc
+    if (
+        not isinstance(spec.catalog_source, str)
+        or not spec.catalog_source
+        or spec.catalog_source != spec.catalog_source.strip()
+    ):
+        raise ModelCatalogSnapshotLoadError(f"Persisted model catalog spec for {model_id!r} has invalid catalog source")
+    if spec.catalog_discovered_at is not None and (
+        not isinstance(spec.catalog_discovered_at, str)
+        or not spec.catalog_discovered_at
+        or spec.catalog_discovered_at != spec.catalog_discovered_at.strip()
+    ):
+        raise ModelCatalogSnapshotLoadError(
+            f"Persisted model catalog spec for {model_id!r} has invalid discovery timestamp"
+        )
+
+
+def _model_spec_from_payload(value: Any, *, model_id: str) -> ModelSpec:
+    payload = _require_mapping(value, field_name=f"discovered.{model_id}")
+    spec_payload = dict(payload)
+    if "supports_tools" not in spec_payload:
+        raise ModelCatalogSnapshotLoadError(f"Persisted model catalog spec for {model_id!r} is missing supports_tools")
+    verbosity = spec_payload.get("supported_text_verbosity")
+    if verbosity is not None:
+        if not isinstance(verbosity, list) or any(not isinstance(item, str) for item in verbosity):
+            raise ModelCatalogSnapshotLoadError(
+                f"Persisted model catalog spec for {model_id!r} has invalid supported_text_verbosity"
+            )
+        spec_payload["supported_text_verbosity"] = tuple(verbosity)
+    try:
+        spec = ModelSpec(**spec_payload)
+    except TypeError as exc:
+        raise ModelCatalogSnapshotLoadError(f"Persisted model catalog spec for {model_id!r} is invalid") from exc
+    _validate_discovered_spec_from_payload(spec, model_id=model_id)
+    return spec
+
+
+def _catalog_snapshot_from_payload(payload: Any) -> CatalogSnapshot:
+    root = _require_mapping(payload, field_name="root")
+    if root.get("schema_version") != _PERSISTED_SNAPSHOT_SCHEMA_VERSION:
+        raise ModelCatalogSnapshotLoadError("Persisted model catalog snapshot schema version is unsupported")
+
+    snapshot_payload = _require_mapping(root.get("snapshot"), field_name="snapshot")
+    snapshot_id = snapshot_payload.get("snapshot_id")
+    fetched_at = snapshot_payload.get("fetched_at")
+    if not isinstance(snapshot_id, str) or not snapshot_id or snapshot_id.strip() != snapshot_id:
+        raise ModelCatalogSnapshotLoadError("Persisted model catalog snapshot_id must be a non-empty string")
+    if not isinstance(fetched_at, str) or not fetched_at or fetched_at.strip() != fetched_at:
+        raise ModelCatalogSnapshotLoadError("Persisted model catalog fetched_at must be a non-empty string")
+    try:
+        datetime.fromisoformat(fetched_at)
+    except ValueError as exc:
+        raise ModelCatalogSnapshotLoadError("Persisted model catalog fetched_at must be an ISO timestamp") from exc
+
+    raw_facts = _require_string_keyed_mapping(snapshot_payload.get("facts"), field_name="facts")
+    unknown_fact_ids = sorted(set(raw_facts) - set(get_supported_model_ids()))
+    if unknown_fact_ids:
+        raise ModelCatalogSnapshotLoadError(
+            f"Persisted model catalog facts reference unknown code-owned model ids: {', '.join(unknown_fact_ids)}"
+        )
+    raw_provenance = _require_string_value_mapping(snapshot_payload.get("provenance"), field_name="provenance")
+    unknown_provenance_ids = sorted(set(raw_provenance) - set(get_supported_model_ids()))
+    if unknown_provenance_ids:
+        raise ModelCatalogSnapshotLoadError(
+            "Persisted model catalog provenance references unknown code-owned model ids: "
+            f"{', '.join(unknown_provenance_ids)}"
+        )
+    missing_provenance_ids = sorted(set(raw_facts) - set(raw_provenance))
+    if missing_provenance_ids:
+        raise ModelCatalogSnapshotLoadError(
+            f"Persisted model catalog facts are missing provenance entries: {', '.join(missing_provenance_ids)}"
+        )
+    raw_discovered = _require_string_keyed_mapping(snapshot_payload.get("discovered"), field_name="discovered")
+    available_model_ids = _require_exact_string_list(
+        snapshot_payload.get("available_model_ids"),
+        field_name="available_model_ids",
+    )
+    invalid_available_ids = sorted(
+        model_id
+        for model_id in available_model_ids
+        if not is_provider_qualified_catalog_model_id(model_id)
+        or (get_canonical_model_id(model_id) is not None and get_canonical_model_id(model_id) != model_id)
+    )
+    if invalid_available_ids:
+        raise ModelCatalogSnapshotLoadError(
+            "Persisted model catalog available_model_ids must contain provider-qualified ids: "
+            f"{', '.join(invalid_available_ids)}"
+        )
+    warnings = _require_finding_list(snapshot_payload.get("warnings"), field_name="warnings")
+    rejected = _require_finding_list(snapshot_payload.get("rejected"), field_name="rejected")
+
+    return CatalogSnapshot(
+        snapshot_id=snapshot_id,
+        fetched_at=fetched_at,
+        facts={
+            model_id: _catalog_facts_from_payload(value, model_id=model_id) for model_id, value in raw_facts.items()
+        },
+        provenance=raw_provenance,
+        discovered={
+            model_id: _model_spec_from_payload(value, model_id=model_id) for model_id, value in raw_discovered.items()
+        },
+        available_model_ids=frozenset(available_model_ids),
+        warnings=warnings,
+        rejected=rejected,
+    )
+
+
+def _read_persisted_catalog_snapshot() -> CatalogSnapshot | None:
+    path = _model_catalog_snapshot_path()
+    if not path.exists():
+        return None
+    try:
+        size = path.stat().st_size
+    except OSError as exc:
+        raise ModelCatalogSnapshotLoadError(f"Persisted model catalog snapshot at {path} could not be statted") from exc
+    if size > _PERSISTED_SNAPSHOT_MAX_BYTES:
+        raise ModelCatalogSnapshotLoadError(
+            f"Persisted model catalog snapshot at {path} is too large "
+            f"({size} bytes > {_PERSISTED_SNAPSHOT_MAX_BYTES} bytes)"
+        )
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ModelCatalogSnapshotLoadError(f"Persisted model catalog snapshot at {path} could not be read") from exc
+    return _catalog_snapshot_from_payload(payload)
+
+
+def _write_persisted_catalog_snapshot(snapshot: CatalogSnapshot) -> Path:
+    path = _model_catalog_snapshot_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = _catalog_snapshot_to_payload(snapshot)
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        tmp_path.write_text(encoded, encoding="utf-8")
+        os.replace(tmp_path, path)
+    finally:
+        if tmp_path.exists():
+            with contextlib.suppress(OSError):
+                tmp_path.unlink()
+    return path
 
 
 # Per-1k USD rates round to 12 decimals: enough for any real rate (the
@@ -146,7 +556,7 @@ _RATE_DECIMALS = 12
 
 def _per_1k(value: Any) -> float | None:
     """Convert a per-token USD rate to per-1k; None for missing/non-numeric."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if not _finite_number_is_valid(value):
         return None
     return round(float(value) * 1000.0, _RATE_DECIMALS)
 
@@ -162,14 +572,14 @@ def _decimal_per_1k(value: Any) -> float | None:
         rate = Decimal(text)
     except InvalidOperation:
         return None
-    if rate < 0:
+    if not rate.is_finite() or rate < 0:
         return None
     return round(float(rate * Decimal(1000)), _RATE_DECIMALS)
 
 
 def _xai_per_1k(value: Any) -> float | None:
     """Convert an xAI cents-per-100M-tokens price to USD per 1k tokens."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if not _finite_number_is_valid(value):
         return None
     return round(float(value) / _XAI_PRICE_DIVISOR, _RATE_DECIMALS)
 
@@ -182,6 +592,335 @@ def _positive_int(value: Any) -> int | None:
     if isinstance(value, bool):
         return None
     return None
+
+
+def _catalog_date(fetched_at: str) -> str:
+    return datetime.fromisoformat(fetched_at).date().isoformat()
+
+
+def _date_from_unix_timestamp(value: Any) -> str | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        return datetime.fromtimestamp(float(value), timezone.utc).date().isoformat()
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _as_string_set(value: Any) -> set[str]:
+    if not isinstance(value, list):
+        return set()
+    return {item for item in value if isinstance(item, str)}
+
+
+def _display_name_from_model_id(model_id: str) -> str:
+    bare = model_id.rsplit("/", 1)[-1]
+    return bare.replace("-", " ").replace("_", " ").title()
+
+
+def _record_discovery_rejection(
+    rejected: list[dict[str, Any]],
+    *,
+    source: str,
+    model: str,
+    kind: str,
+    reason: str,
+) -> None:
+    safe_increment("model_catalog.discovery_rejected", tags=[f"source:{source}", f"kind:{kind}"])
+    if len(rejected) >= _DISCOVERY_REJECTION_LIMIT:
+        return
+    rejected.append(
+        {
+            "model": model,
+            "source": source,
+            "kind": kind,
+            "field": "discovered",
+            "reason": reason,
+        }
+    )
+
+
+def _temperature_bounds_for_provider(app_provider: str) -> tuple[float, float, float]:
+    if app_provider in {"anthropic", "bedrock", "google"}:
+        return 0.7, 0.0, 1.0
+    return 0.7, 0.0, 2.0
+
+
+def _reasoning_efforts_for_discovered_model(app_provider: str, entry: dict[str, Any]) -> list[str] | None:
+    if entry.get("supports_reasoning") is not True:
+        return None
+    if app_provider == "google":
+        return list(GEMINI_REASONING_EFFORTS)
+    if app_provider in {"openai", "xai"}:
+        efforts = ["none", "low", "medium", "high"]
+        if entry.get("supports_xhigh_reasoning_effort") is True:
+            efforts.append("xhigh")
+        return efforts
+    return None
+
+
+def _text_verbosity_for_params(params: set[str]) -> tuple[str, ...] | None:
+    return TEXT_VERBOSITY_VALUES if "verbosity" in params else None
+
+
+def _canonical_litellm_discovery_id(raw_model_id: str, route_provider: str) -> str | None:
+    prefix = _LITELLM_CANONICAL_PREFIX_BY_PROVIDER.get(route_provider)
+    if prefix is None:
+        return None
+    if raw_model_id.startswith("ft:"):
+        return None
+    if raw_model_id.startswith(f"{prefix}/"):
+        return raw_model_id
+    if "/" in raw_model_id:
+        return None
+    return f"{prefix}/{raw_model_id}"
+
+
+def _rates_for_discovered_litellm_model(
+    app_provider: str,
+    entry: dict[str, Any],
+) -> dict[str, float] | None:
+    input_rate = _per_1k(entry.get("input_cost_per_token"))
+    output_rate = _per_1k(entry.get("output_cost_per_token"))
+    if input_rate is None or output_rate is None:
+        return None
+
+    cached_rate = _per_1k(entry.get("cache_read_input_token_cost"))
+    if cached_rate is None:
+        # No published cache-read discount means bill cached input at normal
+        # input rate instead of inventing a provider-specific discount.
+        cached_rate = input_rate
+    cache_write_rate = _per_1k(entry.get("cache_creation_input_token_cost"))
+    if cache_write_rate is None:
+        supports_prompt_caching = entry.get("supports_prompt_caching") is True
+        if app_provider in _ANTHROPIC_BILLED_PROVIDERS and supports_prompt_caching:
+            return None
+        cache_write_rate = input_rate
+
+    return {
+        "input": input_rate,
+        "output": output_rate,
+        "cached": cached_rate,
+        "cache_write": cache_write_rate,
+    }
+
+
+def _discover_litellm_models(
+    raw_map: dict[str, Any],
+    *,
+    fetched_at: str,
+    static_model_ids: set[str],
+) -> tuple[dict[str, ModelSpec], list[dict[str, Any]]]:
+    discovered: dict[str, ModelSpec] = {}
+    rejected: list[dict[str, Any]] = []
+    discovered_at = _catalog_date(fetched_at)
+
+    for raw_model_id, raw_entry in raw_map.items():
+        if not isinstance(raw_model_id, str) or not isinstance(raw_entry, dict):
+            continue
+        route_provider = raw_entry.get("litellm_provider")
+        if route_provider not in _LITELLM_DISCOVERY_PROVIDERS:
+            continue
+        canonical_id = _canonical_litellm_discovery_id(raw_model_id, route_provider)
+        if canonical_id is None:
+            continue
+        canonical_id = get_canonical_model_id(canonical_id) or canonical_id
+        if not is_provider_qualified_catalog_model_id(canonical_id):
+            _record_discovery_rejection(
+                rejected,
+                source="litellm",
+                model=canonical_id,
+                kind="invalid_model_id",
+                reason="model id is not an exact provider-qualified catalog id",
+            )
+            continue
+        if canonical_id in static_model_ids:
+            continue
+        if not _litellm_entry_is_active(raw_entry, fetched_at=fetched_at):
+            continue
+        if raw_entry.get("mode") != "chat":
+            continue
+
+        app_provider = _LITELLM_APP_PROVIDER_BY_ROUTE_PROVIDER.get(route_provider, route_provider)
+        rates = _rates_for_discovered_litellm_model(app_provider, raw_entry)
+        if rates is None:
+            _record_discovery_rejection(
+                rejected,
+                source="litellm",
+                model=canonical_id,
+                kind="missing_price",
+                reason="model lacks required live input/output/cache pricing facts",
+            )
+            continue
+        context_window = _positive_int(raw_entry.get("max_input_tokens"))
+        if context_window is None:
+            _record_discovery_rejection(
+                rejected,
+                source="litellm",
+                model=canonical_id,
+                kind="missing_context_window",
+                reason="model lacks a positive live context window",
+            )
+            continue
+
+        params = _as_string_set(raw_entry.get("supported_openai_params"))
+        default_temperature, min_temperature, max_temperature = _temperature_bounds_for_provider(app_provider)
+        discovered[canonical_id] = ModelSpec(
+            name=_display_name_from_model_id(canonical_id),
+            context_window=context_window,
+            provider=app_provider,
+            description=f"Catalog-discovered {app_provider} chat model from LiteLLM",
+            supported_reasoning_efforts=_reasoning_efforts_for_discovered_model(app_provider, raw_entry),
+            cost_per_1k_tokens=rates,
+            max_tokens=_positive_int(raw_entry.get("max_output_tokens")),
+            default_temperature=default_temperature,
+            min_temperature=min_temperature,
+            max_temperature=max_temperature,
+            supports_vision=raw_entry.get("supports_vision") is True,
+            supports_tools=raw_entry.get("supports_function_calling") is True,
+            supports_json_schema_response_format=raw_entry.get("supports_response_schema") is True,
+            supported_text_verbosity=_text_verbosity_for_params(params),
+            supports_prompt_caching=raw_entry.get("supports_prompt_caching") is True,
+            supports_sampling_params=raw_entry.get("supports_sampling_params") is not False,
+            released_at=discovered_at,
+            catalog_source="litellm",
+            catalog_discovered_at=fetched_at,
+        )
+
+    return discovered, rejected
+
+
+def _openrouter_modalities(entry: dict[str, Any]) -> tuple[set[str], set[str]]:
+    architecture = entry.get("architecture")
+    if not isinstance(architecture, dict):
+        return set(), set()
+    return _as_string_set(architecture.get("input_modalities")), _as_string_set(architecture.get("output_modalities"))
+
+
+def _openrouter_discovered_spec(
+    openrouter_model_id: str,
+    entry: dict[str, Any],
+    *,
+    fetched_at: str,
+) -> tuple[ModelSpec | None, dict[str, Any] | None]:
+    input_modalities, output_modalities = _openrouter_modalities(entry)
+    if input_modalities and "text" not in input_modalities:
+        return None, {
+            "kind": "unsupported_modality",
+            "reason": "OpenRouter model does not accept text input",
+        }
+    if output_modalities and "text" not in output_modalities:
+        return None, {
+            "kind": "unsupported_modality",
+            "reason": "OpenRouter model does not produce text output",
+        }
+
+    pricing = entry.get("pricing")
+    if not isinstance(pricing, dict):
+        return None, {"kind": "missing_price", "reason": "OpenRouter entry lacks pricing"}
+    input_rate = _decimal_per_1k(pricing.get("prompt"))
+    output_rate = _decimal_per_1k(pricing.get("completion"))
+    if input_rate is None or output_rate is None:
+        return None, {"kind": "missing_price", "reason": "OpenRouter entry lacks prompt/completion rates"}
+    cached_rate = _decimal_per_1k(pricing.get("input_cache_read"))
+    if cached_rate is None:
+        cached_rate = input_rate
+    cache_write_rate = _decimal_per_1k(pricing.get("input_cache_write"))
+    if cache_write_rate is None:
+        cache_write_rate = input_rate
+
+    top_provider = entry.get("top_provider")
+    if not isinstance(top_provider, dict):
+        top_provider = {}
+    context_window = _positive_int(entry.get("context_length")) or _positive_int(top_provider.get("context_length"))
+    if context_window is None:
+        return None, {"kind": "missing_context_window", "reason": "OpenRouter entry lacks context_length"}
+
+    supported_params = _as_string_set(entry.get("supported_parameters"))
+    name = entry.get("name")
+    if not isinstance(name, str) or not name.strip():
+        name = _display_name_from_model_id(openrouter_model_id)
+    return (
+        ModelSpec(
+            name=name.strip(),
+            context_window=context_window,
+            provider=OPENROUTER_PROVIDER_ID,
+            description=f"Catalog-discovered OpenRouter chat model: {openrouter_model_id}",
+            cost_per_1k_tokens={
+                "input": input_rate,
+                "output": output_rate,
+                "cached": cached_rate,
+                "cache_write": cache_write_rate,
+            },
+            max_tokens=_positive_int(top_provider.get("max_completion_tokens")),
+            default_temperature=0.7,
+            max_temperature=2.0,
+            supports_vision="image" in input_modalities,
+            supports_tools="tools" in supported_params,
+            supports_json_schema_response_format=bool({"structured_outputs", "json_schema"} & supported_params),
+            supported_text_verbosity=_text_verbosity_for_params(supported_params),
+            supports_prompt_caching=pricing.get("input_cache_read") is not None
+            or pricing.get("input_cache_write") is not None,
+            released_at=_date_from_unix_timestamp(entry.get("created")) or _catalog_date(fetched_at),
+            catalog_source="openrouter",
+            catalog_discovered_at=fetched_at,
+        ),
+        None,
+    )
+
+
+def _discover_openrouter_models(
+    openrouter_models: dict[str, dict[str, Any]],
+    *,
+    fetched_at: str,
+    static_model_ids: set[str],
+) -> tuple[dict[str, ModelSpec], list[dict[str, Any]]]:
+    discovered: dict[str, ModelSpec] = {}
+    rejected: list[dict[str, Any]] = []
+    for openrouter_model_id, entry in openrouter_models.items():
+        canonical_id = f"{OPENROUTER_PROVIDER_ID}/{openrouter_model_id}"
+        if not is_provider_qualified_catalog_model_id(canonical_id):
+            _record_discovery_rejection(
+                rejected,
+                source="openrouter",
+                model=canonical_id,
+                kind="invalid_model_id",
+                reason="model id is not an exact provider-qualified catalog id",
+            )
+            continue
+        if canonical_id in static_model_ids:
+            continue
+        spec, rejection = _openrouter_discovered_spec(openrouter_model_id, entry, fetched_at=fetched_at)
+        if spec is None:
+            _record_discovery_rejection(
+                rejected,
+                source="openrouter",
+                model=canonical_id,
+                kind=rejection["kind"] if rejection else "invalid",
+                reason=rejection["reason"] if rejection else "OpenRouter model could not be converted",
+            )
+            continue
+        discovered[canonical_id] = spec
+    return discovered, rejected
+
+
+def _merge_discovered_models(
+    target: dict[str, ModelSpec],
+    target_rejections: list[dict[str, Any]],
+    *,
+    incoming: dict[str, ModelSpec],
+) -> None:
+    for model_id, spec in incoming.items():
+        if model_id in target:
+            _record_discovery_rejection(
+                target_rejections,
+                source=spec.catalog_source or "unknown",
+                model=model_id,
+                kind="duplicate_model_id",
+                reason=f"model id was already discovered from {target[model_id].catalog_source or 'unknown'}",
+            )
+            continue
+        target[model_id] = spec
 
 
 # ---------------------------------------------------------------------------
@@ -321,6 +1060,66 @@ class _LitellmTier(NamedTuple):
     output: float
     cached: float | None
     cache_write: float | None
+
+
+def _find_litellm_entry(canonical_id: str, raw_map: dict[str, Any]) -> dict[str, Any] | None:
+    candidates = model_cost_candidates(canonical_id)
+    for alias in get_model_id_aliases(canonical_id):
+        candidates.extend(model_cost_candidates(alias))
+    for candidate in dict.fromkeys(candidates):
+        found = raw_map.get(candidate)
+        if isinstance(found, dict):
+            return found
+    return None
+
+
+def _litellm_entry_is_active(entry: dict[str, Any], *, fetched_at: str) -> bool:
+    raw_date = entry.get("deprecation_date")
+    if raw_date is None:
+        return True
+    if not isinstance(raw_date, str) or not raw_date:
+        return False
+    try:
+        return datetime.fromisoformat(raw_date).date() > datetime.fromisoformat(fetched_at).date()
+    except ValueError:
+        return False
+
+
+def _litellm_available_model_ids(
+    raw_map: dict[str, Any],
+    canonical_ids: list[str],
+    *,
+    fetched_at: str,
+) -> frozenset[str]:
+    """Return exact provider IDs currently published and not sunset by LiteLLM."""
+    retired_ids = {
+        canonical_id
+        for canonical_id in canonical_ids
+        if (entry := _find_litellm_entry(canonical_id, raw_map)) is not None
+        and not _litellm_entry_is_active(entry, fetched_at=fetched_at)
+    }
+    available = {
+        canonical_id
+        for canonical_id in canonical_ids
+        if (entry := _find_litellm_entry(canonical_id, raw_map)) is not None
+        and _litellm_entry_is_active(entry, fetched_at=fetched_at)
+    }
+    for raw_model_id, raw_entry in raw_map.items():
+        if not isinstance(raw_model_id, str) or not isinstance(raw_entry, dict):
+            continue
+        if not _litellm_entry_is_active(raw_entry, fetched_at=fetched_at):
+            continue
+        route_provider = raw_entry.get("litellm_provider")
+        if not isinstance(route_provider, str):
+            continue
+        canonical_id = _canonical_litellm_discovery_id(raw_model_id, route_provider)
+        if canonical_id is None and is_provider_qualified_catalog_model_id(raw_model_id):
+            canonical_id = raw_model_id
+        if canonical_id is not None and is_provider_qualified_catalog_model_id(canonical_id):
+            canonical_id = get_canonical_model_id(canonical_id) or canonical_id
+            if canonical_id not in retired_ids:
+                available.add(canonical_id)
+    return frozenset(available)
 
 
 def _parse_litellm_tier(entry: dict[str, Any]) -> _LitellmTier | None:
@@ -481,12 +1280,7 @@ def _litellm_facts(canonical_id: str, code_spec: ModelSpec, raw_map: dict[str, A
     if canonical_id.startswith(f"{OPENROUTER_PROVIDER_ID}/"):
         return None
 
-    entry: dict[str, Any] | None = None
-    for candidate in model_cost_candidates(canonical_id):
-        found = raw_map.get(candidate)
-        if isinstance(found, dict):
-            entry = found
-            break
+    entry = _find_litellm_entry(canonical_id, raw_map)
     if entry is None:
         return None
 
@@ -705,7 +1499,7 @@ def _models_dev_rates(canonical_id: str, code_spec: ModelSpec, models_dev: dict[
         rates: dict[str, float] = {}
         for key in ("input", "output"):
             value = cost.get(key)
-            if not isinstance(value, bool) and isinstance(value, (int, float)):
+            if _finite_number_is_valid(value):
                 rates[key] = round(float(value) / _MODELS_DEV_PRICE_DIVISOR, _RATE_DECIMALS)
         return rates
     return {}
@@ -756,6 +1550,8 @@ def _validate_model_facts(
         rate_tables.append((f"long_context_service_tier_cost_per_1k_tokens.{service_tier}", rates))
     for table_name, table in rate_tables:
         for key, value in table.items():
+            if not _finite_number_is_valid(value):
+                return _finding(canonical_id, f"{table_name}.{key}", "non_finite_rate", None, value)
             if value < 0:
                 return _finding(canonical_id, f"{table_name}.{key}", "negative_rate", None, value)
 
@@ -871,10 +1667,82 @@ class ModelCatalogService:
         self._active: CatalogSnapshot | None = None
         self._previous: CatalogSnapshot | None = None
         self._refresh_lock = asyncio.Lock()
+        self._persisted_snapshot_loaded = False
+        self._persisted_snapshot_path: str | None = None
+        self._persisted_snapshot_last_error: str | None = None
 
     @property
     def active_snapshot_id(self) -> str | None:
         return self._active.snapshot_id if self._active is not None else None
+
+    def load_persisted_snapshot(self) -> bool:
+        """Synchronously install the last good persisted snapshot, if present.
+
+        Called during FastAPI lifespan before the app yields and starts serving
+        traffic, so model policy/admin endpoints see the latest known catalog
+        immediately after a process restart. Invalid/corrupt snapshots are
+        rejected as a whole and the catalog remains gated until the refresh loop
+        applies a valid snapshot.
+        """
+        set_model_catalog_ready(False)
+        path = _model_catalog_snapshot_path()
+        try:
+            snapshot = _read_persisted_catalog_snapshot()
+        except ModelCatalogSnapshotLoadError as exc:
+            self._persisted_snapshot_loaded = False
+            self._persisted_snapshot_path = str(path)
+            self._persisted_snapshot_last_error = str(exc)
+            safe_increment("model_catalog.snapshot_load", tags=["outcome:failed"])
+            logger.warning(
+                "Persisted model catalog snapshot could not be loaded; "
+                f"catalog endpoints stay empty until refresh: {exc}",
+                event="model_catalog.snapshot_load_failed",
+                data={"path": str(path)},
+            )
+            return False
+        if snapshot is None:
+            self._persisted_snapshot_loaded = False
+            self._persisted_snapshot_path = str(path)
+            self._persisted_snapshot_last_error = None
+            safe_increment("model_catalog.snapshot_load", tags=["outcome:miss"])
+            return False
+
+        try:
+            self._apply(snapshot)
+        except (KeyError, ValueError) as exc:
+            self._persisted_snapshot_loaded = False
+            self._persisted_snapshot_path = str(path)
+            self._persisted_snapshot_last_error = str(exc)
+            safe_increment("model_catalog.snapshot_load", tags=["outcome:failed"])
+            logger.warning(
+                f"Persisted model catalog snapshot failed registry validation; "
+                f"catalog endpoints stay empty until refresh: {exc}",
+                event="model_catalog.snapshot_load_failed",
+                data={"path": str(path), "snapshot_id": snapshot.snapshot_id},
+            )
+            return False
+        # A disk snapshot restores metadata for diagnostics and the next
+        # refresh, but it is not evidence that LiteLLM still publishes the same
+        # IDs. Keep public catalog lists gated until a live refresh succeeds.
+        set_model_catalog_ready(False)
+        self._previous = self._active
+        self._active = snapshot
+        self._persisted_snapshot_loaded = True
+        self._persisted_snapshot_path = str(path)
+        self._persisted_snapshot_last_error = None
+        safe_increment("model_catalog.snapshot_load", tags=["outcome:success"])
+        logger.info(
+            f"Loaded persisted model catalog snapshot {snapshot.snapshot_id} "
+            f"({len(snapshot.facts)} models covered, {len(snapshot.discovered)} discovered)",
+            event="model_catalog.snapshot_loaded",
+            data={
+                "snapshot_id": snapshot.snapshot_id,
+                "path": str(path),
+                "covered": len(snapshot.facts),
+                "discovered": len(snapshot.discovered),
+            },
+        )
+        return True
 
     async def refresh(self) -> CatalogSnapshot:
         """Fetch, normalize, validate, and apply a new catalog snapshot.
@@ -882,7 +1750,8 @@ class ModelCatalogService:
         Raises:
             ModelCatalogDisabledError: When MODEL_CATALOG_AUTO_REFRESH is off.
             ModelCatalogRefreshError: When the primary fetch or snapshot-level
-                validation fails; the previously applied snapshot stays active.
+                validation fails; the previous snapshot remains available for
+                diagnostics, but user-facing catalog lists are gated.
         """
         if not config_settings.MODEL_CATALOG_AUTO_REFRESH:
             raise ModelCatalogDisabledError("Model catalog auto-refresh is disabled (MODEL_CATALOG_AUTO_REFRESH)")
@@ -890,6 +1759,7 @@ class ModelCatalogService:
             try:
                 snapshot = await self._build_snapshot()
             except ModelCatalogRefreshError as exc:
+                set_model_catalog_ready(False)
                 safe_increment("model_catalog.refresh", tags=["outcome:failed"])
                 logger.warning(
                     f"Model catalog refresh failed; keeping active snapshot {self.active_snapshot_id!r}: {exc}",
@@ -897,20 +1767,34 @@ class ModelCatalogService:
                     data={"active_snapshot_id": self.active_snapshot_id},
                 )
                 raise
+            try:
+                overridden = self._apply(snapshot)
+            except (KeyError, ValueError) as exc:
+                set_model_catalog_ready(False)
+                safe_increment("model_catalog.refresh", tags=["outcome:failed"])
+                logger.warning(
+                    f"Model catalog snapshot failed registry validation; keeping active snapshot "
+                    f"{self.active_snapshot_id!r}: {exc}",
+                    event="model_catalog.refresh_failed",
+                    data={"active_snapshot_id": self.active_snapshot_id},
+                )
+                raise ModelCatalogRefreshError(f"Model catalog snapshot failed registry validation: {exc}") from exc
             self._previous = self._active
             self._active = snapshot
-            overridden = self._apply(snapshot)
+            self._persist_snapshot(snapshot)
             non_blocking_findings = len(snapshot.warnings)
             safe_increment("model_catalog.refresh", tags=["outcome:success"])
             logger.info(
                 f"Model catalog refreshed: snapshot {snapshot.snapshot_id} "
                 f"({len(snapshot.facts)} models covered, {overridden} overridden, "
-                f"{len(snapshot.rejected)} rejected, {non_blocking_findings} non-blocking findings)",
+                f"{len(snapshot.discovered)} discovered, {len(snapshot.rejected)} rejected, "
+                f"{non_blocking_findings} non-blocking findings)",
                 event="model_catalog.refreshed",
                 data={
                     "snapshot_id": snapshot.snapshot_id,
                     "covered": len(snapshot.facts),
                     "overridden": overridden,
+                    "discovered": len(snapshot.discovered),
                     "rejected": len(snapshot.rejected),
                     "warnings": non_blocking_findings,
                     "non_blocking_findings": non_blocking_findings,
@@ -922,23 +1806,32 @@ class ModelCatalogService:
         """Swap the active and previous snapshots and re-apply. False if no previous."""
         if self._previous is None:
             return False
-        self._active, self._previous = self._previous, self._active
-        self._apply(self._active)
+        target = self._previous
+        previous = self._active
+        self._apply(target)
+        set_model_catalog_ready(False)
+        self._active = target
+        self._previous = previous
+        self._persist_snapshot(target)
         safe_increment("model_catalog.rollback")
         logger.warning(
-            f"Model catalog rolled back to snapshot {self._active.snapshot_id}",
+            f"Model catalog rolled back to snapshot {target.snapshot_id}",
             event="model_catalog.rollback",
-            data={"snapshot_id": self._active.snapshot_id},
+            data={"snapshot_id": target.snapshot_id},
         )
         return True
 
     def clear(self) -> None:
-        """Drop all snapshots and remove the overlay (tests / kill-switch path)."""
+        """Drop all snapshots and gate catalog lists (tests / kill-switch path)."""
         from framework.llm.model_registry import clear_spec_overrides
 
         self._active = None
         self._previous = None
+        self._persisted_snapshot_loaded = False
+        self._persisted_snapshot_path = None
+        self._persisted_snapshot_last_error = None
         clear_spec_overrides()
+        set_model_catalog_ready(False)
 
     def status(self) -> dict[str, Any]:
         """Snapshot status plus per-field drift of effective specs vs the code registry."""
@@ -977,6 +1870,10 @@ class ModelCatalogService:
             "snapshot_stale": snapshot_stale,
             "refresh_interval_seconds": refresh_interval,
             "applied_count": len(active.facts) if active is not None else 0,
+            "discovered_count": len(active.discovered) if active is not None else 0,
+            "persisted_snapshot_loaded": self._persisted_snapshot_loaded,
+            "persisted_snapshot_path": self._persisted_snapshot_path or str(_model_catalog_snapshot_path()),
+            "persisted_snapshot_last_error": self._persisted_snapshot_last_error,
             "rollback_available": self._previous is not None,
             "warnings": list(active.warnings) if active is not None else [],
             "rejected": list(active.rejected) if active is not None else [],
@@ -1004,6 +1901,7 @@ class ModelCatalogService:
             models_dev = await _fetch_models_dev(client)
 
         canonical_ids = get_supported_model_ids()
+        static_model_ids = set(canonical_ids)
         normalized: dict[str, CatalogFacts] = {}
         provenance: dict[str, str] = dict.fromkeys(canonical_ids, "code")
         for canonical_id in canonical_ids:
@@ -1027,6 +1925,27 @@ class ModelCatalogService:
             normalized[canonical_id] = facts
             provenance[canonical_id] = source
 
+        discovered, discovery_rejections = _discover_litellm_models(
+            raw_map,
+            fetched_at=fetched_at,
+            static_model_ids=static_model_ids,
+        )
+        available_model_ids = set(_litellm_available_model_ids(raw_map, canonical_ids, fetched_at=fetched_at)) | set(
+            discovered
+        )
+        if openrouter_models is not None:
+            openrouter_discovered, openrouter_rejections = _discover_openrouter_models(
+                openrouter_models,
+                fetched_at=fetched_at,
+                static_model_ids=static_model_ids,
+            )
+            _merge_discovered_models(
+                discovered,
+                discovery_rejections,
+                incoming=openrouter_discovered,
+            )
+            discovery_rejections.extend(openrouter_rejections)
+
         priced_ids = [
             cid
             for cid in canonical_ids
@@ -1041,7 +1960,7 @@ class ModelCatalogService:
                 )
 
         warnings: list[dict[str, Any]] = []
-        rejected: list[dict[str, Any]] = []
+        rejected: list[dict[str, Any]] = list(discovery_rejections)
         final_facts: dict[str, CatalogFacts] = {}
         final_provenance = dict(provenance)
         for canonical_id, facts in normalized.items():
@@ -1084,9 +2003,27 @@ class ModelCatalogService:
             fetched_at=fetched_at,
             facts=final_facts,
             provenance=final_provenance,
+            discovered=discovered,
+            available_model_ids=frozenset(available_model_ids),
             warnings=warnings,
             rejected=rejected,
         )
+
+    def _persist_snapshot(self, snapshot: CatalogSnapshot) -> None:
+        try:
+            path = _write_persisted_catalog_snapshot(snapshot)
+        except (OSError, TypeError, ValueError) as exc:
+            self._persisted_snapshot_last_error = str(exc)
+            safe_increment("model_catalog.snapshot_persist", tags=["outcome:failed"])
+            logger.warning(
+                f"Model catalog snapshot {snapshot.snapshot_id} applied but could not be persisted: {exc}",
+                event="model_catalog.snapshot_persist_failed",
+                data={"snapshot_id": snapshot.snapshot_id, "path": str(_model_catalog_snapshot_path())},
+            )
+            return
+        self._persisted_snapshot_path = str(path)
+        self._persisted_snapshot_last_error = None
+        safe_increment("model_catalog.snapshot_persist", tags=["outcome:success"])
 
     def _apply(self, snapshot: CatalogSnapshot) -> int:
         """Build full overlaid ModelSpecs once and install them. Returns override count."""
@@ -1100,7 +2037,12 @@ class ModelCatalogService:
             }
             if changed:
                 overrides[canonical_id] = replace(code_spec, **changed)
-        set_spec_overrides(overrides, snapshot_id=snapshot.snapshot_id)
+        set_catalog_model_specs(
+            overrides=overrides,
+            discovered=snapshot.discovered,
+            available_model_ids=snapshot.available_model_ids,
+            snapshot_id=snapshot.snapshot_id,
+        )
         return len(overrides)
 
 

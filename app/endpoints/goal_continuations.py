@@ -10,7 +10,7 @@ from app.endpoints.principal_guards import (
     MACHINE_GOAL_CONTINUATIONS_REQUEST_SCOPE,
     require_scoped_machine_principal,
 )
-from app.middleware.auth0_middleware import Auth0User, get_current_principal
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from app.schemas.goals import GoalContinuationCallbackRequest, GoalOverviewResponse, goal_overview_response
 from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
 from framework.logging.enhanced_logger import get_logger
@@ -21,6 +21,7 @@ from framework.services.goal_service import (
     GoalService,
     GoalServiceError,
 )
+from framework.services.goal_wake import WakeReason, wake_goal
 
 router = APIRouter(prefix="/internal/goals/continuations", tags=["internal-goals"])
 logger = get_logger()
@@ -30,7 +31,7 @@ logger = get_logger()
 async def request_goal_continuation(
     request: GoalContinuationCallbackRequest,
     continuation_id: str = Path(..., min_length=1, max_length=255),
-    current_principal: Auth0User = Depends(get_current_principal),
+    current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> GoalOverviewResponse:
     """Record a workflow callback and enqueue durable goal follow-up.
 
@@ -44,10 +45,16 @@ async def request_goal_continuation(
     )
 
     try:
-        callback_record = await GoalService.record_continuation_request_and_enqueue_follow_up(
-            continuation_id,
-            request.to_continuation_request(),
+        continuation = await GoalService.get_continuation(continuation_id)
+        wake = await wake_goal(
+            continuation.goal_id,
+            reason=WakeReason.EVENT_FIRED,
+            payload=request.model_dump(exclude_unset=True),
+            continuation_id=continuation_id,
         )
+        if wake.record is None:
+            raise GoalServiceError("Event wake did not record a continuation request")
+        callback_record = wake.record
     except GoalNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except GoalServiceError as exc:
@@ -73,6 +80,7 @@ async def request_goal_continuation(
         GoalService.list_recent_events(snapshot.goal.id, limit=20),
         GoalService.list_continuations(snapshot.goal.id, limit=20),
     )
+    timeline_total = events[-1].sequence
     raw_marker = await ConversationService.get_marker(goal_attention_marker_id(snapshot.goal.id))
     marker = visible_goal_attention_marker(
         raw_marker,
@@ -82,6 +90,7 @@ async def request_goal_continuation(
     return goal_overview_response(
         conversation_id=snapshot.goal.conversation_id,
         snapshot=snapshot,
+        timeline_total=timeline_total,
         events=events,
         continuations=continuations,
         attention_marker=marker,

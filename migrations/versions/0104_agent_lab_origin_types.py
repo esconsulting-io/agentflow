@@ -20,7 +20,6 @@ _ORIGIN_TYPES_WITH_AGENT_LAB = (
     "direct_sub_agent_chat",
     "slack_thread",
     "agent_lab",
-    "agent_lab_lane",
 )
 
 _ORIGIN_TYPES_WITHOUT_AGENT_LAB = (
@@ -61,7 +60,7 @@ def _assert_no_agent_lab_conversations() -> None:
     """
     count = (
         op.get_bind()
-        .execute(sa.text("SELECT COUNT(*) FROM conversations WHERE origin_type IN ('agent_lab', 'agent_lab_lane')"))
+        .execute(sa.text("SELECT COUNT(*) FROM conversations WHERE origin_type = 'agent_lab'"))
         .scalar_one()
     )
     if count:

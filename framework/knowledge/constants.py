@@ -10,7 +10,10 @@ config/chunking_defaults.yaml where applicable.
 # CHUNKING DEFAULTS
 # =============================================================================
 
-# Default chunk size in tokens
+# Global fallback chunk size in tokens, matching chunking_defaults.yaml's
+# global_defaults. User-facing chunk_size is nullable: null/omitted = auto
+# (per-document-type YAML sizes); this constant only backs ChunkingConfig's
+# model default and the explicit uniform size pinned by system KBs.
 DEFAULT_CHUNK_SIZE = 1200
 
 # User-configurable chunk size bounds
@@ -22,6 +25,20 @@ DEFAULT_CONTEXT_MAX_CHARS = 320
 
 # Default embedding dimension (OpenAI text-embedding-3-small native)
 DEFAULT_EMBEDDING_DIMENSION = 1536
+
+# =============================================================================
+# SEMANTIC CHUNKING BOUNDARY MODEL
+# =============================================================================
+
+# Local static embedding model (model2vec, CPU-only, no torch) used ONLY to
+# place semantic chunk boundaries — storage/search embeddings remain the KB's
+# LiteLLM embedder. Revision-pinned so every environment chunks identically;
+# scripts/prefetch_semantic_model.py bakes the snapshot into Docker images.
+SEMANTIC_BOUNDARY_MODEL = "minishlab/potion-base-32M"
+SEMANTIC_BOUNDARY_MODEL_REVISION = "1e5a03f8eeb2c98b928fbbd846f22f816360919f"
+# The ONNX export is unused by model2vec's safetensors loader; skipping it
+# roughly halves the snapshot download.
+SEMANTIC_BOUNDARY_MODEL_IGNORE_PATTERNS = ("onnx/*",)
 
 
 # =============================================================================

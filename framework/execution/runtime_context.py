@@ -5,7 +5,17 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from datetime import date, datetime
+from enum import StrEnum
 from typing import Any
+
+from framework.goals.outbound_actions import GoalAutonomy, validate_goal_autonomy
+
+
+class AgentInvocationMode(StrEnum):
+    """The caller-owned execution position that determines prompt guidance."""
+
+    DIRECT = "direct"
+    DELEGATED = "delegated"
 
 
 @dataclass
@@ -21,17 +31,22 @@ class RuntimeContext:
     user_is_manager: bool = False
     personalization: dict[str, str] | None = None
     system_prompt_override: str | None = None
+    agent_invocation_mode: AgentInvocationMode | None = None
     include_datetime: bool | None = None
     runtime_prompt_blocks: dict[str, str] = field(default_factory=dict)
     prompt_configs: dict[str, Any] = field(default_factory=dict)
     memory_policy: dict[str, Any] | None = None
+    memory_enabled: bool = True
+    archival_recall_items: list[dict[str, Any]] = field(default_factory=list)
     browser_location: dict[str, Any] | None = None
     knowledge_bases: list[str] | None = None
     skills: list[str] | None = None
     artifacts: list[str] | None = None
     tool_approval_policies: str | dict[str, list[str]] | None = None
-    sub_agent_model: str | None = None
-    sub_agent_reasoning_effort: str | None = None
+    automated: bool = False
+    interactive_client: bool = True
+    origin_type: str | None = None
+    eval_fixture_set: str | None = None
     prompt_block_overrides: dict[str, dict[str, Any]] = field(default_factory=dict)
     db_prompt_block_rows: list[dict[str, Any]] = field(default_factory=list)
     context_snapshots: dict[str, dict[str, str] | None] = field(default_factory=dict)
@@ -40,7 +55,10 @@ class RuntimeContext:
     user_prompt_prefix_blocks: list[str] = field(default_factory=list)
     user_prompt_reminder_blocks: list[str] = field(default_factory=list)
     preparation_timings_ms: dict[str, float] = field(default_factory=dict)
+    latency_timings_ms: dict[str, float] = field(default_factory=dict)
     goal_mode_active: bool = False
+    goal_unattended: bool = False
+    goal_autonomy: GoalAutonomy | None = None
     agent_response_preferences: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -53,30 +71,32 @@ class RuntimeContext:
         self.user_is_manager = _bool_or_default(self.user_is_manager, "user_is_manager", default=False)
         self.personalization = _string_dict(self.personalization, "personalization")
         self.system_prompt_override = _optional_string(self.system_prompt_override, "system_prompt_override")
+        self.agent_invocation_mode = _optional_agent_invocation_mode(self.agent_invocation_mode)
         self.include_datetime = _optional_bool(self.include_datetime, "include_datetime")
         self.replace_runtime_prompt_blocks(self.runtime_prompt_blocks)
         self.prompt_configs = _mapping_copy(self.prompt_configs, "prompt_configs")
         self.memory_policy = _optional_mapping_copy(self.memory_policy, "memory_policy")
+        self.memory_enabled = _bool_or_default(self.memory_enabled, "memory_enabled", default=True)
+        self.set_archival_recall_items(self.archival_recall_items)
         self.browser_location = _optional_mapping_copy(self.browser_location, "browser_location")
         self.knowledge_bases = _optional_exact_string_list(self.knowledge_bases, "knowledge_bases")
         self.skills = _optional_exact_string_list(self.skills, "skills")
         self.artifacts = _optional_exact_string_list(self.artifacts, "artifacts")
         self.tool_approval_policies = _tool_approval_policies(self.tool_approval_policies)
-        self.sub_agent_model = _optional_string(self.sub_agent_model, "sub_agent_model")
-        self.sub_agent_reasoning_effort = _optional_string(
-            self.sub_agent_reasoning_effort,
-            "sub_agent_reasoning_effort",
-        )
+        self.automated = _bool_or_default(self.automated, "automated", default=False)
+        self.interactive_client = _bool_or_default(self.interactive_client, "interactive_client", default=True)
+        self.origin_type = _optional_string(self.origin_type, "origin_type")
+        self.eval_fixture_set = _optional_string(self.eval_fixture_set, "eval_fixture_set")
         self.set_prompt_block_overrides(self.prompt_block_overrides)
         self.set_db_prompt_block_rows(self.db_prompt_block_rows)
         self.set_context_snapshots(self.context_snapshots)
         self.set_context_blocks_injected(self.context_blocks_injected)
         self.set_prepared_runtime_prompt_block_names(self.prepared_runtime_prompt_block_names)
-        self.user_prompt_prefix_blocks = _clean_string_list(
+        self.user_prompt_prefix_blocks = _exact_string_list_or_empty(
             self.user_prompt_prefix_blocks,
             "user_prompt_prefix_blocks",
         )
-        self.user_prompt_reminder_blocks = _clean_string_list(
+        self.user_prompt_reminder_blocks = _exact_string_list_or_empty(
             self.user_prompt_reminder_blocks,
             "user_prompt_reminder_blocks",
         )
@@ -84,7 +104,13 @@ class RuntimeContext:
             self.preparation_timings_ms,
             "preparation_timings_ms",
         )
+        self.latency_timings_ms = _number_mapping_copy(
+            self.latency_timings_ms,
+            "latency_timings_ms",
+        )
         self.goal_mode_active = _bool_or_default(self.goal_mode_active, "goal_mode_active", default=False)
+        self.goal_unattended = _bool_or_default(self.goal_unattended, "goal_unattended", default=False)
+        self.goal_autonomy = _optional_goal_autonomy(self.goal_autonomy)
         self.set_agent_response_preferences(self.agent_response_preferences)
 
     @classmethod
@@ -93,6 +119,8 @@ class RuntimeContext:
         if payload is None:
             return cls()
         raw_payload = dict(payload)
+        # Async jobs queued before this capability was removed must remain runnable.
+        raw_payload.pop("approval_response_channel", None)
         non_string_keys = [key for key in raw_payload if not isinstance(key, str)]
         if non_string_keys:
             raise ValueError("Runtime context field names must be strings")
@@ -103,6 +131,11 @@ class RuntimeContext:
 
     def copy(self) -> RuntimeContext:
         return RuntimeContext.from_payload(self.to_payload())
+
+    def require_agent_invocation_mode(self) -> AgentInvocationMode:
+        if self.agent_invocation_mode is None:
+            raise ValueError("Runtime context field 'agent_invocation_mode' is required for agent prompt assembly")
+        return self.agent_invocation_mode
 
     def to_payload(self) -> dict[str, Any]:
         """Serialize the runtime contract for async-job metadata."""
@@ -121,15 +154,16 @@ class RuntimeContext:
             payload["user_is_manager"] = True
         for key in ("personalization", "system_prompt_override"):
             _set_optional(payload, key, getattr(context, key))
+        if context.agent_invocation_mode is not None:
+            payload["agent_invocation_mode"] = context.agent_invocation_mode.value
         if context.include_datetime is not None:
             payload["include_datetime"] = context.include_datetime
         for key in (
             "runtime_prompt_blocks",
             "prompt_configs",
             "memory_policy",
+            "archival_recall_items",
             "browser_location",
-            "sub_agent_model",
-            "sub_agent_reasoning_effort",
             "prompt_block_overrides",
             "db_prompt_block_rows",
             "context_snapshots",
@@ -138,11 +172,24 @@ class RuntimeContext:
             "user_prompt_prefix_blocks",
             "user_prompt_reminder_blocks",
             "preparation_timings_ms",
+            "latency_timings_ms",
             "agent_response_preferences",
         ):
             _set_optional(payload, key, getattr(context, key))
         if context.goal_mode_active:
             payload["goal_mode_active"] = True
+        if context.goal_unattended:
+            payload["goal_unattended"] = True
+        if context.goal_autonomy is not None:
+            payload["goal_autonomy"] = context.goal_autonomy
+        if not context.memory_enabled:
+            payload["memory_enabled"] = False
+        if context.automated:
+            payload["automated"] = True
+        if not context.interactive_client:
+            payload["interactive_client"] = False
+        _set_optional(payload, "origin_type", context.origin_type)
+        _set_optional(payload, "eval_fixture_set", context.eval_fixture_set)
         for key in ("knowledge_bases", "skills", "artifacts", "tool_approval_policies"):
             value = getattr(context, key)
             if value is not None:
@@ -159,22 +206,34 @@ class RuntimeContext:
             block_name = _runtime_prompt_block_name(key)
             if not isinstance(value, str):
                 raise ValueError(f"Runtime context field 'runtime_prompt_blocks.{key}' must be a string")
-            stripped = value.strip()
-            if stripped:
-                runtime_blocks[block_name] = stripped
+            if not value:
+                raise ValueError(f"Runtime context field 'runtime_prompt_blocks.{key}' cannot be empty")
+            if value != value.strip():
+                raise ValueError(
+                    f"Runtime context field 'runtime_prompt_blocks.{key}' cannot include surrounding whitespace"
+                )
+            runtime_blocks[block_name] = value
         self.runtime_prompt_blocks = runtime_blocks
 
     def add_runtime_prompt_block(self, name: str, content: str) -> None:
         block_name = _runtime_prompt_block_name(name)
         if not isinstance(content, str):
             raise ValueError(f"Runtime context field 'runtime_prompt_blocks.{name}' must be a string")
-        stripped = content.strip()
-        if stripped:
-            self.runtime_prompt_blocks[block_name] = stripped
+        if not content:
+            raise ValueError(f"Runtime context field 'runtime_prompt_blocks.{name}' cannot be empty")
+        if content != content.strip():
+            raise ValueError(
+                f"Runtime context field 'runtime_prompt_blocks.{name}' cannot include surrounding whitespace"
+            )
+        self.runtime_prompt_blocks[block_name] = content
 
     def add_user_prompt_blocks(self, *, prefixes: list[str] | None = None, reminders: list[str] | None = None) -> None:
-        self.user_prompt_prefix_blocks.extend(_clean_string_list(prefixes, "user_prompt_prefix_blocks"))
-        self.user_prompt_reminder_blocks.extend(_clean_string_list(reminders, "user_prompt_reminder_blocks"))
+        self.user_prompt_prefix_blocks.extend(
+            _exact_string_list_or_empty(prefixes, "user_prompt_prefix_blocks", allow_none=True)
+        )
+        self.user_prompt_reminder_blocks.extend(
+            _exact_string_list_or_empty(reminders, "user_prompt_reminder_blocks", allow_none=True)
+        )
 
     def set_prompt_block_overrides(self, overrides: Mapping[str, Mapping[str, Any]] | None) -> None:
         self.prompt_block_overrides = _nested_mapping_copy(overrides, "prompt_block_overrides")
@@ -193,16 +252,20 @@ class RuntimeContext:
         self.context_snapshots = _snapshot_mapping(snapshots, "context_snapshots")
 
     def set_context_blocks_injected(self, block_names: list[str]) -> None:
-        self.context_blocks_injected = _clean_string_list(block_names, "context_blocks_injected")
+        self.context_blocks_injected = _exact_string_list_or_empty(block_names, "context_blocks_injected")
 
     def set_prepared_runtime_prompt_block_names(self, block_names: list[str]) -> None:
-        self.prepared_runtime_prompt_block_names = list(
-            dict.fromkeys(_clean_string_list(block_names, "prepared_runtime_prompt_block_names"))
+        self.prepared_runtime_prompt_block_names = _unique_exact_string_list_or_empty(
+            block_names,
+            "prepared_runtime_prompt_block_names",
         )
 
     def strip_prepared_prompt_state(self) -> None:
         """Remove agent-prepared prompt state before reusing context for another agent."""
-        prepared = set(self.prepared_runtime_prompt_block_names)
+        # ``user_memory`` can be added by a live refresh after initial prompt
+        # preparation, so it is not necessarily present in the prepared-name
+        # ledger. It is always parent-private and must not leak to a child.
+        prepared = set(self.prepared_runtime_prompt_block_names) | {"user_memory"}
         if prepared:
             self.replace_runtime_prompt_blocks(
                 {name: content for name, content in self.runtime_prompt_blocks.items() if name not in prepared}
@@ -219,6 +282,22 @@ class RuntimeContext:
             )
         self.set_prepared_runtime_prompt_block_names([])
 
+    def for_child_agent(self) -> RuntimeContext:
+        """Copy context while removing state that belongs only to the parent agent."""
+        child = self.copy()
+        child.agent_invocation_mode = AgentInvocationMode.DELEGATED
+        # User profile context belongs to the directly invoked agent. A parent
+        # must explicitly include any relevant user facts in its delegation
+        # payload; delegated children must not inherit ambient personalization.
+        child.personalization = None
+        child.strip_prepared_prompt_state()
+        child.set_archival_recall_items([item for item in child.archival_recall_items if item["scope"] == "user"])
+        child.user_prompt_reminder_blocks = _exclude_prompt_blocks_by_opening_tag(
+            child.user_prompt_reminder_blocks,
+            {"<archival_memory>", "<past_conversations>"},
+        )
+        return child
+
     def prompt_config_for(self, agent_id: str | None) -> dict[str, Any] | None:
         if not agent_id:
             return None
@@ -231,6 +310,9 @@ class RuntimeContext:
     def set_memory_policy(self, memory_policy: Mapping[str, Any] | None) -> None:
         self.memory_policy = _optional_mapping_copy(memory_policy, "memory_policy")
 
+    def set_archival_recall_items(self, items: list[dict[str, Any]] | None) -> None:
+        self.archival_recall_items = _archival_recall_items(items)
+
 
 _RUNTIME_CONTEXT_FIELD_NAMES = frozenset(field_info.name for field_info in fields(RuntimeContext))
 
@@ -241,7 +323,7 @@ def _set_optional(payload: dict[str, Any], key: str, value: Any) -> None:
 
 
 def _exclude_prompt_blocks_by_opening_tag(blocks: list[str], opening_tags: set[str]) -> list[str]:
-    return [block for block in blocks if not any(block.strip().startswith(tag) for tag in opening_tags)]
+    return [block for block in blocks if not any(block.startswith(tag) for tag in opening_tags)]
 
 
 def _optional_string(value: Any, field_name: str) -> str | None:
@@ -260,11 +342,91 @@ def _optional_bool(value: Any, field_name: str) -> bool | None:
     return value
 
 
+def _archival_recall_items(value: Any) -> list[dict[str, Any]]:
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ValueError("Runtime context field 'archival_recall_items' must be a list")
+
+    recall_items: list[dict[str, Any]] = []
+    expected_keys = {"id", "content", "source_conversation_id", "scope", "agent_id"}
+    for index, raw_item in enumerate(value):
+        if not isinstance(raw_item, Mapping):
+            raise ValueError(f"Runtime context field 'archival_recall_items[{index}]' must be an object")
+        actual_keys = set(raw_item)
+        if actual_keys != expected_keys:
+            raise ValueError(
+                f"Runtime context archival recall item fields must be exactly: {', '.join(sorted(expected_keys))}"
+            )
+        item_id = raw_item["id"]
+        content = raw_item["content"]
+        source_conversation_id = raw_item["source_conversation_id"]
+        scope = raw_item["scope"]
+        agent_id = raw_item["agent_id"]
+        if not isinstance(item_id, str) or not item_id or item_id != item_id.strip():
+            raise ValueError(f"Runtime context field 'archival_recall_items[{index}].id' must be a trimmed string")
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError(
+                f"Runtime context field 'archival_recall_items[{index}].content' must be a nonblank string"
+            )
+        if source_conversation_id is not None and (
+            not isinstance(source_conversation_id, str)
+            or not source_conversation_id
+            or source_conversation_id != source_conversation_id.strip()
+        ):
+            raise ValueError(
+                f"Runtime context field 'archival_recall_items[{index}].source_conversation_id' "
+                "must be a trimmed string or null"
+            )
+        if scope not in {"user", "agent"}:
+            raise ValueError(f"Runtime context field 'archival_recall_items[{index}].scope' must be user or agent")
+        if scope == "user" and agent_id is not None:
+            raise ValueError(
+                f"Runtime context field 'archival_recall_items[{index}].agent_id' must be null for user scope"
+            )
+        if scope == "agent" and (not isinstance(agent_id, str) or not agent_id or agent_id != agent_id.strip()):
+            raise ValueError(
+                f"Runtime context field 'archival_recall_items[{index}].agent_id' "
+                "must be a trimmed string for agent scope"
+            )
+        recall_items.append(
+            {
+                "id": item_id,
+                "content": content,
+                "source_conversation_id": source_conversation_id,
+                "scope": scope,
+                "agent_id": agent_id,
+            }
+        )
+    return recall_items
+
+
 def _bool_or_default(value: Any, field_name: str, *, default: bool) -> bool:
     if value is None:
         return default
     parsed = _optional_bool(value, field_name)
     return default if parsed is None else parsed
+
+
+def _optional_goal_autonomy(value: Any) -> GoalAutonomy | None:
+    if value is None:
+        return None
+    return validate_goal_autonomy(value, field_name="Runtime context field 'goal_autonomy'")
+
+
+def _optional_agent_invocation_mode(value: Any) -> AgentInvocationMode | None:
+    if value is None:
+        return None
+    if isinstance(value, AgentInvocationMode):
+        return value
+    if isinstance(value, str):
+        try:
+            return AgentInvocationMode(value)
+        except ValueError as exc:
+            raise ValueError(
+                "Runtime context field 'agent_invocation_mode' must be exactly 'direct' or 'delegated'"
+            ) from exc
+    raise ValueError("Runtime context field 'agent_invocation_mode' must be a string")
 
 
 def _mapping_copy(value: Any, field_name: str) -> dict[str, Any]:
@@ -398,19 +560,36 @@ def _string_dict(value: Any, field_name: str) -> dict[str, str] | None:
     return strings
 
 
-def _clean_string_list(values: list[Any] | None, field_name: str) -> list[str]:
-    if values is None:
+def _exact_string_list_or_empty(
+    values: Any,
+    field_name: str,
+    *,
+    allow_none: bool = False,
+) -> list[str]:
+    if values is None and allow_none:
         return []
     if not isinstance(values, list):
         raise ValueError(f"Runtime context field '{field_name}' must be a list")
-    cleaned: list[str] = []
+    names: list[str] = []
     for index, value in enumerate(values):
         if not isinstance(value, str):
             raise ValueError(f"Runtime context field '{field_name}[{index}]' must be a string")
-        stripped = value.strip()
-        if stripped:
-            cleaned.append(stripped)
-    return cleaned
+        if not value:
+            raise ValueError(f"Runtime context field '{field_name}[{index}]' cannot be empty")
+        if value != value.strip():
+            raise ValueError(f"Runtime context field '{field_name}[{index}]' cannot include surrounding whitespace")
+        names.append(value)
+    return names
+
+
+def _unique_exact_string_list_or_empty(values: Any, field_name: str) -> list[str]:
+    names = _exact_string_list_or_empty(values, field_name)
+    seen: set[str] = set()
+    for name in names:
+        if name in seen:
+            raise ValueError(f"Runtime context field '{field_name}' contains duplicate value {name!r}")
+        seen.add(name)
+    return names
 
 
 def _exact_string_list(values: Any, field_name: str) -> list[str]:
@@ -447,4 +626,4 @@ def _optional_exact_string_list(values: Any, field_name: str) -> list[str] | Non
     return names
 
 
-__all__ = ["RuntimeContext"]
+__all__ = ["AgentInvocationMode", "RuntimeContext"]

@@ -6,40 +6,59 @@ Supports individual files and zip archives.
 """
 
 import contextlib
+import hashlib
 import mimetypes
 from pathlib import Path
 import shutil
 import tempfile
 from typing import Any
+import uuid
 
-from fastapi import Depends, File, Form, HTTPException, UploadFile
+from fastapi import Depends, File, Form, Header, HTTPException, Response, UploadFile, status
+from fastapi.responses import JSONResponse
 from starlette.datastructures import Headers
 
 from app.endpoints.knowledge_bases import logger, router
+from app.endpoints.knowledge_bases.idempotency import require_idempotency_key
 from app.endpoints.knowledge_bases.processors import (
-    apply_adaptive_chunking_defaults,
-    assign_kb_to_main_agent,
-    create_kb_instance,
-    generate_kb_description_if_missing,
     parse_field_alphas,
     parse_json_field,
     parse_multi_vector_fields,
+    resolve_overlap_percentage,
+    validate_kb_animation_type_request,
+    validate_kb_config,
+    validate_kb_icon_request,
+)
+from app.endpoints.knowledge_bases.response_models import (
+    KnowledgeBaseCreateResponse,
+    KnowledgeBaseCreationOperationResponse,
+)
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
+from framework.knowledge.creation_runtime import (
+    assign_kb_to_main_agent,
+    create_kb_instance,
+    generate_and_persist_kb_description,
     process_and_index_kb,
     register_kb_in_registry,
-    resolve_overlap_percentage,
-    validate_kb_config,
 )
-from app.endpoints.knowledge_bases.response_models import KnowledgeBaseCreateResponse
-from app.middleware.auth0_middleware import Auth0User, get_current_user
-from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
-from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
+from framework.knowledge.kb_lifecycle import delete_kb_resources_by_identity
+from framework.llm.litellm_service import (
+    BudgetEnforcementUnavailable,
+    LLMRateLimitExceeded,
+    TenantBudgetExceeded,
+    UserBudgetExceeded,
+)
+from framework.services.s3_service import TenantStorageNotProvisioned
 from framework.utils.file_utils import (
     INVALID_ZIP_ARCHIVE_DETAIL,
     MAX_ZIP_COMPRESSION_RATIO,
     SUPPORTED_FILE_TYPES,
     ZipExtractionError,
     determine_source_type,
+    resolve_kb_upload_dir,
     safe_extract_zip,
+    safe_upload_filename,
     save_temp_file,
     save_uploaded_files,
     validate_uploaded_files,
@@ -49,6 +68,25 @@ MAX_ARCHIVE_BYTES = 25 * 1024 * 1024
 MAX_ARCHIVE_ENTRIES = 500
 MAX_ARCHIVE_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
 MAX_ARCHIVE_COMPRESSION_RATIO = MAX_ZIP_COMPRESSION_RATIO
+
+# Failures with dedicated 429/503 handlers in app/asgi.py; the endpoint's
+# broad exception handler must re-raise these after cleanup, not mask them.
+_OPERATIONAL_API_ERRORS = (
+    BudgetEnforcementUnavailable,
+    TenantStorageNotProvisioned,
+    TenantBudgetExceeded,
+    UserBudgetExceeded,
+    LLMRateLimitExceeded,
+)
+
+
+def _accepted_creation_operation_response(operation: dict[str, Any]) -> JSONResponse:
+    payload = KnowledgeBaseCreationOperationResponse.model_validate(operation)
+    return JSONResponse(
+        status_code=status.HTTP_202_ACCEPTED,
+        headers={"Location": f"/api/v1/knowledge-base-operations/{payload.id}"},
+        content=payload.model_dump(mode="json", exclude_none=True),
+    )
 
 
 def _append_extracted_archive_files(
@@ -88,7 +126,7 @@ async def _append_archive_bytes(
     label: str,
 ) -> None:
     if not data_bytes:
-        return
+        raise HTTPException(status_code=400, detail="Archive file is empty")
     if len(data_bytes) > MAX_ARCHIVE_BYTES:
         raise HTTPException(status_code=400, detail="Archive file is too large")
 
@@ -131,48 +169,97 @@ def _cleanup_archive_temps(temp_paths: list[str], temp_dirs: list[str]) -> None:
     temp_dirs.clear()
 
 
-async def _generate_and_persist_description(
-    *,
-    kb_id: str,
+def _prepare_durable_source_manifests(
     saved_files: list[str],
-    enable_llm_enrichment: bool,
-    tenant_name: str | None = None,
-    kb: Any | None = None,
-) -> None:
-    """Detached task: generate a KB description via LLM and patch the row.
+    *,
+    source_type: str,
+    operation_id: uuid.UUID,
+    original_filenames: list[str],
+    staging_root: Path = Path("uploads/kb_creation_operations"),
+) -> tuple[Path, list[Path], list[Any]]:
+    from framework.knowledge.creation import ManifestInput
+    from framework.services.s3_service import build_s3_key
 
-    Scheduled via ``fire_and_forget``, which holds a strong reference (so
-    the task can't be GC'd mid-flight) and drains on lifespan shutdown
-    (so a SIGTERM during the LLM call doesn't silently abandon the row).
-    Done-callback error logging is centralized there too — no local
-    try/except needed.
-    """
-    generated = await generate_kb_description_if_missing(
-        description="",
-        enable_llm_enrichment=enable_llm_enrichment,
-        saved_files=saved_files,
-        tenant_id=tenant_name,
-    )
-    if not generated or not generated.strip():
-        return
+    staging_root.mkdir(parents=True, exist_ok=True)
+    staging_dir = Path(tempfile.mkdtemp(prefix=f"{operation_id}-", dir=staging_root)) / "sources"
+    staging_dir.mkdir()
+    manifests: list[ManifestInput] = []
+    staged_paths: list[Path] = []
+    try:
+        for index, (source_path, original_name) in enumerate(zip(saved_files, original_filenames, strict=True)):
+            source = Path(source_path)
+            destination = staging_dir / f"{index:04d}-{source.name}"
+            if source.resolve() != destination.resolve():
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                source.replace(destination)
+            digest = hashlib.sha256()
+            with destination.open("rb") as source_file:
+                for chunk in iter(lambda: source_file.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            object_key = build_s3_key(
+                "temp",
+                "kb_creation_operations",
+                str(operation_id),
+                "sources",
+                destination.name,
+            )
+            staged_paths.append(destination)
+            manifests.append(
+                ManifestInput(
+                    source_type=source_type,
+                    # The user's filename, not the randomized saved name: the
+                    # manifest describes the request's input, and the request
+                    # fingerprint must be stable across identical replays.
+                    source_definition={"filename": original_name, "storage": "s3"},
+                    object_key=object_key,
+                    checksum_sha256=digest.hexdigest(),
+                    media_type=mimetypes.guess_type(destination)[0],
+                    size_bytes=destination.stat().st_size,
+                )
+            )
+    except Exception:
+        shutil.rmtree(staging_dir.parent, ignore_errors=True)
+        raise
+    return staging_dir, staged_paths, manifests
 
-    # Keep the registry-cached KB instance in sync with the targeted DB
-    # patch below; otherwise a later save on that object can write its stale
-    # empty description back over the generated one.
-    if kb is not None:
-        kb.description = generated
 
-    from framework.knowledge.kb_persistence import update_kb_description
+async def _transition_failed_staging_operation(
+    operation: dict[str, Any],
+    *,
+    tenant_id: str,
+    diagnostic_ref: str,
+) -> dict[str, Any]:
+    """Move a durable staging operation into immediate, pollable cleanup."""
+    from framework.knowledge.creation import compensate_operation, fail_operation
 
-    await update_kb_description(kb_id, generated)
-    if tenant_name:
-        from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
+    try:
+        failed_operation = await fail_operation(
+            operation["id"],
+            tenant_id,
+            category="source_unavailable",
+            diagnostic_ref=diagnostic_ref,
+            retain_inputs=False,
+        )
+    except Exception:  # noqa: BLE001 - preserve the pollable operation on lifecycle infrastructure failure
+        logger.exception(f"Failed to record KB staging failure; diagnostic_ref={diagnostic_ref}")
+        return operation
 
-        invalidate_tenant_prompt_block_cache(tenant_name)
+    try:
+        return await compensate_operation(operation["id"], tenant_id)
+    except Exception:  # noqa: BLE001 - preserve the recorded failure when compensation must be retried
+        logger.exception(f"Failed to compensate KB staging failure; diagnostic_ref={diagnostic_ref}")
+        return failed_operation
 
 
-@router.post("", status_code=201, response_model=KnowledgeBaseCreateResponse)
+@router.post(
+    "",
+    status_code=201,
+    response_model=KnowledgeBaseCreateResponse,
+    response_model_exclude_none=True,
+    responses={202: {"model": KnowledgeBaseCreationOperationResponse, "description": "Creation operation accepted"}},
+)
 async def create_kb_from_files(
+    response: Response,
     files: list[UploadFile] = File(...),
     archive: UploadFile | None = File(None),
     archive_bytes: bytes | None = File(None),
@@ -185,8 +272,9 @@ async def create_kb_from_files(
     icon: str | None = Form(None),
     icon_color: str | None = Form(None),
     animation_type: str | None = Form(None),
-    # Chunking configuration
-    chunk_size: int = Form(DEFAULT_CHUNK_SIZE),
+    # Chunking configuration. ``chunk_size`` omitted/null = auto: each file's
+    # per-document-type YAML default size applies; an int overrides uniformly.
+    chunk_size: int | None = Form(None),
     overlap_percentage: float = Form(0.15),
     chunk_overlap: int | None = Form(None),
     chunking_strategy: str | None = Form(None),
@@ -203,7 +291,8 @@ async def create_kb_from_files(
     default_title_alpha: float | None = Form(None),
     default_field_alphas: str | None = Form(None),
     # Auth - needed for tenant-scoped S3
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
 ):
     """
     Create knowledge base from uploaded files.
@@ -215,9 +304,16 @@ async def create_kb_from_files(
 
     Returns KB immediately with optional async enrichment queued in background.
     """
+    from framework.knowledge.creation import creation_operations_enabled
+
+    operations_enabled = creation_operations_enabled()
+    if operations_enabled:
+        idempotency_key = require_idempotency_key(idempotency_key)
+
     opened_archive_files: list[Any] = []
     archive_temp_paths: list[str] = []
     archive_temp_dirs: list[str] = []
+    kb: Any | None = None
     try:
         overlap_percentage = resolve_overlap_percentage(
             chunk_size=chunk_size,
@@ -226,6 +322,8 @@ async def create_kb_from_files(
         )
 
         # Parse cheap request-shape fields before any database-backed validation.
+        validate_kb_icon_request(icon)
+        validate_kb_animation_type_request(animation_type)
         tags_list = [tag.strip() for tag in tags.split(",") if tag.strip()] if tags else []
         kb_meta = parse_json_field(kb_metadata, "kb_metadata")
         parsed_enrichment_schema = (
@@ -256,7 +354,10 @@ async def create_kb_from_files(
                         zip_bytes = await file_obj.read()
                     except OSError as e:
                         logger.warning(f"Error handling file '{getattr(file_obj, 'filename', 'unknown')}': {e}")
-                        continue
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"Failed to read uploaded file '{file_obj.filename or 'unknown'}'",
+                        ) from e
                     await _append_archive_bytes(
                         zip_bytes,
                         all_files=all_files,
@@ -276,16 +377,9 @@ async def create_kb_from_files(
             elif archive is not None:
                 try:
                     data_bytes = await archive.read()
-                except OSError:
-                    try:
-                        await archive.seek(0)
-                        data_bytes = await archive.read()
-                    except OSError:
-                        try:
-                            archive.file.seek(0)
-                            data_bytes = archive.file.read()
-                        except OSError:
-                            data_bytes = b""
+                except OSError as e:
+                    logger.warning(f"Error reading uploaded archive '{getattr(archive, 'filename', 'unknown')}': {e}")
+                    raise HTTPException(status_code=400, detail="Failed to read uploaded archive") from e
 
             await _append_archive_bytes(
                 data_bytes,
@@ -308,14 +402,99 @@ async def create_kb_from_files(
         _cleanup_archive_temps(archive_temp_paths, archive_temp_dirs)
         source_type = determine_source_type(saved_files)
 
-        # Apply adaptive chunking defaults (optimizes chunk_size and strategy based on file types)
-        chunk_size, overlap_percentage, chunking_strategy = apply_adaptive_chunking_defaults(
-            source_type=source_type,
-            file_paths=saved_files,
-            chunk_size=chunk_size,
-            overlap_percentage=overlap_percentage,
-            chunking_strategy=chunking_strategy,
+        from framework.knowledge.creation import (
+            CreationConflictError,
+            CreationLimitError,
+            begin_operation,
+            compensate_operation,
+            finalize_staging_operation,
         )
+
+        if operations_enabled:
+            operation_id = uuid.uuid5(uuid.NAMESPACE_URL, f"{current_user.tenant_name}:kb-create:{idempotency_key}")
+            staging_dir, staged_paths, manifests = _prepare_durable_source_manifests(
+                saved_files,
+                source_type=source_type,
+                operation_id=operation_id,
+                original_filenames=[safe_upload_filename(file_obj.filename) for file_obj in all_files],
+            )
+            settings = {
+                "name": name,
+                "description": description,
+                "source_type": source_type,
+                "tags_list": tags_list,
+                "group": group,
+                "icon": icon,
+                "icon_color": icon_color,
+                "animation_type": animation_type,
+                "chunk_size": chunk_size,
+                "overlap_percentage": overlap_percentage,
+                "chunking_strategy": chunking_strategy,
+                "vector_db_type": vector_db_type,
+                "kb_meta": kb_meta,
+                "chunk_context_model": chunk_context_model,
+                "enable_llm_enrichment": enable_llm_enrichment,
+                "enrichment_schema": parsed_enrichment_schema,
+                "multi_vector_fields": fields_list,
+                "reranker_model": reranker_model,
+                "default_title_alpha": default_title_alpha,
+                "default_field_alphas_map": default_field_alphas_map,
+                "is_public": True,
+                "created_by_user_id": current_user.user_id,
+            }
+            try:
+                from framework.services.s3_service import get_s3_service
+
+                s3_service = get_s3_service(current_user.tenant_name)
+                operation = await begin_operation(
+                    tenant_id=current_user.tenant_name,
+                    actor_id=current_user.user_id,
+                    idempotency_key=idempotency_key,
+                    name=name,
+                    source_type="archive" if archive is not None or archive_bytes is not None else "files",
+                    settings=settings,
+                    manifests=manifests,
+                    runtime_context={"tenant_id": current_user.tenant_name},
+                    operation_id=operation_id,
+                )
+                if operation["status"] == "staging":
+                    try:
+                        for staged_path, manifest in zip(staged_paths, manifests, strict=True):
+                            uploaded_key = await s3_service.upload_file(
+                                str(staged_path),
+                                "temp",
+                                "kb_creation_operations",
+                                str(operation_id),
+                                "sources",
+                                staged_path.name,
+                                metadata={"operation_id": str(operation_id), "ownership": "retained_input"},
+                            )
+                            if uploaded_key != manifest.object_key:
+                                raise RuntimeError("Source staging returned an unexpected object key")
+                            staged_path.unlink(missing_ok=True)
+                        operation = await finalize_staging_operation(
+                            operation_id=operation["id"],
+                            tenant_id=current_user.tenant_name,
+                            actor_id=current_user.user_id,
+                            manifests=manifests,
+                        )
+                        if operation["status"] == "cleanup_pending":
+                            operation = await compensate_operation(operation["id"], current_user.tenant_name)
+                    except Exception:  # noqa: BLE001 - all post-commit staging failures enter the durable lifecycle
+                        diagnostic_ref = uuid.uuid4().hex
+                        logger.exception(f"KB source staging failed; diagnostic_ref={diagnostic_ref}")
+                        operation = await _transition_failed_staging_operation(
+                            operation,
+                            tenant_id=current_user.tenant_name,
+                            diagnostic_ref=diagnostic_ref,
+                        )
+            except CreationConflictError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            except CreationLimitError as exc:
+                raise HTTPException(status_code=429, detail=str(exc)) from exc
+            finally:
+                shutil.rmtree(staging_dir.parent, ignore_errors=True)
+            return _accepted_creation_operation_response(operation)
 
         # Create KB instance
         kb = create_kb_instance(
@@ -345,13 +524,13 @@ async def create_kb_from_files(
             # Reranking
             reranker_model=reranker_model,
             is_public=True,
-            created_by_user_id=current_user.auth0_user_id,
+            created_by_user_id=current_user.user_id,
             tenant=current_user.tenant_name,
         )
 
-        # Process and index KB (S3 upload + chunking + enrichment + embedding + vector storage)
+        # Persist and index the KB (S3 upload + chunking + enrichment + embedding + vector storage)
         # Enrichment happens during chunking if enabled (cached, async)
-        result = await process_and_index_kb(kb, saved_files, vector_db_type, current_user.tenant_name)
+        await process_and_index_kb(kb)
 
         # Register in runtime registry and assign to MainAgent
         await register_kb_in_registry(kb)
@@ -362,18 +541,13 @@ async def create_kb_from_files(
 
         # Auto-generate description in the background so the POST returns
         # immediately. The KB row already exists at this point — the task
-        # just patches ``description`` once the LLM call returns.
-        if not (description and description.strip()):
+        # just patches ``description`` once the LLM call returns, and
+        # ``fire_and_forget`` owns lifecycle and error logging.
+        if enable_llm_enrichment and not description.strip():
             from framework.utils.async_tasks import fire_and_forget
 
             fire_and_forget(
-                _generate_and_persist_description(
-                    kb_id=kb.id,
-                    saved_files=saved_files,
-                    enable_llm_enrichment=enable_llm_enrichment,
-                    tenant_name=current_user.tenant_name,
-                    kb=kb,
-                ),
+                generate_and_persist_kb_description(kb, file_names=saved_files, tenant_id=current_user.tenant_name),
                 description=f"kb-description-gen kb_id={kb.id}",
             )
 
@@ -383,8 +557,7 @@ async def create_kb_from_files(
             "message": f"Knowledge base '{name}' created successfully",
             "id": kb.id,
             "name": name,
-            "files_uploaded": result["files_uploaded"],
-            "status": result["status"],
+            "status": "completed",
             "configuration": kb.to_dict(),
             "source_type": source_type,
         }
@@ -394,13 +567,35 @@ async def create_kb_from_files(
     except Exception as e:
         logger.error(f"Error creating KB '{name}' from files: {e}", exc_info=True)
 
+        if kb is not None:
+            try:
+                cleanup_result = await delete_kb_resources_by_identity(kb_id=kb.id, kb_name=kb.name)
+                if not cleanup_result.verified:
+                    logger.error(
+                        "Failed file-upload KB creation left cleanup work pending",
+                        event="knowledge_base_file_creation_cleanup_incomplete",
+                        data={"kb_id": str(kb.id)},
+                    )
+            except Exception:  # noqa: BLE001 - preserve the original creation failure
+                logger.exception(
+                    "Could not clean up failed file-upload knowledge base",
+                    event="knowledge_base_file_creation_cleanup_failed",
+                    data={"kb_id": str(kb.id)},
+                )
+
         # Cleanup on error
         try:
-            dir_path = Path("uploads/knowledge_bases") / name
+            dir_path = resolve_kb_upload_dir(name)
             if dir_path.exists():
                 shutil.rmtree(dir_path, ignore_errors=True)
         except OSError as cleanup_error:
             logger.warning(f"Failed to cleanup directory {dir_path}: {cleanup_error}")
+
+        # Operational failures with dedicated API mappings (429/503 handlers in
+        # app/asgi.py) must keep their identity after cleanup — masking them as
+        # a generic 500 hid the root cause from operators during live testing.
+        if isinstance(e, _OPERATIONAL_API_ERRORS):
+            raise
 
         raise HTTPException(status_code=500, detail="Error creating knowledge base") from e
     finally:

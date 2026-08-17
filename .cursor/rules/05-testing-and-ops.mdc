@@ -55,10 +55,12 @@ Python files, and gates Pyright as a zero-error regression check with `BASELINE=
 Postgres (`syncly` DB, `agentflow` user) plus Redis, runs `alembic upgrade head`, verifies `main` imports, then
 delegates to `scripts/run_ci_tests.sh` with `DEV_AUTH_BYPASS=true` and a dummy OpenAI key.
 
-`scripts/run_ci_tests.sh` is the blocking CI pytest selector. By default it runs `tests/` with
-`not real_api and not flaky and not slow and not very_slow and not live and not component`, emits JUnit and coverage
-XML under `test-reports/`, and keeps `--cov-fail-under=0`. The workflow uploads those files as `ci-test-reports` and,
-for same-repo PRs, updates a PR comment marked `<!-- ci-test-report -->`.
+`scripts/run_ci_tests.sh` is the blocking CI pytest selector. It excludes only external-provider, live, flaky, slow,
+and on-demand performance probes. The workflow partitions deterministic unit and component modules across two
+stable hash shards, reserves API/integration/database/security/E2E modules for the serial PGVector/Redis shard, and
+fails if any selected test becomes a runtime skip. All three JUnit reports are merged under `test-reports/`; the
+workflow uploads the combined report and summary as `ci-test-reports` and, for same-repo PRs, updates a PR comment
+marked `<!-- ci-test-report -->`.
 
 ## Test Quality Standards
 
@@ -67,17 +69,130 @@ for same-repo PRs, updates a PR comment marked `<!-- ci-test-report -->`.
 - **Fake data tests**: hardcoded IDs like `"test-approval-123"`
 - **Trivial assertions**: `isinstance(data, dict)`
 - **Skip-heavy tests**: skip when services aren't configured
+- **Print-only verdicts**: logging success, warning, or failure without an assertion that can fail the test
+- **Fail-open probes**: catching product exceptions or accepting `404`/`500` so a missing feature still passes
+- **Tests of test source**: using `inspect.getsource()` or text matching to infer whether another test is meaningful
+- **Wall-clock correctness tests**: using real sleeps or elapsed-time thresholds when a clock, waiter, or backoff seam can be controlled
+- **Manual programs under `tests/`**: CLI diagnostics and live readiness reports belong under `scripts/manual/`
+- **Local-state passthroughs**: asserting an in-memory field or helper return without asserting the consumer-visible event, persisted status, or scored taxonomy operators see (these stay green while production mislabels)
 
 ### ALWAYS Write These Tests
 - **Business logic tests**: validate state changes and workflows
 - **Real data tests**: use `RealTestDataFactory` for UUIDs, timestamps, content
 - **Complete workflow tests**: end-to-end processes that catch regressions
 - **State validation tests**: verify operations actually change system state
+- **Observable outcome tests**: prefer returned values, persisted state, emitted events, and exact errors over private mock-call choreography; assert calls only when ordering, scope, or exactly-once dispatch is the contract
+- **Escaped-failure regression tests**: name the production failure the test must catch and assert it at the owning
+  observable boundary (for example, the LLM request, HTTP contract, emitted event, remote-call seam, or reloaded
+  persisted state). A helper, constructor, or mocked call sequence is insufficient when the production boundary can
+  be exercised.
+- **Deletion-biased test maintenance**: delete or consolidate a test when its only distinct protection is a private
+  helper result, presentation detail, implementation sequence, or test-only reconstruction of production logic.
+  Retain it only when removing it leaves a named externally observable failure unprotected.
+- **Negative regression authoring evidence**: when adding or replacing a regression test, deliberately break the
+  owning production behavior, show that the test fails at its claimed boundary, then revert the mutation. Record that
+  evidence in the PR or regression audit. This is authoring/review evidence, not a recurring merge command unless an
+  automated mutation gate exists.
+- **Static lint scope**: a small repository-policy scan may guard conventions, but it never substitutes for execution
+  coverage of the same runtime contract.
+- **Contract-to-consumer regressions**: when a label/status crosses boundaries (e.g. cancel reason → root END → eval status → judge failure), assert the boundary that failed in production, not only the first helper that set a field
+- **Deterministic time tests**: configure retry, timeout, and polling seams to complete without real waiting
+- **Blocking-gate tests**: selected CI tests either execute their contract or fail prerequisite setup; they do not become runtime skips
 - **Exact-contract tests**: when changing schemas, models, migrations, or service boundaries, include rejection tests
   for malformed structured values. Prove bad values fail loudly instead of being normalized, coerced, clamped, or
   silently defaulted into success.
 - **Boundary default tests**: when `None` means "omitted" for an optional field, test that path explicitly and also
   test that non-object/non-scalar shapes are rejected where the contract requires them.
+
+### Prove The Test Can Fail
+
+A green suite is not evidence. Every one of these shipped green:
+
+- A trace bug that made a parent phase render as its own child's sibling, and produced a wrong latency diagnosis.
+- A 16x database over-fetch on the per-turn hot path.
+- Two checkbox regressions in the UI that made the control unclickable.
+
+Before claiming a behaviour is covered, **break it on purpose and watch the test fail**:
+
+1. Run the target tests and **print the passing count**. A harness that collects zero tests reports "no failure" and
+   looks identical to success — this has produced false passes here more than once. No baseline, no conclusion.
+2. Apply one mutation that reverts the behaviour the test claims to protect.
+3. Re-run. A mutation that survives means the test does not cover it.
+4. Restore the source and verify the restore is byte-identical.
+
+Mutate the *contract*, not the syntax: revert the guard, widen a cache key, drop a filter, remove an invalidation
+hook, skip a pop. One mutation per behaviour, so a failure names the gap.
+
+`scripts/mutation_gate.py` automates this for a curated catalog of high-value behaviours, so the
+requirement above is measurable rather than per-author discipline. It checks the suite is green first (a
+red suite makes every mutation look caught), restores each file byte-identically, and exits with the
+number of survivors:
+
+```bash
+uv run python scripts/mutation_gate.py            # whole catalog (~15 min)
+uv run python scripts/mutation_gate.py --id M4    # one behaviour, while iterating
+uv run python scripts/mutation_gate.py --list     # what is covered and why it matters
+```
+
+Add a mutation whenever you land a behaviour whose loss would be silent. The catalog is the list of
+regressions we have decided must never ship green.
+
+### Ways A Passing Test Covers Nothing
+
+- **Stubbing the layer under test.** Monkeypatching the function whose query, SQL, or payload is the thing that
+  regressed means no test ever sees it. Assert what a query *selects*, not only what it returns — that is the guard a
+  column-level over-fetch trips.
+- **A name that claims more than the body exercises.** A test called `..._can_nest_...` that passes the parent
+  explicitly tests the escape hatch, not the nesting. It then reads as proof of a behaviour nothing checks, which is
+  worse than having no test: it stops anyone from writing the real one.
+- **Asserting through a stub's own invention.** A `data-testid`, prop, or event that exists only in the test double
+  passes forever and pins nothing about the real component.
+- **Driving internals the user cannot reach.** Setting a value on a hidden input passes while the visible control is
+  unclickable.
+- **A stub too thin to reach the code under test.** A fake missing an attribute the real object has sends the run down
+  an error path before the behaviour ever executes. Assertions that hold on both paths then pass forever.
+  `test_history_compaction_trigger.py` did this: its `_EchoTool` lacked `auth`, so the executor raised
+  `AttributeError` before the tool ran and all 13 tests exercised the *failure* path while claiming to pin behaviour
+  "per tool turn". They passed because history management runs either way and nothing asserted the tool succeeded.
+  Fixing the stub and asserting no error event was emitted made 8 of the 13 fail.
+  **Assert the flow reached its success path**, not only the side effect you came to check.
+- **An assertion the logging framework never delivers.** `EnhancedLogger` sets `propagate = False`
+  (`framework/logging/enhanced_logger.py`), so a bare `caplog.at_level("WARNING")` attaches only to the root logger
+  and records nothing — and `assert any(... in caplog.records)` then passes whether or not the line is ever logged.
+  Name the logger: `caplog.at_level("WARNING", logger="framework.knowledge.base")`, which is what every existing
+  caplog test here does. Either way, break the log call once and watch the assertion fail.
+
+### Non-Functional Regressions Need Tests Too
+
+Every rule above is about correctness: values, events, persisted state, exact errors. A whole class of
+production regression here produces **correct output** and is therefore invisible to all of them — the
+answer is right, it just took four seconds longer, or the telemetry that would have told you stopped
+being written.
+
+The mutation catalog in `scripts/mutation_gate.py` is authoritative. Every
+listed mutation must be caught by executed tests; a mutation that survives is a
+coverage defect, not a reason to weaken the gate.
+
+So when a change exists to make something faster, cheaper, or observable, the test must assert the
+property that motivated it — not merely that the code still returns the right answer:
+
+- **Assert the setting reaches the real object**, not a monkeypatched probe. `_http2_available` was
+  stubbed by every HTTP/2 test, so forcing it to `False` broke nothing. Read the negotiated value off
+  the constructed client instead.
+- **Assert the metric's shape and its guards.** A "record once per run" rule needs a test that calls it
+  twice. A prefix that keeps two stage families apart needs a test with both families present.
+- **Assert the wiring at its origin.** A test that calls the middle of a chain with an explicit argument
+  proves the middle works and pins nothing about the caller that supplies it. `M7` survived for exactly
+  this reason: the forwarding was covered, the binding was not. Wiring from an HTTP handler down to a
+  metric is integration-tier; a unit test cannot stand in for it.
+- **Never assert wall-clock durations.** Assert the mechanism — pool config, cache-control marker, effort
+  value, the presence and identity of a stamp — not elapsed time. See the wall-clock prohibition above.
+
+### When A Mutation Survives, Ask Which Bug It Is
+
+A surviving mutation is either a missing test **or unreachable code**. Check which before writing the test — if no
+caller can produce the input, the branch is dead defensive code and the fix is to delete it, not to cover it. Adding
+a test for an impossible state permanently freezes code that should not exist.
 
 ### Test Data Requirements
 ```python
@@ -137,11 +252,9 @@ make db-shell-local       # psql shell (local, non-Docker)
 make db-seed              # Seed development data
 make db-reset             # Reset database (DESTRUCTIVE)
 
-# Agent/Tool Seeding
-make seed-agents          # Seed system agents to DB
-make seed-tools           # Seed system tools to DB
-make seed-all             # Seed agents + tools
-make sync-code            # Sync code-defined agents/tools to tenant DB
+# System Catalog Convergence
+make sync-code            # Canonical sync for code-defined agents, tools, and related catalog data
+make sync-code-docker     # Canonical catalog sync inside Docker
 
 # Utilities
 make shell                # Container shell
@@ -236,7 +349,7 @@ Schema-repair migrations may use idempotent `IF NOT EXISTS` DDL and an intention
   matching.
 
 ### Retrieval Surfaces
-Retrieval is no longer controlled by an agent-level capability flag. Keep these surfaces aligned when changing retrieval behavior: request-time `knowledge_bases` context injection, the direct `/capability/retrieve` endpoint, and any model-callable retrieval tools registered through the normal tool system.
+Retrieval is no longer controlled by an agent-level capability flag. Keep these surfaces aligned when changing retrieval behavior: request-time `knowledge_bases` context injection, direct tool execution, and any model-callable retrieval tools registered through the normal tool system.
 
 ### Batch/Background Jobs
 Background sub-agent/tool jobs and batch completions persist rows in `batch_jobs` / `batch_job_items`, move public
@@ -272,11 +385,21 @@ Configured in `.pre-commit-config.yaml` (14+ hooks):
 
 ## Daily PR Digest Workflow
 `.github/workflows/daily-pr-digest.yml` is a scheduled / manual digest run that delegates to the
-shared reusable workflow `SynclyUS/actions/.github/workflows/daily-pr-digest.yml@main`. It runs
-on cron (`0 13 * * *`) and via `workflow_dispatch` (`digest_date`, `dry_run` inputs), pins
-`digest_timezone: UTC`, posts to the channel in `vars.DAILY_PR_DIGEST_SLACK_CHANNEL_ID`, and
-inherits secrets. Because logic is owned by the shared action, edits should target inputs
-(timezone, channel, dry-run) rather than reintroducing repo-local digest scripts.
+shared reusable workflow `esconsulting-io/actions/.github/workflows/daily-pr-digest.yml@main`.
+It runs on cron (`0 13 * * *`) and via `workflow_dispatch` (`digest_date`, `dry_run` inputs), pins
+`digest_timezone: UTC`, and defaults to the previous completed UTC day so merges after the scheduled run are included
+the next day. The shared action enriches merged-PR metadata, requests a categorized model summary, validates the model
+result, and falls back to a deterministic summary when the provider or response fails. Reruns and dated backfills update
+the existing bot-owned Slack message instead of posting a duplicate; provider fallback is delivered and then fails the
+run so degraded output stays visible.
+
+The caller inherits repository and organization Actions secrets into the reusable workflow. The organization must grant
+this repository access to `SYNCLINATOR_PROVIDER_API_KEY`, optional `SYNCLINATOR_CF_AIG_TOKEN`, and `SLACK_BOT_TOKEN`;
+environment secrets are not available unless the reusable-workflow job is explicitly bound to that environment. The
+provider key is required for every run. The Slack token is required only for non-dry runs; `dry_run: true` prints the
+rendered digest without posting. Non-dry runs fail closed when Slack configuration, history lookup, update, or posting
+fails. Because logic is owned by the shared action, edits should target inputs, secrets, or caller policy rather than
+reintroducing repo-local digest scripts.
 
 ## Code Reviewer PR Review Workflow
 `.github/workflows/code-reviewer.yml` is a PR review workflow that runs on non-draft `pull_request` events
@@ -332,7 +455,7 @@ from framework.agents.agent_factory import AgentFactory
 ### Meta-Loop Directive
 `meta/program.md` defines the editable surface (what the meta-agent can change) and fixed boundary (what it cannot). Proposals are written to `meta/proposals/`. State persists in `meta/state.json`.
 
-**Editable surface**: agent prompts, prompt blocks, prompt registry, agent decorator params (`enable_reflection`, `enable_planning`, LLM config), tool decorator metadata (`description=`, `agent=`).
+**Editable surface**: agent prompts, prompt blocks, prompt registry, agent decorator params (`enable_reflection`, LLM config), tool decorator metadata (`description=`), and bundled tool-to-agent assignments in `agents/tool_defaults.py` (`@tool` no longer accepts an `agent=` consumer).
 
 **Fixed boundary**: `framework/agents/agent.py`, `framework/database/`, `framework/llm/`, `framework/decorators/`, `app/endpoints/`, `migrations/`, tests.
 
@@ -350,6 +473,10 @@ Reference responses describe expected behavior (not specific data). Tool calls a
 Run `python -m scripts.eval.tool_map` to see current tool-agent assignments.
 
 ## Eval Dashboard (REQUIRED)
+
+The evals dashboard lives in a separate repo:
+[`esconsulting-io/agentflow-evals`](https://github.com/esconsulting-io/agentflow-evals)
+(Cloudflare Worker + React + D1). Deploy from that repo's `.github/workflows/deploy.yml`.
 
 All eval runs MUST be uploaded to the hosted evals dashboard at
 `https://agentflow-evals.syncly-prod.workers.dev/`. This happens
@@ -369,7 +496,7 @@ Dashboard API docs: `POST /api/runs` with `{dataset_id, tag, commit_sha, scores[
 
 ## Troubleshooting
 - **Import errors**: Run from project root with venv activated (`source venv/bin/activate`)
-- **Tool not found**: Check `@tool(agent=...)`, tenant bootstrap/tool sync, and agent discovery in `agents/__init__.py`
+- **Tool not found**: Check tool discovery, `agents/tool_defaults.py` for bundled defaults, and active `agent_tools` rows
 - **KB issues**: Verify PostgreSQL running and PGVector extension installed
 - **Streaming**: Check CORS settings, use `framework/utils/sse.py` helper
 - **Migration conflicts**: `alembic heads` then merge if multiple

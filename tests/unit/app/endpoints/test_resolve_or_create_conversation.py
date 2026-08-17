@@ -10,20 +10,26 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 from fastapi import HTTPException
 import pytest
 
-from app.endpoints import execution as execution_module
-from app.middleware.auth0_middleware import Auth0User
+from app.endpoints import chat_configuration_events, execution as execution_module
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.services.agent_lab_conversations import (
+    AGENT_LAB_METADATA_KEY,
+    AGENT_LAB_RECORD_TYPE_KEY,
+    AGENT_LAB_SESSION_RECORD_TYPE,
+)
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
-def _user() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="auth0|alice",
+def _user() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|alice"),
         email="alice@example.com",
         tenant_name="syncly",
     )
@@ -33,9 +39,15 @@ def _conversation(**kwargs: Any) -> SimpleNamespace:
     return SimpleNamespace(access_level="owner", **kwargs)
 
 
+def _agent_lab_session_metadata() -> dict[str, object]:
+    return {
+        AGENT_LAB_METADATA_KEY: {AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_SESSION_RECORD_TYPE, "targets": [], "lanes": []}
+    }
+
+
 @pytest.mark.asyncio
 async def test_continuation_returns_existing_conversation(monkeypatch):
-    existing = _conversation(id="conv_abc12345", user_id="auth0|alice", agent_id="MainAgent")
+    existing = _conversation(id="conv_abc12345", user_id=canonical_test_user_id("auth0|alice"), agent_id="MainAgent")
     get_conversation_mock = AsyncMock(return_value=existing)
     monkeypatch.setattr(execution_module.ConversationService, "get_conversation", get_conversation_mock)
     monkeypatch.setattr(execution_module, "require_conversation_access", AsyncMock(return_value=None))
@@ -49,12 +61,89 @@ async def test_continuation_returns_existing_conversation(monkeypatch):
 
     assert was_created is False
     assert conversation is existing
-    get_conversation_mock.assert_awaited_once_with("conv_abc12345", user_id="auth0|alice")
+    get_conversation_mock.assert_awaited_once_with("conv_abc12345", user_id=canonical_test_user_id("auth0|alice"))
 
 
 @pytest.mark.asyncio
-async def test_continuation_rejects_wrong_agent_scope(monkeypatch):
-    existing = _conversation(id="conv_abc12345", user_id="auth0|alice", agent_id="OtherAgent")
+async def test_user_chat_continuation_allows_root_agent_switch(monkeypatch):
+    existing = _conversation(id="conv_abc12345", user_id=canonical_test_user_id("auth0|alice"), agent_id="OtherAgent")
+    monkeypatch.setattr(
+        execution_module.ConversationService,
+        "get_conversation",
+        AsyncMock(return_value=existing),
+    )
+    monkeypatch.setattr(execution_module, "require_conversation_access", AsyncMock(return_value=None))
+
+    result = await execution_module._resolve_or_create_conversation(
+        requested_conversation_id="conv_abc12345",
+        current_user=_user(),
+        agent_id="MainAgent",
+        origin_type="user_chat",
+        allow_root_agent_switch=True,
+    )
+
+    assert result.was_created is False
+    assert result.conversation is existing
+
+
+@pytest.mark.asyncio
+async def test_stored_user_chat_origin_allows_switch_when_chat_surface_is_enabled(monkeypatch):
+    existing = _conversation(
+        id="conv_abc12345",
+        agent_id="OtherAgent",
+        origin_type="user_chat",
+    )
+    monkeypatch.setattr(
+        execution_module.ConversationService,
+        "get_conversation",
+        AsyncMock(return_value=existing),
+    )
+
+    result = await execution_module._resolve_or_create_conversation(
+        requested_conversation_id="conv_abc12345",
+        current_user=_user(),
+        agent_id="MainAgent",
+        origin_type="workflow_chat",
+        allow_root_agent_switch=True,
+    )
+
+    assert result.was_created is False
+    assert result.conversation is existing
+
+
+@pytest.mark.asyncio
+async def test_direct_execution_cannot_switch_stored_user_chat_origin(monkeypatch):
+    existing = _conversation(
+        id="conv_abc12345",
+        agent_id="OtherAgent",
+        origin_type="user_chat",
+    )
+    monkeypatch.setattr(
+        execution_module.ConversationService,
+        "get_conversation",
+        AsyncMock(return_value=existing),
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await execution_module._resolve_or_create_conversation(
+            requested_conversation_id="conv_abc12345",
+            current_user=_user(),
+            agent_id="MainAgent",
+            origin_type="user_chat",
+        )
+
+    assert exc.value.status_code == 409
+    assert exc.value.detail["error_code"] == "conversation_agent_mismatch"
+
+
+@pytest.mark.asyncio
+async def test_user_chat_does_not_switch_workflow_conversation_agent(monkeypatch):
+    existing = _conversation(
+        id="conv_abc12345",
+        user_id=canonical_test_user_id("auth0|alice"),
+        agent_id="OtherAgent",
+        origin_type="workflow_chat",
+    )
     monkeypatch.setattr(
         execution_module.ConversationService,
         "get_conversation",
@@ -68,6 +157,644 @@ async def test_continuation_rejects_wrong_agent_scope(monkeypatch):
             current_user=_user(),
             agent_id="MainAgent",
             origin_type="user_chat",
+            allow_root_agent_switch=True,
+        )
+
+    assert exc.value.status_code == 409
+    assert exc.value.detail["error_code"] == "conversation_agent_mismatch"
+
+
+@pytest.mark.asyncio
+async def test_switch_conversation_agent_for_turn_persists_selected_agent(monkeypatch):
+    existing = _conversation(id="conv_abc12345", agent_id="OtherAgent")
+    updated = _conversation(id="conv_abc12345", agent_id="MainAgent")
+    update_mock = AsyncMock(return_value=updated)
+    monkeypatch.setattr(execution_module.ConversationService, "update_conversation", update_mock)
+
+    result = await execution_module._switch_conversation_agent_for_turn(
+        existing,
+        agent_id="MainAgent",
+        agent_name="MainAgent",
+    )
+
+    assert result is updated
+    update_mock.assert_awaited_once_with("conv_abc12345", agent_id="MainAgent")
+
+
+@pytest.mark.asyncio
+async def test_switch_conversation_agent_for_turn_rejects_sub_agent(monkeypatch):
+    existing = _conversation(id="conv_abc12345", agent_id="MainAgent")
+    update_mock = AsyncMock()
+    monkeypatch.setattr(execution_module.ConversationService, "update_conversation", update_mock)
+    monkeypatch.setattr(execution_module.AgentFactory, "inherits_parent_tools", lambda name: name == "DefaultSubAgent")
+
+    with pytest.raises(HTTPException) as exc:
+        await execution_module._switch_conversation_agent_for_turn(
+            existing,
+            agent_id="sub_agent_db_id",
+            agent_name="DefaultSubAgent",
+        )
+
+    assert exc.value.status_code == 400
+    assert exc.value.detail == {
+        "error_code": "agent_not_chat_root",
+        "message": "Agent DefaultSubAgent cannot be selected as a chat root.",
+    }
+    update_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_persist_applied_chat_configuration_changes_writes_timeline_only_agent_event(monkeypatch):
+    previous_agent = SimpleNamespace(
+        name="MainAgent",
+        icon="agent",
+        config=SimpleNamespace(label="Main", icon_color="blue"),
+    )
+    target_agent = SimpleNamespace(
+        name="ResearchAgent",
+        icon="magnifying_glass",
+        config=SimpleNamespace(label="Research", icon_color="purple"),
+    )
+    write_event = AsyncMock()
+    monkeypatch.setattr(chat_configuration_events, "get_agent_by_id", AsyncMock(return_value=previous_agent))
+    monkeypatch.setattr(
+        chat_configuration_events,
+        "get_agent_display_name_overrides",
+        AsyncMock(return_value={}),
+    )
+    monkeypatch.setattr(
+        chat_configuration_events,
+        "write_root_agent_chat_configuration_change_event",
+        write_event,
+    )
+    request = execution_module.BaseAgentRequest(
+        message="Research this",
+        message_id="msg-1",
+        model="openai/gpt-5.5",
+        chat_configuration_changes=[
+            {
+                "kind": "root_agent",
+                "from_id": "agent-main",
+                "to_id": "agent-research",
+            }
+        ],
+    )
+
+    await chat_configuration_events.persist_applied_chat_configuration_changes_best_effort(
+        request=request,
+        conversation_id="conv-1",
+        message_id="msg-1",
+        target_agent=target_agent,
+        persist_root_agent=True,
+        persist_model=False,
+    )
+
+    write_event.assert_awaited_once_with(
+        conversation_id="conv-1",
+        message_id="msg-1",
+        from_agent_id="agent-main",
+        to_agent_id="agent-research",
+        from_agent_display="Main Agent",
+        to_agent_display="Research Agent",
+        icon="magnifying_glass",
+        icon_color="purple",
+    )
+
+
+@pytest.mark.asyncio
+async def test_persist_applied_chat_configuration_changes_skips_already_applied_root_event(monkeypatch):
+    write_event = AsyncMock()
+    monkeypatch.setattr(
+        chat_configuration_events,
+        "write_model_chat_configuration_change_event",
+        write_event,
+    )
+    request = execution_module.BaseAgentRequest(
+        message="Retry the turn",
+        message_id="msg-1",
+        model="openai/gpt-5.5",
+        chat_configuration_changes=[
+            {
+                "kind": "root_agent",
+                "from_id": "agent-main",
+                "to_id": "agent-research",
+            }
+        ],
+    )
+
+    await chat_configuration_events.persist_applied_chat_configuration_changes_best_effort(
+        request=request,
+        conversation_id="conv-1",
+        message_id="msg-1",
+        target_agent=SimpleNamespace(),
+        persist_root_agent=False,
+        persist_model=True,
+    )
+
+    write_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_persist_applied_chat_configuration_changes_validates_model_target(monkeypatch):
+    write_event = AsyncMock()
+    monkeypatch.setattr(
+        chat_configuration_events,
+        "write_model_chat_configuration_change_event",
+        write_event,
+    )
+    target_agent = SimpleNamespace(
+        name="MainAgent",
+        icon="agent",
+        config=SimpleNamespace(label="Main", icon_color="blue"),
+    )
+    request = execution_module.BaseAgentRequest(
+        message="Continue",
+        message_id="msg-1",
+        model="openai/gpt-5.5",
+        reasoning_effort="low",
+        chat_configuration_changes=[
+            {
+                "kind": "model",
+                "from_id": "openai/gpt-5.4",
+                "to_id": "openai/gpt-5.5",
+                "from_reasoning_effort": "low",
+                "to_reasoning_effort": "low",
+            }
+        ],
+    )
+
+    await chat_configuration_events.persist_applied_chat_configuration_changes_best_effort(
+        request=request,
+        conversation_id="conv-1",
+        message_id="msg-1",
+        target_agent=target_agent,
+        persist_root_agent=False,
+        persist_model=True,
+    )
+
+    write_event.assert_awaited_once_with(
+        conversation_id="conv-1",
+        message_id="msg-1",
+        from_model_id="openai/gpt-5.4",
+        to_model_id="openai/gpt-5.5",
+        from_model_display="GPT-5.4",
+        to_model_display="GPT-5.5 Thinking",
+        model_provider="openai",
+        from_reasoning_effort="low",
+        to_reasoning_effort="low",
+    )
+
+
+@pytest.mark.asyncio
+async def test_persist_applied_chat_configuration_changes_coalesces_model_and_reasoning_effort(monkeypatch):
+    write_event = AsyncMock()
+    monkeypatch.setattr(
+        chat_configuration_events,
+        "write_model_chat_configuration_change_event",
+        write_event,
+    )
+    request = execution_module.BaseAgentRequest(
+        message="Continue",
+        message_id="msg-1",
+        model="openai/gpt-5.5",
+        reasoning_effort="high",
+        chat_configuration_changes=[
+            {
+                "kind": "model",
+                "from_id": "openai/gpt-5.4",
+                "to_id": "openai/gpt-5.5",
+                "from_reasoning_effort": "low",
+                "to_reasoning_effort": "high",
+            },
+        ],
+    )
+
+    await chat_configuration_events.persist_applied_chat_configuration_changes_best_effort(
+        request=request,
+        conversation_id="conv-1",
+        message_id="msg-1",
+        target_agent=SimpleNamespace(),
+        persist_root_agent=False,
+        persist_model=True,
+    )
+
+    write_event.assert_awaited_once_with(
+        conversation_id="conv-1",
+        message_id="msg-1",
+        from_model_id="openai/gpt-5.4",
+        to_model_id="openai/gpt-5.5",
+        from_model_display="GPT-5.4",
+        to_model_display="GPT-5.5 Thinking",
+        model_provider="openai",
+        from_reasoning_effort="low",
+        to_reasoning_effort="high",
+    )
+
+
+@pytest.mark.asyncio
+async def test_persist_applied_chat_configuration_changes_records_reasoning_effort_only(monkeypatch):
+    write_event = AsyncMock()
+    monkeypatch.setattr(
+        chat_configuration_events,
+        "write_model_chat_configuration_change_event",
+        write_event,
+    )
+    request = execution_module.BaseAgentRequest(
+        message="Continue",
+        message_id="msg-1",
+        model="openai/gpt-5.5",
+        reasoning_effort="xhigh",
+        chat_configuration_changes=[
+            {
+                "kind": "model",
+                "from_id": "openai/gpt-5.5",
+                "to_id": "openai/gpt-5.5",
+                "from_reasoning_effort": "low",
+                "to_reasoning_effort": "xhigh",
+            },
+        ],
+    )
+
+    await chat_configuration_events.persist_applied_chat_configuration_changes_best_effort(
+        request=request,
+        conversation_id="conv-1",
+        message_id="msg-1",
+        target_agent=SimpleNamespace(),
+        persist_root_agent=False,
+        persist_model=True,
+    )
+
+    write_event.assert_awaited_once_with(
+        conversation_id="conv-1",
+        message_id="msg-1",
+        from_model_id="openai/gpt-5.5",
+        to_model_id="openai/gpt-5.5",
+        from_model_display="GPT-5.5 Thinking",
+        to_model_display="GPT-5.5 Thinking",
+        model_provider="openai",
+        from_reasoning_effort="low",
+        to_reasoning_effort="xhigh",
+    )
+
+
+@pytest.mark.asyncio
+async def test_persist_applied_chat_configuration_changes_records_requested_model(monkeypatch):
+    write_event = AsyncMock()
+    monkeypatch.setattr(
+        chat_configuration_events,
+        "write_model_chat_configuration_change_event",
+        write_event,
+    )
+    request = execution_module.BaseAgentRequest(
+        message="Describe this image",
+        message_id="msg-1",
+        model="openai/gpt-5.5",
+        reasoning_effort="low",
+        chat_configuration_changes=[
+            {
+                "kind": "model",
+                "from_id": "openai/gpt-5.4",
+                "to_id": "openai/gpt-5.5",
+                "from_reasoning_effort": "low",
+                "to_reasoning_effort": "low",
+            }
+        ],
+    )
+
+    await chat_configuration_events.persist_applied_chat_configuration_changes_best_effort(
+        request=request,
+        conversation_id="conv-1",
+        message_id="msg-1",
+        target_agent=SimpleNamespace(),
+        persist_root_agent=False,
+        persist_model=True,
+    )
+
+    write_event.assert_awaited_once_with(
+        conversation_id="conv-1",
+        message_id="msg-1",
+        from_model_id="openai/gpt-5.4",
+        to_model_id="openai/gpt-5.5",
+        from_model_display="GPT-5.4",
+        to_model_display="GPT-5.5 Thinking",
+        model_provider="openai",
+        from_reasoning_effort="low",
+        to_reasoning_effort="low",
+    )
+
+
+def test_validate_applied_chat_configuration_changes_rejects_mismatched_model_target():
+    request = execution_module.BaseAgentRequest(
+        message="Continue",
+        message_id="msg-1",
+        model="openai/gpt-5.4",
+        chat_configuration_changes=[
+            {
+                "kind": "model",
+                "from_id": "openai/gpt-5.4",
+                "to_id": "openai/gpt-5.5",
+                "from_reasoning_effort": "low",
+                "to_reasoning_effort": "low",
+            }
+        ],
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        chat_configuration_events.validate_applied_chat_configuration_changes(
+            request=request,
+            previous_agent_id="agent-main",
+            target_agent_id="agent-main",
+            root_agent_switch_requested=False,
+        )
+
+    assert exc.value.status_code == 400
+    assert exc.value.detail["error_code"] == "invalid_chat_configuration_change"
+
+
+def test_validate_applied_chat_configuration_changes_rejects_mismatched_reasoning_effort_target():
+    request = execution_module.BaseAgentRequest(
+        message="Continue",
+        message_id="msg-1",
+        model="openai/gpt-5.5",
+        reasoning_effort="low",
+        chat_configuration_changes=[
+            {
+                "kind": "model",
+                "from_id": "openai/gpt-5.5",
+                "to_id": "openai/gpt-5.5",
+                "from_reasoning_effort": "low",
+                "to_reasoning_effort": "high",
+            },
+        ],
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        chat_configuration_events.validate_applied_chat_configuration_changes(
+            request=request,
+            previous_agent_id="agent-main",
+            target_agent_id="agent-main",
+            root_agent_switch_requested=False,
+        )
+
+    assert exc.value.status_code == 400
+    assert exc.value.detail == {
+        "error_code": "invalid_chat_configuration_change",
+        "message": "The requested reasoning-effort change does not match the effort applied by this turn.",
+    }
+
+
+@pytest.mark.parametrize(
+    ("from_effort", "to_effort"),
+    [
+        ("none", "low"),
+        ("low", "medium"),
+        ("medium", "high"),
+        ("high", "xhigh"),
+    ],
+)
+def test_validate_applied_chat_configuration_changes_accepts_supported_reasoning_efforts(
+    from_effort,
+    to_effort,
+):
+    request = execution_module.BaseAgentRequest(
+        message="Continue",
+        message_id="msg-1",
+        model="openai/gpt-5.5",
+        reasoning_effort=to_effort,
+        chat_configuration_changes=[
+            {
+                "kind": "model",
+                "from_id": "openai/gpt-5.5",
+                "to_id": "openai/gpt-5.5",
+                "from_reasoning_effort": from_effort,
+                "to_reasoning_effort": to_effort,
+            },
+        ],
+    )
+
+    chat_configuration_events.validate_applied_chat_configuration_changes(
+        request=request,
+        previous_agent_id="agent-main",
+        target_agent_id="agent-main",
+        root_agent_switch_requested=False,
+    )
+
+
+def test_validate_applied_chat_configuration_changes_rejects_effort_unsupported_by_model():
+    request = execution_module.BaseAgentRequest(
+        message="Continue",
+        message_id="msg-1",
+        model="openai/gpt-5.5",
+        reasoning_effort="max",
+        chat_configuration_changes=[
+            {
+                "kind": "model",
+                "from_id": "openai/gpt-5.5",
+                "to_id": "openai/gpt-5.5",
+                "from_reasoning_effort": "low",
+                "to_reasoning_effort": "max",
+            },
+        ],
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        chat_configuration_events.validate_applied_chat_configuration_changes(
+            request=request,
+            previous_agent_id="agent-main",
+            target_agent_id="agent-main",
+            root_agent_switch_requested=False,
+        )
+
+    assert exc.value.status_code == 400
+    assert "is not supported by model" in exc.value.detail["message"]
+
+
+def test_validate_applied_chat_configuration_changes_rejects_unsupported_effort_on_model_switch():
+    request = execution_module.BaseAgentRequest(
+        message="Continue",
+        message_id="msg-1",
+        model="xai/grok-3-mini",
+        reasoning_effort="xhigh",
+        chat_configuration_changes=[
+            {
+                "kind": "model",
+                "from_id": "openai/gpt-5.5",
+                "to_id": "xai/grok-3-mini",
+                "from_reasoning_effort": "xhigh",
+                "to_reasoning_effort": "xhigh",
+            },
+        ],
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        chat_configuration_events.validate_applied_chat_configuration_changes(
+            request=request,
+            previous_agent_id="agent-main",
+            target_agent_id="agent-main",
+            root_agent_switch_requested=False,
+        )
+
+    assert exc.value.status_code == 400
+    assert "is not supported by model" in exc.value.detail["message"]
+
+
+def test_validate_applied_chat_configuration_changes_preserves_preference_for_non_reasoning_model():
+    request = execution_module.BaseAgentRequest(
+        message="Continue",
+        message_id="msg-1",
+        model="xai/grok-3",
+        reasoning_effort="high",
+        chat_configuration_changes=[
+            {
+                "kind": "model",
+                "from_id": "openai/gpt-5.5",
+                "to_id": "xai/grok-3",
+                "from_reasoning_effort": "high",
+                "to_reasoning_effort": "high",
+            },
+        ],
+    )
+
+    chat_configuration_events.validate_applied_chat_configuration_changes(
+        request=request,
+        previous_agent_id="agent-main",
+        target_agent_id="agent-main",
+        root_agent_switch_requested=False,
+    )
+
+
+def test_validate_applied_chat_configuration_changes_rejects_effort_change_for_non_reasoning_model():
+    request = execution_module.BaseAgentRequest(
+        message="Continue",
+        message_id="msg-1",
+        model="xai/grok-3",
+        reasoning_effort="high",
+        chat_configuration_changes=[
+            {
+                "kind": "model",
+                "from_id": "openai/gpt-5.5",
+                "to_id": "xai/grok-3",
+                "from_reasoning_effort": "low",
+                "to_reasoning_effort": "high",
+            },
+        ],
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        chat_configuration_events.validate_applied_chat_configuration_changes(
+            request=request,
+            previous_agent_id="agent-main",
+            target_agent_id="agent-main",
+            root_agent_switch_requested=False,
+        )
+
+    assert exc.value.status_code == 400
+    assert exc.value.detail["message"] == ("A model without reasoning controls cannot apply a reasoning-effort change.")
+
+
+def test_validate_applied_chat_configuration_changes_rejects_invalid_source_effort():
+    request = execution_module.BaseAgentRequest(
+        message="Continue",
+        message_id="msg-1",
+        model="openai/gpt-5.5",
+        reasoning_effort="low",
+        chat_configuration_changes=[
+            {
+                "kind": "model",
+                "from_id": "xai/grok-3-mini",
+                "to_id": "openai/gpt-5.5",
+                "from_reasoning_effort": "medium",
+                "to_reasoning_effort": "low",
+            },
+        ],
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        chat_configuration_events.validate_applied_chat_configuration_changes(
+            request=request,
+            previous_agent_id="agent-main",
+            target_agent_id="agent-main",
+            root_agent_switch_requested=False,
+        )
+
+    assert exc.value.status_code == 400
+    assert exc.value.detail["message"] == ("The source reasoning effort is not supported by the source model.")
+
+
+def test_validate_applied_chat_configuration_changes_rejects_missing_previous_root_agent():
+    request = execution_module.BaseAgentRequest(
+        message="Continue",
+        message_id="msg-1",
+        model="openai/gpt-5.5",
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        chat_configuration_events.validate_applied_chat_configuration_changes(
+            request=request,
+            previous_agent_id=None,
+            target_agent_id="agent-research",
+            root_agent_switch_requested=True,
+        )
+
+    assert exc.value.status_code == 409
+    assert exc.value.detail == {
+        "error_code": "conversation_agent_missing",
+        "message": "The existing conversation has no root agent to transition from.",
+    }
+
+
+@pytest.mark.asyncio
+async def test_persist_applied_chat_configuration_changes_is_best_effort(monkeypatch):
+    monkeypatch.setattr(
+        chat_configuration_events,
+        "write_model_chat_configuration_change_event",
+        AsyncMock(side_effect=RuntimeError("database unavailable")),
+    )
+    warning = Mock()
+    monkeypatch.setattr(chat_configuration_events.logger, "warning", warning)
+    request = execution_module.BaseAgentRequest(
+        message="Continue",
+        message_id="msg-1",
+        model="openai/gpt-5.5",
+        chat_configuration_changes=[
+            {
+                "kind": "model",
+                "from_id": "openai/gpt-5.4",
+                "to_id": "openai/gpt-5.5",
+                "from_reasoning_effort": "low",
+                "to_reasoning_effort": "low",
+            }
+        ],
+    )
+
+    await chat_configuration_events.persist_applied_chat_configuration_changes_best_effort(
+        request=request,
+        conversation_id="conv-1",
+        message_id="msg-1",
+        target_agent=SimpleNamespace(),
+        persist_root_agent=False,
+        persist_model=True,
+    )
+
+    warning.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_continuation_rejects_wrong_agent_scope(monkeypatch):
+    existing = _conversation(id="conv_abc12345", user_id=canonical_test_user_id("auth0|alice"), agent_id="OtherAgent")
+    monkeypatch.setattr(
+        execution_module.ConversationService,
+        "get_conversation",
+        AsyncMock(return_value=existing),
+    )
+    monkeypatch.setattr(execution_module, "require_conversation_access", AsyncMock(return_value=None))
+
+    with pytest.raises(HTTPException) as exc:
+        await execution_module._resolve_or_create_conversation(
+            requested_conversation_id="conv_abc12345",
+            current_user=_user(),
+            agent_id="MainAgent",
+            origin_type="workflow_chat",
         )
 
     assert exc.value.status_code == 409
@@ -80,7 +807,7 @@ async def test_continuation_rejects_wrong_agent_scope(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_continuation_rejects_agent_scope_requiring_whitespace_repair(monkeypatch):
-    existing = _conversation(id="conv_abc12345", user_id="auth0|alice", agent_id=" MainAgent ")
+    existing = _conversation(id="conv_abc12345", user_id=canonical_test_user_id("auth0|alice"), agent_id=" MainAgent ")
     monkeypatch.setattr(
         execution_module.ConversationService,
         "get_conversation",
@@ -93,7 +820,7 @@ async def test_continuation_rejects_agent_scope_requiring_whitespace_repair(monk
             requested_conversation_id="conv_abc12345",
             current_user=_user(),
             agent_id="MainAgent",
-            origin_type="user_chat",
+            origin_type="workflow_chat",
         )
 
     assert exc.value.status_code == 409
@@ -104,7 +831,7 @@ async def test_continuation_rejects_agent_scope_requiring_whitespace_repair(monk
 
 @pytest.mark.asyncio
 async def test_continuation_rejects_unscoped_conversation(monkeypatch):
-    existing = _conversation(id="conv_abc12345", user_id="auth0|alice", agent_id=None)
+    existing = _conversation(id="conv_abc12345", user_id=canonical_test_user_id("auth0|alice"), agent_id=None)
     monkeypatch.setattr(
         execution_module.ConversationService,
         "get_conversation",
@@ -117,7 +844,7 @@ async def test_continuation_rejects_unscoped_conversation(monkeypatch):
             requested_conversation_id="conv_abc12345",
             current_user=_user(),
             agent_id="MainAgent",
-            origin_type="user_chat",
+            origin_type="workflow_chat",
         )
 
     assert exc.value.status_code == 409
@@ -128,7 +855,7 @@ async def test_continuation_rejects_unscoped_conversation(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_continuation_rejects_conversation_missing_agent_scope(monkeypatch):
-    existing = _conversation(id="conv_abc12345", user_id="auth0|alice")
+    existing = _conversation(id="conv_abc12345", user_id=canonical_test_user_id("auth0|alice"))
     monkeypatch.setattr(
         execution_module.ConversationService,
         "get_conversation",
@@ -141,7 +868,7 @@ async def test_continuation_rejects_conversation_missing_agent_scope(monkeypatch
             requested_conversation_id="conv_abc12345",
             current_user=_user(),
             agent_id="MainAgent",
-            origin_type="user_chat",
+            origin_type="workflow_chat",
         )
 
     assert exc.value.status_code == 409
@@ -171,8 +898,64 @@ async def test_continuation_with_unknown_id_raises_404(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_agent_lab_continuation_rejects_non_lane_conversation_with_400(monkeypatch):
+    existing = _conversation(
+        id="conv_abc12345",
+        user_id=canonical_test_user_id("auth0|alice"),
+        agent_id="MainAgent",
+        origin_type="agent_lab",
+        metadata=_agent_lab_session_metadata(),
+    )
+    monkeypatch.setattr(
+        execution_module.ConversationService,
+        "get_conversation",
+        AsyncMock(return_value=existing),
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await execution_module._resolve_or_create_conversation(
+            requested_conversation_id="conv_abc12345",
+            current_user=_user(),
+            agent_id="MainAgent",
+            origin_type="agent_lab",
+        )
+
+    assert exc.value.status_code == 400
+    assert exc.value.detail == "Conversation conv_abc12345 is not an Agent Lab lane conversation."
+
+
+@pytest.mark.asyncio
+async def test_existing_agent_lab_session_rejects_non_agent_lab_continuation_with_400(monkeypatch):
+    existing = _conversation(
+        id="conv_abc12345",
+        user_id=canonical_test_user_id("auth0|alice"),
+        agent_id="MainAgent",
+        origin_type="agent_lab",
+        metadata=_agent_lab_session_metadata(),
+    )
+    monkeypatch.setattr(
+        execution_module.ConversationService,
+        "get_conversation",
+        AsyncMock(return_value=existing),
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await execution_module._resolve_or_create_conversation(
+            requested_conversation_id="conv_abc12345",
+            current_user=_user(),
+            agent_id="MainAgent",
+            origin_type="user_chat",
+        )
+
+    assert exc.value.status_code == 400
+    assert exc.value.detail == "Conversation conv_abc12345 is not an Agent Lab lane conversation."
+
+
+@pytest.mark.asyncio
 async def test_creation_with_origin_id_dedups_via_origin_lookup(monkeypatch):
-    dedup_result = SimpleNamespace(id="conv_dedup123456", user_id="auth0|alice", agent_id="MainAgent")
+    dedup_result = SimpleNamespace(
+        id="conv_dedup123456", user_id=canonical_test_user_id("auth0|alice"), agent_id="MainAgent"
+    )
     dedup_mock = AsyncMock(return_value=(dedup_result, False))
     monkeypatch.setattr(
         execution_module.ConversationService,
@@ -194,7 +977,7 @@ async def test_creation_with_origin_id_dedups_via_origin_lookup(monkeypatch):
     assert conversation is dedup_result
     dedup_mock.assert_awaited_once()
     kwargs: dict[str, Any] = dedup_mock.await_args.kwargs
-    assert kwargs["owner_user_id"] == "auth0|alice"
+    assert kwargs["owner_user_id"] == canonical_test_user_id("auth0|alice")
     assert kwargs["origin_type"] == "system_chat"
     assert kwargs["origin_id"] == "2026-05-12"
     assert kwargs["origin_metadata"] == {"surface": "day_at_a_glance"}
@@ -202,7 +985,9 @@ async def test_creation_with_origin_id_dedups_via_origin_lookup(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_origin_dedup_rejects_wrong_agent_scope(monkeypatch):
-    dedup_result = SimpleNamespace(id="conv_dedup123456", user_id="auth0|alice", agent_id="OtherAgent")
+    dedup_result = SimpleNamespace(
+        id="conv_dedup123456", user_id=canonical_test_user_id("auth0|alice"), agent_id="OtherAgent"
+    )
     monkeypatch.setattr(
         execution_module.ConversationService,
         "get_or_create_conversation_by_origin",
@@ -227,7 +1012,9 @@ async def test_origin_dedup_rejects_wrong_agent_scope(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_origin_dedup_syncs_managed_access_grants_after_editor_check(monkeypatch):
-    dedup_result = SimpleNamespace(id="conv_dedup123456", user_id="auth0|alice", agent_id="MainAgent")
+    dedup_result = SimpleNamespace(
+        id="conv_dedup123456", user_id=canonical_test_user_id("auth0|alice"), agent_id="MainAgent"
+    )
     access_mock = AsyncMock(return_value=None)
     sync_mock = AsyncMock(return_value=None)
     sync_refs_mock = AsyncMock(return_value=None)
@@ -267,7 +1054,9 @@ async def test_origin_dedup_syncs_managed_access_grants_after_editor_check(monke
 
     assert was_created is False
     assert conversation is dedup_result
-    access_mock.assert_awaited_once_with("conv_dedup123456", "auth0|alice", required_access_level="editor")
+    access_mock.assert_awaited_once_with(
+        "conv_dedup123456", canonical_test_user_id("auth0|alice"), required_access_level="editor"
+    )
     sync_mock.assert_awaited_once()
     assert sync_mock.await_args.kwargs["conversation_id"] == "conv_dedup123456"
     assert sync_mock.await_args.kwargs["managed_sources"] == frozenset(
@@ -288,7 +1077,9 @@ async def test_origin_dedup_syncs_managed_access_grants_after_editor_check(monke
 
 @pytest.mark.asyncio
 async def test_origin_dedup_syncs_empty_context_refs_when_explicit(monkeypatch):
-    dedup_result = SimpleNamespace(id="conv_dedup123456", user_id="auth0|alice", agent_id="MainAgent")
+    dedup_result = SimpleNamespace(
+        id="conv_dedup123456", user_id=canonical_test_user_id("auth0|alice"), agent_id="MainAgent"
+    )
     sync_refs_mock = AsyncMock(return_value=None)
     monkeypatch.setattr(
         execution_module.ConversationService,
@@ -317,7 +1108,7 @@ async def test_origin_dedup_syncs_empty_context_refs_when_explicit(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_creation_without_origin_id_calls_plain_create(monkeypatch):
-    fresh = SimpleNamespace(id="conv_fresh123456", user_id="auth0|alice", agent_id="MainAgent")
+    fresh = SimpleNamespace(id="conv_fresh123456", user_id=canonical_test_user_id("auth0|alice"), agent_id="MainAgent")
     create_mock = AsyncMock(return_value=fresh)
     monkeypatch.setattr(execution_module.ConversationService, "create_conversation", create_mock)
 
@@ -332,6 +1123,6 @@ async def test_creation_without_origin_id_calls_plain_create(monkeypatch):
     assert conversation is fresh
     create_mock.assert_awaited_once()
     kwargs: dict[str, Any] = create_mock.await_args.kwargs
-    assert kwargs["owner_user_id"] == "auth0|alice"
+    assert kwargs["owner_user_id"] == canonical_test_user_id("auth0|alice")
     assert kwargs["origin_type"] == "user_chat"
     assert kwargs.get("origin_id") is None

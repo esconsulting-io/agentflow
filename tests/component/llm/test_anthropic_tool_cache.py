@@ -381,8 +381,10 @@ async def test_create_chat_completion_tags_last_tool_for_anthropic():
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=SimpleNamespace(params={})),
         ),
-        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
-        patch("framework.llm.litellm_service.settle_tenant_budget_reservation", new=AsyncMock()),
+        patch(
+            "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+            new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
+        ),
         patch(
             "framework.llm.litellm_service.get_model_context_window",
             return_value=200000,
@@ -463,8 +465,10 @@ async def test_create_chat_completion_zero_cache_tokens_for_openai_no_hit():
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=SimpleNamespace(params={})),
         ),
-        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
-        patch("framework.llm.litellm_service.settle_tenant_budget_reservation", new=AsyncMock()),
+        patch(
+            "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+            new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
+        ),
         patch("framework.llm.litellm_service.get_model_context_window", return_value=128000),
     ):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)

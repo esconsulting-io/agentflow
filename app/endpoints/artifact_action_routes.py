@@ -7,15 +7,13 @@ from dataclasses import dataclass
 from typing import Literal
 
 from fastapi import APIRouter, Body, Depends, Path, Response
-from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
 
 from app.endpoints import (
-    _artifact_automation as _automation,
     _artifact_podcast_episode as _podcast,
     _podcast_voice_catalog as _voice_catalog,
 )
-from app.middleware.auth0_middleware import Auth0User, get_current_user, security
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.artifacts.action_metadata import backend_action_route_metadata_for
 
 
@@ -66,110 +64,10 @@ def _route_from_metadata(
     )
 
 
-async def update_automation_from_artifact(
-    artifact_id: str = Path(..., description="Artifact ID"),
-    body: _automation.UpdateAutomationFromArtifactRequest = Body(...),
-    current_user: Auth0User = Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> _automation.AutomationFromArtifactResponse:
-    """Update a workflow-owned automation from its artifact."""
-    from app.endpoints import artifacts
-
-    return await _automation.update_automation(
-        artifact_id=artifact_id,
-        body=body,
-        current_user=current_user,
-        credentials=credentials,
-        require_artifact=artifacts._require_artifact,
-    )
-
-
-async def launch_automation_from_artifact(
-    artifact_id: str = Path(..., description="Artifact ID"),
-    current_user: Auth0User = Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> _automation.AutomationFromArtifactResponse:
-    """Launch a workflow-owned automation from its artifact."""
-    from app.endpoints import artifacts
-
-    return await _automation.launch_automation(
-        artifact_id=artifact_id,
-        current_user=current_user,
-        credentials=credentials,
-        require_artifact=artifacts._require_artifact,
-    )
-
-
-async def pause_automation_from_artifact(
-    artifact_id: str = Path(..., description="Artifact ID"),
-    current_user: Auth0User = Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> _automation.AutomationFromArtifactResponse:
-    """Pause a workflow-owned automation from its artifact."""
-    from app.endpoints import artifacts
-
-    return await _automation.pause_automation(
-        artifact_id=artifact_id,
-        current_user=current_user,
-        credentials=credentials,
-        require_artifact=artifacts._require_artifact,
-    )
-
-
-async def resume_automation_from_artifact(
-    artifact_id: str = Path(..., description="Artifact ID"),
-    current_user: Auth0User = Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> _automation.AutomationFromArtifactResponse:
-    """Resume a workflow-owned automation from its artifact."""
-    from app.endpoints import artifacts
-
-    return await _automation.resume_automation(
-        artifact_id=artifact_id,
-        current_user=current_user,
-        credentials=credentials,
-        require_artifact=artifacts._require_artifact,
-    )
-
-
-async def run_automation_now_from_artifact(
-    artifact_id: str = Path(..., description="Artifact ID"),
-    body: _automation.RunAutomationNowFromArtifactRequest | None = Body(default=None),
-    current_user: Auth0User = Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> _automation.AutomationFromArtifactResponse:
-    """Queue an immediate run for a workflow-owned automation from its artifact."""
-    from app.endpoints import artifacts
-
-    return await _automation.run_automation_now(
-        artifact_id=artifact_id,
-        body=body if body is not None else _automation.RunAutomationNowFromArtifactRequest(),
-        current_user=current_user,
-        credentials=credentials,
-        require_artifact=artifacts._require_artifact,
-    )
-
-
-async def delete_automation_from_artifact(
-    artifact_id: str = Path(..., description="Artifact ID"),
-    current_user: Auth0User = Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> _automation.AutomationFromArtifactResponse:
-    """Delete a workflow-owned automation from its artifact."""
-    from app.endpoints import artifacts
-
-    return await _automation.delete_automation(
-        artifact_id=artifact_id,
-        current_user=current_user,
-        credentials=credentials,
-        require_artifact=artifacts._require_artifact,
-    )
-
-
 async def regenerate_podcast_episode_audio_from_artifact(
     artifact_id: str = Path(..., description="Artifact ID"),
     body: _podcast.RegeneratePodcastEpisodeAudioRequest = Body(...),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> _podcast.RegeneratePodcastEpisodeAudioResponse:
     """Regenerate a podcast_episode artifact's MP3 from its transcript."""
     from app.endpoints import artifacts
@@ -183,7 +81,7 @@ async def regenerate_podcast_episode_audio_from_artifact(
 
 
 async def list_podcast_voices_route(
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> _voice_catalog.PodcastVoiceCatalogResponse:
     """List the built-in xAI podcast voices."""
     return _voice_catalog.list_podcast_voices()
@@ -191,55 +89,13 @@ async def list_podcast_voices_route(
 
 async def preview_podcast_voice_route(
     voice_id: str = Path(..., description="Built-in xAI voice id"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> Response:
     """Stream a short audio preview for a built-in xAI podcast voice."""
     return await _voice_catalog.preview_podcast_voice(voice_id=voice_id, current_user=current_user)
 
 
 ARTIFACT_ACTION_ROUTES: tuple[ArtifactActionRoute, ...] = (
-    _route_from_metadata(
-        artifact_type="automation",
-        action_names=("update",),
-        endpoint=update_automation_from_artifact,
-        response_model=_automation.AutomationFromArtifactResponse,
-        summary="Update an automation from an artifact.",
-    ),
-    _route_from_metadata(
-        artifact_type="automation",
-        action_names=("launch",),
-        endpoint=launch_automation_from_artifact,
-        response_model=_automation.AutomationFromArtifactResponse,
-        summary="Launch an automation from an artifact.",
-    ),
-    _route_from_metadata(
-        artifact_type="automation",
-        action_names=("pause",),
-        endpoint=pause_automation_from_artifact,
-        response_model=_automation.AutomationFromArtifactResponse,
-        summary="Pause an automation from an artifact.",
-    ),
-    _route_from_metadata(
-        artifact_type="automation",
-        action_names=("resume",),
-        endpoint=resume_automation_from_artifact,
-        response_model=_automation.AutomationFromArtifactResponse,
-        summary="Resume an automation from an artifact.",
-    ),
-    _route_from_metadata(
-        artifact_type="automation",
-        action_names=("run_now",),
-        endpoint=run_automation_now_from_artifact,
-        response_model=_automation.AutomationFromArtifactResponse,
-        summary="Run an automation now from an artifact.",
-    ),
-    _route_from_metadata(
-        artifact_type="automation",
-        action_names=("delete",),
-        endpoint=delete_automation_from_artifact,
-        response_model=_automation.AutomationFromArtifactResponse,
-        summary="Delete an automation from an artifact.",
-    ),
     _route_from_metadata(
         artifact_type="podcast_episode",
         action_names=("regenerate",),
@@ -252,7 +108,19 @@ ARTIFACT_ACTION_ROUTES: tuple[ArtifactActionRoute, ...] = (
 
 def register_artifact_action_routes(router: APIRouter) -> None:
     """Attach all specialized artifact action routes to the artifacts router."""
+    registered: dict[tuple[str, str], ArtifactActionRoute] = {}
     for route in ARTIFACT_ACTION_ROUTES:
+        key = (route.method, route.path)
+        existing = registered.get(key)
+        if existing is not None:
+            if (
+                route.endpoint is not existing.endpoint
+                or route.response_model is not existing.response_model
+                or route.summary != existing.summary
+            ):
+                raise RuntimeError(f"Conflicting artifact action routes for {route.method} {route.path}")
+            continue
+        registered[key] = route
         router.add_api_route(
             route.path,
             route.endpoint,

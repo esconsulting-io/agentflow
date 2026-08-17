@@ -1,0 +1,153 @@
+from __future__ import annotations
+
+from contextlib import nullcontext
+from types import SimpleNamespace
+
+from alembic.operations import ops
+from sqlalchemy import Column, Computed, MetaData, Table, Text
+
+from migrations import schema_contract
+from scripts import check_alembic_autogenerate
+
+
+class _Connection:
+    def __enter__(self) -> _Connection:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+    def begin(self) -> nullcontext[None]:
+        return nullcontext()
+
+    def exec_driver_sql(self, _statement: str) -> None:
+        return None
+
+
+class _Engine:
+    def connect(self) -> _Connection:
+        return _Connection()
+
+    def dispose(self) -> None:
+        return None
+
+
+def _generated_column_entry() -> schema_contract.ExternallyOwnedObject:
+    return schema_contract.ExternallyOwnedObject(
+        kind="column",
+        table_name="documents",
+        name="content_tsvector",
+        owner="migration",
+        reason="catalog-owned generated expression",
+        expected_generated_expression="to_tsvector('english'::regconfig, content)",
+    )
+
+
+def test_retired_memory_blocks_table_is_not_required_by_schema_contract() -> None:
+    metadata = schema_contract.load_target_metadata()
+
+    assert "memory_blocks" not in metadata.tables
+    assert all(entry.table_name != "memory_blocks" for entry in schema_contract.EXTERNALLY_OWNED_OBJECTS)
+    assert "table memory_blocks has no metadata mapping" not in schema_contract.metadata_coverage_gaps(metadata)
+
+
+def test_computed_columns_use_catalog_comparison_instead_of_alembic_default_hook() -> None:
+    metadata = schema_contract.load_target_metadata()
+    reflected_table = Table(
+        "conversation_parts",
+        MetaData(),
+        Column(
+            "content_tsvector",
+            Text,
+            Computed("to_tsvector('english', coalesce(content, ''))", persisted=True),
+        ),
+    )
+
+    assert not schema_contract.include_object(
+        metadata.tables["conversation_parts"].c.content_tsvector,
+        "content_tsvector",
+        "column",
+        reflected=False,
+        compare_to=reflected_table.c.content_tsvector,
+    )
+
+
+def test_generated_expression_contract_requires_computed_metadata_column(monkeypatch) -> None:
+    metadata = MetaData()
+    Table("documents", metadata, Column("content_tsvector", Text))
+    monkeypatch.setattr(schema_contract, "EXTERNALLY_OWNED_OBJECTS", (_generated_column_entry(),))
+
+    assert schema_contract.validate_contract(metadata) == [
+        "generated-expression ownership entry has no computed metadata column: documents.content_tsvector"
+    ]
+
+
+def test_generated_expression_contract_detects_metadata_drift(monkeypatch) -> None:
+    metadata = MetaData()
+    Table(
+        "documents",
+        metadata,
+        Column(
+            "content_tsvector",
+            Text,
+            Computed("to_tsvector('simple', content)", persisted=True),
+        ),
+    )
+    monkeypatch.setattr(schema_contract, "EXTERNALLY_OWNED_OBJECTS", (_generated_column_entry(),))
+
+    assert schema_contract.validate_contract(metadata) == [
+        "unexpected metadata generated expression for documents.content_tsvector: "
+        "expected to_tsvector('english'::regconfig, content), found to_tsvector('simple', content)"
+    ]
+
+
+def test_catalog_contract_reports_generated_expression_drift(monkeypatch) -> None:
+    catalog_row = SimpleNamespace(
+        kind="column",
+        table_name="documents",
+        object_name="content_tsvector",
+        formatted_type="tsvector",
+        generated_expression="to_tsvector('simple'::regconfig, content)",
+    )
+    connection = SimpleNamespace(execute=lambda *_args, **_kwargs: [catalog_row])
+    monkeypatch.setattr(schema_contract, "EXTERNALLY_OWNED_OBJECTS", (_generated_column_entry(),))
+
+    assert schema_contract.catalog_contract_issues(connection) == [
+        "unexpected generated expression for migration-owned column documents.content_tsvector: "
+        "expected to_tsvector('english'::regconfig, content), found to_tsvector('simple'::regconfig, content)"
+    ]
+
+
+def test_drift_gate_fails_for_genuine_metadata_coverage_gap(monkeypatch, capsys) -> None:
+    missing_table = schema_contract.ExternallyOwnedObject(
+        kind="table",
+        table_name="migration_only_events",
+        name="migration_only_events",
+        owner="migration",
+        reason="migration-defined event storage",
+    )
+    monkeypatch.setattr(schema_contract, "EXTERNALLY_OWNED_OBJECTS", (missing_table,))
+    monkeypatch.setattr(schema_contract, "load_target_metadata", MetaData)
+    monkeypatch.setattr(schema_contract, "get_database_url", lambda *_args, **_kwargs: "postgresql://unused")
+    monkeypatch.setattr(schema_contract, "catalog_contract_issues", lambda _connection: [])
+    monkeypatch.setattr(check_alembic_autogenerate, "Config", lambda _path: object())
+    monkeypatch.setattr(
+        check_alembic_autogenerate,
+        "ScriptDirectory",
+        SimpleNamespace(from_config=lambda _config: SimpleNamespace(get_heads=lambda: ("head",))),
+    )
+    monkeypatch.setattr(check_alembic_autogenerate, "create_engine", lambda *_args, **_kwargs: _Engine())
+    monkeypatch.setattr(
+        check_alembic_autogenerate,
+        "MigrationContext",
+        SimpleNamespace(configure=lambda *_args, **_kwargs: SimpleNamespace(get_current_heads=lambda: ("head",))),
+    )
+    monkeypatch.setattr(
+        check_alembic_autogenerate,
+        "produce_migrations",
+        lambda *_args, **_kwargs: SimpleNamespace(upgrade_ops_list=[ops.UpgradeOps([])]),
+    )
+    monkeypatch.setattr("sys.argv", ["check_alembic_autogenerate.py"])
+
+    assert check_alembic_autogenerate.main() == 1
+    assert "table migration_only_events has no metadata mapping" in capsys.readouterr().out

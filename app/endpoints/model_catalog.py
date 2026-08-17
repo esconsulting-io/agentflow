@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.middleware.auth0_middleware import Auth0User, get_current_principal
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.llm.model_catalog import (
     ModelCatalogDisabledError,
     ModelCatalogRefreshError,
@@ -38,8 +38,10 @@ class CatalogFinding(BaseModel):
     model: str
     field: str
     kind: str
-    code_value: Any
-    applied_value: Any
+    code_value: Any | None = None
+    applied_value: Any | None = None
+    source: str | None = None
+    reason: str | None = None
 
 
 class CatalogStatusResponse(BaseModel):
@@ -51,6 +53,10 @@ class CatalogStatusResponse(BaseModel):
     snapshot_stale: bool
     refresh_interval_seconds: int
     applied_count: int
+    discovered_count: int
+    persisted_snapshot_loaded: bool
+    persisted_snapshot_path: str
+    persisted_snapshot_last_error: str | None
     rollback_available: bool
     warnings: list[CatalogFinding]
     rejected: list[CatalogFinding]
@@ -62,14 +68,14 @@ def _status_response() -> CatalogStatusResponse:
 
 
 @router.get("", response_model=CatalogStatusResponse)
-async def get_model_catalog_status(current_user: Auth0User = Depends(get_current_principal)):
+async def get_model_catalog_status(current_user: AuthenticatedPrincipal = Depends(get_current_principal)):
     """Active snapshot status plus per-field drift of effective specs vs the code registry."""
     await require_tenant_admin_principal(current_user, detail=_ADMIN_DETAIL)
     return _status_response()
 
 
 @router.post("/refresh", response_model=CatalogStatusResponse)
-async def refresh_model_catalog(current_user: Auth0User = Depends(get_current_principal)):
+async def refresh_model_catalog(current_user: AuthenticatedPrincipal = Depends(get_current_principal)):
     """Force a catalog refresh now and return the resulting status."""
     await require_tenant_admin_principal(current_user, detail=_ADMIN_DETAIL)
     service = get_model_catalog_service()
@@ -89,7 +95,7 @@ async def refresh_model_catalog(current_user: Auth0User = Depends(get_current_pr
 
 
 @router.post("/rollback", response_model=CatalogStatusResponse)
-async def rollback_model_catalog(current_user: Auth0User = Depends(get_current_principal)):
+async def rollback_model_catalog(current_user: AuthenticatedPrincipal = Depends(get_current_principal)):
     """Swap back to the previous catalog snapshot and return the resulting status."""
     await require_tenant_admin_principal(current_user, detail=_ADMIN_DETAIL)
     if not get_model_catalog_service().rollback():

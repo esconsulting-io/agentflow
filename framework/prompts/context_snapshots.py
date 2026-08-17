@@ -1,6 +1,14 @@
-"""Helpers for passing prebuilt prompt-context snapshots to agents."""
+"""Helpers for passing prebuilt prompt-context snapshots to agents.
 
-from collections.abc import Iterable
+Snapshots are built for the root agent only. A sub-agent must not be given one:
+``_prepare_request_context`` consumes a snapshot as the *complete* set of its
+registry blocks, so publishing the preloadable subset would silently drop the
+real-time and per-user blocks the sub-agent still needs. Publishing a complete
+one would mean a full per-sub-agent build during preparation, for sub-agents
+the turn may never invoke. Sub-agents get a warm registry instead — see
+``_warm_sub_agent_prompt_blocks``.
+"""
+
 from typing import Any
 
 
@@ -17,16 +25,6 @@ def _copy_snapshot(snapshot: Any) -> Any:
     return dict(snapshot) if isinstance(snapshot, dict) else snapshot
 
 
-def build_context_snapshot_map(
-    agent: Any,
-    fallback_id: str,
-    snapshot: Any,
-    *,
-    registered_agent_snapshots: Iterable[tuple[Any, str | None, Any]] | None = None,
-) -> dict[str, Any]:
-    """Return prebuilt prompt-context snapshots keyed for root and registered child agents."""
-    snapshot_map = {key: _copy_snapshot(snapshot) for key in _context_snapshot_keys(agent, fallback_id)}
-    for child_agent, child_fallback_id, child_snapshot in registered_agent_snapshots or ():
-        for key in _context_snapshot_keys(child_agent, child_fallback_id):
-            snapshot_map[key] = _copy_snapshot(child_snapshot)
-    return snapshot_map
+def build_context_snapshot_map(agent: Any, fallback_id: str, snapshot: Any) -> dict[str, Any]:
+    """Return the prebuilt prompt-context snapshot keyed every way the mixin reads it."""
+    return {key: _copy_snapshot(snapshot) for key in _context_snapshot_keys(agent, fallback_id)}

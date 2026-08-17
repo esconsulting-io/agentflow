@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE
 from framework.utils.datetime_utils import utc_now_aware
 
 CONVERSATION_STREAM_RECOVERY_MODE = "snapshot"
@@ -79,6 +80,41 @@ def stream_run_started_event(
             "conversation_run_id": conversation_run_id,
             "recovery_stream": conversation_recovery_stream_url(conversation_id),
         },
+        "timestamp": timestamp or utc_event_timestamp(),
+    }
+
+
+def stream_progress_event(
+    *,
+    root_call_id: str,
+    phase: str,
+    status: str,
+    conversation_id: str | None = None,
+    parent_call_id: str | None = None,
+    timestamp: str | None = None,
+) -> dict[str, Any]:
+    """Transient live-status delta for stream setup and model prefill."""
+    metadata = {
+        "content_type": TOOL_PROGRESS_CONTENT_TYPE,
+        "live_output": True,
+        "show_in_timeline": False,
+        "show_in_panel": False,
+        "display_name": "Agent",
+    }
+    content: dict[str, Any] = {
+        "type": TOOL_PROGRESS_CONTENT_TYPE,
+        "phase": phase,
+        "status": status,
+    }
+    if conversation_id is not None:
+        content["conversation_id"] = conversation_id
+    return {
+        "type": "delta",
+        "call_id": root_call_id,
+        "root_call_id": root_call_id,
+        "parent_call_id": parent_call_id,
+        "content": content,
+        "metadata": metadata,
         "timestamp": timestamp or utc_event_timestamp(),
     }
 

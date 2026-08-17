@@ -6,14 +6,17 @@ Provides comprehensive approval management with better error handling.
 """
 
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 from pydantic import BaseModel, Field
 
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.models.approval_models import (
+    ApprovalDecisionOutcome,
+    ApprovalInvalidStatusError,
     ApprovalNotFoundError,
+    ApprovalOrphanedError,
     ApprovalPermissionError,
     ApprovalRequest,
     ApprovalStatus,
@@ -33,7 +36,7 @@ router = APIRouter(
 class ApprovalResponseRequest(BaseModel):
     """Request model for responding to an approval."""
 
-    status: ApprovalStatus = Field(..., description="Approval decision")
+    status: Literal[ApprovalStatus.APPROVED, ApprovalStatus.DENIED] = Field(..., description="Approval decision")
     reason: str | None = Field(None, description="Reason for the decision")
     modified_arguments: dict[str, Any] | None = Field(
         None,
@@ -45,7 +48,7 @@ class BulkApprovalRequest(BaseModel):
     """Request model for bulk approval operations."""
 
     approval_ids: list[str] = Field(..., description="List of approval request IDs")
-    status: ApprovalStatus = Field(..., description="Status to apply to all")
+    status: Literal[ApprovalStatus.APPROVED, ApprovalStatus.DENIED] = Field(..., description="Status to apply to all")
     reason: str | None = Field(None, description="Reason for bulk action")
 
 
@@ -69,9 +72,8 @@ class ApprovalStatsResponse(BaseModel):
     approved_count: int
     denied_count: int
     timeout_count: int
-    bypassed_count: int
     cancelled_count: int
-    auto_approved_count: int
+    orphaned_count: int
     success_rate: float
     avg_response_time: float
 
@@ -91,7 +93,7 @@ class DashboardSummaryResponse(BaseModel):
 
 @router.get("/pending", response_model=ApprovalListResponse)
 async def get_pending_approvals(
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     page: int = Query(1, ge=1, description="Page number"),
     page_size: int = Query(20, ge=1, le=100, description="Items per page"),
     tool_name: str | None = Query(None, description="Filter by tool name"),
@@ -114,7 +116,7 @@ async def get_pending_approvals(
 
     # Get pending approvals
     pending_approvals = await approval_manager.get_pending_approvals(
-        approver_id=current_user.auth0_user_id, include_expired=include_expired
+        approver_id=current_user.user_id, include_expired=include_expired
     )
 
     # Apply filters
@@ -145,7 +147,7 @@ async def get_pending_approvals(
 @router.get("/{approval_id}", response_model=ApprovalRequest)
 async def get_approval_request(
     approval_id: str = Path(..., description="Approval request ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """
     Get a specific approval request by ID.
@@ -169,7 +171,7 @@ async def get_approval_request(
         raise HTTPException(status_code=404, detail="Approval request not found")
 
     # Check if user can view this approval
-    if approval.user_id and approval.user_id != current_user.auth0_user_id:
+    if approval.user_id and approval.user_id != current_user.user_id:
         raise HTTPException(status_code=403, detail="Not authorized to view this approval")
 
     return approval
@@ -178,8 +180,9 @@ async def get_approval_request(
 @router.post("/{approval_id}/respond")
 async def respond_to_approval(
     response_data: ApprovalResponseRequest,
+    response: Response,
     approval_id: str = Path(..., description="Approval request ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """
     Respond to an approval request (approve, deny, etc.).
@@ -199,10 +202,10 @@ async def respond_to_approval(
 
     # Submit the response
     try:
-        success = await approval_manager.respond_to_approval(
+        outcome = await approval_manager.respond_to_approval(
             request_id=approval_id,
             status=response_data.status,
-            approver_id=current_user.auth0_user_id,
+            approver_id=current_user.user_id,
             reason=response_data.reason,
             modified_arguments=response_data.modified_arguments,
         )
@@ -210,27 +213,42 @@ async def respond_to_approval(
         raise HTTPException(status_code=404, detail="Approval request not found") from None
     except ApprovalPermissionError:
         raise HTTPException(status_code=403, detail="Not authorized to respond to this approval") from None
-
-    if not success:
+    except ApprovalInvalidStatusError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    except ApprovalOrphanedError as exc:
         raise HTTPException(
-            status_code=404,
-            detail="Approval request not found or already processed",
+            status_code=409,
+            detail=str(exc),
+        ) from exc
+
+    if outcome == ApprovalDecisionOutcome.REJECTED:
+        raise HTTPException(
+            status_code=409,
+            detail="Approval request is expired, unavailable, or already processed",
         )
 
+    if outcome == ApprovalDecisionOutcome.ACCEPTED:
+        response.status_code = 202
     return {
         "success": True,
-        "message": f"Approval request {response_data.status.value} successfully",
+        "message": (
+            f"Approval request {response_data.status.value} successfully"
+            if outcome == ApprovalDecisionOutcome.APPLIED
+            else "Approval response accepted for processing"
+        ),
+        "delivery": outcome.value,
         "approval_id": approval_id,
         "status": response_data.status.value,
-        "approver": current_user.auth0_user_id,
+        "approver": current_user.user_id,
     }
 
 
 @router.delete("/{approval_id}")
 async def cancel_approval(
+    response: Response,
     approval_id: str = Path(..., description="Approval request ID"),
     reason: str = Query("Cancelled by user", description="Cancellation reason"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """
     Cancel a pending approval request.
@@ -246,28 +264,40 @@ async def cancel_approval(
     approval_manager = get_approval_manager()
 
     try:
-        success = await approval_manager.cancel_approval(
-            request_id=approval_id, reason=reason, canceller_id=current_user.auth0_user_id
+        outcome = await approval_manager.cancel_approval(
+            request_id=approval_id, reason=reason, canceller_id=current_user.user_id
         )
     except ApprovalPermissionError:
         raise HTTPException(status_code=403, detail="Not authorized to cancel this approval") from None
+    except ApprovalOrphanedError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=str(exc),
+        ) from exc
 
-    if not success:
-        raise HTTPException(status_code=404, detail="Approval request not found")
+    if outcome == ApprovalDecisionOutcome.REJECTED:
+        if await approval_manager.get_approval_request(approval_id) is None:
+            raise HTTPException(status_code=404, detail="Approval request not found")
+        raise HTTPException(status_code=409, detail="Approval request is unavailable or already processed")
 
+    if outcome == ApprovalDecisionOutcome.ACCEPTED:
+        response.status_code = 202
     return {
         "success": True,
-        "message": "Approval request cancelled successfully",
+        "message": "Approval request cancelled successfully"
+        if outcome == ApprovalDecisionOutcome.APPLIED
+        else "Approval cancellation accepted for processing",
+        "delivery": outcome.value,
         "approval_id": approval_id,
         "reason": reason,
-        "cancelled_by": current_user.auth0_user_id,
+        "cancelled_by": current_user.user_id,
     }
 
 
 @router.get("/tools/{tool_id}/stats", response_model=ApprovalStatsResponse)
 async def get_tool_approval_stats(
     tool_id: str = Path(..., description="Tool ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """
     Get approval statistics for a specific tool.
@@ -294,16 +324,15 @@ async def get_tool_approval_stats(
         approved_count=stats.approved_count,
         denied_count=stats.denied_count,
         timeout_count=stats.timeout_count,
-        bypassed_count=stats.bypassed_count,
         cancelled_count=stats.cancelled_count,
-        auto_approved_count=stats.auto_approved_count,
+        orphaned_count=stats.orphaned_count,
         success_rate=stats.success_rate,
         avg_response_time=stats.avg_response_time,
     )
 
 
 @router.get("/dashboard/summary", response_model=DashboardSummaryResponse)
-async def get_approval_dashboard_summary(current_user: Auth0User = Depends(get_current_user)):
+async def get_approval_dashboard_summary(current_user: AuthenticatedPrincipal = Depends(get_current_user)):
     """
     Get summary data for approval dashboard.
 
@@ -316,13 +345,17 @@ async def get_approval_dashboard_summary(current_user: Auth0User = Depends(get_c
     approval_manager = get_approval_manager()
 
     # Get pending approvals for user
-    pending_approvals = await approval_manager.get_pending_approvals(current_user.auth0_user_id)
+    pending_approvals = await approval_manager.get_pending_approvals(current_user.user_id)
 
     # Calculate summary stats
     total_pending = len([a for a in pending_approvals if not a.is_expired()])
 
     # Count expiring soon (within 10 minutes)
-    expiring_soon = len([a for a in pending_approvals if a.time_remaining() < 600 and not a.is_expired()])
+    expiring_soon = sum(
+        1
+        for approval in pending_approvals
+        if (remaining := approval.time_remaining()) is not None and remaining < 600 and not approval.is_expired()
+    )
 
     # Get all statistics for aggregation
     all_stats = await approval_manager.get_all_statistics()
@@ -337,7 +370,7 @@ async def get_approval_dashboard_summary(current_user: Auth0User = Depends(get_c
     # Overall approval rate
     if all_stats:
         total_requests = sum(stats.total_requests for stats in all_stats.values())
-        total_approved = sum(stats.approved_count + stats.auto_approved_count for stats in all_stats.values())
+        total_approved = sum(stats.approved_count for stats in all_stats.values())
         approval_rate = (total_approved / total_requests) if total_requests > 0 else 0.0
 
         # Average response time
@@ -362,7 +395,7 @@ async def get_approval_dashboard_summary(current_user: Auth0User = Depends(get_c
 @router.post("/bulk-respond")
 async def bulk_respond_to_approvals(
     bulk_request: BulkApprovalRequest,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """
     Respond to multiple approval requests in bulk.
@@ -379,23 +412,39 @@ async def bulk_respond_to_approvals(
 
     for approval_id in bulk_request.approval_ids:
         try:
-            success = await approval_manager.respond_to_approval(
+            outcome = await approval_manager.respond_to_approval(
                 request_id=approval_id,
                 status=bulk_request.status,
-                approver_id=current_user.auth0_user_id,
+                approver_id=current_user.user_id,
                 reason=bulk_request.reason,
             )
 
-            results.append(
-                {
-                    "approval_id": approval_id,
-                    "success": success,
-                    "status": bulk_request.status.value,
-                }
-            )
+            result = {
+                "approval_id": approval_id,
+                "success": outcome != ApprovalDecisionOutcome.REJECTED,
+                "delivery": outcome.value,
+                "status": bulk_request.status.value,
+            }
+            if outcome == ApprovalDecisionOutcome.REJECTED:
+                result["error"] = "Approval request is expired, unavailable, or already processed"
+            results.append(result)
 
-        except (RuntimeError, OSError) as e:
-            results.append({"approval_id": approval_id, "success": False, "error": str(e)})
+        except ApprovalNotFoundError:
+            results.append({"approval_id": approval_id, "success": False, "error": "Approval request not found"})
+        except ApprovalPermissionError:
+            results.append(
+                {"approval_id": approval_id, "success": False, "error": "Not authorized to respond to approval request"}
+            )
+        except ApprovalInvalidStatusError:
+            results.append(
+                {"approval_id": approval_id, "success": False, "error": "Approval request has an invalid status"}
+            )
+        except ApprovalOrphanedError:
+            results.append(
+                {"approval_id": approval_id, "success": False, "error": "Approval request is no longer active"}
+            )
+        except (RuntimeError, OSError):
+            results.append({"approval_id": approval_id, "success": False, "error": "Failed to process approval"})
 
     successful = len([r for r in results if r.get("success", False)])
     failed = len(results) - successful
@@ -406,12 +455,12 @@ async def bulk_respond_to_approvals(
         "successful": successful,
         "failed": failed,
         "bulk_status": bulk_request.status.value,
-        "processed_by": current_user.auth0_user_id,
+        "processed_by": current_user.user_id,
     }
 
 
 @router.post("/cleanup-expired")
-async def cleanup_expired_approvals(current_user: Auth0User = Depends(get_current_user)):
+async def cleanup_expired_approvals(current_user: AuthenticatedPrincipal = Depends(get_current_user)):
     """
     Clean up expired approval requests.
 
@@ -428,5 +477,5 @@ async def cleanup_expired_approvals(current_user: Auth0User = Depends(get_curren
         "success": True,
         "message": f"Cleaned up {cleaned_up} expired approval requests",
         "cleaned_up": cleaned_up,
-        "performed_by": current_user.auth0_user_id,
+        "performed_by": current_user.user_id,
     }

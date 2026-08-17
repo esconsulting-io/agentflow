@@ -466,7 +466,7 @@ def _recommend_approach(patterns: list[dict], consecutive_discards: int) -> str:
             "in `tools/**/*.py` to fix tool selection (see tool mapping below)\n"
             "- **LLM configuration**: Adjust temperature, reasoning_effort, or model in agent decorators\n"
             "- **Simplification**: Remove unused prompt blocks to reduce token spend and noise\n"
-            "- **Agent capability toggles**: Try enable_planning=True or enable_reflection=True\n"
+            "- **Agent capability toggles**: Try enable_reflection=True\n"
             "- Do NOT repeat the same kind of prompt block edit that was already discarded"
         )
 
@@ -501,7 +501,7 @@ def _recommend_approach(patterns: list[dict], consecutive_discards: int) -> str:
             "Levers (in priority order):\n"
             "1. **Tool descriptions** — Edit `description=` in `@tool()` decorators in `tools/**/*.py` "
             "to make the tool's purpose clearer to the LLM\n"
-            "2. **Tool agent assignments** — Edit `agent=` in `@tool()` to move a tool to the right agent\n"
+            "2. **Tool agent assignments** — Edit the consuming agent manifest in `agents/tool_defaults.py`\n"
             "3. **tool_guidance prompt block** — Adjust tool usage instructions\n"
             "4. **MainAgent routing prompt** — Improve sub-agent delegation descriptions\n"
             "(See tool mapping below for current assignments)"
@@ -534,8 +534,7 @@ def _recommend_approach(patterns: list[dict], consecutive_discards: int) -> str:
         ),
         "incomplete": (
             f"Found {count}x incomplete-response failures.\n"
-            "Levers: max_tokens increase, INSTRUCTIONS block, completeness emphasis, "
-            "enable_planning=True."
+            "Levers: max_tokens increase, INSTRUCTIONS block, completeness emphasis."
         ),
         "bad_format": (
             f"Found {count}x bad-format failures.\n"
@@ -685,7 +684,7 @@ def _invoke_autonomous_agent(proposal_path: str) -> None:
     EDITABLE FILE TYPES (pick ONE lever per iteration):
     1. Prompt blocks: framework/prompts/blocks/**/*.py (content of prompt strings)
     2. Prompt registry: framework/prompts/registry.py (which blocks go to which agents)
-    3. Agent decorators: agents/*.py (enable_reflection, enable_planning, llm_config, description)
+    3. Agent decorators: agents/*.py (enable_reflection, llm_config, description)
     4. Tool metadata: tools/**/*.py — ONLY the @tool() decorator kwargs:
        - description= (what the LLM sees to decide when to call the tool)
        - agent= (which agent(s) have access to the tool)

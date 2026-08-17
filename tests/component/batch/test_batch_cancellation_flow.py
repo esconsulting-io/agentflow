@@ -1,15 +1,25 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from framework.batch import processor
+from framework.batch.background_follow_up import background_result_extra_metadata
+from framework.batch.job_store import _recovered_background_result
 from framework.batch.processor import (
+    _consume_background_runner_events,
+    _execute_background_job,
     _is_cancelled_result,
     process_sub_agent_job,
     process_tool_job,
 )
+from framework.models.executable import Event, EventMetadata
+from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, TERMINAL_OUTCOME_USER_STOPPED
+from framework.tools.runtime_context import ToolRuntimeSnapshot
+from tests.fixtures.batch_jobs import make_batch_job_ownership
 
 
 class _NeverRunTool:
@@ -39,11 +49,48 @@ class _SchedulerCancelledExecutable:
         raise asyncio.CancelledError
 
 
+async def _run_mock_background_job(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    role: str,
+    result: object,
+) -> tuple[AsyncMock, dict]:
+    save_results = AsyncMock()
+    finalized: list[dict] = []
+
+    async def _finalize_background_job(**kwargs):
+        finalized.append(kwargs)
+
+    monkeypatch.setattr(processor, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
+    monkeypatch.setattr(processor.ExecutionService, "begin_queued_execution_part", AsyncMock())
+    monkeypatch.setattr(
+        processor,
+        "_await_background_runner_result",
+        AsyncMock(return_value=(result, "completed")),
+    )
+    monkeypatch.setattr(processor, "save_results", save_results)
+    monkeypatch.setattr(processor, "_finalize_background_job", _finalize_background_job)
+    monkeypatch.setattr(processor, "deregister_call", AsyncMock())
+
+    await _execute_background_job(
+        job_id="job_artifact_result",
+        runner=object(),
+        conversation_id="conv_1",
+        root_call_id="root_1",
+        role=role,
+        tool_call_id="call_artifact_result",
+        tool_name="artifact_producer",
+        cancellation_token=asyncio.Event(),
+        timeout_seconds=30,
+    )
+    return save_results, finalized[0]
+
+
 @pytest.mark.asyncio
 async def test_process_tool_job_skips_when_job_not_queued():
     tool = _NeverRunTool()
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=False)),
+        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=None)),
         patch("framework.batch.processor.save_results", new=AsyncMock()) as save_results,
         patch("framework.batch.processor.mark_completed", new=AsyncMock()) as mark_completed,
         patch("framework.batch.processor.mark_failed", new=AsyncMock()) as mark_failed,
@@ -59,7 +106,7 @@ async def test_process_tool_job_skips_when_job_not_queued():
             message_id=None,
             parent_call_id="parent_1",
             root_call_id="root_1",
-            request_context=None,
+            runtime_snapshot=ToolRuntimeSnapshot(),
         )
 
     assert tool.called is False
@@ -70,10 +117,107 @@ async def test_process_tool_job_skips_when_job_not_queued():
 
 
 @pytest.mark.asyncio
+async def test_execute_background_job_publishes_failed_runner_payload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    failed_payload = {
+        "error_message": "tool exploded",
+        "error_type": "ToolExecutionError",
+        "terminal_outcome": TERMINAL_OUTCOME_INCOMPLETE,
+    }
+    finalized: list[dict] = []
+    save_results = AsyncMock()
+
+    async def _finalize_background_job(**kwargs):
+        finalized.append(kwargs)
+
+    monkeypatch.setattr(processor, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
+    monkeypatch.setattr(processor.ExecutionService, "begin_queued_execution_part", AsyncMock())
+    monkeypatch.setattr(
+        processor, "_await_background_runner_result", AsyncMock(return_value=(failed_payload, "failed"))
+    )
+    monkeypatch.setattr(processor, "_finalize_background_job", _finalize_background_job)
+    monkeypatch.setattr(processor, "deregister_call", AsyncMock())
+    monkeypatch.setattr(processor, "save_results", save_results)
+
+    await _execute_background_job(
+        job_id="job_failed_runner",
+        runner=object(),
+        conversation_id="conv_1",
+        root_call_id="root_1",
+        role="tool",
+        tool_call_id="tool_call_failed",
+        tool_name="test_tool",
+        cancellation_token=asyncio.Event(),
+        timeout_seconds=30,
+    )
+
+    save_results.assert_awaited_once_with(
+        make_batch_job_ownership("job_failed_runner"),
+        [
+            {
+                "index": 0,
+                "success": False,
+                "result": failed_payload,
+                "error": str(failed_payload),
+            }
+        ],
+    )
+    assert finalized[0]["background_result"] is failed_payload
+    assert finalized[0]["terminal_status"] == "failed"
+    assert finalized[0]["success"] is False
+
+
+@pytest.mark.asyncio
+async def test_execute_background_sub_agent_passes_selected_artifact_ids_to_parent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    marker = (
+        '<artifact-marker type="html_canvas" id="art_canvas_1" '
+        'stream_status="complete" has_renderable_payload="true" />'
+    )
+    save_results, finalized = await _run_mock_background_job(
+        monkeypatch,
+        role="sub-agent",
+        result=f"Canvas ready. {marker}",
+    )
+
+    parent_result = {
+        "artifact_ids": ["art_canvas_1"],
+        "result": "Canvas ready. ",
+    }
+    save_results.assert_awaited_once_with(
+        make_batch_job_ownership("job_artifact_result"),
+        [{"index": 0, "success": True, "result": parent_result, "error": None}],
+    )
+    assert finalized["background_result"] == parent_result
+    assert finalized["success"] is True
+
+
+@pytest.mark.asyncio
+async def test_execute_background_job_rejects_malformed_artifact_ids_before_persistence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    save_results, finalized = await _run_mock_background_job(
+        monkeypatch,
+        role="tool",
+        result={"artifact_ids": ["not_an_artifact"]},
+    )
+
+    saved_result = save_results.await_args.args[1][0]
+    assert saved_result["success"] is False
+    assert saved_result["result"] is None
+    assert "artifact_ids must be a list of canonical art_ IDs" in saved_result["error"]
+    assert finalized["background_result"]["error_type"] == "ToolResultContractError"
+    assert finalized["terminal_status"] == "failed"
+    assert finalized["success"] is False
+
+
+@pytest.mark.asyncio
 async def test_process_sub_agent_job_skips_when_job_not_queued():
     sub_agent = _NeverRunTool()
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=False)),
+        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=None)),
         patch("framework.batch.processor.save_results", new=AsyncMock()) as save_results,
         patch("framework.batch.processor.mark_completed", new=AsyncMock()) as mark_completed,
         patch("framework.batch.processor.mark_failed", new=AsyncMock()) as mark_failed,
@@ -90,6 +234,7 @@ async def test_process_sub_agent_job_skips_when_job_not_queued():
             parent_call_id="parent_1",
             root_call_id="root_1",
             scoped_history=[],
+            depth=1,
             request_context=None,
         )
 
@@ -98,37 +243,6 @@ async def test_process_sub_agent_job_skips_when_job_not_queued():
     mark_completed.assert_not_awaited()
     mark_failed.assert_not_awaited()
     complete_part.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_process_tool_job_cleans_up_registration_when_model_is_invalid():
-    tool = _NeverRunTool()
-    cancellation_token = asyncio.Event()
-
-    with (
-        patch(
-            "framework.batch.processor.register_call", new=AsyncMock(return_value=cancellation_token)
-        ) as register_mock,
-        patch("framework.batch.processor.deregister_call", new=AsyncMock()) as deregister_mock,
-        pytest.raises(ValueError, match="Unsupported background tool model override"),
-    ):
-        await process_tool_job(
-            job_id="tool_job_invalid_model",
-            tool_obj=tool,
-            raw_args="{}",
-            tool_call_id="tool_call_invalid_model",
-            tool_name="test_tool",
-            conversation_id=None,
-            message_id=None,
-            parent_call_id="parent_1",
-            root_call_id="root_1",
-            model="not-a-supported-model",
-            request_context=None,
-        )
-
-    register_mock.assert_awaited_once_with("tool_call_invalid_model")
-    deregister_mock.assert_awaited_once_with("tool_call_invalid_model")
-    assert tool.called is False
 
 
 @pytest.mark.asyncio
@@ -154,6 +268,7 @@ async def test_process_sub_agent_job_cleans_up_registration_when_model_is_invali
             parent_call_id="parent_1",
             root_call_id="root_1",
             scoped_history=[],
+            depth=1,
             model="not-a-supported-model",
             request_context=None,
         )
@@ -165,9 +280,75 @@ async def test_process_sub_agent_job_cleans_up_registration_when_model_is_invali
 
 def test_is_cancelled_result_detects_operation_cancelled_payload():
     assert _is_cancelled_result({"error_type": "OperationCancelled"}) is True
+    assert _is_cancelled_result({"cancelled": True}) is True
+    assert _is_cancelled_result({"terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED}) is True
     assert _is_cancelled_result({"error_type": "OtherError"}) is False
     assert _is_cancelled_result({"error_type": None}) is False
     assert _is_cancelled_result("not-a-dict") is False
+
+
+def test_background_result_extra_metadata_lifts_contract_terminal_outcome():
+    assert background_result_extra_metadata({"terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED}) == {
+        "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED
+    }
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"terminal_outcome": "not_a_contract_value"},
+        {"terminal_outcome": 7},
+        {"ok": True},
+        "not-a-dict",
+    ],
+)
+def test_background_result_extra_metadata_ignores_non_contract_values(result):
+    assert background_result_extra_metadata(result) is None
+
+
+def test_recovered_background_result_keeps_cancelled_payload_canonical():
+    result = {"cancelled": True, "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED}
+
+    recovered = _recovered_background_result("cancelled", [SimpleNamespace(result=result, error=None)], None)
+
+    assert recovered == result
+
+
+def test_recovered_background_result_synthesizes_cancelled_payload_without_item_result():
+    recovered = _recovered_background_result(
+        "cancelled",
+        [SimpleNamespace(result=None, error="Operation cancelled by user request")],
+        "Operation cancelled by user request",
+    )
+
+    assert recovered == {"cancelled": True, "status": "cancelled", "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED}
+
+
+@pytest.mark.asyncio
+async def test_consume_background_runner_events_uses_terminal_metadata_status():
+    async def _runner():
+        yield Event.end(
+            call_id="tool_call_1",
+            root_call_id="root_1",
+            result={"terminal_outcome": TERMINAL_OUTCOME_INCOMPLETE},
+            metadata=EventMetadata(content_type="json").with_terminal_outcome(
+                TERMINAL_OUTCOME_INCOMPLETE,
+                execution_status="failed",
+            ),
+            seq=1,
+        )
+
+    result, status = await _consume_background_runner_events(
+        runner=_runner(),
+        conversation_id=None,
+        root_call_id="root_1",
+        job_id="job_1",
+        role="tool",
+        tool_call_id="tool_call_1",
+    )
+
+    assert result == {"terminal_outcome": TERMINAL_OUTCOME_INCOMPLETE}
+    assert status == "failed"
 
 
 @pytest.mark.asyncio
@@ -181,12 +362,15 @@ async def test_process_tool_job_cancels_running_job_when_token_is_set():
             "framework.batch.processor.register_call", new=AsyncMock(return_value=cancellation_token)
         ) as register_mock,
         patch("framework.batch.processor.deregister_call", new=AsyncMock()) as deregister_mock,
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=True)),
+        patch(
+            "framework.batch.processor.mark_processing",
+            new=AsyncMock(side_effect=make_batch_job_ownership),
+        ),
         patch("framework.batch.processor.save_results", new=AsyncMock()) as save_results,
         patch("framework.batch.processor.mark_cancelled", new=AsyncMock(return_value=True)) as mark_cancelled,
         patch("framework.batch.processor.mark_completed", new=AsyncMock()) as mark_completed,
         patch("framework.batch.processor.mark_failed", new=AsyncMock()) as mark_failed,
-        patch("framework.batch.processor.ExecutionService.update_execution_part_status", new=AsyncMock()),
+        patch("framework.batch.processor.ExecutionService.begin_queued_execution_part", new=AsyncMock()),
     ):
         await process_tool_job(
             job_id="tool_job_cancelled",
@@ -198,7 +382,7 @@ async def test_process_tool_job_cancels_running_job_when_token_is_set():
             message_id=None,
             parent_call_id="parent_1",
             root_call_id="root_1",
-            request_context=None,
+            runtime_snapshot=ToolRuntimeSnapshot(),
         )
 
     register_mock.assert_awaited_once_with("tool_call_cancel")
@@ -208,8 +392,13 @@ async def test_process_tool_job_cancels_running_job_when_token_is_set():
     mark_cancelled.assert_awaited_once_with("tool_job_cancelled", "Operation cancelled by user request")
     mark_completed.assert_not_awaited()
     mark_failed.assert_not_awaited()
-    saved_result = save_results.await_args.args[1][0]["result"]
-    assert saved_result["error_type"] == "OperationCancelled"
+    saved_record = save_results.await_args.args[1][0]
+    assert saved_record["status"] == "cancelled"
+    assert saved_record["result"] == {
+        "cancelled": True,
+        "status": "cancelled",
+        "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+    }
 
 
 @pytest.mark.asyncio
@@ -223,12 +412,15 @@ async def test_process_sub_agent_job_cancels_running_job_when_token_is_set():
             "framework.batch.processor.register_call", new=AsyncMock(return_value=cancellation_token)
         ) as register_mock,
         patch("framework.batch.processor.deregister_call", new=AsyncMock()) as deregister_mock,
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=True)),
+        patch(
+            "framework.batch.processor.mark_processing",
+            new=AsyncMock(side_effect=make_batch_job_ownership),
+        ),
         patch("framework.batch.processor.save_results", new=AsyncMock()) as save_results,
         patch("framework.batch.processor.mark_cancelled", new=AsyncMock(return_value=True)) as mark_cancelled,
         patch("framework.batch.processor.mark_completed", new=AsyncMock()) as mark_completed,
         patch("framework.batch.processor.mark_failed", new=AsyncMock()) as mark_failed,
-        patch("framework.batch.processor.ExecutionService.update_execution_part_status", new=AsyncMock()),
+        patch("framework.batch.processor.ExecutionService.begin_queued_execution_part", new=AsyncMock()),
     ):
         await process_sub_agent_job(
             job_id="sub_agent_job_cancelled",
@@ -241,6 +433,7 @@ async def test_process_sub_agent_job_cancels_running_job_when_token_is_set():
             parent_call_id="parent_1",
             root_call_id="root_1",
             scoped_history=[],
+            depth=1,
             request_context=None,
         )
 
@@ -251,8 +444,13 @@ async def test_process_sub_agent_job_cancels_running_job_when_token_is_set():
     mark_cancelled.assert_awaited_once_with("sub_agent_job_cancelled", "Operation cancelled by user request")
     mark_completed.assert_not_awaited()
     mark_failed.assert_not_awaited()
-    saved_result = save_results.await_args.args[1][0]["result"]
-    assert saved_result["error_type"] == "OperationCancelled"
+    saved_record = save_results.await_args.args[1][0]
+    assert saved_record["status"] == "cancelled"
+    assert saved_record["result"] == {
+        "cancelled": True,
+        "status": "cancelled",
+        "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+    }
 
 
 @pytest.mark.asyncio
@@ -260,12 +458,15 @@ async def test_process_tool_job_leaves_scheduler_cancelled_job_recoverable():
     with (
         patch("framework.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
         patch("framework.batch.processor.deregister_call", new=AsyncMock()) as deregister_mock,
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=True)),
+        patch(
+            "framework.batch.processor.mark_processing",
+            new=AsyncMock(side_effect=make_batch_job_ownership),
+        ),
         patch("framework.batch.processor.save_results", new=AsyncMock()) as save_results,
         patch("framework.batch.processor.mark_cancelled", new=AsyncMock()) as mark_cancelled,
         patch("framework.batch.processor.mark_completed", new=AsyncMock()) as mark_completed,
         patch("framework.batch.processor.mark_failed", new=AsyncMock()) as mark_failed,
-        patch("framework.batch.processor.ExecutionService.update_execution_part_status", new=AsyncMock()),
+        patch("framework.batch.processor.ExecutionService.begin_queued_execution_part", new=AsyncMock()),
         pytest.raises(asyncio.CancelledError),
     ):
         await process_tool_job(
@@ -278,7 +479,7 @@ async def test_process_tool_job_leaves_scheduler_cancelled_job_recoverable():
             message_id=None,
             parent_call_id="parent_1",
             root_call_id="root_1",
-            request_context=None,
+            runtime_snapshot=ToolRuntimeSnapshot(),
         )
 
     save_results.assert_not_awaited()

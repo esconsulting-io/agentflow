@@ -1,15 +1,22 @@
 """User memory service."""
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from framework.database.base import MemoryData, MemoryMutationData
+from framework.database.base import (
+    MemoryData,
+    MemoryMutationData,
+    memory_prompt_line,
+    memory_prompt_line_length,
+)
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.embedding import embed_memory_contents, embed_memory_query
-from framework.memory.recall import ArchivalMemoryMatch
+from framework.memory.recall import ArchivalRecallMatch
 from framework.prompts.block_registry import invalidate_user_prompt_block_cache
+from framework.utils.datetime_utils import as_utc_naive
 
 logger = get_logger()
 
@@ -21,7 +28,7 @@ MEMORY_SCOPES: frozenset[str] = frozenset({"user", "agent"})
 MEMORY_CONTENT_LIMITS: dict[MemoryKind, int] = {"core": 4000, "archival": 4000}
 MAX_MEMORY_CONTENT_CHARS = max(MEMORY_CONTENT_LIMITS.values())
 MAX_MEMORY_QUERY_CHARS = 500
-CORE_MEMORY_PROMPT_MAX_CHARS = 12000
+MAX_MEMORY_OPERATIONS = 20
 
 # Write-time archival dedup floor. An archival ``add`` whose embedding is at
 # least this cosine-similar to an existing archival row in the SAME
@@ -44,6 +51,8 @@ class MemoryOperation:
     kind: MemoryKind | None = None
     scope: Scope = "user"
     agent_id: str | None = None
+    valid_until: datetime | None = None
+    set_valid_until: bool = False
 
     def __post_init__(self) -> None:
         if self.action not in {"add", "update", "delete"}:
@@ -53,6 +62,10 @@ class MemoryOperation:
         if self.kind is not None:
             self.kind = _validate_kind(self.kind)
         self.scope = _validate_scope(self.scope, self.agent_id)
+        if self.valid_until is not None:
+            if not isinstance(self.valid_until, datetime):
+                raise ValueError("valid_until must be a datetime or null")
+            self.valid_until = as_utc_naive(self.valid_until)
         if self.content is not None and (not isinstance(self.content, str) or not self.content.strip()):
             raise ValueError("memory content is required")
 
@@ -64,11 +77,13 @@ class MemoryOperation:
             if self.content is None:
                 raise ValueError("add memory operation requires content")
             _validate_content(self.content, self.kind)
+            if self.kind == "core" and self.valid_until is not None:
+                raise ValueError("valid_until is only supported for archival memory")
         elif self.action == "update":
             if self.id is None:
                 raise ValueError("update memory operation requires id")
-            if self.content is None and self.kind is None:
-                raise ValueError("update memory operation requires content or kind")
+            if self.content is None and self.kind is None and not self.set_valid_until:
+                raise ValueError("update memory operation requires content, kind, or valid_until")
         elif self.action == "delete":
             if self.id is None:
                 raise ValueError("delete memory operation requires id")
@@ -76,6 +91,8 @@ class MemoryOperation:
                 raise ValueError("delete content must be null")
             if self.kind is not None:
                 raise ValueError("delete kind must be null")
+            if self.valid_until is not None or self.set_valid_until:
+                raise ValueError("delete valid_until must be null")
 
 
 def _validate_kind(kind: str) -> MemoryKind:
@@ -127,59 +144,6 @@ async def _embed_archival_content(content: str, kind: MemoryKind) -> list[float]
     return (await embed_memory_contents([content]))[0]
 
 
-async def _dedup_archival_add_target(
-    user_id: str,
-    *,
-    scope: Scope,
-    agent_id: str | None,
-    content_embedding: list[float],
-    excluded_ids: frozenset[str] = frozenset(),
-) -> str | None:
-    """Return the id of a near-duplicate archival row to update in place, else None.
-
-    Compares ``content_embedding`` against existing non-deleted archival rows in
-    the SAME (owner, scope, agent) and returns the nearest row's id when its
-    cosine similarity clears ``ARCHIVAL_DEDUP_COSINE_THRESHOLD``. ``excluded_ids``
-    are rows already targeted by other operations in the same batch — never
-    redirect onto them (avoids two writes to one row). DB errors propagate.
-
-    Dedup is a best-effort backstop, not a uniqueness guarantee: the probe and
-    the follow-up write are separate transactions, so between them
-    (1) the redirect target can be DELETED (both callers fall back to a fresh
-        insert rather than dropping the fact),
-    (2) the target can be concurrently UPDATED — the redirect write then clobbers
-        that update last-writer-wins; bounded because both contents are
-        >= ARCHIVAL_DEDUP_COSINE_THRESHOLD (0.92) similar, and the next
-        consolidation pass reconciles them, and
-    (3) two concurrent near-identical adds can each MISS the other and skip the
-        merge.
-    The high threshold keeps any missed/clobbered pair near-identical, and the
-    next consolidation pass re-merges it.
-    """
-    db = await get_database()
-    nearest = await db.find_nearest_archival(user_id, scope=scope, agent_id=agent_id, query_embedding=content_embedding)
-    if nearest is None:
-        return None
-    nearest_id, similarity = nearest
-    if similarity >= ARCHIVAL_DEDUP_COSINE_THRESHOLD and nearest_id not in excluded_ids:
-        # Emit on every redirect so dedup frequency and similarity are auditable
-        # in production (the redirect otherwise rewrites an add into an update
-        # with no other visible signal).
-        logger.info(
-            "archival add deduplicated onto existing row",
-            event="memory_archival_dedup_redirect",
-            data={
-                "user_id": user_id,
-                "scope": scope,
-                "agent_id": agent_id,
-                "target_id": nearest_id,
-                "similarity": round(similarity, 4),
-            },
-        )
-        return nearest_id
-    return None
-
-
 async def create_memory(
     user_id: str,
     content: str,
@@ -187,28 +151,18 @@ async def create_memory(
     *,
     scope: Scope = "user",
     agent_id: str | None = None,
+    source_conversation_id: str | None = None,
+    valid_until: datetime | None = None,
 ) -> MemoryData:
     """Create one memory row."""
     checked_kind = _validate_kind(kind)
     checked_scope = _validate_scope(scope, agent_id)
     _validate_content(content, checked_kind)
+    stored_valid_until = as_utc_naive(valid_until) if valid_until is not None else None
+    if checked_kind == "core" and stored_valid_until is not None:
+        raise ValueError("valid_until is only supported for archival memory")
     content_embedding = await _embed_archival_content(content, checked_kind)
     db = await get_database()
-    if checked_kind == "archival":
-        assert content_embedding is not None
-        target_id = await _dedup_archival_add_target(
-            user_id, scope=checked_scope, agent_id=agent_id, content_embedding=content_embedding
-        )
-        if target_id is not None:
-            # Near-duplicate of an existing row: replace it in place. ``None`` here
-            # means it was deleted between the probe and the write — fall through
-            # to a fresh insert rather than silently dropping the fact.
-            updated = await db.update_memory(
-                user_id, target_id, content=content, kind=checked_kind, content_embedding=content_embedding
-            )
-            if updated is not None:
-                _invalidate_memory_prompt_cache(user_id)
-                return updated
     result = await db.create_memory(
         user_id,
         checked_scope,
@@ -216,6 +170,9 @@ async def create_memory(
         checked_kind,
         content,
         content_embedding=content_embedding,
+        source_conversation_id=source_conversation_id,
+        valid_until=stored_valid_until,
+        archival_dedup_threshold=(ARCHIVAL_DEDUP_COSINE_THRESHOLD if checked_kind == "archival" else None),
     )
     _invalidate_memory_prompt_cache(user_id)
     return result
@@ -227,14 +184,17 @@ async def update_memory(
     *,
     content: str | None = None,
     kind: MemoryKind | None = None,
+    valid_until: datetime | None = None,
+    set_valid_until: bool = False,
 ) -> MemoryData | None:
     """Update one active memory row."""
     checked_memory_id = _validate_memory_id(memory_id)
     checked_kind = _validate_kind(kind) if kind is not None else None
-    if content is None and checked_kind is None:
-        raise ValueError("at least one of content or kind is required")
+    if content is None and checked_kind is None and not set_valid_until:
+        raise ValueError("at least one of content, kind, or valid_until is required")
+    stored_valid_until = as_utc_naive(valid_until) if valid_until is not None else None
     db = await get_database()
-    needs_existing = (content is not None and checked_kind is None) or (content is None and checked_kind is not None)
+    needs_existing = content is None or checked_kind is None
     existing = await db.get_memory(user_id, checked_memory_id) if needs_existing else None
     if needs_existing and existing is None:
         return None
@@ -247,19 +207,26 @@ async def update_memory(
         _validate_content(content, content_kind)
     elif checked_kind is not None and existing is not None:
         _validate_content(existing.content, checked_kind)
-    # Recompute the embedding from the row's final state (an update always
-    # changes content and/or kind). When either side is unchanged, ``existing``
-    # is the fetched row — present here because we returned None above when a
-    # partial update found no row.
     final_content = content if content is not None else existing.content  # type: ignore[union-attr]
     final_kind = checked_kind if checked_kind is not None else _validate_kind(existing.kind)  # type: ignore[union-attr]
-    content_embedding = await _embed_archival_content(final_content, final_kind)
+    if final_kind == "core" and stored_valid_until is not None:
+        raise ValueError("valid_until is only supported for archival memory")
+    if final_kind == "core":
+        stored_valid_until = None
+        set_valid_until = True
+    content_embedding = (
+        await _embed_archival_content(final_content, final_kind)
+        if content is not None or checked_kind is not None
+        else None
+    )
     result = await db.update_memory(
         user_id,
         checked_memory_id,
         content=content,
         kind=checked_kind,
         content_embedding=content_embedding,
+        valid_until=stored_valid_until,
+        set_valid_until=set_valid_until,
     )
     if result is not None:
         _invalidate_memory_prompt_cache(user_id)
@@ -367,54 +334,72 @@ async def select_archival_candidates(
     )
 
 
-def format_memory_contents(memories: list[MemoryData], *, max_chars: int | None = None) -> str:
-    """Render memory rows as a compact prompt list."""
+def format_memory_contents_with_rows(
+    memories: list[MemoryData], *, max_chars: int | None = None
+) -> tuple[str, list[MemoryData]]:
+    """Render memory rows as a compact prompt list, returning the rows included.
+
+    The included rows are the ones whose complete content appears in the
+    rendered text. Rows are never partially rendered: an oversized row is
+    omitted so the caller can disclose it explicitly.
+    """
     lines: list[str] = []
+    included: list[MemoryData] = []
     used_chars = 0
     for memory in memories:
         content = memory.content.strip()
-        line = content if content.startswith("- ") else f"- {content}"
+        line = memory_prompt_line(content)
         if max_chars is not None:
             separator_chars = 1 if lines else 0
-            if used_chars + separator_chars + len(line) > max_chars:
-                if not lines and max_chars > 0:
-                    lines.append(line[:max_chars].rstrip())
-                break
-            used_chars += separator_chars + len(line)
+            line_length = memory_prompt_line_length(content)
+            if used_chars + separator_chars + line_length > max_chars:
+                continue
+            used_chars += separator_chars + line_length
         lines.append(line)
-    return "\n".join(lines)
+        included.append(memory)
+    return "\n".join(lines), included
 
 
-async def apply_memory_operations(user_id: str, operations: list[MemoryOperation]) -> list[MemoryData]:
-    """Apply sleep-time operations against individual memory rows."""
-    existing_by_id: dict[str, MemoryData | None] = {}
+def format_memory_contents(memories: list[MemoryData], *, max_chars: int | None = None) -> str:
+    """Render memory rows as a compact prompt list."""
+    rendered, _included = format_memory_contents_with_rows(memories, max_chars=max_chars)
+    return rendered
+
+
+async def apply_memory_operations(
+    user_id: str,
+    operations: list[MemoryOperation],
+    *,
+    source_conversation_id: str | None = None,
+) -> list[MemoryData]:
+    """Validate and atomically apply one bounded sleep-time memory batch."""
+    if len(operations) > MAX_MEMORY_OPERATIONS:
+        raise ValueError(f"memory operations cannot exceed {MAX_MEMORY_OPERATIONS} items")
+    if not operations:
+        return []
+
     touched_ids: set[str] = set()
     canonical_ids: list[str | None] = []
+    for operation in operations:
+        checked_operation_id: str | None = None
+        if operation.action in {"update", "delete"}:
+            assert operation.id is not None
+            checked_memory_id = operation.id
+            checked_operation_id = checked_memory_id
+            if checked_memory_id in touched_ids:
+                raise ValueError(f"duplicate memory operation for id {checked_memory_id}")
+            touched_ids.add(checked_memory_id)
+        canonical_ids.append(checked_operation_id)
 
-    async def _existing(memory_id: str) -> MemoryData | None:
-        if memory_id not in existing_by_id:
-            db = await get_database()
-            existing_by_id[memory_id] = await db.get_memory(user_id, memory_id)
-        return existing_by_id[memory_id]
+    db = await get_database()
+    existing_rows = await db.get_memories(user_id, sorted(touched_ids)) if touched_ids else []
+    existing_by_id = {memory.id: memory for memory in existing_rows}
 
-    async def _validate_existing_scope(operation: MemoryOperation, memory_id: str) -> MemoryData:
-        _validate_scope(operation.scope, operation.agent_id)
-        existing = await _existing(memory_id)
-        if existing is None:
-            raise ValueError(f"memory operation target not found: {memory_id}")
-        if existing.scope != operation.scope or existing.agent_id != operation.agent_id:
-            raise ValueError(f"memory operation scope does not match existing row {memory_id}")
-        return existing
-
-    # Validate every operation and, in the same pass, collect the final-state
-    # content of each archival add/update for batched embedding below. ``add``
-    # ops are fully validated at ``MemoryOperation`` construction; only
-    # update/delete need their target row resolved and scope-checked here. Core
-    # rows and deletes carry no vector; an archival→core update clears it.
+    # Validate every target against the single bulk-loaded snapshot and collect
+    # final archival content for the one embedding-provider batch below.
     archival_indices: list[int] = []
     archival_contents: list[str] = []
     for index, operation in enumerate(operations):
-        checked_operation_id: str | None = None
         final_content: str | None = None
         final_kind: MemoryKind | None = None
         if operation.action == "add":
@@ -422,12 +407,12 @@ async def apply_memory_operations(user_id: str, operations: list[MemoryOperation
         elif operation.action == "update":
             assert operation.id is not None
             checked_memory_id = operation.id
-            checked_operation_id = checked_memory_id
-            if checked_memory_id in touched_ids:
-                raise ValueError(f"duplicate memory operation for id {checked_memory_id}")
-            touched_ids.add(checked_memory_id)
             checked_kind = operation.kind
-            existing = await _validate_existing_scope(operation, checked_memory_id)
+            existing = existing_by_id.get(checked_memory_id)
+            if existing is None:
+                raise ValueError(f"memory operation target not found: {checked_memory_id}")
+            if existing.scope != operation.scope or existing.agent_id != operation.agent_id:
+                raise ValueError(f"memory operation scope does not match existing row {checked_memory_id}")
             if operation.content is not None and checked_kind is not None:
                 _validate_content(operation.content, checked_kind)
             elif operation.content is not None:
@@ -436,16 +421,22 @@ async def apply_memory_operations(user_id: str, operations: list[MemoryOperation
                 _validate_content(existing.content, checked_kind)
             final_content = operation.content if operation.content is not None else existing.content
             final_kind = checked_kind if checked_kind is not None else _validate_kind(existing.kind)
+            if final_kind == "core" and operation.valid_until is not None:
+                raise ValueError("valid_until is only supported for archival memory")
+            if final_kind == "core":
+                operation.valid_until = None
+                operation.set_valid_until = True
         elif operation.action == "delete":
             assert operation.id is not None
             checked_memory_id = operation.id
-            checked_operation_id = checked_memory_id
-            if checked_memory_id in touched_ids:
-                raise ValueError(f"duplicate memory operation for id {checked_memory_id}")
-            touched_ids.add(checked_memory_id)
-            await _validate_existing_scope(operation, checked_memory_id)
-        canonical_ids.append(checked_operation_id)
-        if final_kind == "archival":
+            existing = existing_by_id.get(checked_memory_id)
+            if existing is None:
+                raise ValueError(f"memory operation target not found: {checked_memory_id}")
+            if existing.scope != operation.scope or existing.agent_id != operation.agent_id:
+                raise ValueError(f"memory operation scope does not match existing row {checked_memory_id}")
+        if final_kind == "archival" and (
+            operation.action == "add" or operation.content is not None or operation.kind is not None
+        ):
             assert final_content is not None
             archival_indices.append(index)
             archival_contents.append(final_content)
@@ -455,53 +446,29 @@ async def apply_memory_operations(user_id: str, operations: list[MemoryOperation
         vectors = await embed_memory_contents(archival_contents)
         embeddings_by_index = dict(zip(archival_indices, vectors, strict=True))
 
-    # Write-time dedup (G7): an archival ``add`` near-identical to an existing
-    # archival row in its scope is rewritten as an update of that row, so the
-    # bounded sleep-time candidate set can't grow silent duplicates. Probe in
-    # operation order; reserve each chosen target (plus rows explicitly touched
-    # above) so two adds never collapse onto the same EXISTING row. This does not
-    # cover two near-identical NOVEL adds in one batch that match no existing row:
-    # each probes clean, both insert, and the next consolidation pass re-merges
-    # them.
-    dedup_targets: dict[int, str] = {}
-    reserved_ids = set(touched_ids)
-    for index in archival_indices:
-        operation = operations[index]
-        if operation.action != "add":
-            continue
-        target_id = await _dedup_archival_add_target(
-            user_id,
-            scope=operation.scope,
-            agent_id=operation.agent_id,
-            content_embedding=embeddings_by_index[index],
-            excluded_ids=frozenset(reserved_ids),
-        )
-        if target_id is not None:
-            dedup_targets[index] = target_id
-            reserved_ids.add(target_id)
-
     mutations: list[MemoryMutationData] = []
     for index, (operation, canonical_id) in enumerate(zip(operations, canonical_ids, strict=True)):
-        redirect_id = dedup_targets.get(index)
         mutations.append(
             MemoryMutationData(
-                action="update" if redirect_id is not None else operation.action,
-                id=redirect_id if redirect_id is not None else canonical_id,
+                action=operation.action,
+                id=canonical_id,
                 scope=operation.scope,
                 agent_id=operation.agent_id,
                 kind=operation.kind,
                 content=operation.content,
+                source_conversation_id=(source_conversation_id if operation.action in {"add", "update"} else None),
+                valid_until=operation.valid_until,
+                set_valid_until=operation.set_valid_until,
                 content_embedding=embeddings_by_index.get(index),
-                dedup_redirect=redirect_id is not None,
             )
         )
-    if not mutations:
-        return []
-
-    db = await get_database()
-    results = await db.apply_memory_operations(user_id, mutations)
+    operation_results = await db.apply_memory_operations(
+        user_id,
+        mutations,
+        archival_dedup_threshold=ARCHIVAL_DEDUP_COSINE_THRESHOLD,
+    )
     _invalidate_memory_prompt_cache(user_id)
-    return results
+    return operation_results
 
 
 async def recall_archival(
@@ -515,28 +482,28 @@ async def recall_archival(
     """Return matching archival memories ranked by hybrid (vector + FTS) recall.
 
     ``min_score`` floors ONLY the semantic (cosine, 0..1) branch pre-fusion; the
-    keyword branch is never floored. See :func:`recall_archival_entries`.
+    keyword branch is never floored. See :func:`recall_archival_matches`.
     """
-    entries = await recall_archival_entries(
+    matches = await recall_archival_matches(
         user_id,
         query,
         agent_id=agent_id,
         limit=limit,
         min_score=min_score,
     )
-    if entries is None:
+    if matches is None:
         return None
-    return [entry.content for entry in entries]
+    return [match.content for match in matches]
 
 
-async def recall_archival_entries(
+async def recall_archival_matches(
     user_id: str,
     query: str,
     *,
     agent_id: str | None = None,
     limit: int = 10,
     min_score: float = 0.0,
-) -> list[ArchivalMemoryMatch] | None:
+) -> list[ArchivalRecallMatch] | None:
     """Structured hybrid archival recall across user scope plus optional agent scope.
 
     ``min_score`` is the pre-fusion relevance floor on the semantic (cosine,
@@ -550,7 +517,7 @@ async def recall_archival_entries(
     # scope-then-recency in that case). A read-path embedding failure degrades
     # to keyword-only recall (the DB layer skips the vector branch when
     # query_embedding is None) so an embedder outage can't crash a caller that
-    # bypasses the shared.py enrichment guard (e.g. the recall_memory tool).
+    # bypasses the shared auto-recall boundary (e.g. the recall_memory tool).
     # Writes still fail loudly — they must never persist a NULL archival vector.
     search_text = query.strip()
     query_embedding: list[float] | None = None
@@ -568,7 +535,7 @@ async def recall_archival_entries(
     # the returned matches already carry a trusted shape — return them directly.
     return await db.recall_archival_memories(
         user_id,
-        query,
+        search_text,
         agent_id=agent_id,
         limit=limit,
         min_score=min_score,

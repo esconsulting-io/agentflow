@@ -37,7 +37,8 @@ import sqlalchemy as sa
 from sqlalchemy.engine import make_url
 
 from app.asgi import app
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import get_current_user
+from config.settings import LLM_BUDGET_PER_TENANT
 from framework.billing.pricing import compute_cost
 from framework.database.connection import get_database, set_current_tenant
 from framework.llm import litellm_service
@@ -46,7 +47,8 @@ from framework.llm.litellm_service import (
     _user_budget_key,
 )
 from framework.llm.model_registry import clear_spec_overrides
-from framework.services.outbox_handlers import _record_llm_usage
+from framework.services.outbox_handlers import HANDLER_RECORD_LLM_USAGE, _record_llm_usage
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.known_usage_costs import (
     KNOWN_EXPECTED_QUERY_COSTS,
     KNOWN_PRICE_MODEL,
@@ -70,6 +72,7 @@ def _github_actions_database_tenant() -> str:
 
 TENANT = os.getenv("TENANT") or _github_actions_database_tenant()
 OTHER_TENANT = "other-tenant"
+_CONFIGURED_REDIS_URL = os.getenv("REDIS_URL")
 _ALLOW_SYNCLY_USAGE_SUMMARY_TESTS = (
     os.getenv("ALLOW_USAGE_SUMMARY_TESTS_ON_SYNCLY") == "1" or os.getenv("GITHUB_ACTIONS") == "true"
 )
@@ -106,6 +109,14 @@ SUMMARY_USER_INTERNAL_FIELDS = (
     "live_monthly_spend_usd",
     "monthly_spend_source",
 )
+
+
+@pytest.fixture(autouse=True)
+def _use_real_budget_redis(clean_test_environment, monkeypatch):
+    if _CONFIGURED_REDIS_URL:
+        monkeypatch.setattr(litellm_service, "REDIS_URL", _CONFIGURED_REDIS_URL)
+        monkeypatch.setattr(litellm_service, "_budget_redis", None)
+        monkeypatch.setattr(litellm_service, "_budget_redis_checked", False)
 
 
 def _assert_absent(payload: dict[str, object], fields: tuple[str, ...]) -> None:
@@ -147,6 +158,7 @@ async def _cleanup_usage_sources():
     db = await get_database()
     async with db.async_session_factory() as session:
         await session.execute(sa.text("DELETE FROM llm_usage_events"))
+        await session.execute(sa.text("DELETE FROM persistence_outbox"))
         await session.execute(sa.text("DELETE FROM execution_metrics"))
         await session.execute(sa.text("DELETE FROM conversations WHERE id LIKE 'usage_conv_%'"))
         await session.execute(sa.text("DELETE FROM agents WHERE id LIKE 'usage_agent_%'"))
@@ -155,6 +167,7 @@ async def _cleanup_usage_sources():
     yield
     async with db.async_session_factory() as session:
         await session.execute(sa.text("DELETE FROM llm_usage_events"))
+        await session.execute(sa.text("DELETE FROM persistence_outbox"))
         await session.execute(sa.text("DELETE FROM execution_metrics"))
         await session.execute(sa.text("DELETE FROM conversations WHERE id LIKE 'usage_conv_%'"))
         await session.execute(sa.text("DELETE FROM agents WHERE id LIKE 'usage_agent_%'"))
@@ -176,14 +189,13 @@ async def _reset_budget_reservations():
 
 
 async def _clear_budget_state() -> None:
-    litellm_service._budget_reservation_balances.clear()
     r = litellm_service._get_budget_redis()
     if r is not None:
         for tenant in (TENANT, OTHER_TENANT):
             with contextlib.suppress(Exception):
                 await r.delete(_budget_key(tenant))
             with contextlib.suppress(Exception):
-                await r.delete(_user_budget_key(tenant, "auth0|alice"))
+                await r.delete(_user_budget_key(tenant, canonical_test_user_id("auth0|alice")))
 
 
 @pytest.fixture
@@ -203,8 +215,8 @@ def authed_client():
 
     See test_brand_profile_endpoints.py admin_client for the dev-bypass rationale.
     """
-    app.dependency_overrides[get_current_user] = lambda: Auth0User(
-        auth0_user_id="dev|local-dev-user",
+    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+        user_id=canonical_test_user_id("dev|local-dev-user"),
         email="admin@example.com",
         tenant_name=TENANT,
         token_scopes=[],
@@ -219,8 +231,8 @@ def authed_client():
 @pytest.fixture
 def non_admin_client():
     """Client with a non-admin user override."""
-    app.dependency_overrides[get_current_user] = lambda: Auth0User(
-        auth0_user_id="auth0|viewer",
+    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|viewer"),
         email="viewer@example.com",
         tenant_name=TENANT,
         token_scopes=[],
@@ -241,7 +253,7 @@ async def test_usage_summary_rejects_non_admin_users(non_admin_client):
 async def _insert_event(
     *,
     tenant: str = TENANT,
-    user_id: str | None = "auth0|alice",
+    user_id: str | None = canonical_test_user_id("auth0|alice"),
     principal_type: str = "human",
     agent_id: str | None = "agent_a",
     agent_name: str | None = "MainAgent",
@@ -330,7 +342,7 @@ async def _record_known_priced_query(
             "usage_event_key": f"usage_known_price_{query_id}",
             "created_at": created_at.isoformat(),
             "tenant_name": TENANT,
-            "user_id": user_id,
+            "user_id": canonical_test_user_id(user_id),
             "principal_type": "human",
             "agent_id": agent_id,
             "agent_name": agent_name,
@@ -360,7 +372,7 @@ async def _insert_agent_conversation(
     agent_id: str,
     agent_name: str,
     conversation_id: str,
-    user_id: str | None = "auth0|alice",
+    user_id: str | None = canonical_test_user_id("auth0|alice"),
 ) -> None:
     db = await get_database()
     agent_sql = sa.text(
@@ -387,7 +399,7 @@ async def _insert_agent_conversation(
 
 async def _insert_execution_metric(
     *,
-    user_id: str | None = "auth0|alice",
+    user_id: str | None = canonical_test_user_id("auth0|alice"),
     principal_type: str | None = None,
     agent_id: str = "usage_agent_main",
     agent_name: str = "Usage Test MainAgent",
@@ -448,6 +460,76 @@ async def _insert_execution_metric(
         await session.commit()
 
 
+async def _insert_pending_usage_outbox(
+    *,
+    user_id: str | None = "auth0|alice",
+    total_cost_usd: float = 0.75,
+    usage_event_key: str | None = None,
+) -> None:
+    db = await get_database()
+    payload = {
+        "usage_event_key": usage_event_key or f"usage_pending_{uuid.uuid4().hex[:12]}",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "tenant_name": TENANT,
+        "user_id": user_id,
+        "principal_type": "human",
+        "agent_id": "agent_a",
+        "agent_name": "MainAgent",
+        "provider": "anthropic",
+        "model_name": "claude-opus-4-7",
+        "input_tokens": 100,
+        "output_tokens": 200,
+        "cached_tokens": 0,
+        "cache_write_tokens": 0,
+        "reasoning_tokens": 0,
+        "input_cost_usd": 0.1,
+        "output_cost_usd": total_cost_usd - 0.1,
+        "total_cost_usd": total_cost_usd,
+        "pricing_version": "2026-04-23",
+        "pricing_basis": {},
+        "success": True,
+        "metadata": {},
+    }
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.text(
+                """
+                INSERT INTO persistence_outbox (
+                    handler,
+                    payload,
+                    usage_event_key,
+                    usage_tenant_name,
+                    usage_user_id,
+                    usage_principal_type,
+                    usage_created_at,
+                    usage_total_cost_usd
+                )
+                VALUES (
+                    :handler,
+                    CAST(:payload AS JSONB),
+                    :usage_event_key,
+                    :tenant_name,
+                    :user_id,
+                    :principal_type,
+                    :created_at,
+                    :total_cost_usd
+                )
+                """
+            ),
+            {
+                "handler": HANDLER_RECORD_LLM_USAGE,
+                "payload": json.dumps(payload),
+                "usage_event_key": payload["usage_event_key"],
+                "tenant_name": payload["tenant_name"],
+                "user_id": payload["user_id"],
+                "principal_type": payload["principal_type"],
+                "created_at": datetime.fromisoformat(payload["created_at"]),
+                "total_cost_usd": payload["total_cost_usd"],
+            },
+        )
+        await session.commit()
+
+
 @pytest.mark.asyncio
 async def test_empty_state_returns_zero_totals_and_full_day_range(authed_client):
     """No events → zeros, empty breakdowns, full day range seeded."""
@@ -468,7 +550,7 @@ async def test_empty_state_returns_zero_totals_and_full_day_range(authed_client)
     _assert_absent(totals, SUMMARY_TOTALS_INTERNAL_FIELDS)
 
     budget = body["budget"]
-    assert budget["limit_usd"] == 100.0
+    assert budget["tenant_cap_usd"] == 100.0
     assert budget["recorded_monthly_cost_usd"] == 0.0
     assert budget["remaining_usd"] == 100.0
     assert budget["percent_used"] == 0.0
@@ -497,12 +579,15 @@ async def test_all_range_has_empty_by_day_when_no_events(authed_client):
 @pytest.mark.asyncio
 async def test_usage_user_breakdown_returns_empty_state_for_user_without_events(authed_client):
     async with authed_client as client:
-        r = await client.get("/api/v1/admin/usage/user-breakdown?range=7d&user_id=auth0%7Cmissing")
+        r = await client.get(
+            "/api/v1/admin/usage/user-breakdown",
+            params={"range": "7d", "user_id": canonical_test_user_id("auth0|missing")},
+        )
 
     assert r.status_code == 200
     body = r.json()
     assert body["range"] == "7d"
-    assert body["user_id"] == "auth0|missing"
+    assert body["user_id"] == canonical_test_user_id("auth0|missing")
     assert body["totals"]["cost_usd"] == pytest.approx(0.0)
     assert body["totals"]["requests"] == 0
     assert body["totals"]["total_tokens"] == 0
@@ -521,7 +606,7 @@ async def test_aggregation_across_days_models_users_agents(authed_client):
     for _ in range(3):
         await _insert_event(
             created_at=day0,
-            user_id="auth0|alice",
+            user_id=canonical_test_user_id("auth0|alice"),
             agent_id="agent_main",
             agent_name="MainAgent",
             model_name="claude-opus-4-7",
@@ -531,7 +616,7 @@ async def test_aggregation_across_days_models_users_agents(authed_client):
         )
     await _insert_event(
         created_at=day0,
-        user_id="auth0|bob",
+        user_id=canonical_test_user_id("auth0|bob"),
         agent_id="agent_sub",
         agent_name="SubAgent",
         model_name="claude-sonnet-4-5",
@@ -544,7 +629,7 @@ async def test_aggregation_across_days_models_users_agents(authed_client):
     for _ in range(3):
         await _insert_event(
             created_at=day1,
-            user_id="auth0|alice",
+            user_id=canonical_test_user_id("auth0|alice"),
             agent_id="agent_main",
             agent_name="MainAgent",
             model_name="claude-opus-4-7",
@@ -557,7 +642,7 @@ async def test_aggregation_across_days_models_users_agents(authed_client):
     for _ in range(3):
         await _insert_event(
             created_at=day2,
-            user_id="auth0|bob",
+            user_id=canonical_test_user_id("auth0|bob"),
             agent_id="agent_sub",
             agent_name="SubAgent",
             model_name="claude-sonnet-4-5",
@@ -590,8 +675,8 @@ async def test_aggregation_across_days_models_users_agents(authed_client):
 
     # by_user is cost-descending; alice (6 × $1) beats bob (4 × $0.5).
     assert [(u["user_id"], u["requests"]) for u in body["by_user"]] == [
-        ("auth0|alice", 6),
-        ("auth0|bob", 4),
+        (canonical_test_user_id("auth0|alice"), 6),
+        (canonical_test_user_id("auth0|bob"), 4),
     ]
 
     # by_agent cost-descending.
@@ -668,10 +753,10 @@ async def test_known_priced_queries_flow_to_usage_summary(authed_client, known_p
     assert by_day_model[(today, known_price_model)]["output_tokens"] == KNOWN_TOTAL_OUTPUT_TOKENS
 
     by_user = {row["user_id"]: row for row in body["by_user"]}
-    assert by_user["auth0|alice"]["cost_usd"] == pytest.approx(0.06, abs=1e-12)
-    assert by_user["auth0|alice"]["requests"] == 2
-    assert by_user["auth0|bob"]["cost_usd"] == pytest.approx(0.065, abs=1e-12)
-    assert by_user["auth0|bob"]["requests"] == 1
+    assert by_user[canonical_test_user_id("auth0|alice")]["cost_usd"] == pytest.approx(0.06, abs=1e-12)
+    assert by_user[canonical_test_user_id("auth0|alice")]["requests"] == 2
+    assert by_user[canonical_test_user_id("auth0|bob")]["cost_usd"] == pytest.approx(0.065, abs=1e-12)
+    assert by_user[canonical_test_user_id("auth0|bob")]["requests"] == 1
 
     by_agent = {row["agent_name"]: row for row in body["by_agent"]}
     assert by_agent["MainAgent"]["cost_usd"] == pytest.approx(0.085, abs=1e-12)
@@ -682,11 +767,11 @@ async def test_known_priced_queries_flow_to_usage_summary(authed_client, known_p
     budget = body["budget"]
     assert budget["recorded_monthly_cost_usd"] == pytest.approx(KNOWN_TOTAL_COST_USD, abs=1e-12)
     assert budget["remaining_usd"] == pytest.approx(
-        max(budget["limit_usd"] - KNOWN_TOTAL_COST_USD, 0.0),
+        max(budget["tenant_cap_usd"] - KNOWN_TOTAL_COST_USD, 0.0),
         abs=1e-12,
     )
     assert budget["percent_used"] == pytest.approx(
-        (KNOWN_TOTAL_COST_USD / budget["limit_usd"] * 100.0) if budget["limit_usd"] > 0 else 0.0,
+        (KNOWN_TOTAL_COST_USD / budget["tenant_cap_usd"] * 100.0) if budget["tenant_cap_usd"] > 0 else 0.0,
         abs=1e-12,
     )
 
@@ -720,7 +805,7 @@ async def test_usage_summary_by_agent_prefers_explicit_usage_row_agent(authed_cl
 
     await _insert_agent_conversation(
         agent_id=snowflake_agent_id,
-        agent_name="SnowflakeAgent",
+        agent_name="Usage Summary SnowflakeAgent",
         conversation_id=conversation_id,
     )
     await _insert_event(
@@ -749,7 +834,7 @@ async def test_usage_summary_by_agent_uses_conversation_agent_only_without_row_a
 
     await _insert_agent_conversation(
         agent_id=conversation_agent_id,
-        agent_name="SnowflakeAgent",
+        agent_name="Usage Summary SnowflakeAgent",
         conversation_id=conversation_id,
     )
     await _insert_event(
@@ -765,7 +850,7 @@ async def test_usage_summary_by_agent_uses_conversation_agent_only_without_row_a
     assert r.status_code == 200, r.text
     by_agent = {row["agent_id"]: row for row in r.json()["by_agent"]}
     assert list(by_agent) == [conversation_agent_id]
-    assert by_agent[conversation_agent_id]["agent_name"] == "SnowflakeAgent"
+    assert by_agent[conversation_agent_id]["agent_name"] == "Usage Summary SnowflakeAgent"
     assert by_agent[conversation_agent_id]["requests"] == 1
     assert by_agent[conversation_agent_id]["cost_usd"] == pytest.approx(1.5)
 
@@ -912,8 +997,8 @@ async def test_tenant_isolation_excludes_other_tenants_events(authed_client):
     but stamps ``tenant_name='other-tenant'`` — the endpoint's defensive
     ``WHERE tenant_name = :tenant`` filter must still exclude it.
     """
-    await _insert_event(tenant=TENANT, total_cost_usd=1.0, user_id="auth0|alice")
-    await _insert_event(tenant=OTHER_TENANT, total_cost_usd=99.0, user_id="auth0|mallory")
+    await _insert_event(tenant=TENANT, total_cost_usd=1.0, user_id=canonical_test_user_id("auth0|alice"))
+    await _insert_event(tenant=OTHER_TENANT, total_cost_usd=99.0, user_id=canonical_test_user_id("auth0|mallory"))
 
     async with authed_client as client:
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
@@ -923,7 +1008,7 @@ async def test_tenant_isolation_excludes_other_tenants_events(authed_client):
     assert body["totals"]["requests"] == 1
     assert body["totals"]["cost_usd"] == pytest.approx(1.0)
     user_ids = {u["user_id"] for u in body["by_user"]}
-    assert user_ids == {"auth0|alice"}
+    assert user_ids == {canonical_test_user_id("auth0|alice")}
 
 
 @pytest.mark.asyncio
@@ -936,7 +1021,7 @@ async def test_budget_summary_ignores_live_counter_diagnostics(authed_client):
     body = r.json()
     budget = r.json()["budget"]
     assert r.status_code == 200
-    assert budget["limit_usd"] == 100.0
+    assert budget["tenant_cap_usd"] == 100.0
     assert budget["recorded_monthly_cost_usd"] == pytest.approx(0.0)
     assert budget["remaining_usd"] == pytest.approx(100.0)
     assert budget["percent_used"] == pytest.approx(0.0)
@@ -945,11 +1030,101 @@ async def test_budget_summary_ignores_live_counter_diagnostics(authed_client):
 
 
 @pytest.mark.asyncio
+async def test_enforcement_reconciliation_explains_pending_outbox_and_reservations(authed_client, monkeypatch):
+    await _insert_event(user_id="auth0|alice", total_cost_usd=1.25)
+    await _insert_pending_usage_outbox(
+        user_id="auth0|alice",
+        total_cost_usd=0.75,
+        usage_event_key="usage_pending_alice_duplicate",
+    )
+    await _insert_pending_usage_outbox(user_id=" auth0|malformed ", total_cost_usd=0.4)
+    await _insert_pending_usage_outbox(user_id="   ", total_cost_usd=0.2)
+    redis = litellm_service._get_budget_redis()
+    assert redis is not None
+    tenant_key = litellm_service._budget_key(TENANT)
+    alice_key = litellm_service._user_budget_key(TENANT, "auth0|alice")
+    try:
+        await redis.set(tenant_key, 0.5)
+        await redis.set(alice_key, 0.25)
+
+        async with authed_client as client:
+            summary = await client.get("/api/v1/admin/usage/summary?range=7d")
+            diagnostics = await client.get("/api/v1/admin/usage/enforcement-reconciliation")
+
+        assert summary.status_code == 200, summary.text
+        assert summary.json()["budget"]["recorded_monthly_cost_usd"] == pytest.approx(1.25)
+        tenant_enforcement_spend, alice_enforcement_spend = await litellm_service._recorded_monthly_usage_spends(
+            TENANT,
+            "auth0|alice",
+        )
+        assert tenant_enforcement_spend == pytest.approx(2.6)
+        assert alice_enforcement_spend == pytest.approx(2.0)
+        assert diagnostics.status_code == 200, diagnostics.text
+        body = diagnostics.json()
+        assert body["tenant_name"] == TENANT
+        assert body["tenant"]["recorded_spend_usd"] == pytest.approx(1.25)
+        assert body["tenant"]["pending_spend_usd"] == pytest.approx(1.35)
+        assert body["tenant"]["reserved_spend_usd"] == pytest.approx(0.5)
+        assert body["tenant"]["enforcement_spend_usd"] == pytest.approx(3.1)
+        user_rows = body["principals"]
+        alice = {row["principal_id"]: row for row in user_rows if row["principal_id"]}["auth0|alice"]
+        assert alice["recorded_spend_usd"] == pytest.approx(1.25)
+        assert alice["pending_spend_usd"] == pytest.approx(0.75)
+        assert alice["reserved_spend_usd"] == pytest.approx(0.25)
+        assert alice["enforcement_spend_usd"] == pytest.approx(2.25)
+        malformed = sorted(
+            (row for row in user_rows if row["principal_id"] is None),
+            key=lambda row: row["pending_spend_usd"],
+            reverse=True,
+        )
+        assert len(malformed) == 2
+        assert [row["pending_spend_usd"] for row in malformed] == pytest.approx([0.4, 0.2])
+        assert all(row["recorded_spend_usd"] == pytest.approx(0.0) for row in malformed)
+        assert all(row["reserved_spend_usd"] == pytest.approx(0.0) for row in malformed)
+        assert [row["enforcement_spend_usd"] for row in malformed] == pytest.approx([0.4, 0.2])
+        assert all(row["can_update"] is False for row in malformed)
+        assert all("update_denial_reason" not in row for row in malformed)
+    finally:
+        await redis.delete(tenant_key, alice_key)
+
+
+@pytest.mark.asyncio
+async def test_enforcement_reconciliation_counts_mixed_principal_reservation_once(authed_client):
+    user_id = canonical_test_user_id("auth0|mixed")
+    await _insert_event(user_id=user_id, principal_type="human", total_cost_usd=1.0)
+    await _insert_event(user_id=user_id, principal_type="service", total_cost_usd=2.0)
+
+    redis = litellm_service._get_budget_redis()
+    assert redis is not None
+    tenant_key = litellm_service._budget_key(TENANT)
+    user_key = litellm_service._user_budget_key(TENANT, user_id)
+    try:
+        await redis.set(tenant_key, 0.5)
+        await redis.set(user_key, 0.25)
+
+        async with authed_client as client:
+            response = await client.get("/api/v1/admin/usage/enforcement-reconciliation")
+
+        assert response.status_code == 200, response.text
+        body = response.json()
+        mixed_rows = [row for row in body["principals"] if row["principal_id"] == user_id]
+        assert len(mixed_rows) == 1
+        mixed = mixed_rows[0]
+        assert mixed["principal_kind"] == "mixed"
+        assert mixed["recorded_spend_usd"] == pytest.approx(3.0)
+        assert mixed["reserved_spend_usd"] == pytest.approx(0.25)
+        assert mixed["enforcement_spend_usd"] == pytest.approx(3.25)
+        assert body["tenant"]["enforcement_spend_usd"] == pytest.approx(3.5)
+    finally:
+        await redis.delete(tenant_key, user_key)
+
+
+@pytest.mark.asyncio
 async def test_budget_and_user_cap_math_use_recorded_spend_not_live_counter(authed_client):
     """Customer-facing range/month spend comes only from recorded usage rows."""
     await _insert_event(
         created_at=datetime.now(timezone.utc),
-        user_id="auth0|alice",
+        user_id=canonical_test_user_id("auth0|alice"),
         principal_type="human",
         total_cost_usd=36.45,
     )
@@ -967,11 +1142,11 @@ async def test_budget_and_user_cap_math_use_recorded_spend_not_live_counter(auth
     assert budget["percent_used"] == pytest.approx(36.45)
     _assert_absent(budget, SUMMARY_BUDGET_INTERNAL_FIELDS)
 
-    alice = next(row for row in body["by_user"] if row["user_id"] == "auth0|alice")
+    alice = next(row for row in body["by_user"] if row["user_id"] == canonical_test_user_id("auth0|alice"))
     assert alice["cost_usd"] >= alice["recorded_monthly_cost_usd"]
     assert alice["recorded_monthly_cost_usd"] == pytest.approx(36.45)
-    assert alice["monthly_remaining_usd"] == pytest.approx(63.55)
-    assert alice["monthly_percent_used"] == pytest.approx(36.45)
+    assert alice["user_cap_remaining_usd"] == pytest.approx(63.55)
+    assert alice["user_cap_percent_used"] == pytest.approx(36.45)
     _assert_absent(alice, SUMMARY_USER_INTERNAL_FIELDS)
 
 
@@ -995,7 +1170,7 @@ async def test_budget_reflects_per_tenant_override_not_env_default(authed_client
         set_tenant_monthly_budget,
     )
 
-    await set_tenant_monthly_budget(250.0, updated_by="auth0|test")
+    await set_tenant_monthly_budget(250.0, updated_by=canonical_test_user_id("auth0|test"))
     invalidate_tenant_cache()  # belt-and-braces; set_* already busts
     try:
         await _insert_event(total_cost_usd=50.0)
@@ -1005,16 +1180,16 @@ async def test_budget_reflects_per_tenant_override_not_env_default(authed_client
 
         budget = r.json()["budget"]
         assert r.status_code == 200
-        assert budget["limit_usd"] == 250.0  # per-tenant override, not env default 100.0
+        assert budget["tenant_cap_usd"] == 250.0  # per-tenant override, not env default 100.0
         assert budget["recorded_monthly_cost_usd"] == pytest.approx(50.0)
         assert budget["remaining_usd"] == pytest.approx(200.0)
         assert budget["percent_used"] == pytest.approx(20.0)
         _assert_absent(budget, SUMMARY_BUDGET_INTERNAL_FIELDS)
     finally:
         # Always clear the override so sibling tests (e.g. empty-state) that
-        # assert ``limit_usd == 100.0`` don't fail with a confusing leak when
+        # assert ``tenant_cap_usd == 100.0`` don't fail with a confusing leak when
         # one of the above assertions throws.
-        await set_tenant_monthly_budget(None, updated_by="auth0|test")
+        await set_tenant_monthly_budget(None, updated_by=canonical_test_user_id("auth0|test"))
 
 
 @pytest.mark.asyncio
@@ -1022,20 +1197,22 @@ async def test_by_user_uses_recorded_monthly_spend_not_reservation_state(authed_
     """Per-user cost rows use durable spend and hide internal reservation state."""
     from framework.services.user_budget_service import set_user_monthly_budget
 
-    await set_user_monthly_budget("auth0|alice", 12.5, updated_by="auth0|admin")
-    await _insert_event(user_id="auth0|alice", principal_type="human", total_cost_usd=1.25)
+    await set_user_monthly_budget(
+        canonical_test_user_id("auth0|alice"), 12.5, updated_by=canonical_test_user_id("auth0|admin")
+    )
+    await _insert_event(user_id=canonical_test_user_id("auth0|alice"), principal_type="human", total_cost_usd=1.25)
 
     async with authed_client as client:
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
     assert r.status_code == 200
     alice = r.json()["by_user"][0]
-    assert alice["user_id"] == "auth0|alice"
-    assert alice["monthly_budget_usd"] == pytest.approx(12.5)
-    assert alice["effective_monthly_budget_usd"] == pytest.approx(12.5)
+    assert alice["user_id"] == canonical_test_user_id("auth0|alice")
+    assert alice["user_cap_usd"] == pytest.approx(12.5)
+    assert alice["tenant_cap_usd"] == pytest.approx(LLM_BUDGET_PER_TENANT)
     assert alice["recorded_monthly_cost_usd"] == pytest.approx(1.25)
-    assert alice["monthly_remaining_usd"] == pytest.approx(11.25)
-    assert alice["monthly_percent_used"] == pytest.approx(10.0)
+    assert alice["user_cap_remaining_usd"] == pytest.approx(11.25)
+    assert alice["user_cap_percent_used"] == pytest.approx(10.0)
     _assert_absent(alice, SUMMARY_USER_INTERNAL_FIELDS)
 
 
@@ -1044,13 +1221,13 @@ async def test_by_user_includes_current_month_spend_for_users_outside_selected_r
     now = _freeze_usage_summary_clock(monkeypatch, datetime(2026, 7, 15, 12, 0, tzinfo=timezone.utc))
     await _insert_event(
         created_at=now - timedelta(days=10),
-        user_id="auth0|alice",
+        user_id=canonical_test_user_id("auth0|alice"),
         principal_type="human",
         total_cost_usd=4.0,
     )
     await _insert_event(
         created_at=now - timedelta(days=1),
-        user_id="auth0|bob",
+        user_id=canonical_test_user_id("auth0|bob"),
         principal_type="human",
         total_cost_usd=1.0,
     )
@@ -1060,18 +1237,18 @@ async def test_by_user_includes_current_month_spend_for_users_outside_selected_r
 
     assert r.status_code == 200
     by_user = {row["user_id"]: row for row in r.json()["by_user"]}
-    assert by_user["auth0|bob"]["cost_usd"] == pytest.approx(1.0)
-    assert by_user["auth0|bob"]["recorded_monthly_cost_usd"] == pytest.approx(1.0)
-    assert by_user["auth0|alice"]["cost_usd"] == pytest.approx(0.0)
-    assert by_user["auth0|alice"]["requests"] == 0
-    assert by_user["auth0|alice"]["recorded_monthly_cost_usd"] == pytest.approx(4.0)
+    assert by_user[canonical_test_user_id("auth0|bob")]["cost_usd"] == pytest.approx(1.0)
+    assert by_user[canonical_test_user_id("auth0|bob")]["recorded_monthly_cost_usd"] == pytest.approx(1.0)
+    assert by_user[canonical_test_user_id("auth0|alice")]["cost_usd"] == pytest.approx(0.0)
+    assert by_user[canonical_test_user_id("auth0|alice")]["requests"] == 0
+    assert by_user[canonical_test_user_id("auth0|alice")]["recorded_monthly_cost_usd"] == pytest.approx(4.0)
     assert r.json()["budget"]["recorded_monthly_cost_usd"] == pytest.approx(5.0)
 
 
 @pytest.mark.asyncio
 async def test_by_user_preserves_exact_recorded_user_ids(authed_client):
     """Structured user ids are billing keys, so the endpoint must not repair them."""
-    await _insert_event(user_id="auth0|alice", total_cost_usd=1.0)
+    await _insert_event(user_id=canonical_test_user_id("auth0|alice"), total_cost_usd=1.0)
     await _insert_event(user_id=" auth0|alice ", total_cost_usd=2.0)
 
     async with authed_client as client:
@@ -1079,21 +1256,25 @@ async def test_by_user_preserves_exact_recorded_user_ids(authed_client):
 
     assert r.status_code == 200
     by_user = {row["user_id"]: row for row in r.json()["by_user"]}
-    assert by_user["auth0|alice"]["cost_usd"] == pytest.approx(1.0)
-    assert by_user["auth0|alice"]["recorded_monthly_cost_usd"] == pytest.approx(1.0)
+    assert by_user[canonical_test_user_id("auth0|alice")]["cost_usd"] == pytest.approx(1.0)
+    assert by_user[canonical_test_user_id("auth0|alice")]["recorded_monthly_cost_usd"] == pytest.approx(1.0)
+    assert by_user[canonical_test_user_id("auth0|alice")]["budget_editable"] is True
     assert by_user[" auth0|alice "]["cost_usd"] == pytest.approx(2.0)
     assert by_user[" auth0|alice "]["recorded_monthly_cost_usd"] == pytest.approx(2.0)
+    assert by_user[" auth0|alice "]["budget_editable"] is False
 
 
 @pytest.mark.asyncio
-async def test_by_user_clamps_effective_cap_to_tenant_budget(authed_client):
-    """User rows display the binding cap when the tenant budget is lower."""
+async def test_by_user_reports_user_and_tenant_caps_separately(authed_client):
+    """User rows expose both independent caps when the tenant budget is lower."""
     from framework.services.tenant_config_service import set_tenant_monthly_budget
     from framework.services.user_budget_service import set_user_monthly_budget
 
-    await set_tenant_monthly_budget(10.0, updated_by="auth0|admin")
-    await set_user_monthly_budget("auth0|alice", 12.5, updated_by="auth0|admin")
-    await _insert_event(user_id="auth0|alice", principal_type="human", total_cost_usd=1.25)
+    await set_tenant_monthly_budget(10.0, updated_by=canonical_test_user_id("auth0|admin"))
+    await set_user_monthly_budget(
+        canonical_test_user_id("auth0|alice"), 12.5, updated_by=canonical_test_user_id("auth0|admin")
+    )
+    await _insert_event(user_id=canonical_test_user_id("auth0|alice"), principal_type="human", total_cost_usd=1.25)
 
     try:
         async with authed_client as client:
@@ -1101,12 +1282,12 @@ async def test_by_user_clamps_effective_cap_to_tenant_budget(authed_client):
 
         assert r.status_code == 200
         alice = r.json()["by_user"][0]
-        assert alice["monthly_budget_usd"] == pytest.approx(12.5)
-        assert alice["effective_monthly_budget_usd"] == pytest.approx(10.0)
-        assert alice["monthly_remaining_usd"] == pytest.approx(8.75)
-        assert alice["monthly_percent_used"] == pytest.approx(12.5)
+        assert alice["user_cap_usd"] == pytest.approx(12.5)
+        assert alice["tenant_cap_usd"] == pytest.approx(10.0)
+        assert alice["user_cap_remaining_usd"] == pytest.approx(11.25)
+        assert alice["user_cap_percent_used"] == pytest.approx(10.0)
     finally:
-        await set_tenant_monthly_budget(None, updated_by="auth0|admin")
+        await set_tenant_monthly_budget(None, updated_by=canonical_test_user_id("auth0|admin"))
 
 
 @pytest.mark.asyncio
@@ -1115,16 +1296,16 @@ async def test_by_user_zero_default_budget_returns_zero_remaining_and_percent(au
     import app.endpoints.usage as usage_endpoint
 
     monkeypatch.setattr(usage_endpoint, "LLM_BUDGET_PER_USER", 0.0)
-    await _insert_event(user_id="auth0|alice", principal_type="human", total_cost_usd=1.25)
+    await _insert_event(user_id=canonical_test_user_id("auth0|alice"), principal_type="human", total_cost_usd=1.25)
 
     async with authed_client as client:
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
     assert r.status_code == 200
     alice = r.json()["by_user"][0]
-    assert alice["effective_monthly_budget_usd"] == pytest.approx(0.0)
-    assert alice["monthly_remaining_usd"] == pytest.approx(0.0)
-    assert alice["monthly_percent_used"] == pytest.approx(0.0)
+    assert alice["user_cap_usd"] == pytest.approx(0.0)
+    assert alice["user_cap_remaining_usd"] == pytest.approx(0.0)
+    assert alice["user_cap_percent_used"] == pytest.approx(0.0)
 
 
 @pytest.mark.asyncio
@@ -1138,7 +1319,9 @@ async def test_by_user_blank_user_id_does_not_load_budget_override(authed_client
     assert r.status_code == 200
     row = r.json()["by_user"][0]
     assert row["user_id"] is None
-    assert row["effective_monthly_budget_usd"] is None
+    assert row["user_cap_usd"] is None
+    assert row["user_cap_remaining_usd"] is None
+    assert row["user_cap_percent_used"] is None
     assert row["recorded_monthly_cost_usd"] == pytest.approx(0.0)
 
 
@@ -1191,7 +1374,7 @@ async def test_execution_metrics_do_not_feed_cost_summary_when_usage_events_are_
     now = datetime.now(timezone.utc)
     await _insert_execution_metric(
         timestamp=now,
-        user_id="auth0|alice",
+        user_id=canonical_test_user_id("auth0|alice"),
         agent_id="usage_agent_main",
         agent_name="Usage Test MainAgent",
         model_name="claude-opus-4-7",
@@ -1201,7 +1384,7 @@ async def test_execution_metrics_do_not_feed_cost_summary_when_usage_events_are_
     )
     await _insert_execution_metric(
         timestamp=now - timedelta(days=1),
-        user_id="auth0|bob",
+        user_id=canonical_test_user_id("auth0|bob"),
         agent_id="usage_agent_sub",
         agent_name="Usage Test SubAgent",
         model_name="claude-sonnet-4-5",
@@ -1250,8 +1433,12 @@ async def test_execution_metrics_do_not_stack_on_usage_events(authed_client, mon
 
 @pytest.mark.asyncio
 async def test_usage_events_endpoint_returns_paginated_durable_events(authed_client):
-    await _insert_event(user_id="auth0|alice", model_name="claude-opus-4-7", total_cost_usd=1.25)
-    await _insert_event(user_id="auth0|bob", model_name="claude-sonnet-4-5", total_cost_usd=0.75)
+    await _insert_event(
+        user_id=canonical_test_user_id("auth0|alice"), model_name="claude-opus-4-7", total_cost_usd=1.25
+    )
+    await _insert_event(
+        user_id=canonical_test_user_id("auth0|bob"), model_name="claude-sonnet-4-5", total_cost_usd=0.75
+    )
 
     async with authed_client as client:
         r = await client.get("/api/v1/admin/usage/events?range=7d&limit=1&offset=0")
@@ -1269,7 +1456,7 @@ async def test_usage_user_breakdown_aggregates_selected_user_by_model(authed_cli
     now = datetime.now(timezone.utc)
     await _insert_event(
         created_at=now - timedelta(days=1),
-        user_id="auth0|alice",
+        user_id=canonical_test_user_id("auth0|alice"),
         provider="openai",
         model_name="gpt-5.5",
         input_tokens=100,
@@ -1278,7 +1465,7 @@ async def test_usage_user_breakdown_aggregates_selected_user_by_model(authed_cli
     )
     await _insert_event(
         created_at=now - timedelta(days=1),
-        user_id="auth0|alice",
+        user_id=canonical_test_user_id("auth0|alice"),
         provider="anthropic",
         model_name="claude-sonnet-4-5",
         input_tokens=200,
@@ -1287,14 +1474,14 @@ async def test_usage_user_breakdown_aggregates_selected_user_by_model(authed_cli
     )
     await _insert_event(
         created_at=now - timedelta(days=1),
-        user_id="auth0|bob",
+        user_id=canonical_test_user_id("auth0|bob"),
         provider="openai",
         model_name="gpt-5.5",
         total_cost_usd=99.0,
     )
     await _insert_event(
         created_at=now - timedelta(days=40),
-        user_id="auth0|alice",
+        user_id=canonical_test_user_id("auth0|alice"),
         provider="xai",
         model_name="grok-4",
         total_cost_usd=50.0,
@@ -1303,12 +1490,12 @@ async def test_usage_user_breakdown_aggregates_selected_user_by_model(authed_cli
     async with authed_client as client:
         r = await client.get(
             "/api/v1/admin/usage/user-breakdown",
-            params={"range": "7d", "user_id": "auth0|alice"},
+            params={"range": "7d", "user_id": canonical_test_user_id("auth0|alice")},
         )
 
     body = r.json()
     assert r.status_code == 200
-    assert body["user_id"] == "auth0|alice"
+    assert body["user_id"] == canonical_test_user_id("auth0|alice")
     assert body["totals"]["cost_usd"] == pytest.approx(3.25)
     assert body["totals"]["requests"] == 2
     assert body["totals"]["input_tokens"] == 300
@@ -1322,7 +1509,9 @@ async def test_usage_user_breakdown_aggregates_selected_user_by_model(authed_cli
 
 @pytest.mark.asyncio
 async def test_usage_events_csv_export(authed_client):
-    await _insert_event(user_id="auth0|alice", model_name="claude-opus-4-7", total_cost_usd=1.25)
+    await _insert_event(
+        user_id=canonical_test_user_id("auth0|alice"), model_name="claude-opus-4-7", total_cost_usd=1.25
+    )
 
     async with authed_client as client:
         r = await client.get("/api/v1/admin/usage/events.csv?range=7d")

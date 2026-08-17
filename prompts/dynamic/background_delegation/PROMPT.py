@@ -5,17 +5,34 @@ request: it needs tenant + user context AND an INTERNAL_API_TOKEN, the same
 prerequisites ``_require_background_internal_auth`` enforces before a
 non-blocking sub-agent dispatch. Without them the parent-facing background
 tools cannot run, so this block omits itself to keep those tokens off every
-MainAgent turn where background work is impossible.
+MainAgent turn where background work is impossible. The messaging and cancel
+sentences render only when their tools are enabled, and the scope key varies
+per tool so cached content never leaks across availability states.
 """
 
 from __future__ import annotations
 
 from framework.context.tool_context import get_tenant_id, get_user_id
-from framework.prompts.block_registry import PromptBlockEmpty, PromptContext, prompt_block
-from framework.services.graphql_client import get_internal_api_token
+from framework.prompts.block_registry import PromptBlockEmpty, PromptContext, SkipPromptBlockCache, prompt_block
+from framework.prompts.catalog_block import make_tool_scope_key, tools_enabled
+from framework.services.internal_service_credentials import get_internal_api_token
 
-_GUIDANCE = (
-    "Sub-agent calls are blocking by default: you wait for the result inside your current turn. "
+_DELEGATION_TOOL = "get_sub_agent_progress"
+_MESSAGING_TOOL = "message_sub_agent"
+_CANCEL_TOOL = "stop_sub_agent"
+
+_delegation_tool_scope_key = make_tool_scope_key(_DELEGATION_TOOL)
+_messaging_tool_scope_key = make_tool_scope_key(_MESSAGING_TOOL)
+_cancel_tool_scope_key = make_tool_scope_key(_CANCEL_TOOL)
+
+
+def _background_delegation_scope_key() -> str:
+    return f"{_delegation_tool_scope_key()}|{_messaging_tool_scope_key()}|{_cancel_tool_scope_key()}"
+
+
+_BASE_GUIDANCE = (
+    "Sub-agent calls are blocking by default: you wait for the result inside your current turn, "
+    "but a scoped sub-agent is still the right choice when its description fits multi-step or fan-out work. "
     "Dispatch a sub-agent in the background (non-blocking) only for long-running, independent work "
     "the user should not wait on; keep short or dependent work blocking. "
     "You are notified automatically when a background sub-agent finishes — do not repeatedly check "
@@ -23,27 +40,39 @@ _GUIDANCE = (
     "status and stop; do not call sleep, schedule a heartbeat, or re-dispatch the task just to wait for "
     "completion. When the background sub-agent finishes, its result is persisted and a completion "
     "follow-up wakes you automatically; if the user returns before that follow-up appears, use the "
-    "conversation history and fetch_sub_agent_progress "
+    "conversation history and get_sub_agent_progress "
     "to inspect status rather than assuming success. Continue non-overlapping work while the child runs. "
-    "Before interrupting, use fetch_sub_agent_progress. Use message_sub_agent for new constraints or corrections. "
-    "Cancel only "
-    "when the task is duplicate, obsolete, heartbeat-stale, or explicitly superseded; do not re-dispatch "
-    "the same task while an active child is already handling it."
+    "Before interrupting, use get_sub_agent_progress."
+)
+
+_MESSAGING_GUIDANCE = "Use message_sub_agent for new constraints or corrections."
+
+_CANCEL_GUIDANCE = (
+    "Cancel a task only if it is duplicate, obsolete, explicitly superseded, or clearly stalled—meaning "
+    "get_sub_agent_progress shows no progress well beyond the expected duration of the current step. "
+    "Do not redispatch a task while an active child is already handling it."
 )
 
 
 @prompt_block(
     category="core",
     description="How to dispatch and manage background sub-agents, shown only when background dispatch is available.",
+    scope_key=_background_delegation_scope_key,
 )
 async def render(ctx: PromptContext | None = None) -> str:
     if not (get_tenant_id() and get_user_id() and get_internal_api_token()):
         raise PromptBlockEmpty()
-
     from framework.registry import tool_registry
 
     ctx = ctx or PromptContext.current(agent_name="MainAgent")
-    target_agents = tool_registry.get_decorator_tool_target_agents("fetch_sub_agent_progress")
-    if target_agents and ctx.agent_name not in target_agents:
+    effective_tool_names = {tool.name for tool in await tool_registry.get_effective_tools_for_agent(ctx.agent_name)}
+    if _DELEGATION_TOOL not in effective_tool_names:
         raise PromptBlockEmpty()
-    return _GUIDANCE
+    if not tools_enabled(_DELEGATION_TOOL):
+        raise SkipPromptBlockCache("", reason=f"{_DELEGATION_TOOL} unavailable")
+    parts = [_BASE_GUIDANCE]
+    if tools_enabled(_MESSAGING_TOOL):
+        parts.append(_MESSAGING_GUIDANCE)
+    if tools_enabled(_CANCEL_TOOL):
+        parts.append(_CANCEL_GUIDANCE)
+    return " ".join(parts)

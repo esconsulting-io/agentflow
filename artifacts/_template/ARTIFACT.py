@@ -37,6 +37,9 @@ To add a new artifact:
      ``snc-spa/src/features/agentflow/components/chat/action-artifacts/registry.ts``.
      Backend metadata should own labels, icons, display mode, and action
      semantics wherever possible.
+ 10. If a tool creates this artifact, return ordinary JSON containing its
+     exact ID in ``artifact_ids``. Tools do not present artifacts; the receiving
+     agent chooses which IDs to reference in its response.
 
 Run ``python scripts/inspect_artifact.py my_type`` to verify discovery
 picked it up and the schemas resolved correctly.

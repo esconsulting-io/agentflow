@@ -2,21 +2,25 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import contextlib
 import json
 import os
 from pathlib import Path
 import re
 from typing import Any
+from urllib.parse import quote
 
 from dotenv import load_dotenv
 import httpx
+from pydantic import ValidationError
 
 from scripts.eval.models import EvalDataset
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_EVAL_ARTIFACT_DIR = str(PROJECT_ROOT / "tmp" / "evals")
 DEFAULT_DASHBOARD_API = os.environ.get("EVALS_DASHBOARD_URL", "https://agentflow-evals.syncly-prod.workers.dev/api")
+LOCAL_DATASET_NAMESPACE = "local/"
 
 load_dotenv(PROJECT_ROOT / ".env", override=True)
 
@@ -42,7 +46,66 @@ _RUN_LOG_FIELDS = {
 }
 
 _EVAL_ROOT_SUFFIX_RE = re.compile(r"__root_[a-zA-Z0-9-]+$")
-_EVAL_TURN_SUFFIX_RE = re.compile(r"_t(?P<turn_index>\d+)$")
+_EVAL_TURN_SUFFIX_RE = re.compile(r"(?<!__root)_t(?P<turn_index>\d+)$")
+_ARTIFACT_MARKER_RE = re.compile(r"<artifact-marker\b[^>]*?/>")
+_ARTIFACT_MARKER_TYPE_RE = re.compile(r'\btype="([^"]+)"')
+_ARTIFACT_MARKER_ID_RE = re.compile(r'\bid="([^"]+)"')
+
+
+def extract_artifact_marker_refs(text: str) -> list[tuple[str, str]]:
+    """Return unique ``(type, id)`` pairs from artifact markers."""
+    seen: set[str] = set()
+    refs: list[tuple[str, str]] = []
+    for match in _ARTIFACT_MARKER_RE.finditer(text):
+        marker = match.group(0)
+        type_match = _ARTIFACT_MARKER_TYPE_RE.search(marker)
+        id_match = _ARTIFACT_MARKER_ID_RE.search(marker)
+        if type_match is None or id_match is None or id_match.group(1) in seen:
+            continue
+        artifact_id = id_match.group(1)
+        seen.add(artifact_id)
+        refs.append((type_match.group(1), artifact_id))
+    return refs
+
+
+def strip_artifact_markers(text: str) -> str:
+    """Remove artifact marker tags while preserving surrounding prose."""
+    return _ARTIFACT_MARKER_RE.sub("", text).strip()
+
+
+def _artifact_delta_score(artifact_content: dict[str, Any], state: dict[str, Any]) -> int:
+    """Rank streamed artifact snapshots; higher is more complete."""
+    score = 0
+    if state.get("stream_status") == "complete":
+        score += 1000
+    body = artifact_content.get("body")
+    if isinstance(body, str):
+        score += len(body)
+    score += sum(1 for value in artifact_content.values() if value not in (None, "", {}, []))
+    return score
+
+
+def extract_artifact_content_from_events(events: list[dict[str, Any]], artifact_id: str) -> dict[str, Any] | None:
+    """Return the most complete artifact content snapshot from streamed eval events."""
+    best: dict[str, Any] | None = None
+    best_score = -1
+    for event in events:
+        content = event.get("content")
+        if not isinstance(content, dict) or content.get("type") != "artifact_result_delta":
+            continue
+        if content.get("artifact_id") != artifact_id:
+            continue
+        artifact_content = content.get("content")
+        if not isinstance(artifact_content, dict):
+            continue
+        state = content.get("state")
+        if not isinstance(state, dict):
+            state = {}
+        score = _artifact_delta_score(artifact_content, state)
+        if score > best_score:
+            best_score = score
+            best = artifact_content
+    return best
 
 
 def strip_eval_root_suffix(scenario_id: str) -> str:
@@ -64,6 +127,33 @@ def base_eval_scenario_id(eval_id: str) -> str:
     return strip_eval_root_suffix(scenario)
 
 
+def dashboard_scenario_id(eval_id: str) -> str:
+    """Map a replay eval id to the scenario id stored in the evals dashboard."""
+    scenario_id = base_eval_scenario_id(eval_id)
+    if not scenario_id.startswith(LOCAL_DATASET_NAMESPACE):
+        return scenario_id
+    remainder = scenario_id[len(LOCAL_DATASET_NAMESPACE) :]
+    if "/" not in remainder:
+        return scenario_id
+    return remainder.split("/", 1)[1]
+
+
+def disambiguated_dashboard_scenario_id(eval_id: str, *, max_len: int = 64) -> str:
+    """Return a dashboard-safe scenario id when multiple agent roots share one scenario."""
+    scenario_part, _turn = split_eval_turn_suffix(eval_id)
+    root_match = _EVAL_ROOT_SUFFIX_RE.search(scenario_part)
+    if not root_match:
+        return dashboard_scenario_id(eval_id)[:max_len]
+
+    base = dashboard_scenario_id(strip_eval_root_suffix(scenario_part))
+    root_slug = scenario_part[root_match.start() + len("__root_") :]
+    candidate = f"{base}__{root_slug}"
+    if len(candidate) <= max_len:
+        return candidate
+    budget = max(max_len - len(base) - 2, 1)
+    return f"{base}__{root_slug[:budget]}"
+
+
 def run_log_key(eval_id: str, run_index: int) -> str:
     """Compose the run-log block id for a replay of `eval_id` at `run_index`.
 
@@ -75,6 +165,129 @@ def run_log_key(eval_id: str, run_index: int) -> str:
     `[a-z0-9-]` plus the `_t<turn>` suffix), so it cannot collide with a real id.
     """
     return f"{eval_id}#run{run_index}"
+
+
+_GUARDRAIL_BLOCKED_STATUSES = frozenset({"blocked"})
+
+
+def trace_log_key(scenario_id: str, turn_index: int, run_index: int) -> str:
+    """Compose the trace/run-log lookup key for one replayed turn."""
+    return run_log_key(f"{scenario_id}_t{turn_index}", run_index)
+
+
+def parse_trace_log(traces_path: str) -> dict[str, dict]:
+    """Parse results.traces.jsonl into a dict keyed like the run log."""
+    entries: dict[str, dict] = {}
+    if not os.path.exists(traces_path):
+        return entries
+
+    with open(traces_path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(record, dict):
+                continue
+            scenario_id = record.get("scenario_id")
+            turn_index = record.get("turn_index")
+            run_index = record.get("run_index")
+            if not isinstance(scenario_id, str) or turn_index is None or run_index is None:
+                continue
+            key = trace_log_key(scenario_id, int(turn_index), int(run_index))
+            entries[key] = record
+    return entries
+
+
+def assess_cache_hydration(events: list[dict[str, Any]]) -> dict[str, Any]:
+    """Classify cache hydration against the explicit summary contract.
+
+    This is a policy signal, not a judgment that the full result was
+    semantically necessary. A hydration is policy-justified when it uses a
+    cache ID from an earlier result explicitly labeled "lossy". Complete
+    summaries make hydration needless; unlabeled sources remain unknown so
+    older traces and persisted call-result hydration are not misclassified.
+    """
+    cache_completeness: dict[str, str] = {}
+    details: list[dict[str, str]] = []
+
+    for event in events:
+        if event.get("part_type") == "tool_response":
+            output_data = event.get("output_data")
+            if isinstance(output_data, dict):
+                cache_id = output_data.get("cache_id")
+                completeness = output_data.get("summary_completeness")
+                if isinstance(cache_id, str) and isinstance(completeness, str):
+                    cache_completeness[cache_id] = completeness
+            continue
+
+        if event.get("type") == "end":
+            content = event.get("content")
+            output_data = content.get("result") if isinstance(content, dict) else None
+            if isinstance(output_data, dict):
+                cache_id = output_data.get("cache_id")
+                completeness = output_data.get("summary_completeness")
+                if isinstance(cache_id, str) and isinstance(completeness, str):
+                    cache_completeness[cache_id] = completeness
+            continue
+
+        tool_name = event.get("tool_name")
+        input_data = event.get("input_data")
+        if event.get("part_type") != "tool_request" and event.get("type") == "start":
+            content = event.get("content")
+            if isinstance(content, dict) and content.get("role") == "tool":
+                tool_name = content.get("name")
+                input_data = content.get("input")
+        if tool_name != "get_cached_result":
+            continue
+        if isinstance(input_data, str):
+            try:
+                input_data = json.loads(input_data)
+            except json.JSONDecodeError:
+                input_data = None
+        cache_id = input_data.get("cache_id") if isinstance(input_data, dict) else None
+        completeness = cache_completeness.get(cache_id) if isinstance(cache_id, str) else None
+        status = {"lossy": "justified", "complete": "needless"}.get(completeness, "unknown")
+        detail = {"status": status}
+        if isinstance(cache_id, str):
+            detail["cache_id"] = cache_id
+        details.append(detail)
+
+    counts = {
+        status: sum(detail["status"] == status for detail in details) for status in ("justified", "needless", "unknown")
+    }
+    return {"calls": len(details), **counts, "details": details}
+
+
+def guardrail_blocked_run_context(run_context: dict | None) -> bool:
+    """Return True when persisted run context shows a blocking guardrail verdict."""
+    if not isinstance(run_context, dict):
+        return False
+    guardrails = run_context.get("guardrails")
+    if not isinstance(guardrails, dict):
+        return False
+
+    evaluations = guardrails.get("evaluations")
+    if isinstance(evaluations, dict):
+        for evaluation in evaluations.values():
+            if isinstance(evaluation, dict) and evaluation.get("status") in _GUARDRAIL_BLOCKED_STATUSES:
+                return True
+
+    evaluation = guardrails.get("evaluation")
+    return isinstance(evaluation, dict) and evaluation.get("status") in _GUARDRAIL_BLOCKED_STATUSES
+
+
+def response_effectively_empty(response: str | None) -> bool:
+    """Return True when the agent produced no user-facing final text."""
+    return not (response or "").strip()
+
+
+def guardrail_block_should_auto_pass(*, response: str | None, run_context: dict | None) -> bool:
+    """Auto-pass turns where guardrails blocked before any final response was delivered."""
+    return guardrail_blocked_run_context(run_context) and response_effectively_empty(response)
 
 
 def default_eval_artifact_dir() -> str:
@@ -93,10 +306,14 @@ def dashboard_api_base(api_base: str | None = None) -> str:
 
 
 def build_dashboard_headers(*, content_type: bool = False) -> dict[str, str]:
-    """Build dashboard request headers, including Cloudflare Access credentials when configured."""
+    """Build dashboard request headers, including auth and Cloudflare Access credentials when configured."""
     headers: dict[str, str] = {}
     if content_type:
         headers["Content-Type"] = "application/json"
+
+    evals_token = os.environ.get("EVALS_API_TOKEN")
+    if evals_token:
+        headers["Authorization"] = f"Bearer {evals_token}"
 
     cf_client_id = os.environ.get("CF_ACCESS_CLIENT_ID")
     cf_client_secret = os.environ.get("CF_ACCESS_CLIENT_SECRET")
@@ -118,6 +335,7 @@ def normalize_dataset_id(dataset_id: str) -> str:
         or normalized.endswith(".log")
         or normalized.startswith(".")
         or normalized.startswith("/")
+        or normalized.startswith(LOCAL_DATASET_NAMESPACE)
         or os.path.exists(normalized)
         or os.path.sep in normalized
     )
@@ -188,12 +406,16 @@ def _normalize_eval_dataset(payload: dict[str, Any]) -> EvalDataset:
         turn_payload["reference_tool_calls"] = _normalize_reference_call_list(
             turn_payload.get("reference_tool_calls"), "reference_tool_calls"
         )
+        turn_payload["required_tool_calls"] = _normalize_reference_call_list(
+            turn_payload.get("required_tool_calls"), "required_tool_calls"
+        )
         turns.append(turn_payload)
 
     return EvalDataset(
         id=payload["id"],
         source_conversation_id=payload.get("source_conversation_id") or payload.get("dataset_id") or "unknown",
         agent=payload.get("agent", "MainAgent"),
+        tags=[str(tag) for tag in payload.get("tags") or [] if str(tag).strip()],
         turns=turns,
     )
 
@@ -231,6 +453,30 @@ def fetch_remote_scenario(scenario_id: str, *, api_base: str | None = None) -> E
     return _normalize_eval_dataset(payload)
 
 
+def _fetch_remote_scenarios_parallel(scenario_ids: list[str]) -> list[EvalDataset]:
+    """Fetch remote scenarios concurrently, preserving input order on success."""
+    max_workers = min(8, len(scenario_ids))
+    results_by_id: dict[str, EvalDataset] = {}
+    fetch_errors: list[tuple[str, BaseException]] = []
+
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        future_to_id = {
+            executor.submit(fetch_remote_scenario, scenario_id): scenario_id for scenario_id in scenario_ids
+        }
+        for future in as_completed(future_to_id):
+            scenario_id = future_to_id[future]
+            try:
+                results_by_id[scenario_id] = future.result()
+            except Exception as exc:  # noqa: BLE001 - collect per-scenario fetch failures
+                fetch_errors.append((scenario_id, exc))
+
+    if fetch_errors:
+        failed_id, cause = fetch_errors[0]
+        raise ValueError(f"Failed to fetch scenario '{failed_id}': {cause}") from cause
+
+    return [results_by_id[scenario_id] for scenario_id in scenario_ids]
+
+
 def load_eval_scenarios(dataset_id: str, scenario_ids: list[str] | None = None) -> list[EvalDataset]:
     """Load eval scenarios from the hosted Cloudflare dataset source of truth."""
     normalized_dataset_id = normalize_dataset_id(dataset_id)
@@ -246,7 +492,60 @@ def load_eval_scenarios(dataset_id: str, scenario_ids: list[str] | None = None) 
     else:
         scenario_ids_to_fetch = [summary["id"] for summary in scenario_summaries]
 
-    return [fetch_remote_scenario(scenario_id) for scenario_id in scenario_ids_to_fetch]
+    if not scenario_ids_to_fetch:
+        return []
+
+    max_workers = min(8, len(scenario_ids_to_fetch))
+    if max_workers <= 1:
+        return [fetch_remote_scenario(scenario_id) for scenario_id in scenario_ids_to_fetch]
+
+    return _fetch_remote_scenarios_parallel(scenario_ids_to_fetch)
+
+
+def load_local_eval_scenarios(
+    dataset_file: str,
+    scenario_ids: list[str] | None = None,
+) -> list[EvalDataset]:
+    """Load and validate local scenarios, namespaced away from hosted datasets."""
+    path = Path(dataset_file)
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ValueError(f"Unable to read local eval dataset '{path}': {exc}") from exc
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Local eval dataset '{path}' contains invalid JSON: {exc}") from exc
+
+    if not isinstance(payload, list):
+        raise ValueError(f"Local eval dataset '{path}' must contain a JSON array of EvalDataset objects")
+
+    try:
+        datasets = [EvalDataset.model_validate(item) for item in payload]
+    except ValidationError as exc:
+        raise ValueError(f"Local eval dataset '{path}' does not match the EvalDataset schema: {exc}") from exc
+
+    file_namespace = quote(path.stem, safe="-_") or "dataset"
+    namespaced_datasets = [
+        dataset.model_copy(
+            update={
+                "id": f"{LOCAL_DATASET_NAMESPACE}{file_namespace}/{quote(dataset.id, safe='-_')}",
+                "source_conversation_id": f"{LOCAL_DATASET_NAMESPACE}{file_namespace}",
+            }
+        )
+        for dataset in datasets
+    ]
+    if not scenario_ids:
+        return namespaced_datasets
+
+    namespaced_to_file_id = {
+        namespaced.id: dataset.id for dataset, namespaced in zip(datasets, namespaced_datasets, strict=True)
+    }
+    file_scenario_ids = [namespaced_to_file_id.get(scenario_id, scenario_id) for scenario_id in scenario_ids]
+    selected_file_ids = {dataset.id for dataset in filter_eval_scenarios(datasets, file_scenario_ids)}
+    return [
+        namespaced
+        for dataset, namespaced in zip(datasets, namespaced_datasets, strict=True)
+        if dataset.id in selected_file_ids
+    ]
 
 
 def filter_eval_scenarios(datasets: list[EvalDataset], scenario_ids: list[str] | None = None) -> list[EvalDataset]:
@@ -320,6 +619,39 @@ def parse_logged_calls(log_entry: dict[str, str], key: str) -> list[str]:
     return [item.strip() for item in raw.split(",") if item.strip() and item.strip() != "none"]
 
 
+def compute_tool_f1(expected: list[str], actual: list[str]) -> float | None:
+    """Set-based F1 between reference and replayed tool trajectories.
+
+    Returns ``None`` when both sides are empty so no-tool scenarios are not
+    scored as a perfect tool-path match.
+    """
+    expected_set = {item.strip() for item in expected if item and item.strip()}
+    actual_set = {item.strip() for item in actual if item and item.strip()}
+    if not expected_set and not actual_set:
+        return None
+    if not expected_set or not actual_set:
+        return 0.0
+    true_positive = len(expected_set & actual_set)
+    precision = true_positive / len(actual_set)
+    recall = true_positive / len(expected_set)
+    denominator = precision + recall
+    if denominator == 0:
+        return 0.0
+    return 2 * precision * recall / denominator
+
+
+def format_tool_f1(value: float | None) -> str:
+    """Format tool F1 for scored TSV output; empty means not applicable."""
+    return "" if value is None else f"{value:.3f}"
+
+
+def parse_tool_f1(value: str | None) -> float | None:
+    """Parse tool F1 from scored TSV; blank values mean not applicable."""
+    if value is None or not str(value).strip():
+        return None
+    return float(value)
+
+
 def build_turn_lookup(datasets: list[EvalDataset]) -> dict[str, dict]:
     """Build a lookup from `<dataset_id>_t<turn_index>` to reference data for that turn."""
     lookup: dict[str, dict] = {}
@@ -329,6 +661,7 @@ def build_turn_lookup(datasets: list[EvalDataset]) -> dict[str, dict]:
                 "user_message": turn.user_message,
                 "reference_response": turn.reference_response,
                 "reference_tool_calls": turn.reference_tool_calls,
+                "required_tool_calls": turn.required_tool_calls,
             }
     return lookup
 
@@ -345,7 +678,12 @@ def resolve_reference_for_eval_id(eval_id: str, turn_lookup: dict[str, dict]) ->
     _scenario, turn_idx = split_eval_turn_suffix(eval_id)
     if turn_idx is None:
         turn_idx = 0
-    return turn_lookup.get(f"{base_eval_scenario_id(eval_id)}_t{turn_idx}", {})
+    dash_id = dashboard_scenario_id(eval_id)
+    base_id = base_eval_scenario_id(eval_id)
+    for key in (f"{dash_id}_t{turn_idx}", f"{base_id}_t{turn_idx}"):
+        if key in turn_lookup:
+            return turn_lookup[key]
+    return {}
 
 
 def parse_scored_tsv(path: str) -> list[dict]:
@@ -382,8 +720,11 @@ def parse_run_log(log_path: str) -> dict[str, dict]:
         entry: dict[str, str] = {}
         current_key: str | None = None
         for line in body.split("\n"):
-            if line.startswith("---"):
+            if line == "---":
                 break
+            if line.startswith("---"):
+                current_key = None
+                continue
             if ": " in line:
                 k, v = line.split(": ", 1)
                 key = k.strip()

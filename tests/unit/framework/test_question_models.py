@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from pydantic import ValidationError
 import pytest
 
-from framework.models.question_models import QuestionItem, QuestionOption
+from framework.models.question_models import QuestionItem, QuestionOption, QuestionResponse
 from framework.services.question_manager import QuestionManager
 
 pytestmark = [pytest.mark.unit]
@@ -44,3 +44,43 @@ def test_question_manager_accepts_freeform_answer_without_options():
     answers = QuestionManager._validate_answers(request, {"account": "  Acme Corp  "})
 
     assert answers == {"account": "Acme Corp"}
+
+
+def test_question_manager_requires_exact_option_id_match():
+    request = SimpleNamespace(
+        questions=[
+            QuestionItem(
+                id="choice",
+                prompt="Pick one",
+                options=[
+                    QuestionOption(id="a", label="A"),
+                    QuestionOption(id="b", label="B"),
+                ],
+            )
+        ]
+    )
+
+    assert QuestionManager._validate_answers(request, {"choice": "a"}) == {"choice": "a"}
+    with pytest.raises(ValueError, match="invalid selection"):
+        QuestionManager._validate_answers(request, {"choice": " a "})
+
+
+def test_question_manager_rejects_empty_answers():
+    request = SimpleNamespace(questions=[QuestionItem(id="account", prompt="Account name?", allow_freeform=True)])
+
+    with pytest.raises(ValueError, match="at least one question response"):
+        QuestionManager._validate_answers(request, {})
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"answers": {}, "timed_out": False, "skipped": False},
+        {"answers": {"q1": "a"}, "timed_out": True, "skipped": False},
+        {"answers": {"q1": "a"}, "timed_out": False, "skipped": True},
+        {"answers": {}, "timed_out": True, "skipped": True},
+    ],
+)
+def test_question_response_rejects_contradictory_resolution_states(payload):
+    with pytest.raises(ValidationError):
+        QuestionResponse(request_id="request-1", responder="owner", **payload)

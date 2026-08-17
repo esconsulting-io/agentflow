@@ -7,7 +7,6 @@ injected into LLM context. Parsers follow a common async protocol.
 
 import asyncio
 import json
-import os
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
@@ -43,10 +42,11 @@ def _parse_text_file(file_path: str) -> dict[str, Any]:
 
 
 def _parse_json_file(file_path: str) -> dict[str, Any]:
-    data = json.loads(Path(file_path).read_text(encoding="utf-8"))
+    path = Path(file_path)
+    data = json.loads(path.read_text(encoding="utf-8"))
 
     formatted_json = _truncate_context_text(json.dumps(data, indent=2, ensure_ascii=False))
-    text = f"JSON File: {os.path.basename(file_path)}\n\n{formatted_json}"
+    text = f"JSON File: {path.name}\n\n{formatted_json}"
 
     return {"text": text, "summary": "JSON file"}
 
@@ -122,17 +122,6 @@ class PDFParser:
                 "structured": {"page_count": page_count},
                 "summary": f"PDF with {page_count} page{'s' if page_count != 1 else ''}",
             }
-        except ImportError:
-            filename = os.path.basename(file_path)
-            message = (
-                f"PDF file '{filename}' detected, but PyMuPDF is not installed. "
-                "Sync dependencies with `uv sync --locked`."
-            )
-            return {
-                "text": message,
-                "structured": {"filename": filename},
-                "summary": f"PDF file: {filename} (parsing unavailable)",
-            }
         except (OSError, ValueError) as e:
             logger.error(f"Error parsing PDF file {file_path}: {e}")
             return {
@@ -181,7 +170,7 @@ class CSVParser:
                 markdown_table = preview_df.to_markdown(index=False, tablefmt="grid")
 
                 text_parts = [
-                    f"CSV File: {os.path.basename(file_path)}",
+                    f"CSV File: {Path(file_path).name}",
                     f"Rows: {len(df):,}, Columns: {len(df.columns)}",
                     "Schema:",
                     *[f"- {col}: {dtype}" for col, dtype in schema.items()],
@@ -243,7 +232,7 @@ class DocxParser:
 
             return {
                 "text": text,
-                "structured": {"paragraph_count": len(doc.paragraphs)},
+                "structured": None,
                 "summary": f"DOCX with {len(doc.paragraphs)} paragraphs",
             }
         except (OSError, ValueError) as e:
@@ -265,7 +254,7 @@ class ExcelParser:
                 import pandas as pd
 
                 excel_file = pd.ExcelFile(file_path)
-                text_parts = [f"Excel File: {os.path.basename(file_path)}"]
+                text_parts = [f"Excel File: {Path(file_path).name}"]
 
                 for sheet_name in excel_file.sheet_names[:3]:  # Limit to 3 sheets
                     df = pd.read_excel(excel_file, sheet_name=sheet_name)
@@ -324,7 +313,7 @@ class ImageParser:
         self.vision_analyzer = VisionAnalyzer()
 
     async def parse(self, file_path: str) -> dict[str, Any]:
-        file_name = os.path.basename(file_path)
+        file_name = Path(file_path).name
         parsed_data = self.parse_metadata_only(file_path, file_name)
 
         # Only attempt vision analysis if VisionAnalyzer is properly configured

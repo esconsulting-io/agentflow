@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import AsyncGenerator
-from typing import Annotated, Any
+from typing import Annotated, Any, NoReturn
+from urllib.parse import urlparse
 
 import httpx
 from pydantic import Field
@@ -15,12 +16,18 @@ from framework.integrations.perplexity import (
     PERPLEXITY_SONAR_MODEL,
 )
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text
 from framework.tools.progress import ToolProgress
 from tools.research.validation import require_int_range
 
 logger = get_logger()
 
 MAX_SEARCH_WEB_RESULTS = 10
+MAX_PERPLEXITY_ERROR_CHARS = 500
+TOOL_NAME = "search_web"
+SEARCH_WEB_TIMEOUT_SECONDS = 100.0
+PERPLEXITY_REQUEST_TIMEOUT_SECONDS = 80.0
+PERPLEXITY_HTTP_TIMEOUT = httpx.Timeout(75.0, connect=10.0, write=10.0, pool=5.0)
 SearchWebResultCount = Annotated[int, Field(ge=1, le=MAX_SEARCH_WEB_RESULTS)]
 _http_clients_by_loop: dict[asyncio.AbstractEventLoop, httpx.AsyncClient] = {}
 
@@ -30,7 +37,7 @@ def _get_perplexity_http_client() -> httpx.AsyncClient:
     client = _http_clients_by_loop.get(loop)
     if client is None or client.is_closed:
         client = httpx.AsyncClient(
-            timeout=httpx.Timeout(180.0, connect=10.0),
+            timeout=PERPLEXITY_HTTP_TIMEOUT,
             limits=httpx.Limits(max_keepalive_connections=20, max_connections=50),
             http2=True,
         )
@@ -48,25 +55,73 @@ async def close_perplexity_http_clients() -> None:
 
 def _require_query(value: Any) -> str:
     if not isinstance(value, str) or not value.strip():
-        raise ValueError("query must be a non-empty string")
+        raise ToolError(
+            "query must be a non-empty string",
+            tool_name=TOOL_NAME,
+            error_type="VALIDATION_ERROR",
+            is_retryable=False,
+        )
     return value.strip()
 
 
+def _require_num_results(value: Any) -> int:
+    try:
+        return require_int_range(value, minimum=1, maximum=MAX_SEARCH_WEB_RESULTS, field_name="num_results")
+    except ValueError as exc:
+        raise ToolError(
+            str(exc),
+            tool_name=TOOL_NAME,
+            error_type="VALIDATION_ERROR",
+            is_retryable=False,
+        ) from exc
+
+
+def _raise_perplexity_status_error(status: int, raw: str) -> NoReturn:
+    detail = redact_text(raw, max_chars=MAX_PERPLEXITY_ERROR_CHARS)
+    if status == 429:
+        raise ToolError(
+            f"Perplexity rate limit exceeded: {detail}",
+            tool_name=TOOL_NAME,
+            error_type="RATE_LIMITED",
+            is_retryable=True,
+        )
+    if status in {401, 403}:
+        raise ToolError(
+            f"Perplexity credentials were rejected: {detail}",
+            tool_name=TOOL_NAME,
+            error_type="CONFIGURATION_ERROR",
+            is_retryable=False,
+        )
+    if status == 400:
+        raise ToolError(
+            f"Perplexity rejected the search request: {detail}",
+            tool_name=TOOL_NAME,
+            error_type="VALIDATION_ERROR",
+            is_retryable=False,
+        )
+
+    raise ToolError(
+        f"Perplexity API error: {status} - {detail}",
+        tool_name=TOOL_NAME,
+        error_type="PROVIDER_ERROR",
+        is_retryable=status >= 500,
+    )
+
+
 @tool(
-    agent=["MainAgent", "ResearchAgent", "ModelCouncilAgent"],
     label="Search Web",
     icon="perplexity",
     tags=["web", "search", "internet", "perplexity", "ai-enhanced"],
     group="Web & Search",
-    source_type="web",
+    timeline_source="web",
     show_in_panel=False,
     evictable=True,
+    timeout=SEARCH_WEB_TIMEOUT_SECONDS,
     integration_dependencies=({"provider_id": "perplexity", "capability": "web_search"},),
 )
 async def search_web(
     query: str,
     num_results: SearchWebResultCount = 3,
-    include_metadata: bool = True,
 ) -> AsyncGenerator[dict[str, Any] | ToolProgress, None]:
     """
     Search the web using Perplexity AI for intelligent, research-focused results.
@@ -76,21 +131,20 @@ async def search_web(
 
     Args:
         query: The search query.
-        num_results: Max results to return. Includes AI synthesis + individual sources.
-        include_metadata: Include source metadata and result classification.
-
+        num_results: Max result items to return. The first item is the AI synthesis when Perplexity returns one; it
+            consumes one slot, so num_results=3 returns the synthesis plus up to 2 sources.
     Returns:
         Progress updates followed by the final web search result.
     """
     query = _require_query(query)
-    num_results = require_int_range(num_results, minimum=1, maximum=MAX_SEARCH_WEB_RESULTS, field_name="num_results")
+    num_results = _require_num_results(num_results)
     yield ToolProgress(
         phase="requesting",
         query=query,
         engine="perplexity",
         status="Searching the web",
     )
-    result = await search_web_text(query=query, num_results=num_results, include_metadata=include_metadata)
+    result = await search_web_text(query=query, num_results=num_results)
     search_metadata = result.get("search_metadata") if isinstance(result, dict) else None
     if isinstance(search_metadata, dict):
         yield ToolProgress(
@@ -108,7 +162,6 @@ async def search_web(
 async def search_web_text(
     query: str,
     num_results: SearchWebResultCount = 3,
-    include_metadata: bool = True,
 ) -> dict[str, Any]:
     """Public coroutine helper that returns the search payload directly.
 
@@ -120,13 +173,23 @@ async def search_web_text(
     consumption boilerplate around the tool entrypoint.
     """
     query = _require_query(query)
-    num_results = require_int_range(num_results, minimum=1, maximum=MAX_SEARCH_WEB_RESULTS, field_name="num_results")
-    api_key = await resolve_required_integration_api_key(
-        "perplexity",
-        integration_id=PERPLEXITY_INTEGRATION_ID,
-        tool_name="search_web",
-        display_name=PERPLEXITY_DISPLAY_NAME,
-    )
+    num_results = _require_num_results(num_results)
+    try:
+        api_key = await resolve_required_integration_api_key(
+            "perplexity",
+            integration_id=PERPLEXITY_INTEGRATION_ID,
+            tool_name=TOOL_NAME,
+            display_name=PERPLEXITY_DISPLAY_NAME,
+        )
+    except ToolError as exc:
+        if exc.error_type == "INTEGRATION_NOT_CONFIGURED":
+            raise ToolError(
+                "Perplexity key not configured for this tenant - an admin can add it under LLM config / external keys.",
+                tool_name=TOOL_NAME,
+                error_type="CONFIGURATION_ERROR",
+                is_retryable=False,
+            ) from exc
+        raise
 
     logger.info(f"Making request to Perplexity API with query: {query}")
     try:
@@ -146,22 +209,32 @@ async def search_web_text(
             ],
         }
 
-        response = await _get_perplexity_http_client().post(
-            PERPLEXITY_SONAR_ENDPOINT,
-            headers=headers,
-            json=payload,
-        )
+        async with asyncio.timeout(PERPLEXITY_REQUEST_TIMEOUT_SECONDS):
+            response = await _get_perplexity_http_client().post(
+                PERPLEXITY_SONAR_ENDPOINT,
+                headers=headers,
+                json=payload,
+            )
 
         if response.status_code != 200:
-            try:
-                error_detail = response.json()
-            except (ValueError, httpx.DecodingError):
-                error_detail = response.text
-            raise Exception(f"Perplexity API error (status {response.status_code}): {error_detail}")
+            _raise_perplexity_status_error(response.status_code, response.text)
 
-        response_json = response.json()
+        try:
+            response_json = response.json()
+        except (ValueError, httpx.DecodingError) as exc:
+            raise ToolError(
+                "Perplexity returned malformed JSON.",
+                tool_name=TOOL_NAME,
+                error_type="PROVIDER_ERROR",
+                is_retryable=False,
+            ) from exc
         if not isinstance(response_json, dict):
-            raise ValueError("Perplexity API returned a non-object response")
+            raise ToolError(
+                "Perplexity returned a non-object response.",
+                tool_name=TOOL_NAME,
+                error_type="PROVIDER_ERROR",
+                is_retryable=False,
+            )
 
         ai_synthesis = ""
         choices = response_json.get("choices")
@@ -174,19 +247,11 @@ async def search_web_text(
         raw_search_results = response_json.get("search_results")
         search_results = raw_search_results if isinstance(raw_search_results, list) else []
         source_results = [result for result in search_results if isinstance(result, dict)]
-        raw_citations = response_json.get("citations")
-        citations = (
-            [citation for citation in raw_citations if isinstance(citation, str)]
-            if isinstance(raw_citations, list)
-            else []
-        )
 
         if not source_results and not ai_synthesis:
             return _empty_search_response(
                 query,
-                include_metadata,
                 reason="no_results_found",
-                citations=citations,
                 source_count=len(source_results),
             )
 
@@ -197,10 +262,7 @@ async def search_web_text(
                 {
                     "content": content,
                     "metadata": _synthesis_metadata(
-                        content,
-                        citations=citations,
                         source_count=len(source_results),
-                        rank=0,
                     ),
                 }
             )
@@ -210,17 +272,14 @@ async def search_web_text(
                 if len(result_items) >= num_results:
                     break
                 content = _format_source_result(result)
-                if not content:
+                metadata = _individual_source_metadata(source=result)
+                if "citation" not in metadata:
                     continue
 
                 result_items.append(
                     {
                         "content": content,
-                        "metadata": _individual_source_metadata(
-                            content,
-                            source=result,
-                            rank=len(result_items),
-                        ),
+                        "metadata": metadata,
                     }
                 )
         elif ai_synthesis:
@@ -233,10 +292,7 @@ async def search_web_text(
                         {
                             "content": content,
                             "metadata": _synthesis_metadata(
-                                content,
-                                citations=citations,
                                 source_count=len(source_results),
-                                rank=i,
                                 title=f"Perplexity AI Research Overview - Section {i + 1}",
                             ),
                         }
@@ -245,66 +301,46 @@ async def search_web_text(
         if not result_items:
             return _empty_search_response(
                 query,
-                include_metadata,
                 reason="no_content_found",
-                citations=citations,
                 source_count=len(source_results),
             )
 
         result_items = result_items[:num_results]
-        if include_metadata:
-            return {
-                "results": [{"content": item["content"], "metadata": item["metadata"]} for item in result_items],
-                "search_metadata": {
-                    "query": query,
-                    "engine": "perplexity",
-                    "num_results": len(result_items),
-                    "has_ai_synthesis": bool(ai_synthesis),
-                    "individual_sources": len(source_results),
-                    "total_sources": len(source_results),
-                    "ai_synthesis_available": bool(ai_synthesis),
-                    "citations": citations,
-                },
-            }
-        return {"results": [item["content"] for item in result_items]}
+        return {
+            "results": [{"content": item["content"], "metadata": item["metadata"]} for item in result_items],
+            "search_metadata": {
+                "query": query,
+                "engine": "perplexity",
+                "num_results": len(result_items),
+                "has_ai_synthesis": bool(ai_synthesis),
+                "total_sources": len(source_results),
+            },
+        }
 
+    except TimeoutError as e:
+        logger.error("Perplexity request exceeded its total timeout")
+        raise ToolError(
+            "Perplexity request timed out.",
+            tool_name=TOOL_NAME,
+            error_type="PROVIDER_ERROR",
+            is_retryable=True,
+        ) from e
     except httpx.HTTPError as e:
         logger.error(f"HTTP error occurred: {str(e)}")
-        raise Exception(f"HTTP error occurred: {str(e)}") from e
-    except ToolError:
-        raise
-    except Exception as e:
-        logger.error(f"Error searching web: {str(e)}")
-        raise Exception(f"Error searching web: {str(e)}") from e
-
-
-def _ordered_urls(values: Any) -> list[str]:
-    """Return unique http(s) URLs from a scalar or iterable, preserving order."""
-    raw_values = values if isinstance(values, (list, tuple, set)) else [values]
-    urls: list[str] = []
-    seen: set[str] = set()
-    for value in raw_values:
-        if not isinstance(value, str):
-            continue
-        candidate = value.strip()
-        if not candidate.startswith(("http://", "https://")) or candidate in seen:
-            continue
-        seen.add(candidate)
-        urls.append(candidate)
-    return urls
+        raise ToolError(
+            f"Perplexity request failed: {str(e)}",
+            tool_name=TOOL_NAME,
+            error_type="PROVIDER_ERROR",
+            is_retryable=True,
+        ) from e
 
 
 def _empty_search_response(
     query: str,
-    include_metadata: bool,
     *,
     reason: str,
-    citations: list[str],
     source_count: int,
 ) -> dict[str, Any]:
-    if not include_metadata:
-        return {"results": []}
-
     return {
         "results": [],
         "search_metadata": {
@@ -312,43 +348,27 @@ def _empty_search_response(
             "engine": "perplexity",
             "num_results": 0,
             "has_ai_synthesis": False,
-            "individual_sources": source_count,
             "total_sources": source_count,
-            "ai_synthesis_available": False,
-            "citations": citations,
             "no_results_reason": reason,
         },
     }
 
 
 def _synthesis_metadata(
-    content: str,
     *,
-    citations: list[str],
     source_count: int,
-    rank: int,
     title: str = "Perplexity AI Research Overview",
 ) -> dict[str, Any]:
-    source_urls = _ordered_urls(citations)
-    metadata = {
+    return {
         "source_type": "ai_synthesis",
         "source_title": title,
         "source_date": "",
-        "word_count": len(content.split()),
-        "result_rank": rank,
-        "is_ai_generated": True,
         "synthesis_sources": source_count,
-        "citations": citations,
-        "source_urls": source_urls,
     }
-    if source_urls:
-        metadata["source_url"] = source_urls[0]
-    return metadata
 
 
 def _format_source_result(source: dict[str, Any]) -> str:
     title = _field_text(source, "title")
-    url = _field_text(source, "url")
     snippet = _field_text(source, "snippet")
     date = _field_text(source, "date")
 
@@ -357,30 +377,37 @@ def _format_source_result(source: dict[str, Any]) -> str:
         parts.append(f"**{title}**")
     if snippet:
         parts.append(snippet)
-    if not parts and not url and not date:
+    if not parts and not date:
         return ""
 
     content = "\n\n".join(parts)
-    if url:
-        content = f"{content}\n\nSource: {url}" if content else f"Source: {url}"
     if date:
-        content += f"\nDate: {date}"
+        content = f"{content}\nDate: {date}" if content else f"Date: {date}"
     return content
 
 
-def _individual_source_metadata(content: str, *, source: dict[str, Any], rank: int) -> dict[str, Any]:
-    source_url = _field_text(source, "url")
-    return {
+def _individual_source_metadata(*, source: dict[str, Any]) -> dict[str, Any]:
+    metadata: dict[str, Any] = {
         "source_type": "individual_source",
-        "source_url": source_url,
-        "source_urls": _ordered_urls([source_url]),
-        "source_title": _field_text(source, "title"),
         "source_date": _field_text(source, "date"),
-        "word_count": len(content.split()),
-        "result_rank": rank,
-        "is_ai_generated": False,
-        "search_result": source,
     }
+    url = _field_text(source, "url")
+    parsed_url = urlparse(url)
+    if parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc:
+        return metadata
+
+    citation = {
+        "type": "web",
+        "url": url,
+    }
+    title = _field_text(source, "title")
+    description = _field_text(source, "snippet")
+    if title:
+        citation["title"] = title
+    if description:
+        citation["description"] = description
+    metadata["citation"] = citation
+    return metadata
 
 
 def _field_text(data: dict[str, Any], key: str) -> str:

@@ -6,6 +6,10 @@ the agent's resource catalog from the DB intersected with a per-call scope,
 guard against DB failure, and render an XML block. The differing parts —
 the contextvar getter, the ``list_<r>s`` query function, and the per-item
 XML — are passed in as callables.
+
+Also hosts the tool-availability gate shared by tool-gated prompt blocks:
+``tools_enabled`` and ``make_tool_scope_key`` both read the bound-tool
+contextvar, so a block's cache key and its render guard can never disagree.
 """
 
 from __future__ import annotations
@@ -14,21 +18,54 @@ from collections.abc import Callable, Sequence
 import hashlib
 from typing import Any
 
-from framework.context.tool_context import get_agent_id
+from framework.context.tool_context import get_agent_id, get_tools
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.metrics import safe_increment
 from framework.prompts.block_registry import PromptBlockEmpty, SkipPromptBlockCache
 
 logger = get_logger()
 
 
-def make_scope_key(scope_getter: Callable[[], list[str] | None]) -> Callable[[], str]:
+def tools_enabled(*tool_names: str) -> bool:
+    """Whether every ``tool_name`` is callable for this turn.
+
+    Single source of truth for tool-gated prompt blocks: reads the
+    bound-tool contextvar directly (the same source ``PromptContext.current``
+    snapshots), never a caller-supplied copy. An unbound catalog (``None``)
+    means the agent's full catalog is available, so gating passes; a bound
+    catalog must contain every name.
+    """
+    available = get_tools()
+    return available is None or all(name in available for name in tool_names)
+
+
+def make_tool_scope_key(*tool_names: str) -> Callable[[], str]:
+    """Return a ``scope_key`` callable keyed by ``tools_enabled(*tool_names)``.
+
+    Pairs with a ``tools_enabled`` render guard on the same names so cached
+    content can never leak across availability states.
+    """
+    label = ",".join(tool_names)
+
+    def _key() -> str:
+        return f"{label}:enabled" if tools_enabled(*tool_names) else f"{label}:disabled"
+
+    return _key
+
+
+def make_scope_key(
+    scope_getter: Callable[[], list[str] | None],
+    extra_scope_getter: Callable[[], object] | None = None,
+) -> Callable[[], str]:
     """Return a ``scope_key`` callable for ``@prompt_block(scope_key=...)``.
 
     Hashes the current scope contextvar value so the block's cache key
     separates calls that pass different per-request allowlists. Returns
     ``""`` when scope is unset (meaning "all agent-assigned resources"),
-    which keeps the unscoped cache entry shared across callers.
+    which keeps the unscoped cache entry shared across callers. An optional
+    second getter adds another request-scoped dimension, such as the exact
+    callable tool set required by a capability catalog.
 
     The hash is 16 hex chars (64-bit) — per-tenant collision risk is
     effectively zero; adding the extra bytes over 32-bit costs nothing on
@@ -38,15 +75,24 @@ def make_scope_key(scope_getter: Callable[[], list[str] | None]) -> Callable[[],
     def _key() -> str:
         agent_token = get_agent_id() or "_"
         scope = scope_getter()
-        if scope is None:
+        if extra_scope_getter is None and scope is None:
             return f"agent:{agent_token}:scope:all"
-        # Stable order so the same scope-set always maps to the same key
-        # regardless of ordering on the way in.
-        token = "|".join(sorted(str(s) for s in scope))
-        scope_token = hashlib.blake2b(token.encode("utf-8"), digest_size=8).hexdigest()
+        scope_token = _scope_token(scope)
+        if extra_scope_getter is not None:
+            scope_token = f"{scope_token}:{_scope_token(extra_scope_getter())}"
         return f"agent:{agent_token}:scope:{scope_token}"
 
     return _key
+
+
+def _scope_token(scope: object) -> str:
+    if scope is None:
+        token = "all"
+    elif isinstance(scope, (frozenset, set, list, tuple)):
+        token = "|".join(sorted(str(item) for item in scope))
+    else:
+        token = str(scope)
+    return hashlib.blake2b(token.encode("utf-8"), digest_size=8).hexdigest()
 
 
 async def render_catalog_block(
@@ -69,6 +115,7 @@ async def render_catalog_block(
         db = await get_database()
         catalog = await list_func(db=db, agent_id=agent_id, scope=scope_getter())
     except Exception as e:  # noqa: BLE001 — block must render even if the DB is partial/unavailable
+        safe_increment("prompt_block.catalog_fetch_failed", tags=[f"resource:{resource_label}"])
         logger.debug(f"DB {resource_label} fetch skipped for agent_id={agent_id}: {e}")
         raise SkipPromptBlockCache("", reason=f"{resource_label} catalog fetch failed") from e
     if not catalog:

@@ -18,7 +18,7 @@ tokens, and client secrets are never logged.
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta, timezone
 from typing import Any
 import uuid
 
@@ -34,7 +34,7 @@ from framework.mcp.models import McpServerRecord, parse_oauth_expires_at
 from framework.mcp.oauth_flow import apply_client_authentication
 from framework.mcp.service import McpService, McpServiceError
 from framework.security.redaction import redact_text
-from framework.utils.datetime_utils import utc_now_aware
+from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 
 logger = get_logger()
 
@@ -90,7 +90,7 @@ def oauth_token_needs_refresh(
         return False
     if expires_at.tzinfo is not None:
         expires_at = expires_at.astimezone(timezone.utc).replace(tzinfo=None)
-    threshold = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(seconds=skew_seconds)
+    threshold = utc_now_naive() + timedelta(seconds=skew_seconds)
     return expires_at <= threshold
 
 

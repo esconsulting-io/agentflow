@@ -4,8 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import hashlib
-import json
 import logging
+import re
+from typing import Literal, TypeVar
+
+from pydantic import BaseModel, ConfigDict
+from sqlalchemy.exc import SQLAlchemyError
 
 from config.settings import DEFAULT_TOOL_LLM_MODEL
 from framework.context.tool_context import get_tenant_id
@@ -13,11 +17,13 @@ from framework.database.base import WikiPageSummaryData
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import main_agent_usage_attribution
-from framework.prompts.system_context import system_event_block
+from framework.services.system_events import OpenWikiPageSystemEventAction, SystemEventKind, write_system_event
 from framework.wiki.wiki_service import (
     MAX_WIKI_PAGE_CHARS,
+    edit_wiki_page,
     get_wiki_page,
-    list_wiki_page_summaries,
+    list_relevant_wiki_page_summaries,
+    select_wiki_curation_terms,
     upsert_wiki_page,
     validate_wiki_page_path,
 )
@@ -25,7 +31,9 @@ from framework.wiki.wiki_service import (
 logger = get_logger()
 
 MAX_WIKI_CURATOR_PATHS = 40
-MAX_WIKI_CURATOR_PAGE_CHARS = 6000
+MAX_WIKI_CURATOR_EXCERPT_CHARS = 12_000
+MAX_WIKI_CURATOR_PATCH_CHARS = 12_000
+_MARKDOWN_HEADING_RE = re.compile(r"(?m)^#{1,6}[ \t]+.+$")
 
 _WIKI_DECISION_PROMPT = """\
 You are deciding whether this settled conversation should update the user's
@@ -47,7 +55,7 @@ Recent conversation:
 {conversation}
 </conversation>
 
-Return JSON with `action`, `path`, `confidence`, and `reason`.
+Return JSON with `action`, `path`, and `confidence`.
 - action must be "none", "create", or "update".
 - Choose "none" unless there is a high-confidence, durable wiki-worthy note.
 - Choose at most one page. Prefer updating an existing page for the same topic.
@@ -61,21 +69,14 @@ WIKI_DECISION_SCHEMA = strict_json_schema(
         "action": {"type": "string", "enum": ["none", "create", "update"]},
         "path": {"type": "string"},
         "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
-        "reason": {"type": "string"},
     },
-    required=["action", "path", "confidence", "reason"],
+    required=["action", "path", "confidence"],
 )
 
-_WIKI_CONTENT_PROMPT = """\
-You are maintaining one page in the user's agent Wiki.
+_WIKI_CREATE_PROMPT = """\
+You are creating one page in the user's agent Wiki.
 
 Page path: {path}
-Action: {action}
-
-Current page content:
-<current_page>
-{current_page}
-</current_page>
 
 Recent conversation:
 <conversation>
@@ -84,16 +85,15 @@ Recent conversation:
 
 Return JSON with `unchanged` and `content`.
 - Set unchanged=true if the page should not change after all.
-- Otherwise content must be the complete markdown page content.
+- Otherwise content must be the complete new markdown page content.
 - Keep the page concise, synthesized, and useful as long-term reference.
-- Preserve useful existing content; merge instead of appending duplicates.
 - Include concrete dates for time-bound decisions or policies.
 - Do not store secrets, credentials, raw transcripts, tool dumps, rejected ideas,
   or small facts/preferences that belong in Core/Archival memory.
 """
 
-WIKI_CONTENT_SCHEMA = strict_json_schema(
-    "wiki_curation_content",
+WIKI_CREATE_SCHEMA = strict_json_schema(
+    "wiki_curation_create",
     properties={
         "unchanged": {"type": "boolean"},
         "content": {"type": "string"},
@@ -101,14 +101,114 @@ WIKI_CONTENT_SCHEMA = strict_json_schema(
     required=["unchanged", "content"],
 )
 
+_WIKI_UPDATE_PROMPT = """\
+You are maintaining one bounded section of an existing page in the user's agent Wiki.
+
+Page path: {path}
+
+Relevant current-page excerpt:
+<current_page_excerpt>
+{current_page_excerpt}
+</current_page_excerpt>
+
+Recent conversation:
+<conversation>
+{conversation}
+</conversation>
+
+Return JSON with `unchanged`, `old_text`, and `new_text`.
+- Set unchanged=true when this excerpt should not change after all; then return empty strings for both text fields.
+- Otherwise old_text must be the smallest useful non-empty exact substring copied from the excerpt, and new_text must
+  be a non-empty complete replacement. The replacement is applied atomically only when old_text occurs exactly once.
+- Preserve headings and useful existing knowledge. Merge the new information instead of adding duplicate facts.
+- Keep the replacement concise and include concrete dates for time-bound decisions or policies.
+- Do not modify unrelated sections or store secrets, raw transcripts, tool dumps, rejected ideas, or small facts that
+  belong in Core/Archival memory.
+"""
+
+WIKI_UPDATE_SCHEMA = strict_json_schema(
+    "wiki_curation_update",
+    properties={
+        "unchanged": {"type": "boolean"},
+        "old_text": {"type": "string"},
+        "new_text": {"type": "string"},
+    },
+    required=["unchanged", "old_text", "new_text"],
+)
+
+
+class _StrictCuratorOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class _WikiDecision(_StrictCuratorOutput):
+    action: Literal["none", "create", "update"]
+    path: str
+    confidence: Literal["low", "medium", "high"]
+
+
+class _WikiCreate(_StrictCuratorOutput):
+    unchanged: bool
+    content: str
+
+
+class _WikiUpdate(_StrictCuratorOutput):
+    unchanged: bool
+    old_text: str
+    new_text: str
+
+
+_CuratorOutputT = TypeVar("_CuratorOutputT", bound=_StrictCuratorOutput)
+
 
 def _render_wiki_pages_for_curator(pages: list[WikiPageSummaryData]) -> str:
     if not pages:
         return "(none)"
-    return "\n".join(f"- {page.path} ({page.size_chars} chars)" for page in pages[:MAX_WIKI_CURATOR_PATHS])
+    return "\n".join(f"- {page.path} ({page.size_chars} chars)" for page in pages)
 
 
-async def _call_json_llm(prompt: str, schema: dict, *, max_tokens: int) -> dict | None:
+def _select_relevant_page_excerpt(content: str, conversation_text: str) -> str:
+    """Choose one conversation-relevant Markdown section without loading the whole page into the prompt."""
+    headings = list(_MARKDOWN_HEADING_RE.finditer(content))
+    sections: list[tuple[int, int]] = []
+    if not headings:
+        sections.append((0, len(content)))
+    else:
+        if headings[0].start() > 0:
+            sections.append((0, headings[0].start()))
+        sections.extend(
+            (heading.start(), headings[index + 1].start() if index + 1 < len(headings) else len(content))
+            for index, heading in enumerate(headings)
+        )
+
+    terms = select_wiki_curation_terms(conversation_text)
+
+    def section_score(section: tuple[int, int]) -> tuple[int, int]:
+        start, end = section
+        section_text = content[start:end].lower()
+        score = sum(min(section_text.count(term), 3) for term in terms)
+        return score, -start
+
+    selected_start, selected_end = max(sections, key=section_score)
+    if selected_end - selected_start <= MAX_WIKI_CURATOR_EXCERPT_CHARS:
+        return content[selected_start:selected_end]
+
+    section_lower = content[selected_start:selected_end].lower()
+    match_offsets = [section_lower.find(term) for term in terms if section_lower.find(term) >= 0]
+    focus = min(match_offsets) if match_offsets else 0
+    excerpt_start = max(selected_start, selected_start + focus - (MAX_WIKI_CURATOR_EXCERPT_CHARS // 3))
+    excerpt_end = min(selected_end, excerpt_start + MAX_WIKI_CURATOR_EXCERPT_CHARS)
+    excerpt_start = max(selected_start, excerpt_end - MAX_WIKI_CURATOR_EXCERPT_CHARS)
+    return content[excerpt_start:excerpt_end]
+
+
+async def _call_json_llm(
+    prompt: str,
+    schema: dict,
+    output_type: type[_CuratorOutputT],
+    *,
+    max_tokens: int,
+) -> _CuratorOutputT | None:
     from framework.services.service_registry import ServiceRegistry
 
     llm_service = ServiceRegistry.get("llm_service")
@@ -121,13 +221,11 @@ async def _call_json_llm(prompt: str, schema: dict, *, max_tokens: int) -> dict 
             max_tokens=max_tokens,
             response_format=schema,
             tenant_id=get_tenant_id(),
-            model_use_case="tool",
         )
     raw_content = response.choices[0].message.content
     if not raw_content:
         return None
-    payload = json.loads(raw_content)
-    return payload if isinstance(payload, dict) else None
+    return output_type.model_validate_json(raw_content)
 
 
 def _wiki_update_part_id(conversation_id: str, path: str) -> str:
@@ -137,28 +235,23 @@ def _wiki_update_part_id(conversation_id: str, path: str) -> str:
 
 async def _record_wiki_update_event(*, conversation_id: str, path: str, action: str) -> None:
     """Best-effort timeline signal for automatic Wiki writes."""
-    from framework.services.conversation_service import ConversationService
-
     display_action = "Created" if action == "create" else "Updated"
     trigger_display = f"{display_action} Wiki page {path}"
     try:
-        await ConversationService.add_system_event_part(
+        await write_system_event(
             conversation_id=conversation_id,
-            content=system_event_block(
-                "wiki_updated",
-                trigger_display,
-                {"path": path, "action": action},
-            ),
             part_id=_wiki_update_part_id(conversation_id, path),
-            extra_metadata={
-                "trigger_type": "wiki_update",
-                "trigger_display": trigger_display,
-                "show_in_timeline": True,
+            kind=SystemEventKind.WIKI_UPDATE,
+            trigger_display=trigger_display,
+            body=trigger_display,
+            attrs={"path": path, "action": action},
+            metadata={
                 "wiki_path": path,
                 "wiki_action": action,
             },
+            internal_action=OpenWikiPageSystemEventAction(label="Open Wiki page", path=path),
         )
-    except (RuntimeError, ValueError, OSError) as e:
+    except (RuntimeError, ValueError, OSError, SQLAlchemyError) as e:
         logger.warning(
             f"Failed to record Wiki update event for {conversation_id}:{path}: {e}",
             event="wiki_update_event_write_failed",
@@ -175,28 +268,33 @@ async def run_sleep_time_wiki_curation(
 ) -> None:
     """Create or update at most one Wiki page after a settled conversation."""
     try:
-        pages = await list_wiki_page_summaries(user_id, limit=MAX_WIKI_CURATOR_PATHS)
+        pages = await list_relevant_wiki_page_summaries(
+            user_id,
+            conversation_text,
+            limit=MAX_WIKI_CURATOR_PATHS,
+        )
         decision = await _call_json_llm(
             _WIKI_DECISION_PROMPT.format(
                 wiki_pages=_render_wiki_pages_for_curator(pages),
                 conversation=conversation_text,
             ),
             WIKI_DECISION_SCHEMA,
+            _WikiDecision,
             max_tokens=500,
         )
         if not decision:
             outcome("wiki_skipped_empty_response")
             return
 
-        action = str(decision.get("action") or "none")
+        action = decision.action
         if action == "none":
             outcome("wiki_unchanged")
             return
-        if action not in {"create", "update"} or decision.get("confidence") != "high":
+        if decision.confidence != "high":
             outcome("wiki_skipped_low_confidence")
             return
 
-        path = validate_wiki_page_path(str(decision.get("path") or ""))
+        path = validate_wiki_page_path(decision.path)
         current = await get_wiki_page(user_id, path)
         if action == "create" and current is not None:
             outcome("wiki_skipped_exists")
@@ -204,39 +302,71 @@ async def run_sleep_time_wiki_curation(
         if action == "update" and current is None:
             outcome("wiki_skipped_missing")
             return
-        if current is not None and len(current.content) > MAX_WIKI_CURATOR_PAGE_CHARS:
-            outcome("wiki_skipped_large_page", page_chars=len(current.content))
-            return
+        if action == "create":
+            content_payload = await _call_json_llm(
+                _WIKI_CREATE_PROMPT.format(path=path, conversation=conversation_text),
+                WIKI_CREATE_SCHEMA,
+                _WikiCreate,
+                max_tokens=3500,
+            )
+            if not content_payload or content_payload.unchanged:
+                outcome("wiki_unchanged")
+                return
 
-        content_payload = await _call_json_llm(
-            _WIKI_CONTENT_PROMPT.format(
-                path=path,
-                action=action,
-                current_page=current.content if current else "(new page)",
-                conversation=conversation_text,
-            ),
-            WIKI_CONTENT_SCHEMA,
-            max_tokens=2500,
-        )
-        if not content_payload or content_payload.get("unchanged"):
-            outcome("wiki_unchanged")
-            return
+            content = content_payload.content
+            if not content.strip():
+                outcome("wiki_skipped_empty_content")
+                return
+            if len(content) > MAX_WIKI_PAGE_CHARS:
+                outcome("wiki_skipped_oversize", page_chars=len(content))
+                return
+            await upsert_wiki_page(user_id, path, content, expected_updated_at=None)
+        else:
+            assert current is not None
+            excerpt = _select_relevant_page_excerpt(current.content, conversation_text)
+            content_payload = await _call_json_llm(
+                _WIKI_UPDATE_PROMPT.format(
+                    path=path,
+                    current_page_excerpt=excerpt,
+                    conversation=conversation_text,
+                ),
+                WIKI_UPDATE_SCHEMA,
+                _WikiUpdate,
+                max_tokens=3500,
+            )
+            if not content_payload or content_payload.unchanged:
+                outcome("wiki_unchanged")
+                return
 
-        content = str(content_payload.get("content") or "").strip()
-        if not content:
-            outcome("wiki_skipped_empty_content")
-            return
-        if len(content) > min(MAX_WIKI_CURATOR_PAGE_CHARS, MAX_WIKI_PAGE_CHARS):
-            outcome("wiki_skipped_oversize", page_chars=len(content))
-            return
-
-        await upsert_wiki_page(
-            user_id,
-            path,
-            content,
-            expected_updated_at=current.updated_at if current else None,
-        )
+            old_text = content_payload.old_text
+            new_text = content_payload.new_text
+            if not old_text or not new_text:
+                outcome("wiki_skipped_malformed_patch")
+                return
+            if old_text not in excerpt:
+                outcome("wiki_skipped_patch_outside_excerpt")
+                return
+            if current.content.count(old_text) != 1:
+                outcome("wiki_skipped_ambiguous_patch", occurrences=current.content.count(old_text))
+                return
+            if old_text == new_text:
+                outcome("wiki_unchanged")
+                return
+            if len(new_text) > MAX_WIKI_CURATOR_PATCH_CHARS:
+                outcome("wiki_skipped_oversize_patch", patch_chars=len(new_text))
+                return
+            final_page_chars = len(current.content) - len(old_text) + len(new_text)
+            if final_page_chars > MAX_WIKI_PAGE_CHARS:
+                outcome("wiki_skipped_oversize_page", page_chars=final_page_chars)
+                return
+            await edit_wiki_page(
+                user_id,
+                path,
+                old_text,
+                new_text,
+                expected_updated_at=current.updated_at,
+            )
         await _record_wiki_update_event(conversation_id=conversation_id, path=path, action=action)
         outcome("wiki_updated")
-    except (ValueError, TypeError, RuntimeError, json.JSONDecodeError) as e:
+    except (ValueError, TypeError, RuntimeError) as e:
         outcome("wiki_skipped_error", level=logging.WARNING, error=repr(str(e)))

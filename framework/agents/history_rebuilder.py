@@ -10,10 +10,12 @@ coroutine which Agent delegates to.
 
 import asyncio
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 import json
+import re
 from typing import Any
 
+from config.settings import settings
 from framework.agents.hydration_retention import INJECTED_CONTINUATION_KEY
 from framework.agents.message_seq import SEQ_KEY
 from framework.database.base import (
@@ -21,8 +23,8 @@ from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     AGENT_TRANSCRIPT_PART_TYPES,
     SYSTEM_EVENT_PART_TYPES,
-    is_execution_request_part_type,
-    is_execution_response_part_type,
+    compare_variant_index,
+    split_compare_variant_root_call_id,
 )
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
@@ -31,15 +33,76 @@ from framework.prompts.context_aggregation import (
     TURN_INPUT_ENRICHMENT_KEY,
     extract_turn_input_content,
 )
-from framework.prompts.system_context import wrap_system_context
+from framework.prompts.system_context import escape_context_body, wrap_turn_context
+from framework.prompts.utils import xml_attr
 from framework.services.conversation_service import ConversationService
-from framework.tools.result_serialization import tool_result_to_json_string
-from framework.tools.ui_only_fields import llm_facing_result
+from framework.services.execution_contract import (
+    is_execution_request_part_type,
+    is_execution_response_part_type,
+    response_part_type_for_request,
+)
+from framework.tools.result_serialization import (
+    completed_without_output_tool_result,
+    sub_agent_result_for_parent,
+    tool_result_to_json_string,
+    validate_retrieval_source,
+)
 from framework.utils.async_tasks import fire_and_forget
-from framework.utils.datetime_utils import format_datetime_block
 from framework.utils.shared_cache import SharedCache
 
 logger = get_logger()
+
+_HIDDEN_COMPACTION_EVENT_BLOCKS = frozenset({"history_compacted"})
+_SYSTEM_EVENT_INNER_BLOCK_RE = re.compile(r"\A<system_events>\s*<([A-Za-z_][\w.-]*)(?:\s[^>]*)?>", re.DOTALL)
+
+
+def _retrieval_source_for_response_or_pending_request_part_or_none(part: Any) -> str | None:
+    """Return the get_cached_result source for a response row or pending request row.
+
+    History rebuild can synthesize a tool message from a request row when the
+    matching response row is not present yet. In that pending case, the request
+    part maps to the response source that will hydrate the same tool_call_id
+    once the async response write lands.
+    """
+    part_type = getattr(part, "part_type", None)
+    if not isinstance(part_type, str):
+        logger.warning(
+            "Execution part is missing part_type; skipping retrieval hint",
+            event="history_rebuild.invalid_retrieval_source",
+            data={"part_id": getattr(part, "id", None), "call_id": getattr(part, "call_id", None)},
+        )
+        return None
+    if is_execution_response_part_type(part_type):
+        return validate_retrieval_source(part_type)
+    if is_execution_request_part_type(part_type):
+        return validate_retrieval_source(response_part_type_for_request(part_type))
+    logger.warning(
+        f"Unsupported execution part_type for retrieval source: {part_type!r}; skipping retrieval hint",
+        event="history_rebuild.invalid_retrieval_source",
+        data={"part_id": getattr(part, "id", None), "call_id": getattr(part, "call_id", None)},
+    )
+    return None
+
+
+def _tool_result_to_json_string_with_retrieval_source(
+    result: Any,
+    *,
+    source_part: Any,
+    tool_name: str | None,
+    tool_call_id: str | None,
+    error_result: bool = False,
+) -> str:
+    retrieval_source = _retrieval_source_for_response_or_pending_request_part_or_none(source_part)
+    if retrieval_source == "sub_agent_response":
+        result = sub_agent_result_for_parent(result)
+    return tool_result_to_json_string(
+        result,
+        tool_name=tool_name,
+        tool_call_id=tool_call_id,
+        include_retrieval_hint=retrieval_source is not None,
+        retrieval_source=retrieval_source,
+        error_result=error_result,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -49,15 +112,13 @@ logger = get_logger()
 #
 # Backed by ``SharedCache`` so multi-worker deployments share snapshots
 # across replicas. Each entry holds a
-# ``{history, replay_version, schema_version}`` dict keyed by
-# ``{tenant}:{conversation_id}:tz:{tz}``. ``history`` is the pre-built
-# LLM-ready messages, each carrying its source part seq under the reserved
-# ``_seq`` key; ``replay_version`` keys snapshot freshness. Every
-# conversation_part write bumps the conversation's ``replay_version``, so a
-# read whose live version matches the cached version is guaranteed to
-# reflect the same active rows and serves ``history`` without re-querying or
-# re-running the rebuilder. Any version change (new part, regenerate
-# soft-delete) misses the snapshot and full-rebuilds.
+# ``{history, structural_version, max_seq, schema_version}`` dict keyed by
+# ``{tenant}:{conversation_id}``. ``history`` is the pre-built LLM-ready
+# messages, each carrying its source part seq under the reserved ``_seq`` key.
+# ``structural_version`` tracks replacement/compaction mutations that can
+# change already-covered rows. Ordinary appends keep the same structural
+# version, letting readers fetch ``seq > max_seq`` and extend the snapshot
+# instead of scanning and rebuilding the whole conversation every turn.
 #
 # ``MessageRole`` is a ``str, Enum`` subclass, so json.dumps serializes
 # role values as plain strings and they round-trip cleanly; downstream
@@ -69,8 +130,8 @@ logger = get_logger()
 
 _HISTORY_CACHE_MAX_SIZE = 500
 _HISTORY_CACHE_TTL_SEC = 1800  # 30 minutes
-_HISTORY_CACHE_SCHEMA_VERSION = 4
-_SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION = 2
+_HISTORY_CACHE_SCHEMA_VERSION = 6
+_SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION = 3
 
 _history_cache = SharedCache(
     cache_name="conversation_history",
@@ -84,41 +145,87 @@ _sub_agent_history_cache = SharedCache(
 )
 
 
-def _cache_key(conversation_id: str, user_timezone: str | None = None) -> str:
+def _cache_key(conversation_id: str) -> str:
     """Namespace the cache key by tenant so a shared Redis instance can't
     leak snapshots across tenants (defense in depth — conversation IDs
     are globally unique today, but this future-proofs the isolation).
 
-    Historical user messages include localized datetime reminders, so the
-    timezone is part of the cache identity. Otherwise a user opening the same
-    conversation from another timezone within the TTL can receive stale local
-    timestamps from the previous viewer's cached rebuild.
+    Historical user messages use timezone-independent ``<sent_at>`` anchors.
+    The active turn's full localized datetime block is injected after rebuild,
+    so the replay snapshot no longer needs to vary by viewer timezone.
     """
     tenant = get_current_tenant() or ""
-    tz = (user_timezone or "UTC").strip() or "UTC"
-    return f"{tenant}:{conversation_id}:tz:{tz}"
+    return f"{tenant}:{conversation_id}"
 
 
-def _sub_agent_history_cache_key(conversation_id: str, tool_name: str, replay_version: int, before_seq: int) -> str:
+def _sub_agent_history_cache_key(
+    conversation_id: str,
+    tool_name: str,
+    structural_version: int,
+) -> str:
+    # Intentionally omit before_seq so later delegations of the same sub-agent
+    # can extend one scoped snapshot. Reads still pass before_seq to the delta
+    # query and filter cached messages before returning, so earlier cutoffs do
+    # not see future scoped rows.
     tenant = get_current_tenant() or ""
-    return f"{tenant}:{conversation_id}:sub-agent:{tool_name}:replay:{replay_version}:before:{before_seq}"
+    return f"{tenant}:{conversation_id}:sub-agent:{tool_name}:struct:{structural_version}"
 
 
-def _wrap_with_datetime_reminder(content: Any, started_at: Any, *, user_tz: str | None = None) -> Any:
-    """Prepend a ``<system_context><datetime/></system_context>`` block
-    to a historical user message using the part's persisted ``started_at``.
+def _max_seq_from_messages(messages: list[Any]) -> int | None:
+    seqs = [message_seq for message in messages if isinstance((message_seq := _message_seq(message)), int)]
+    return max(seqs) if seqs else None
 
-    Gives the LLM a temporal anchor on every prior user turn so it can
-    answer "when did I ask X" without relying only on the current-turn
-    reminder. Localized in the user's timezone when provided; UTC fields
-    are always present as a fallback.
+
+def _message_seq(message: Any) -> int | None:
+    if not isinstance(message, dict):
+        return None
+    value = message.get(SEQ_KEY)
+    return value if isinstance(value, int) else None
+
+
+def _max_seq_from_parts(parts: list[Any]) -> int | None:
+    seqs = [seq for part in parts if isinstance((seq := getattr(part, "seq", None)), int)]
+    return max(seqs) if seqs else None
+
+
+def _max_known_seq(*values: int | None) -> int:
+    seqs = [value for value in values if isinstance(value, int)]
+    return max(seqs) if seqs else 0
+
+
+def _filter_history_before_seq(history: list[Any], before_seq: int) -> list[dict[str, Any]]:
+    filtered: list[dict[str, Any]] = []
+    for message in history:
+        if not isinstance(message, dict):
+            continue
+        seq = _message_seq(message)
+        if seq is not None and seq >= before_seq:
+            continue
+        filtered.append(message)
+    return filtered
+
+
+def wrap_user_content_with_sent_at_anchor(content: Any, started_at: Any) -> Any:
+    """Prepend a compact ``<sent_at/>`` anchor to a historical user message.
+
+    Gives the LLM a temporal anchor on prior user turns without replaying the
+    full active-turn datetime reminder on every historical message. The anchor
+    is timezone-independent so root history snapshots can be cached per
+    conversation instead of per viewer timezone.
 
     Returns ``content`` unchanged when ``started_at`` is missing so the
     call site stays a one-liner.
     """
     if not isinstance(started_at, datetime):
         return content
-    reminder = wrap_system_context(format_datetime_block(started_at, user_tz=user_tz))
+    moment_utc = started_at.replace(microsecond=0)
+    if moment_utc.tzinfo is None:
+        logger.debug("Historical started_at is naive; treating it as UTC")
+        moment_utc = moment_utc.replace(tzinfo=timezone.utc)
+    else:
+        moment_utc = moment_utc.astimezone(timezone.utc)
+    sent_at = moment_utc.isoformat()
+    reminder = wrap_turn_context(f'<sent_at utc="{xml_attr(sent_at)}"/>')
     if isinstance(content, list):
         # Multipart content (vision messages) — prepend a text part so the
         # reminder renders inline with image parts.
@@ -126,6 +233,168 @@ def _wrap_with_datetime_reminder(content: Any, started_at: Any, *, user_tz: str 
     # String / None / anything else — coerce to str and prepend.
     body = content or ""
     return f"{reminder}\n\n{body}" if body else reminder
+
+
+def _is_real_user_part(part: Any) -> bool:
+    if getattr(part, "part_type", None) != "user":
+        return False
+    raw_extra = getattr(part, "extra_metadata", None)
+    if not raw_extra:
+        extra = {}
+    elif isinstance(raw_extra, dict):
+        extra = raw_extra
+    else:
+        logger.warning(
+            "Conversation part extra_metadata is not a dict; treating it as empty",
+            data={
+                "part_id": getattr(part, "part_id", getattr(part, "id", "?")),
+                "extra_metadata_type": type(raw_extra).__name__,
+            },
+        )
+        extra = {}
+    return not (extra.get("injected") and extra.get("message_kind") == "parent_agent_message")
+
+
+def _part_age_key(part: Any) -> tuple[str, Any]:
+    for attr in ("seq", "part_id", "id", "call_id"):
+        value = getattr(part, attr, None)
+        if value is not None:
+            return (attr, value)
+    logger.warning(
+        "Conversation part is missing identity; using object identity for user turn age",
+        data={
+            "part_type": getattr(part, "part_type", "?"),
+            "call_id": getattr(part, "call_id", None),
+        },
+    )
+    return ("object", id(part))
+
+
+def _history_replay_enrichment_ttl_user_turns() -> int:
+    return settings.HISTORY_REPLAY_ENRICHMENT_TTL_USER_TURNS
+
+
+def _summarize_replayed_enrichment_omission(
+    enrichment_data: dict[str, Any],
+    *,
+    user_turns_after: int,
+) -> str:
+    lines: list[str] = []
+    names_refetch_tool = False
+
+    archival = enrichment_data.get("archival_recall")
+    if isinstance(archival, dict) and archival.get("count"):
+        lines.append(f"- archival_memory: {archival['count']} match(es) omitted; use recall_memory.")
+        names_refetch_tool = True
+
+    conversation = enrichment_data.get("conversation_recall")
+    if isinstance(conversation, dict) and conversation.get("count"):
+        lines.append(f"- past_conversations: {conversation['count']} match(es) omitted; use search_past_conversations.")
+        names_refetch_tool = True
+
+    kb_results = enrichment_data.get("kb_results")
+    if isinstance(kb_results, dict):
+        kb_ids = [escape_context_body(str(kb_id)) for kb_id in kb_results.get("kb_ids", []) if kb_id]
+        total = kb_results.get("total")
+        included = kb_results.get("included")
+        details = []
+        if kb_ids:
+            details.append(f"kb_ids={', '.join(kb_ids)}")
+        if included is not None:
+            details.append(f"included={included}")
+        if total is not None:
+            details.append(f"total={total}")
+        suffix = f" ({'; '.join(details)})" if details else ""
+        lines.append(f"- retrieved_knowledge: KB payload omitted{suffix}; use retrieval.")
+        names_refetch_tool = True
+
+    attachments = enrichment_data.get("attachments")
+    if isinstance(attachments, list) and attachments:
+        rendered_attachments: list[str] = []
+        for attachment in attachments:
+            if not isinstance(attachment, dict):
+                continue
+            file_id = attachment.get("file_id")
+            filename = attachment.get("filename")
+            file_type = attachment.get("file_type")
+            parts = []
+            if file_id:
+                parts.append(f"file_id={file_id}")
+            if filename:
+                parts.append(f"filename={filename}")
+            if file_type:
+                parts.append(f"file_type={file_type}")
+            if parts:
+                rendered_attachments.append("; ".join(escape_context_body(str(part)) for part in parts))
+        if rendered_attachments:
+            lines.append(f"- attached_document: excerpts omitted ({' | '.join(rendered_attachments)}); use read_file.")
+        else:
+            lines.append("- attached_document: excerpts omitted; use read_file.")
+        names_refetch_tool = True
+
+    entities = enrichment_data.get("entities")
+    if isinstance(entities, list) and entities:
+        rendered_entities: list[str] = []
+        for entity in entities:
+            if not isinstance(entity, dict):
+                continue
+            system = entity.get("system")
+            entity_type = entity.get("type")
+            entity_id = entity.get("id")
+            name = entity.get("name")
+            parts = []
+            if system:
+                parts.append(f"system={system}")
+            if entity_type:
+                parts.append(f"type={entity_type}")
+            if entity_id:
+                parts.append(f"id={entity_id}")
+            if name:
+                parts.append(f"name={name}")
+            if parts:
+                rendered_entities.append("; ".join(escape_context_body(str(part)) for part in parts))
+        if rendered_entities:
+            lines.append(
+                f"- resolved_mention: payload omitted; identities preserved ({' | '.join(rendered_entities)})."
+            )
+
+    # The mention bullet names no tool, so the header directive must point at
+    # get_mention_context when it is the only bullet rendered.
+    directive = (
+        "Use the named tools to re-fetch current context if needed."
+        if names_refetch_tool or not lines
+        else "Re-resolve mentions via get_mention_context if needed."
+    )
+    lines = [
+        (
+            f'<replay_enrichment_omitted reason="stale_history" '
+            f'user_turns_after="{user_turns_after}" '
+            f'ttl_user_turns="{_history_replay_enrichment_ttl_user_turns()}">'
+        ),
+        f"Historical retrieval/reminder payloads for this user turn were omitted from replay. {directive}",
+        *lines,
+        "</replay_enrichment_omitted>",
+    ]
+    return wrap_turn_context("\n".join(lines))
+
+
+def _decay_replayed_user_enrichment(
+    raw_content: Any,
+    enrichment_data: dict[str, Any],
+    *,
+    user_turns_after: int,
+) -> Any:
+    stub = _summarize_replayed_enrichment_omission(
+        enrichment_data,
+        user_turns_after=user_turns_after,
+    )
+    if isinstance(raw_content, list):
+        # Multipart content is the raw user message. Keep it intact and append
+        # the omission stub as a text part so vision/file parts remain visible
+        # while stale enrichment payloads stay dropped.
+        return [*raw_content, {"type": "text", "text": stub}]
+    body = "" if raw_content is None else str(raw_content)
+    return f"{body.rstrip()}\n\n{stub}" if body.strip() else stub
 
 
 # ---------------------------------------------------------------------------
@@ -138,6 +407,7 @@ async def rebuild(
     parent_call_id: str | None = None,
     min_seq: int | None = None,
     user_timezone: str | None = None,
+    conversation: Any | None = None,
 ) -> list[dict[str, Any]]:
     """Rebuild LLM-compatible conversation history from conversation_parts.
 
@@ -159,56 +429,68 @@ async def rebuild(
     redundant DB queries when no new parts have been appended.
     """
     use_cache = parent_call_id is None and min_seq is None
-    initial_replay_version = await _get_conversation_replay_version(conversation_id) if use_cache else None
+    initial_structural_version = _conversation_structural_version(conversation) if use_cache else None
+    if use_cache and initial_structural_version is None:
+        initial_structural_version = await _get_conversation_structural_version(conversation_id)
     # The cache is only consulted (read AND written) when we hold a concrete
-    # replay_version to key freshness against — mirroring the sub-agent path.
-    # A None version (DB error swallowed in ``_get_conversation_replay_version``
-    # or a missing column) means we cannot tell whether a cached snapshot still
-    # reflects the active rows, so force the full active-rows re-query and never
-    # write an unversioned entry that would poison the cache.
-    cache_versioned = use_cache and initial_replay_version is not None
+    # structural_version to key freshness against. A None version (DB error
+    # swallowed in ``_get_conversation_structural_version`` or a missing column)
+    # means we cannot tell whether a cached snapshot still reflects the active
+    # rows, so force the full active-rows re-query and never write an unversioned
+    # entry that would poison the cache.
+    cache_versioned = use_cache and initial_structural_version is not None
 
+    cached_history: list[Any] | None = None
+    cached_max_seq: int | None = None
     if cache_versioned:
-        cache_key = _cache_key(conversation_id, user_timezone)
+        cache_key = _cache_key(conversation_id)
         snapshot = await _history_cache.get(cache_key)
         if isinstance(snapshot, dict) and snapshot.get("schema_version") != _HISTORY_CACHE_SCHEMA_VERSION:
             await _history_cache.delete(cache_key)
             snapshot = None
-        if isinstance(snapshot, dict) and snapshot.get("replay_version") == initial_replay_version:
-            cached_history = snapshot.get("history")
-            if isinstance(cached_history, list):
-                # Every conversation_part write bumps ``replay_version``, so a
-                # matching version guarantees the cached history still reflects
-                # the active rows. Each cached message already carries its
-                # source part seq under ``_seq``. Return a fresh list container
-                # so caller mutations (append, insert) don't leak into the
-                # cached snapshot.
-                return list(cached_history)
+        if isinstance(snapshot, dict) and snapshot.get("structural_version") == initial_structural_version:
+            snapshot_history = snapshot.get("history")
+            snapshot_max_seq = snapshot.get("max_seq")
+            if isinstance(snapshot_history, list) and isinstance(snapshot_max_seq, int):
+                cached_history = snapshot_history
+                cached_max_seq = snapshot_max_seq
 
-    # Full rebuild (cache miss, expired, malformed, or version changed)
+    # Full rebuild (cache miss, expired, malformed, or structure changed), or
+    # delta rebuild (same structure, ordinary appends only).
     all_parts = await ConversationService.get_conversation_parts(
         conversation_id,
         limit=None,
-        min_seq=min_seq,
+        min_seq=cached_max_seq if cached_history else min_seq,
     )
+    if cached_history is not None and _delta_window_splits_compare_group(all_parts):
+        # One compare group has to be resolved by a single pass over every
+        # variant, and this window can only see the later ones — abandon the
+        # snapshot and rebuild from all active rows.
+        logger.debug(f"history cache: compare variants span the delta window for {conversation_id}; full rebuild")
+        all_parts = await ConversationService.get_conversation_parts(conversation_id, limit=None, min_seq=min_seq)
+        cached_history = None
+        cached_max_seq = None
     if not all_parts:
-        return []
+        return list(cached_history) if cached_history is not None else []
 
     rebuilder = _HistoryRebuilder(conversation_id, parent_call_id, all_parts, user_timezone=user_timezone)
-    history = await asyncio.to_thread(rebuilder.run)
+    rebuilt_history = await asyncio.to_thread(rebuilder.run)
+    history = [*cached_history, *rebuilt_history] if cached_history is not None else rebuilt_history
+    max_seq = _max_known_seq(cached_max_seq, _max_seq_from_parts(all_parts), _max_seq_from_messages(history))
 
     if cache_versioned and history:
-        # Reuse the replay_version read at the top of the rebuild instead of a
+        # Reuse the structural_version read at the top of the rebuild instead of a
         # second point read. A concurrent part append during the rebuild bumps
-        # the version, so the next reader's own initial read won't match this
-        # cached version and falls back to a full rebuild — the read-time
-        # comparison above already protects against serving a stale snapshot.
+        # append_seq but leaves structural_version unchanged; the next reader
+        # delta-fetches from this snapshot's max_seq. A concurrent structural
+        # mutation keys a different version and forces a full rebuild.
         # Each message carries its source part seq under ``_seq``.
-        cache_key = _cache_key(conversation_id, user_timezone)
+        cache_key = _cache_key(conversation_id)
         snapshot = {
             "schema_version": _HISTORY_CACHE_SCHEMA_VERSION,
             "history": list(history),
-            "replay_version": initial_replay_version,
+            "structural_version": initial_structural_version,
+            "max_seq": max_seq,
         }
         _history_cache.set_local(cache_key, snapshot)
         fire_and_forget(
@@ -219,16 +501,22 @@ async def rebuild(
     return history
 
 
-async def _get_conversation_replay_version(conversation_id: str) -> int | None:
+def _conversation_structural_version(conversation: Any | None) -> int | None:
+    if conversation is None:
+        return None
+    value = getattr(conversation, "structural_version", None)
+    return value if isinstance(value, int) else None
+
+
+async def _get_conversation_structural_version(conversation_id: str) -> int | None:
     try:
         conversation = await ConversationService.get_conversation(conversation_id)
     except Exception as exc:  # noqa: BLE001 — cache freshness should not break replay fallback
-        logger.debug(f"history cache: replay_version lookup failed for {conversation_id}: {exc}")
+        logger.debug(f"history cache: structural_version lookup failed for {conversation_id}: {exc}")
         return None
     if conversation is None:
         return None
-    value = getattr(conversation, "replay_version", None)
-    return value if isinstance(value, int) else None
+    return _conversation_structural_version(conversation)
 
 
 async def get_sub_agent_scoped_history_cached(
@@ -236,7 +524,7 @@ async def get_sub_agent_scoped_history_cached(
     tool_name: str,
     before_seq: int,
 ) -> list[dict[str, Any]]:
-    """Return rebuilt sub-agent history using a replay-version-keyed cache.
+    """Return rebuilt sub-agent history using a structural-version-keyed cache.
 
     Each message carries its source part seq under the reserved ``_seq`` key;
     strip it before sending to an LLM (see ``strip_seq_keys``).
@@ -245,43 +533,51 @@ async def get_sub_agent_scoped_history_cached(
     shared cache payloads. Treat message dictionaries as immutable; replace list
     entries when pruning/evicting instead of mutating nested values.
     """
-    initial_replay_version = await _get_conversation_replay_version(conversation_id)
+    initial_structural_version = await _get_conversation_structural_version(conversation_id)
 
-    if initial_replay_version is not None:
-        cache_key = _sub_agent_history_cache_key(conversation_id, tool_name, initial_replay_version, before_seq)
+    cached_history: list[Any] | None = None
+    cached_max_seq: int | None = None
+    if initial_structural_version is not None:
+        cache_key = _sub_agent_history_cache_key(conversation_id, tool_name, initial_structural_version)
         snapshot = await _sub_agent_history_cache.get(cache_key)
         if isinstance(snapshot, dict) and snapshot.get("schema_version") != _SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION:
             await _sub_agent_history_cache.delete(cache_key)
             snapshot = None
         if isinstance(snapshot, dict):
-            cached_history = snapshot.get("history")
-            cached_replay_version = snapshot.get("replay_version")
-            if cached_replay_version == initial_replay_version and isinstance(cached_history, list):
-                return list(cached_history)
+            snapshot_history = snapshot.get("history")
+            snapshot_max_seq = snapshot.get("max_seq")
+            if isinstance(snapshot_history, list) and isinstance(snapshot_max_seq, int):
+                cached_history = snapshot_history
+                cached_max_seq = snapshot_max_seq
 
     parts = await ConversationService.get_sub_agent_history(
         conversation_id=conversation_id,
         tool_name=tool_name,
         before_seq=before_seq,
+        min_seq=cached_max_seq,
     )
-    history = await asyncio.to_thread(build_sub_agent_scoped_history, parts) if parts else []
+    if not parts:
+        return _filter_history_before_seq(cached_history, before_seq) if cached_history is not None else []
 
-    if initial_replay_version is not None:
-        # Reuse the replay_version read at the top instead of a second point
-        # read. The cache key embeds the replay_version, so a concurrent part
-        # append during the rebuild bumps the version and the next reader's own
-        # initial read keys a different entry — it misses this snapshot and
-        # falls back to a full rebuild rather than serving a stale one. Each
-        # message carries its source part seq under ``_seq``.
-        cache_key = _sub_agent_history_cache_key(conversation_id, tool_name, initial_replay_version, before_seq)
+    rebuilt_history = await asyncio.to_thread(build_sub_agent_scoped_history, parts)
+    history = [*cached_history, *rebuilt_history] if cached_history is not None else rebuilt_history
+
+    if initial_structural_version is not None:
+        # Reuse the structural_version read at the top instead of a second point
+        # read. Ordinary appends to this scoped history are discovered via
+        # min_seq=max_seq on the next read; structural mutations key a different
+        # entry and force a full scoped rebuild.
+        cache_key = _sub_agent_history_cache_key(conversation_id, tool_name, initial_structural_version)
+        max_seq = _max_known_seq(cached_max_seq, _max_seq_from_parts(parts), _max_seq_from_messages(history))
         payload: dict[str, Any] = {
             "schema_version": _SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION,
-            "replay_version": initial_replay_version,
+            "structural_version": initial_structural_version,
+            "max_seq": max_seq,
             "history": list(history),
         }
         await _sub_agent_history_cache.set(cache_key, payload)
 
-    return history
+    return _filter_history_before_seq(history, before_seq)
 
 
 # ---------------------------------------------------------------------------
@@ -338,6 +634,112 @@ def _is_reasoning_segment(part: Any) -> bool:
     return getattr(part, "part_type", None) == AGENT_REASONING_PART_TYPE
 
 
+def _system_event_inner_block_name(content: str) -> str | None:
+    match = _SYSTEM_EVENT_INNER_BLOCK_RE.match(content)
+    if match is None:
+        return None
+    return match.group(1)
+
+
+def _is_history_hidden_system_event_part(part: Any) -> bool:
+    if getattr(part, "part_type", None) not in SYSTEM_EVENT_PART_TYPES:
+        return False
+
+    metadata = getattr(part, "extra_metadata", None)
+    if not isinstance(metadata, dict):
+        return False
+    if metadata.get("show_in_history") is False:
+        return True
+    if metadata.get("show_in_timeline") is not False:
+        return False
+
+    content = getattr(part, "content", None)
+    if not isinstance(content, str):
+        return False
+
+    inner_block_name = _system_event_inner_block_name(content)
+    if inner_block_name in _HIDDEN_COMPACTION_EVENT_BLOCKS:
+        return True
+
+    if metadata.get("trigger_type") == "history_compaction":
+        logger.warning(
+            "Hidden history compaction system event has unknown block name; replaying to LLM history",
+            data={
+                "part_id": getattr(part, "id", None),
+                "part_type": getattr(part, "part_type", None),
+                "inner_block_name": inner_block_name,
+            },
+        )
+    return False
+
+
+def drop_superseded_compare_variants(parts: list[Any]) -> list[Any]:
+    """Keep at most one compare variant per group in LLM history.
+
+    Compare variants are alternative answers to ONE user turn, each its own root
+    execution. Every active ``agent_text`` row becomes an assistant message, so
+    an unresolved group would put N consecutive assistant messages into the
+    model's context for a single user turn — malformed history that some
+    providers reject outright, and that at best teaches the model it answers
+    more than once per turn.
+
+    The UI deliberately keeps every variant visible until the user selects one
+    (selection soft-replaces the losers), so this filter is what lets those two
+    requirements coexist. The lowest variant index wins: variant 0 owns the
+    turn's root_call_id, so it is the one every other subsystem already points
+    at. Once the user selects, the discarded rows are ``replaced_at`` and never
+    reach this function at all.
+    """
+    variant_roots_by_group: dict[str, str] = {}
+    for part in parts:
+        root_call_id = getattr(part, "root_call_id", None)
+        split = split_compare_variant_root_call_id(root_call_id)
+        group = split[0] if split else root_call_id
+        if not isinstance(group, str) or not group:
+            continue
+        incumbent = variant_roots_by_group.get(group)
+        if incumbent is None or compare_variant_index(root_call_id) < compare_variant_index(incumbent):
+            variant_roots_by_group[group] = root_call_id
+
+    def _keeps(part: Any) -> bool:
+        root_call_id = getattr(part, "root_call_id", None)
+        split = split_compare_variant_root_call_id(root_call_id)
+        if split is None:
+            return True
+        return variant_roots_by_group.get(split[0]) == root_call_id
+
+    return [part for part in parts if _keeps(part)]
+
+
+def _delta_window_splits_compare_group(parts: list[Any]) -> bool:
+    """Report whether this delta window holds variants it cannot resolve alone.
+
+    ``drop_superseded_compare_variants`` picks a winner out of the parts handed
+    to it. A delta window is only the rows newer than the cached snapshot, so a
+    group whose winner already landed in that snapshot gets resolved a second
+    time here: the window's own lowest variant survives and is appended after
+    the message the snapshot kept — the two consecutive assistant messages per
+    user turn that filter exists to prevent.
+
+    Variants reserve their seq blocks in index order, so a group's earlier
+    variants always sit below the window. A variant handle whose group base has
+    no rows in the window therefore means the rest of the group is behind the
+    snapshot cursor, and only a rebuild over all active rows can weigh every
+    variant at once.
+    """
+    variant_groups: set[str] = set()
+    root_call_ids: set[str] = set()
+    for part in parts:
+        root_call_id = getattr(part, "root_call_id", None)
+        if not isinstance(root_call_id, str) or not root_call_id:
+            continue
+        root_call_ids.add(root_call_id)
+        split = split_compare_variant_root_call_id(root_call_id)
+        if split is not None:
+            variant_groups.add(split[0])
+    return not variant_groups.issubset(root_call_ids)
+
+
 @dataclass
 class _TextSegment:
     """One ``agent_text`` row's contribution to the rebuilt history.
@@ -368,18 +770,15 @@ class _HistoryRebuilder:
         *,
         user_timezone: str | None = None,
     ):
+        del user_timezone  # Historical replay anchors are UTC-only and cache-independent of viewer timezone.
         self._conversation_id = conversation_id
         self._parent_call_id = parent_call_id
-        # Used to localize the per-user-turn datetime reminder. Left unset
-        # by sub-agent / replay paths that rebuild without a request
-        # context — those fall back to UTC-only, which is still correct
-        # for the LLM's temporal reasoning.
-        self._user_timezone = user_timezone
 
         self._history: list[dict[str, Any]] = []
 
         # Populated during _scope_parts
         self._scoped_parts: list[Any] = []
+        self._user_turns_after_by_part_identity: dict[tuple[str, Any], int] = {}
 
         # Populated during _index_request_response_pairs
         self._request_parts_by_call_id: dict[str, Any] = {}
@@ -387,15 +786,22 @@ class _HistoryRebuilder:
 
         # Pre-process
         self._scope_parts(all_parts)
+        self._index_real_user_turn_ages()
 
     # -- Stage 1: scope -------------------------------------------------------
 
     def _scope_parts(self, all_parts: list[Any]) -> None:
         """Separate root parts and build children index, then scope to the
         requested parent_call_id."""
+        # Hidden compaction context is UI/metadata-only in every rebuilt
+        # history scope; the visible compaction event remains replayable.
+        filtered_parts = drop_superseded_compare_variants(
+            [p for p in all_parts if not _is_history_hidden_system_event_part(p)]
+        )
+
         root_parts: list[Any] = []
         children_by_parent: dict[str, list[Any]] = {}
-        for p in all_parts:
+        for p in filtered_parts:
             if p.parent_call_id is None:
                 root_parts.append(p)
             else:
@@ -409,7 +815,7 @@ class _HistoryRebuilder:
                 if getattr(p, "part_type", None) in AGENT_TRANSCRIPT_PART_TYPES and p.call_id
             }
             execution_anchor_call_ids = set(root_agent_call_ids)
-            for p in all_parts:
+            for p in filtered_parts:
                 if (
                     p.parent_call_id
                     and p.root_call_id == p.parent_call_id
@@ -436,6 +842,15 @@ class _HistoryRebuilder:
             scoped = _chronological_sort(children_by_parent.get(self._parent_call_id, []))
 
         self._scoped_parts = scoped
+
+    def _index_real_user_turn_ages(self) -> None:
+        running = 0
+        for part in reversed(self._scoped_parts):
+            if not _is_real_user_part(part):
+                continue
+            part_age_key = _part_age_key(part)
+            self._user_turns_after_by_part_identity[part_age_key] = running
+            running += 1
 
     # -- Stage 2: index request/response pairs --------------------------------
 
@@ -777,8 +1192,13 @@ class _HistoryRebuilder:
         self._history.append(message)
 
     def _append_user_message(self, part: Any) -> None:
+        enrichment_data = part.enrichment_data if isinstance(part.enrichment_data, dict) else {}
+        has_persisted_turn_input = TURN_INPUT_ENRICHMENT_KEY in enrichment_data
+        is_real_user_part = _is_real_user_part(part)
+        user_turns_after = (
+            self._user_turns_after_by_part_identity.get(_part_age_key(part), 0) if is_real_user_part else 0
+        )
         try:
-            enrichment_data = part.enrichment_data if isinstance(part.enrichment_data, dict) else {}
             replay_content = extract_turn_input_content(enrichment_data.get(TURN_INPUT_ENRICHMENT_KEY))
         except (ValueError, TypeError, KeyError):
             logger.warning(
@@ -786,11 +1206,23 @@ class _HistoryRebuilder:
                 data={"conversation_id": self._conversation_id, "part_id": getattr(part, "part_id", "?")},
             )
             replay_content = None
-        user_content = replay_content if replay_content is not None else (part.content or "")
-        user_content = _wrap_with_datetime_reminder(
+        if (
+            has_persisted_turn_input
+            and is_real_user_part
+            # ``user_turns_after`` counts strictly newer real user turns. A
+            # TTL of 3 keeps ages 0, 1, and 2; age 3 and older are stale.
+            and user_turns_after > (_history_replay_enrichment_ttl_user_turns() - 1)
+        ):
+            user_content = _decay_replayed_user_enrichment(
+                part.content,
+                enrichment_data,
+                user_turns_after=user_turns_after,
+            )
+        else:
+            user_content = replay_content if replay_content is not None else (part.content or "")
+        user_content = wrap_user_content_with_sent_at_anchor(
             user_content,
             getattr(part, "started_at", None),
-            user_tz=self._user_timezone,
         )
         message: dict[str, Any] = {"role": MessageRole.USER, "content": user_content}
         # Parent-agent continuation injections replay as user-role rows but are
@@ -833,7 +1265,7 @@ class _HistoryRebuilder:
                 "type": "function",
                 "function": {
                     "name": tp.tool_name or "",
-                    "arguments": json.dumps(tp.input_data) if tp.input_data else "{}",
+                    "arguments": json.dumps(tp.input_data, ensure_ascii=False) if tp.input_data else "{}",
                 },
             }
             thought_signature = _thought_signature_from_part(tp)
@@ -855,26 +1287,30 @@ class _HistoryRebuilder:
         extra = source.extra_metadata if isinstance(source.extra_metadata, dict) else {}
         cached = extra.get("cached_tool_result")
         if isinstance(cached, dict) and cached:
-            return tool_result_to_json_string(
-                llm_facing_result(cached, source.tool_name),
+            return _tool_result_to_json_string_with_retrieval_source(
+                cached,
+                source_part=source,
                 tool_name=source.tool_name,
                 tool_call_id=tp.call_id,
-                include_retrieval_hint=True,
             )
 
+        if _is_completed_without_output_marker(source.output_data, source.tool_name):
+            return _completed_without_output_content(source.tool_name, tp.call_id)
         if source.output_data is not None:
-            return tool_result_to_json_string(
-                llm_facing_result(source.output_data, source.tool_name),
+            return _tool_result_to_json_string_with_retrieval_source(
+                _llm_visible_execution_output(source.output_data),
+                source_part=source,
                 tool_name=source.tool_name,
                 tool_call_id=tp.call_id,
-                include_retrieval_hint=True,
+                error_result=source.status == "failed",
             )
         if source.error_info:
-            return tool_result_to_json_string(
+            return _tool_result_to_json_string_with_retrieval_source(
                 source.error_info,
+                source_part=source,
                 tool_name=source.tool_name,
                 tool_call_id=tp.call_id,
-                include_retrieval_hint=True,
+                error_result=True,
             )
         if source.status in {"running", "queued"} and response_part is None:
             return json.dumps({"status": source.status, "mode": "non_blocking", "tool_call_id": tp.call_id})
@@ -882,6 +1318,8 @@ class _HistoryRebuilder:
             return json.dumps({"status": "cancelled", "tool_call_id": tp.call_id})
         if source.status == "failed":
             return "Tool call failed"
+        if source.status == "completed" and source.output_data is None:
+            return _completed_without_output_content(source.tool_name, tp.call_id)
         # No response row and no recognized terminal/non-blocking status: the
         # run was interrupted (cancellation, crash, abort) before the result
         # was persisted. Use the same informative placeholder as the sub-agent
@@ -965,12 +1403,37 @@ class _HistoryRebuilder:
 # ---------------------------------------------------------------------------
 
 
-# Placeholder content for a ``tool`` message whose ``tool_response`` row is
-# missing (the run was interrupted — cancellation, crash, abort — before the
-# result was persisted). The chat-completion contract requires every
-# ``tool_calls`` entry to be followed by a matching ``tool`` message, so both
-# scopes synthesize this rather than leave the turn unpaired.
+# Placeholder content for a ``tool`` message whose persisted request has no
+# terminal completion/result evidence (cancellation, crash, abort). The
+# chat-completion contract requires every ``tool_calls`` entry to be followed by
+# a matching ``tool`` message, so both scopes synthesize this rather than leave
+# the turn unpaired.
 _INTERRUPTED_TOOL_PLACEHOLDER = "Tool execution was interrupted before completion."
+
+
+def _completed_without_output_content(tool_name: str | None, tool_call_id: str | None) -> str:
+    return tool_result_to_json_string(
+        completed_without_output_tool_result(tool_name),
+        tool_name=tool_name,
+        tool_call_id=tool_call_id,
+        include_retrieval_hint=True,
+    )
+
+
+def _is_completed_without_output_marker(output_data: Any, tool_name: str | None) -> bool:
+    return isinstance(output_data, dict) and output_data == completed_without_output_tool_result(tool_name)
+
+
+def _llm_visible_execution_output(output_data: Any) -> Any:
+    """Decode the executor's exact scalar persistence envelope for replay."""
+    if (
+        isinstance(output_data, dict)
+        and set(output_data) == {"result", "type"}
+        and output_data.get("type") in {"string", "other"}
+        and isinstance(output_data.get("result"), str)
+    ):
+        return output_data["result"]
+    return output_data
 
 
 def _dedupe_tool_request_parts(tool_parts: list[Any]) -> list[Any]:
@@ -1092,11 +1555,21 @@ def tool_call_from_request_part(part: Any) -> dict[str, Any] | None:
     if not call_id:
         return None
     tool_name = part.tool_name or ""
-    arguments = part.input_data if isinstance(part.input_data, dict) else {}
-    try:
-        arguments_json = json.dumps(arguments)
-    except (TypeError, ValueError):
-        arguments_json = "{}"
+    input_data = part.input_data
+    if isinstance(input_data, dict):
+        arguments = input_data
+    else:
+        logger.warning(
+            "Coercing non-dict tool_request input_data to empty arguments during history rebuild",
+            event="history_rebuild.tool_request_input_data_not_dict",
+            data={
+                "call_id": call_id,
+                "tool_name": tool_name,
+                "input_data_type": type(input_data).__name__,
+            },
+        )
+        arguments = {}
+    arguments_json = json.dumps(arguments, ensure_ascii=False)
     tool_call: dict[str, Any] = {
         "id": call_id,
         "type": "function",
@@ -1115,23 +1588,29 @@ def format_tool_response_content(part: Any) -> str:
     """Serialize a persisted tool_response part's output into a tool-message content string.
 
     Routes through ``tool_result_to_json_string`` so the sub-agent rebuild
-    applies the same size-bounding and UI-only-field stripping the root rebuild
-    (``_build_tool_result``) and the live ``ToolExecutor.execute()`` path apply —
+    applies the same size-bounding as the root rebuild (``_build_tool_result``)
+    and the live ``ToolExecutor.execute()`` path —
     an oversized result must be truncated identically on rebuild and live.
     """
+    if _is_completed_without_output_marker(part.output_data, part.tool_name) or (
+        part.status == "completed" and part.output_data is None
+    ):
+        return _completed_without_output_content(part.tool_name, part.call_id)
     if part.output_data is not None:
-        return tool_result_to_json_string(
-            llm_facing_result(part.output_data, part.tool_name),
+        return _tool_result_to_json_string_with_retrieval_source(
+            _llm_visible_execution_output(part.output_data),
+            source_part=part,
             tool_name=part.tool_name,
             tool_call_id=part.call_id,
-            include_retrieval_hint=True,
+            error_result=part.status == "failed",
         )
     if part.error_info is not None:
-        return tool_result_to_json_string(
+        return _tool_result_to_json_string_with_retrieval_source(
             part.error_info,
+            source_part=part,
             tool_name=part.tool_name,
             tool_call_id=part.call_id,
-            include_retrieval_hint=True,
+            error_result=True,
         )
     return part.content or ""
 
@@ -1236,6 +1715,11 @@ def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, An
             else (pending_tool_calls[0][1] if pending_tool_calls else None)
         )
         history.append(_stamp(assistant_msg, assistant_seq))
+        request_parts_by_call_id: dict[str, Any] = {}
+        for request_part in pending_tool_parts:
+            request_call_id = getattr(request_part, "call_id", None)
+            if isinstance(request_call_id, str) and request_call_id not in request_parts_by_call_id:
+                request_parts_by_call_id[request_call_id] = request_part
         for tool_call, request_seq in pending_tool_calls:
             call_id = tool_call.get("id")
             response_candidates = responses_by_call_id.get(call_id) if call_id else None
@@ -1254,13 +1738,22 @@ def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, An
                     )
                 )
                 continue
+            request_part = request_parts_by_call_id.get(call_id) if isinstance(call_id, str) else None
+            content = (
+                _completed_without_output_content(
+                    getattr(request_part, "tool_name", None),
+                    call_id if isinstance(call_id, str) else None,
+                )
+                if getattr(request_part, "status", None) == "completed"
+                else _INTERRUPTED_TOOL_PLACEHOLDER
+            )
             history.append(
                 _stamp(
                     {
                         "role": "tool",
                         "tool_call_id": call_id,
                         "name": tool_call.get("function", {}).get("name", ""),
-                        "content": _INTERRUPTED_TOOL_PLACEHOLDER,
+                        "content": content,
                     },
                     request_seq,
                 )

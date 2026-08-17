@@ -9,7 +9,7 @@ import json
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 
 from app.endpoints.batch_helpers import submit_async_operation
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.batch.models import CompletionRequest, OperationItemModel, OperationJobResponse
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.file_parsers import parse_upload_file
@@ -46,7 +46,7 @@ async def submit_uploaded_batch_file(
     max_concurrent: int | None,
     webhook_url: str | None,
     webhook_secret: str | None,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
 ) -> OperationJobResponse:
     """Shared implementation for multipart batch uploads."""
     content_bytes = await file.read()
@@ -151,7 +151,7 @@ async def upload_file(
     max_concurrent: int | None = Form(default=None),
     webhook_url: str | None = Form(default=None),
     webhook_secret: str | None = Form(default=None),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> OperationJobResponse:
     """Upload a file for batch processing."""
     return await submit_uploaded_batch_file(

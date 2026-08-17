@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from app.endpoints.knowledge_bases import router
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 
 
 class DocumentFilterRequest(BaseModel):
@@ -87,7 +87,7 @@ class DocumentFilterResponse(BaseModel):
 async def filter_kb_documents(
     request: DocumentFilterRequest,
     id: str = Path(..., description="UUID of the knowledge base"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> DocumentFilterResponse:
     """
     Filter documents by metadata without semantic search.
@@ -193,7 +193,7 @@ async def filter_kb_documents(
 async def get_kb_metadata_schema(
     id: str = Path(..., description="UUID of the knowledge base"),
     sample_size: int = Query(100, ge=10, le=1000, description="Number of documents to sample for analysis"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
     """
     Analyze KB documents to discover available metadata fields and values.

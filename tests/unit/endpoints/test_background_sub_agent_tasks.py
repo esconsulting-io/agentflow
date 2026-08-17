@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -26,12 +27,12 @@ async def test_list_background_sub_agent_tasks_projects_durable_jobs(monkeypatch
                     "processed_items": 0,
                     "created_at": datetime(2026, 6, 20, 12, tzinfo=timezone.utc),
                     "started_at": datetime(2026, 6, 20, 12, 1, tzinfo=timezone.utc),
+                    "heartbeat_at": now,
                     "completed_at": None,
                     "error": None,
                     "metadata": {
                         "operation": "sub_agent_async",
                         "tenant_id": "tenant-a",
-                        "processing_lease_at": now.isoformat(),
                         "config": {
                             "agent_id": "agent-parent",
                             "conversation_id": "conv-123",
@@ -52,8 +53,8 @@ async def test_list_background_sub_agent_tasks_projects_durable_jobs(monkeypatch
 
     monkeypatch.setattr(batches, "list_jobs", _list_jobs)
 
-    async def _list_markers(*args, **kwargs):
-        return [
+    list_markers = AsyncMock(
+        return_value=[
             SimpleNamespace(
                 id="cm_approval",
                 kind="needs_approval",
@@ -68,14 +69,14 @@ async def test_list_background_sub_agent_tasks_projects_durable_jobs(monkeypatch
                 updated_at=datetime(2026, 6, 20, 12, 3, tzinfo=timezone.utc),
             )
         ]
-
-    monkeypatch.setattr(batches.ConversationService, "list_markers", _list_markers)
+    )
+    monkeypatch.setattr(batches.ConversationService, "list_markers_for_conversations", list_markers)
 
     response = await batches.list_background_sub_agent_tasks(
         conversation_id="conv-123",
         offset=0,
         limit=100,
-        current_user=SimpleNamespace(auth0_user_id="auth0|user", tenant_name="tenant-a"),
+        current_user=SimpleNamespace(user_id="auth0|user", tenant_name="tenant-a"),
     )
 
     assert captured["user_id"] == "auth0|user"
@@ -100,6 +101,157 @@ async def test_list_background_sub_agent_tasks_projects_durable_jobs(monkeypatch
     assert task.conversation_id == "conv-123"
     assert task.last_activity_at is not None
     assert task.stale is False
+    list_markers.assert_awaited_once_with(
+        ["conv-123"],
+        user_id="auth0|user",
+        state="active",
+        limit_per_conversation=200,
+    )
+
+
+async def test_list_background_sub_agent_tasks_bulk_loads_distinct_conversations_and_associates_jobs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime.now(timezone.utc)
+    shared_conversation_id = "conv-shared"
+    other_conversation_id = "conv-other"
+    missing_conversation_id = "conv-without-markers"
+    jobs = [
+        {
+            "id": "job-shared-approval",
+            "status": "processing",
+            "created_at": now,
+            "started_at": now,
+            "heartbeat_at": now,
+            "metadata": {
+                "config": {"conversation_id": shared_conversation_id},
+            },
+        },
+        {
+            "id": "job-shared-reply",
+            "status": "processing",
+            "created_at": now,
+            "started_at": now,
+            "heartbeat_at": now,
+            "metadata": {
+                "config": {"conversation_id": shared_conversation_id},
+            },
+        },
+        {
+            "id": "job-other",
+            "status": "processing",
+            "created_at": now,
+            "started_at": now,
+            "heartbeat_at": now,
+            "metadata": {
+                "config": {"conversation_id": other_conversation_id},
+            },
+        },
+        {
+            "id": "job-without-marker",
+            "status": "queued",
+            "created_at": now,
+            "started_at": None,
+            "metadata": {"config": {"conversation_id": missing_conversation_id}},
+        },
+    ]
+    monkeypatch.setattr(batches, "list_jobs", AsyncMock(return_value=(jobs, 9)))
+    list_markers = AsyncMock(
+        return_value=[
+            SimpleNamespace(
+                id="cm-reply-newer",
+                conversation_id=shared_conversation_id,
+                kind="needs_reply",
+                source_id="question-newer",
+                value={"job_id": "job-shared-approval"},
+                created_at=now,
+                updated_at=now,
+            ),
+            SimpleNamespace(
+                id="cm-approval",
+                conversation_id=shared_conversation_id,
+                kind="needs_approval",
+                source_id="approval",
+                value={"job_id": "job-shared-approval"},
+                created_at=now,
+                updated_at=now,
+            ),
+            SimpleNamespace(
+                id="cm-reply",
+                conversation_id=shared_conversation_id,
+                kind="needs_reply",
+                source_id="question",
+                value={"job_id": "job-shared-reply"},
+                created_at=now,
+                updated_at=now,
+            ),
+            SimpleNamespace(
+                id="cm-other",
+                conversation_id=other_conversation_id,
+                kind="needs_reply",
+                source_id="question-other",
+                value={"job_id": "job-other"},
+                created_at=now,
+                updated_at=now,
+            ),
+        ]
+    )
+    monkeypatch.setattr(batches.ConversationService, "list_markers_for_conversations", list_markers)
+
+    response = await batches.list_background_sub_agent_tasks(
+        conversation_id=None,
+        offset=2,
+        limit=4,
+        current_user=SimpleNamespace(user_id="auth0|viewer", tenant_name="tenant-a"),
+    )
+
+    list_markers.assert_awaited_once_with(
+        sorted([shared_conversation_id, other_conversation_id, missing_conversation_id]),
+        user_id="auth0|viewer",
+        state="active",
+        limit_per_conversation=200,
+    )
+    assert [task.status for task in response.tasks] == [
+        "waiting_for_approval",
+        "waiting_for_parent",
+        "waiting_for_parent",
+        "queued",
+    ]
+    assert response.tasks[0].blocked_on is not None
+    assert response.tasks[0].blocked_on.marker_id == "cm-approval"
+    assert response.tasks[3].blocked_on is None
+    assert response.total == 9
+    assert response.next_offset == 6
+
+
+async def test_list_background_sub_agent_tasks_survives_bulk_marker_read_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime.now(timezone.utc)
+    job = {
+        "id": "job-marker-read-failure",
+        "status": "processing",
+        "created_at": now,
+        "started_at": now,
+        "heartbeat_at": now,
+        "metadata": {
+            "config": {"conversation_id": "conv-marker-read-failure"},
+        },
+    }
+    monkeypatch.setattr(batches, "list_jobs", AsyncMock(return_value=([job], 1)))
+    list_markers = AsyncMock(side_effect=RuntimeError("marker store unavailable"))
+    monkeypatch.setattr(batches.ConversationService, "list_markers_for_conversations", list_markers)
+
+    response = await batches.list_background_sub_agent_tasks(
+        conversation_id=None,
+        offset=0,
+        limit=100,
+        current_user=SimpleNamespace(user_id="auth0|viewer", tenant_name="tenant-a"),
+    )
+
+    assert response.total == 1
+    assert response.tasks[0].status == "running"
+    assert response.tasks[0].blocked_on is None
 
 
 async def test_background_sub_agent_task_projection_marks_stale_processing_job() -> None:
@@ -110,11 +262,11 @@ async def test_background_sub_agent_task_projection_marks_stale_processing_job()
             "status": "processing",
             "created_at": datetime(2026, 6, 20, 12, tzinfo=timezone.utc),
             "started_at": datetime(2026, 6, 20, 12, 1, tzinfo=timezone.utc),
+            "heartbeat_at": datetime(2020, 1, 1, tzinfo=timezone.utc),
             "completed_at": None,
             "error": None,
             "metadata": {
                 "operation": "sub_agent_async",
-                "processing_lease_at": datetime(2020, 1, 1, tzinfo=timezone.utc).isoformat(),
                 "config": {
                     "conversation_id": "conv-123",
                     "tool_call_id": "call-123",
@@ -170,7 +322,7 @@ async def test_list_background_sub_agent_tasks_rejects_whitespace_conversation_i
             conversation_id=" conv-123",
             offset=0,
             limit=100,
-            current_user=SimpleNamespace(auth0_user_id="auth0|user", tenant_name="tenant-a"),
+            current_user=SimpleNamespace(user_id="auth0|user", tenant_name="tenant-a"),
         )
 
     assert getattr(exc_info.value, "status_code", None) == 400

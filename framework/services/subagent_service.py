@@ -1,28 +1,333 @@
-"""
-Sub-agent service for managing dynamic user-created sub-agents.
-"""
+"""Sub-agent relationships, configuration, and resource assignments."""
 
 from typing import Any
 import uuid
 
+import sqlalchemy as sa
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.settings import DEFAULT_MAX_REFLECTION_ATTEMPTS, DEFAULT_TOOL_LLM_CONFIG
+from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_REFLECTION_ATTEMPTS
+from framework.agents.agent_factory import AgentFactory
+from framework.agents.identity import is_main_agent
 from framework.database.agent_mapping import agent_model_to_config
 from framework.database.connection import get_database
-from framework.database.migration_models import Agent as AgentModel, AgentSubagents
-from framework.llm.model_registry import normalize_llm_config
+from framework.database.migration_models import (
+    Agent as AgentModel,
+    AgentSubagents,
+    ArtifactModel,
+    SkillModel,
+    ToolModel,
+)
+from framework.guardrails.seeding import seed_default_guardrails_for_agent
+from framework.llm.model_registry import (
+    apply_llm_config_update,
+    build_llm_config,
+    normalize_supported_model_id,
+    validate_json_schema_model_id,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
+from framework.models.enums import ExecutionType
+from framework.models.memory_policy import MemoryPolicy
+from framework.models.prompt_chips import PromptChip
 from framework.personalization import DEFAULT_SUB_AGENT_VERBOSITY
-from framework.services.knowledge_base_assignments import (
-    reconcile_agent_knowledge_bases,
-    validate_knowledge_base_ids,
+from framework.prompts.catalog import (
+    default_prompt_block_ids,
+    prompt_block_snapshots,
 )
+from framework.prompts.catalog_projection import build_agent_prompt_catalog
+from framework.prompts.db_blocks import prompt_block_data_to_dict
+from framework.prompts.errors import PromptBlockContractError
+from framework.services.agent_resource_tool_requirements import (
+    InvalidToolAssignmentsError,
+    expand_required_tool_ids,
+    resolve_agent_tool_snapshot,
+)
+from framework.services.execution_guard import acquire_locks, relationship_lock_key, relationship_lock_keys
+from framework.services.knowledge_base_assignments import validate_knowledge_base_ids
+from framework.services.prompt_config_service import (
+    get_prompt_config_service,
+    invalidate_prompt_block_caches,
+    require_prompt_cache_tenant_name,
+)
+from framework.tools.assignment import USER_ASSIGNMENT_SOURCE
 from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
+
+
+class InvalidPromptCompositionError(ValueError):
+    """A create-time prompt-block composition is malformed or references unknown blocks."""
+
+
+def _validate_reflection_model(model: object) -> str | None:
+    """Validate an optional reflection model before any persistence work."""
+    if model is None:
+        return None
+    normalized = normalize_supported_model_id(model, field_name="reflection model", allow_none=False)
+    return validate_json_schema_model_id(normalized)
+
+
+async def _apply_prompt_composition_in_session(
+    session: AsyncSession,
+    *,
+    agent_id: str,
+    agent_name: str,
+    actor_user_id: str,
+    block_ids: list[str],
+    block_mutations: list[dict[str, Any]],
+) -> set[str]:
+    """Persist and snapshot a customized composition inside agent creation."""
+    mutation_ids = {mutation["block_id"] for mutation in block_mutations}
+    unselected_ids = mutation_ids - set(block_ids)
+    if unselected_ids:
+        raise InvalidPromptCompositionError(
+            f"Created prompt blocks must be selected in block_ids: {sorted(unselected_ids)}"
+        )
+    prompt_config_service = await get_prompt_config_service()
+    try:
+        projected_config, projected_rows = await prompt_config_service.preview_tenant_prompt_state(
+            agent_id=agent_id,
+            agent_name=agent_name,
+            role=ExecutionType.SUB_AGENT,
+            block_ids=block_ids,
+            custom_instructions=None,
+            block_mutations=block_mutations,
+        )
+    except (ValueError, PromptBlockContractError) as exc:
+        raise InvalidPromptCompositionError(str(exc)) from exc
+    catalog = await build_agent_prompt_catalog(
+        agent_name,
+        owner_agent_id=agent_id,
+        role=ExecutionType.SUB_AGENT.value,
+        rows=projected_rows,
+    )
+    selected_block_ids = projected_config["block_ids"]
+    try:
+        snapshot_blocks = prompt_block_snapshots(catalog, selected_block_ids)
+        db = await get_database()
+        await db.seed_agent_prompt_snapshot_in_session(
+            session,
+            agent_id=agent_id,
+            block_ids=selected_block_ids,
+            snapshot_blocks=snapshot_blocks,
+            actor_user_id=actor_user_id,
+            configuration_source="tenant_custom",
+        )
+    except (ValueError, PromptBlockContractError) as exc:
+        raise InvalidPromptCompositionError(str(exc)) from exc
+    return {block["block_id"] for block in snapshot_blocks}
+
+
+def _parse_catalog_resource_ids(raw_ids: list[str] | None, label: str) -> tuple[list[str], list[uuid.UUID]]:
+    if raw_ids is None:
+        return [], []
+    if not isinstance(raw_ids, list):
+        raise ValueError(f"{label.capitalize()} ids must be a list")
+    if not raw_ids:
+        return [], []
+
+    validated_ids: list[str] = []
+    seen: set[str] = set()
+    uuid_ids: list[uuid.UUID] = []
+    for raw_id in raw_ids:
+        if not isinstance(raw_id, str):
+            raise ValueError(f"{label.capitalize()} ids must be strings")
+        try:
+            parsed = uuid.UUID(raw_id)
+        except ValueError as exc:
+            raise ValueError(f"Invalid {label} id: {raw_id}") from exc
+
+        resource_id = str(parsed)
+        if raw_id != resource_id:
+            raise ValueError(f"{label.capitalize()} id must use canonical UUID form: {raw_id}")
+        if resource_id in seen:
+            raise ValueError(f"Duplicate {label} id: {resource_id}")
+        seen.add(resource_id)
+        validated_ids.append(resource_id)
+        uuid_ids.append(parsed)
+
+    return validated_ids, uuid_ids
+
+
+async def _validate_catalog_resource_ids(db: Any, raw_ids: list[str] | None, model: Any, label: str) -> list[str]:
+    """Validate exact, unique, active catalog UUIDs before assignment."""
+    validated_ids, uuid_ids = _parse_catalog_resource_ids(raw_ids, label)
+    if not validated_ids:
+        return []
+
+    async with db.async_session_factory() as session:
+        rows = await session.execute(
+            sa.select(model.id).where(
+                model.id.in_(uuid_ids),
+                model.is_active.is_(True),
+            )
+        )
+        existing = {str(resource_id) for resource_id in rows.scalars().all()}
+
+    missing = [resource_id for resource_id in validated_ids if resource_id not in existing]
+    if missing:
+        raise ValueError(f"{label.capitalize()} ids not found or inactive: {', '.join(missing)}")
+
+    return validated_ids
+
+
+async def validate_skill_ids(db: Any, skill_ids: list[str] | None) -> list[str]:
+    return await _validate_catalog_resource_ids(db, skill_ids, SkillModel, "skill")
+
+
+async def validate_guardrail_ids(
+    db: Any,
+    guardrail_ids: list[str],
+    *,
+    agent_id: str | None = None,
+) -> list[str]:
+    """Resolve guardrail selections to catalog UUIDs.
+
+    Hidden catalog rows may be retained only when the agent already has an
+    instance, which preserves agent-owned assignments after a global admin
+    disables a catalog guardrail. An empty list assigns none.
+    """
+    if len(guardrail_ids) != len(set(guardrail_ids)):
+        raise ValueError("Guardrail ids cannot contain duplicate values")
+    if not guardrail_ids:
+        return []
+    catalog = {row["slug"]: row for row in await db.list_active_db_guardrails()}
+    assigned = set(await db.get_guardrails(agent_id)) if agent_id is not None else set()
+    resolved: list[str] = []
+    for slug in guardrail_ids:
+        row = catalog.get(slug)
+        if row is None:
+            raise ValueError(f"Guardrail '{slug}' not found")
+        if not bool(row["available_in_catalog"]) and (agent_id is None or slug not in assigned):
+            raise ValueError(f"Guardrail '{slug}' is unavailable in the catalog and cannot be assigned to this agent")
+        resolved.append(str(row["id"]))
+    return resolved
+
+
+async def validate_artifact_ids(
+    db: Any,
+    artifact_ids: list[str] | None,
+    *,
+    agent_id: str | None = None,
+) -> list[str]:
+    """Validate available artifacts, retaining assigned unavailable artifacts on edits."""
+    validated_ids, uuid_ids = _parse_catalog_resource_ids(artifact_ids, "artifact")
+    if not validated_ids:
+        return []
+
+    async with db.async_session_factory() as session:
+        if agent_id is None:
+            rows = await session.execute(
+                select(ArtifactModel.id).where(
+                    ArtifactModel.id.in_(uuid_ids),
+                    ArtifactModel.is_active.is_(True),
+                    ArtifactModel.available.is_(True),
+                )
+            )
+        else:
+            rows = await session.execute(
+                text("""
+                    SELECT a.id::text
+                    FROM artifacts a
+                    WHERE a.id = ANY(CAST(:artifact_ids AS uuid[]))
+                      AND a.is_active = true
+                      AND (
+                          a.available = true
+                          OR EXISTS (
+                              SELECT 1 FROM agent_artifacts aa
+                              WHERE aa.agent_id = :agent_id
+                                AND aa.artifact_id = a.id
+                                AND aa.is_active = true
+                          )
+                      )
+                """),
+                {"artifact_ids": validated_ids, "agent_id": agent_id},
+            )
+        existing = {str(resource_id) for resource_id in rows.scalars().all()}
+
+    missing = [resource_id for resource_id in validated_ids if resource_id not in existing]
+    if missing:
+        raise ValueError(f"Artifact ids not found, inactive, or unavailable: {', '.join(missing)}")
+    return validated_ids
+
+
+async def validate_tool_ids(db: Any, tool_ids: list[str] | None, *, agent_id: str | None = None) -> list[str]:
+    """Validate exact, unique tool catalog IDs.
+
+    A tool id is accepted when it is an active catalog tool, or — when ``agent_id``
+    is given — when that agent already carries an assignment row for it. The latter
+    lets an assigned-but-catalog-disabled tool survive a hydrate -> save round-trip;
+    genuinely unknown or never-assigned inactive ids still fail loudly.
+    """
+    if tool_ids is None:
+        return []
+    if not tool_ids:
+        return []
+
+    parsed_ids: list[uuid.UUID] = []
+    seen: set[str] = set()
+    canonical_ids: list[str] = []
+    for index, tool_id in enumerate(tool_ids):
+        if not isinstance(tool_id, str):
+            raise InvalidToolAssignmentsError(f"tool_ids[{index}] must be a canonical UUID string")
+        try:
+            parsed = uuid.UUID(tool_id)
+        except ValueError as exc:
+            raise InvalidToolAssignmentsError(f"tool_ids[{index}] must be a canonical UUID string") from exc
+        canonical_id = str(parsed)
+        if tool_id != canonical_id:
+            raise InvalidToolAssignmentsError(f"tool_ids[{index}] must use canonical UUID form")
+        if canonical_id in seen:
+            raise InvalidToolAssignmentsError(f"Duplicate tool id at index {index}: {canonical_id}")
+        seen.add(canonical_id)
+        canonical_ids.append(canonical_id)
+        parsed_ids.append(parsed)
+
+    async with db.async_session_factory() as session:
+        if agent_id is None:
+            rows = await session.execute(select(ToolModel.id).where(ToolModel.id.in_(parsed_ids), ToolModel.is_active))
+            existing_ids = {str(tool_id) for tool_id in rows.scalars().all()}
+        else:
+            rows = await session.execute(
+                text("""
+                    SELECT t.id::text FROM tools t
+                    WHERE t.id = ANY(CAST(:tool_ids AS uuid[]))
+                      AND (
+                          t.is_active = true
+                          OR EXISTS (
+                              SELECT 1 FROM agent_tools at
+                              WHERE at.agent_id = :agent_id AND at.tool_id = t.id
+                          )
+                      )
+                """),
+                {"tool_ids": canonical_ids, "agent_id": agent_id},
+            )
+            existing_ids = set(rows.scalars().all())
+
+    missing = [tool_id for tool_id in canonical_ids if tool_id not in existing_ids]
+    if missing:
+        raise InvalidToolAssignmentsError(f"Tool ids not found or inactive: {', '.join(missing)}")
+    return canonical_ids
+
+
+def validate_tool_approval_overrides(
+    overrides: dict[str, bool] | None,
+) -> dict[str, bool] | None:
+    """Validate override identifiers and values before the assignment write."""
+    if overrides is None:
+        return None
+    for tool_id, require_approval in overrides.items():
+        try:
+            canonical_id = str(uuid.UUID(tool_id))
+        except ValueError as exc:
+            raise InvalidToolAssignmentsError("tool_approval_overrides keys must be canonical tool UUIDs") from exc
+        if tool_id != canonical_id:
+            raise InvalidToolAssignmentsError("tool_approval_overrides keys must use canonical UUID form")
+        if not isinstance(require_approval, bool):
+            raise InvalidToolAssignmentsError(f"tool_approval_overrides.{tool_id} must be a boolean")
+    return dict(overrides)
 
 
 class SubAgentService:
@@ -34,72 +339,111 @@ class SubAgentService:
         user_id: str,
         name: str,
         description: str,
-        system_prompt: str | None = None,
+        *,
+        tool_ids: list[str],
+        kb_ids: list[str],
+        skill_ids: list[str],
+        artifact_ids: list[str],
+        guardrail_ids: list[str],
+        label: str | None = None,
         llm_config: dict[str, Any] | None = None,
+        memory_policy: MemoryPolicy | None = None,
         icon: str | None = None,
         icon_type: str | None = None,
         icon_color: str | None = None,
         animation_type: str | None = None,
-        enable_planning: bool = False,
         enable_reflection: bool = False,
+        max_reflection_attempts: int = DEFAULT_MAX_REFLECTION_ATTEMPTS,
+        reflection_model: str | None = None,
+        reflection_criteria: str | None = None,
         require_approval: bool = False,
         voice: str = "default",
         style: str = "default",
         verbosity: str = DEFAULT_SUB_AGENT_VERBOSITY,
-        custom_instructions: str | None = None,
-        tool_assignments: list[str] | None = None,
-        knowledge_bases: list[str] | None = None,
+        prompt_chips: list[PromptChip] | None = None,
+        parent_ids: list[str] | None = None,
+        tool_approval_overrides: dict[str, bool] | None = None,
+        block_ids: list[str] | None = None,
+        block_mutations: list[dict[str, Any]] | None = None,
     ) -> AgentConfig:
         """Create a new user sub-agent (dynamic, stored in tenant's database)."""
+        reflection_model = _validate_reflection_model(reflection_model)
+        tenant_name = require_prompt_cache_tenant_name()
         db = await get_database()
         parent_agent = await db.get_agent(parent_agent_id)
         if not parent_agent:
             raise LookupError(f"Parent agent '{parent_agent_id}' not found")
 
-        normalized_name = (name or "").strip()
-        if not normalized_name:
+        if not name:
             raise ValueError("Sub-agent name is required")
+        if name != name.strip():
+            raise ValueError("Sub-agent name cannot include leading or trailing whitespace")
+        # Catalog targeting is name-based, so user agents cannot shadow code agents.
+        AgentFactory.ensure_implementations_registered()
+        if AgentFactory.is_registered(name):
+            raise ValueError(f"Sub-agent name {name!r} collides with a built-in agent; choose a different name")
+        if block_mutations is not None and block_ids is None:
+            raise InvalidPromptCompositionError("block_mutations require block_ids")
         if not isinstance(require_approval, bool):
             raise ValueError("require_approval must be a boolean")
 
         agent_id = str(uuid.uuid4())
         _created_at = utc_now_naive()
-        validated_kb_ids = await validate_knowledge_base_ids(db, knowledge_bases)
+        agent_label = label if label else None
+        selected_tool_ids = await validate_tool_ids(db, tool_ids)
+        validated_kb_ids = await validate_knowledge_base_ids(db, kb_ids)
+        validated_skill_ids = await validate_skill_ids(db, skill_ids)
+        validated_artifact_ids = await validate_artifact_ids(
+            db,
+            artifact_ids,
+        )
+        validated_guardrail_ids = await validate_guardrail_ids(db, guardrail_ids)
+        selected_tool_ids = await expand_required_tool_ids(
+            db,
+            tool_ids=selected_tool_ids,
+            kb_ids=validated_kb_ids,
+            skill_ids=validated_skill_ids,
+            artifact_ids=validated_artifact_ids,
+        )
+        validated_tool_approval_overrides = validate_tool_approval_overrides(tool_approval_overrides)
+        desired_parent_ids = parent_ids if parent_ids is not None else [parent_agent_id]
+        if parent_agent_id not in desired_parent_ids:
+            raise ValueError("parent_ids must include the parent agent from the request path")
 
         metadata = {
-            "tool_assignments": tool_assignments or [],
             "require_approval": require_approval,
             "ui_created": True,
             "created_via": "api",
-            "parent_agent_id": parent_agent_id,
         }
-        selected_tool_names = tool_assignments or []
+        if agent_label is not None:
+            metadata["label"] = agent_label
         if icon_color is not None:
             metadata["icon_color"] = icon_color
         if animation_type is not None:
             metadata["animation_type"] = animation_type
         agent_config = AgentConfig(
             id=agent_id,
-            name=normalized_name,
+            name=name,
+            label=agent_label,
             description=description,
-            icon=icon or "users",
+            icon=icon or "group",
             icon_type=icon_type or "heroicon",
             icon_color=icon_color,
             created_by_user_id=user_id,
             is_system_agent=False,
-            tool_count=len(tool_assignments) if tool_assignments else 0,
             sub_agent_count=0,
-            llm_config=normalize_llm_config(llm_config or {}, defaults=DEFAULT_TOOL_LLM_CONFIG),
-            system_prompt=system_prompt,
-            custom_instructions=custom_instructions,
+            llm_config=build_llm_config(llm_config or {}, defaults=DEFAULT_AGENT_LLM_CONFIG),
+            memory_policy=memory_policy if memory_policy is not None else MemoryPolicy(),
             additional_context=None,
             max_turns=10,
             voice=voice,
             style=style,
             verbosity=verbosity,
-            enable_planning=enable_planning,
+            prompt_chips=prompt_chips,
             enable_reflection=enable_reflection,
-            max_reflection_attempts=DEFAULT_MAX_REFLECTION_ATTEMPTS,
+            reflection_model=reflection_model,
+            reflection_criteria=reflection_criteria,
+            max_reflection_attempts=max_reflection_attempts,
             knowledge_bases=validated_kb_ids,
             max_conversation_messages=50,
             keep_messages=5,
@@ -108,28 +452,70 @@ class SubAgentService:
             updated_at=_created_at,
             is_active=True,
         )
-        created = await db.create_agent(agent_config)
-
-        try:
-            await SubAgentService._create_agent_relationship(parent_agent_id, agent_id)
-            await SubAgentService.sync_tool_assignment_rows(db, agent_id, selected_tool_names)
-
-            # Assign KBs using the junction table. Sequential (not asyncio.gather)
-            # so a mid-batch failure stops further writes instead of leaving an
-            # arbitrary subset committed with no clear retry boundary.
-            if validated_kb_ids:
-                await reconcile_agent_knowledge_bases(db, agent_id, validated_kb_ids)
-                logger.debug(f"Assigned {len(validated_kb_ids)} KB IDs to sub-agent '{name}'")
-        except Exception:
-            try:
-                await db.delete_agent(agent_id)
-            except Exception as cleanup_error:  # noqa: BLE001 - best-effort compensation
-                logger.error(
-                    f"Failed to clean up sub-agent '{agent_id}' after create failure: {cleanup_error}",
-                    exc_info=True,
+        prompt_snapshot = None
+        if block_ids is None:
+            prompt_catalog = await build_agent_prompt_catalog(
+                name,
+                owner_agent_id=agent_id,
+                role=ExecutionType.SUB_AGENT.value,
+                rows=[prompt_block_data_to_dict(row) for row in await db.list_prompt_blocks()],
+            )
+            block_ids = default_prompt_block_ids(prompt_catalog)
+            prompt_snapshot = prompt_block_snapshots(prompt_catalog, block_ids)
+        async with db.async_session_factory() as session:
+            validated_kb_ids = await validate_knowledge_base_ids(
+                db,
+                validated_kb_ids,
+                session=session,
+                lock_for_assignment=True,
+            )
+            await db.create_agent_in_session(session, agent_config)
+            await session.flush()
+            await SubAgentService._set_parent_agent_ids_in_session(session, agent_id, desired_parent_ids)
+            await db.replace_agent_assignments_in_session(
+                session,
+                agent_id,
+                tool_ids=selected_tool_ids,
+                kb_ids=validated_kb_ids,
+                skill_ids=validated_skill_ids,
+                artifact_ids=validated_artifact_ids,
+                artifact_assignment_source=USER_ASSIGNMENT_SOURCE,
+                tool_approval_overrides=validated_tool_approval_overrides,
+            )
+            # Seed the guardrail bindings on the SAME transaction (the flush above
+            # satisfies the agent_guardrails.agent_id FK in-tx). Enforcement resolves
+            # per-agent junction bindings at
+            # runtime, so a seeding failure must roll the agent back rather than
+            # persist an agent with the wrong guardrails — hence atomic with
+            # creation, committed once here.
+            await seed_default_guardrails_for_agent(
+                db,
+                agent_id,
+                session=session,
+                guardrail_ids=validated_guardrail_ids,
+            )
+            if prompt_snapshot is not None:
+                await db.seed_agent_prompt_snapshot_in_session(
+                    session,
+                    agent_id=agent_id,
+                    block_ids=block_ids,
+                    snapshot_blocks=prompt_snapshot,
+                    actor_user_id=user_id,
                 )
-            raise
+                invalidated_block_ids = {block["block_id"] for block in prompt_snapshot}
+            else:
+                invalidated_block_ids = await _apply_prompt_composition_in_session(
+                    session,
+                    agent_id=agent_id,
+                    agent_name=name,
+                    actor_user_id=user_id,
+                    block_ids=block_ids,
+                    block_mutations=block_mutations or [],
+                )
+            await session.commit()
+            created = agent_config
 
+        await invalidate_prompt_block_caches(invalidated_block_ids, tenant_name=tenant_name)
         logger.info(f"Created dynamic sub-agent '{name}' (ID: {agent_id})")
         return created
 
@@ -141,35 +527,104 @@ class SubAgentService:
     ) -> AgentConfig | None:
         """Update a sub-agent (database isolation ensures tenant ownership)."""
         db = await get_database()
-        if parent_agent_id is not None:
-            await SubAgentService.require_sub_agent(parent_agent_id, agent_id, include_disabled=True)
-
         agent = await db.get_agent(agent_id)
         if not agent:
             return None
-        if agent.is_system_agent:
-            raise PermissionError("Cannot edit system agents")
 
         updates = dict(updates)
+        if "reflection_model" in updates:
+            updates["reflection_model"] = _validate_reflection_model(updates["reflection_model"])
+        if parent_agent_id is not None:
+            parent_agent = await db.get_agent(parent_agent_id)
+            if parent_agent is None:
+                raise LookupError(f"Parent agent '{parent_agent_id}' not found")
+            relationship_exists = await SubAgentService.relationship_exists(
+                parent_agent_id,
+                agent_id,
+                include_disabled=True,
+            )
+            requested_parent_ids = updates.get("parent_ids")
+            attaching_route_parent = isinstance(requested_parent_ids, list) and parent_agent_id in requested_parent_ids
+            if not relationship_exists and not attaching_route_parent:
+                raise LookupError(f"Sub-agent '{agent_id}' is not assigned to parent agent '{parent_agent_id}'")
+
+        parent_update_requested = "parent_ids" in updates
+        new_parent_ids: list[str] = []
+        if parent_update_requested:
+            new_parent_ids = updates.pop("parent_ids")
+            if is_main_agent(agent):
+                raise PermissionError("Cannot change MainAgent parent assignments")
+
+        if agent.is_system_agent and updates.keys() - {
+            "enable_reflection",
+            "max_reflection_attempts",
+            "reflection_model",
+            "reflection_criteria",
+            "tool_ids",
+            "kb_ids",
+            "skill_ids",
+            "artifact_ids",
+            "guardrail_ids",
+            "tool_approval_overrides",
+        }:
+            raise PermissionError("Cannot edit system agent configuration")
+
         original_metadata = dict(agent.metadata or {})
-        kb_update_requested = "knowledge_bases" in updates
-        original_kb_ids: list[str] | None = None
+        kb_update_requested = "kb_ids" in updates
         new_kb_ids: list[str] = []
-
         if kb_update_requested:
-            original_kb_ids = await db.get_knowledge_bases(agent_id)
-            new_kb_ids = await validate_knowledge_base_ids(db, updates.pop("knowledge_bases") or [])
+            new_kb_ids = await validate_knowledge_base_ids(
+                db,
+                updates.pop("kb_ids"),
+                agent_id=agent_id,
+            )
 
-        tool_assignment_update_requested = "tool_assignments" in updates
-        original_tool_assignments: list[str] = []
-        new_tool_assignments: list[str] = []
-        if "tool_assignments" in updates:
-            current_metadata = dict(original_metadata)
-            original_tool_assignments = list(current_metadata.get("tool_assignments") or [])
-            new_tool_assignments = updates.pop("tool_assignments") or []
-            current_metadata["tool_assignments"] = new_tool_assignments
+        if "label" in updates:
+            current_metadata = dict(updates.get("metadata") or original_metadata)
+            label = updates.pop("label")
+            if not isinstance(label, str):
+                raise ValueError("label must be a string")
+            if label:
+                current_metadata["label"] = label
+            else:
+                current_metadata.pop("label", None)
             updates["metadata"] = current_metadata
-            updates["tool_count"] = len(current_metadata["tool_assignments"])
+
+        skill_update_requested = "skill_ids" in updates
+        new_skill_ids: list[str] = []
+        if skill_update_requested:
+            new_skill_ids = await validate_skill_ids(db, updates.pop("skill_ids"))
+
+        artifact_update_requested = "artifact_ids" in updates
+        new_artifact_ids: list[str] = []
+        if artifact_update_requested:
+            new_artifact_ids = await validate_artifact_ids(
+                db,
+                updates.pop("artifact_ids"),
+                agent_id=agent_id,
+            )
+
+        guardrail_update_requested = "guardrail_ids" in updates
+        new_guardrail_ids: list[str] = []
+        if guardrail_update_requested:
+            new_guardrail_ids = await validate_guardrail_ids(
+                db,
+                updates.pop("guardrail_ids"),
+                agent_id=agent_id,
+            )
+
+        tool_assignment_update_requested = "tool_ids" in updates
+        new_tool_ids: list[str] = []
+        if tool_assignment_update_requested:
+            new_tool_ids = await validate_tool_ids(db, updates.pop("tool_ids"), agent_id=agent_id) or []
+        raw_tool_approval_overrides = updates.pop("tool_approval_overrides", None)
+
+        resource_update_requested = (
+            kb_update_requested
+            or skill_update_requested
+            or artifact_update_requested
+            or tool_assignment_update_requested
+        )
 
         if "require_approval" in updates:
             current_metadata = dict(updates.get("metadata") or original_metadata)
@@ -184,10 +639,10 @@ class SubAgentService:
             if llm_config is None:
                 updates.pop("llm_config")
             else:
-                incoming_llm_config = normalize_llm_config(llm_config)
-                updates["llm_config"] = normalize_llm_config(
-                    {**agent.llm_config, **incoming_llm_config},
-                    defaults=DEFAULT_TOOL_LLM_CONFIG,
+                updates["llm_config"] = apply_llm_config_update(
+                    agent.llm_config,
+                    llm_config,
+                    defaults=DEFAULT_AGENT_LLM_CONFIG,
                 )
 
         if "icon_color" in updates or "animation_type" in updates:
@@ -198,73 +653,50 @@ class SubAgentService:
                 current_metadata["animation_type"] = updates.pop("animation_type")
             updates["metadata"] = current_metadata
 
-        updates["updated_at"] = utc_now_naive()
-        kb_reconciled = False
-        agent_updated = False
-        try:
-            # Handle knowledge_bases updates via junction table.
+        async with db.async_session_factory() as session:
             if kb_update_requested:
-                await reconcile_agent_knowledge_bases(db, agent_id, new_kb_ids)
-                kb_reconciled = True
-                logger.debug(f"Updated KB ID assignments for sub-agent '{agent_id}': {new_kb_ids}")
-
-            updated = await db.update_agent(agent_id, updates)
-            agent_updated = updated is not None
-            if updated is not None and tool_assignment_update_requested:
-                await SubAgentService.sync_tool_assignment_rows(
+                new_kb_ids = await validate_knowledge_base_ids(
                     db,
-                    agent_id,
-                    new_tool_assignments,
-                    previous_tool_names=original_tool_assignments,
+                    new_kb_ids,
+                    agent_id=agent_id,
+                    session=session,
+                    lock_for_assignment=True,
                 )
-        except Exception:
-            if kb_reconciled and original_kb_ids is not None:
-                try:
-                    await reconcile_agent_knowledge_bases(db, agent_id, original_kb_ids)
-                except Exception as cleanup_error:  # noqa: BLE001 - best-effort compensation
-                    logger.error(
-                        f"Failed to restore KB IDs for sub-agent '{agent_id}' after update failure: {cleanup_error}",
-                        exc_info=True,
-                    )
-            if tool_assignment_update_requested and agent_updated:
-                try:
-                    await db.update_agent(
-                        agent_id,
-                        {
-                            "metadata": original_metadata,
-                            "tool_count": len(original_tool_assignments),
-                            "updated_at": utc_now_naive(),
-                        },
-                    )
-                    await SubAgentService.sync_tool_assignment_rows(db, agent_id, original_tool_assignments)
-                except Exception as cleanup_error:  # noqa: BLE001 - best-effort compensation
-                    logger.error(
-                        f"Failed to restore tool assignments for sub-agent '{agent_id}' after update failure: "
-                        f"{cleanup_error}",
-                        exc_info=True,
-                    )
-            raise
+            if parent_update_requested:
+                await SubAgentService._set_parent_agent_ids_in_session(session, agent_id, new_parent_ids)
+            resolved_tool_ids: list[str] | None = None
+            preserve_existing_tool_sources = False
+            # Resolve the tool snapshot inside the write transaction, under the
+            # agent advisory lock, so a resource attach committed concurrently
+            # (its converged required tools) is observed instead of clobbered.
+            if resource_update_requested:
+                resolved_tool_ids, preserve_existing_tool_sources = await resolve_agent_tool_snapshot(
+                    session,
+                    agent_id,
+                    requested_tool_ids=new_tool_ids if tool_assignment_update_requested else None,
+                    requested_kb_ids=new_kb_ids if kb_update_requested else None,
+                    requested_skill_ids=new_skill_ids if skill_update_requested else None,
+                    requested_artifact_ids=new_artifact_ids if artifact_update_requested else None,
+                )
+            tool_approval_overrides = validate_tool_approval_overrides(raw_tool_approval_overrides)
+            updated = await db.update_agent_configuration_in_session(
+                session,
+                agent_id,
+                updates,
+                tool_ids=resolved_tool_ids,
+                kb_ids=new_kb_ids if kb_update_requested else None,
+                skill_ids=new_skill_ids if skill_update_requested else None,
+                artifact_ids=new_artifact_ids if artifact_update_requested else None,
+                guardrail_ids=new_guardrail_ids if guardrail_update_requested else None,
+                tool_approval_overrides=tool_approval_overrides,
+                preserve_existing_tool_sources=preserve_existing_tool_sources,
+            )
+            if updated is None:
+                raise LookupError(f"Sub-agent '{agent_id}' no longer exists")
+            await session.commit()
 
         logger.info(f"Updated sub-agent '{agent.name}' (ID: {agent_id})")
         return updated
-
-    @staticmethod
-    async def sync_tool_assignment_rows(
-        db: Any,
-        agent_id: str,
-        desired_tool_names: list[str],
-        *,
-        previous_tool_names: list[str] | None = None,
-    ) -> None:
-        desired_names = list(dict.fromkeys(desired_tool_names))
-        for tool_name in desired_names:
-            await db.assign_tool_to_agent(agent_id, tool_name)
-
-        desired_name_set = set(desired_names)
-        active_name_set = set(await db.get_agent_tool_names(agent_id))
-        previous_name_set = set(previous_tool_names or [])
-        for tool_name in sorted((active_name_set | previous_name_set) - desired_name_set):
-            await db.unassign_tool_from_agent(agent_id, tool_name)
 
     @staticmethod
     async def delete_sub_agent(agent_id: str, parent_agent_id: str | None = None) -> bool:
@@ -276,13 +708,27 @@ class SubAgentService:
         agent = await db.get_agent(agent_id)
         if not agent:
             return False
-        if agent.is_system_agent:
+        if is_main_agent(agent) or agent.is_system_agent:
             raise PermissionError("Cannot delete system agents")
 
-        success = await db.delete_agent(agent_id)
+        async with db.async_session_factory() as session:
+            await SubAgentService._acquire_graph_lock(session)
+            parent_result = await session.execute(
+                select(AgentSubagents.parent_id)
+                .where(
+                    AgentSubagents.child_id == agent_id,
+                    AgentSubagents.is_active.is_(True),
+                )
+                .order_by(AgentSubagents.parent_id)
+            )
+            parent_ids = [str(parent_id) for parent_id in parent_result.scalars().all()]
+            delete_result = await session.execute(sa.delete(AgentModel).where(AgentModel.id == agent_id))
+            success = bool(delete_result.rowcount)
+            if success:
+                for active_parent_id in parent_ids:
+                    await SubAgentService._write_parent_sub_agent_count(session, active_parent_id)
+            await session.commit()
         if success:
-            if parent_agent_id is not None:
-                await SubAgentService._refresh_parent_sub_agent_count(parent_agent_id)
             logger.info(f"Deleted sub-agent '{agent.name}' (ID: {agent_id})")
         return success
 
@@ -298,7 +744,10 @@ class SubAgentService:
             stmt = (
                 select(AgentModel, AgentSubagents.is_active)
                 .join(AgentModel, AgentModel.id == AgentSubagents.child_id)
-                .where(AgentSubagents.parent_id == parent_agent_id)
+                .where(
+                    AgentSubagents.parent_id == parent_agent_id,
+                    AgentModel.is_active.is_(True),
+                )
                 .order_by(AgentSubagents.created_at, AgentSubagents.child_id)
             )
             if not include_disabled:
@@ -380,14 +829,40 @@ class SubAgentService:
             return bool(row[0])
 
     @staticmethod
-    def _cycle_lock_key(parent_id: str, child_id: str) -> str:
-        """Order-independent advisory-lock key serializing both directions of a pair.
+    async def list_parent_agent_ids(child_id: str) -> list[str]:
+        """Return every active parent assigned to a child agent."""
+        parent_ids_by_child = await SubAgentService.list_active_parent_ids_by_child([child_id])
+        return parent_ids_by_child.get(child_id, [])
 
-        A->B and B->A hash to the same key so concurrent inserts of opposing
-        edges block each other and cannot both pass the cycle check.
-        """
-        low, high = sorted((parent_id, child_id))
-        return f"subagent-cycle:{low}:{high}"
+    @staticmethod
+    async def list_active_parent_ids_by_child(child_ids: list[str] | None = None) -> dict[str, list[str]]:
+        """Return the tenant's active parent assignments grouped by child."""
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            stmt = (
+                select(AgentSubagents.child_id, AgentSubagents.parent_id)
+                .where(AgentSubagents.is_active.is_(True))
+                .order_by(AgentSubagents.child_id, AgentSubagents.parent_id)
+            )
+            if child_ids is not None:
+                stmt = stmt.where(AgentSubagents.child_id.in_(child_ids))
+            result = await session.execute(stmt)
+            parent_ids_by_child: dict[str, list[str]] = {}
+            for child_id, parent_id in result.fetchall():
+                parent_ids_by_child.setdefault(str(child_id), []).append(str(parent_id))
+            return parent_ids_by_child
+
+    @staticmethod
+    def _cycle_lock_key() -> str:
+        """Tenant-local lock key serializing mutations of the relationship graph."""
+        return "subagent-relationship-graph"
+
+    @staticmethod
+    async def _acquire_graph_lock(session: AsyncSession) -> None:
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+            {"lock_key": SubAgentService._cycle_lock_key()},
+        )
 
     @staticmethod
     async def would_create_cycle(parent_id: str, child_id: str, session: AsyncSession | None = None) -> bool:
@@ -408,15 +883,25 @@ class SubAgentService:
 
     @staticmethod
     async def _cycle_via_session(session: AsyncSession, parent_id: str, child_id: str) -> bool:
-        result = await session.execute(text("SELECT parent_id, child_id FROM agent_subagents WHERE is_active = true"))
-        rows = result.fetchall()
+        children_by_parent = await SubAgentService._active_children_by_parent(session)
+        return SubAgentService._would_create_cycle_in_graph(parent_id, child_id, children_by_parent)
 
+    @staticmethod
+    async def _active_children_by_parent(session: AsyncSession) -> dict[str, set[str]]:
+        result = await session.execute(text("SELECT parent_id, child_id FROM agent_subagents WHERE is_active = true"))
         children_by_parent: dict[str, set[str]] = {}
-        for row in rows:
+        for row in result.fetchall():
             row_parent = str(row[0])
             row_child = str(row[1])
             children_by_parent.setdefault(row_parent, set()).add(row_child)
+        return children_by_parent
 
+    @staticmethod
+    def _would_create_cycle_in_graph(
+        parent_id: str,
+        child_id: str,
+        children_by_parent: dict[str, set[str]],
+    ) -> bool:
         to_visit = list(children_by_parent.get(child_id, set()))
         visited: set[str] = set()
         while to_visit:
@@ -431,54 +916,27 @@ class SubAgentService:
         return False
 
     @staticmethod
-    async def _create_agent_relationship(parent_id: str, child_id: str) -> None:
-        """Create parent-child relationship in agent_subagents table.
-
-        The advisory lock, cycle check, and insert run in one transaction so two
-        concurrent inserts of opposing edges serialize: the second observes the
-        first's edge and the cycle invariant holds under concurrency.
-        """
-        db = await get_database()
-        async with db.async_session_factory() as session:
-            lock_key = SubAgentService._cycle_lock_key(parent_id, child_id)
-            await session.execute(
-                text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                {"lock_key": lock_key},
-            )
-            logger.debug(
-                f"Acquired sub-agent cycle lock {lock_key}",
-                event="subagent.cycle_lock_acquired",
-                data={"lock_key": lock_key, "parent_id": parent_id, "child_id": child_id, "operation": "create"},
-            )
-            if await SubAgentService.would_create_cycle(parent_id, child_id, session=session):
-                raise ValueError("Sub-agent relationship would create a cycle")
-            await session.execute(
-                text(
-                    "INSERT INTO agent_subagents (parent_id, child_id, is_active) "
-                    "VALUES (:parent_id, :child_id, true) "
-                    "ON CONFLICT (parent_id, child_id) DO UPDATE SET "
-                    "is_active = true, updated_at = CURRENT_TIMESTAMP"
-                ),
-                {"parent_id": parent_id, "child_id": child_id},
-            )
-            await SubAgentService._write_parent_sub_agent_count(session, parent_id)
-            await session.commit()
-
-    @staticmethod
     async def set_relationship_enabled(parent_id: str, child_id: str, enabled: bool) -> bool:
         """Enable or disable an existing parent-child relationship.
 
-        Re-enabling re-checks the cycle invariant under the same lock and
-        transaction as the update so a concurrent opposing enable cannot race it.
+        Every relationship mutation shares the graph lock so exact parent-set
+        updates cannot race individual toggles. New relationships must be created
+        through the parent-set assignment path.
         """
         db = await get_database()
         async with db.async_session_factory() as session:
+            await SubAgentService._acquire_graph_lock(session)
+            await acquire_locks(session, relationship_lock_keys(parent_id, {child_id}))
+            params = {"parent_id": parent_id, "child_id": child_id}
+            relationship_result = await session.execute(
+                text("SELECT 1 FROM agent_subagents WHERE parent_id = :parent_id AND child_id = :child_id"),
+                params,
+            )
+            if relationship_result.first() is None:
+                await session.commit()
+                return False
             if enabled:
-                lock_key = SubAgentService._cycle_lock_key(parent_id, child_id)
-                await session.execute(
-                    text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                    {"lock_key": lock_key},
-                )
+                lock_key = SubAgentService._cycle_lock_key()
                 logger.debug(
                     f"Acquired sub-agent cycle lock {lock_key}",
                     event="subagent.cycle_lock_acquired",
@@ -489,10 +947,10 @@ class SubAgentService:
             result = await session.execute(
                 text(
                     "UPDATE agent_subagents "
-                    "SET is_active = :enabled, updated_at = CURRENT_TIMESTAMP "
+                    "SET is_active = :is_active, updated_at = CURRENT_TIMESTAMP "
                     "WHERE parent_id = :parent_id AND child_id = :child_id"
                 ),
-                {"parent_id": parent_id, "child_id": child_id, "enabled": enabled},
+                {**params, "is_active": enabled},
             )
             if result.rowcount:
                 await SubAgentService._write_parent_sub_agent_count(session, parent_id)
@@ -500,11 +958,80 @@ class SubAgentService:
             return bool(result.rowcount)
 
     @staticmethod
-    async def _refresh_parent_sub_agent_count(parent_id: str) -> None:
+    async def set_parent_agent_ids(child_id: str, parent_ids: list[str]) -> list[str]:
+        """Replace a child's active parent set in one graph transaction."""
         db = await get_database()
         async with db.async_session_factory() as session:
-            await SubAgentService._write_parent_sub_agent_count(session, parent_id)
+            result = await SubAgentService._set_parent_agent_ids_in_session(session, child_id, parent_ids)
             await session.commit()
+            return result
+
+    @staticmethod
+    async def _set_parent_agent_ids_in_session(
+        session: AsyncSession,
+        child_id: str,
+        parent_ids: list[str],
+    ) -> list[str]:
+        if not parent_ids:
+            raise ValueError("A sub-agent must have at least one parent agent")
+        if len(parent_ids) != len(set(parent_ids)):
+            raise ValueError("Parent agent assignments cannot contain duplicate values")
+        if child_id in parent_ids:
+            raise ValueError("A sub-agent cannot be its own parent")
+
+        await SubAgentService._acquire_graph_lock(session)
+
+        result = await session.execute(
+            select(AgentModel.id).where(
+                AgentModel.id.in_(parent_ids),
+                AgentModel.is_active.is_(True),
+            )
+        )
+        existing_parent_ids = {str(parent_id) for parent_id in result.scalars().all()}
+        missing_parent_ids = [parent_id for parent_id in parent_ids if parent_id not in existing_parent_ids]
+        if missing_parent_ids:
+            raise LookupError(f"Parent agents not found: {', '.join(missing_parent_ids)}")
+
+        children_by_parent = await SubAgentService._active_children_by_parent(session)
+        for parent_id in parent_ids:
+            if SubAgentService._would_create_cycle_in_graph(parent_id, child_id, children_by_parent):
+                raise ValueError(f"Parent agent '{parent_id}' would create a relationship cycle")
+
+        current_result = await session.execute(
+            text("SELECT parent_id FROM agent_subagents WHERE child_id = :child_id AND is_active = true"),
+            {"child_id": child_id},
+        )
+        current_parent_ids = {str(row[0]) for row in current_result.fetchall()}
+        desired_parent_ids = set(parent_ids)
+        await acquire_locks(
+            session,
+            [relationship_lock_key(parent_id, child_id) for parent_id in current_parent_ids | desired_parent_ids],
+        )
+
+        for parent_id in parent_ids:
+            if parent_id in current_parent_ids:
+                continue
+            await session.execute(
+                text(
+                    "INSERT INTO agent_subagents (parent_id, child_id, is_active) "
+                    "VALUES (:parent_id, :child_id, true) "
+                    "ON CONFLICT (parent_id, child_id) DO UPDATE SET "
+                    "is_active = true, updated_at = CURRENT_TIMESTAMP"
+                ),
+                {"parent_id": parent_id, "child_id": child_id},
+            )
+        for parent_id in current_parent_ids - desired_parent_ids:
+            await session.execute(
+                text(
+                    "UPDATE agent_subagents SET is_active = false, updated_at = CURRENT_TIMESTAMP "
+                    "WHERE parent_id = :parent_id AND child_id = :child_id"
+                ),
+                {"parent_id": parent_id, "child_id": child_id},
+            )
+        for parent_id in current_parent_ids | desired_parent_ids:
+            await SubAgentService._write_parent_sub_agent_count(session, parent_id)
+
+        return sorted(parent_ids)
 
     @staticmethod
     async def _write_parent_sub_agent_count(session, parent_id: str) -> None:

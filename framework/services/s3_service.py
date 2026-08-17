@@ -7,10 +7,12 @@ Each tenant gets their own S3 bucket:
 API verified: boto3 v1.x
 """
 
+from collections.abc import Callable
 from datetime import datetime, timezone
 import hashlib
 import mimetypes
 import os
+from pathlib import Path, PurePosixPath
 import threading
 from typing import Any, Literal, overload
 import unicodedata
@@ -26,6 +28,38 @@ logger = get_logger()
 _S3_BUCKET_SAFE_TENANT_CHARS = set("abcdefghijklmnopqrstuvwxyz0123456789-")
 _S3_BUCKET_MAX_LENGTH = 63
 _S3_BUCKET_HASH_LENGTH = 8
+_S3_OBJECT_MISSING_ERROR_CODES = frozenset({"404", "NoSuchKey", "NotFound"})
+_S3_BUCKET_MISSING_ERROR_CODES = frozenset({"404", "NoSuchBucket", "NotFound"})
+_S3_DELETE_BATCH_SIZE = 1000
+_TENANT_BUCKET_DELETE_TIMEOUT_SECONDS = 600
+_DEFAULT_BUCKET_PREFIX = "agentflow"
+
+
+class TenantStorageNotProvisioned(RuntimeError):
+    """Raised when a tenant-scoped S3 write hits a bucket that does not exist.
+
+    Bucket creation is owned by tenant provisioning
+    (``TenantProvisioner.provision_s3_bucket``), never by request paths. A
+    missing bucket therefore means the tenant was not (fully) provisioned;
+    surfacing that as a generic 500 hid the root cause during live testing.
+    The FastAPI handler in ``app/asgi.py`` maps this to an actionable 503.
+    """
+
+    def __init__(self, tenant: str, bucket_name: str) -> None:
+        self.tenant = tenant
+        self.bucket_name = bucket_name
+        super().__init__(
+            f"Tenant '{tenant}' storage bucket '{bucket_name}' does not exist. "
+            "Run tenant provisioning to create it before using file-backed features."
+        )
+
+
+def is_s3_object_missing_error(error: Exception) -> bool:
+    """Return whether an S3 operation failed because its exact object key is absent."""
+    if not isinstance(error, ClientError):
+        return False
+    error_code = str(error.response.get("Error", {}).get("Code", ""))
+    return error_code in _S3_OBJECT_MISSING_ERROR_CODES
 
 
 def _s3_bucket_tenant_segment(tenant: str, *, reserved_length: int) -> str:
@@ -58,7 +92,8 @@ def get_tenant_s3_bucket_name(
     """Return the tenant-scoped S3 bucket name used by AgentFlow storage paths."""
     tenant = validate_tenant_name(tenant)
     effective_environment = environment if environment is not None else os.getenv("ENVIRONMENT", "dev")
-    effective_bucket_prefix = bucket_prefix if bucket_prefix is not None else os.getenv("BUCKET_PREFIX", "syncly")
+    effective_bucket_prefix = bucket_prefix if bucket_prefix is not None else os.getenv("BUCKET_PREFIX")
+    effective_bucket_prefix = effective_bucket_prefix or _DEFAULT_BUCKET_PREFIX
     reserved_length = len(effective_bucket_prefix) + len(effective_environment) + len("pipeline") + 3
     bucket_tenant = _s3_bucket_tenant_segment(tenant, reserved_length=reserved_length)
     return f"{effective_bucket_prefix}-{effective_environment}-{bucket_tenant}-pipeline"
@@ -76,6 +111,13 @@ def _normalize_s3_key_part(part: str) -> str:
     if any(segment in ("", ".", "..") for segment in segments):
         raise ValueError("S3 key path parts cannot contain empty, current, or parent directory segments")
     return "/".join(segments)
+
+
+def build_s3_key(file_type: str, *path_parts: str) -> str:
+    """Build the canonical object key used by S3 uploads."""
+    if file_type not in ["attachments", "knowledge_bases", "query_results", "temp", "toolkits"]:
+        raise ValueError(f"Invalid file_type '{file_type}'")
+    return "/".join(part for part in (_normalize_s3_key_part(part) for part in (file_type, *path_parts)) if part)
 
 
 def _to_ascii(value: str) -> str:
@@ -212,11 +254,80 @@ class S3Service:
         logger.info(f"Provisioned S3 bucket for tenant '{self.tenant}': bucket={self.bucket_name}, created={created}")
         return created
 
+    async def delete_bucket_and_all_objects(self) -> bool:
+        """Permanently delete the tenant bucket and every object revision.
+
+        Versioned buckets require both object versions and delete markers to be
+        removed before ``DeleteBucket`` succeeds. A second unversioned listing
+        catches current/null-version objects for unversioned or suspended
+        buckets and S3-compatible providers.
+
+        Returns ``True`` when this call deleted the bucket and ``False`` when
+        the bucket was already absent. Any partial-delete or access failure is
+        raised so callers do not continue with destructive downstream cleanup.
+        Retrying is safe: previously deleted versions simply no longer appear.
+        """
+
+        def delete_batch(client, objects: list[dict[str, str]]) -> None:
+            for start in range(0, len(objects), _S3_DELETE_BATCH_SIZE):
+                batch = objects[start : start + _S3_DELETE_BATCH_SIZE]
+                response = client.delete_objects(
+                    Bucket=self.bucket_name,
+                    Delete={"Objects": batch, "Quiet": True},
+                )
+                errors = response.get("Errors") or []
+                if errors:
+                    raise RuntimeError(
+                        f"Failed to delete {len(errors)} object revisions from tenant S3 bucket '{self.bucket_name}'."
+                    )
+
+        def delete_sync() -> bool:
+            client = self._get_s3_client()
+            try:
+                client.head_bucket(Bucket=self.bucket_name)
+            except ClientError as error:
+                error_code = str(error.response.get("Error", {}).get("Code", ""))
+                if error_code in _S3_BUCKET_MISSING_ERROR_CODES:
+                    return False
+                if error_code in {"403", "AccessDenied"}:
+                    raise PermissionError(
+                        f"Access denied to S3 bucket '{self.bucket_name}'. Check AWS credentials and bucket ownership."
+                    ) from error
+                raise
+
+            try:
+                version_paginator = client.get_paginator("list_object_versions")
+                for page in version_paginator.paginate(Bucket=self.bucket_name):
+                    versioned_objects = [
+                        {"Key": item["Key"], "VersionId": item["VersionId"]}
+                        for item in [*(page.get("Versions") or []), *(page.get("DeleteMarkers") or [])]
+                    ]
+                    delete_batch(client, versioned_objects)
+
+                object_paginator = client.get_paginator("list_objects_v2")
+                for page in object_paginator.paginate(Bucket=self.bucket_name):
+                    current_objects = [{"Key": item["Key"]} for item in page.get("Contents") or []]
+                    delete_batch(client, current_objects)
+
+                client.delete_bucket(Bucket=self.bucket_name)
+            except ClientError as error:
+                error_code = str(error.response.get("Error", {}).get("Code", ""))
+                if error_code in _S3_BUCKET_MISSING_ERROR_CODES:
+                    return False
+                raise
+            return True
+
+        deleted = await run_with_timeout(
+            delete_sync,
+            timeout=_TENANT_BUCKET_DELETE_TIMEOUT_SECONDS,
+            wrap_errors=False,
+        )
+        logger.info(f"Deleted S3 bucket for tenant '{self.tenant}': bucket={self.bucket_name}, deleted={deleted}")
+        return deleted
+
     def _get_s3_key(self, file_type: str, *path_parts: str) -> str:
         """Generate standardized S3 key."""
-        if file_type not in ["attachments", "knowledge_bases", "query_results", "temp", "toolkits"]:
-            raise ValueError(f"Invalid file_type '{file_type}'")
-        return "/".join(part for part in (_normalize_s3_key_part(part) for part in (file_type, *path_parts)) if part)
+        return build_s3_key(file_type, *path_parts)
 
     async def upload_bytes(
         self,
@@ -247,9 +358,19 @@ class S3Service:
                 ExtraArgs={"ContentType": content_type, "Metadata": sanitized_metadata},
             )
 
-        await run_with_timeout(upload_sync, timeout_type="general", wrap_errors=False)
+        await self._run_upload(upload_sync)
         logger.info(f"Uploaded bytes to S3: {s3_key} ({len(content):,} bytes)")
         return s3_key
+
+    async def _run_upload(self, upload_sync: Callable[[], None]) -> None:
+        """Run one blocking upload, naming a missing tenant bucket for what it is."""
+        try:
+            await run_with_timeout(upload_sync, timeout_type="general", wrap_errors=False)
+        except ClientError as error:
+            error_code = str(error.response.get("Error", {}).get("Code", ""))
+            if error_code in _S3_BUCKET_MISSING_ERROR_CODES:
+                raise TenantStorageNotProvisioned(self.tenant, self.bucket_name) from error
+            raise
 
     async def upload_file(
         self,
@@ -261,7 +382,11 @@ class S3Service:
     ) -> str:
         """Upload a file to S3. Returns S3 key."""
         s3_key = self._get_s3_key(file_type, *path_parts)
-        if not os.path.exists(local_file_path):
+        local_path = Path(local_file_path)
+        # Service callers pass paths created by AgentFlow upload/temp helpers;
+        # this API does not accept request paths directly.
+        # codeql[py/path-injection]
+        if not local_path.exists():
             raise FileNotFoundError(f"Local file not found: {local_file_path}")
 
         if content_type is None:
@@ -277,6 +402,8 @@ class S3Service:
         sanitized_metadata = _sanitize_s3_metadata(upload_metadata)
 
         def upload_sync():
+            # The internal-path boundary is documented and enforced by callers above.
+            # codeql[py/path-injection]
             with open(local_file_path, "rb") as file_obj:
                 self._get_s3_client().upload_fileobj(
                     file_obj,
@@ -285,8 +412,9 @@ class S3Service:
                     ExtraArgs={"ContentType": content_type, "Metadata": sanitized_metadata},
                 )
 
-        await run_with_timeout(upload_sync, timeout_type="general", wrap_errors=False)
-        logger.info(f"Uploaded to S3: {s3_key} ({os.path.getsize(local_file_path):,} bytes)")
+        await self._run_upload(upload_sync)
+        # codeql[py/path-injection]
+        logger.info(f"Uploaded to S3: {s3_key} ({local_path.stat().st_size:,} bytes)")
         return s3_key
 
     @overload
@@ -312,9 +440,9 @@ class S3Service:
             import tempfile
 
             temp_dir = tempfile.mkdtemp(prefix="agentflow_s3_")
-            local_file_path = os.path.join(temp_dir, os.path.basename(s3_key))
+            local_file_path = str(Path(temp_dir) / PurePosixPath(s3_key).name)
 
-        os.makedirs(os.path.dirname(local_file_path), exist_ok=True)
+        Path(local_file_path).parent.mkdir(parents=True, exist_ok=True)
 
         def download_sync():
             return self._get_s3_client().download_file(self.bucket_name, s3_key, local_file_path)
@@ -379,7 +507,7 @@ class S3Service:
             await run_with_timeout(head_sync, timeout_type="general", wrap_errors=False)
             return True
         except ClientError as e:
-            if e.response["Error"]["Code"] in ("404", "NoSuchKey"):
+            if is_s3_object_missing_error(e):
                 return False
             raise
 
@@ -407,26 +535,18 @@ class S3Service:
             "metadata": response.get("Metadata", {}),
         }
 
-    async def upload_kb_file(
-        self, kb_id: str, local_file_path: str, original_filename: str | None = None
-    ) -> tuple[str, str]:
-        """Upload KB file. Returns (s3_key, etag)."""
+    async def upload_kb_file(self, kb_id: str, local_file_path: str) -> str:
+        """Upload a KB source file under knowledge_bases/{kb_id}/ and return its s3_key."""
         from pathlib import Path
 
-        filename = original_filename or Path(local_file_path).name
-        s3_key = await self.upload_file(
+        filename = Path(local_file_path).name
+        return await self.upload_file(
             local_file_path,
             "knowledge_bases",
             kb_id,
             filename,
             metadata={"kb_id": kb_id, "original_filename": filename},
         )
-        try:
-            etag = (await self.get_file_metadata(s3_key)).get("etag", "")
-        except (ConnectionError, TimeoutError, OSError):
-            logger.warning(f"Could not get etag for KB file '{s3_key}'", exc_info=True)
-            etag = ""
-        return (s3_key, etag)
 
     async def list_kb_files(self, kb_id: str) -> list[dict[str, Any]]:
         """List all files for a knowledge base."""
@@ -488,7 +608,7 @@ def get_s3_service(tenant: str) -> S3Service:
     """Get or create S3 service for a tenant.
 
     Args:
-        tenant: Tenant name (e.g., from Auth0User.tenant_name)
+        tenant: Tenant name (e.g., from AuthenticatedPrincipal.tenant_name)
 
     Returns:
         S3Service instance for the specified tenant

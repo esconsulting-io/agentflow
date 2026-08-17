@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.utils.source_index import repository_python_trees
+
 pytestmark = [pytest.mark.unit, pytest.mark.core]
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -17,12 +19,7 @@ def _is_app_module(module: str) -> bool:
     return module == "app" or module.startswith("app.")
 
 
-def _python_files(root: Path) -> list[Path]:
-    return [path for path in root.rglob("*.py") if "__pycache__" not in path.parts]
-
-
-def _app_import_violations(path: Path) -> list[str]:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+def _app_import_violations(path: Path, tree: ast.Module) -> list[str]:
     violations: list[str] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -36,8 +33,8 @@ def _app_import_violations(path: Path) -> list[str]:
 
 def test_framework_and_tools_do_not_import_app_layer() -> None:
     violations: list[str] = []
-    for root in FORBIDDEN_APP_IMPORT_ROOTS:
-        for path in _python_files(root):
-            violations.extend(_app_import_violations(path))
+    for path, tree in repository_python_trees(ROOT):
+        if any(path.is_relative_to(source_root) for source_root in FORBIDDEN_APP_IMPORT_ROOTS):
+            violations.extend(_app_import_violations(path, tree))
 
     assert not violations, "framework/ and tools/ must not import app/:\n" + "\n".join(violations)

@@ -109,7 +109,7 @@ def main() -> None:
         # Scope the DB to the tenant and expose the same tenant id to the
         # embedder so BYO model/key/budget resolution matches runtime writes.
         async with tenant_context(tenant):
-            set_tenant_context(tenant, None)
+            set_tenant_context(tenant)
             return await run(apply=args.apply)
 
     raise SystemExit(asyncio.run(_main()))

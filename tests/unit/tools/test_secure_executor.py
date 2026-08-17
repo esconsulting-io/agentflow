@@ -50,7 +50,6 @@ def test_customer_sandbox_required_defaults_to_production_only(monkeypatch):
 
     monkeypatch.delenv("CUSTOMER_TOOLKITS_ENABLED", raising=False)
     monkeypatch.delenv("CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER", raising=False)
-    monkeypatch.delenv("CUSTOMER_TOOLKITS_REQUIRE_WASM", raising=False)
 
     monkeypatch.setenv("ENVIRONMENT", "production")
     assert customer_sandbox_required() is True
@@ -72,7 +71,7 @@ def test_probe_sandbox_runner_success(monkeypatch):
     monkeypatch.setattr(probe_module.DenoSandboxExecutor, "__init__", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(probe_module.DenoSandboxExecutor, "probe_once", lambda *_args, **_kwargs: FakeResult())
 
-    result = secure_executor_module.probe_wasm_sandbox()
+    result = secure_executor_module.probe_sandbox_runner()
 
     assert result.ready is True
     assert result.mode == "deno"
@@ -83,7 +82,7 @@ def test_probe_sandbox_runner_returns_not_ready_when_deno_missing(monkeypatch):
 
     monkeypatch.setattr(probe_module, "deno_runtime_available", lambda: False)
 
-    result = secure_executor_module.probe_wasm_sandbox()
+    result = secure_executor_module.probe_sandbox_runner()
 
     assert result.ready is False
     assert result.mode == "deno"
@@ -145,3 +144,16 @@ def test_async_detection_uses_ast_not_substring():
 
     assert SecureExecutor._code_defines_async_function(sync_with_mention) is False
     assert SecureExecutor._code_defines_async_function(real_async) is True
+
+
+def test_analysis_modules_are_loaded_once_when_building_restricted_globals():
+    secure_executor_module._analysis_modules.cache_clear()
+
+    SecureExecutor(mode="restricted")
+    assert secure_executor_module._analysis_modules.cache_info().misses == 0
+
+    SecureExecutor(mode="restricted")._build_restricted_globals()
+    assert secure_executor_module._analysis_modules.cache_info().misses == 1
+
+    SecureExecutor(mode="restricted")._build_restricted_globals()
+    assert secure_executor_module._analysis_modules.cache_info().misses == 1

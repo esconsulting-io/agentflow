@@ -5,18 +5,19 @@ from fastapi import Depends, HTTPException, Path  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database, resolve_history_for_rewrite
+from app.endpoints.knowledge_bases.response_models import KnowledgeBaseSearchResponse
 from app.endpoints.knowledge_bases.serialization import document_to_chunk, search_documents_payload
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from app.schemas.knowledge_bases import KBSearchRequest, MultiKBSearchRequest
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.knowledge.exceptions import SearchError
 from framework.knowledge.multi_kb_search import search_multiple_kbs
-from framework.knowledge.search_config import get_search_defaults
-from framework.knowledge.website_refresh_guard import raise_if_website_requires_refresh
+from framework.knowledge.search_contract import build_search_contract_metadata, score_kind_for_search
 
 
 @router.post(
     "/{id}/search",
+    response_model=KnowledgeBaseSearchResponse,
     summary="Search Knowledge Base",
     description="Search a specific knowledge base using various search methods and parameters",
     response_description="Search results with documents, metadata, and search statistics",
@@ -28,20 +29,32 @@ from framework.knowledge.website_refresh_guard import raise_if_website_requires_
                     "example": {
                         "documents": [
                             {
-                                "id": "doc_123",
+                                "id": ("123e4567-e89b-12d3-a456-426614174000:123e4567-e89b-12d3-a456-426614174000:0:0"),
                                 "content": "Example document content...",
                                 "metadata": {
-                                    "filename": "example.pdf",
-                                    "page": 1,
-                                    "score": 0.95,
+                                    "source_file": "example.pdf",
+                                    "chunk_index": 0,
+                                    "score_kind": "rrf",
                                 },
+                                "score": 0.0328,
+                                "score_kind": "rrf",
+                                "citation_id": (
+                                    "123e4567-e89b-12d3-a456-426614174000:123e4567-e89b-12d3-a456-426614174000:0:0"
+                                ),
                             }
                         ],
                         "total_results": 5,
                         "search_metadata": {
                             "query": "example search",
                             "search_type": "hybrid",
-                            "kb_name": "Example KB",
+                            "limit": 10,
+                            "similarity_threshold": 0.1,
+                            "score_kind": "rrf",
+                            "threshold_applied_to": "semantic_branch",
+                            "explanation": (
+                                "Fused rank (RRF); the similarity threshold gates only the semantic branch, "
+                                "so lexical matches can still appear."
+                            ),
                         },
                     }
                 }
@@ -56,14 +69,14 @@ from framework.knowledge.website_refresh_guard import raise_if_website_requires_
 async def search_knowledge_base(
     search_request: KBSearchRequest,
     id: str = Path(..., description="UUID of the knowledge base to search"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
     """
     Search a knowledge base for relevant documents.
 
     This endpoint provides comprehensive search capabilities including:
     - **Semantic search**: Uses embeddings to find semantically similar content
-    - **Keyword search**: Uses BM25 algorithm for exact term matching
+    - **Keyword search**: Uses lexical full-text ranking for exact term matching
     - **Hybrid search**: Combines semantic and keyword search for best results
     - **Advanced features**: Query rewriting, HyDE, surrounding chunks, and more
 
@@ -71,12 +84,11 @@ async def search_knowledge_base(
     with metadata filters for precise control over returned documents.
     """
     kb = await get_authorized_kb_from_database(id, current_user)
-    raise_if_website_requires_refresh(kb)
 
     history_for_rewrite = await resolve_history_for_rewrite(
         conversation_id=search_request.conversation_id,
         enable_query_rewrite=bool(search_request.enable_query_rewrite),
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
     )
     try:
         params = search_request.to_search_params(conversation_history=history_for_rewrite)
@@ -87,29 +99,36 @@ async def search_knowledge_base(
         status_code = 504 if "timeout" in e.message.lower() else 500
         raise HTTPException(status_code=status_code, detail=e.message) from e
 
-    documents = search_documents_payload(search_results)
+    score_kind = score_kind_for_search(search_request.search_type)
+    documents = search_documents_payload(
+        search_results,
+        kb_id=kb.id,
+        score_kind=score_kind,
+        default_source_type=getattr(kb, "source_type", None),
+    )
     return {
         # Search results as UI-friendly chunks.
         "documents": documents,
         "total_results": len(documents),
-        "search_metadata": {
-            "query": search_request.query,
-            "search_type": search_request.search_type,
-            "limit": search_request.limit,
-            "similarity_threshold": search_request.similarity_threshold,
-            "knowledge_bases_searched": [kb.name],
-        },
+        "search_metadata": build_search_contract_metadata(
+            query=search_request.query,
+            search_type=search_request.search_type,
+            limit=search_request.limit,
+            similarity_threshold=search_request.similarity_threshold,
+            knowledge_bases_searched=[kb.name],
+        ),
     }
 
 
 @router.post(
     "/search",
+    response_model=KnowledgeBaseSearchResponse,
     summary="Search Multiple Knowledge Bases",
     description="Search across multiple knowledge bases and return a single ranked result set",
 )
 async def search_multiple_knowledge_bases(
     search_request: MultiKBSearchRequest,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Search across multiple knowledge bases and return ranked results."""
     # Load all requested KBs concurrently (bounded to avoid exhausting the DB pool)
@@ -140,7 +159,7 @@ async def search_multiple_knowledge_bases(
     history_for_rewrite = await resolve_history_for_rewrite(
         conversation_id=search_request.conversation_id,
         enable_query_rewrite=bool(search_request.enable_query_rewrite),
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
     )
 
     try:
@@ -156,27 +175,25 @@ async def search_multiple_knowledge_bases(
 
     # Convert results to API format (results -> documents)
     # The shared utility returns "results", API expects "documents"
-    documents = [document_to_chunk(item.get("chunk", {})) for item in result.get("results", [])]
+    source_type_by_kb_id = {str(kb.id): getattr(kb, "source_type", None) for kb in knowledge_bases}
+    documents = [
+        document_to_chunk(
+            item.get("chunk", {}),
+            kb_id=item.get("kb_id") or item.get("chunk", {}).get("kb_id"),
+            score_kind="rrf",
+            default_source_type=source_type_by_kb_id.get(
+                str(item.get("kb_id") or item.get("chunk", {}).get("kb_id") or "")
+            ),
+        )
+        for item in result.get("results", [])
+    ]
 
     return {
         "documents": documents,
         "total_results": len(documents),
         "search_metadata": {
-            "query": search_request.query,
-            "search_type": search_request.search_type,
-            "limit": search_request.limit,
+            **result["search_metadata"],
             "per_kb_limit": per_kb_limit,
-            "knowledge_bases_searched": result["search_metadata"].get("knowledge_bases_searched", []),
-            "processing_time_ms": result["search_metadata"].get("processing_time_ms"),
-            "fusion_method": "score_based",
+            "fusion_method": "reciprocal_rank_fusion",
         },
     }
-
-
-@router.get(
-    "/search-defaults",
-    summary="Get Knowledge Base Search Defaults",
-    description="Returns the server-side YAML-derived defaults for KB search parameters.",
-)
-async def get_kb_search_defaults() -> dict[str, Any]:
-    return get_search_defaults()

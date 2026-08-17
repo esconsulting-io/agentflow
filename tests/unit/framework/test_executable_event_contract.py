@@ -3,20 +3,67 @@ import asyncio
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import re
 from unittest.mock import AsyncMock
 
+from litellm.exceptions import APIError
 import pytest
 
 from framework.agents.agent import _trace_diagnostic_phase_events
-from framework.agents.trace_phases import TracePhase
+from framework.agents.trace_phases import TracePhase, completed_phase_events
+from framework.database.base import ConversationPartData
+from framework.exceptions import ToolError, ToolExecutionError
+from framework.llm.litellm_service import LLMProtocolError
 from framework.models import executable as executable_module
+from framework.models.core_models import RetryStrategy
 from framework.models.enums import ExecutionType
-from framework.models.executable import Event, EventMetadata, EventType, Executable, ExecutionContext, ExecutionMetrics
+from framework.models.executable import (
+    RESULT_SEGMENT_BOUNDARY_KEY,
+    Event,
+    EventMetadata,
+    EventType,
+    Executable,
+    ExecutionContext,
+    ExecutionMetrics,
+)
+from framework.services.timeline_service import TimelineBuilder
+from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE
+from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils import sse as sse_utils
 from framework.utils.event_collection import collect_events_to_json, get_end_event_result, visible_text_delta
 from framework.utils.sse import event_to_base_dict, event_to_public_dict
 
 pytestmark = pytest.mark.unit
+
+
+def test_event_rejects_non_event_type() -> None:
+    with pytest.raises(TypeError, match="Event.type must be an EventType"):
+        Event(
+            type=EventType.APPROVAL_REQUIRED.value,  # type: ignore[arg-type]
+            call_id="call-1",
+            content={"id": "approval-1"},
+        )
+
+
+@pytest.mark.parametrize(
+    ("event_type", "content"),
+    [
+        (EventType.APPROVAL_REQUIRED, None),
+        (EventType.APPROVAL_APPROVED, {}),
+        (EventType.APPROVAL_ESCALATED, {"request_id": "approval-1"}),
+        (EventType.APPROVAL_PENDING, None),
+        (EventType.QUESTION_REQUIRED, {"request_id": "question-1"}),
+        (EventType.QUESTION_ANSWERED, {"id": ""}),
+        (EventType.QUESTION_TIMEOUT, {"id": " question-1 "}),
+    ],
+)
+def test_user_interaction_event_requires_canonical_request_id(
+    event_type: EventType,
+    content: object,
+) -> None:
+    expected_error = TypeError if content is None else ValueError
+    with pytest.raises(expected_error):
+        Event(type=event_type, call_id="call-1", content=content)
 
 
 class _SimpleTool(Executable):
@@ -64,6 +111,396 @@ class _NestedTracePhaseTool(Executable):
         yield phase.end_event(context)
 
 
+def _text_turn_events(context: ExecutionContext, chunks: list[str]) -> list[Event]:
+    """One text turn shaped exactly as ``Agent._process_chat_turn`` emits it.
+
+    The deltas arrive inside the model-stream phase, so the ``text_output``
+    phase that closes the turn nests under THAT phase, not under the
+    executable's own call. ``Executable.run`` therefore cannot recognise its own
+    turn boundary by parentage — only by the owning call id the marker carries.
+    """
+    stream_phase = TracePhase.start(context, "stream_model_response", "Stream model response")
+    started_at = datetime.now(timezone.utc)
+    start_seq = context.next_seq()
+    events: list[Event] = [stream_phase.start_event()]
+    events.extend(Event.delta(call_id=context.call_id, content=chunk, seq=context.next_seq()) for chunk in chunks)
+    events.append(stream_phase.end_event(context))
+    events.extend(
+        completed_phase_events(
+            context,
+            name="text_output",
+            label="Text output",
+            started_at=started_at,
+            ended_at=datetime.now(timezone.utc),
+            start_seq=start_seq,
+            result={"characters": sum(len(chunk) for chunk in chunks)},
+            end_additional_data={RESULT_SEGMENT_BOUNDARY_KEY: context.call_id},
+            parent_call_id=stream_phase.call_id,
+        )
+    )
+    return events
+
+
+class _MultiTurnTextSubAgent(Executable):
+    """Non-reasoning sub-agent that streams answer text across two turns.
+
+    Reproduces the real turn loop's emission shape: per-turn text deltas closed
+    by a ``text_output`` trace-phase END event carrying the production
+    ``RESULT_SEGMENT_BOUNDARY_KEY`` marker (built via ``completed_phase_events``,
+    the same helper ``Agent._process_chat_turn`` uses). No reasoning deltas are
+    emitted, so it proves the boundary separates turns for the non-reasoning case
+    the old event-type heuristic missed. Intervening nested progress/tool events
+    must NOT split a turn's own text.
+    """
+
+    _role = ExecutionType.SUB_AGENT
+
+    async def _do(self, _input: str, context: ExecutionContext, **_kwargs) -> AsyncIterator[Event]:
+        # Turn 1: interim narration, interleaved with nested progress/tool noise
+        # that must not fragment the segment.
+        yield Event.delta(call_id=context.call_id, content="I am ", seq=context.next_seq())
+        yield Event.end(
+            call_id="nested_progress",
+            result={"ignored": True},
+            parent_call_id=context.call_id,
+            root_call_id=context.root_call_id,
+            seq=context.next_seq(),
+        )
+        yield Event.delta(
+            call_id=context.call_id,
+            content={"type": TOOL_PROGRESS_CONTENT_TYPE, "phase": "running", "status": "Still searching..."},
+            metadata=EventMetadata(content_type=TOOL_PROGRESS_CONTENT_TYPE),
+            seq=context.next_seq(),
+        )
+        for event in _text_turn_events(context, ["narrowing the query."]):
+            yield event
+        # A nested tool END between turns must not itself trigger the boundary.
+        yield Event.end(
+            call_id="nested_tool",
+            result={"ok": True},
+            parent_call_id=context.call_id,
+            root_call_id=context.root_call_id,
+            seq=context.next_seq(),
+        )
+        # Turn 2: the final answer, closed by its own text_output boundary.
+        for event in _text_turn_events(context, ["I could not retrieve yesterday's meetings."]):
+            yield event
+
+
+class _DescendantBoundaryLeakSubAgent(Executable):
+    """A descendant's boundary must not split THIS executable's own segment.
+
+    While this executable has an OPEN text segment mid-turn, a nested descendant
+    sub-agent finishes a text turn and emits its own ``text_output``
+    ``RESULT_SEGMENT_BOUNDARY_KEY`` marker. That descendant boundary streams up
+    through this executable's ``run`` loop with a different ``call_id`` and a
+    ``RESULT_SEGMENT_BOUNDARY_KEY`` naming the DESCENDANT as owner. It must be
+    ignored so this executable's first turn is not fragmented, while this
+    executable's OWN boundary (marker == own ``call_id``) still splits its two
+    turns.
+    """
+
+    _role = ExecutionType.SUB_AGENT
+
+    def _emit_descendant_boundary(self, context: ExecutionContext) -> list[Event]:
+        # A nested descendant sub-agent whose own text_output boundary carries the
+        # same marker key but names the descendant as the owning executable.
+        descendant = ExecutionContext(
+            call_id="descendant_sub_agent_call",
+            parent_call_id=context.call_id,
+            root_call_id=context.root_call_id,
+        )
+        return [
+            Event.delta(
+                call_id=descendant.call_id,
+                content="descendant text",
+                parent_call_id=context.call_id,
+                root_call_id=context.root_call_id,
+                seq=descendant.next_seq(),
+            ),
+            *_text_turn_events(descendant, ["descendant answer"]),
+        ]
+
+    async def _do(self, _input: str, context: ExecutionContext, **_kwargs) -> AsyncIterator[Event]:
+        # Turn 1, opened mid-sentence: the descendant boundary lands here and must
+        # NOT close this executable's segment.
+        stream_phase = TracePhase.start(context, "stream_model_response", "Stream model response")
+        yield stream_phase.start_event()
+        started_at = datetime.now(timezone.utc)
+        start_seq = context.next_seq()
+        yield Event.delta(call_id=context.call_id, content="The meeting ", seq=context.next_seq())
+        for event in self._emit_descendant_boundary(context):
+            yield event
+        yield Event.delta(call_id=context.call_id, content="is at noon.", seq=context.next_seq())
+        yield stream_phase.end_event(context)
+        for event in completed_phase_events(
+            context,
+            name="text_output",
+            label="Text output",
+            started_at=started_at,
+            ended_at=datetime.now(timezone.utc),
+            start_seq=start_seq,
+            result={"characters": 23},
+            end_additional_data={RESULT_SEGMENT_BOUNDARY_KEY: context.call_id},
+            parent_call_id=stream_phase.call_id,
+        ):
+            yield event
+        # Turn 2: this executable's own boundary must still separate the turns.
+        for event in _text_turn_events(context, ["Anything else?"]):
+            yield event
+
+
+class _SingleTurnTextSubAgent(Executable):
+    """One text turn: its trailing boundary must not leave a stray separator."""
+
+    _role = ExecutionType.SUB_AGENT
+
+    async def _do(self, _input: str, context: ExecutionContext, **_kwargs) -> AsyncIterator[Event]:
+        for event in _text_turn_events(context, ["The answer ", "is 42."]):
+            yield event
+
+
+class _NonRetryableFailingTool(Executable):
+    _role = ExecutionType.TOOL
+
+    async def _do(self, _input: str, context: ExecutionContext, **_kwargs) -> AsyncIterator[Event]:
+        raise ToolExecutionError(
+            message="Approval request timed out for tool 'calculator'",
+            tool_name="calculator",
+            execution_id=context.call_id,
+            is_retryable=False,
+            error_type="APPROVAL_TIMEOUT",
+        )
+        yield  # pragma: no cover
+
+
+class _OpenRouterPaymentFailingAgent(Executable):
+    _role = ExecutionType.AGENT
+
+    async def _do(self, _input: str, context: ExecutionContext, **_kwargs) -> AsyncIterator[Event]:
+        raise APIError(
+            status_code=402,
+            message="OpenRouter account or API key has insufficient credits",
+            llm_provider="openrouter",
+            model="openrouter/moonshotai/kimi-k3",
+        )
+        yield  # pragma: no cover
+
+
+class _ResponsesQuotaFailingAgent(Executable):
+    _role = ExecutionType.AGENT
+
+    async def _do(self, _input: str, _context: ExecutionContext, **_kwargs) -> AsyncIterator[Event]:
+        raise LLMProtocolError(
+            "Responses stream ended with provider failure event",
+            provider_error_type="insufficient_quota",
+            provider_error_code="credit_balance_exhausted",
+            model="openai/gpt-5",
+        )
+        yield  # pragma: no cover
+
+
+@pytest.mark.parametrize(
+    ("agent_class", "call_id", "conversation_id", "provider", "model"),
+    [
+        pytest.param(
+            _OpenRouterPaymentFailingAgent,
+            "root_call_402",
+            "conv_402",
+            "openrouter",
+            "openrouter/moonshotai/kimi-k3",
+            id="openrouter-402",
+        ),
+        pytest.param(
+            _ResponsesQuotaFailingAgent,
+            "root_call_quota",
+            "conv_quota",
+            "openai",
+            "openai/gpt-5",
+            id="responses-credit-balance-exhausted",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_provider_payment_error_reaches_stream_and_reopened_timeline(
+    monkeypatch,
+    agent_class,
+    call_id,
+    conversation_id,
+    provider,
+    model,
+):
+    record_agent_text_segment = AsyncMock()
+    monkeypatch.setattr(
+        "framework.services.execution_service.ExecutionService.record_agent_text_segment",
+        record_agent_text_segment,
+    )
+    monkeypatch.setattr(
+        "framework.services.execution_service.ExecutionService.log_execution_metrics",
+        AsyncMock(),
+    )
+    monkeypatch.setattr(
+        "framework.services.conversation_service.ConversationService.clear_last_response_id",
+        AsyncMock(),
+    )
+
+    events = [
+        event
+        async for event in agent_class(name="payment_failure").run(
+            "hello",
+            call_id=call_id,
+            conversation_id=conversation_id,
+        )
+    ]
+
+    expected_classification = {
+        "error_source": "provider",
+        "error_category": "provider_payment_required",
+        "retryable": False,
+        "provider": provider,
+        "model": model,
+        "request_id": call_id,
+    }
+    error_content = next(event.content for event in events if event.type == EventType.ERROR)
+    assert expected_classification.items() <= error_content.items()
+
+    record_agent_text_segment.assert_awaited_once()
+    persisted = record_agent_text_segment.await_args.kwargs
+    assistant = TimelineBuilder(
+        [
+            ConversationPartData(
+                id=f"agent_error_{call_id}",
+                conversation_id=persisted["conversation_id"],
+                part_type="agent_text",
+                seq=persisted["seq"],
+                content=persisted["content"],
+                call_id=persisted["call_id"],
+                root_call_id=persisted["root_call_id"],
+                started_at=datetime.now(timezone.utc),
+                extra_metadata=persisted["extra_metadata"],
+            )
+        ],
+        metrics=[],
+    ).build()[0]
+    assert expected_classification.items() <= assistant["metadata"].items()
+
+
+@pytest.mark.asyncio
+async def test_executable_error_info_preserves_explicit_non_retryable_tool_error():
+    events = [
+        event
+        async for event in _NonRetryableFailingTool(name="calculator").run(
+            runtime=build_tool_runtime_context(call_id="tool_call_approval_timeout"),
+            input="{}",
+            call_id="tool_call_approval_timeout",
+        )
+    ]
+
+    error_event = next(event for event in events if event.type == EventType.ERROR)
+
+    # Classification lives once at the event's top level; ``error_info`` is the
+    # structured home for tool identity/inputs and does not repeat it.
+    assert error_event.content["retryable"] is False
+    assert error_event.content["error_category"] == "tool_approval"
+    error_info = error_event.content["error_info"]
+    assert "retryable" not in error_info
+    assert "error_category" not in error_info
+    assert error_info["tool_name"] == "calculator"
+
+
+@pytest.mark.asyncio
+async def test_tool_error_envelope_emits_each_diagnostic_once_and_unwraps_message():
+    from framework.tools.tool import Tool
+
+    def raise_provider_error(location: str) -> dict:
+        # A tool raising a base ``ToolError``; the retry path wraps it into a
+        # ``ToolExecutionError``. ``str(e)`` would carry a "ToolError(Tool: x): "
+        # prefix, so the surfaced message must be the raw cause, once.
+        raise ToolError(
+            "Invalid OpenWeatherMap API key.",
+            tool_name="get_current_weather",
+            error_type="CONFIGURATION_ERROR",
+            is_retryable=True,
+        )
+
+    tool = Tool(
+        name="get_current_weather",
+        description="Provider error probe",
+        func=raise_provider_error,
+        retry_strategy=RetryStrategy.EXPONENTIAL,
+        max_retries=1,
+        retry_delay=0.0,
+    )
+
+    events = [
+        event
+        async for event in tool.run(
+            runtime=build_tool_runtime_context(call_id="weather_call"),
+            input={"location": "Chicago"},
+            call_id="weather_call",
+            stream=False,
+        )
+    ]
+
+    content = next(event for event in events if event.type == EventType.ERROR).content
+
+    # Message is the root cause, not a wrapper prefix, and it is not doubled.
+    assert content["error_message"] == "Invalid OpenWeatherMap API key."
+
+    # Every diagnostic field appears exactly once, at the top level.
+    assert content["error_category"] == "tool_configuration"
+    assert content["error_source"] == "tool"
+    assert content["retryable"] is False
+    assert content["request_id"] == "weather_call"
+
+    # ``error_info`` is the structured home for inputs / tool identity and does
+    # not repeat any of the top-level diagnostic fields.
+    error_info = content["error_info"]
+    assert error_info["inputs"] == {"location": "Chicago"}
+    assert error_info["tool_name"] == "get_current_weather"
+    for duplicated in ("error_message", "error_type", "retryable", "error_source", "error_category", "request_id"):
+        assert duplicated not in error_info
+
+
+@pytest.mark.asyncio
+async def test_persist_trace_phases_is_consumed_by_execution_context_not_runtime_kwargs():
+    captured: dict[str, object] = {}
+
+    class _CaptureKwargsAgent(Executable):
+        _role = ExecutionType.AGENT
+
+        async def _do(self, _input: str, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:
+            captured["context_flag"] = context.persist_trace_phases
+            captured["kwargs"] = kwargs
+            yield Event.delta(call_id=context.call_id, content="ok", seq=context.next_seq())
+
+    events = [
+        event
+        async for event in _CaptureKwargsAgent(name="capture_runtime_kwargs").run(
+            input="hello",
+            call_id="call_capture_runtime_kwargs",
+            persist_trace_phases=True,
+        )
+    ]
+
+    assert any(event.type == EventType.END for event in events)
+    assert captured["context_flag"] is True
+    assert "persist_trace_phases" not in captured["kwargs"]
+
+
+@pytest.mark.asyncio
+async def test_persist_trace_phases_rejects_non_boolean():
+    with pytest.raises(ValueError, match="persist_trace_phases must be a boolean"):
+        [
+            event
+            async for event in _SimpleAgent(name="reject_trace_phase_flag").run(
+                input="hello",
+                call_id="call_reject_trace_phase_flag",
+                persist_trace_phases=1,
+            )
+        ]
+
+
 @pytest.mark.asyncio
 async def test_executable_events_include_stable_identity_metadata():
     tool = _SimpleTool(name="contract_tool")
@@ -71,6 +508,7 @@ async def test_executable_events_include_stable_identity_metadata():
     events = [
         event
         async for event in tool.run(
+            runtime=build_tool_runtime_context(call_id="tool_contract"),
             input="{}",
             stream=True,
             verbose=True,
@@ -237,6 +675,7 @@ async def test_nested_trace_phase_events_emit_without_verbose_lifecycle_noise():
     events = [
         event
         async for event in tool.run(
+            runtime=build_tool_runtime_context(call_id="trace_phase_visibility"),
             input="{}",
             stream=True,
             verbose=False,
@@ -279,6 +718,10 @@ def test_trace_diagnostic_phase_events_nest_under_parent_phase():
                             "input": {"model": "openai/gpt-5.4"},
                             "result": {"chunk_received": True},
                             "success": True,
+                            # Every span carries these; a span with no open
+                            # parent belongs directly to the container phase.
+                            "span_id": 1,
+                            "parent_span_id": None,
                         }
                     ]
                 }
@@ -328,7 +771,13 @@ async def test_executable_setup_failure_closes_open_span_and_deregisters(monkeyp
     monkeypatch.setattr("framework.observability.llmobs.start_llmobs_span", _raise_start_llmobs_span)
 
     tool = _SimpleTool(name="setup_cleanup_tool")
-    events = tool.run(input="{}", stream=True, verbose=True, call_id="setup_cleanup")
+    events = tool.run(
+        runtime=build_tool_runtime_context(call_id="setup_cleanup"),
+        input="{}",
+        stream=True,
+        verbose=True,
+        call_id="setup_cleanup",
+    )
 
     start_event = await anext(events)
     assert start_event.type == EventType.START
@@ -374,7 +823,16 @@ async def test_executable_llmobs_close_failure_does_not_block_end_event(monkeypa
 
     tool = _SimpleTool(name="close_cleanup_tool")
 
-    events = [event async for event in tool.run(input="{}", stream=True, verbose=True, call_id="close_cleanup")]
+    events = [
+        event
+        async for event in tool.run(
+            runtime=build_tool_runtime_context(call_id="close_cleanup"),
+            input="{}",
+            stream=True,
+            verbose=True,
+            call_id="close_cleanup",
+        )
+    ]
 
     assert close_calls == ["close"]
     assert annotate_calls == ["annotate"]
@@ -397,6 +855,7 @@ async def test_executable_run_emits_finalize_execution_trace_phase(monkeypatch):
             verbose=True,
             call_id="finalize_phase",
             conversation_id="conv_1",
+            persist_trace_phases=True,
         )
     ]
 
@@ -431,6 +890,7 @@ async def test_tool_run_omits_finalize_execution_trace_phase(monkeypatch):
     events = [
         event
         async for event in tool.run(
+            runtime=build_tool_runtime_context(call_id="finalize_phase_tool", conversation_id="conv_1"),
             input="{}",
             stream=True,
             verbose=True,
@@ -466,6 +926,7 @@ async def test_finalize_execution_trace_persistence_failure_does_not_block_termi
             verbose=True,
             call_id="finalize_phase_persist_failure",
             conversation_id="conv_1",
+            persist_trace_phases=True,
         )
     ]
 
@@ -493,6 +954,39 @@ async def test_non_stream_collection_includes_public_ui_metadata():
 
 
 @pytest.mark.asyncio
+async def test_non_stream_collection_hides_trace_phase_events_by_default():
+    context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
+    phase = TracePhase.start(context, "open_provider_stream", "Prepare/open provider stream")
+
+    async def _events():
+        yield phase.start_event()
+        yield Event.delta(call_id="call_1", root_call_id="call_1", content="visible", seq=context.next_seq())
+        yield phase.end_event(context)
+
+    events = await collect_events_to_json(_events(), collection_error_policy="raise")
+
+    assert [event["content"] for event in events] == ["visible"]
+    assert all((event.get("metadata") or {}).get("trace_phase") is not True for event in events)
+
+
+@pytest.mark.asyncio
+async def test_non_stream_collection_includes_trace_phase_events_when_requested():
+    context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
+    phase = TracePhase.start(context, "open_provider_stream", "Prepare/open provider stream")
+
+    async def _events():
+        yield phase.start_event()
+        yield Event.delta(call_id="call_1", root_call_id="call_1", content="visible", seq=context.next_seq())
+        yield phase.end_event(context)
+
+    events = await collect_events_to_json(_events(), collection_error_policy="raise", include_trace_phases=True)
+
+    trace_events = [event for event in events if (event.get("metadata") or {}).get("trace_phase") is True]
+    assert len(trace_events) == 2
+    assert [event["content"] for event in events if event.get("type") == "delta"] == ["visible"]
+
+
+@pytest.mark.asyncio
 async def test_non_stream_aggregation_excludes_reasoning_case_insensitively():
     class _MixedCaseReasoningTool(Executable):
         _role = ExecutionType.TOOL
@@ -511,6 +1005,7 @@ async def test_non_stream_aggregation_excludes_reasoning_case_insensitively():
     events = [
         event
         async for event in tool.run(
+            runtime=build_tool_runtime_context(call_id="mixed_case_reasoning"),
             input="{}",
             stream=False,
             verbose=True,
@@ -520,6 +1015,54 @@ async def test_non_stream_aggregation_excludes_reasoning_case_insensitively():
 
     end_event = next(event for event in events if event.type == EventType.END)
     assert end_event.content["result"] == "visible answer"
+
+
+async def _run_sub_agent_result(sub_agent: Executable) -> str:
+    events = [
+        event
+        async for event in sub_agent.run(
+            input="Find yesterday's meeting notes.",
+            call_id="sub_agent_call",
+            parent_call_id="parent_call",
+            root_call_id="parent_call",
+        )
+    ]
+    end_event = next(
+        event for event in reversed(events) if event.type == EventType.END and event.call_id == "sub_agent_call"
+    )
+    return end_event.content["result"]
+
+
+@pytest.mark.asyncio
+async def test_tool_called_sub_agent_result_separates_cross_turn_text_segments():
+    # Non-reasoning multi-turn: the two turns' text must not fuse mid-sentence.
+    result = await _run_sub_agent_result(_MultiTurnTextSubAgent(name="multi_turn_sub_agent"))
+
+    assert result == "I am narrowing the query.\n\nI could not retrieve yesterday's meetings."
+    assert re.search(r"[a-z]\.[A-Z]", result) is None
+
+
+@pytest.mark.asyncio
+async def test_descendant_boundary_does_not_split_this_executables_segment():
+    # A descendant sub-agent's own text_output boundary streams up through this
+    # executable's run loop. It must be ignored (its boundary marker names the
+    # descendant, not this executable), so this executable's first turn stays
+    # whole, while this executable's OWN boundary still separates its two turns.
+    result = await _run_sub_agent_result(_DescendantBoundaryLeakSubAgent(name="descendant_boundary_sub_agent"))
+
+    assert result == "The meeting is at noon.\n\nAnything else?"
+    # The descendant boundary did not fragment turn 1 mid-sentence...
+    assert "The meeting \n\nis at noon." not in result
+    # ...and this executable's own boundaries still separate its turns.
+    assert re.search(r"[a-z]\.[A-Z]", result) is None
+
+
+@pytest.mark.asyncio
+async def test_single_turn_sub_agent_result_has_no_stray_separator():
+    # One text turn: its trailing boundary must not introduce a separator.
+    result = await _run_sub_agent_result(_SingleTurnTextSubAgent(name="single_turn_sub_agent"))
+
+    assert result == "The answer is 42."
 
 
 def test_visible_text_delta_excludes_reasoning_channel():

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import pytest
 
+from framework.knowledge.mixins.metadata_filtering import MetadataFilterMixin
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 
 
@@ -132,6 +133,87 @@ def test_not_composition(db: PGVectorDB):
     where, params = db._compile_filters({"$not": {"category": "spam"}})
     assert where == "NOT ((chunk_metadata->> 'category') = $1::text)"
     assert params == ["spam"]
+
+
+def test_logical_and_field_siblings_are_conjoined_with_stable_parameter_offsets(db: PGVectorDB):
+    filters = {
+        "$and": [{"status": "active"}],
+        "$or": [{"category": "Support"}, {"category": "Sales"}],
+        "$not": {"priority": "low"},
+        "region": "EU",
+    }
+
+    where, params = db._compile_filters(filters, start_param=4)
+
+    assert where == (
+        "((chunk_metadata->> 'status') = $4::text)"
+        " AND ((chunk_metadata->> 'category') = $5::text OR (chunk_metadata->> 'category') = $6::text)"
+        " AND NOT ((chunk_metadata->> 'priority') = $7::text)"
+        " AND (chunk_metadata->> 'region') = $8::text"
+    )
+    assert params == ["active", "Support", "Sales", "low", "EU"]
+
+    evaluator = MetadataFilterMixin()
+    assert (
+        evaluator.matches_metadata_filters(
+            {"status": "active", "category": "Support", "priority": "high", "region": "EU"}, filters
+        )
+        is True
+    )
+    assert evaluator.matches_metadata_filters({"status": "inactive", "region": "EU"}, filters) is False
+    assert (
+        evaluator.matches_metadata_filters({"status": "active", "category": "Support", "region": "US"}, filters)
+        is False
+    )
+    assert (
+        evaluator.matches_metadata_filters(
+            {"status": "active", "category": "Engineering", "priority": "high", "region": "EU"}, filters
+        )
+        is False
+    )
+    assert (
+        evaluator.matches_metadata_filters(
+            {"status": "active", "category": "Support", "priority": "low", "region": "EU"}, filters
+        )
+        is False
+    )
+
+
+@pytest.mark.parametrize(
+    ("filters", "expected_where", "expected_match"),
+    [
+        ({"$and": []}, "TRUE", True),
+        ({"$or": []}, "FALSE", False),
+        ({"$not": {}}, "NOT (TRUE)", False),
+    ],
+)
+def test_empty_logical_forms_preserve_in_memory_identities(
+    db: PGVectorDB,
+    filters: dict,
+    expected_where: str,
+    expected_match: bool,
+):
+    where, params = db._compile_filters(filters)
+
+    assert where == expected_where
+    assert params == []
+    assert MetadataFilterMixin().matches_metadata_filters({"category": "Support"}, filters) is expected_match
+
+
+def test_nested_empty_logical_form_still_conjoins_ordinary_sibling(db: PGVectorDB):
+    filters = {
+        "$or": [{"$and": []}, {"category": "Support"}],
+        "region": "EU",
+    }
+
+    where, params = db._compile_filters(filters)
+
+    assert where == ("(TRUE OR (chunk_metadata->> 'category') = $1::text) AND (chunk_metadata->> 'region') = $2::text")
+    assert params == ["Support", "EU"]
+
+    evaluator = MetadataFilterMixin()
+    assert evaluator.matches_metadata_filters({"category": "Engineering", "region": "EU"}, filters) is True
+    assert evaluator.matches_metadata_filters({"category": "Support", "region": "US"}, filters) is False
 
 
 def test_date_alias_expands_to_created_or_modified(db: PGVectorDB):

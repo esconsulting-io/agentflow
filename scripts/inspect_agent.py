@@ -72,7 +72,7 @@ async def _gather(agent_name: str) -> dict:
     db = await get_database() if agent_db_id else None
     return {
         "agent": agent_name,
-        "prompts": prompts(agent_name),
+        "prompts": prompts(agent_name, role=getattr(agent, "role", None)),
         "artifacts": await artifacts(db, agent_db_id) if db and agent_db_id else [],
         "skills": await skills(db, agent_db_id) if db and agent_db_id else [],
         "tools": tools(agent),

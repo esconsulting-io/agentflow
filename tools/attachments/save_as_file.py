@@ -18,13 +18,14 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from framework import ToolRuntimeContext
 from framework.artifacts.attachment_formats import (
-    ARTIFACT_DEFAULT_FORMAT,
-    ARTIFACT_FORMATS,
     CACHE_FORMATS,
-    HTML_ARTIFACT_TYPES,
+    artifact_default_export_format,
+    artifact_export_formats,
     artifact_source_tag,
     cache_source_tag,
+    exportable_artifact_types,
 )
 from framework.artifacts.defaults import get_artifact_default
 from framework.attachments import get_attachment_metadata, ingest_bytes
@@ -52,7 +53,7 @@ _MAX_TABULAR_EXPORT_CELLS = 500000
 
 def infer_default_format(artifact_type: str) -> str | None:
     """Return the canonical default format for an artifact type, or None if unknown."""
-    return ARTIFACT_DEFAULT_FORMAT.get(artifact_type)
+    return artifact_default_export_format(artifact_type)
 
 
 def _fallback_title(artifact_type: str, *, default: str | None = None) -> str:
@@ -92,7 +93,7 @@ def _clean_title(raw: Any, fallback: str) -> str:
 # distinct so cleanup tooling can pick which class to sweep.
 def _source_tag(ref_prefix: str, artifact_type: str | None, fmt: str) -> str:
     if ref_prefix == "art_":
-        if not artifact_type or artifact_type not in ARTIFACT_FORMATS:
+        if not artifact_type or not artifact_export_formats(artifact_type):
             raise ToolError(
                 f"No source tag wired for artifact_type {artifact_type!r}.",
                 tool_name=_TOOL_NAME,
@@ -113,14 +114,12 @@ class SavedFileResult(BaseModel):
 
 
 @tool(
-    agent=["MainAgent"],
     name=_TOOL_NAME,
     label="Save As File",
     description=(
-        "Convert a self-generated artifact (art_xxx for report/magazine/html canvas/podcast) or a cached query result "
-        "(cr_xxx) into a downloadable file_id. Use this immediately before drafting an outbound "
-        "message when you want to attach your own report (docx or pdf), HTML artifact, magazine, podcast, or query "
-        "result. Reuse an existing art_xxx from the conversation rather than regenerating the artifact. "
+        "Convert an existing artifact (art_xxx) or cached query result (cr_xxx) into a downloadable file_id. "
+        "Use this immediately before drafting an outbound message when you want to attach an existing result. "
+        "Use the export format shown for that reference in conversation context. "
         "The returned {file_id, name} drops straight into <draft_email attachments=[...]>."
     ),
     tags=["attachment", "export"],
@@ -131,19 +130,14 @@ class SavedFileResult(BaseModel):
 async def save_as_file(
     ref: str,
     format: Literal["docx", "pdf", "html", "csv", "xlsx", "mp3"],
-    **kwargs: Any,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
     """Save an artifact/cache reference as an attachment file_id.
 
     Args:
         ref: ``art_xxx`` (artifact) or ``cr_xxx`` (cached query result).
-        format: Output format. Valid pairings:
-            - report + docx | pdf
-            - magazine + html
-            - html_canvas + html
-            - motion_html_canvas + html
-            - podcast_episode + mp3
-            - warehouse_query_result + csv | xlsx (via art_ or cr_)
+        format: Output format supported by the referenced artifact or cached result.
 
     Returns:
         ``{file_id, name, size, content_type}``.
@@ -157,7 +151,7 @@ async def save_as_file(
     if not tenant:
         raise ToolError("Tenant context is required to save attachments.", tool_name=_TOOL_NAME)
 
-    raw_conversation_id = kwargs.get("conversation_id")
+    raw_conversation_id = runtime.conversation.conversation_id
     if (
         not isinstance(raw_conversation_id, str)
         or not raw_conversation_id
@@ -339,10 +333,11 @@ async def _build_from_artifact(
         raise ToolError(f"Artifact '{artifact_id}' not found.", tool_name=_TOOL_NAME)
 
     artifact_type = artifact.artifact_type
-    allowed = ARTIFACT_FORMATS.get(artifact_type)
-    if allowed is None:
+    allowed = artifact_export_formats(artifact_type)
+    if not allowed:
         raise ToolError(
-            f"Artifact type '{artifact_type}' cannot be saved as a file. Supported types: {sorted(ARTIFACT_FORMATS)}.",
+            f"Artifact type '{artifact_type}' cannot be saved as a file. "
+            f"Supported types: {list(exportable_artifact_types())}.",
             tool_name=_TOOL_NAME,
         )
     if fmt not in allowed:
@@ -359,7 +354,7 @@ async def _build_from_artifact(
             bytes_, name, ctype = await _build_report_pdf(content, tenant=tenant, conversation_id=conversation_id)
         else:
             bytes_, name, ctype = await _build_report_docx(content, tenant=tenant, conversation_id=conversation_id)
-    elif artifact_type in HTML_ARTIFACT_TYPES:
+    elif fmt == "html":
         bytes_, name, ctype = _build_html_artifact(content, fallback_title=_fallback_title(artifact_type))
     elif artifact_type in {"records_table", "warehouse_query_result"}:
         bytes_, name, ctype = await asyncio.to_thread(
@@ -369,7 +364,7 @@ async def _build_from_artifact(
             fallback_title=_clean_title(content.get("title"), _fallback_title(artifact_type)),
         )
     else:
-        # Defensive — ARTIFACT_FORMATS and the branches above must stay in sync.
+        # Defensive — the declared export policy and materializers must stay in sync.
         raise ToolError(f"No file builder wired for artifact_type '{artifact_type}'.", tool_name=_TOOL_NAME)
 
     return bytes_, name, ctype, artifact_type

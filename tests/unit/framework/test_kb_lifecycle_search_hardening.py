@@ -55,13 +55,136 @@ async def test_add_content_remembers_successful_s3_source_path(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_add_content_persists_exact_local_source_identity(monkeypatch, tmp_path):
+    source_path = tmp_path / "nested" / "guide.pdf"
+    source_path.parent.mkdir()
+    source_path.write_text("content long enough to index")
+
+    kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
+    kb._initialized = True
+    kb._db_backed = True
+    kb.save_to_database = AsyncMock()  # type: ignore[method-assign]
+    vector_db = AsyncMock()
+    vector_db.get_document_info.return_value = None
+    kb._vector_db = vector_db
+    embedder = AsyncMock()
+    embedder.embed_documents.return_value = [[0.1]]
+    kb._embedder = embedder
+
+    class SingleDocumentSource:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def load(self):
+            yield Document(id="source-0", content="content long enough to index", metadata={})
+
+    monkeypatch.setattr("framework.knowledge.knowledge_base.FileKnowledgeSource", SingleDocumentSource)
+    monkeypatch.setattr(kb, "_upload_local_source_object", AsyncMock(return_value="kb/source.pdf"))
+
+    await kb.add_content(path=str(source_path))
+
+    assert vector_db.add_document_chunks.await_args.kwargs["source_file"] == str(source_path)
+
+
+@pytest.mark.asyncio
+async def test_process_file_incrementally_reports_zero_chunk_file_as_skipped_empty(monkeypatch, tmp_path):
+    """A stored file that yields no chunks is a skip, not an error.
+
+    The file sources deliberately skip empty content, so zero chunks is a
+    permanent property of the stored file. Reporting it as ``"error"`` made
+    the durable reindex worker fail the whole job at that file on every
+    retry, leaving ``needs_reindex`` set forever.
+    """
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    empty_file = tmp_path / "scan.txt"
+    empty_file.write_text("")
+    kb = _kb_with_fake_vector()
+    kb._initialized = True
+    # knowledge_base.py binds these at module import, so patch the consuming module.
+    monkeypatch.setattr("framework.knowledge.knowledge_base.get_current_tenant", MagicMock(return_value="tenant-a"))
+    monkeypatch.setattr(
+        "framework.knowledge.knowledge_base.get_s3_service",
+        lambda _tenant: SimpleNamespace(download_kb_file=AsyncMock(return_value=str(empty_file))),
+    )
+
+    result = await kb.process_file_incrementally("knowledge_bases/kb/scan.txt", force_reprocess=True)
+
+    assert result["status"] == "skipped_empty"
+    assert result["chunk_count"] == 0
+    assert result["s3_key"] == "knowledge_bases/kb/scan.txt"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("existing_info", "cleanup_error", "expect_delete"),
+    [
+        (None, None, True),
+        (None, RuntimeError("S3 delete failed"), True),
+        ({"file_hash": "previous", "s3_key": "knowledge_bases/kb-id/source.txt"}, None, False),
+    ],
+)
+async def test_add_content_compensates_new_source_without_deleting_existing_source(
+    monkeypatch,
+    tmp_path,
+    existing_info,
+    cleanup_error,
+    expect_delete,
+):
+    source_path = tmp_path / "source.txt"
+    source_path.write_text("content long enough to index")
+    kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
+    kb._initialized = True
+    kb._db_backed = True
+
+    class SingleDocumentSource:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def load(self):
+            yield Document(id="source-0", content="content long enough to index", metadata={})
+
+    vector_db = AsyncMock()
+    vector_db.get_document_info.return_value = existing_info
+    vector_db.add_document_chunks.side_effect = RuntimeError("vector write failed")
+    embedder = AsyncMock()
+    embedder.embed_documents.return_value = [[0.1]]
+    s3_service = AsyncMock()
+    if cleanup_error is not None:
+        s3_service.delete_file.side_effect = cleanup_error
+
+    kb._vector_db = vector_db
+    kb._embedder = embedder
+    monkeypatch.setattr(
+        "framework.knowledge.sources.file.FileKnowledgeSource",
+        SingleDocumentSource,
+    )
+    monkeypatch.setattr(
+        kb,
+        "_upload_local_source_object",
+        AsyncMock(return_value="knowledge_bases/kb-id/source.txt"),
+    )
+    monkeypatch.setattr("framework.knowledge.knowledge_base.get_s3_service", lambda _tenant: s3_service)
+
+    with pytest.raises(RuntimeError, match="vector write failed"):
+        await kb.add_content(path=str(source_path))
+
+    if expect_delete:
+        s3_service.delete_file.assert_awaited_once_with("knowledge_bases/kb-id/source.txt")
+    else:
+        s3_service.delete_file.assert_not_awaited()
+    assert kb.source_paths == []
+
+
+@pytest.mark.asyncio
 async def test_kb_search_applies_top_level_timeout(monkeypatch):
     kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
 
     async def slow_search(*_args, **_kwargs):
         await asyncio.sleep(0.05)
 
-    monkeypatch.setattr("framework.knowledge.search_config.get_performance_constant", lambda *_args: 0.001)
+    monkeypatch.setattr("framework.knowledge.knowledge_base.get_performance_constant", lambda *_args: 0.001)
     monkeypatch.setattr("framework.knowledge.search_orchestrator.SearchOrchestrator.search", slow_search)
 
     with pytest.raises(SearchError, match="timed out"):
@@ -69,13 +192,27 @@ async def test_kb_search_applies_top_level_timeout(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_explicit_rerank_fails_before_initialization_without_a_reranker():
+    kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
+
+    with pytest.raises(SearchError, match="rerank=True requested"):
+        await kb.search("rerank", params=SearchParams(search_type="keyword", rerank=True))
+
+    assert kb._initialized is False
+    assert kb._vector_db is None
+
+
+@pytest.mark.asyncio
 async def test_multi_kb_timeout_includes_initialization(monkeypatch):
+    initialization_modes: list[bool] = []
+
     class SlowInitKB:
         id = "kb-id"
         name = "slow-kb"
         _initialized = False
 
-        async def initialize(self):
+        async def initialize(self, *, load_source: bool = True):
+            initialization_modes.append(load_source)
             await asyncio.sleep(0.05)
 
         async def search(self, **_kwargs):
@@ -83,10 +220,10 @@ async def test_multi_kb_timeout_includes_initialization(monkeypatch):
 
     monkeypatch.setattr("framework.knowledge.multi_kb_search._get_kb_search_timeout", lambda: 0.001)
 
-    result = await search_multiple_kbs(knowledge_bases=[SlowInitKB()], params=SearchParams(query="q"), limit=1)
+    with pytest.raises(asyncio.TimeoutError, match="timed out"):
+        await search_multiple_kbs(knowledge_bases=[SlowInitKB()], params=SearchParams(query="q"), limit=1)
 
-    assert result["total_results"] == 0
-    assert result["search_metadata"]["errors"][0]["error"] == "timeout"
+    assert initialization_modes == [False]
 
 
 @pytest.mark.asyncio
@@ -216,6 +353,41 @@ async def test_keyword_search_with_default_mmr_does_not_embed_for_mmr(monkeypatc
     kb._embedder.embed_query.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_hybrid_search_does_not_reorder_branch_fused_results_with_mmr(monkeypatch):
+    kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
+    kb._embedder = AsyncMock()
+    kb._attach_stored_embeddings = AsyncMock(  # type: ignore[method-assign]
+        side_effect=AssertionError("hybrid search must not attach embeddings for MMR")
+    )
+    exact_lexical = Document(
+        id="lexical",
+        content="exact policy phrase",
+        metadata={"score": 0.03, "source": "keyword"},
+    )
+    semantic = Document(
+        id="semantic",
+        content="general policy context",
+        metadata={"score": 0.02, "source": "semantic"},
+    )
+
+    async def _hybrid_response(_self, params):
+        return SearchResponse(
+            results=[exact_lexical, semantic],
+            total_found=2,
+            search_time_ms=1.0,
+            query_processing=ProcessedQuery(original_query=params.query, processed_query=params.query),
+            query_embedding=[1.0, 0.0],
+        )
+
+    monkeypatch.setattr("framework.knowledge.search_orchestrator.SearchOrchestrator.search", _hybrid_response)
+
+    results = await kb._search_impl("exact policy phrase", params=SearchParams(search_type="hybrid", enable_mmr=True))
+
+    assert [document.id for document in results] == ["lexical", "semantic"]
+    kb._attach_stored_embeddings.assert_not_awaited()
+
+
 def test_kb_reranker_uses_configured_model(monkeypatch):
     captured: dict[str, object] = {}
 
@@ -266,3 +438,15 @@ def test_metadata_filters_reject_unknown_operator():
 def test_metadata_filters_bound_list_length():
     with pytest.raises(ValueError, match="lists cannot exceed"):
         SearchParams(metadata_filters={"$or": [{"category": "finance"}] * 101})
+
+
+@pytest.mark.asyncio
+async def test_process_file_incrementally_raises_without_tenant_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A missing tenant context is a caller-contract violation, not a domain
+    outcome — it must raise instead of returning a status dict callers may
+    forget to inspect."""
+    kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
+    monkeypatch.setattr("framework.database.connection.get_current_tenant", lambda: None)
+
+    with pytest.raises(RuntimeError, match="Tenant context required"):
+        await kb.process_file_incrementally("knowledge_bases/kb/file.pdf")

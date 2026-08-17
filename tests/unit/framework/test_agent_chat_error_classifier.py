@@ -1,9 +1,27 @@
-from framework.services.agent_chat_error_classifier import classify_agent_chat_error, enrich_error_info
+from framework.exceptions import ToolError, ToolExecutionError, ToolNotFoundError
+from framework.llm.litellm_service import LLMProtocolError
+from framework.services.agent_chat_error_classifier import (
+    classify_agent_chat_error,
+    enrich_error_info,
+    error_part_extra_metadata,
+)
 
 
 def _exception_named(name: str, message: str) -> BaseException:
     exc_type = type(name, (Exception,), {})
     return exc_type(message)
+
+
+def _tool_error(error_type: str, message: str, tool_name: str) -> ToolError:
+    return ToolError(message, tool_name=tool_name, error_type=error_type)
+
+
+class _RuntimeErrorWithToolName(RuntimeError):
+    tool_name = "get_current_weather"
+
+
+class _RuntimeErrorWithToolWrapperType(RuntimeError):
+    error_type = "ToolError"
 
 
 def test_classifies_litellm_provider_rate_limit_with_provider_metadata() -> None:
@@ -20,6 +38,25 @@ def test_classifies_litellm_provider_rate_limit_with_provider_metadata() -> None
         "provider": "openai",
         "model": "openai/gpt-5",
         "request_id": "root_call_123",
+    }
+
+
+def test_classifies_responses_provider_credit_failure_from_protocol_metadata() -> None:
+    exc = LLMProtocolError(
+        "Responses stream ended with provider failure event",
+        provider_error_type="insufficient_quota",
+        provider_error_code="credit_balance_exhausted",
+        model="openai/gpt-5",
+    )
+
+    result = classify_agent_chat_error(exc=exc)
+
+    assert result == {
+        "error_source": "provider",
+        "error_category": "provider_payment_required",
+        "retryable": False,
+        "provider": "openai",
+        "model": "openai/gpt-5",
     }
 
 
@@ -63,6 +100,166 @@ def test_classifies_agentflow_budget_rate_limit_model_policy_and_history_budget(
     assert rate_limit["retry_after_seconds"] == 12
     assert classify_agent_chat_error(error_type="TenantModelPolicyError")["error_category"] == "model_policy"
     assert classify_agent_chat_error(error_type="HistoryBudgetExceeded")["error_category"] == "request_too_large"
+
+
+def test_approval_terminal_errors_are_non_retryable_tool_approval_errors() -> None:
+    result = classify_agent_chat_error(error_type="APPROVAL_TIMEOUT")
+
+    assert result["error_source"] == "tool"
+    assert result["error_category"] == "tool_approval"
+    assert result["retryable"] is False
+    assert result["user_message"] == (
+        "The tool approval request timed out with no response. Retrying re-enters the same approval queue "
+        "and will wait again — ask the user to approve it, or continue without this tool."
+    )
+    # The guidance must not push the model back into the same 300 s hold.
+    assert "try again" not in result["user_message"].lower()
+
+
+def test_structured_tool_error_types_drive_tool_categories() -> None:
+    config = classify_agent_chat_error(
+        exc=_tool_error("CONFIGURATION_ERROR", "Invalid OpenWeatherMap API key.", "get_current_weather")
+    )
+    assert config["error_source"] == "tool"
+    assert config["error_category"] == "tool_configuration"
+    assert config["retryable"] is False
+    assert "user_message" not in config
+
+    auth = classify_agent_chat_error(
+        exc=_tool_error("GRAPHQL_AUTH_ERROR", "Core GraphQL rejected the internal proxy token.", "search_records")
+    )
+    assert auth["error_category"] == "tool_auth"
+    assert auth["retryable"] is False
+
+    rate_limit = classify_agent_chat_error(
+        exc=_tool_error("RATE_LIMITED", "Perplexity rate limit exceeded.", "search_web")
+    )
+    assert rate_limit["error_category"] == "tool_rate_limit"
+    assert rate_limit["retryable"] is True
+
+    validation = classify_agent_chat_error(
+        exc=_tool_error("VALIDATION_ERROR", "location must be a string", "get_current_weather")
+    )
+    assert validation["error_category"] == "validation_error"
+    assert validation["retryable"] is False
+
+
+def test_tool_error_type_precedence_prefers_structured_code_over_wrapper_name() -> None:
+    exc = _tool_error("CONFIGURATION_ERROR", "Missing OpenWeatherMap API key.", "get_current_weather")
+
+    wrapper_name = classify_agent_chat_error(error_type="ToolError", exc=exc)
+    structured = classify_agent_chat_error(exc=exc)
+
+    assert wrapper_name["error_category"] == "tool_configuration"
+    assert wrapper_name["retryable"] is False
+    assert structured["error_category"] == "tool_configuration"
+    assert structured["retryable"] is False
+
+
+def test_tool_error_retryable_flag_overrides_category_default() -> None:
+    retry_exhausted = ToolError(
+        "Connection failed after retry attempts",
+        tool_name="search_web",
+        is_retryable=False,
+    )
+
+    result = classify_agent_chat_error(exc=retry_exhausted)
+
+    assert result["error_category"] == "tool_failure"
+    assert result["retryable"] is False
+
+
+def test_tool_timeout_uses_explicit_retryable_flag() -> None:
+    timeout = ToolExecutionError(
+        "Tool execution timed out",
+        tool_name="slow_tool",
+        error_type="TIMEOUT",
+        is_retryable=False,
+    )
+
+    result = classify_agent_chat_error(exc=timeout)
+
+    assert result["error_category"] == "tool_failure"
+    assert result["retryable"] is False
+
+
+def test_tool_wrapper_category_requires_transported_error_type() -> None:
+    coincidental_class_name = classify_agent_chat_error(exc=_exception_named("ToolError", "not actually a tool error"))
+    coincidental_error_type = classify_agent_chat_error(
+        exc=_RuntimeErrorWithToolWrapperType("not actually a tool error")
+    )
+    transported_error_type = classify_agent_chat_error(error_type="ToolError", error_message="tool failed")
+
+    assert coincidental_class_name["error_category"] == "internal_error"
+    assert coincidental_error_type["error_category"] == "internal_error"
+    assert transported_error_type["error_category"] == "tool_failure"
+
+
+def test_tool_not_found_uses_canonical_error_type() -> None:
+    structured = classify_agent_chat_error(exc=ToolNotFoundError("No registered tool named weather"))
+    transported = classify_agent_chat_error(
+        error_type="ToolNotFoundError",
+        error_message="No registered tool named weather",
+    )
+    alias = classify_agent_chat_error(
+        error_type="ToolNotFound",
+        error_message="No registered tool named weather",
+    )
+    coincidental_class_name = classify_agent_chat_error(
+        exc=_exception_named("ToolNotFoundError", "not actually a tool error")
+    )
+
+    assert structured["error_category"] == "tool_unavailable"
+    assert structured["retryable"] is False
+    assert transported["error_category"] == "tool_unavailable"
+    assert transported["retryable"] is False
+    assert alias["error_category"] == "internal_error"
+    assert coincidental_class_name["error_category"] == "internal_error"
+
+
+def test_tool_error_messages_do_not_drive_auth_or_config_classification() -> None:
+    auth_flavored = classify_agent_chat_error(
+        error_type="ToolExecutionError",
+        error_message="ToolError(Tool: get_current_weather): Invalid OpenWeatherMap API key.",
+    )
+    assert auth_flavored["error_category"] == "tool_failure"
+    assert auth_flavored["retryable"] is True
+
+    first_party = classify_agent_chat_error(
+        error_type="RuntimeError",
+        error_message="internal check failed while loading provider api_key settings",
+    )
+    assert first_party["error_category"] == "internal_error"
+
+    not_found_message = classify_agent_chat_error(
+        error_type="RuntimeError",
+        error_message="tool_not_found marker appeared in unrelated diagnostics",
+    )
+    assert not_found_message["error_category"] == "internal_error"
+
+
+def test_tool_name_alone_does_not_make_a_first_party_error_a_tool_error() -> None:
+    exc = _RuntimeErrorWithToolName("configuration reload failed")
+    result = classify_agent_chat_error(exc=exc)
+    enriched = enrich_error_info(
+        {
+            "error_type": "CONFIGURATION_ERROR",
+            "error_message": "agentflow configuration failed",
+            "tool_name": "get_current_weather",
+        }
+    )
+
+    assert result["error_category"] == "internal_error"
+    assert enriched["error_category"] == "internal_error"
+
+
+def test_validation_errors_are_non_retryable_agentflow_validation_errors() -> None:
+    for error_type in ("VALIDATION_ERROR", "ToolValidationError"):
+        result = classify_agent_chat_error(error_type=error_type)
+
+        assert result["error_source"] == "agentflow"
+        assert result["error_category"] == "validation_error"
+        assert result["retryable"] is False
 
 
 def test_classifies_auth_access_and_unknown_errors() -> None:
@@ -117,6 +314,22 @@ def test_enrich_error_info_preserves_stable_error_contract() -> None:
     assert result["error_category"] == "provider_auth"
     assert result["error_source"] == "provider"
     assert result["request_id"] == "req_456"
+
+
+def test_enrich_error_info_preserves_explicit_non_retryable_payload() -> None:
+    result = enrich_error_info(
+        {
+            "error_type": "ToolExecutionError",
+            "error_message": "Approval request timed out for tool 'calculator'",
+            "retryable": False,
+            "error_category": "internal_error",
+            "error_source": "agentflow",
+        }
+    )
+
+    assert result["error_category"] == "tool_failure"
+    assert result["error_source"] == "tool"
+    assert result["retryable"] is False
 
 
 def test_first_party_http_status_can_override_providerish_message() -> None:
@@ -190,3 +403,46 @@ def test_enrich_error_info_folds_user_message_into_error_message_without_leaking
     assert result["error_message"] == _EXPECTED_CONTEXT_WINDOW_MESSAGE
     assert "user_message" not in result
     assert result["error_type"] == "ContextWindowExceededError"
+
+
+def test_error_part_extra_metadata_carries_each_diagnostic_once() -> None:
+    """Persisted error segments share one envelope: diagnostics live once at
+    the top level, and ``error_info`` appears only when there are structured
+    extras (tool identity/inputs/details) beyond them.
+    """
+    classification = {
+        "error_source": "tool",
+        "error_category": "tool_failure",
+        "retryable": False,
+        "request_id": "call_1",
+    }
+
+    with_extras = error_part_extra_metadata(
+        error_type="ToolExecutionError",
+        error_message="Invalid OpenWeatherMap API key.",
+        classification=classification,
+        structured_extras={
+            "tool_name": "get_current_weather",
+            "inputs": {"location": "Chicago"},
+            "error_type": "duplicate",
+            "error_message": "duplicate",
+            "retryable": True,
+        },
+    )
+    assert with_extras == {
+        "is_error": True,
+        "error_type": "ToolExecutionError",
+        "error_message": "Invalid OpenWeatherMap API key.",
+        "error_source": "tool",
+        "error_category": "tool_failure",
+        "retryable": False,
+        "request_id": "call_1",
+        "error_info": {"tool_name": "get_current_weather", "inputs": {"location": "Chicago"}},
+    }
+
+    without_extras = error_part_extra_metadata(
+        error_type="HTTPException",
+        error_message="Internal error",
+        classification=classification,
+    )
+    assert "error_info" not in without_extras

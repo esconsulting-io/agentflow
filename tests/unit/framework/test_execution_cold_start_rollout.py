@@ -1,21 +1,44 @@
 import asyncio
+from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from app.endpoints import chat_preparation as prep_mod, detached_stream as det_mod, direct_runs as direct_run_mod
-from app.middleware.auth0_middleware import Auth0User
 from framework.agents._models import ChatTurnResult
 from framework.agents.agent import Agent
 from framework.agents.message_seq import SEQ_KEY
 from framework.execution.runtime_context import RuntimeContext
+from framework.guardrails.execution import GuardrailExecutionPlan
+from framework.models.enums import ExecutionType
+from framework.models.memory_policy import MemoryPolicy
 from framework.services.conversation_service import ConversationService
+from tests.fixtures.principals import authenticated_principal_fixture
+from tests.fixtures.settings import user_settings_fixture
 
 pytestmark = pytest.mark.unit
 
-TEST_USER = Auth0User(
-    auth0_user_id="test-user",
+
+def _without_completion_instant(payloads: list[tuple[str, dict]]) -> list[tuple[str, dict]]:
+    """Drop each completion payload's ``completed_at``, failing if it is absent.
+
+    The endpoint stamps when the tool finished so the outbox worker cannot date
+    the row with its own apply time. That instant is a real clock reading and is
+    pinned on its own in ``test_trace_duration_excludes_waiting.py``; the
+    assertions here are about the status / error / output mapping, so they
+    compare everything else exactly.
+    """
+    stripped: list[tuple[str, dict]] = []
+    for handler_name, payload in payloads:
+        remaining = dict(payload)
+        datetime.fromisoformat(remaining.pop("completed_at"))
+        stripped.append((handler_name, remaining))
+    return stripped
+
+
+TEST_USER = authenticated_principal_fixture(
+    user_id="test-user",
     email="prompt.tester@example.com",
     tenant_name="syncly",
     name="Prompt Tester",
@@ -36,7 +59,6 @@ class _FakeLLMService:
         stream,  # noqa: ARG002
         max_tokens,  # noqa: ARG002
         reasoning_effort=None,  # noqa: ARG002
-        model_use_case=None,  # noqa: ARG002
         context=None,
     ):
         self.prompts.append(messages[0]["content"])
@@ -116,7 +138,6 @@ def test_workflow_updated_context_uses_public_tool_result_events():
                     "action_handle": {
                         "kind": "email_message",
                         "origin": "agent",
-                        "provider": "google",
                         "message_id": "msg-1",
                         "thread_id": "thread-1",
                     },
@@ -144,13 +165,11 @@ def test_workflow_updated_context_uses_public_tool_result_events():
             "agent_send": {
                 "kind": "email_message",
                 "origin": "agent",
-                "provider": "google",
                 "message_id": "msg-1",
                 "thread_id": "thread-1",
                 "action": {
                     "kind": "email_message",
                     "origin": "agent",
-                    "provider": "google",
                     "message_id": "msg-1",
                     "thread_id": "thread-1",
                 },
@@ -158,12 +177,11 @@ def test_workflow_updated_context_uses_public_tool_result_events():
                     {
                         "kind": "email_message",
                         "origin": "agent",
-                        "provider": "google",
                         "message_id": "msg-1",
                         "thread_id": "thread-1",
                     }
                 ],
-                "assistant_message": "Sent.",
+                "output": "Sent.",
             }
         }
     }
@@ -191,7 +209,51 @@ def test_workflow_updated_context_requires_explicit_action_handle():
     assert updated_context == {}
 
 
-def test_workflow_updated_context_rejects_incomplete_action_handle():
+def test_workflow_updated_context_accepts_email_action_handle_without_thread_id():
+    from app.endpoints import execution as exec_mod
+
+    updated_context = exec_mod._workflow_updated_context_from_events(
+        events=[
+            {
+                "type": "delta",
+                "content": {
+                    "action_handle": {
+                        "kind": "email_message",
+                        "origin": "agent",
+                        "message_id": "msg-1",
+                    },
+                },
+            }
+        ],
+        origin_metadata={"node_key": "agent_send"},
+        assistant_payload={"assistant_message": "Sent."},
+    )
+
+    assert updated_context == {
+        "steps": {
+            "agent_send": {
+                "kind": "email_message",
+                "origin": "agent",
+                "message_id": "msg-1",
+                "action": {
+                    "kind": "email_message",
+                    "origin": "agent",
+                    "message_id": "msg-1",
+                },
+                "actions": [
+                    {
+                        "kind": "email_message",
+                        "origin": "agent",
+                        "message_id": "msg-1",
+                    }
+                ],
+                "output": "Sent.",
+            }
+        }
+    }
+
+
+def test_workflow_updated_context_preserves_optional_email_provider_and_strips_unknown_fields():
     from app.endpoints import execution as exec_mod
 
     updated_context = exec_mod._workflow_updated_context_from_events(
@@ -204,15 +266,25 @@ def test_workflow_updated_context_rejects_incomplete_action_handle():
                         "origin": "agent",
                         "provider": "google",
                         "message_id": "msg-1",
+                        "thread_id": "thread-1",
+                        "provider_message_id": "provider-msg-1",
                     },
                 },
             }
         ],
         origin_metadata={"node_key": "agent_send"},
-        assistant_payload={"assistant_message": "Sent."},
+        assistant_payload={},
     )
 
-    assert updated_context == {"steps": {"agent_send": {"output": "Sent."}}}
+    assert updated_context["steps"]["agent_send"]["actions"] == [
+        {
+            "kind": "email_message",
+            "origin": "agent",
+            "provider": "google",
+            "message_id": "msg-1",
+            "thread_id": "thread-1",
+        }
+    ]
 
 
 @pytest.mark.parametrize(
@@ -221,16 +293,14 @@ def test_workflow_updated_context_rejects_incomplete_action_handle():
         {
             "kind": "email_message",
             "origin": "agent",
-            "provider": "google",
             "message_id": " msg-1 ",
             "thread_id": "thread-1",
         },
         {
             "kind": "email_message",
             "origin": "agent",
-            "provider": "",
             "message_id": "msg-1",
-            "thread_id": "thread-1",
+            "thread_id": " thread-1 ",
         },
         {
             "kind": "slack_message",
@@ -364,6 +434,75 @@ def test_workflow_updated_context_keeps_distinct_scheduled_slack_handles():
     ]
 
 
+def test_workflow_updated_context_keeps_distinct_slack_messages_without_integration_uuid():
+    from app.endpoints import execution as exec_mod
+
+    updated_context = exec_mod._workflow_updated_context_from_events(
+        events=[
+            {
+                "type": "delta",
+                "content": {
+                    "action_handle": {
+                        "kind": "slack_message",
+                        "origin": "agent",
+                        "provider": "slack",
+                        "conversation_id": "C123",
+                        "ts": "1737678000.123456",
+                        "integration_uuid": "old-workspace-a",
+                    },
+                },
+            },
+            {
+                "type": "delta",
+                "content": {
+                    "action_handle": {
+                        "kind": "slack_message",
+                        "origin": "agent",
+                        "provider": "slack",
+                        "conversation_id": "C123",
+                        "ts": "1737678000.654321",
+                        "integration_uuid": "old-workspace-b",
+                    },
+                },
+            },
+            {
+                "type": "delta",
+                "content": {
+                    "action_handle": {
+                        "kind": "slack_message",
+                        "origin": "agent",
+                        "provider": "slack",
+                        "conversation_id": "C123",
+                        "ts": "1737678000.123456",
+                        "integration_uuid": "old-workspace-c",
+                    },
+                },
+            },
+        ],
+        origin_metadata={"node_key": "agent_send"},
+        assistant_payload={},
+    )
+
+    assert updated_context["steps"]["agent_send"]["actions"] == [
+        {
+            "kind": "slack_message",
+            "origin": "agent",
+            "provider": "slack",
+            "conversation_id": "C123",
+            "ts": "1737678000.123456",
+            "thread_ts": "1737678000.123456",
+        },
+        {
+            "kind": "slack_message",
+            "origin": "agent",
+            "provider": "slack",
+            "conversation_id": "C123",
+            "ts": "1737678000.654321",
+            "thread_ts": "1737678000.654321",
+        },
+    ]
+
+
 def test_workflow_updated_context_rejects_padded_node_key():
     from app.endpoints import execution as exec_mod
 
@@ -393,6 +532,7 @@ def test_workflow_updated_context_rejects_padded_node_key():
 async def test_prompt_block_sources_build_root_snapshot_only(monkeypatch):
     class _ParentAgent:
         name = "MainAgent"
+        role = ExecutionType.AGENT
         _db_agent_id = "main-db-id"
 
     async def _fake_build_registered_prompt_blocks(agent_name, **_kwargs):
@@ -444,23 +584,23 @@ async def test_chat_endpoint_queues_background_cold_start_summary(monkeypatch):
     agent = Agent(
         name="TestAgent",
         llm_service=fake_llm,
-        llm_config={"model": "openai/chat-latest", "temperature": 0},
+        llm_config={"model": "openai/gpt-5.5", "temperature": 0},
         max_conversation_messages=4,
         keep_messages=2,
         max_turns=1,
-        enable_planning=False,
         enable_reflection=False,
     )
     agent._db_agent_id = "agent-db-id"
 
     async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
-        return {}, agent
+        return user_settings_fixture(), agent
 
     async def _fake_resolve_or_create_conversation(**kwargs):  # noqa: ARG001
         return exec_mod.ConversationResolveResult(
             was_created=False,
             conversation=SimpleNamespace(
                 id="conv_test",
+                agent_id="agent-db-id",
                 origin_type="user_chat",
                 metadata={},
                 title="Existing Conversation",
@@ -472,6 +612,7 @@ async def test_chat_endpoint_queues_background_cold_start_summary(monkeypatch):
         parent_call_id=None,
         min_seq=None,
         user_timezone=None,
+        conversation=None,
     ):
         return [
             {"role": "user", "content": "u1", SEQ_KEY: 1},
@@ -482,10 +623,13 @@ async def test_chat_endpoint_queues_background_cold_start_summary(monkeypatch):
         ]
 
     async def _fake_fetch_user_profile():
-        return {}
+        return None
 
     async def _fake_load_prompt_configs(_user_id):  # noqa: ARG001
         return {}
+
+    async def _fake_load_db_prompt_blocks(_agent_name, **_kwargs):  # noqa: ARG001
+        return []
 
     async def _fake_build_blocks(_agent_name, block_type="dynamic", **_kwargs):  # noqa: ARG001
         return []
@@ -493,13 +637,10 @@ async def test_chat_endpoint_queues_background_cold_start_summary(monkeypatch):
     async def _fake_build_registered_prompt_blocks(_agent_name, **_kwargs):  # noqa: ARG001
         return {}, []
 
-    async def _fake_load_db_prompt_blocks(_agent_name, **_kwargs):  # noqa: ARG001
-        return []
-
     async def _fake_gather_authorized_attachment_contents(_attachment_ids, _current_user, **_kwargs):  # noqa: ARG001
         return []
 
-    async def _fake_collect(gen, *, collection_error_policy="raise"):
+    async def _fake_collect(gen, *, collection_error_policy="raise", **_kwargs):
         assert collection_error_policy == "raise"
         async for _ in gen:
             pass
@@ -512,6 +653,9 @@ async def test_chat_endpoint_queues_background_cold_start_summary(monkeypatch):
         return None
 
     async def _fake_reserve_seq_and_persist_user_message(**kwargs):  # noqa: ARG001
+        return 6, None
+
+    async def _fake_reserve_conversation_part_seq_block(_conversation_id, *_args, **_kwargs):  # noqa: ANN001
         return 6
 
     monkeypatch.setattr(exec_mod, "_init_authenticated_request", _fake_init_authenticated_request)
@@ -523,6 +667,14 @@ async def test_chat_endpoint_queues_background_cold_start_summary(monkeypatch):
     monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
     monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _noop_persist_final_assistant_turn)
     monkeypatch.setattr(Agent, "_log_final_metrics", _noop_log_final_metrics)
+    monkeypatch.setattr(
+        "framework.services.execution_service.ExecutionService.log_execution_metrics",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        "framework.services.execution_service.ExecutionService.record_agent_text_segment",
+        AsyncMock(return_value=None),
+    )
     monkeypatch.setattr(exec_mod, "_existing_chat_response_payload", AsyncMock(return_value=None))
     monkeypatch.setattr(prep_mod, "_fetch_user_profile", _fake_fetch_user_profile)
     monkeypatch.setattr(prep_mod, "_load_prompt_configs", _fake_load_prompt_configs)
@@ -538,15 +690,25 @@ async def test_chat_endpoint_queues_background_cold_start_summary(monkeypatch):
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _fake_try_acquire_request_lock)
     monkeypatch.setattr(request_dedup_module, "release_request_lock", _fake_release_request_lock)
     monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq_and_persist_user_message)
+    monkeypatch.setattr(
+        prep_mod.ConversationService,
+        "reserve_conversation_part_seq_block",
+        _fake_reserve_conversation_part_seq_block,
+    )
     monkeypatch.setattr(exec_mod, "_build_runtime_kwargs", _empty_runtime_kwargs)
+    monkeypatch.setattr(
+        exec_mod,
+        "prepare_prompt_guardrails",
+        AsyncMock(return_value=GuardrailExecutionPlan()),
+    )
     monkeypatch.setattr(prep_mod, "_build_request_context", _empty_request_context)
     monkeypatch.setattr(exec_mod, "_agent_text_response_payload", AsyncMock(return_value={}))
     monkeypatch.setattr(exec_mod, "fire_and_forget", _close_fire_and_forget)
     monkeypatch.setattr("framework.agents.agent.fire_and_forget", _close_fire_and_forget)
     monkeypatch.setattr("framework.agents.conversation_memory.fire_and_forget", _capture_background_summary)
     monkeypatch.setattr(exec_mod, "schedule_memory_creation", _noop_schedule_memory_creation)
-    monkeypatch.setattr(prep_mod, "recall_archival_for_memory_policy", AsyncMock(return_value=None))
-    monkeypatch.setattr(prep_mod, "recall_conversations_for_memory_policy", AsyncMock(return_value=None))
+    monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", AsyncMock(return_value=None))
+    monkeypatch.setattr(prep_mod, "auto_recall_conversations", AsyncMock(return_value=None))
     monkeypatch.setattr(
         exec_mod.agent_chat_runtime,
         "start_conversation_run_best_effort",
@@ -588,8 +750,16 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
 
     class _FakeStreamingAgent:
         name = "TestAgent"
-        config_as_json = None
+        role = ExecutionType.AGENT
+        config = SimpleNamespace(
+            max_conversation_messages=50,
+            keep_messages=5,
+            memory_policy=MemoryPolicy(),
+        )
         _db_agent_id: str | None = None
+
+        def resolve_selected_tool_names(self, selected_tools: list[str] | None, **_kwargs) -> set[str]:
+            return set(selected_tools or ())
 
         async def run(
             self,
@@ -611,10 +781,11 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     release_calls: list[tuple[str, str, str]] = []
 
     async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
-        return {}, fake_agent
+        return user_settings_fixture(), fake_agent
 
     class _FakeConversation:
         id = "conv_test"
+        agent_id = "AnyAgent"
         title = "Existing Conversation"
         metadata = {}
 
@@ -630,22 +801,29 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
         parent_call_id=None,
         min_seq=None,
         user_timezone=None,
+        conversation=None,
     ):
         return []
 
     monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", staticmethod(_fake_rebuild_history))
 
     async def _fake_fetch_user_profile():
-        return {}
+        return None
 
     async def _fake_load_prompt_configs(_user_id):  # noqa: ARG001
         return {}
+
+    async def _fake_load_db_prompt_blocks(_agent_name, **_kwargs):  # noqa: ARG001
+        return []
 
     async def _fake_build_blocks(_agent_name, block_type="dynamic", **_kwargs):  # noqa: ARG001
         return []
 
     async def _fake_build_registered_prompt_blocks(_agent_name, **_kwargs):  # noqa: ARG001
         return {}, []
+
+    async def _fake_load_db_prompt_blocks(_agent_name, **_kwargs):  # noqa: ARG001
+        return []
 
     async def _fake_gather_authorized_attachment_contents(_attachment_ids, _current_user, **_kwargs):  # noqa: ARG001
         return []
@@ -659,10 +837,13 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
         release_calls.append((tenant_id, conversation_id, message_id))
 
     async def _fake_reserve_seq_and_persist_user_message(**kwargs):  # noqa: ARG001
+        return 0, None
+
+    async def _fake_reserve_conversation_part_seq_block(_conversation_id, *_args, **_kwargs):  # noqa: ANN001
         return 0
 
     async def _fake_try_acquire_sse_slot(**_kwargs):
-        return True
+        return Mock()
 
     sse_kwargs: dict = {}
 
@@ -675,6 +856,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     monkeypatch.setattr(exec_mod, "_existing_chat_response_payload", AsyncMock(return_value=None))
     monkeypatch.setattr(prep_mod, "_fetch_user_profile", _fake_fetch_user_profile)
     monkeypatch.setattr(prep_mod, "_load_prompt_configs", _fake_load_prompt_configs)
+    monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
     monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
     monkeypatch.setattr(prep_mod.prompt_block_registry, "build_blocks", _fake_build_blocks)
     from framework.utils import request_dedup as request_dedup_module
@@ -683,11 +865,21 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _fake_try_acquire_request_lock)
     monkeypatch.setattr(request_dedup_module, "release_request_lock", _fake_release_request_lock)
     monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq_and_persist_user_message)
+    monkeypatch.setattr(
+        prep_mod.ConversationService,
+        "reserve_conversation_part_seq_block",
+        _fake_reserve_conversation_part_seq_block,
+    )
     monkeypatch.setattr(exec_mod, "_build_runtime_kwargs", _empty_runtime_kwargs)
+    monkeypatch.setattr(
+        exec_mod,
+        "prepare_prompt_guardrails",
+        AsyncMock(return_value=GuardrailExecutionPlan()),
+    )
     monkeypatch.setattr(prep_mod, "_build_request_context", _empty_request_context)
     monkeypatch.setattr(det_mod, "schedule_memory_creation", _noop_schedule_memory_creation)
-    monkeypatch.setattr(prep_mod, "recall_archival_for_memory_policy", AsyncMock(return_value=None))
-    monkeypatch.setattr(prep_mod, "recall_conversations_for_memory_policy", AsyncMock(return_value=None))
+    monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", AsyncMock(return_value=None))
+    monkeypatch.setattr(prep_mod, "auto_recall_conversations", AsyncMock(return_value=None))
     monkeypatch.setattr(
         exec_mod.agent_chat_runtime,
         "start_conversation_run",
@@ -721,8 +913,32 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     async for chunk in event_generator:
         chunks.append(chunk)
 
-    assert len(chunks) == 4
-    accepted_event = chunks[0]
+    progress_chunks = [
+        chunk
+        for chunk in chunks
+        if chunk.get("type") == "delta"
+        and isinstance(chunk.get("content"), dict)
+        and chunk["content"].get("type") == "tool_progress"
+    ]
+    assert progress_chunks
+    assert all(chunk["metadata"]["show_in_timeline"] is False for chunk in progress_chunks)
+    assert all(chunk["metadata"]["show_in_panel"] is False for chunk in progress_chunks)
+
+    non_progress_chunks = [
+        chunk
+        for chunk in chunks
+        if chunk.get("type") != "delta"
+        or not isinstance(chunk.get("content"), dict)
+        or chunk["content"].get("type") != "tool_progress"
+    ]
+
+    assert [chunk["type"] for chunk in non_progress_chunks] == [
+        "stream_accepted",
+        "stream_run_started",
+        "delta",
+        "delta",
+    ]
+    accepted_event = non_progress_chunks[0]
     assert accepted_event["type"] == "stream_accepted"
     assert accepted_event["content"] == {
         "conversation_id": "conv_test",
@@ -731,10 +947,10 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     }
     # The accepted event carried no run id (row created later); the follow-up
     # stream_run_started relays it once start_conversation_run returns.
-    run_started_event = chunks[1]
+    run_started_event = non_progress_chunks[1]
     assert run_started_event["type"] == "stream_run_started"
     assert run_started_event["content"]["conversation_run_id"] == "run-stream-dedup"
-    assert chunks[2:] == [
+    assert non_progress_chunks[2:] == [
         {"type": "delta", "content": "chunk-1"},
         {"type": "delta", "content": "chunk-2"},
     ]
@@ -743,7 +959,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     # per-turn dedup lock is released only when the stream finishes.
     assert release_calls == [
         ("syncly", "conv_test", exec_mod._CONVERSATION_TURN_LOCK_MESSAGE),
-        ("syncly", "conv-stream-dedup", "msg-stream-dedup"),
+        ("syncly", "conv-stream-dedup:agent:AnyAgent", "msg-stream-dedup"),
     ]
 
 
@@ -762,7 +978,7 @@ async def test_direct_tool_persisting_stream_marks_end_error_result_failed(monke
         yield Event.end(
             call_id="tool_1",
             root_call_id="tool_1",
-            result={"error_message": "malformed output", "error_type": "ToolError"},
+            result={"success": False, "error_message": "malformed output", "error_type": "ToolError"},
             seq=7,
         )
 
@@ -779,14 +995,152 @@ async def test_direct_tool_persisting_stream_marks_end_error_result_failed(monke
     ]
 
     assert len(events) == 1
-    assert payloads == [
+    assert _without_completion_instant(payloads) == [
         (
             HANDLER_COMPLETE_EXECUTION_PART,
             {
                 "part_id": "tool_1",
-                "output_data": {"error_message": "malformed output", "error_type": "ToolError"},
+                "output_data": {"success": False, "error_message": "malformed output", "error_type": "ToolError"},
                 "error_info": {"error_type": "ToolError", "error_message": "malformed output"},
                 "status": "failed",
+            },
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_direct_tool_persisting_stream_preserves_error_message_success_payload(monkeypatch):
+    from framework.models.executable import Event
+    from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
+
+    payloads: list[tuple[str, dict]] = []
+    result = {"data": [1], "error_message": "2 of 10 fetches failed", "error_type": "PartialFetchWarning"}
+
+    async def _fake_enqueue(handler_name, payload):
+        payloads.append((handler_name, payload))
+        return "outbox_row"
+
+    async def _events():
+        yield Event.end(
+            call_id="tool_1",
+            root_call_id="tool_1",
+            result=result,
+            seq=7,
+        )
+
+    monkeypatch.setattr(direct_run_mod, "enqueue_outbox", _fake_enqueue)
+
+    events = [
+        event
+        async for event in direct_run_mod._direct_tool_persisting_stream(
+            event_generator=_events(),
+            conversation_id="conv_tool",
+            call_id="tool_1",
+            execution_part_started=True,
+        )
+    ]
+
+    assert len(events) == 1
+    assert _without_completion_instant(payloads) == [
+        (
+            HANDLER_COMPLETE_EXECUTION_PART,
+            {
+                "part_id": "tool_1",
+                "output_data": result,
+                "error_info": None,
+                "status": "completed",
+            },
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_direct_tool_persisting_stream_completes_failed_row_for_invalid_terminal_metadata(monkeypatch):
+    from framework.models.executable import Event, EventMetadata
+    from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
+
+    payloads: list[tuple[str, dict]] = []
+
+    async def _fake_enqueue(handler_name, payload):
+        payloads.append((handler_name, payload))
+        return "outbox_row"
+
+    async def _events():
+        yield Event.end(
+            call_id="tool_1",
+            root_call_id="tool_1",
+            result={"ok": True},
+            metadata=EventMetadata(additional_data={"terminal_outcome": "legacy_vendor_value"}),
+            seq=7,
+        )
+
+    monkeypatch.setattr(direct_run_mod, "enqueue_outbox", _fake_enqueue)
+
+    with pytest.raises(ValueError, match="Unsupported terminal outcome"):
+        async for _event in direct_run_mod._direct_tool_persisting_stream(
+            event_generator=_events(),
+            conversation_id="conv_tool",
+            call_id="tool_1",
+            execution_part_started=True,
+        ):
+            pass
+
+    assert _without_completion_instant(payloads) == [
+        (
+            HANDLER_COMPLETE_EXECUTION_PART,
+            {
+                "part_id": "tool_1",
+                "output_data": None,
+                "error_info": {
+                    "error_type": "ValueError",
+                    "error_message": "Unsupported terminal outcome: 'legacy_vendor_value'",
+                },
+                "status": "failed",
+            },
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_direct_tool_persisting_stream_records_cancellation_terminal_metadata(monkeypatch):
+    from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
+    from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
+
+    payloads: list[tuple[str, dict]] = []
+
+    async def _fake_enqueue(handler_name, payload):
+        payloads.append((handler_name, payload))
+        return "outbox_row"
+
+    async def _events():
+        if False:
+            yield None
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(direct_run_mod, "enqueue_outbox", _fake_enqueue)
+
+    with pytest.raises(asyncio.CancelledError):
+        async for _event in direct_run_mod._direct_tool_persisting_stream(
+            event_generator=_events(),
+            conversation_id="conv_tool",
+            call_id="tool_1",
+            execution_part_started=True,
+        ):
+            pass
+
+    assert _without_completion_instant(payloads) == [
+        (
+            HANDLER_COMPLETE_EXECUTION_PART,
+            {
+                "part_id": "tool_1",
+                "output_data": {
+                    "cancelled": True,
+                    "status": "cancelled",
+                    "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+                },
+                "error_info": None,
+                "status": "cancelled",
+                "extra_metadata": {"terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED},
             },
         )
     ]

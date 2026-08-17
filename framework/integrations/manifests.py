@@ -9,18 +9,27 @@ remains in ``framework.services.tenant_external_api_key_service``.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Collection, Mapping
 import contextlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 from typing import Any, Literal
 
-IntegrationAuthScheme = Literal["api_key", "bearer_token", "oauth_client_credentials", "key_pair"]
-IntegrationCredentialMode = Literal["external_api_key", "managed_key_pair"]
+IntegrationAuthScheme = Literal[
+    "api_key",
+    "bearer_token",
+    "oauth_client_credentials",
+    "oauth_authorization_code",
+    "key_pair",
+]
+IntegrationCredentialMode = Literal["external_api_key", "managed_key_pair", "managed_oauth_installation"]
 IntegrationAgentBindingType = Literal["sub_agent"]
 
-_AUTH_SCHEMES: frozenset[str] = frozenset({"api_key", "bearer_token", "oauth_client_credentials", "key_pair"})
-_CREDENTIAL_MODES: frozenset[str] = frozenset({"external_api_key", "managed_key_pair"})
+_AUTH_SCHEMES: frozenset[str] = frozenset(
+    {"api_key", "bearer_token", "oauth_client_credentials", "oauth_authorization_code", "key_pair"}
+)
+_CREDENTIAL_MODES: frozenset[str] = frozenset({"external_api_key", "managed_key_pair", "managed_oauth_installation"})
 _AGENT_BINDING_TYPES: frozenset[str] = frozenset({"sub_agent"})
 _IDENTIFIER_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 _ENV_VAR_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
@@ -334,7 +343,7 @@ def _probe(provider_id: str) -> IntegrationProbeBinding:
     return IntegrationProbeBinding(probe_id=provider_id)
 
 
-INTEGRATION_MANIFESTS: Mapping[str, IntegrationManifest] = {
+INTEGRATION_MANIFESTS: dict[str, IntegrationManifest] = {
     "newsapi": IntegrationManifest(
         provider_id="newsapi",
         display_name="NewsAPI",
@@ -469,57 +478,32 @@ INTEGRATION_MANIFESTS: Mapping[str, IntegrationManifest] = {
             ),
         ),
     ),
-    "snowflake": IntegrationManifest(
-        provider_id="snowflake",
-        display_name="Snowflake",
-        category="warehouse_analytics",
-        description=("Tenant Snowflake warehouse analytics through the managed read-only key-pair connector."),
-        auth_scheme="key_pair",
-        credential_mode="managed_key_pair",
-        docs_url="https://docs.snowflake.com/en/user-guide/key-pair-auth",
+    "slack_agent": IntegrationManifest(
+        provider_id="slack_agent",
+        display_name="Slack",
+        category="communications",
+        description="Slack workspace OAuth installation and message tools.",
+        auth_scheme="oauth_authorization_code",
+        credential_mode="managed_oauth_installation",
+        docs_url="https://api.slack.com/authentication/oauth-v2",
         probe=None,
         capabilities=(
-            "warehouse_analytics",
-            "schema_discovery",
-            "schema_inspection",
-            "sql_validation",
-            "read_only_sql_execution",
+            "channels_read",
+            "users_read",
+            "message_history",
+            "message_search",
+            "message_send",
+            "reactions_write",
         ),
         fields=(),
         agent_bindings=(
             IntegrationAgentBinding(
-                agent_name="SnowflakeAgent",
+                agent_name="SlackAgent",
                 binding_type="sub_agent",
                 parent_agent_name="MainAgent",
             ),
         ),
-        tool_bindings=(
-            IntegrationToolBinding(
-                tool_name="list_schemas",
-                agent_name="SnowflakeAgent",
-                capability="schema_discovery",
-            ),
-            IntegrationToolBinding(
-                tool_name="search_tables",
-                agent_name="SnowflakeAgent",
-                capability="schema_discovery",
-            ),
-            IntegrationToolBinding(
-                tool_name="describe_table",
-                agent_name="SnowflakeAgent",
-                capability="schema_inspection",
-            ),
-            IntegrationToolBinding(
-                tool_name="validate_sql",
-                agent_name="SnowflakeAgent",
-                capability="sql_validation",
-            ),
-            IntegrationToolBinding(
-                tool_name="execute_sql",
-                agent_name="SnowflakeAgent",
-                capability="read_only_sql_execution",
-            ),
-        ),
+        tool_bindings=(),
     ),
     "technologychecker": IntegrationManifest(
         provider_id="technologychecker",
@@ -599,7 +583,7 @@ INTEGRATION_MANIFESTS: Mapping[str, IntegrationManifest] = {
 # migrate to manifest terminology.
 INTEGRATION_SPECS: Mapping[str, IntegrationSpec] = INTEGRATION_MANIFESTS
 
-EXTERNAL_API_KEY_PROVIDERS: Mapping[str, ExternalApiKeyProvider] = {
+EXTERNAL_API_KEY_PROVIDERS: dict[str, ExternalApiKeyProvider] = {
     field.key_id: ExternalApiKeyProvider(
         id=field.key_id,
         display_name=field.display_name,
@@ -612,12 +596,92 @@ EXTERNAL_API_KEY_PROVIDERS: Mapping[str, ExternalApiKeyProvider] = {
     for field in manifest.fields
 }
 
-_KEY_ID_TO_LOCATION: Mapping[str, tuple[str, str]] = {
+_KEY_ID_TO_LOCATION: dict[str, tuple[str, str]] = {
     field.key_id: (manifest.provider_id, field.field_id)
     for manifest in INTEGRATION_MANIFESTS.values()
     if manifest.uses_external_api_keys
     for field in manifest.fields
 }
+
+
+def register_integration_manifest(manifest: IntegrationManifest) -> None:
+    """Register one customer integration without replacing an existing provider."""
+    if not isinstance(manifest, IntegrationManifest):
+        raise TypeError("manifest must be an IntegrationManifest")
+    if manifest.provider_id in INTEGRATION_MANIFESTS:
+        raise ValueError(f"Integration manifest {manifest.provider_id!r} is already registered")
+
+    duplicate_key_ids = sorted(field.key_id for field in manifest.fields if field.key_id in _KEY_ID_TO_LOCATION)
+    if duplicate_key_ids:
+        raise ValueError(
+            f"Integration manifest {manifest.provider_id!r} reuses registered key ids: {duplicate_key_ids}"
+        )
+
+    INTEGRATION_MANIFESTS[manifest.provider_id] = manifest
+    if not manifest.uses_external_api_keys:
+        return
+    for field in manifest.fields:
+        EXTERNAL_API_KEY_PROVIDERS[field.key_id] = ExternalApiKeyProvider(
+            id=field.key_id,
+            display_name=field.display_name,
+            env_vars=field.env_vars,
+            category=manifest.category,
+            description=field.description,
+        )
+        _KEY_ID_TO_LOCATION[field.key_id] = (manifest.provider_id, field.field_id)
+
+
+def register_integration_manifest_bindings(
+    provider_id: str,
+    *,
+    tool_bindings: tuple[IntegrationToolBinding, ...] = (),
+    agent_bindings: tuple[IntegrationAgentBinding, ...] = (),
+) -> None:
+    """Add extension-owned catalog bindings to an existing integration manifest."""
+    _validate_identifier("provider_id", provider_id)
+    if not isinstance(tool_bindings, tuple) or not all(
+        isinstance(binding, IntegrationToolBinding) for binding in tool_bindings
+    ):
+        raise TypeError("tool_bindings must be a tuple of IntegrationToolBinding values")
+    if not isinstance(agent_bindings, tuple) or not all(
+        isinstance(binding, IntegrationAgentBinding) for binding in agent_bindings
+    ):
+        raise TypeError("agent_bindings must be a tuple of IntegrationAgentBinding values")
+    if not tool_bindings and not agent_bindings:
+        raise ValueError("at least one integration tool or agent binding is required")
+
+    manifest = INTEGRATION_MANIFESTS.get(provider_id)
+    if manifest is None:
+        raise ValueError(f"Cannot add bindings to unregistered integration manifest {provider_id!r}")
+
+    existing_tool_names = {binding.tool_name for binding in manifest.tool_bindings}
+    requested_tool_names = [binding.tool_name for binding in tool_bindings]
+    duplicate_tool_names = sorted(
+        existing_tool_names.intersection(requested_tool_names)
+        | {name for name, count in Counter(requested_tool_names).items() if count > 1}
+    )
+    if duplicate_tool_names:
+        raise ValueError(f"Integration manifest {provider_id!r} has duplicate tool bindings: {duplicate_tool_names}")
+
+    existing_agent_edges = {
+        (binding.agent_name, binding.binding_type, binding.parent_agent_name) for binding in manifest.agent_bindings
+    }
+    requested_agent_edges = [
+        (binding.agent_name, binding.binding_type, binding.parent_agent_name) for binding in agent_bindings
+    ]
+    duplicate_agent_edges = sorted(
+        existing_agent_edges.intersection(requested_agent_edges)
+        | {edge for edge, count in Counter(requested_agent_edges).items() if count > 1}
+    )
+    if duplicate_agent_edges:
+        raise ValueError(f"Integration manifest {provider_id!r} has duplicate agent bindings: {duplicate_agent_edges}")
+
+    INTEGRATION_MANIFESTS[provider_id] = replace(
+        manifest,
+        tool_bindings=(*manifest.tool_bindings, *tool_bindings),
+        agent_bindings=(*manifest.agent_bindings, *agent_bindings),
+    )
+
 
 _PROVIDER_ALIASES = {
     "perplexity_api_key": "perplexity",

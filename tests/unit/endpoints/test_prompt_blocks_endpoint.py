@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -21,10 +21,12 @@ from app.endpoints.prompt_blocks import (
     get_prompt_block,
     list_prompt_blocks,
     preview_prompt_block,
+    revert_prompt_block_override,
     update_prompt_block,
 )
 from framework.database.base import PromptBlockData
 from framework.prompts.block_registry import prompt_block, prompt_block_registry, static_block
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = pytest.mark.unit
 
@@ -47,7 +49,7 @@ class _FakePromptBlockDB:
     async def get_agent_by_name(self, name: str) -> SimpleNamespace | None:
         if name in self.missing_agent_names:
             return None
-        return SimpleNamespace(id=f"agent-{name}", name=name)
+        return SimpleNamespace(id=f"agent-{name}", name=name, role="agent" if name == "MainAgent" else "sub_agent")
 
     async def create_prompt_block(self, **kwargs: Any) -> PromptBlockData:
         if kwargs["name"] in self.integrity_error_names:
@@ -70,18 +72,24 @@ class _FakePromptBlockDB:
         self.rows[row.name] = row
         return row
 
-    async def update_prompt_block(self, name: str, updates: dict[str, Any]) -> PromptBlockData | None:
+    async def update_prompt_block(
+        self,
+        name: str,
+        updates: dict[str, Any],
+        **_kwargs: Any,
+    ) -> PromptBlockData | None:
         row = self.rows.get(name)
         if row is None:
             return None
         data = row.model_dump()
         data.update(updates)
+        data["revision"] = row.revision + 1
         if "block_type" in updates:
             data["type"] = updates["block_type"]
         self.rows[name] = PromptBlockData(**data)
         return self.rows[name]
 
-    async def delete_prompt_block(self, name: str) -> bool:
+    async def delete_prompt_block(self, name: str, **_kwargs: Any) -> bool:
         return self.rows.pop(name, None) is not None
 
 
@@ -137,6 +145,7 @@ def fake_db(monkeypatch):
         return db
 
     monkeypatch.setattr(prompt_blocks_endpoint, "get_database", _get_database)
+    monkeypatch.setattr(prompt_blocks_endpoint, "record_audit_event", AsyncMock())
 
     async def _noop(**_kwargs):
         return None
@@ -146,32 +155,18 @@ def fake_db(monkeypatch):
 
 
 def _user(*, admin: bool = True):
-    """Build a stand-in principal.
-
-    Admin path uses the local-dev bypass user ID so ``require_tenant_admin_principal``
-    short-circuits without hitting the Syncly Core API. Non-admin path uses a
-    regular Auth0 ID; the guard resolves its ``permissionType`` through the Core
-    API (the caller JWT is never forwarded — the lookup uses Syncly internal
-    auth), so tests exercising the non-admin path must stub that lookup.
-    """
-    return SimpleNamespace(
-        auth0_user_id="dev|local-dev-user" if admin else "auth0|non-admin",
+    """Build a stand-in principal with token-owned admin authorization."""
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|prompt-block-user"),
         tenant_name="tenant-a",
         principal_type="user",
-        token_scopes=[],
-        raw_token=None,
+        token_scopes=["agentflow:admin"] if admin else [],
     )
 
 
 @pytest.mark.asyncio
 async def test_prompt_block_admin_guard_rejects_non_admin_user():
-    with (
-        patch(
-            "app.endpoints.principal_guards.get_user_permission_type",
-            new=AsyncMock(return_value="default"),
-        ),
-        pytest.raises(HTTPException) as exc,
-    ):
+    with pytest.raises(HTTPException) as exc:
         await _require_prompt_block_admin(_user(admin=False))
 
     assert exc.value.status_code == 403
@@ -200,6 +195,7 @@ async def test_prompt_block_mutation_invalidates_row_and_output_caches(fake_db, 
     calls: list[tuple[Any, ...]] = []
 
     async def invalidate_rows(tenant_id: str) -> None:
+        assert "account_guidance" in fake_db.rows
         calls.append(("rows", tenant_id))
 
     def invalidate_output(block_name: str, *, tenant_id: str | None = None) -> int:
@@ -322,7 +318,7 @@ async def test_update_dynamic_prompt_block_accepts_body_override(fake_db):
 
     result = await update_prompt_block(
         "dynamic_context",
-        PromptBlockUpdateRequest(body="Tenant override"),
+        PromptBlockUpdateRequest(body="Tenant override", expected_revision=1),
         current_user=_user(),
     )
 
@@ -340,7 +336,7 @@ async def test_update_dynamic_prompt_block_creates_metadata_override(fake_db):
 
     result = await update_prompt_block(
         "dynamic_context",
-        PromptBlockUpdateRequest(enabled=False, order=15, tags=["entity", "evidence"]),
+        PromptBlockUpdateRequest(enabled=False, order=15, tags=["entity", "evidence"], expected_revision=1),
         current_user=_user(),
     )
 
@@ -357,6 +353,73 @@ def test_prompt_block_update_rejects_malformed_agent_targets():
 
     with pytest.raises(ValidationError, match="duplicate agent name 'MainAgent'"):
         PromptBlockUpdateRequest(agents=["MainAgent", "MainAgent"])
+
+    with pytest.raises(ValidationError, match="unknown agent name 'TypoAgent'"):
+        PromptBlockUpdateRequest(agents=["TypoAgent"])
+
+    with pytest.raises(ValidationError, match="agent alias 'all_agents' is not supported"):
+        PromptBlockUpdateRequest(agents=["all_agents"])
+
+    with pytest.raises(ValidationError, match="agent alias 'all_sub_agents' is not supported"):
+        PromptBlockUpdateRequest(agents=["all_sub_agents"])
+
+    with pytest.raises(ValidationError, match="agent alias 'root_agent' is not supported"):
+        PromptBlockUpdateRequest(agents=["root_agent"])
+
+
+def test_prompt_block_update_accepts_registered_agent_names():
+    request = PromptBlockUpdateRequest(agents=["MainAgent", "ModelCouncilAgent"])
+
+    assert request.agents == ["MainAgent", "ModelCouncilAgent"]
+
+
+def test_prompt_block_update_accepts_empty_agents_for_all_agent_targeting():
+    request = PromptBlockUpdateRequest(agents=[])
+
+    assert request.agents == []
+
+
+def test_prompt_block_create_omits_agents_for_global_targeting():
+    request = PromptBlockCreateRequest(name="tenant_block", body="Tenant block.")
+
+    assert request.agents is None
+
+
+@pytest.mark.asyncio
+async def test_create_prompt_block_omitted_agents_persists_global_target(fake_db):
+    result = await create_prompt_block(
+        PromptBlockCreateRequest(name="global_guidance", body="Global guidance."),
+        current_user=_user(),
+    )
+
+    main_agent_rows = await fake_db.list_prompt_blocks("MainAgent")
+
+    assert result["agents"] == []
+    assert fake_db.rows["global_guidance"].agents == []
+    assert [row.name for row in main_agent_rows] == ["global_guidance"]
+
+
+def test_prompt_block_create_rejects_explicit_empty_agent_targets():
+    with pytest.raises(ValidationError, match="agents=\\[\\]"):
+        PromptBlockCreateRequest(name="tenant_block", body="Tenant block.", agents=[])
+
+    with pytest.raises(ValidationError, match="agents cannot be null"):
+        PromptBlockCreateRequest(name="tenant_block", body="Tenant block.", agents=None)
+
+
+def test_prompt_block_tags_validate_exact_input():
+    request = PromptBlockUpdateRequest(tags=["evidence", "reminder"])
+
+    assert request.tags == ["evidence", "reminder"]
+
+    with pytest.raises(ValidationError, match="cannot contain leading or trailing whitespace"):
+        PromptBlockCreateRequest(name="tenant_block", body="Tenant block.", tags=[" evidence "])
+
+    with pytest.raises(ValidationError, match="cannot be blank"):
+        PromptBlockCreateRequest(name="tenant_block", body="Tenant block.", tags=[""])
+
+    with pytest.raises(ValidationError, match="duplicate prompt block tag 'evidence'"):
+        PromptBlockUpdateRequest(tags=["evidence", "evidence"])
 
 
 @pytest.mark.asyncio
@@ -413,12 +476,72 @@ async def test_update_code_managed_static_prompt_block_updates_tenant_override(f
 
     result = await update_prompt_block(
         "tenant_role",
-        PromptBlockUpdateRequest(body="Updated tenant role."),
+        PromptBlockUpdateRequest(body="Updated tenant role.", expected_revision=1),
         current_user=_user(),
     )
 
     assert result["body"] == "Updated tenant role."
     assert fake_db.rows["tenant_role"].body == "Updated tenant role."
+
+
+@pytest.mark.asyncio
+async def test_update_code_managed_static_prompt_block_creates_metadata_override(fake_db):
+    static_block("tenant_role", "Code default role.", description="Role", agents=["MainAgent"])
+
+    result = await update_prompt_block(
+        "tenant_role",
+        PromptBlockUpdateRequest(enabled=False, expected_revision=1),
+        current_user=_user(),
+    )
+
+    assert result["enabled"] is False
+    assert result["body"] == "Code default role."
+    assert fake_db.rows["tenant_role"].type == "static"
+    assert fake_db.rows["tenant_role"].body == "Code default role."
+    assert fake_db.rows["tenant_role"].agents == ["MainAgent"]
+
+
+@pytest.mark.asyncio
+async def test_update_prompt_block_scope_defaults_message_and_mode_together(fake_db):
+    fake_db.rows["tenant_block"] = _make_prompt_block(
+        name="tenant_block",
+        message="system",
+        mode="cached",
+        scope="conversation",
+    )
+
+    result = await update_prompt_block(
+        "tenant_block",
+        PromptBlockUpdateRequest(scope="turn", expected_revision=1),
+        current_user=_user(),
+    )
+
+    assert result["scope"] == "turn"
+    assert result["message"] == "user"
+    assert result["mode"] == "real_time"
+    assert fake_db.rows["tenant_block"].scope == "turn"
+    assert fake_db.rows["tenant_block"].message == "user"
+    assert fake_db.rows["tenant_block"].mode == "real_time"
+
+
+@pytest.mark.asyncio
+async def test_update_prompt_block_invalid_resolved_metadata_returns_400(fake_db):
+    fake_db.rows["tenant_block"] = _make_prompt_block(
+        name="tenant_block",
+        message="user",
+        mode="real_time",
+        scope="turn",
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await update_prompt_block(
+            "tenant_block",
+            PromptBlockUpdateRequest(message="system", expected_revision=1),
+            current_user=_user(),
+        )
+
+    assert exc.value.status_code == 400
+    assert "prompt block message must be 'user' when scope is 'turn' for block 'tenant_block'" in exc.value.detail
 
 
 @pytest.mark.asyncio
@@ -429,10 +552,118 @@ async def test_delete_code_managed_static_prompt_block_deletes_tenant_override(f
         body="Tenant-specific role.",
     )
 
-    result = await delete_prompt_block("tenant_role", _current_user=_user())
+    result = await delete_prompt_block("tenant_role", expected_revision=1, current_user=_user())
 
     assert result == {"deleted": True, "name": "tenant_role"}
     assert "tenant_role" not in fake_db.rows
+
+
+@pytest.mark.asyncio
+async def test_revert_prompt_block_override_restores_valid_snapshot(fake_db):
+    static_block("tenant_role", "Code default role.", description="Role")
+    fake_db.rows["tenant_role"] = _make_prompt_block(
+        name="tenant_role",
+        body="Current tenant role.",
+    ).model_copy(
+        update={
+            "previous": {
+                "description": "Previous role",
+                "message": "system",
+                "type": "static",
+                "mode": "cached",
+                "scope": "conversation",
+                "tags": ["core"],
+                "order": 20,
+                "ttl": None,
+                "agents": ["MainAgent"],
+                "body": "Previous tenant role.",
+                "enabled": True,
+            }
+        }
+    )
+
+    result = await revert_prompt_block_override("tenant_role", expected_revision=1, current_user=_user())
+
+    assert result["description"] == "Previous role"
+    assert result["body"] == "Previous tenant role."
+    assert fake_db.rows["tenant_role"].agents == ["MainAgent"]
+
+
+@pytest.mark.asyncio
+async def test_revert_prompt_block_override_restores_all_agent_snapshot(fake_db):
+    static_block("tenant_role", "Code default role.", description="Role")
+    fake_db.rows["tenant_role"] = _make_prompt_block(
+        name="tenant_role",
+        body="Current tenant role.",
+        agents=["MainAgent"],
+    ).model_copy(
+        update={
+            "previous": {
+                "description": "Previous role",
+                "message": "system",
+                "type": "static",
+                "mode": "cached",
+                "scope": "conversation",
+                "tags": ["core"],
+                "order": 20,
+                "ttl": None,
+                "agents": [],
+                "body": "Previous tenant role.",
+                "enabled": True,
+            }
+        }
+    )
+
+    result = await revert_prompt_block_override("tenant_role", expected_revision=1, current_user=_user())
+
+    assert result["agents"] == []
+    assert fake_db.rows["tenant_role"].agents == []
+
+
+@pytest.mark.asyncio
+async def test_revert_prompt_block_override_rejects_malformed_snapshot(fake_db):
+    static_block("tenant_role", "Code default role.", description="Role")
+    fake_db.rows["tenant_role"] = _make_prompt_block(
+        name="tenant_role",
+        body="Current tenant role.",
+    ).model_copy(
+        update={
+            "previous": {
+                "description": "Previous role",
+                "message": "system",
+                "type": "static",
+                "mode": "cached",
+                "scope": "conversation",
+                "tags": ["core"],
+                "order": 20,
+                "ttl": None,
+                "agents": [" MainAgent "],
+                "body": "Previous tenant role.",
+                "enabled": True,
+            }
+        }
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await revert_prompt_block_override("tenant_role", expected_revision=1, current_user=_user())
+
+    assert exc.value.status_code == 409
+    assert exc.value.detail == "Previous prompt block snapshot is malformed"
+
+
+@pytest.mark.asyncio
+async def test_revert_prompt_block_override_rejects_non_object_snapshot(fake_db):
+    static_block("tenant_role", "Code default role.", description="Role")
+    fake_db.rows["tenant_role"] = _make_prompt_block(
+        name="tenant_role",
+        body="Current tenant role.",
+    ).model_copy(update={"previous": "old_body"})
+
+    with pytest.raises(HTTPException) as exc:
+        await revert_prompt_block_override("tenant_role", expected_revision=1, current_user=_user())
+
+    assert exc.value.status_code == 409
+    assert exc.value.detail == "Prompt block override 'tenant_role' has no previous snapshot"
 
 
 @pytest.mark.asyncio
@@ -457,6 +688,29 @@ async def test_preview_dynamic_prompt_block_uses_override_without_treating_it_as
 
     assert result["status"] == "ok"
     assert result["wrapped"] == "<dynamic_context>\nruntime body\n</dynamic_context>"
+
+
+@pytest.mark.asyncio
+async def test_preview_static_prompt_block_does_not_expose_validation_exception(fake_db, monkeypatch):
+    static_block("tenant_role", "Code default role.", description="Role")
+    fake_db.rows["tenant_role"] = _make_prompt_block(name="tenant_role", body="Tenant role.")
+    secret = "password=caller-controlled-diagnostic"
+    monkeypatch.setattr(prompt_blocks_endpoint, "wrap_prompt_block", Mock(side_effect=ValueError(secret)))
+
+    result = await preview_prompt_block(
+        "tenant_role",
+        PromptBlockPreviewRequest(agent_name="MainAgent"),
+        current_user=_user(),
+        credentials=None,
+    )
+
+    assert result == {
+        "name": "tenant_role",
+        "status": "error",
+        "error": "Prompt block content is invalid",
+        "wrapped": "",
+    }
+    assert secret not in result["error"]
 
 
 def test_preview_prompt_block_request_rejects_blank_agent_name():
@@ -520,7 +774,7 @@ async def test_delete_dynamic_prompt_block_removes_metadata_override(fake_db):
         body=None,
     )
 
-    result = await delete_prompt_block("dynamic_context", _current_user=_user())
+    result = await delete_prompt_block("dynamic_context", expected_revision=1, current_user=_user())
 
     assert result == {"deleted": True, "name": "dynamic_context"}
     assert "dynamic_context" not in fake_db.rows
@@ -533,7 +787,7 @@ async def test_update_static_prompt_block_rejects_null_body(fake_db):
     with pytest.raises(HTTPException) as exc:
         await update_prompt_block(
             "account_guidance",
-            PromptBlockUpdateRequest(body=None),
+            PromptBlockUpdateRequest(body=None, expected_revision=1),
             current_user=_user(),
         )
 
@@ -552,7 +806,7 @@ async def test_update_orphaned_dynamic_prompt_block_rejected(fake_db):
     with pytest.raises(HTTPException) as exc:
         await update_prompt_block(
             "old_dynamic_context",
-            PromptBlockUpdateRequest(enabled=False),
+            PromptBlockUpdateRequest(enabled=False, expected_revision=1),
             current_user=_user(),
         )
 

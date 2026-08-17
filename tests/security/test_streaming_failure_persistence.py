@@ -111,7 +111,6 @@ class _FailingMidStreamAgent(Agent):
     def __init__(self):
         super().__init__(
             name="StreamingFailureTestAgent",
-            enable_planning=False,
             enable_reflection=False,
             max_turns=1,
         )
@@ -161,7 +160,7 @@ async def _seed_conversation(tenant: str, *, conversation_id: str, user_id: str)
     """Insert a conversation row in the given tenant — required for the FK
     on the partial ``conversation_parts`` row the failure path will write.
     """
-    grant_id = "cg_" + hashlib.md5(f"{conversation_id}:owner:{user_id}".encode()).hexdigest()
+    grant_id = "cg_" + hashlib.sha256(f"{conversation_id}:owner:{user_id}".encode()).hexdigest()[:32]
     set_current_tenant(tenant)
     try:
         db = await get_database()

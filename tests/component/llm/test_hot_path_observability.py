@@ -21,6 +21,10 @@ from framework.llm import litellm_service
 from framework.llm.litellm_service import LiteLLMService, _emit_llm_histograms_async
 
 
+async def _async_noop(*args: Any, **kwargs: Any) -> None:  # noqa: ARG001
+    return None
+
+
 class _RecordingClient:
     """Fake DogStatsD client that captures every emission."""
 
@@ -172,8 +176,6 @@ async def test_wrap_stream_with_metrics_fallback_token_counter_uses_to_thread():
 
     with (
         patch.object(litellm_service, "_litellm_token_counter", side_effect=fake_counter),
-        # Avoid real tenant-spend recording and DD emission.
-        patch.object(litellm_service, "settle_tenant_budget_reservation", new=_async_noop),
         patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
         wrapped = service._wrap_stream_with_metrics(
@@ -195,29 +197,24 @@ async def test_wrap_stream_with_metrics_fallback_token_counter_uses_to_thread():
     )
 
 
-async def _async_noop(*args: Any, **kwargs: Any) -> None:  # noqa: ARG001
-    """Stand-in for settle_tenant_budget_reservation in tests."""
-    return None
-
-
 def test_diagnostic_span_preserves_result_set_inside_context():
     response_metadata: dict[str, Any] = {}
 
     with litellm_service._diagnostic_span(
         response_metadata,
-        "open_model_stream",
+        "prepare_model_stream",
         "model_policy",
         "Model policy",
     ) as span:
         assert span is not None
         span["result"] = {"effective_model": "openai/gpt-5.4"}
 
-    [recorded_span] = response_metadata["_trace_diagnostics"]["open_model_stream"]["spans"]
+    [recorded_span] = response_metadata["_trace_diagnostics"]["prepare_model_stream"]["spans"]
     assert recorded_span["result"] == {"effective_model": "openai/gpt-5.4"}
 
 
 def test_diagnostic_span_allows_missing_response_metadata():
-    with litellm_service._diagnostic_span(None, "open_model_stream", "model_policy", "Model policy") as span:
+    with litellm_service._diagnostic_span(None, "prepare_model_stream", "model_policy", "Model policy") as span:
         assert span is None
 
 
@@ -245,7 +242,6 @@ async def test_wrap_stream_with_metrics_records_trace_diagnostics():
 
     with (
         patch.object(litellm_service, "_record_llm_usage_event", new=_async_noop),
-        patch.object(litellm_service, "settle_budget_reservations_after_usage", new=_async_noop),
         patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
         wrapped = service._wrap_stream_with_metrics(
@@ -259,7 +255,6 @@ async def test_wrap_stream_with_metrics_records_trace_diagnostics():
             tenant_id="tenant-a",
             service_tier="default",
             llmobs_operation="responses_api",
-            model_use_case="agent",
         )
         chunks = [chunk async for chunk in wrapped]
 
@@ -284,8 +279,35 @@ async def test_wrap_stream_with_metrics_records_trace_diagnostics():
     assert stream_diagnostics["fields"]["adapter_processing_ms"] >= 0
     assert stream_diagnostics["fields"]["stream_consumption_ms"] >= 0
     span_names = [span["name"] for span in stream_diagnostics["spans"]]
-    assert span_names == ["first_chunk_wait", "provider_stream_duration", "usage_cost_accounting"]
+    assert span_names == [
+        "first_chunk_wait",
+        "post_answer_generation",
+        "stream_drain",
+        "provider_stream_duration",
+        "usage_cost_accounting",
+    ]
     assert all(span["success"] is True for span in stream_diagnostics["spans"])
+
+    # The whole stream contains the wait for its first chunk, not the reverse.
+    # Parentage is decided by which span opens first, and these two overlap
+    # without nesting — the wait ends on the first chunk while the stream span
+    # runs until the iterator is drained. Opening them the wrong way round
+    # reports a 386ms wait as the parent of a 766ms stream, which is what a
+    # real trace showed. Asserted here rather than on hand-built spans because
+    # only this path exercises the order the source actually opens them in.
+    spans_by_name = {span["name"]: span for span in stream_diagnostics["spans"]}
+    assert spans_by_name["first_chunk_wait"]["parent_span_id"] == spans_by_name["provider_stream_duration"]["span_id"]
+    assert spans_by_name["provider_stream_duration"]["parent_span_id"] is None
+    # The drain is part of the stream, so it nests under it rather than
+    # appearing beside it as unrelated time.
+    assert spans_by_name["stream_drain"]["parent_span_id"] == spans_by_name["provider_stream_duration"]["span_id"]
+    assert (
+        spans_by_name["post_answer_generation"]["parent_span_id"]
+        == spans_by_name["provider_stream_duration"]["span_id"]
+    )
+    # It starts at the last content chunk and runs to the end of the stream, so
+    # it can never begin before the first chunk arrived.
+    assert spans_by_name["stream_drain"]["started_at"] >= spans_by_name["first_chunk_wait"]["started_at"]
 
 
 @pytest.mark.asyncio
@@ -366,7 +388,6 @@ async def test_wrap_stream_serializes_streamed_tool_call_once():
     with (
         patch.object(litellm_service, "_serialize_tool_call", side_effect=counting_serialize),
         patch.object(litellm_service, "annotate_llmobs_span", side_effect=recording_annotate),
-        patch.object(litellm_service, "settle_tenant_budget_reservation", new=_async_noop),
         patch.object(llmobs_mod, "llmobs_capture_content_enabled", return_value=True),
         patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
@@ -456,7 +477,6 @@ async def test_wrap_stream_assigns_unidentified_tool_delta_to_single_open_slot()
 
     with (
         patch.object(litellm_service, "annotate_llmobs_span", side_effect=recording_annotate),
-        patch.object(litellm_service, "settle_tenant_budget_reservation", new=_async_noop),
         patch.object(llmobs_mod, "llmobs_capture_content_enabled", return_value=True),
         patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
@@ -516,7 +536,6 @@ async def test_wrap_stream_preserves_numeric_tool_call_order_for_llmobs():
 
     with (
         patch.object(litellm_service, "annotate_llmobs_span", side_effect=recording_annotate),
-        patch.object(litellm_service, "settle_tenant_budget_reservation", new=_async_noop),
         patch.object(llmobs_mod, "llmobs_capture_content_enabled", return_value=True),
         patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
@@ -533,3 +552,149 @@ async def test_wrap_stream_preserves_numeric_tool_call_order_for_llmobs():
 
     tool_calls = captured_output[-1][0]["tool_calls"]
     assert [tool_call["name"] for tool_call in tool_calls] == ["second", "tenth"]
+
+
+@pytest.mark.asyncio
+async def test_stream_drain_measures_the_tail_after_the_last_content_chunk():
+    """The drain is the gap between the model's last content and the stream ending.
+
+    A stream is not finished when the answer is: providers send a final chunk,
+    and usually a usage chunk, after the last content. Without this span that
+    tail is invisible inside ``provider_stream_duration`` — a real trace showed
+    766ms of stream around 153ms of text with no way to tell whether the model
+    was still working or the stream was just being drained.
+
+    The gaps here are deliberate and asymmetric: 120ms between the two content
+    chunks and 250ms after the last one. A drain measured from the *first*
+    content chunk, or from "now" at the end, would not report ~250ms.
+    """
+
+    async def paced_stream():
+        yield SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(content="Hel", reasoning_content=None, tool_calls=None),
+                    finish_reason=None,
+                )
+            ],
+            model="openai/gpt-5.4",
+        )
+        await asyncio.sleep(0.12)
+        yield SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(content="lo", reasoning_content=None, tool_calls=None),
+                    finish_reason=None,
+                )
+            ],
+            model="openai/gpt-5.4",
+        )
+        # The provider keeps the stream open after the answer is complete.
+        await asyncio.sleep(0.25)
+        yield SimpleNamespace(
+            choices=[],
+            usage=SimpleNamespace(prompt_tokens=7, completion_tokens=3),
+            model="openai/gpt-5.4",
+        )
+
+    service = LiteLLMService()
+    service.enable_cost_tracking = False
+    response_metadata: dict[str, Any] = {}
+
+    with (
+        patch.object(litellm_service, "_record_llm_usage_event", new=_async_noop),
+        patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
+    ):
+        wrapped = service._wrap_stream_with_metrics(
+            stream_generator=paced_stream(),
+            messages=[{"role": "user", "content": "hello"}],
+            model="openai/gpt-5.4",
+            context=None,
+            stream=True,
+            reasoning_effort="low",
+            response_metadata=response_metadata,
+            tenant_id="tenant-a",
+            service_tier="default",
+            llmobs_operation="responses_api",
+        )
+        [_ async for _ in wrapped]
+
+    spans = {s["name"]: s for s in response_metadata["_trace_diagnostics"]["stream_model_response"]["spans"]}
+    tail_ms = spans["post_answer_generation"]["duration_ms"]
+    stream_ms = spans["provider_stream_duration"]["duration_ms"]
+
+    # ~250ms of tail, not the ~370ms it would report if measured from the first
+    # content chunk, and not ~0ms if measured from the end of the stream. On
+    # this path every provider chunk is an adapted chunk, so the drain proper
+    # is whatever is left after the provider went quiet.
+    assert 200 <= tail_ms < 340, f"post-answer tail was {tail_ms}ms"
+    assert tail_ms < stream_ms
+
+
+@pytest.mark.asyncio
+async def test_post_answer_generation_is_not_charged_to_our_drain():
+    """A model still working after the visible answer is the provider's time, not ours.
+
+    Observed in a real trace: a model finished its answer in 127ms and the
+    stream stayed open 7.1s longer. That was function-call argument
+    accumulation — the adapter consumes raw Responses events without yielding a
+    chunk (see ``_ResponsesEventHeartbeat``), so no adapted chunk arrives while
+    the model is very much still generating.
+
+    Charging that to ``stream_drain`` blames our teardown for the provider's
+    work. The heartbeat is what tells the two apart, so it is driven here the
+    way the adapter drives it.
+    """
+    heartbeat = litellm_service._ResponsesEventHeartbeat()
+
+    async def stream_with_silent_tail():
+        yield SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(content="Answer", reasoning_content=None, tool_calls=None),
+                    finish_reason=None,
+                )
+            ],
+            model="openai/gpt-5.4",
+        )
+        # The model keeps producing — argument deltas the adapter buffers — so
+        # raw events keep arriving while no adapted chunk does.
+        for _ in range(6):
+            await asyncio.sleep(0.04)
+            heartbeat.mark_event_seen("response.function_call_arguments.delta")
+        yield SimpleNamespace(
+            choices=[],
+            usage=SimpleNamespace(prompt_tokens=7, completion_tokens=3),
+            model="openai/gpt-5.4",
+        )
+
+    service = LiteLLMService()
+    service.enable_cost_tracking = False
+    response_metadata: dict[str, Any] = {}
+
+    with (
+        patch.object(litellm_service, "_record_llm_usage_event", new=_async_noop),
+        patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
+    ):
+        wrapped = service._wrap_stream_with_metrics(
+            stream_generator=stream_with_silent_tail(),
+            messages=[{"role": "user", "content": "hello"}],
+            model="openai/gpt-5.4",
+            context=None,
+            stream=True,
+            reasoning_effort="low",
+            response_metadata=response_metadata,
+            tenant_id="tenant-a",
+            service_tier="default",
+            llmobs_operation="responses_api",
+            responses_event_heartbeat=heartbeat,
+        )
+        [_ async for _ in wrapped]
+
+    spans = {s["name"]: s for s in response_metadata["_trace_diagnostics"]["stream_model_response"]["spans"]}
+
+    # ~240ms of the model still generating, and a drain that is ours and tiny.
+    assert spans["post_answer_generation"]["duration_ms"] >= 180
+    assert spans["stream_drain"]["duration_ms"] < 60, (
+        f"drain absorbed provider generation: {spans['stream_drain']['duration_ms']}ms"
+    )

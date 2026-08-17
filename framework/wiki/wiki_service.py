@@ -7,27 +7,73 @@ layer and do not need a wiki citation.
 
 from __future__ import annotations
 
+import base64
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
+import hashlib
+import json
 import re
+from typing import Literal
 
 from framework.database.base import (
     WikiDirectorySummaryData,
     WikiPageData,
     WikiPageSummaryData,
+    WikiPageWriteStatus,
     WikiTreeEntryData,
 )
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 
 MAX_WIKI_PATH_CHARS = 500
+MAX_WIKI_CURSOR_CHARS = 1024
 MAX_WIKI_PAGE_CHARS = 64_000
 MAX_WIKI_SEARCH_QUERY_CHARS = 500
 MAX_WIKI_SEARCH_MATCHES = 50
 MAX_WIKI_SEARCH_LINE_CHARS = 300
+MAX_WIKI_SEARCH_CURSOR_CHARS = 4096
 MAX_WIKI_UPDATED_AT_CHARS = 64
 WIKI_EXPECTED_UPDATED_AT_PATTERN = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?$"
 _EXPECTED_UPDATED_AT_RE = re.compile(WIKI_EXPECTED_UPDATED_AT_PATTERN)
+_CURATION_TERM_RE = re.compile(r"[^\W_][\w-]{2,}")
+_CURATION_STOP_WORDS = frozenset(
+    {
+        "about",
+        "after",
+        "agent",
+        "also",
+        "before",
+        "being",
+        "conversation",
+        "could",
+        "from",
+        "have",
+        "into",
+        "just",
+        "more",
+        "should",
+        "that",
+        "their",
+        "then",
+        "there",
+        "these",
+        "they",
+        "this",
+        "user",
+        "using",
+        "want",
+        "were",
+        "what",
+        "when",
+        "where",
+        "which",
+        "with",
+        "would",
+        "your",
+    }
+)
+MAX_WIKI_CURATION_QUERY_TERMS = 12
 
 logger = get_logger()
 
@@ -40,14 +86,144 @@ class WikiPageNotFound(RuntimeError):
     """Raised when a requested wiki page does not exist."""
 
 
+class WikiPageMoveCollision(RuntimeError):
+    """Raised when a wiki move destination already exists."""
+
+
 @dataclass(frozen=True, slots=True)
 class WikiSearchMatch:
     path: str
     line_number: int
-    text: str
+    snippet: str
+    match_type: Literal["path", "content"]
+
+    def __post_init__(self) -> None:
+        validate_wiki_page_path(self.path)
+        if self.match_type == "path" and self.line_number != 0:
+            raise ValueError("path matches must use line_number 0")
+        if self.match_type == "content" and self.line_number < 1:
+            raise ValueError("content matches must use a positive line_number")
 
     def render(self) -> str:
-        return f"{self.path}:{self.line_number}: {self.text}"
+        return f"{self.path}:{self.line_number}: {self.snippet}"
+
+
+@dataclass(frozen=True, slots=True)
+class WikiSearchPage:
+    matches: list[WikiSearchMatch]
+    next_cursor: str | None
+    has_more: bool
+
+    def __post_init__(self) -> None:
+        _validate_pagination(self.next_cursor, self.has_more)
+        coordinates = [(match.path, match.line_number) for match in self.matches]
+        if len(coordinates) != len(set(coordinates)):
+            raise ValueError("wiki search matches must have unique path and line_number coordinates")
+
+
+@dataclass(frozen=True, slots=True)
+class _WikiSearchCursor:
+    scope: str
+    path: str
+    line_number: int
+
+
+@dataclass(frozen=True, slots=True)
+class WikiPageSummaryPage:
+    entries: list[WikiPageSummaryData]
+    next_cursor: str | None
+    has_more: bool
+
+    def __post_init__(self) -> None:
+        _validate_pagination(self.next_cursor, self.has_more)
+
+
+@dataclass(frozen=True, slots=True)
+class WikiTreePage:
+    entries: list[WikiTreeEntryData]
+    next_cursor: str | None
+    has_more: bool
+
+    def __post_init__(self) -> None:
+        _validate_pagination(self.next_cursor, self.has_more)
+
+
+@dataclass(frozen=True, slots=True)
+class _WikiListCursor:
+    kind: Literal["directory", "page"]
+    path: str
+
+
+def _validate_pagination(next_cursor: str | None, has_more: bool) -> None:
+    if has_more:
+        if not isinstance(next_cursor, str) or not next_cursor:
+            raise ValueError("next_cursor must be a non-empty string when has_more is true")
+    elif next_cursor is not None:
+        raise ValueError("next_cursor must be null when has_more is false")
+
+
+def _encode_wiki_list_cursor(kind: Literal["directory", "page"], path: str) -> str:
+    payload = json.dumps({"kind": kind, "path": path, "version": 1}, separators=(",", ":"), sort_keys=True)
+    return base64.urlsafe_b64encode(payload.encode()).decode().rstrip("=")
+
+
+def _decode_wiki_list_cursor(cursor: str) -> _WikiListCursor:
+    if not isinstance(cursor, str) or not cursor:
+        raise ValueError("cursor must be a non-empty string")
+    if cursor != cursor.strip():
+        raise ValueError("cursor cannot include leading or trailing whitespace")
+    if len(cursor) > MAX_WIKI_CURSOR_CHARS:
+        raise ValueError(f"cursor cannot exceed {MAX_WIKI_CURSOR_CHARS} characters")
+    try:
+        padding = "=" * (-len(cursor) % 4)
+        decoded = base64.b64decode(f"{cursor}{padding}", altchars=b"-_", validate=True).decode()
+        payload = json.loads(decoded)
+    except (UnicodeDecodeError, ValueError, json.JSONDecodeError) as exc:
+        raise ValueError("cursor is invalid") from exc
+    if not isinstance(payload, dict) or set(payload) != {"kind", "path", "version"}:
+        raise ValueError("cursor is invalid")
+    if payload["version"] != 1 or type(payload["version"]) is not int:
+        raise ValueError("cursor is invalid")
+    kind = payload["kind"]
+    path = payload["path"]
+    if kind not in {"directory", "page"} or not isinstance(path, str):
+        raise ValueError("cursor is invalid")
+    if _encode_wiki_list_cursor(kind, path) != cursor:
+        raise ValueError("cursor is invalid")
+    return _WikiListCursor(kind=kind, path=path)
+
+
+def _validate_page_cursor(cursor: str | None, *, prefix: str) -> str | None:
+    if cursor is None:
+        return None
+    decoded = _decode_wiki_list_cursor(cursor)
+    if decoded.kind != "page":
+        raise ValueError("cursor is invalid for a wiki page list")
+    validated_path = validate_wiki_page_path(decoded.path)
+    if prefix and not validated_path.startswith(prefix):
+        raise ValueError("cursor is outside the requested directory")
+    return validated_path
+
+
+def _validate_tree_cursor(cursor: str | None, *, prefix: str) -> _WikiListCursor | None:
+    if cursor is None:
+        return None
+    decoded = _decode_wiki_list_cursor(cursor)
+    if decoded.kind == "page":
+        validated_path = validate_wiki_page_path(decoded.path)
+    else:
+        validated_path = _validate_virtual_path(decoded.path, require_markdown=False)
+        if validated_path.endswith(".md"):
+            raise ValueError("cursor directory path cannot end with .md")
+    if prefix:
+        if not validated_path.startswith(prefix):
+            raise ValueError("cursor is outside the requested directory")
+        relative_path = validated_path[len(prefix) :]
+    else:
+        relative_path = validated_path
+    if "/" in relative_path:
+        raise ValueError("cursor must reference an immediate child of the requested directory")
+    return _WikiListCursor(kind=decoded.kind, path=validated_path)
 
 
 def _validate_virtual_path(value: str, *, require_markdown: bool) -> str:
@@ -65,6 +241,8 @@ def _validate_virtual_path(value: str, *, require_markdown: bool) -> str:
         raise ValueError("path must use '/' separators")
     if any(char.isspace() for char in value):
         raise ValueError("path cannot contain whitespace")
+    if "\x00" in value:
+        raise ValueError("path cannot contain NUL")
     parts = value.split("/")
     for index, segment in enumerate(parts):
         if segment in {"", ".", ".."}:
@@ -85,16 +263,17 @@ def validate_wiki_page_path(path: str) -> str:
 
 def validate_wiki_directory_prefix(directory: str | None) -> str:
     """Validate a directory path and return the storage prefix for listing/search."""
-    if directory is None or directory == "":
+    if directory is None:
         return ""
     if not isinstance(directory, str):
         raise ValueError("directory must be a string")
-    path = directory[:-1] if directory.endswith("/") else directory
-    if not path:
-        raise ValueError("directory must be relative to the wiki root")
-    if path.endswith(".md"):
+    if not directory:
+        raise ValueError("directory cannot be empty; omit it to address the wiki root")
+    if directory.endswith("/"):
+        raise ValueError("directory cannot end with '/'")
+    if directory.endswith(".md"):
         raise ValueError("directory prefix must reference a directory, not a markdown page")
-    return f"{_validate_virtual_path(path, require_markdown=False)}/"
+    return f"{_validate_virtual_path(directory, require_markdown=False)}/"
 
 
 def validate_wiki_page_content(content: str) -> str:
@@ -102,6 +281,8 @@ def validate_wiki_page_content(content: str) -> str:
         raise ValueError("content must be a string")
     if not content.strip():
         raise ValueError("content is required")
+    if "\x00" in content:
+        raise ValueError("content cannot contain NUL")
     if len(content) > MAX_WIKI_PAGE_CHARS:
         raise ValueError(f"wiki pages cannot exceed {MAX_WIKI_PAGE_CHARS} characters")
     return content
@@ -124,6 +305,8 @@ def validate_wiki_expected_updated_at(value: str | None) -> datetime | None:
         raise ValueError("expected_updated_at must match the naive ISO timestamp returned by load_wiki") from exc
     if parsed.tzinfo is not None:
         raise ValueError("expected_updated_at must match the naive ISO timestamp returned by load_wiki")
+    if parsed == datetime.max:
+        raise ValueError("expected_updated_at must be earlier than the maximum supported datetime")
     return parsed
 
 
@@ -141,6 +324,91 @@ def _bounded_line(text: str) -> str:
     if len(text) <= MAX_WIKI_SEARCH_LINE_CHARS:
         return text
     return f"{text[: MAX_WIKI_SEARCH_LINE_CHARS - 3]}..."
+
+
+def _encode_search_cursor(cursor: _WikiSearchCursor) -> str:
+    payload = {
+        "v": 1,
+        "scope": cursor.scope,
+        "path": cursor.path,
+        "line_number": cursor.line_number,
+    }
+    encoded = base64.urlsafe_b64encode(
+        json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    ).decode("ascii")
+    return encoded.rstrip("=")
+
+
+def _search_cursor_scope(user_id: str, query: str, directory_prefix: str) -> str:
+    payload = json.dumps([user_id, query, directory_prefix], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _decode_search_cursor(cursor: str, *, user_id: str, query: str, directory_prefix: str) -> _WikiSearchCursor:
+    if not isinstance(cursor, str) or not cursor:
+        raise ValueError("cursor must be a non-empty string")
+    if cursor != cursor.strip():
+        raise ValueError("cursor cannot include leading or trailing whitespace")
+    if len(cursor) > MAX_WIKI_SEARCH_CURSOR_CHARS:
+        raise ValueError(f"cursor cannot exceed {MAX_WIKI_SEARCH_CURSOR_CHARS} characters")
+    try:
+        padded = cursor + ("=" * (-len(cursor) % 4))
+        decoded = base64.b64decode(padded, altchars=b"-_", validate=True).decode("utf-8")
+        payload = json.loads(decoded)
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise ValueError("cursor is invalid") from exc
+    if not isinstance(payload, dict) or set(payload) != {
+        "v",
+        "scope",
+        "path",
+        "line_number",
+    }:
+        raise ValueError("cursor is invalid")
+    if type(payload["v"]) is not int or payload["v"] != 1:
+        raise ValueError("cursor is invalid")
+    scope = _search_cursor_scope(user_id, query, directory_prefix)
+    if payload["scope"] != scope:
+        raise ValueError("cursor does not match the current search")
+    try:
+        path = validate_wiki_page_path(payload["path"])
+    except ValueError as exc:
+        raise ValueError("cursor is invalid") from exc
+    line_number = payload["line_number"]
+    if type(line_number) is not int or line_number < 0:
+        raise ValueError("cursor is invalid")
+    decoded_cursor = _WikiSearchCursor(
+        scope=scope,
+        path=path,
+        line_number=line_number,
+    )
+    if _encode_search_cursor(decoded_cursor) != cursor:
+        raise ValueError("cursor is invalid")
+    return decoded_cursor
+
+
+def _page_search_matches(page: WikiPageData, query_lower: str) -> list[WikiSearchMatch]:
+    matches: list[WikiSearchMatch] = []
+    if query_lower in page.path.lower():
+        matches.append(
+            WikiSearchMatch(
+                path=page.path,
+                line_number=0,
+                snippet=_bounded_line(page.path),
+                match_type="path",
+            )
+        )
+    for line_number, line in enumerate(page.content.splitlines(), 1):
+        if query_lower not in line.lower():
+            continue
+        matches.append(
+            WikiSearchMatch(
+                path=page.path,
+                line_number=line_number,
+                snippet=_bounded_line(line),
+                match_type="content",
+            )
+        )
+    return matches
 
 
 def _invalidate_prompt_cache(user_id: str) -> None:
@@ -167,7 +435,67 @@ async def list_wiki_page_summaries(
         raise ValueError("limit must be at least 1")
     prefix = validate_wiki_directory_prefix(directory)
     db = await get_database()
-    return await db.list_wiki_page_summaries(user_id, prefix=prefix or None, limit=limit)
+    return await db.list_wiki_page_summaries(user_id, prefix=prefix, limit=limit)
+
+
+async def list_wiki_page_summary_page(
+    user_id: str,
+    *,
+    directory: str | None = None,
+    cursor: str | None = None,
+    limit: int,
+) -> WikiPageSummaryPage:
+    if type(limit) is not int:
+        raise ValueError("limit must be an integer")
+    if limit < 1:
+        raise ValueError("limit must be at least 1")
+    prefix = validate_wiki_directory_prefix(directory)
+    after_path = _validate_page_cursor(cursor, prefix=prefix)
+    db = await get_database()
+    rows = await db.list_wiki_page_summaries(
+        user_id,
+        prefix=prefix,
+        after_path=after_path,
+        limit=limit + 1,
+    )
+    entries = rows[:limit]
+    has_more = len(rows) > limit
+    next_cursor = _encode_wiki_list_cursor("page", entries[-1].path) if has_more else None
+    return WikiPageSummaryPage(entries=entries, next_cursor=next_cursor, has_more=has_more)
+
+
+def select_wiki_curation_terms(conversation_text: str) -> list[str]:
+    """Return a bounded, frequency-ranked lexical query for Wiki curation."""
+    if not isinstance(conversation_text, str):
+        raise ValueError("conversation_text must be a string")
+    normalized_terms = [
+        match.group(0).lower()
+        for match in _CURATION_TERM_RE.finditer(conversation_text)
+        if 4 <= len(match.group(0)) <= 64 and match.group(0).lower() not in _CURATION_STOP_WORDS
+    ]
+    counts = Counter(normalized_terms)
+    first_position: dict[str, int] = {}
+    for index, term in enumerate(normalized_terms):
+        first_position.setdefault(term, index)
+    return sorted(counts, key=lambda term: (-counts[term], first_position[term], term))[:MAX_WIKI_CURATION_QUERY_TERMS]
+
+
+async def list_relevant_wiki_page_summaries(
+    user_id: str,
+    conversation_text: str,
+    *,
+    limit: int,
+) -> list[WikiPageSummaryData]:
+    """List only pages lexically related to the settled conversation."""
+    if type(limit) is not int:
+        raise ValueError("limit must be an integer")
+    if limit < 1:
+        raise ValueError("limit must be at least 1")
+    terms = select_wiki_curation_terms(conversation_text)
+    if not terms:
+        return []
+    db = await get_database()
+    return await db.list_relevant_wiki_page_summaries(user_id, terms=terms, limit=limit)
 
 
 async def list_wiki_directory_summaries(user_id: str, *, limit: int) -> list[WikiDirectorySummaryData]:
@@ -179,19 +507,40 @@ async def list_wiki_directory_summaries(user_id: str, *, limit: int) -> list[Wik
     return await db.list_wiki_directory_summaries(user_id, limit=limit)
 
 
-async def list_wiki_tree_entries(
+async def list_wiki_tree_page(
     user_id: str,
     *,
     directory: str | None = None,
+    cursor: str | None = None,
     limit: int,
-) -> list[WikiTreeEntryData]:
+) -> WikiTreePage:
     if type(limit) is not int:
         raise ValueError("limit must be an integer")
     if limit < 1:
         raise ValueError("limit must be at least 1")
     prefix = validate_wiki_directory_prefix(directory)
+    after = _validate_tree_cursor(cursor, prefix=prefix)
     db = await get_database()
-    return await db.list_wiki_tree_entries(user_id, prefix=prefix or None, limit=limit)
+    rows = await db.list_wiki_tree_entries(
+        user_id,
+        prefix=prefix,
+        after_kind=after.kind if after is not None else None,
+        after_path=after.path if after is not None else None,
+        limit=limit + 1,
+    )
+    entries = rows[:limit]
+    has_more = len(rows) > limit
+    next_cursor = None
+    if has_more:
+        last_entry = entries[-1]
+        if last_entry.kind == "directory":
+            cursor_kind: Literal["directory", "page"] = "directory"
+        elif last_entry.kind == "page":
+            cursor_kind = "page"
+        else:
+            raise RuntimeError(f"Unsupported wiki tree entry kind: {last_entry.kind}")
+        next_cursor = _encode_wiki_list_cursor(cursor_kind, last_entry.path)
+    return WikiTreePage(entries=entries, next_cursor=next_cursor, has_more=has_more)
 
 
 async def count_wiki_pages(user_id: str) -> int:
@@ -205,7 +554,8 @@ async def search_wiki(
     *,
     directory: str | None = None,
     limit: int = 20,
-) -> list[WikiSearchMatch]:
+    cursor: str | None = None,
+) -> WikiSearchPage:
     if not isinstance(query, str) or not query:
         raise ValueError("query is required")
     if query != query.strip():
@@ -215,31 +565,47 @@ async def search_wiki(
         raise ValueError(f"query cannot exceed {MAX_WIKI_SEARCH_QUERY_CHARS} characters")
     if "\n" in search_query or "\r" in search_query:
         raise ValueError("query must be a single line")
+    if "\x00" in search_query:
+        raise ValueError("query cannot contain NUL")
     query_lower = search_query.lower()
     validated_limit = validate_wiki_search_limit(limit)
     prefix = validate_wiki_directory_prefix(directory)
+    decoded_cursor = (
+        _decode_search_cursor(cursor, user_id=user_id, query=search_query, directory_prefix=prefix) if cursor else None
+    )
 
     db = await get_database()
     candidates = await db.search_wiki_page_candidates(
         user_id,
         search_query,
-        prefix=prefix or None,
-        limit=validated_limit,
+        prefix=prefix,
+        after_path=decoded_cursor.path if decoded_cursor else None,
+        limit=validated_limit + 2,
     )
     matches: list[WikiSearchMatch] = []
     for page in candidates:
-        if query_lower in page.path.lower():
-            matches.append(WikiSearchMatch(path=page.path, line_number=0, text=f"[path] {page.path}"))
-            if len(matches) >= validated_limit:
-                break
-        for line_number, line in enumerate(page.content.splitlines(), 1):
-            if query_lower not in line.lower():
+        page_matches = _page_search_matches(page, query_lower)
+        for match in page_matches:
+            if decoded_cursor and match.path == decoded_cursor.path and match.line_number <= decoded_cursor.line_number:
                 continue
-            matches.append(WikiSearchMatch(path=page.path, line_number=line_number, text=_bounded_line(line)))
-            if len(matches) >= validated_limit:
+            matches.append(match)
+            if len(matches) > validated_limit:
                 break
-        if len(matches) >= validated_limit:
+        if len(matches) > validated_limit:
             break
+
+    has_more = len(matches) > validated_limit
+    page_matches = matches[:validated_limit]
+    next_cursor = None
+    if has_more:
+        last_match = page_matches[-1]
+        next_cursor = _encode_search_cursor(
+            _WikiSearchCursor(
+                scope=_search_cursor_scope(user_id, search_query, prefix),
+                path=last_match.path,
+                line_number=last_match.line_number,
+            )
+        )
 
     logger.info(
         "Wiki search completed",
@@ -247,13 +613,15 @@ async def search_wiki(
         data={
             "owner_user_id": user_id,
             "query_length": len(search_query),
-            "directory_prefix": prefix or None,
+            "directory_prefix": prefix,
             "candidate_pages": len(candidates),
-            "result_count": len(matches),
+            "result_count": len(page_matches),
             "limit": validated_limit,
+            "has_cursor": decoded_cursor is not None,
+            "has_more": has_more,
         },
     )
-    return matches
+    return WikiSearchPage(matches=page_matches, next_cursor=next_cursor, has_more=has_more)
 
 
 async def upsert_wiki_page(
@@ -266,15 +634,14 @@ async def upsert_wiki_page(
     validated_path = validate_wiki_page_path(path)
     validated_content = validate_wiki_page_content(content)
     db = await get_database()
-    page = await db.upsert_wiki_page(
+    result = await db.upsert_wiki_page(
         user_id,
         validated_path,
         validated_content,
         expected_updated_at=expected_updated_at,
         check_cas=True,
     )
-    if page is None:
-        raise WikiPageConflict(f"wiki page {validated_path!r} was modified concurrently")
+    page = _require_saved_wiki_page(result, validated_path)
     _invalidate_prompt_cache(user_id)
     return page
 
@@ -310,15 +677,63 @@ async def edit_wiki_page(
 
     updated_content = current.content.replace(old_text, new_text, 1)
     validate_wiki_page_content(updated_content)
-    page = await db.upsert_wiki_page(
+    result = await db.upsert_wiki_page(
         user_id,
         validated_path,
         updated_content,
         expected_updated_at=expected_updated_at,
         check_cas=True,
     )
-    if page is None:
-        raise WikiPageConflict(f"wiki page {validated_path!r} was modified concurrently")
+    page = _require_saved_wiki_page(result, validated_path)
+    _invalidate_prompt_cache(user_id)
+    return page
+
+
+def _require_saved_wiki_page(
+    result: tuple[WikiPageWriteStatus, WikiPageData | None],
+    path: str,
+) -> WikiPageData:
+    write_status, page = result
+    if write_status == "not_found":
+        raise WikiPageNotFound(f"wiki page {path!r} was not found")
+    if write_status in {"conflict", "exists"}:
+        raise WikiPageConflict(f"wiki page {path!r} was modified concurrently")
+    if write_status != "saved" or page is None:
+        raise RuntimeError("wiki write completed without a page")
+    return page
+
+
+async def move_wiki_page(
+    user_id: str,
+    source_path: str,
+    destination_path: str,
+    *,
+    expected_updated_at: datetime,
+) -> WikiPageData:
+    if expected_updated_at is None:
+        raise ValueError("expected_updated_at is required")
+    if expected_updated_at == datetime.max:
+        raise ValueError("expected_updated_at must be earlier than the maximum supported datetime")
+    validated_source_path = validate_wiki_page_path(source_path)
+    validated_destination_path = validate_wiki_page_path(destination_path)
+    if validated_source_path == validated_destination_path:
+        raise ValueError("destination_path must differ from source_path")
+
+    db = await get_database()
+    move_status, page = await db.move_wiki_page(
+        user_id,
+        validated_source_path,
+        validated_destination_path,
+        expected_updated_at=expected_updated_at,
+    )
+    if move_status == "not_found":
+        raise WikiPageNotFound(f"wiki page {validated_source_path!r} was not found")
+    if move_status == "conflict":
+        raise WikiPageConflict(f"wiki page {validated_source_path!r} was modified concurrently")
+    if move_status == "collision":
+        raise WikiPageMoveCollision(f"wiki page {validated_destination_path!r} already exists")
+    if move_status != "moved" or page is None:
+        raise RuntimeError("wiki move completed without a page")
     _invalidate_prompt_cache(user_id)
     return page
 
@@ -334,9 +749,11 @@ async def delete_wiki_page(
 
     validated_path = validate_wiki_page_path(path)
     db = await get_database()
-    deleted = await db.delete_wiki_page(user_id, validated_path, expected_updated_at=expected_updated_at)
-    if deleted is None:
+    delete_status = await db.delete_wiki_page(user_id, validated_path, expected_updated_at=expected_updated_at)
+    if delete_status == "conflict":
         raise WikiPageConflict(f"wiki page {validated_path!r} was modified concurrently")
-    if not deleted:
+    if delete_status == "not_found":
         raise WikiPageNotFound(f"wiki page {validated_path!r} was not found")
+    if delete_status != "deleted":
+        raise RuntimeError(f"unknown wiki delete status: {delete_status!r}")
     _invalidate_prompt_cache(user_id)

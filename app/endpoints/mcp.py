@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from app.endpoints.principal_guards import require_tenant_admin_principal, require_user_principal
 from app.endpoints.shared import get_agent_registry
 from app.endpoints.tool_permissions import require_tool_scope_for_machine
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import MAIN_AGENT_NAME, settings
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.catalog import (
@@ -26,7 +26,7 @@ from framework.mcp.catalog import (
     list_mcp_catalog_manifests,
 )
 from framework.mcp.client import DiscoveredMcpTool, McpClientError, McpDiscoveryResult
-from framework.mcp.credentials import McpCredentialRecord, headers_for_credential
+from framework.mcp.credentials import McpCredentialRecord, McpCredentialSummaryRecord, headers_for_credential
 from framework.mcp.models import (
     AuthType,
     CatalogStatus,
@@ -35,6 +35,7 @@ from framework.mcp.models import (
     McpCredentialStatus,
     McpServerRecord,
     McpServerStatus,
+    index_imported_mcp_tools,
     validate_allowed_credential_scopes,
     validate_credential_scope_allowed,
     validate_https_url,
@@ -308,7 +309,7 @@ class McpToolImportResponse(BaseModel):
     tool_id: str
     name: str
     description: str | None
-    tool_type: Literal["mcp"]
+    source: Literal["mcp_server"]
     require_approval: bool
     assigned: bool
 
@@ -355,7 +356,7 @@ class McpCatalogInstallResponse(BaseModel):
     provisioned_tool_names: list[str] = Field(default_factory=list)
 
 
-async def _require_mcp_admin(current_user: Auth0User) -> None:
+async def _require_mcp_admin(current_user: AuthenticatedPrincipal) -> None:
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for MCP changes.")
     require_tool_scope_for_machine(current_user, "tools:write")
 
@@ -472,7 +473,7 @@ def _stored_catalog_discovery(server: McpServerRecord) -> McpDiscoveryResult | N
 async def _auto_provision_existing_mcp_catalog_after_server_save(
     *,
     server: McpServerRecord,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
 ) -> list[str]:
     """Best-effort provisioning for a saved server that is already connected.
 
@@ -487,7 +488,7 @@ async def _auto_provision_existing_mcp_catalog_after_server_save(
     if discovery is None:
         return []
     credential_scope = server.default_credential_scope
-    user_id = current_user.auth0_user_id if credential_scope == "user" else None
+    user_id = current_user.user_id if credential_scope == "user" else None
     try:
         credential = await McpService.get_runtime_credential(
             server_id=server.id,
@@ -500,7 +501,7 @@ async def _auto_provision_existing_mcp_catalog_after_server_save(
             server=server,
             discovery=discovery,
             credential_scope=credential_scope,
-            actor_user_id=current_user.auth0_user_id,
+            actor_user_id=current_user.user_id,
         )
     except Exception as exc:  # noqa: BLE001 - the server save already committed
         logger.warning(
@@ -629,7 +630,9 @@ def _get_visible_mcp_catalog_manifest(catalog_id: str) -> McpCatalogManifest | N
     return manifest
 
 
-def _credential_summary_response(credential: McpCredentialRecord) -> McpCredentialSummaryResponse:
+def _credential_summary_response(
+    credential: McpCredentialRecord | McpCredentialSummaryRecord,
+) -> McpCredentialSummaryResponse:
     return McpCredentialSummaryResponse(
         credential_scope=credential.credential_scope,
         user_id=credential.user_id,
@@ -657,8 +660,10 @@ def _credential_response(credential: McpCredentialRecord) -> McpCredentialRespon
     )
 
 
-async def _credential_summaries(server_id: str, current_user: Auth0User) -> list[McpCredentialSummaryResponse]:
-    user_id = current_user.auth0_user_id if current_user.auth0_user_id else None
+async def _credential_summaries(
+    server_id: str, current_user: AuthenticatedPrincipal
+) -> list[McpCredentialSummaryResponse]:
+    user_id = current_user.user_id if current_user.user_id else None
     credentials = await McpService.list_credentials(server_id=server_id, user_id=user_id)
     return [_credential_summary_response(credential) for credential in credentials]
 
@@ -700,7 +705,9 @@ async def _find_mcp_server_by_name(name: str) -> McpServerRecord | None:
     return None
 
 
-async def _server_response_with_lookups(server: McpServerRecord, current_user: Auth0User) -> McpServerResponse:
+async def _server_response_with_lookups(
+    server: McpServerRecord, current_user: AuthenticatedPrincipal
+) -> McpServerResponse:
     imported_tools, credentials = await asyncio.gather(
         McpService.list_imported_tools(server.id),
         _credential_summaries(server.id, current_user),
@@ -714,16 +721,11 @@ async def _server_response_with_lookups(server: McpServerRecord, current_user: A
 
 async def _discovery_response(discovery, *, server_id: str) -> McpDiscoveryResponse:
     imported_tools = await McpService.list_imported_tools(server_id)
-    imported_by_remote_name: dict[str, Any] = {}
-    for tool_data in imported_tools:
-        mcp_config = (tool_data.configuration or {}).get("mcp")
-        if isinstance(mcp_config, dict) and isinstance(mcp_config.get("remote_tool_name"), str):
-            imported_by_remote_name[mcp_config["remote_tool_name"]] = (tool_data, mcp_config)
+    imported_by_remote_name = index_imported_mcp_tools(imported_tools)
     tool_responses: list[McpDiscoveredToolResponse] = []
     for tool in discovery.tools:
         imported = imported_by_remote_name.get(tool.remote_tool_name)
-        imported_tool = imported[0] if imported else None
-        imported_config = imported[1] if imported else None
+        imported_tool = imported.tool if imported else None
         tool_responses.append(
             McpDiscoveredToolResponse(
                 remote_tool_name=tool.remote_tool_name,
@@ -735,7 +737,7 @@ async def _discovery_response(discovery, *, server_id: str) -> McpDiscoveryRespo
                 imported_tool_id=imported_tool.id if imported_tool else None,
                 imported_tool_name=imported_tool.name if imported_tool else None,
                 imported_enabled=bool(imported_tool.is_active) if imported_tool else False,
-                catalog_status=imported_config.get("catalog_status") if imported_config else None,
+                catalog_status=imported.mcp.catalog_status if imported else None,
             )
         )
     return McpDiscoveryResponse(
@@ -749,7 +751,7 @@ async def _discovery_response(discovery, *, server_id: str) -> McpDiscoveryRespo
 
 @router.get("/catalog", response_model=McpCatalogListResponse)
 async def list_mcp_catalog(
-    current_user: Annotated[Auth0User, Depends(get_current_user)],
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
 ) -> McpCatalogListResponse:
     await _require_mcp_admin(current_user)
     return McpCatalogListResponse(
@@ -764,7 +766,7 @@ async def list_mcp_catalog(
 @router.get("/catalog/{catalog_id}", response_model=McpCatalogItemResponse)
 async def get_mcp_catalog_item(
     catalog_id: Annotated[str, MCP_CATALOG_ID_PATH],
-    current_user: Annotated[Auth0User, Depends(get_current_user)],
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
 ) -> McpCatalogItemResponse:
     await _require_mcp_admin(current_user)
     manifest = _get_visible_mcp_catalog_manifest(catalog_id)
@@ -777,7 +779,7 @@ async def get_mcp_catalog_item(
 async def install_mcp_catalog_item(
     request: McpCatalogInstallRequest,
     catalog_id: Annotated[str, MCP_CATALOG_ID_PATH],
-    current_user: Annotated[Auth0User, Depends(get_current_user)],
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
 ) -> McpCatalogInstallResponse:
     await _require_mcp_admin(current_user)
     manifest = _get_visible_mcp_catalog_manifest(catalog_id)
@@ -851,7 +853,7 @@ async def install_mcp_catalog_item(
 @router.post("/servers", response_model=McpServerResponse, status_code=status.HTTP_201_CREATED)
 async def create_mcp_server(
     request: McpServerCreateRequest,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> McpServerResponse:
     await _require_mcp_admin(current_user)
     try:
@@ -877,16 +879,31 @@ async def create_mcp_server(
 
 
 @router.get("/servers", response_model=list[McpServerResponse])
-async def list_mcp_servers(current_user: Auth0User = Depends(get_current_user)) -> list[McpServerResponse]:
+async def list_mcp_servers(current_user: AuthenticatedPrincipal = Depends(get_current_user)) -> list[McpServerResponse]:
     await _require_mcp_admin(current_user)
     servers = await McpService.list_servers()
-    return list(await asyncio.gather(*(_server_response_with_lookups(server, current_user) for server in servers)))
+    server_ids = [server.id for server in servers]
+    imported_tool_counts, credential_summaries = await asyncio.gather(
+        McpService.count_imported_tools_by_server(server_ids),
+        McpService.list_visible_credential_summaries_by_server(
+            server_ids=server_ids,
+            user_id=current_user.user_id if current_user.user_id else None,
+        ),
+    )
+    return [
+        _server_response(
+            server,
+            imported_tool_count=imported_tool_counts[server.id],
+            credentials=[_credential_summary_response(summary) for summary in credential_summaries[server.id]],
+        )
+        for server in servers
+    ]
 
 
 @router.get("/servers/{server_id}", response_model=McpServerResponse)
 async def get_mcp_server(
     server_id: str = Path(...),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> McpServerResponse:
     await _require_mcp_admin(current_user)
     try:
@@ -904,7 +921,7 @@ async def get_mcp_server(
 async def update_mcp_server(
     request: McpServerUpdateRequest,
     server_id: str = Path(...),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> McpServerResponse:
     await _require_mcp_admin(current_user)
     update_payload = {field: getattr(request, field) for field in request.model_fields_set}
@@ -933,7 +950,7 @@ async def update_mcp_server(
 @router.delete("/servers/{server_id}", response_model=McpServerDeleteResponse)
 async def delete_mcp_server(
     server_id: str = Path(...),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> McpServerDeleteResponse:
     await _require_mcp_admin(current_user)
     try:
@@ -952,14 +969,14 @@ async def delete_mcp_server(
 async def upsert_mcp_credential(
     request: McpCredentialUpsertRequest,
     server_id: str = Path(...),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> McpCredentialResponse:
     if request.credential_scope == "tenant":
         await _require_mcp_admin(current_user)
         user_id = None
     else:
         require_user_principal(current_user, detail="User MCP credentials require a user principal.")
-        user_id = current_user.auth0_user_id
+        user_id = current_user.user_id
     try:
         credential = await McpService.upsert_credential(
             server_id=server_id,
@@ -976,7 +993,7 @@ async def upsert_mcp_credential(
         server_id=server_id,
         credential=credential,
         tenant_id=current_user.tenant_name,
-        actor_user_id=current_user.auth0_user_id,
+        actor_user_id=current_user.user_id,
     )
     return _credential_response(credential)
 
@@ -984,7 +1001,7 @@ async def upsert_mcp_credential(
 @router.get("/servers/{server_id}/credentials", response_model=list[McpCredentialResponse])
 async def list_mcp_credentials(
     server_id: str = Path(...),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> list[McpCredentialResponse]:
     await _require_mcp_admin(current_user)
     try:
@@ -1001,7 +1018,7 @@ async def list_mcp_credentials(
 @router.get("/servers/{server_id}/credentials/self", response_model=list[McpCredentialResponse])
 async def list_self_mcp_credentials(
     server_id: str = Path(...),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> list[McpCredentialResponse]:
     """Return the caller's own user-scoped credential metadata (0 or 1 items).
 
@@ -1009,7 +1026,7 @@ async def list_self_mcp_credentials(
     rotate/delete routes) revoke their own grant.
     """
     require_user_principal(current_user, detail="User MCP credentials require a user principal.")
-    user_id = current_user.auth0_user_id
+    user_id = current_user.user_id
     try:
         credentials = await McpService.list_credentials(server_id=server_id, user_id=user_id)
     except (McpServiceError, TypeError, ValueError) as exc:
@@ -1026,7 +1043,7 @@ async def _resolve_oauth_scope_and_user(
     *,
     server: McpServerRecord,
     requested_scope: CredentialScope | None,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
 ) -> tuple[CredentialScope, str | None]:
     """Resolve + authorize the credential scope for an MCP OAuth flow.
 
@@ -1045,14 +1062,14 @@ async def _resolve_oauth_scope_and_user(
         await _require_mcp_admin(current_user)
         return credential_scope, None
     require_user_principal(current_user, detail="User MCP OAuth flows require a user principal.")
-    return credential_scope, current_user.auth0_user_id
+    return credential_scope, current_user.user_id
 
 
 @router.post("/servers/{server_id}/oauth/start", response_model=McpOauthStartResponse)
 async def start_mcp_oauth(
     request: McpOauthStartRequest,
     server_id: str = Path(...),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> McpOauthStartResponse:
     server = await McpService.get_server(server_id)
     if server is None:
@@ -1088,7 +1105,7 @@ async def start_mcp_oauth(
 async def exchange_mcp_oauth(
     request: McpOauthExchangeRequest,
     server_id: str = Path(...),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> McpCredentialResponse:
     server = await McpService.get_server(server_id)
     if server is None:
@@ -1105,7 +1122,7 @@ async def exchange_mcp_oauth(
         user_id = None
     else:
         require_user_principal(current_user, detail="User MCP OAuth flows require a user principal.")
-        user_id = current_user.auth0_user_id
+        user_id = current_user.user_id
         if binding.user_id != user_id:
             raise HTTPException(status_code=403, detail="Only the initiating user can complete this MCP OAuth flow")
     background_safe = bool(request.background_safe) if request.background_safe is not None else False
@@ -1128,7 +1145,7 @@ async def exchange_mcp_oauth(
         server_id=server.id,
         credential=result.credential,
         tenant_id=current_user.tenant_name,
-        actor_user_id=current_user.auth0_user_id,
+        actor_user_id=current_user.user_id,
     )
     return _credential_response(result.credential)
 
@@ -1137,7 +1154,7 @@ async def _load_credential_for_mutation(
     *,
     server_id: str,
     credential_id: str,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
 ) -> McpCredentialRecord:
     try:
         await _require_mcp_admin(current_user)
@@ -1154,10 +1171,10 @@ async def _load_credential_for_mutation(
         credential = await McpService.get_credential(
             server_id=server_id,
             credential_id=credential_id,
-            user_id=current_user.auth0_user_id,
+            user_id=current_user.user_id,
         )
         if credential is not None and (
-            credential.credential_scope != "user" or credential.user_id != current_user.auth0_user_id
+            credential.credential_scope != "user" or credential.user_id != current_user.user_id
         ):
             raise HTTPException(status_code=403, detail="Only tenant admins can mutate tenant MCP credentials") from exc
     except (McpServiceError, TypeError, ValueError) as exc:
@@ -1172,7 +1189,7 @@ async def rotate_mcp_credential(
     request: McpCredentialRotateRequest,
     server_id: str = Path(...),
     credential_id: str = Path(...),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> McpCredentialResponse:
     credential = await _load_credential_for_mutation(
         server_id=server_id,
@@ -1199,7 +1216,7 @@ async def rotate_mcp_credential(
         server_id=server_id,
         credential=updated,
         tenant_id=current_user.tenant_name,
-        actor_user_id=current_user.auth0_user_id,
+        actor_user_id=current_user.user_id,
     )
     return _credential_response(updated)
 
@@ -1208,7 +1225,7 @@ async def rotate_mcp_credential(
 async def delete_mcp_credential(
     server_id: str = Path(...),
     credential_id: str = Path(...),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> None:
     credential = await _load_credential_for_mutation(
         server_id=server_id,
@@ -1228,7 +1245,7 @@ async def delete_mcp_credential(
 async def discover_mcp_server(
     request: McpDiscoverRequest,
     server_id: str = Path(...),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> McpDiscoveryResponse:
     await _require_mcp_admin(current_user)
     return await _discover_mcp_server(request=request, server_id=server_id, current_user=current_user)
@@ -1238,7 +1255,7 @@ async def discover_mcp_server(
 async def test_mcp_server_connection(
     request: McpDiscoverRequest,
     server_id: str = Path(...),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> McpDiscoveryResponse:
     return await _discover_mcp_server(request=request, server_id=server_id, current_user=current_user)
 
@@ -1247,7 +1264,7 @@ async def _discover_mcp_server(
     *,
     request: McpDiscoverRequest,
     server_id: str,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
 ) -> McpDiscoveryResponse:
     await _require_mcp_admin(current_user)
     try:
@@ -1263,7 +1280,7 @@ async def _discover_mcp_server(
         )
         if credential_scope == "user":
             require_user_principal(current_user, detail="User MCP discovery requires a user principal.")
-        user_id = current_user.auth0_user_id if credential_scope == "user" else None
+        user_id = current_user.user_id if credential_scope == "user" else None
         credential = await McpService.get_runtime_credential(
             server_id=server.id,
             credential_scope=credential_scope,
@@ -1326,7 +1343,7 @@ async def _discover_mcp_server(
         server=server,
         discovery=discovery,
         credential_scope=credential_scope,
-        actor_user_id=current_user.auth0_user_id,
+        actor_user_id=current_user.user_id,
     )
     if not provisioned:
         _invalidate_tool_registry_after_committed_mcp_mutation("mcp discovery")
@@ -1337,14 +1354,14 @@ async def _discover_mcp_server(
 async def import_mcp_tool(
     request: McpToolImportRequest,
     server_id: str = Path(...),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> McpToolImportResponse:
     await _require_mcp_admin(current_user)
     try:
         tool_data = await McpService.import_tool(
             server_id=server_id,
             remote_tool_name=request.remote_tool_name,
-            created_by_user_id=current_user.auth0_user_id,
+            created_by_user_id=current_user.user_id,
             credential_scope_policy=request.credential_scope_policy,
             catalog_status=request.catalog_status,
         )
@@ -1353,13 +1370,13 @@ async def import_mcp_tool(
     except (McpServiceError, TypeError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     _invalidate_tool_registry_after_committed_mcp_mutation("mcp tool import")
-    if tool_data.tool_type != "mcp":
-        raise HTTPException(status_code=500, detail="MCP tool import returned a non-MCP tool type")
+    if tool_data.source != "mcp_server":
+        raise HTTPException(status_code=500, detail="MCP tool import returned a non-MCP source")
     return McpToolImportResponse(
         tool_id=tool_data.id,
         name=tool_data.name,
         description=tool_data.description,
-        tool_type=tool_data.tool_type,
+        source=tool_data.source,
         require_approval=True,
         assigned=False,
     )

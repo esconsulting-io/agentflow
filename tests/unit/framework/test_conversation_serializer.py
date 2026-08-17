@@ -1,6 +1,6 @@
 """Unit tests for the per-conversation follow-up serialization mutex.
 
-The follow-up path (``framework/services/agent_follow_up_service.py``) runs a
+The follow-up path (``framework/services/root_agent_follow_up_service.py``) runs a
 root-agent turn per background completion. Two completions on one conversation
 must serialize so they don't reserve seq blocks and rebuild/append root history
 concurrently. These tests cover the local-fallback (no-Redis) path, which is the
@@ -31,11 +31,11 @@ def _no_redis(monkeypatch):
 
 
 def test_build_key_isolates_tenant_and_conversation():
-    assert _build_key("tenant-a", "conv-1") == "agentflow_conversation_followup_lock:tenant-a:conv-1"
+    assert _build_key("tenant-a", "conv-1") == "agentflow_conversation_follow_up_lock:tenant-a:conv-1"
 
 
 def test_build_key_missing_tenant_uses_placeholder():
-    assert _build_key(None, "conv-1") == "agentflow_conversation_followup_lock:dev:conv-1"
+    assert _build_key(None, "conv-1") == "agentflow_conversation_follow_up_lock:dev:conv-1"
 
 
 @pytest.mark.asyncio
@@ -112,14 +112,14 @@ async def test_redis_acquire_and_compare_and_delete_release():
             pass
 
     set_kwargs = redis_client.set.await_args.kwargs
-    assert redis_client.set.await_args.args[0] == "agentflow_conversation_followup_lock:t:conv-1"
+    assert redis_client.set.await_args.args[0] == "agentflow_conversation_follow_up_lock:t:conv-1"
     assert set_kwargs["nx"] is True
     assert set_kwargs["px"] > 0
     owner_token = redis_client.set.await_args.args[1]
 
     redis_client.eval.assert_awaited_once()
     eval_args = redis_client.eval.await_args.args
-    assert eval_args[2] == "agentflow_conversation_followup_lock:t:conv-1"
+    assert eval_args[2] == "agentflow_conversation_follow_up_lock:t:conv-1"
     assert eval_args[3] == owner_token
 
 

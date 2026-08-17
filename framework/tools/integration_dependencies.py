@@ -4,13 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol, TypeAlias, cast
+from typing import Any, Literal, TypeAlias, cast
 
-from framework.services.tenant_external_api_key_service import (
-    INTEGRATION_SPECS,
-    IntegrationStatus,
-    get_tenant_external_api_key_service,
-)
+from framework.services.tenant_external_api_key_service import INTEGRATION_SPECS
 
 ToolIntegrationDependencyVisibility: TypeAlias = Literal["catalog", "runtime"]
 TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_CATALOG: ToolIntegrationDependencyVisibility = "catalog"
@@ -22,8 +18,8 @@ TOOL_INTEGRATION_DEPENDENCY_VISIBILITIES = frozenset(
     }
 )
 
-IntegrationDependencyFieldSource: TypeAlias = Literal["tenant", "platform", "default", "none"]
-IntegrationDependencySource: TypeAlias = Literal["tenant", "platform", "default", "mixed", "none"]
+IntegrationDependencyFieldSource: TypeAlias = Literal["tenant", "platform", "default", "shared", "none"]
+IntegrationDependencySource: TypeAlias = Literal["tenant", "platform", "default", "shared", "mixed", "none"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,6 +107,9 @@ class ToolIntegrationDependencyAvailability:
     source: IntegrationDependencySource
     missing_fields: tuple[str, ...]
     fields: tuple[ToolIntegrationDependencyFieldAvailability, ...]
+    missing_capabilities: tuple[str, ...] = ()
+    reason_code: str | None = None
+    reason: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -121,10 +120,15 @@ class ToolIntegrationDependencyAvailability:
             "available": self.available,
             "source": self.source,
             "missing_fields": list(self.missing_fields),
+            "missing_capabilities": list(self.missing_capabilities),
             "fields": [field.to_dict() for field in self.fields],
         }
         if self.capability is not None:
             payload["capability"] = self.capability
+        if self.reason_code is not None:
+            payload["reason_code"] = self.reason_code
+        if self.reason is not None:
+            payload["reason"] = self.reason
         return payload
 
 
@@ -154,10 +158,6 @@ class ToolIntegrationAvailability:
             "missing_required_provider_ids": list(self.missing_required_provider_ids),
             "dependencies": [dependency.to_dict() for dependency in self.dependencies],
         }
-
-
-class IntegrationStatusService(Protocol):
-    async def list_integration_status(self, tenant_id: str | None) -> list[IntegrationStatus]: ...
 
 
 def normalize_tool_integration_dependencies(
@@ -213,34 +213,6 @@ def integration_dependencies_to_dicts(
     return [dependency.to_dict() for dependency in visible_dependencies]
 
 
-async def resolve_tool_integration_availability(
-    tool: Any,
-    tenant_id: str | None = None,
-    *,
-    include_runtime_only: bool = True,
-    service: IntegrationStatusService | None = None,
-) -> ToolIntegrationAvailability:
-    """Resolve a tool's declared integration dependencies without returning secrets."""
-    tool_name = getattr(tool, "name", None)
-    if not isinstance(tool_name, str) or not tool_name:
-        raise ValueError("tool must expose a non-empty name")
-
-    dependencies = normalize_tool_integration_dependencies(
-        getattr(tool, "integration_dependencies", ()),
-        owner_label=f"Tool {tool_name!r}",
-    )
-    if not include_runtime_only:
-        dependencies = catalog_visible_integration_dependencies(dependencies)
-    if not dependencies:
-        return ToolIntegrationAvailability(tool_name=tool_name, dependencies=())
-
-    status_service = service or get_tenant_external_api_key_service()
-    statuses = await status_service.list_integration_status(tenant_id)
-    statuses_by_provider = {status.integration_id: status for status in statuses}
-    availability = tuple(_dependency_availability(dependency, statuses_by_provider) for dependency in dependencies)
-    return ToolIntegrationAvailability(tool_name=tool_name, dependencies=availability)
-
-
 def _normalize_dependency(
     raw_dependency: ToolIntegrationDependencyInput, *, owner_label: str
 ) -> ToolIntegrationDependency:
@@ -267,72 +239,3 @@ def _normalize_dependency(
         capability=cast(str | None, raw_dependency.get("capability")),
         visibility=cast(ToolIntegrationDependencyVisibility, visibility),
     )
-
-
-def _dependency_availability(
-    dependency: ToolIntegrationDependency,
-    statuses_by_provider: dict[str, IntegrationStatus],
-) -> ToolIntegrationDependencyAvailability:
-    status = statuses_by_provider.get(dependency.provider_id)
-    spec = INTEGRATION_SPECS[dependency.provider_id]
-    status_fields = {field.field_id: field for field in status.fields} if status is not None else {}
-
-    field_availability: list[ToolIntegrationDependencyFieldAvailability] = []
-    missing_required_fields: list[str] = []
-    resolved_sources: set[IntegrationDependencyFieldSource] = set()
-    credential_configured = False
-
-    for field in spec.fields:
-        field_status = status_fields.get(field.field_id)
-        source = _field_source(field_status, has_default=field.default is not None)
-        configured = source != "none"
-        if source in {"tenant", "platform"}:
-            credential_configured = True
-        if configured:
-            resolved_sources.add(source)
-        if field.required and not configured:
-            missing_required_fields.append(field.field_id)
-        field_availability.append(
-            ToolIntegrationDependencyFieldAvailability(
-                field_id=field.field_id,
-                required=field.required,
-                configured=configured,
-                source=source,
-            )
-        )
-
-    required_fields_configured = not missing_required_fields
-    configured = required_fields_configured and credential_configured
-    available = configured or not dependency.required
-    source = _rollup_source(resolved_sources if credential_configured else set())
-    return ToolIntegrationDependencyAvailability(
-        provider_id=dependency.provider_id,
-        required=dependency.required,
-        capability=dependency.capability,
-        visibility=dependency.visibility,
-        configured=configured,
-        available=available,
-        source=source,
-        missing_fields=tuple(missing_required_fields),
-        fields=tuple(field_availability),
-    )
-
-
-def _field_source(field_status: Any, *, has_default: bool) -> IntegrationDependencyFieldSource:
-    if field_status is not None:
-        if field_status.tenant_configured:
-            return "tenant"
-        if field_status.platform_configured:
-            return "platform"
-    if has_default:
-        return "default"
-    return "none"
-
-
-def _rollup_source(sources: set[IntegrationDependencyFieldSource]) -> IntegrationDependencySource:
-    active = {source for source in sources if source != "none"}
-    if not active:
-        return "none"
-    if len(active) == 1:
-        return cast(IntegrationDependencySource, next(iter(active)))
-    return "mixed"

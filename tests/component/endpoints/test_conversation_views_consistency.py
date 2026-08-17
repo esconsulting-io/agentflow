@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.endpoints import conversations
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agents import history_rebuilder
 from framework.database.base import ConversationPartData
 from framework.prompts.context_aggregation import (
@@ -17,6 +17,7 @@ from framework.prompts.context_aggregation import (
     build_turn_input_artifact,
 )
 from framework.utils.shared_cache import SharedCache
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
 @pytest.fixture(autouse=True)
@@ -36,9 +37,9 @@ def _build_test_app(current_user_dependency):
     return app
 
 
-def _test_user() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="auth0|user_123",
+def _test_user() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|user_123"),
         email="user@example.com",
         tenant_name="tenant-a",
         name="Test User",
@@ -209,6 +210,16 @@ def test_timeline_and_llm_format_preserve_same_turn_causality():
             new=AsyncMock(return_value=None),
         ),
         patch.object(
+            conversations.ConversationService,
+            "list_markers",
+            new=AsyncMock(return_value=[]),
+        ),
+        patch.object(
+            conversations.ConversationService,
+            "list_runs",
+            new=AsyncMock(return_value=[]),
+        ),
+        patch.object(
             conversations,
             "require_conversation_access",
             new=AsyncMock(return_value=None),
@@ -235,8 +246,8 @@ def test_timeline_and_llm_format_preserve_same_turn_causality():
         "Please list files",
         "What did you find?",
     ]
-    assert [text.rsplit("</system_context>\n\n", maxsplit=1)[-1] for text in llm_user_texts] == timeline_user_texts
-    assert all("<system_context>" in text for text in llm_user_texts)
+    assert [text.rsplit("</turn_context>\n\n", maxsplit=1)[-1] for text in llm_user_texts] == timeline_user_texts
+    assert all("<turn_context>" in text for text in llm_user_texts)
 
     # Invariant 2: llm-format preserves assistant->tool->assistant causality.
     llm_roles = [m["role"] for m in llm_messages]
@@ -275,11 +286,11 @@ def test_timeline_keeps_raw_user_text_while_llm_format_uses_persisted_turn_input
 
     base_ts = datetime.now(timezone.utc).replace(tzinfo=None)
     enriched_user_input = (
-        "<system_context>\n"
+        "<turn_context>\n"
         '<retrieved_knowledge name="Accounts">\n'
         '<result index="1">Adams Group summary</result>\n'
         "</retrieved_knowledge>\n"
-        "</system_context>\n\n"
+        "</turn_context>\n\n"
         "What about Adams Group?"
     )
     parts = [
@@ -337,6 +348,16 @@ def test_timeline_keeps_raw_user_text_while_llm_format_uses_persisted_turn_input
             new=AsyncMock(return_value=None),
         ),
         patch.object(
+            conversations.ConversationService,
+            "list_markers",
+            new=AsyncMock(return_value=[]),
+        ),
+        patch.object(
+            conversations.ConversationService,
+            "list_runs",
+            new=AsyncMock(return_value=[]),
+        ),
+        patch.object(
             conversations,
             "require_conversation_access",
             new=AsyncMock(return_value=None),
@@ -361,5 +382,5 @@ def test_timeline_keeps_raw_user_text_while_llm_format_uses_persisted_turn_input
     assert timeline_messages[0]["content"] == "What about Adams Group?"
     assert llm_messages[0]["role"] == "user"
     assert llm_messages[0]["content"].endswith(enriched_user_input)
-    assert "<system_context>" in llm_messages[0]["content"]
+    assert "<turn_context>" in llm_messages[0]["content"]
     assert raw_parts[0]["enrichment_data"][TURN_INPUT_ENRICHMENT_KEY] == build_turn_input_artifact(enriched_user_input)

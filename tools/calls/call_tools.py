@@ -1,18 +1,20 @@
 import asyncio
 import json
 import re
-from typing import Any
+from typing import Annotated, Any
 
 import httpx
+from pydantic import Field
 
-from config.settings import MAIN_AGENT_NAME, settings
-from framework import tool
+from config.settings import settings
+from framework import ToolRuntimeContext, tool
+from framework.artifacts import ProgressPhrase
 from framework.context.tool_context import get_tenant_context
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text, redact_value
 from tools.calls.call_state import duration_seconds_from_vapi_data, join_transcript, normalized_messages
-from tools.calls.phone import normalize_phone_number
+from tools.calls.phone import E164_PHONE_PATTERN, normalize_phone_number
 
 logger = get_logger()
 
@@ -20,8 +22,29 @@ VAPI_BASE_URL = "https://api.vapi.ai"
 POLL_INTERVAL_SECONDS = 5
 POLL_TIMEOUT_SECONDS = 600
 TOOL_TIMEOUT_SECONDS = POLL_TIMEOUT_SECONDS + 60
+MAX_CALL_OBJECTIVE_CHARS = 1000
+MAX_CALL_CONTEXT_CHARS = 4000
+MAX_CALL_FIRST_MESSAGE_CHARS = 500
 _TOOL_NAME = "make_call"
 _PHONE_IN_TEXT_RE = re.compile(r"(?<!\w)\+?[1-9]\d{7,14}(?!\w)")
+# Emitted by the framework Tool wrapper; the call body owns Vapi state, not a
+# duplicate progress-emitter loop. The first phase is emitted immediately, then
+# one phase every interval while the Vapi poll is still active. Calls shorter
+# than the full-sequence window intentionally show only the phases they lived
+# through.
+_CALL_PROGRESS_UPDATES = (
+    ProgressPhrase(phase="starting", status="Starting the call..."),
+    ProgressPhrase(phase="dialing", status="Dialing the contact..."),
+    ProgressPhrase(phase="waiting", status="Waiting for pickup..."),
+    ProgressPhrase(phase="monitoring", status="Monitoring the conversation..."),
+    ProgressPhrase(phase="finishing", status="Waiting for the call to finish..."),
+)
+_CALL_PROGRESS_UPDATE_INTERVAL_SECONDS = 10.0
+_CALL_PROGRESS_FULL_SEQUENCE_MIN_SECONDS = _CALL_PROGRESS_UPDATE_INTERVAL_SECONDS * (len(_CALL_PROGRESS_UPDATES) - 1)
+E164PhoneNumber = Annotated[str, Field(min_length=1, max_length=16, pattern=E164_PHONE_PATTERN)]
+CallObjective = Annotated[str, Field(min_length=1, max_length=MAX_CALL_OBJECTIVE_CHARS)]
+CallContext = Annotated[str, Field(min_length=1, max_length=MAX_CALL_CONTEXT_CHARS)]
+CallFirstMessage = Annotated[str, Field(min_length=1, max_length=MAX_CALL_FIRST_MESSAGE_CHARS)]
 
 
 def _vapi_headers() -> dict[str, str]:
@@ -36,13 +59,6 @@ def _vapi_headers() -> dict[str, str]:
         "Authorization": f"Bearer {settings.VAPI_API_KEY}",
         "Content-Type": "application/json",
     }
-
-
-def _mask_phone_number(phone_number: str) -> str:
-    digits = "".join(ch for ch in phone_number if ch.isdigit())
-    if len(digits) <= 4:
-        return "[redacted]"
-    return f"+***{digits[-4:]}"
 
 
 def _redacted_vapi_response(response: httpx.Response) -> str:
@@ -63,7 +79,7 @@ def _redacted_vapi_response(response: httpx.Response) -> str:
 
 def _build_system_message(objective: str, context: str | None, contact_name: str | None) -> str:
     parts = [
-        "You are a voice assistant making an outbound call on behalf of the Syncly team.",
+        "You are a voice assistant making an outbound call on behalf of the requesting organization.",
         f"Your objective for this call: {objective}",
     ]
     if contact_name:
@@ -233,6 +249,10 @@ def _fill_result_from_state(result: dict[str, Any], state: Any | None) -> dict[s
         state, "ended_reason", None
     ):
         result["ended_reason"] = state.ended_reason
+    if not result.get("phone_number") and getattr(state, "phone_number", None):
+        result["phone_number"] = state.phone_number
+    if "contact_name" not in result:
+        result["contact_name"] = getattr(state, "contact_name", None)
     return result
 
 
@@ -282,13 +302,12 @@ def _extract_result(call_data: dict[str, Any]) -> dict[str, Any]:
 
 
 @tool(
-    agent=MAIN_AGENT_NAME,
     name=_TOOL_NAME,
     label="Make Call",
     description=(
         "Place an outbound voice call to a phone number. "
         "A voice agent will conduct the conversation based on the objective you provide. "
-        "Returns the call transcript and outcome when the call ends. "
+        "Returns the normalized phone_number, contact_name, call_id, transcript, and outcome when the call ends. "
         "This tool is long-running — use blocking=false for calls expected to last more than a few seconds."
     ),
     tags=["voice", "call", "phone", "outbound"],
@@ -298,14 +317,17 @@ def _extract_result(call_data: dict[str, Any]) -> dict[str, Any]:
     show_in_panel=True,
     auth="service",
     supports_async=True,
+    progress_updates=_CALL_PROGRESS_UPDATES,
+    progress_update_interval_seconds=_CALL_PROGRESS_UPDATE_INTERVAL_SECONDS,
 )
 async def make_call(
-    phone_number: str,
-    objective: str,
-    context: str | None = None,
-    first_message: str | None = None,
+    phone_number: E164PhoneNumber,
+    objective: CallObjective,
+    context: CallContext | None = None,
+    first_message: CallFirstMessage | None = None,
     contact_name: str | None = None,
-    **kwargs: Any,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
     """
     Place an outbound voice call via Vapi.
@@ -331,31 +353,33 @@ async def make_call(
             is_retryable=False,
         )
 
-    logger.info(f"Initiating voice call to {_mask_phone_number(normalized_phone)}")
+    logger.info("Initiating voice call", event="voice.call.initiating")
     call_data = await _initiate_call(normalized_phone, system_message, first_message, contact_name)
-    call_id = call_data["id"]
-    logger.info(f"Call initiated: {call_id}, polling for completion")
+    vapi_call_id = call_data["id"]
+    logger.info(f"Call initiated: {vapi_call_id}, polling for completion")
 
     from tools.calls.call_state import get_call, register_call as register_call_state
 
     await register_call_state(
-        call_id,
+        vapi_call_id,
         phone_number=normalized_phone,
         tenant_id=tenant_id,
         user_id=user_id,
         contact_name=contact_name,
         objective=objective,
-        tool_call_id=kwargs.get("call_id"),
-        conversation_id=kwargs.get("conversation_id"),
-        root_call_id=kwargs.get("root_call_id"),
+        tool_call_id=runtime.execution.call_id,
+        conversation_id=runtime.conversation.conversation_id,
+        root_call_id=runtime.execution.root_call_id,
     )
 
-    completed = await _poll_call_status(call_id)
-    state = await get_call(call_id)
+    completed = await _poll_call_status(vapi_call_id)
+    state = await get_call(vapi_call_id)
     # REST data takes precedence: _extract_result builds the result from the Vapi REST
     # response, and _fill_result_from_state only backfills fields the REST response left empty.
     result = _fill_result_from_state(_extract_result(completed), state)
-    logger.info(f"Call {call_id} finished: status={result['status']}, duration={result['duration_seconds']}s")
+    result.setdefault("phone_number", normalized_phone)
+    result.setdefault("contact_name", contact_name)
+    logger.info(f"Call {vapi_call_id} finished: status={result['status']}, duration={result['duration_seconds']}s")
     return result
 
 

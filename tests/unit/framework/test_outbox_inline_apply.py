@@ -80,6 +80,36 @@ async def test_inline_outbox_handler_runs_inside_claim_transaction(monkeypatch: 
 
 
 @pytest.mark.asyncio
+async def test_inline_outbox_schedules_post_commit_action_only_after_durable_job_commit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = _FakeDB()
+    scheduled_after_commit: list[bool] = []
+
+    async def _get_database() -> _FakeDB:
+        return db
+
+    async def _action() -> None:
+        pass
+
+    async def _handler(_payload: dict[str, Any]) -> outbox_service.OutboxPostCommit:
+        return outbox_service.OutboxPostCommit(callback=_action, description="wake-now")
+
+    def _fire_and_forget(coro, *, description: str, on_error=None):  # noqa: ANN001, ARG001
+        scheduled_after_commit.append(db.sessions[0].committed)
+        assert description == "wake-now"
+        coro.close()
+
+    monkeypatch.setattr(outbox_service, "get_database", _get_database)
+    monkeypatch.setattr(outbox_service, "fire_and_forget", _fire_and_forget)
+    monkeypatch.setitem(outbox_service._handlers, "lease_test", _handler)
+
+    await outbox_service._apply_with_claim("row_1", "lease_test", {"ok": True})
+
+    assert scheduled_after_commit == [True]
+
+
+@pytest.mark.asyncio
 async def test_inline_outbox_logs_release_failure_after_handler_success(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -14,54 +14,78 @@ Usage:
     await kb.save_to_database()
     await kb.initialize()
 
-    params = SearchParams(top_k=10, search_type="hybrid", enable_mmr=True)
+    params = SearchParams(top_k=10, search_type="hybrid")
     results = await kb.search("query", params=params)
 """
 
 import asyncio
+from collections import defaultdict
 from collections.abc import Awaitable, Callable
+import contextlib
 from datetime import datetime, timezone
 import hashlib
 import inspect
 import json
 import os
+from pathlib import Path
+import time
 from typing import Any, Optional, cast
 import uuid
 
 import sqlalchemy as sa
 
+from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.context.tool_context import get_tenant_id
+from framework.database.connection import get_current_tenant, get_database
+from framework.database.migration_models import KnowledgeBaseModel
 
 # Import knowledge base components
 from framework.knowledge.base import (
     BaseEmbedder,
     BaseKnowledgeSource,
     Document as BaseDocument,
+    SourceDocumentUnavailableError,
 )
+from framework.knowledge.chunking import DocumentSplitter, parse_chunking_strategy, resolve_chunking_config
 
 # Import constants
 from framework.knowledge.constants import (
-    DEFAULT_CHUNK_SIZE,
     DEFAULT_CONTEXT_MAX_CHARS,
     DEFAULT_EMBEDDING_DIMENSION,
 )
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+from framework.knowledge.enrichment import EnrichmentSchema
+from framework.knowledge.exceptions import SearchError
 from framework.knowledge.kb_config import KBConfig
 
 # Import VDB types
-from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
+from framework.knowledge.kb_persistence import (
+    build_kb_cache_fingerprint,
+    build_kb_config_dict,
+    mark_enrichment_completed,
+)
+from framework.knowledge.kb_source_objects import validate_kb_source_object_key
+from framework.knowledge.mixins.result_fusion import apply_maximal_marginal_relevance
 from framework.knowledge.processors import ContextualConfig, ContxtProcessor
 from framework.knowledge.query_rewriters import LLMQueryRewriter
 import framework.knowledge.rerankers.litellm_reranker as litellm_reranker
-from framework.knowledge.search_models import SearchParams
+from framework.knowledge.search_config import get_performance_constant
+from framework.knowledge.search_models import SearchParams, SearchType
 from framework.knowledge.search_orchestrator import SearchOrchestrator
+from framework.knowledge.sources.file import FileKnowledgeSource
+from framework.knowledge.sources.url import UrlKnowledgeSource
 
 # Import all source types
 from framework.knowledge.sources.website import WebsiteKnowledgeSource
-from framework.knowledge.vectordb.pgvector_db import MISSING_CACHE_FINGERPRINT, PGVectorDB
+from framework.knowledge.vectordb.pgvector_db import MISSING_CACHE_FINGERPRINT, DocumentChunkBatch, PGVectorDB
+from framework.llm.retry_manager import RetryManager
 from framework.logging.enhanced_logger import get_logger
-from framework.observability.llmobs import resolve_ml_app
+from framework.models.core_models import RetryStrategy
+from framework.observability.llmobs import annotate_llmobs_span, resolve_ml_app, start_llmobs_span
+from framework.observability.metrics import MetricsClient
+from framework.observability.tracing import start_span
 from framework.services import ServiceRegistry
+from framework.services.s3_service import get_s3_service, get_tenant_s3_bucket_name
 
 # KBPersistence and KBIngestion removed - all methods are on KnowledgeBase directly
 
@@ -71,6 +95,19 @@ _shared_embedders: dict[tuple[str, str, int | None], LiteLLMEmbedder] = {}
 
 # Use the Document class from the base module
 Document = BaseDocument
+
+
+def _source_path_is_represented(path: str, indexed_source_files: set[str]) -> bool:
+    """True when a configured source path has at least one indexed document.
+
+    Zip archives index members under ``{zip}!/{member}`` (see
+    ``FileKnowledgeSource._extract_zip_files``), so a member match also
+    represents the archive path itself.
+    """
+    if path.lower().endswith(".zip"):
+        member_prefix = f"{path}!/"
+        return any(source_file == path or source_file.startswith(member_prefix) for source_file in indexed_source_files)
+    return path in indexed_source_files
 
 
 def _document_id_for_source_identity(source_identity: str) -> str:
@@ -99,12 +136,13 @@ class KnowledgeBase:
         # Basic configuration
         tags: list[str] | None = None,
         group: str = "Knowledge Bases",
-        icon: str = "circle-stack",
+        icon: str = "circle_stack",
         icon_variant: str = "outline",
         icon_color: str = "blue",
         animation_type: str = "none",
-        # Chunking configuration
-        chunk_size: int = DEFAULT_CHUNK_SIZE,
+        # Chunking configuration. ``chunk_size=None`` means "auto": each file's
+        # per-document-type YAML default size applies; an int overrides uniformly.
+        chunk_size: int | None = None,
         overlap_percentage: float = 0.15,
         chunking_strategy: str | None = None,
         # Vector database configuration
@@ -192,6 +230,7 @@ class KnowledgeBase:
         self._id = str(uuid.uuid4())
         self.name = cfg.name
         self.description = cfg.description
+        self.available = True
 
         # Ownership / Tenant properties
         self._is_public = cfg.is_public
@@ -217,8 +256,6 @@ class KnowledgeBase:
         self.kb_metadata = dict(cfg.kb_metadata) if cfg.kb_metadata else {}
 
         # Enrichment configuration
-        from framework.knowledge.enrichment import EnrichmentSchema
-
         if isinstance(cfg.enrichment_schema, dict):
             self.enrichment_schema = EnrichmentSchema.from_dict(cfg.enrichment_schema)
         else:
@@ -274,6 +311,13 @@ class KnowledgeBase:
         # ``_initialized``.
         self._source_loaded = False
         self._force_rebuild_after_failure = False
+        # Configured paths the last completed build produced no chunks for
+        # (empty extraction, vanished staging file). Excluded from the cache
+        # completeness expectation so one such path cannot force a rebuild on
+        # every subsequent ``build_or_load``.
+        self._chunkless_source_paths: set[str] = set()
+        self._last_rebuild_deleted_chunks = 0
+        self._last_build_chunk_count: int | None = None
         self._init_lock = asyncio.Lock()
 
         # Database-backed KB tracking
@@ -285,22 +329,15 @@ class KnowledgeBase:
         self.updated_at = datetime.now(timezone.utc)
         self.enrichment_completed_at: datetime | None = None
 
-    @property
-    def chunk_overlap(self) -> int:
-        """Calculate chunk overlap from overlap_percentage."""
-        return int(self.chunk_size * self.overlap_percentage)
-
     def _resolved_chunking_strategy(self) -> Any:
         """Return the configured chunking strategy, falling back for stale persisted values."""
         if not self.chunking_strategy:
             return None
 
-        from framework.knowledge.chunking import parse_chunking_strategy
-
         try:
             return parse_chunking_strategy(self.chunking_strategy)
         except ValueError as e:
-            logger.warning(f"Invalid chunking strategy for KB '{self.name}': {e}; falling back to recursive")
+            logger.warning(f"Invalid chunking strategy for KB '{self.name}': {e}; using each document type's default")
             return None
 
     def _enrichment_source_kwargs(self) -> dict[str, Any]:
@@ -316,21 +353,88 @@ class KnowledgeBase:
             "kb_metadata": self.kb_metadata,
         }
 
-    def _create_chunking_config(self) -> Any:
-        """Create a ChunkingConfig from KB settings."""
-        from framework.knowledge.chunking import ChunkingConfig, ChunkingStrategy
+    def _storage_tenant(self) -> str:
+        """Resolve the tenant required for persisted KB source objects."""
+        tenant = self._tenant or get_tenant_id()
+        if not tenant:
+            raise RuntimeError(f"KnowledgeBase '{self.id}' requires a tenant for S3 source storage")
+        return tenant
 
-        # Convert strategy string to enum if provided
-        strategy_enum = ChunkingStrategy.RECURSIVE  # Default
-        parsed_strategy = self._resolved_chunking_strategy()
-        if parsed_strategy:
-            strategy_enum = parsed_strategy
+    async def _upload_local_source_object(self, file_path: Path) -> str | None:
+        """Upload a persisted local source and return the authoritative S3 key."""
+        if not self._db_backed:
+            return None
 
-        return ChunkingConfig(
-            strategy=strategy_enum,
-            chunk_size=self.chunk_size,
-            overlap=self.chunk_overlap,
+        s3_key = await get_s3_service(self._storage_tenant()).upload_kb_file(
+            kb_id=self.id,
+            local_file_path=str(file_path),
         )
+        try:
+            return validate_kb_source_object_key(s3_key, kb_id=self.id)
+        except ValueError as exc:
+            raise RuntimeError(
+                f"KnowledgeBase '{self.id}' received an invalid source object key for '{file_path.name}'"
+            ) from exc
+
+    async def _upload_source_bytes(self, content: str, *, filename: str, content_type: str) -> str | None:
+        """Persist extracted/text source content and return the uploaded key."""
+        if not self._db_backed:
+            return None
+
+        s3_key = await get_s3_service(self._storage_tenant()).upload_bytes(
+            content.encode("utf-8"),
+            "knowledge_bases",
+            self.id,
+            filename,
+            metadata={"kb_id": self.id, "original_filename": filename},
+            content_type=content_type,
+        )
+        try:
+            return validate_kb_source_object_key(s3_key, kb_id=self.id)
+        except ValueError as exc:
+            raise RuntimeError(
+                f"KnowledgeBase '{self.id}' received an invalid source object key for '{filename}'"
+            ) from exc
+
+    def _local_source_path_for(self, source_file: str) -> Path | None:
+        """Resolve a loaded local document to its exact configured source path."""
+        if not source_file or source_file.startswith(("http://", "https://")):
+            return None
+
+        try:
+            source_identity = Path(source_file).expanduser().resolve(strict=False)
+        except OSError:
+            return None
+
+        for configured_path in self.source_paths:
+            if configured_path.startswith(("http://", "https://")):
+                continue
+            candidate = Path(configured_path).expanduser()
+            try:
+                if candidate.resolve(strict=False) == source_identity and candidate.is_file():
+                    return candidate
+            except OSError:
+                continue
+        return None
+
+    def _chunking_overrides(self) -> Any:
+        """KB-level chunking knobs that override per-document-type defaults.
+
+        ``overlap`` is passed as the fraction so each chunker computes the
+        absolute overlap from its resolved size — including the per-type YAML
+        size when ``chunk_size`` is None (auto).
+        """
+        from framework.knowledge.chunking import ChunkingOverrides
+
+        return ChunkingOverrides(
+            chunk_size=self.chunk_size,
+            overlap=self.overlap_percentage,
+            strategy=self._resolved_chunking_strategy(),
+        )
+
+    def _create_chunking_config(self) -> Any:
+        """Apply KB overrides to the source type's canonical chunking defaults."""
+        return resolve_chunking_config(self.source_type, self._chunking_overrides())
 
     async def _is_cache_valid(self) -> bool:
         """Check if KB already has data (no need to rebuild)."""
@@ -341,33 +445,62 @@ class KnowledgeBase:
             return False
 
         get_fingerprints = getattr(self.vector_db, "cache_fingerprints", None)
-        if not callable(get_fingerprints):
+        if callable(get_fingerprints):
+            get_fingerprints_fn = cast(Callable[[], Awaitable[set[str]]], get_fingerprints)
+            fingerprints = await get_fingerprints_fn()
+            expected = build_kb_cache_fingerprint(self)
+            if fingerprints != {expected}:
+                # Legacy chunks predate fingerprint tracking. Stamp them in
+                # place rather than re-embedding what we'd produce
+                # identically — a real config change would have left a
+                # different fingerprint, not no fingerprint at all.
+                backfill_attr = getattr(self.vector_db, "backfill_cache_fingerprint", None)
+                if fingerprints == {MISSING_CACHE_FINGERPRINT} and callable(backfill_attr):
+                    backfill_fn = cast(Callable[[str], Awaitable[int]], backfill_attr)
+                    stamped = await backfill_fn(expected)
+                    logger.info(
+                        f"KB '{self.name}' backfilled cache fingerprint on legacy chunks",
+                        data={"kb_id": self.id, "fingerprint": expected, "rows_updated": stamped},
+                    )
+                else:
+                    logger.info(
+                        f"KB '{self.name}' cache fingerprint mismatch; rebuilding index",
+                        data={"kb_id": self.id, "stored_fingerprints": sorted(fingerprints), "expected": expected},
+                    )
+                    return False
+
+        return await self._cache_covers_source_paths()
+
+    async def _cache_covers_source_paths(self) -> bool:
+        """Require every configured file source to be represented in the index.
+
+        A ``replace_files``/``remove_files`` rebuild that failed mid-write and
+        was abandoned commits some documents and drops others while every
+        surviving chunk still carries the current config fingerprint — the
+        fingerprint check alone cannot see the hole. Website/url crawl sets
+        legitimately vary, so only file-backed KBs carry the expectation.
+        Paths recorded chunkless by the last completed build (empty
+        extraction, vanished staging file) are excluded — a rebuild cannot
+        produce documents for them, so demanding them would rebuild forever.
+        """
+        if self.source_type in {"website", "url"} or not self.source_paths:
             return True
-
-        get_fingerprints_fn = cast(Callable[[], Awaitable[set[str]]], get_fingerprints)
-        fingerprints = await get_fingerprints_fn()
-        expected = build_kb_cache_fingerprint(self)
-        if fingerprints == {expected}:
+        get_source_files = getattr(self.vector_db, "distinct_source_files", None)
+        if not callable(get_source_files):
             return True
-
-        # Legacy chunks predate fingerprint tracking. Stamp them in place
-        # rather than re-embedding what we'd produce identically — a real
-        # config change would have left a different fingerprint, not no
-        # fingerprint at all.
-        if fingerprints == {MISSING_CACHE_FINGERPRINT}:
-            backfill_attr = getattr(self.vector_db, "backfill_cache_fingerprint", None)
-            if callable(backfill_attr):
-                backfill_fn = cast(Callable[[str], Awaitable[int]], backfill_attr)
-                stamped = await backfill_fn(expected)
-                logger.info(
-                    f"KB '{self.name}' backfilled cache fingerprint on legacy chunks",
-                    data={"kb_id": self.id, "fingerprint": expected, "rows_updated": stamped},
-                )
-                return True
-
+        get_source_files_fn = cast(Callable[[], Awaitable[set[str]]], get_source_files)
+        indexed_source_files = await get_source_files_fn()
+        missing = [
+            path
+            for path in self.source_paths
+            if path not in self._chunkless_source_paths and not _source_path_is_represented(path, indexed_source_files)
+        ]
+        if not missing:
+            return True
         logger.info(
-            f"KB '{self.name}' cache fingerprint mismatch; rebuilding index",
-            data={"kb_id": self.id, "stored_fingerprints": sorted(fingerprints), "expected": expected},
+            f"KB '{self.name}' index is missing documents for configured sources; rebuilding",
+            event="kb_cache_incomplete",
+            data={"kb_id": self.id, "missing_source_paths": missing},
         )
         return False
 
@@ -399,68 +532,15 @@ class KnowledgeBase:
         if not self.source_paths:
             raise ValueError(f"No source paths provided for knowledge base '{self.name}'")
 
-        # Import the knowledge sources here to avoid circular imports
-        from framework.knowledge.chunking import get_document_type_config
-        from framework.knowledge.sources.docx import DocxKnowledgeSource
-        from framework.knowledge.sources.file import FileKnowledgeSource
-        from framework.knowledge.sources.pdf import PdfKnowledgeSource
-        from framework.knowledge.sources.url import UrlKnowledgeSource
-
-        # Create chunking config based on document type
-        chunking_config = get_document_type_config(self.source_type)
-
-        # Override with KB-level settings
-        chunking_config.chunk_size = self.chunk_size
-        chunking_config.overlap = self.chunk_overlap  # KB stores as chunk_overlap, config uses overlap
-        # Override strategy if provided
-        parsed_strategy = self._resolved_chunking_strategy()
-        if parsed_strategy:
-            chunking_config.strategy = parsed_strategy
-
         enrichment_kwargs = self._enrichment_source_kwargs()
 
-        # Create source
-        if self.source_type == "file":
-            return FileKnowledgeSource(
-                paths=self.source_paths,
-                chunking_config=chunking_config,
-                **enrichment_kwargs,
-            )
-        elif self.source_type == "pdf":
-            return PdfKnowledgeSource(
-                paths=self.source_paths,
-                chunking_config=chunking_config,
-                **enrichment_kwargs,
-            )
-        elif self.source_type == "docx":
-            return DocxKnowledgeSource(
-                paths=self.source_paths,
-                chunking_config=chunking_config,
-                **enrichment_kwargs,
-            )
-        elif self.source_type == "powerpoint" or self.source_type == "pptx":
-            from framework.knowledge.sources.pptx import PowerPointKnowledgeSource
-
-            return PowerPointKnowledgeSource(
-                paths=self.source_paths,
-                chunking_config=chunking_config,
-                **enrichment_kwargs,
-            )
-        elif self.source_type == "excel" or self.source_type == "xlsx":
-            from framework.knowledge.sources.xlsx import ExcelKnowledgeSource
-
-            return ExcelKnowledgeSource(
-                paths=self.source_paths,
-                chunking_config=chunking_config,
-                **enrichment_kwargs,
-            )
-        elif self.source_type == "url":
+        if self.source_type == "url":
             return UrlKnowledgeSource(
                 urls=self.source_paths,
-                chunking_config=chunking_config,
+                chunking_config=self._create_chunking_config(),
                 **enrichment_kwargs,
             )
-        elif self.source_type == "website":
+        if self.source_type == "website":
             if not self.source_paths or len(self.source_paths) != 1:
                 raise ValueError("Website source type requires exactly one starting URL")
 
@@ -469,25 +549,24 @@ class KnowledgeBase:
                 url=self.source_paths[0],
                 max_depth=website_cfg.get("max_crawl_depth", 3),
                 max_pages=website_cfg.get("max_crawl_pages", 20),
-                chunking_config=chunking_config,
+                chunking_config=self._create_chunking_config(),
                 delay_between_requests=website_cfg.get("crawl_delay", 1.0),
                 exclude_patterns=website_cfg.get("exclude_patterns"),
                 include_patterns=website_cfg.get("include_patterns"),
                 **enrichment_kwargs,
             )
-        else:
-            return FileKnowledgeSource(
-                paths=self.source_paths,
-                chunking_config=chunking_config,
-                **enrichment_kwargs,
-            )
+        # File-backed source types (file, pdf, docx, powerpoint/pptx, excel/xlsx) all share the
+        # unified file source, which resolves per-extension extraction and chunking internally.
+        return FileKnowledgeSource(
+            paths=self.source_paths,
+            chunking_overrides=self._chunking_overrides(),
+            **enrichment_kwargs,
+        )
 
     @property
     def embedder(self) -> BaseEmbedder:
         """Get the embedder, creating if needed."""
         if self._embedder is None:
-            from config.settings import DEFAULT_EMBEDDING_MODEL
-
             model = os.getenv("EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL)
             supports_dimensions = "text-embedding-3" in model
             dimensions = DEFAULT_EMBEDDING_DIMENSION if supports_dimensions else None
@@ -560,14 +639,9 @@ class KnowledgeBase:
     def contextual_processor(self) -> ContxtProcessor | None:
         """Get the contextual processor, creating if needed."""
         if self._contextual_processor is None and self.contextual_model:
-            try:
-                config = ContextualConfig(
-                    model=self.contextual_model,
-                    batch_size=self.contextual_batch_size,
-                )
-                self._contextual_processor = ContxtProcessor(config)
-            except Exception as e:  # noqa: BLE001 — optional LLM-dependent feature
-                logger.warning(f"Failed to initialize contextual processor: {e}")
+            self._contextual_processor = ContxtProcessor(
+                ContextualConfig(model=self.contextual_model, batch_size=self.contextual_batch_size)
+            )
         return self._contextual_processor
 
     @property
@@ -575,7 +649,7 @@ class KnowledgeBase:
         """Get the unique ID of the knowledge base."""
         return self._id
 
-    async def initialize(self, *, load_source: bool = True) -> None:
+    async def initialize(self, *, load_source: bool = True) -> set[str]:
         """
         Initialize the knowledge base (load embeddings, build vector DB).
         This method builds or loads the vector database from source files.
@@ -584,7 +658,12 @@ class KnowledgeBase:
             load_source: When True (default), source documents are loaded into
                 the vector DB via ``build_or_load()``. Pass False when the
                 caller will immediately invoke ``build_or_load(force_rebuild=True)``
-                itself, to avoid double-crawling website sources.
+            itself, to avoid double-crawling website sources.
+
+        Returns:
+            The document IDs indexed by this call. An empty set means the
+            existing index was reused or initialization only opened the
+            database connection.
         """
         async with self._init_lock:
             # Re-entry: connection already opened, but the new caller wants
@@ -595,17 +674,19 @@ class KnowledgeBase:
             # call must still load sources here.
             if self._initialized:
                 if load_source and self.source_paths and not self._source_loaded:
-                    await self.build_or_load()
+                    indexed_documents = await self.build_or_load()
                     self._source_loaded = True
-                return
+                    return indexed_documents
+                return set()
 
             await self.embedder.initialize()  # type: ignore[attr-defined]
 
             if not self._db_backed:
                 await self.save_to_database()
 
+            indexed_documents: set[str] = set()
             if load_source and self.source_paths:
-                await self.build_or_load()
+                indexed_documents = await self.build_or_load()
                 self._source_loaded = True
             elif self._db_backed and self.vector_db_type == "pgvector":
                 # For database-backed PGVector KBs with no source paths (files in S3),
@@ -615,6 +696,7 @@ class KnowledgeBase:
             self._search_orchestrator = SearchOrchestrator(self)
 
             self._initialized = True
+            return indexed_documents
 
     async def close(self) -> None:
         """Release resources created by this KB instance."""
@@ -642,9 +724,11 @@ class KnowledgeBase:
         if not self.source_paths:
             self._source = None
             self._vector_db = self._create_vector_db()
+            self._last_build_chunk_count = None
             return set()
 
         try:
+            self._last_build_chunk_count = None
             if not force_rebuild and not self._force_rebuild_after_failure and await self._is_cache_valid():
                 await self.vector_db.load("")
                 return set()
@@ -658,7 +742,20 @@ class KnowledgeBase:
             async for doc in source_loader:  # type: ignore
                 docs_to_embed.append(doc)
 
+            crawl_error_count = len(getattr(self._source, "crawl_errors", []) or [])
+            if self.source_type == "website" and force_rebuild and crawl_error_count:
+                logger.warning(
+                    f"Website-source rebuild for KB '{self.name}' aborted after crawl errors; "
+                    "preserving the existing index",
+                    data={"kb_id": self.id, "crawl_errors": crawl_error_count},
+                )
+                return set()
+
             if docs_to_embed:
+                if not self._db_backed:
+                    raise RuntimeError(
+                        f"KnowledgeBase '{self.id}' must be persisted before source documents can be indexed"
+                    )
                 self._apply_global_chunk_numbering(docs_to_embed)
                 final_docs = await self._apply_contextual_retrieval(docs_to_embed)
 
@@ -666,15 +763,15 @@ class KnowledgeBase:
 
                 await self.embedder.initialize()  # type: ignore[attr-defined]
 
-                # Run all embedding calls concurrently (small number of tasks,
-                # each embedder call has its own internal rate-limit semaphore).
-                embed_jobs: dict[str, Any] = {"content": self.embedder.embed_documents(contents)}
+                # Assemble chunk contents plus every non-empty optional field
+                # value into ONE embed_documents call so tenant budget/RPM
+                # capacity is reserved once per logical request (mirroring the
+                # chat path); the embedder batches internally.
+                texts_to_embed = list(contents)
+                optional_field_positions: dict[str, list[tuple[int, int]]] = {}
 
-                title_embeddings = None
-                additional_field_embeddings: dict[str, list[list[float] | None]] = {}
-
-                async def _embed_optional_values(values: list[Any]) -> list[list[float] | None]:
-                    indexed_values: list[tuple[int, str]] = []
+                def _queue_optional_values(field_key: str, values: list[Any]) -> None:
+                    positions: list[tuple[int, int]] = []
                     for value_index, value in enumerate(values):
                         if isinstance(value, str):
                             text = value.strip()
@@ -683,14 +780,9 @@ class KnowledgeBase:
                         else:
                             text = str(value).strip()
                         if text:
-                            indexed_values.append((value_index, text))
-                    optional_embeddings: list[list[float] | None] = [None] * len(values)
-                    if not indexed_values:
-                        return optional_embeddings
-                    embedded = await self.embedder.embed_documents([text for _, text in indexed_values])
-                    for (value_index, _), embedding in zip(indexed_values, embedded, strict=True):
-                        optional_embeddings[value_index] = embedding
-                    return optional_embeddings
+                            positions.append((value_index, len(texts_to_embed)))
+                            texts_to_embed.append(text)
+                    optional_field_positions[field_key] = positions
 
                 if self.multi_vector_fields:
                     requested_fields = set(self.multi_vector_fields)
@@ -699,23 +791,43 @@ class KnowledgeBase:
                             d.metadata.get("document_title") or d.metadata.get("section_title") or ""
                             for d in final_docs
                         ]
-                        embed_jobs["title"] = _embed_optional_values(titles)
+                        _queue_optional_values("title", titles)
 
                     for field in self.multi_vector_fields:
                         if field in ("title", "section_title"):
                             continue
-                        values = [d.metadata.get(field, "") for d in final_docs]
-                        embed_jobs[field] = _embed_optional_values(values)
+                        _queue_optional_values(field, [d.metadata.get(field, "") for d in final_docs])
 
-                job_keys = list(embed_jobs.keys())
-                job_results = await asyncio.gather(*embed_jobs.values())
-                embed_result_map = dict(zip(job_keys, job_results, strict=False))
+                # Retry transient errors with backoff so a single blip doesn't
+                # terminalize the whole build (same shape as the enrichment
+                # processor). RetryManager's default list retries only typed
+                # transient errors; auth errors and framework budget errors
+                # (RuntimeError subclasses) propagate immediately.
+                retry_config = RetryManager.configure_retry(
+                    strategy=RetryStrategy.EXPONENTIAL,
+                    max_retries=3,
+                )
+                all_embeddings = await RetryManager.execute_with_retry(
+                    self.embedder.embed_documents,
+                    retry_config,
+                    texts_to_embed,
+                )
+                if len(all_embeddings) != len(texts_to_embed):
+                    raise RuntimeError(
+                        f"Embedding provider returned {len(all_embeddings)} vectors for {len(texts_to_embed)} texts"
+                    )
 
-                embeddings = embed_result_map.pop("content")
-                title_embeddings = embed_result_map.pop("title", None)
-                additional_field_embeddings = embed_result_map
-
-                from collections import defaultdict
+                embeddings = all_embeddings[: len(contents)]
+                title_embeddings: list[list[float] | None] | None = None
+                additional_field_embeddings: dict[str, list[list[float] | None]] = {}
+                for field_key, positions in optional_field_positions.items():
+                    field_embeddings: list[list[float] | None] = [None] * len(final_docs)
+                    for value_index, text_index in positions:
+                        field_embeddings[value_index] = all_embeddings[text_index]
+                    if field_key == "title":
+                        title_embeddings = field_embeddings
+                    else:
+                        additional_field_embeddings[field_key] = field_embeddings
 
                 doc_groups = defaultdict(list)
                 for i, doc in enumerate(final_docs):
@@ -726,6 +838,7 @@ class KnowledgeBase:
                     )
                     doc_groups[src_file].append((i, doc))
 
+                document_batches: list[DocumentChunkBatch] = []
                 for source_file, doc_indices in doc_groups.items():
                     doc_chunks = [doc for _, doc in doc_indices]
                     doc_embeddings = [embeddings[i] for i, _ in doc_indices]
@@ -739,31 +852,64 @@ class KnowledgeBase:
                         for field, embs in additional_field_embeddings.items():
                             doc_additional_field_embeddings[field] = [embs[i] for i, _ in doc_indices]
 
+                    effective_source_file = doc_chunks[0].metadata.get("source_file") if doc_chunks else source_file
+                    source_path = self._local_source_path_for(effective_source_file)
+
                     file_hash = None
-                    for path in self.source_paths:
-                        if os.path.basename(path) == os.path.basename(source_file) or path == source_file:
-                            try:
-                                with open(path, "rb") as f:
-                                    file_hash = hashlib.sha256(f.read()).hexdigest()
-                                break
-                            except OSError:
-                                pass
+                    extracted_source_content: str | None = None
+                    if self.source_type in {"url", "website"}:
+                        source_document = self.source.get_source_document(effective_source_file)
+                        if source_document.content is None:
+                            raise SourceDocumentUnavailableError(
+                                f"knowledge source did not publish extracted content for '{effective_source_file}'"
+                            )
+                        extracted_source_content = source_document.content
+                        file_hash = hashlib.sha256(extracted_source_content.encode()).hexdigest()
+                    elif source_path is None:
+                        try:
+                            source_document = self.source.get_source_document(effective_source_file)
+                        except SourceDocumentUnavailableError:
+                            pass
+                        else:
+                            source_path = source_document.local_path
+
+                    if source_path is not None:
+                        try:
+                            with source_path.open("rb") as f:
+                                file_hash = hashlib.sha256(f.read()).hexdigest()
+                        except OSError:
+                            pass
 
                     if not file_hash:
-                        content = "".join(chunk.content for chunk in doc_chunks)
-                        file_hash = hashlib.sha256(content.encode()).hexdigest()
-
-                    effective_source_file = doc_chunks[0].metadata.get("source_file") if doc_chunks else source_file
-
-                    import uuid as _uuid
+                        raise SourceDocumentUnavailableError(
+                            f"knowledge source did not publish an exact source document for '{effective_source_file}'"
+                        )
 
                     canonical_key = f"{self.id}/{effective_source_file}"
-                    document_uuid = _uuid.uuid5(_uuid.NAMESPACE_URL, canonical_key).hex
+                    document_uuid = uuid.uuid5(uuid.NAMESPACE_URL, canonical_key).hex
 
                     document_id = _document_id_for_source_identity(effective_source_file)
                     indexed_document_ids.add(document_id)
 
-                    s3_key = f"knowledge_bases/{self.id}/{effective_source_file}"
+                    s3_key: str | None = None
+                    if self.source_type in {"url", "website"}:
+                        if extracted_source_content is None:
+                            raise SourceDocumentUnavailableError(
+                                f"knowledge source did not publish an extracted document for '{effective_source_file}'"
+                            )
+                        s3_key = await self._upload_source_bytes(
+                            extracted_source_content,
+                            filename=f"{document_id}.txt",
+                            content_type="text/plain",
+                        )
+                    else:
+                        if source_path is not None:
+                            s3_key = await self._upload_local_source_object(source_path)
+
+                    if not s3_key:
+                        raise RuntimeError(
+                            f"KnowledgeBase '{self.id}' could not persist source object for '{effective_source_file}'"
+                        )
 
                     for _idx, _chunk in enumerate(doc_chunks):
                         _chunk.id = f"{self.id}:{document_uuid}:{_idx}"
@@ -772,16 +918,36 @@ class KnowledgeBase:
                         _chunk.metadata["source_file"] = effective_source_file
                     self._stamp_cache_fingerprint(doc_chunks)
 
-                    await self.vector_db.add_document_chunks(
-                        document_id=document_id,
-                        chunks=doc_chunks,
-                        embeddings=doc_embeddings,
-                        file_hash=file_hash,
-                        s3_key=s3_key,
-                        source_file=effective_source_file,
-                        title_embeddings=doc_title_embeddings,
-                        additional_field_embeddings=doc_additional_field_embeddings,
+                    document_batches.append(
+                        DocumentChunkBatch(
+                            document_id=document_id,
+                            chunks=doc_chunks,
+                            embeddings=doc_embeddings,
+                            file_hash=file_hash,
+                            s3_key=s3_key,
+                            source_file=effective_source_file,
+                            title_embeddings=doc_title_embeddings,
+                            additional_field_embeddings=doc_additional_field_embeddings,
+                        )
                     )
+
+                if self.source_type == "website" and force_rebuild:
+                    self._last_rebuild_deleted_chunks = await self.vector_db.replace_all_document_chunks(
+                        document_batches
+                    )
+                else:
+                    for batch in document_batches:
+                        await self.vector_db.add_document_chunks(
+                            document_id=batch.document_id,
+                            chunks=batch.chunks,
+                            embeddings=batch.embeddings,
+                            file_hash=batch.file_hash,
+                            s3_key=batch.s3_key,
+                            source_file=batch.source_file,
+                            title_embeddings=batch.title_embeddings,
+                            additional_field_embeddings=batch.additional_field_embeddings,
+                        )
+                self._last_build_chunk_count = len(final_docs)
 
                 # ``source.load()`` yielded chunks for this build; record
                 # completion when chunk-level enrichment was wired up.
@@ -794,8 +960,6 @@ class KnowledgeBase:
                 if self.enrichment_schema is not None:
                     self.enrichment_completed_at = datetime.now(timezone.utc)
                     if self._db_backed:
-                        from framework.knowledge.kb_persistence import mark_enrichment_completed
-
                         try:
                             await mark_enrichment_completed(self._id, self.enrichment_completed_at)
                         except (sa.exc.SQLAlchemyError, RuntimeError) as e:
@@ -803,6 +967,14 @@ class KnowledgeBase:
                                 f"Failed to persist enrichment completion timestamp for KB '{self._id}': {e}"
                             )
 
+            built_source_files = {
+                source_file
+                for doc in docs_to_embed
+                if isinstance(doc.metadata, dict) and (source_file := doc.metadata.get("source_file"))
+            }
+            self._chunkless_source_paths = {
+                path for path in self.source_paths if not _source_path_is_represented(path, built_source_files)
+            }
             self._force_rebuild_after_failure = False
             return indexed_document_ids
         except Exception:
@@ -823,23 +995,40 @@ class KnowledgeBase:
             await self.add_content(path=path, skip_if_exists=True)
 
     async def replace_files(self, replacement_paths: list[str]) -> None:
-        pre_existing = await self._snapshot_existing_documents()
-        self.source_paths = list(replacement_paths or [])
-        self._source = self._create_source()
-        indexed = await self.build_or_load(force_rebuild=True)
-        await self._cleanup_orphans_against_indexed(pre_existing, indexed)
-        if self._db_backed:
-            await self.save_to_database()
+        await self._rebuild_with_source_paths(list(replacement_paths or []))
 
     async def remove_files(self, remove_paths: list[str]) -> None:
         if not remove_paths:
             return
         remove_set = set(remove_paths)
-        new_paths = [p for p in self.source_paths if p not in remove_set]
+        await self._rebuild_with_source_paths([p for p in self.source_paths if p not in remove_set])
+
+    async def _rebuild_with_source_paths(self, new_source_paths: list[str]) -> None:
+        """Force-rebuild against ``new_source_paths``, then drop orphans and persist.
+
+        A failed rebuild restores the previous in-memory source state and
+        re-raises, so neither the vector DB cleanup nor ``save_to_database``
+        can run against a claim the index does not back. A rebuild that
+        indexes nothing while source paths remain is treated the same way:
+        the local scan found no source bytes (vanished upload staging,
+        S3-key source paths), and letting it proceed would orphan-clean
+        every remaining document and its S3 source object.
+        """
         pre_existing = await self._snapshot_existing_documents()
-        self.source_paths = new_paths
+        previous_source_paths = list(self.source_paths)
+        previous_source = self._source
+        previous_source_loaded = self._source_loaded
+        self.source_paths = new_source_paths
         self._source = self._create_source() if self.source_paths else None
-        indexed = await self.build_or_load(force_rebuild=True)
+        try:
+            indexed = await self.build_or_load(force_rebuild=True)
+            if self.source_paths and not indexed:
+                raise ValueError("source rebuild produced no searchable documents")
+        except Exception:
+            self.source_paths = previous_source_paths
+            self._source = previous_source
+            self._source_loaded = previous_source_loaded
+            raise
         await self._cleanup_orphans_against_indexed(pre_existing, indexed)
         if self._db_backed:
             await self.save_to_database()
@@ -886,12 +1075,21 @@ class KnowledgeBase:
             except Exception as e:  # noqa: BLE001 — log + continue so one failure doesn't block S3 cleanup
                 logger.warning(f"Failed to delete orphan chunks for document '{document_id}' in KB '{self.id}': {e}")
 
-        orphan_s3_keys = [doc["s3_key"] for doc in orphans if doc.get("s3_key")]
-        if not orphan_s3_keys:
+        candidate_s3_keys = list(dict.fromkeys(doc["s3_key"] for doc in orphans if doc.get("s3_key")))
+        if not candidate_s3_keys:
             return
 
-        from framework.database.connection import get_current_tenant
-        from framework.services.s3_service import get_s3_service
+        try:
+            remaining_documents = await self.vector_db.list_documents()
+        except Exception as e:  # noqa: BLE001 — preserve source objects when live-reference verification is unavailable
+            logger.warning(
+                f"Could not verify live S3 references while cleaning orphan documents in KB '{self.id}': {e}"
+            )
+            return
+        live_s3_keys = {doc["s3_key"] for doc in remaining_documents if doc.get("s3_key")}
+        orphan_s3_keys = [s3_key for s3_key in candidate_s3_keys if s3_key not in live_s3_keys]
+        if not orphan_s3_keys:
+            return
 
         tenant = get_current_tenant()
         if not tenant:
@@ -910,17 +1108,13 @@ class KnowledgeBase:
         s3_key: str,
         force_reprocess: bool = False,
         skip_if_exists: bool = False,
+        source_file: str | None = None,
     ) -> dict[str, Any]:
         """Process a single file incrementally with change detection."""
         # API verified: boto3 S3 client v1.26+
-        from pathlib import Path
-
-        from framework.database.connection import get_current_tenant
-        from framework.services.s3_service import get_s3_service
-
         tenant = get_current_tenant()
         if not tenant:
-            return {"status": "error", "message": "Tenant context not available for S3 access"}
+            raise RuntimeError(f"Tenant context required to process S3 file '{s3_key}' for KB '{self.id}'")
         s3_service = get_s3_service(tenant)
 
         document_id = _document_id_for_source_identity(s3_key)
@@ -952,12 +1146,9 @@ class KnowledgeBase:
                         "reason": reason,
                     }
 
-            from framework.knowledge.sources.file import FileKnowledgeSource
-
-            chunk_cfg = self._create_chunking_config()
             source = FileKnowledgeSource(
                 paths=[local_path],
-                chunking_config=chunk_cfg,
+                chunking_overrides=self._chunking_overrides(),
                 **self._enrichment_source_kwargs(),
             )
 
@@ -967,10 +1158,23 @@ class KnowledgeBase:
 
             if not chunks:
                 os.remove(local_path)
-                return {"status": "error", "message": "No chunks extracted from file"}
+                # Zero extractable chunks (image-only PDF, empty sheet) is a
+                # permanent property of the stored file, not a processing
+                # error. Build and ingest already tolerate it as a skip; the
+                # durable reindex must be able to as well, or the job re-fails
+                # at this file forever and ``needs_reindex`` never clears.
+                return {
+                    "status": "skipped_empty",
+                    "message": "No chunks extracted from file",
+                    "document_id": document_id,
+                    "file_hash": file_hash,
+                    "chunk_count": 0,
+                    "s3_key": s3_key,
+                }
 
+            indexed_source_file = source_file or s3_key
             for chunk in chunks:
-                chunk.metadata["source_file"] = s3_key
+                chunk.metadata["source_file"] = indexed_source_file
 
             chunks = await self._apply_contextual_retrieval(chunks)
 
@@ -981,7 +1185,6 @@ class KnowledgeBase:
             existing = await self.vector_db.document_exists(document_id)
             status = "updated" if existing else "added"
 
-            source_file = chunks[0].metadata.get("source_file", Path(s3_key).name) if chunks else Path(s3_key).name
             self._stamp_cache_fingerprint(chunks)
 
             await self.vector_db.add_document_chunks(
@@ -990,7 +1193,7 @@ class KnowledgeBase:
                 embeddings=embeddings,
                 file_hash=file_hash,
                 s3_key=s3_key,
-                source_file=source_file,
+                source_file=indexed_source_file,
             )
 
             os.remove(local_path)
@@ -1003,44 +1206,8 @@ class KnowledgeBase:
                 "s3_key": s3_key,
             }
         finally:
-            if os.path.exists(local_path):
+            if Path(local_path).exists():
                 os.remove(local_path)
-
-    async def refresh_from_s3(self, *, force_reprocess: bool = False) -> dict[str, Any]:
-        """Refresh KB by processing all files from S3 incrementally."""
-        if not self._db_backed or not self._s3_prefix:
-            return {"status": "error", "message": "KB is not database-backed"}
-
-        from framework.database.connection import get_current_tenant
-        from framework.services.s3_service import get_s3_service
-
-        tenant = get_current_tenant()
-        if not tenant:
-            return {"status": "error", "message": "Tenant context not available for S3 access"}
-        s3_service = get_s3_service(tenant)
-
-        files = await s3_service.list_kb_files(self._id)
-
-        results = {
-            "added": 0,
-            "updated": 0,
-            "skipped": 0,
-            "errors": 0,
-            "total_chunks": 0,
-        }
-
-        for file_meta in files:
-            s3_key = file_meta["key"]
-            result = await self.process_file_incrementally(s3_key, force_reprocess=force_reprocess)
-
-            status = result.get("status")
-            if status in results:
-                results[status] += 1
-
-            if result.get("chunk_count"):
-                results["total_chunks"] += result["chunk_count"]
-
-        return results
 
     async def add_content(
         self,
@@ -1067,8 +1234,6 @@ class KnowledgeBase:
             return result
 
         elif path:
-            from pathlib import Path
-
             file_path = Path(path)
             if not file_path.exists():
                 return {"status": "error", "message": f"File not found: {path}"}
@@ -1077,23 +1242,25 @@ class KnowledgeBase:
                 file_hash = hashlib.sha256(f.read()).hexdigest()
 
             document_id = _document_id_for_source_identity(str(file_path))
-            if skip_if_exists and not force_reprocess:
-                existing = await self.vector_db.get_document_info(document_id)
-                if existing and existing.get("file_hash") == file_hash:
-                    await self._remember_source_path(str(file_path))
-                    return {
-                        "status": "skipped",
-                        "message": "Content already exists (hash match)",
-                        "document_id": document_id,
-                        "file_hash": file_hash,
-                    }
+            existing = await self.vector_db.get_document_info(document_id) if self._db_backed else None
+            if (
+                skip_if_exists
+                and not force_reprocess
+                and existing
+                and existing.get("file_hash") == file_hash
+                and (not self._db_backed or existing.get("s3_key"))
+            ):
+                await self._remember_source_path(str(file_path))
+                return {
+                    "status": "skipped",
+                    "message": "Content already exists (hash match)",
+                    "document_id": document_id,
+                    "file_hash": file_hash,
+                }
 
-            from framework.knowledge.sources.file import FileKnowledgeSource
-
-            chunk_cfg = self._create_chunking_config()
             source = FileKnowledgeSource(
                 paths=[str(file_path)],
-                chunking_config=chunk_cfg,
+                chunking_overrides=self._chunking_overrides(),
                 enrichment_schema=self.enrichment_schema,
                 kb_metadata=metadata or {},
             )
@@ -1109,15 +1276,26 @@ class KnowledgeBase:
             contents = [chunk.content for chunk in chunks]
             embeddings = await self.embedder.embed_documents(contents)
             self._stamp_cache_fingerprint(chunks)
+            s3_key = await self._upload_local_source_object(file_path)
 
-            await self.vector_db.add_document_chunks(
-                document_id=document_id,
-                chunks=chunks,
-                embeddings=embeddings,
-                file_hash=file_hash,
-                s3_key=f"knowledge_bases/{self.id}/{file_path.name}",
-                source_file=file_path.name,
-            )
+            try:
+                await self.vector_db.add_document_chunks(
+                    document_id=document_id,
+                    chunks=chunks,
+                    embeddings=embeddings,
+                    file_hash=file_hash,
+                    s3_key=s3_key,
+                    source_file=str(file_path),
+                )
+            except Exception:  # noqa: BLE001 - compensate the uploaded object, then preserve the indexing failure
+                if s3_key and existing is None:
+                    try:
+                        await get_s3_service(self._storage_tenant()).delete_file(s3_key)
+                    except Exception as cleanup_error:  # noqa: BLE001 - cleanup must not mask the indexing failure
+                        logger.warning(
+                            f"Failed to delete unindexed source object '{s3_key}' for KB '{self.id}': {cleanup_error}"
+                        )
+                raise
 
             await self._remember_source_path(str(file_path))
 
@@ -1126,6 +1304,7 @@ class KnowledgeBase:
                 "document_id": document_id,
                 "chunk_count": len(chunks),
                 "file_hash": file_hash,
+                "s3_key": s3_key,
             }
 
         elif url:
@@ -1136,15 +1315,13 @@ class KnowledgeBase:
             document_id = f"text_{text_hash}"
 
             if skip_if_exists and not force_reprocess:
-                existing = await self.vector_db.document_exists(document_id)
-                if existing:
+                existing = await self.vector_db.get_document_info(document_id)
+                if existing and (not self._db_backed or existing.get("s3_key")):
                     return {
                         "status": "skipped",
                         "message": "Text content already exists",
                         "document_id": document_id,
                     }
-
-            from framework.knowledge.chunking import DocumentSplitter
 
             chunk_cfg = self._create_chunking_config()
             chunker = DocumentSplitter.create_chunker(chunk_cfg)
@@ -1164,12 +1341,17 @@ class KnowledgeBase:
             self._stamp_cache_fingerprint(chunks)
 
             file_hash = hashlib.sha256(text.encode()).hexdigest()
+            s3_key = await self._upload_source_bytes(
+                text,
+                filename=f"text_{text_hash}.txt",
+                content_type="text/plain",
+            )
             await self.vector_db.add_document_chunks(
                 document_id=document_id,
                 chunks=chunks,
                 embeddings=embeddings,
                 file_hash=file_hash,
-                s3_key=f"knowledge_bases/{self.id}/text_{text_hash}.txt",
+                s3_key=s3_key,
                 source_file=f"text_{text_hash}.txt",
             )
 
@@ -1180,6 +1362,7 @@ class KnowledgeBase:
                 "document_id": document_id,
                 "chunk_count": len(chunks),
                 "file_hash": file_hash,
+                "s3_key": s3_key,
             }
 
         return {"status": "error", "message": "No content source provided"}
@@ -1215,6 +1398,11 @@ class KnowledgeBase:
 
         content_str = "".join(contents)
         file_hash = hashlib.sha256(content_str.encode()).hexdigest()
+        s3_key = await self._upload_source_bytes(
+            content_str,
+            filename=f"{content_hash}.txt",
+            content_type="text/plain",
+        )
 
         existing = await self.vector_db.document_exists(document_id)
 
@@ -1223,7 +1411,7 @@ class KnowledgeBase:
             chunks=documents,
             embeddings=embeddings,
             file_hash=file_hash,
-            s3_key=f"knowledge_bases/{self.id}/{content_hash}",
+            s3_key=s3_key,
             source_file=content_hash,
         )
 
@@ -1232,6 +1420,7 @@ class KnowledgeBase:
             "document_id": document_id,
             "chunk_count": len(documents),
             "file_hash": file_hash,
+            "s3_key": s3_key,
         }
 
     async def exists(self) -> bool:
@@ -1319,9 +1508,7 @@ class KnowledgeBase:
                 overview_text = (overview_ctx or overview_content or "").strip()
                 if len(overview_text) > self.context_max_chars:
                     overview_text = overview_text[: self.context_max_chars].rstrip()
-                from framework.knowledge.base import Document as _Doc
-
-                overview_doc = _Doc(
+                overview_doc = BaseDocument(
                     id=f"{source_file}__overview",
                     content=overview_text,
                     metadata={
@@ -1378,18 +1565,15 @@ class KnowledgeBase:
         Example:
             from framework.knowledge.search_models import SearchParams
 
-            # With explicit params
-            params = SearchParams(top_k=10, search_type="hybrid", enable_mmr=True)
+            # With explicit params (MMR applies to semantic-only search)
+            params = SearchParams(top_k=10, search_type="semantic", enable_mmr=True)
             results = await kb.search("my query", params=params)
 
             # With default params
             results = await kb.search("my query")
         """
-        from framework.knowledge.exceptions import SearchError
-        from framework.knowledge.search_config import get_performance_constant
-
         if timeout_seconds is None:
-            timeout_seconds = float(get_performance_constant("default_search_timeout", 30.0))
+            timeout_seconds = float(get_performance_constant("default_search_timeout", 25.0))
         try:
             return await asyncio.wait_for(
                 self._search_impl(query=query, params=params),
@@ -1409,9 +1593,7 @@ class KnowledgeBase:
         query: str,
         params: SearchParams | None = None,
     ) -> list[Document]:
-        import time as _time
-
-        _kb_search_start = _time.perf_counter()
+        _kb_search_start = time.perf_counter()
 
         # Use default params if none provided
         if params is None:
@@ -1422,10 +1604,7 @@ class KnowledgeBase:
 
         _kb_search_type = params.search_type or "default"
 
-        from framework.observability.llmobs import start_llmobs_span as _kb_start_llmobs_span
-        from framework.observability.tracing import start_span as _kb_start_span
-
-        _kb_llmobs_handle = _kb_start_llmobs_span(
+        _kb_llmobs_handle = start_llmobs_span(
             "retrieval",
             name=f"kb.search:{self.name or 'unknown'}",
             ml_app=resolve_ml_app("agentflow"),
@@ -1436,7 +1615,7 @@ class KnowledgeBase:
             },
         )
 
-        with _kb_start_span(
+        with start_span(
             "kb.search",
             resource=self.name or "unknown",
             tags={"search_type": _kb_search_type, "kb.name": self.name or "unknown"},
@@ -1447,18 +1626,23 @@ class KnowledgeBase:
             if params.field_alphas is None and self.default_field_alphas:
                 params.field_alphas = self.default_field_alphas
 
-            from framework.knowledge.search_orchestrator import SearchOrchestrator
-
             orchestrator = SearchOrchestrator(self)
             response = await orchestrator.search(params)
             final_documents = response.results
 
-            if params.enable_mmr and params.search_type.value != "keyword" and final_documents:
-                from framework.knowledge.mixins.result_fusion import apply_maximal_marginal_relevance
-
+            search_type = cast(SearchType, params.search_type).value
+            if params.enable_mmr and search_type == "semantic" and final_documents:
                 # Reuse the embedding from the search executor instead of re-embedding
                 query_embedding = response.query_embedding or await self.embedder.embed_query(query)
-                if query_embedding:
+                if not query_embedding:
+                    raise SearchError(
+                        message="MMR reranking requires a non-empty query embedding",
+                        query=query,
+                        search_type="semantic",
+                        kb_name=self.name,
+                        retryable=False,
+                    )
+                try:
                     await self._attach_stored_embeddings(final_documents)
                     document_score_tuples = []
                     for doc in final_documents:
@@ -1467,30 +1651,55 @@ class KnowledgeBase:
                             raise ValueError(f"Document missing 'score' in metadata. Doc ID: {doc.id}")
                         document_score_tuples.append((doc, score))
 
-                    try:
-                        mmr_results = await apply_maximal_marginal_relevance(
-                            document_score_tuples,
-                            query_embedding,
-                            top_k=params.top_k,
-                            lambda_param=params.mmr_lambda,
-                            embedder=self.embedder,
-                        )
-                        final_documents = [doc for doc, _ in mmr_results]
-                    except Exception as e:  # noqa: BLE001
-                        logger.warning(f"MMR reranking failed, returning unranked results: {e}")
+                    mmr_results = await apply_maximal_marginal_relevance(
+                        document_score_tuples,
+                        query_embedding,
+                        top_k=params.top_k,
+                        lambda_param=params.mmr_lambda,
+                        embedder=self.embedder,
+                    )
+                    final_documents = [doc for doc, _ in mmr_results]
+                except Exception as e:  # noqa: BLE001
+                    raise SearchError(
+                        message=f"MMR reranking failed: {e}",
+                        query=query,
+                        search_type="semantic",
+                        kb_name=self.name,
+                        retryable=False,
+                    ) from e
+
+            # Final stage: attach surrounding chunks to the surviving top
+            # results only, AFTER fusion/rerank/MMR, so neighbors never
+            # influence ranking. The returned list can exceed top_k by the
+            # attached neighbors.
+            if params.enable_surrounding_chunks and params.neighboring_chunks_count > 0 and final_documents:
+                from framework.knowledge.mixins.context_expansion import expand_final_results
+
+                try:
+                    final_documents = await expand_final_results(
+                        final_documents,
+                        params.neighboring_chunks_count,
+                        self.vector_db,
+                    )
+                except Exception as e:  # noqa: BLE001
+                    raise SearchError(
+                        message=f"Neighboring chunk expansion failed: {e}",
+                        query=query,
+                        search_type=search_type,
+                        kb_name=self.name,
+                        retryable=False,
+                    ) from e
             for doc in final_documents:
                 doc.metadata.pop("embedding", None)
 
-            _kb_search_duration = _time.perf_counter() - _kb_search_start
+            _kb_search_duration = time.perf_counter() - _kb_search_start
             try:
                 _kb_span.set_tag("kb.results_count", len(final_documents))
                 _kb_span.set_metric("kb.search_duration_seconds", _kb_search_duration)
             except Exception:  # noqa: BLE001 — observability tagging, non-critical
                 pass
             try:
-                from framework.observability.metrics import MetricsClient as _KBMetrics
-
-                _kb_m = _KBMetrics.get()
+                _kb_m = MetricsClient.get()
                 _kb_tags = [f"kb:{self.name}"]
                 _kb_m.histogram("kb.search_duration_seconds", _kb_search_duration, tags=_kb_tags)
                 _kb_m.histogram("kb.results_count", float(len(final_documents)), tags=_kb_tags)
@@ -1499,10 +1708,8 @@ class KnowledgeBase:
 
         # Annotate and close the LLMObs retrieval span
         if _kb_llmobs_handle is not None:
-            try:
-                from framework.observability.llmobs import annotate_llmobs_span as _kb_annotate_llmobs
-
-                _kb_annotate_llmobs(
+            with contextlib.suppress(ValueError, TypeError, RuntimeError):
+                annotate_llmobs_span(
                     span=_kb_llmobs_handle.span,
                     output_data=[
                         {
@@ -1522,8 +1729,6 @@ class KnowledgeBase:
                         "results_count": str(len(final_documents)),
                     },
                 )
-            except (ValueError, TypeError, RuntimeError):
-                pass
             _kb_llmobs_handle.close()
 
         return final_documents
@@ -1545,6 +1750,10 @@ class KnowledgeBase:
         website_cfg = self.source_config.get("website") or {}
         processing_status = website_cfg.get("processing_status") if self.source_type == "website" else "completed"
         processing_error = website_cfg.get("processing_error")
+        searchable_index_fingerprint = website_cfg.get("searchable_index_fingerprint")
+        searchable_index_version = website_cfg.get("searchable_index_version")
+        requires_refresh = bool(website_cfg.get("needs_refresh")) if self.source_type == "website" else False
+        refresh_required_settings = list(website_cfg.get("refresh_required_settings") or [])
         enrichment_schema = (
             self.enrichment_schema.model_dump()
             if self.enrichment_schema and hasattr(self.enrichment_schema, "model_dump")
@@ -1553,6 +1762,7 @@ class KnowledgeBase:
         return {
             "name": self.name,
             "description": self.description,
+            "available": self.available,
             "tags": self.tags,
             "group": self.group,
             "icon": self.icon,
@@ -1579,6 +1789,11 @@ class KnowledgeBase:
             "source_config": self.source_config,
             "processing_status": processing_status,
             "processing_error": processing_error,
+            "requires_refresh": requires_refresh,
+            "refresh_required_settings": refresh_required_settings,
+            "requires_reindex": bool(self.source_config.get("needs_reindex")),
+            "searchable_index_fingerprint": searchable_index_fingerprint,
+            "searchable_index_version": searchable_index_version,
             "enrichment_completed_at": (
                 self.enrichment_completed_at.isoformat() if self.enrichment_completed_at else None
             ),
@@ -1598,7 +1813,7 @@ class KnowledgeBase:
 
     def __str__(self) -> str:
         """String representation of the knowledge base."""
-        return f"KnowledgeBase(name='{self.name}', chunks={self.chunk_size})"
+        return f"KnowledgeBase(name='{self.name}', chunk_size={self.chunk_size})"
 
     def __repr__(self) -> str:
         """Detailed string representation."""
@@ -1627,11 +1842,8 @@ class KnowledgeBase:
             "updated_at": self.updated_at.isoformat(),
         }
 
-    async def save_to_database(self) -> str:
+    async def save_to_database(self, *, is_active: bool | None = None) -> str:
         """Save KB to PostgreSQL."""
-        from framework.database.connection import get_database
-        from framework.knowledge.kb_persistence import build_kb_config_dict
-
         db = await get_database()
 
         config = build_kb_config_dict(self)
@@ -1639,16 +1851,10 @@ class KnowledgeBase:
         # Dynamic bucket name using tenant
         if not self._tenant:
             raise ValueError("KnowledgeBase requires tenant for S3 bucket")
-        from framework.services.s3_service import get_tenant_s3_bucket_name
-
         s3_bucket = get_tenant_s3_bucket_name(self._tenant)
         s3_prefix = f"knowledge_bases/{self._id}/"
 
         async with db.async_session_factory() as session:
-            import uuid
-
-            from framework.database.migration_models import KnowledgeBaseModel
-
             result = await session.execute(sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.id == self._id))
             existing = result.scalar_one_or_none()
 
@@ -1661,6 +1867,8 @@ class KnowledgeBase:
                 existing.s3_bucket = s3_bucket
                 existing.s3_prefix = s3_prefix
                 existing.extra_metadata = self.kb_metadata
+                if is_active is not None:
+                    existing.is_active = is_active
                 # ``enrichment_completed_at`` is owned by ``mark_enrichment_completed``;
                 # writing it here from ``self`` would clobber a fresh DB value with a
                 # stale in-memory snapshot whenever a concurrent build_or_load races
@@ -1678,37 +1886,49 @@ class KnowledgeBase:
                     s3_prefix=s3_prefix,
                     extra_metadata=self.kb_metadata,
                     enrichment_completed_at=self.enrichment_completed_at,
+                    is_active=True if is_active is None else is_active,
                 )
                 session.add(kb_record)
 
             await session.commit()
 
+        self._db_backed = True
+        self._s3_bucket = s3_bucket
+        self._s3_prefix = s3_prefix
+
         return self._id
 
     @classmethod
-    async def load_from_database(cls, kb_id: str) -> Optional["KnowledgeBase"]:
-        """Load KB from PostgreSQL by UUID."""
-        from framework.database.connection import get_database
-        from framework.database.migration_models import KnowledgeBaseModel
+    async def load_from_database(
+        cls,
+        kb_id: str,
+        *,
+        include_unavailable: bool = False,
+        include_inactive: bool = False,
+    ) -> Optional["KnowledgeBase"]:
+        """Load KB from PostgreSQL by UUID.
 
+        Inactive rows are excluded by default because they are not published
+        knowledge bases. Lifecycle recovery may opt in explicitly to finish or
+        remove a provisional row.
+        """
         db = await get_database()
 
         async with db.async_session_factory() as session:
-            result = await session.execute(
-                sa.select(KnowledgeBaseModel).where(
-                    KnowledgeBaseModel.id == kb_id,
-                    KnowledgeBaseModel.is_active.is_(True),
-                )
-            )
+            query = sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb_id)
+            if not include_inactive:
+                query = query.where(KnowledgeBaseModel.is_active.is_(True))
+            if not include_unavailable:
+                query = query.where(KnowledgeBaseModel.available.is_(True))
+            result = await session.execute(query)
             record = result.scalar_one_or_none()
 
             if not record:
                 return None
 
-            if not record.config:
+            config = cast(dict[str, Any] | None, record.config)
+            if not config:
                 raise ValueError(f"KB {kb_id} has no config in database - corrupted record")
-
-            config = record.config
 
             kb = cls(
                 name=record.name,
@@ -1748,97 +1968,45 @@ class KnowledgeBase:
             kb._db_backed = True
             kb._s3_bucket = record.s3_bucket
             kb._s3_prefix = record.s3_prefix
-            if record.created_at:
-                kb.created_at = record.created_at
-            if record.updated_at:
-                kb.updated_at = record.updated_at
+            kb.available = bool(record.available)
+            created_at = cast(datetime | None, record.created_at)
+            updated_at = cast(datetime | None, record.updated_at)
+            if created_at is not None:
+                kb.created_at = created_at
+            if updated_at is not None:
+                kb.updated_at = updated_at
             kb.enrichment_completed_at = getattr(record, "enrichment_completed_at", None)
 
             return kb
 
     @classmethod
-    async def load_from_database_by_name(cls, name: str) -> Optional["KnowledgeBase"]:
+    async def load_from_database_by_name(
+        cls,
+        name: str,
+        *,
+        include_unavailable: bool = False,
+    ) -> Optional["KnowledgeBase"]:
         """Load KB from PostgreSQL by name."""
-        from framework.database.connection import get_database
-        from framework.database.migration_models import KnowledgeBaseModel
-
         db = await get_database()
 
         async with db.async_session_factory() as session:
-            result = await session.execute(
-                sa.select(KnowledgeBaseModel).where(
-                    KnowledgeBaseModel.name == name,
-                    KnowledgeBaseModel.is_active.is_(True),
-                )
+            query = sa.select(KnowledgeBaseModel).where(
+                KnowledgeBaseModel.name == name,
+                KnowledgeBaseModel.is_active.is_(True),
             )
+            if not include_unavailable:
+                query = query.where(KnowledgeBaseModel.available.is_(True))
+            result = await session.execute(query)
             record = result.scalar_one_or_none()
 
             if not record:
                 return None
 
             # Delegate to load_from_database with the found ID
-            return await cls.load_from_database(str(record.id))
-
-    # ---- Registry delegation (canonical implementation in kb_registry.py) ----
-
-    @classmethod
-    async def register(cls, knowledge_base: "KnowledgeBase", auto_initialize: bool = True) -> None:  # noqa: D102
-        from framework.knowledge import kb_registry
-
-        await kb_registry.register(knowledge_base, auto_initialize=auto_initialize)
-
-    @classmethod
-    def unregister(cls, kb_id: str, kb_name: str) -> None:  # noqa: D102
-        from framework.knowledge import kb_registry
-
-        kb_registry.unregister(kb_id, kb_name)
-
-    @classmethod
-    def get_all(cls) -> list["KnowledgeBase"]:  # noqa: D102
-        from framework.knowledge import kb_registry
-
-        return kb_registry.get_all()
-
-    @classmethod
-    def get_by_name(cls, name: str) -> Optional["KnowledgeBase"]:  # noqa: D102
-        from framework.knowledge import kb_registry
-
-        return kb_registry.get_by_name(name)
-
-    @classmethod
-    def get_by_id(cls, id: str) -> Optional["KnowledgeBase"]:  # noqa: D102
-        from framework.knowledge import kb_registry
-
-        return kb_registry.get_by_id(id)
-
-    @classmethod
-    def clear(cls, global_clear: bool = False) -> None:  # noqa: D102
-        from framework.knowledge import kb_registry
-
-        kb_registry.clear(global_clear=global_clear)
-
-    @classmethod
-    def count(cls) -> int:  # noqa: D102
-        from framework.knowledge import kb_registry
-
-        return kb_registry.count()
-
-    @classmethod
-    def is_registered(cls, name: str) -> bool:  # noqa: D102
-        from framework.knowledge import kb_registry
-
-        return kb_registry.is_registered(name)
-
-    @classmethod
-    async def search_all(  # noqa: D102
-        cls,
-        query: str,
-        exclude_kbs: list[str] | None = None,
-        **search_kwargs,
-    ) -> dict[str, list[Document]]:
-        from framework.knowledge import kb_registry
-
-        return await kb_registry.search_all(query, exclude_kbs=exclude_kbs, **search_kwargs)
+            return await cls.load_from_database(
+                str(record.id),
+                include_unavailable=include_unavailable,
+            )
 
     async def list_documents(
         self,
@@ -1914,15 +2082,3 @@ class KnowledgeBase:
     def created_by_user_id(self) -> str | None:
         """Get user ID that created this KB."""
         return self._created_by_user_id
-
-    @classmethod
-    def list(cls, search_params: dict[str, str] | None = None) -> list["KnowledgeBase"]:  # noqa: D102
-        from framework.knowledge import kb_registry
-
-        return kb_registry.list_knowledge_bases(search_params)
-
-    @classmethod
-    def get(cls, id: str) -> Optional["KnowledgeBase"]:  # noqa: D102
-        from framework.knowledge import kb_registry
-
-        return kb_registry.get(id)

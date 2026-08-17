@@ -13,7 +13,8 @@ import pytest
 
 from app.asgi import app
 from app.endpoints import cancellation as cancellation_endpoints
-from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.api, pytest.mark.asyncio]
 
@@ -63,9 +64,9 @@ def cancellation_harness(monkeypatch):
     previous_user_override = app.dependency_overrides.get(get_current_user)
     previous_principal_override = app.dependency_overrides.get(get_current_principal)
 
-    async def _current_user() -> Auth0User:
-        return Auth0User(
-            auth0_user_id="auth0|cancel-test-user",
+    async def _current_user() -> AuthenticatedPrincipal:
+        return authenticated_principal_fixture(
+            user_id=canonical_test_user_id("auth0|cancel-test-user"),
             email="cancel.tester@example.com",
             tenant_name="test-tenant",
             name="Cancel Tester",
@@ -135,7 +136,7 @@ def cancellation_harness(monkeypatch):
 
     async def _require_conversation_access(
         conversation_id: str,
-        user_id: str | None = None,
+        user_id: str,
         *,
         required_access_level: str = "viewer",
     ) -> None:
@@ -263,7 +264,9 @@ async def test_get_active_calls_returns_count(api_client: AsyncClient, cancellat
         "count": 2,
     }
     # Owner-scoped list — regression guard for cross-tenant disclosure.
-    assert cancellation_harness["get_active_owner_args"] == [("test-tenant", "auth0|cancel-test-user")]
+    assert cancellation_harness["get_active_owner_args"] == [
+        ("test-tenant", canonical_test_user_id("auth0|cancel-test-user"))
+    ]
 
 
 async def test_cancel_all_requests_every_call(api_client: AsyncClient, cancellation_harness):
@@ -279,10 +282,12 @@ async def test_cancel_all_requests_every_call(api_client: AsyncClient, cancellat
     assert payload["count"] == 2
     assert cancellation_harness["mark_children_calls"] == ["call-a", "call-b"]
     # Owner-scoped cancel_all — regression guard for cross-tenant DoS.
-    assert cancellation_harness["cancel_all_owner_args"] == [("test-tenant", "auth0|cancel-test-user")]
+    assert cancellation_harness["cancel_all_owner_args"] == [
+        ("test-tenant", canonical_test_user_id("auth0|cancel-test-user"))
+    ]
     assert cancellation_harness["mark_children_owner_args"] == [
-        ("test-tenant", "auth0|cancel-test-user"),
-        ("test-tenant", "auth0|cancel-test-user"),
+        ("test-tenant", canonical_test_user_id("auth0|cancel-test-user")),
+        ("test-tenant", canonical_test_user_id("auth0|cancel-test-user")),
     ]
 
 
@@ -300,8 +305,12 @@ async def test_cancel_execution_sets_fully_cancelled_true(api_client: AsyncClien
     assert payload["fully_cancelled"] is True
     assert cancellation_harness["mark_children_calls"] == [call_id]
     # Owner-scoped cancel — regression guard for cross-user cancellation.
-    assert cancellation_harness["cancel_call_owner_args"] == [("test-tenant", "auth0|cancel-test-user")]
-    assert cancellation_harness["mark_children_owner_args"] == [("test-tenant", "auth0|cancel-test-user")]
+    assert cancellation_harness["cancel_call_owner_args"] == [
+        ("test-tenant", canonical_test_user_id("auth0|cancel-test-user"))
+    ]
+    assert cancellation_harness["mark_children_owner_args"] == [
+        ("test-tenant", canonical_test_user_id("auth0|cancel-test-user"))
+    ]
 
 
 async def test_cancel_execution_can_return_not_fully_cancelled(api_client: AsyncClient, cancellation_harness):
@@ -332,7 +341,7 @@ async def test_cancel_conversation_run_by_run_id(api_client: AsyncClient, cancel
         conversation_id="conv-1",
         message_id="msg-1",
         root_call_id="call-run-1",
-        user_id="auth0|cancel-test-user",
+        user_id=canonical_test_user_id("auth0|cancel-test-user"),
         status="running",
     )
     cancellation_harness["runs"]["run-1"] = run
@@ -347,7 +356,9 @@ async def test_cancel_conversation_run_by_run_id(api_client: AsyncClient, cancel
     assert payload["run_id"] == "run-1"
     assert payload["root_call_id"] == "call-run-1"
     assert payload["fully_cancelled"] is True
-    assert cancellation_harness["conversation_access_calls"] == [("conv-1", "auth0|cancel-test-user", "editor")]
+    assert cancellation_harness["conversation_access_calls"] == [
+        ("conv-1", canonical_test_user_id("auth0|cancel-test-user"), "editor")
+    ]
     assert cancellation_harness["cancel_call_calls"] == ["call-run-1"]
     assert cancellation_harness["mark_children_calls"] == ["call-run-1"]
 
@@ -358,7 +369,7 @@ async def test_cancel_conversation_message_uses_newest_open_run(api_client: Asyn
         conversation_id="conv-2",
         message_id="msg-2",
         root_call_id="call-msg-2-older",
-        user_id="auth0|cancel-test-user",
+        user_id=canonical_test_user_id("auth0|cancel-test-user"),
         status="running",
         started_at=datetime(2026, 4, 1, 12, 0, 0),
     )
@@ -367,7 +378,7 @@ async def test_cancel_conversation_message_uses_newest_open_run(api_client: Asyn
         conversation_id="conv-2",
         message_id="msg-2",
         root_call_id="call-msg-2",
-        user_id="auth0|cancel-test-user",
+        user_id=canonical_test_user_id("auth0|cancel-test-user"),
         status="running",
         started_at=datetime(2026, 4, 2, 12, 0, 0),
     )
@@ -388,7 +399,9 @@ async def test_cancel_conversation_message_uses_newest_open_run(api_client: Asyn
     assert payload["run_id"] == "run-msg"
     assert payload["status"] == "cancellation_requested"
     assert cancellation_harness["cancel_call_calls"] == ["call-msg-2"]
-    assert cancellation_harness["conversation_access_calls"] == [("conv-2", "auth0|cancel-test-user", "editor")]
+    assert cancellation_harness["conversation_access_calls"] == [
+        ("conv-2", canonical_test_user_id("auth0|cancel-test-user"), "editor")
+    ]
     # Regression guard: the endpoint must push ``message_id`` into the SQL
     # filter rather than paginating in Python. Without it, busy conversations
     # (>25 active runs) could miss the target row past the limit.
@@ -406,7 +419,7 @@ async def test_cancel_conversation_message_finds_run_past_default_page(api_clien
             conversation_id="conv-busy",
             message_id=f"msg-noise-{i}",
             root_call_id=f"call-noise-{i}",
-            user_id="auth0|cancel-test-user",
+            user_id=canonical_test_user_id("auth0|cancel-test-user"),
             status="running",
             started_at=datetime(2026, 4, 1, 12, 0, i % 60),
         )
@@ -417,7 +430,7 @@ async def test_cancel_conversation_message_finds_run_past_default_page(api_clien
         conversation_id="conv-busy",
         message_id="msg-target",
         root_call_id="call-deep",
-        user_id="auth0|cancel-test-user",
+        user_id=canonical_test_user_id("auth0|cancel-test-user"),
         status="running",
         started_at=datetime(2026, 4, 2, 12, 0, 0),
     )
@@ -440,7 +453,7 @@ async def test_cancel_conversation_run_rejects_different_user(api_client: AsyncC
         conversation_id="conv-3",
         message_id="msg-3",
         root_call_id="call-3",
-        user_id="auth0|someone-else",
+        user_id=canonical_test_user_id("auth0|someone-else"),
         status="running",
     )
 
@@ -615,7 +628,7 @@ async def test_cancel_execution_writes_user_cancellation_system_event(api_client
     assert event["extra_metadata"]["trigger_display"] == "User cancelled execution"
     assert event["extra_metadata"]["scope"] == "call"
     assert event["extra_metadata"]["cancelled_call_ids"] == [call_id]
-    assert event["extra_metadata"]["triggered_by_user_id"] == "auth0|cancel-test-user"
+    assert event["extra_metadata"]["triggered_by_user_id"] == canonical_test_user_id("auth0|cancel-test-user")
     assert event["extra_metadata"]["root_call_id"] == call_id
 
 
@@ -657,7 +670,7 @@ async def test_cancel_execution_resolves_conversation_via_run_when_no_parts_yet(
         conversation_id="conv-cold",
         message_id="msg-cold",
         root_call_id=call_id,
-        user_id="auth0|cancel-test-user",
+        user_id=canonical_test_user_id("auth0|cancel-test-user"),
         status="running",
     )
 
@@ -788,7 +801,7 @@ async def test_cancel_conversation_run_writes_run_scoped_event(api_client: Async
         conversation_id="conv-run",
         message_id="msg-run",
         root_call_id="call-run",
-        user_id="auth0|cancel-test-user",
+        user_id=canonical_test_user_id("auth0|cancel-test-user"),
         status="running",
     )
     cancellation_harness["runs"]["run-event-1"] = run
@@ -885,7 +898,7 @@ async def test_cancel_conversation_message_emits_run_scoped_event(api_client: As
         conversation_id="conv-via-msg",
         message_id="msg-via",
         root_call_id="call-via-msg",
-        user_id="auth0|cancel-test-user",
+        user_id=canonical_test_user_id("auth0|cancel-test-user"),
         status="running",
         started_at=datetime(2026, 5, 14, 12, 0, 0),
     )
@@ -1014,7 +1027,7 @@ async def test_cancel_conversation_run_already_cancelled_reports_no_new_event(
         conversation_id="conv-already",
         message_id="msg-already",
         root_call_id="call-already",
-        user_id="auth0|cancel-test-user",
+        user_id=canonical_test_user_id("auth0|cancel-test-user"),
         status="cancelled",
     )
 

@@ -2,25 +2,52 @@
 Agent Models
 
 Agent configuration models and outcome models for agent capabilities like
-planning, reflection, and knowledge base integration.
+reflection and knowledge base integration.
 """
 
 from datetime import datetime
 from enum import Enum
-from typing import Any
+from typing import Annotated, Any, Literal, Self, TypeAlias
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
 from config.settings import (
     DEFAULT_AGENT_LLM_CONFIG,
-    DEFAULT_ENABLE_PLANNING,
     DEFAULT_ENABLE_REFLECTION,
     DEFAULT_MAX_REFLECTION_ATTEMPTS,
     DEFAULT_MAX_TURNS,
+    REFLECTION_ATTEMPTS_CEILING,
+    REFLECTION_CRITERIA_MAX_CHARS,
 )
-from framework.llm.model_registry import normalize_llm_config
+from framework.llm.model_registry import JsonSchemaModelId, build_llm_config
 from framework.models.core_models import BaseAgentInfo
-from framework.personalization import DEFAULT_PERSONALIZATION, normalize_style, normalize_verbosity, normalize_voice
+from framework.models.memory_policy import MemoryPolicy
+from framework.models.prompt_chips import PROMPT_CHIP_MAX_ITEMS, PromptChip, PromptChipSource
+from framework.personalization import (
+    DEFAULT_STYLE,
+    DEFAULT_VERBOSITY,
+    DEFAULT_VOICE,
+    normalize_style,
+    normalize_verbosity,
+    normalize_voice,
+)
+
+ReflectionAttemptCount: TypeAlias = Annotated[
+    int,
+    Field(ge=0, le=REFLECTION_ATTEMPTS_CEILING),
+]
+
+# Free-text rubric addendum appended to the reflection judge instructions. An
+# empty string means "no additional criteria"; over-length input is rejected at
+# the mutation boundary rather than truncated.
+ReflectionCriteria: TypeAlias = Annotated[
+    str,
+    Field(max_length=REFLECTION_CRITERIA_MAX_CHARS),
+]
+
+AGENT_TOOL_COUNT_DESCRIPTION = (
+    "Number of active direct agent_tools assignments; excludes flag-only capabilities and related sub-agents."
+)
 
 
 class StepStatus(str, Enum):
@@ -37,8 +64,10 @@ class PlanOperation(str, Enum):
     ADD_STEP = "add_step"
     UPDATE_STEP = "update_step"
     REMOVE_STEP = "remove_step"
+    MOVE_STEP = "move_step"
     COMPLETE_STEP = "complete_step"
     START_STEP = "start_step"
+    SET_STATUS = "set_status"
 
 
 class PlanStatus(str, Enum):
@@ -82,24 +111,23 @@ class AgentConfig(BaseAgentInfo):
     # Agent configuration fields
     llm_config: dict[str, Any] = Field(default_factory=lambda: DEFAULT_AGENT_LLM_CONFIG.copy())
     _explicit_llm_config_keys: frozenset[str] = PrivateAttr(default_factory=frozenset)
-    system_prompt: str | None = None
-    custom_instructions: str | None = None
+    memory_policy: MemoryPolicy = Field(default_factory=MemoryPolicy)
     additional_context: dict[str, Any] | None = None
     max_turns: int = DEFAULT_MAX_TURNS
-    voice: str = DEFAULT_PERSONALIZATION["voice"]
-    style: str = DEFAULT_PERSONALIZATION["style"]
-    verbosity: str = DEFAULT_PERSONALIZATION["verbosity"]
-
-    # LLM generation parameters (agent-specific defaults)
-    reasoning_effort: str | None = None  # Default reasoning effort for this agent (none, low, medium, high, xhigh, max)
-    top_p: float | None = None  # Nucleus sampling parameter (0.0 to 1.0)
-    frequency_penalty: float | None = None  # Repetition penalty (-2.0 to 2.0)
-    presence_penalty: float | None = None  # Topic diversity penalty (-2.0 to 2.0)
+    voice: str = DEFAULT_VOICE
+    style: str = DEFAULT_STYLE
+    verbosity: str = DEFAULT_VERBOSITY
+    prompt_chips: list[PromptChip] | None = Field(default=None, max_length=PROMPT_CHIP_MAX_ITEMS)
 
     # Capability toggles
-    enable_planning: bool = DEFAULT_ENABLE_PLANNING
     enable_reflection: bool = DEFAULT_ENABLE_REFLECTION
-    max_reflection_attempts: int = DEFAULT_MAX_REFLECTION_ATTEMPTS
+    max_reflection_attempts: ReflectionAttemptCount = DEFAULT_MAX_REFLECTION_ATTEMPTS
+    # ``None`` (the default) inherits the tenant/global reflection judge model;
+    # a concrete id pins this agent's judge (validated schema-capable).
+    reflection_model: JsonSchemaModelId | None = None
+    # Per-agent addendum appended to the reflection judge rubric. ``None`` (or an
+    # empty string) leaves the platform rubric byte-identical.
+    reflection_criteria: ReflectionCriteria | None = None
 
     # Knowledge base configuration
     knowledge_bases: list[str] | None = None
@@ -114,7 +142,7 @@ class AgentConfig(BaseAgentInfo):
     @field_validator("llm_config", mode="before")
     @classmethod
     def validate_llm_config(cls, value: Any) -> dict[str, Any]:
-        return normalize_llm_config(value)
+        return build_llm_config(value)
 
     def model_post_init(self, _context: Any) -> None:
         explicitly_set_fields = set(self.model_fields_set)
@@ -177,10 +205,10 @@ class DeepResearchOutcome(BaseModel):
     """Model for research tool outcomes."""
 
     summary: str
-    detailed_findings: list[str]
     sources: list[dict[str, Any]]
-    citations: list[str]
-    confidence_score: float
+    # None when the research could not be assessed (gap/quality phase failed);
+    # a fabricated number would misreport confidence, so unavailable stays null.
+    confidence_score: float | None
     iterations_used: int
     search_queries_tried: list[str]
     knowledge_gaps_identified: list[str]
@@ -198,13 +226,17 @@ class RetrievalResult(BaseModel):
 class ReflectionResult(BaseModel):
     """Model for reflection tool outcomes."""
 
-    adequate: bool
+    outcome: Literal["passed", "failed", "errored"]
     critique: str
-    # True when the judge could not produce a trustworthy verdict (unparseable
-    # output). The draft is approved so an infra/parse failure never punishes
-    # the user, but downstream marks the turn as unverified rather than treating
-    # the approval as a real adequacy judgement.
-    verdict_missing: bool = False
+
+    @model_validator(mode="after")
+    def validate_critique(self) -> Self:
+        has_critique = bool(self.critique.strip())
+        if self.outcome == "failed" and not has_critique:
+            raise ValueError("A failed reflection outcome requires a critique")
+        if self.outcome != "failed" and has_critique:
+            raise ValueError(f"A {self.outcome} reflection outcome cannot include a critique")
+        return self
 
 
 class PlanStep(BaseModel):
@@ -234,15 +266,6 @@ class Plan(BaseModel):
         """Update the version and timestamp."""
         self.updated_at = datetime.now()
         self.version += 1
-
-
-class PlanUpdate(BaseModel):
-    """Update operation for an existing plan."""
-
-    plan_uuid: str
-    operation: PlanOperation
-    step_id: str | None = None  # For step-specific operations
-    step_content: str | None = None  # New content for step operations
 
 
 class LocationResult(BaseModel):
@@ -278,6 +301,9 @@ class AgentInfo(BaseModel):
     icon_url: str | None = None
     icon_display: str | None = None
     icon_color: str | None = None
-    tool_count: int = 0
+    tool_count: int = Field(description=AGENT_TOOL_COUNT_DESCRIPTION)
     sub_agent_count: int = 0
     capabilities: dict[str, bool] = Field(default_factory=dict)
+    prompt_chips: list[PromptChip]
+    prompt_chips_source: PromptChipSource
+    default_prompt_chips: list[PromptChip]

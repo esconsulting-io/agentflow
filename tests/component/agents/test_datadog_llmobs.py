@@ -1,12 +1,15 @@
 import asyncio
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from pydantic import BaseModel
 import pytest
 
+from config.settings import DEFAULT_REFLECTION_LLM_MODEL
 from framework.agents.tool_executor import ToolExecutor
 from framework.cancellation import OperationCancelled
-from framework.context.tool_context import clear_context, set_full_context
+from framework.context.tool_context import clear_context
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.enums import ExecutionType
 from framework.models.executable import (
@@ -16,7 +19,9 @@ from framework.models.executable import (
     ExecutionContext,
 )
 from framework.observability.llmobs import _llmobs_enabled, sanitize_llmobs_value
+from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 
 class _FakeSpan:
@@ -219,7 +224,7 @@ async def test_root_execution_attaches_context_tags_and_starts_llmobs_workflow()
     def fake_annotate_llmobs_span(**kwargs):  # noqa: ANN003
         annotate_calls.append(dict(kwargs))
 
-    set_full_context("bearer-token", "tenant-123", "user-456")
+    set_full_context_fixture("bearer-token", "tenant-123", canonical_test_user_id("user-456"))
     try:
         with (
             patch("framework.observability.tracing.start_span", new=fake_start_span),
@@ -246,7 +251,7 @@ async def test_root_execution_attaches_context_tags_and_starts_llmobs_workflow()
     assert apm_tags["conversation_id"] == "conv-123"
     assert apm_tags["session_id"] == "conv-123"
     assert apm_tags["tenant_id"] == "tenant-123"
-    assert apm_tags["user_id"] == "user-456"
+    assert apm_tags["user_id"] == canonical_test_user_id("user-456")
     assert apm_tags["user_name"] == "Test User"
     assert apm_tags["user_email"] == "test@example.com"
 
@@ -255,7 +260,7 @@ async def test_root_execution_attaches_context_tags_and_starts_llmobs_workflow()
     assert fake_llmobs_calls[0][1]["ml_app"] == "RootAgent"
     assert annotate_calls
     assert annotate_calls[-1]["tags"]["tenant_id"] == "tenant-123"
-    assert annotate_calls[-1]["tags"]["user_id"] == "user-456"
+    assert annotate_calls[-1]["tags"]["user_id"] == canonical_test_user_id("user-456")
     assert annotate_calls[-1]["tags"]["conversation_id"] == "conv-123"
 
 
@@ -448,13 +453,17 @@ async def test_tool_executor_annotations_cancelled_tools_safely():
     if background_tasks:
         await asyncio.gather(*background_tasks)
 
-    assert any(event.type == EventType.ERROR for event in events)
+    assert any(
+        event.type == EventType.END
+        and isinstance(event.content, dict)
+        and event.content.get("result", {}).get("terminal_outcome") == TERMINAL_OUTCOME_USER_STOPPED
+        for event in events
+    )
     assert llmobs_calls[0][0] == "tool"
     output_call = next(call for call in annotate_calls if "output_data" in call)
     output_data = output_call["output_data"]
     assert output_data["status"] == "cancelled"
-    assert output_data["result"]["error_type"] == "OperationCancelled"
-    assert output_data["result"]["error_message"]
+    assert output_data["result"]["terminal_outcome"] == TERMINAL_OUTCOME_USER_STOPPED
     enqueue_mock.assert_awaited_once()
     payload = _complete_execution_part_payload(enqueue_mock)
     assert payload["status"] == "cancelled"
@@ -463,6 +472,11 @@ async def test_tool_executor_annotations_cancelled_tools_safely():
 # ---------------------------------------------------------------------------
 # Sub-agent uses "agent" span kind instead of "tool"
 # ---------------------------------------------------------------------------
+
+
+class _FakeSubAgentArgs(BaseModel):
+    query: str
+    blocking: bool = True
 
 
 class _FakeSubAgent:
@@ -477,17 +491,29 @@ class _FakeSubAgent:
     description = None
     source_type = None
     requires_approval = False
+    approval_config = None
+    auth = None
+    supports_async = False
+    args_schema = _FakeSubAgentArgs
+    control_field_names = frozenset({"blocking"})
     # ToolExecutor now discriminates sub-agents from tools by role.
     role = ExecutionType.SUB_AGENT
+    _db_agent_id = "sub-agent-db-id"
 
     def get_display_metadata(self):
         return {}
 
-    async def run(self, **kwargs):  # noqa: ANN003
-        yield Event.end(
-            call_id=kwargs["call_id"],
-            result={"answer": "delegated response"},
-        )
+    def _extract_message_from_tool_input(self, raw_args: str) -> str:
+        return raw_args
+
+    def execute_as_tool(self, **kwargs):  # noqa: ANN003
+        async def _events():
+            yield Event.end(
+                call_id=kwargs["call_id"],
+                result={"answer": "delegated response"},
+            )
+
+        return _events()
 
 
 @pytest.mark.asyncio
@@ -539,10 +565,12 @@ async def test_tool_executor_sub_agent_uses_agent_span_kind():
             new=AsyncMock(return_value=[]),
         ),
     ):
-        _ = [event async for event in executor.execute(tool_calls=tool_calls, context=execution_context, content="hi")]
+        events = [
+            event async for event in executor.execute(tool_calls=tool_calls, context=execution_context, content="hi")
+        ]
 
     # The first LLMObs span should use kind="agent" for a sub-agent
-    assert llmobs_calls, "Expected at least one LLMObs span"
+    assert llmobs_calls, f"Expected at least one LLMObs span, got events: {events!r}"
     assert llmobs_calls[0][0] == "agent", f"Expected span kind 'agent' for sub-agent, got '{llmobs_calls[0][0]}'"
 
 
@@ -666,8 +694,10 @@ class _FakeCapabilityTool:
 
     def __init__(self, name: str):
         self.name = name
+        self.calls: list[dict[str, object]] = []
 
     async def run(self, **kwargs):  # noqa: ANN003
+        self.calls.append(kwargs)
         yield Event.end(call_id=kwargs.get("call_id", "test"), result={"status": "ok"})
 
 
@@ -688,16 +718,16 @@ class _CapabilityMixinHost:
         from framework.agents.agent import Agent
 
         self.name = "TestAgent"
+        self.config = SimpleNamespace(reflection_model=DEFAULT_REFLECTION_LLM_MODEL, reflection_criteria=None)
         self._registered_knowledge_bases: list[str] = []
+        self.reflection_tool = _FakeCapabilityTool("reflection")
         self.tool_manager = _FakeCapabilityToolManager(
             {
-                "planning": _FakeCapabilityTool("planning"),
-                "retrieval": _FakeCapabilityTool("retrieval"),
-                "reflection": _FakeCapabilityTool("reflection"),
+                "reflection": self.reflection_tool,
             }
         )
         # Dynamically bind Agent capability methods to this instance
-        for method_name in ("plan", "retrieve", "reflect", "_run_capability"):
+        for method_name in ("reflect", "_run_reflection_tool"):
             import types
 
             method = getattr(Agent, method_name)
@@ -711,71 +741,7 @@ class _CapabilityMixinHost:
 
 
 @pytest.mark.asyncio
-async def test_plan_creates_task_llmobs_span():
-    """plan() should open an LLMObs span with kind='task' and name='agent.plan'."""
-    host = _CapabilityMixinHost()
-
-    llmobs_calls: list[tuple[str, dict[str, object]]] = []
-    annotate_calls: list[dict[str, object]] = []
-
-    def fake_start_llmobs_span(kind, **kwargs):  # noqa: ANN001
-        llmobs_calls.append((kind, dict(kwargs)))
-        return _FakeLLMObsHandle(kind, dict(kwargs))
-
-    def fake_annotate_llmobs_span(**kwargs):  # noqa: ANN003
-        annotate_calls.append(dict(kwargs))
-
-    with (
-        patch("framework.agents.agent.start_llmobs_span", new=fake_start_llmobs_span),
-        patch("framework.agents.agent.annotate_llmobs_span", new=fake_annotate_llmobs_span),
-    ):
-        events = [event async for event in host.plan("What should I do?", conversation_id="conv-plan")]
-
-    assert events, "Expected at least one event from plan()"
-    assert llmobs_calls, "Expected at least one LLMObs span"
-    assert llmobs_calls[0][0] == "task", f"Expected span kind 'task' for plan, got '{llmobs_calls[0][0]}'"
-    assert llmobs_calls[0][1]["name"] == "agent.plan"
-    assert llmobs_calls[0][1]["session_id"] == "conv-plan"
-    # Completion annotation should mark status=completed
-    completed_annotations = [c for c in annotate_calls if c.get("tags", {}).get("status") == "completed"]
-    assert completed_annotations, "Expected a completion annotation with status=completed"
-    assert completed_annotations[0]["tags"]["capability"] == "planning"
-
-
-@pytest.mark.asyncio
-async def test_retrieve_creates_retrieval_llmobs_span():
-    """retrieve() should open an LLMObs span with kind='retrieval' and name='agent.retrieve'."""
-    host = _CapabilityMixinHost()
-
-    llmobs_calls: list[tuple[str, dict[str, object]]] = []
-    annotate_calls: list[dict[str, object]] = []
-
-    def fake_start_llmobs_span(kind, **kwargs):  # noqa: ANN001
-        llmobs_calls.append((kind, dict(kwargs)))
-        return _FakeLLMObsHandle(kind, dict(kwargs))
-
-    def fake_annotate_llmobs_span(**kwargs):  # noqa: ANN003
-        annotate_calls.append(dict(kwargs))
-
-    with (
-        patch("framework.agents.agent.start_llmobs_span", new=fake_start_llmobs_span),
-        patch("framework.agents.agent.annotate_llmobs_span", new=fake_annotate_llmobs_span),
-    ):
-        events = [event async for event in host.retrieve("Find relevant docs", conversation_id="conv-ret")]
-
-    assert events, "Expected at least one event from retrieve()"
-    assert llmobs_calls, "Expected at least one LLMObs span"
-    assert llmobs_calls[0][0] == "retrieval", f"Expected span kind 'retrieval', got '{llmobs_calls[0][0]}'"
-    assert llmobs_calls[0][1]["name"] == "agent.retrieve"
-    assert llmobs_calls[0][1]["session_id"] == "conv-ret"
-    completed_annotations = [c for c in annotate_calls if c.get("tags", {}).get("status") == "completed"]
-    assert completed_annotations, "Expected a completion annotation with status=completed"
-    assert completed_annotations[0]["tags"]["capability"] == "retrieval"
-
-
-@pytest.mark.asyncio
 async def test_reflect_creates_task_llmobs_span():
-    """reflect() should open an LLMObs span with kind='task' and name='agent.reflect'."""
     host = _CapabilityMixinHost()
 
     llmobs_calls: list[tuple[str, dict[str, object]]] = []
@@ -791,6 +757,7 @@ async def test_reflect_creates_task_llmobs_span():
     with (
         patch("framework.agents.agent.start_llmobs_span", new=fake_start_llmobs_span),
         patch("framework.agents.agent.annotate_llmobs_span", new=fake_annotate_llmobs_span),
+        patch("tools.internal.reflection.get_reflection_tool", return_value=host.reflection_tool),
     ):
         events = [
             event
@@ -806,6 +773,8 @@ async def test_reflect_creates_task_llmobs_span():
     assert llmobs_calls[0][0] == "task", f"Expected span kind 'task' for reflect, got '{llmobs_calls[0][0]}'"
     assert llmobs_calls[0][1]["name"] == "agent.reflect"
     assert llmobs_calls[0][1]["session_id"] == "conv-refl"
+    tool_input = json.loads(host.reflection_tool.calls[0]["input"])
+    assert tool_input["reflection_model"] == DEFAULT_REFLECTION_LLM_MODEL
     completed_annotations = [c for c in annotate_calls if c.get("tags", {}).get("status") == "completed"]
     assert completed_annotations, "Expected a completion annotation with status=completed"
     assert completed_annotations[0]["tags"]["capability"] == "reflection"

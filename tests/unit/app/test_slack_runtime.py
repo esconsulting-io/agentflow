@@ -7,9 +7,26 @@ from starlette.responses import StreamingResponse
 
 from app.slack_runtime import AgentFlowSlackRuntimeService
 from config.settings import MAIN_AGENT_NAME
+from framework.identity.principal import PrincipalRef
 from framework.slack.agent_bridge import SlackRuntimeRequest
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only, pytest.mark.asyncio]
+
+_PRINCIPAL_USER_ID = PrincipalRef(
+    provider="auth0",
+    issuer="https://tenant.auth0.test",
+    subject="auth0|alice",
+    kind="human",
+).user_id
+
+
+async def test_slack_runtime_rejects_bare_auth0_subject() -> None:
+    with pytest.raises(ValueError, match="canonical AgentFlow principal ID"):
+        AgentFlowSlackRuntimeService(
+            tenant_id="tenant-a",
+            principal_user_id="auth0|alice",
+            agent_chat_func=lambda **_kwargs: None,  # type: ignore[arg-type]
+        )
 
 
 async def test_slack_runtime_adapter_invokes_existing_chat_path(monkeypatch) -> None:
@@ -21,7 +38,7 @@ async def test_slack_runtime_adapter_invokes_existing_chat_path(monkeypatch) -> 
 
     service = AgentFlowSlackRuntimeService(
         tenant_id="tenant-a",
-        auth0_user_id="auth0|alice",
+        principal_user_id=_PRINCIPAL_USER_ID,
         email="alice@example.com",
         name="Alice",
         agent_chat_func=fake_chat,
@@ -50,7 +67,7 @@ async def test_slack_runtime_adapter_invokes_existing_chat_path(monkeypatch) -> 
     assert captured["id"] == "agent-db-main"
     assert captured["credentials"] is None
     assert captured["current_user"].tenant_name == "tenant-a"
-    assert captured["current_user"].auth0_user_id == "auth0|alice"
+    assert captured["current_user"].user_id == _PRINCIPAL_USER_ID
     payload = captured["request"]
     assert payload.stream is True
     assert payload.conversation_id == "conv-existing"
@@ -80,7 +97,7 @@ async def test_slack_runtime_adapter_yields_streaming_response_events(monkeypatc
 
     service = AgentFlowSlackRuntimeService(
         tenant_id="tenant-a",
-        auth0_user_id="auth0|alice",
+        principal_user_id=_PRINCIPAL_USER_ID,
         agent_chat_func=fake_chat,
     )
     request = SlackRuntimeRequest(
@@ -125,7 +142,7 @@ async def test_slack_runtime_adapter_rejects_unresolved_agent_ref(monkeypatch) -
 
     service = AgentFlowSlackRuntimeService(
         tenant_id="tenant-a",
-        auth0_user_id="auth0|alice",
+        principal_user_id=_PRINCIPAL_USER_ID,
         agent_chat_func=fake_chat,
     )
     request = SlackRuntimeRequest(

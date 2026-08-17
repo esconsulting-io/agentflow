@@ -1,8 +1,8 @@
-"""First-party integrations API — tenant-admin CRUD for external provider keys.
+"""Tenant integration catalog and credential management API.
 
-External tool providers (Perplexity, NewsAPI, X, Reddit, …) are configured here
-as first-class *integrations*. Each integration groups one or more credential
-fields; the runtime resolver still works in terms of the underlying *key id*.
+Code-managed providers (Slack, Snowflake, Perplexity, and others) and
+tenant-defined HTTP APIs share this catalog. Custom APIs project reviewed
+operations into the existing tool and agent-assignment rails.
 
 Storage lives in the dedicated ``tenant_integrations`` table and is mediated by
 :mod:`framework.services.tenant_external_api_key_service`. The platform
@@ -18,21 +18,33 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal, cast
+import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request
-from pydantic import BaseModel
+from fastapi.security import HTTPAuthorizationCredentials
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.exc import IntegrityError
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.endpoints.shared import SuccessResponse, get_agent_registry
-from app.middleware.auth0_middleware import Auth0User, get_current_principal
+from app.endpoints.request_context import set_request_tool_context, set_resolved_request_tool_context
+from app.endpoints.shared import SuccessResponse, get_agent_registry, invalidate_agent_runtime_cache
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
+from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
+from framework.exceptions import ToolError
+from framework.integrations.availability import IntegrationAvailability, get_integration_availability
 from framework.integrations.credential_resolver import get_credential_resolver
+from framework.integrations.custom_api_service import (
+    CustomApiIntegrationRecord,
+    get_custom_api_integration_service,
+)
 from framework.integrations.manifests import INTEGRATION_SPECS, IntegrationField, IntegrationManifest
 from framework.integrations.native_provisioning import (
     NativeIntegrationState,
     get_native_integration_provisioning_service,
 )
 from framework.integrations.probes import run_integration_probe
+from framework.integrations.shared_actions import execute_shared_integration_action
 from framework.logging.enhanced_logger import get_logger
 from framework.registry import tool_registry
 from framework.security.redaction import redact_text
@@ -48,7 +60,16 @@ from framework.services.tenant_external_api_key_service import (
 router = APIRouter(prefix="/integrations", tags=["integrations"])
 logger = get_logger()
 
-IntegrationSource = Literal["tenant", "platform", "default", "managed_secret", "none"]
+IntegrationSource = Literal["tenant", "platform", "default", "managed_secret", "shared", "none"]
+_INTEGRATION_SOURCES: frozenset[str] = frozenset({"tenant", "platform", "default", "managed_secret", "shared", "none"})
+
+
+def _is_custom_integration_id(value: str) -> bool:
+    try:
+        uuid.UUID(value)
+    except (TypeError, ValueError):
+        return False
+    return True
 
 
 def _field_is_secret(field: IntegrationField) -> bool:
@@ -119,11 +140,10 @@ class IntegrationResponse(BaseModel):
     """Full integration view: spec + per-tenant configuration status."""
 
     id: str
+    kind: Literal["first_party", "custom_api"] = "first_party"
     display_name: str
     category: str
     description: str
-    auth_scheme: str
-    credential_mode: str
     docs_url: str | None = None
     auth_scheme: str
     credential_mode: str
@@ -139,6 +159,10 @@ class IntegrationResponse(BaseModel):
     status: str
     last_tested_at: datetime | None = None
     last_test_error: str | None = None
+    base_url: str | None = None
+    auth_header_name: str | None = None
+    operation_count: int = 0
+    revision: int | None = None
 
 
 class IntegrationListResponse(BaseModel):
@@ -155,6 +179,73 @@ class IntegrationInstallResponse(BaseModel):
     message: str
     provisioned_tool_names: list[str]
     provisioned_agent_names: list[str]
+
+
+class CustomApiParameterRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    name: str
+    location: Literal["path", "query"]
+    required: bool
+    schema_: dict[str, Any] = Field(alias="schema")
+
+    def to_service_dict(self) -> dict[str, Any]:
+        return {"name": self.name, "location": self.location, "required": self.required, "schema": self.schema_}
+
+
+class CustomApiOperationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    key: str
+    description: str
+    method: Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
+    path: str
+    parameters: list[CustomApiParameterRequest] = Field(default_factory=list, max_length=100)
+    request_body_schema: dict[str, Any] | None = None
+    request_body_required: bool = False
+
+    def to_service_dict(self) -> dict[str, Any]:
+        return {
+            "key": self.key,
+            "description": self.description,
+            "method": self.method,
+            "path": self.path,
+            "parameters": [parameter.to_service_dict() for parameter in self.parameters],
+            "request_body_schema": self.request_body_schema,
+            "request_body_required": self.request_body_required,
+        }
+
+
+class CustomApiIntegrationCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    slug: str
+    display_name: str
+    description: str
+    base_url: str
+    auth_type: Literal["api_key", "none"]
+    auth_header_name: str | None = None
+    api_key: str | None = None
+    operations: list[CustomApiOperationRequest] = Field(default_factory=list, max_length=100)
+    agent_ids: list[str] = Field(default_factory=list, max_length=100)
+
+
+class CustomApiIntegrationUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    expected_revision: int = Field(ge=1)
+    display_name: str
+    description: str
+    base_url: str
+    auth_header_name: str | None = None
+
+
+class CustomApiOperationsReplaceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    expected_revision: int = Field(ge=1)
+    operations: list[CustomApiOperationRequest] = Field(max_length=100)
+    agent_ids: list[str] = Field(default_factory=list, max_length=100)
 
 
 def _validate_save_integration_payload(payload: Any) -> dict[str, str]:
@@ -242,6 +333,22 @@ def _integration_configured(status: IntegrationStatus) -> bool:
     )
 
 
+def _coerce_integration_source(source: str) -> IntegrationSource:
+    if source in _INTEGRATION_SOURCES:
+        return cast(IntegrationSource, source)
+    return "none"
+
+
+def _integration_availability_state(
+    status: str, *, configured: bool
+) -> Literal["available", "not_configured", "error"]:
+    if configured:
+        return "available"
+    if status == INTEGRATION_STATUS_ERROR:
+        return "error"
+    return "not_configured"
+
+
 def _availability_response(
     *,
     configured: bool,
@@ -253,6 +360,15 @@ def _availability_response(
         state="available" if configured else "not_configured",
         source=source,
         message=message,
+    )
+
+
+def _runtime_availability_response(availability: IntegrationAvailability) -> IntegrationAvailabilityResponse:
+    return IntegrationAvailabilityResponse(
+        configured=availability.configured,
+        state=_integration_availability_state(availability.status, configured=availability.configured),
+        source=_coerce_integration_source(availability.source),
+        message=availability.reason,
     )
 
 
@@ -276,6 +392,7 @@ def _integration_response(
     status: IntegrationStatus,
     *,
     native_state: NativeIntegrationState | None = None,
+    runtime_availability: IntegrationAvailability | None = None,
 ) -> IntegrationResponse:
     spec = INTEGRATION_SPECS[status.integration_id]
     field_specs = [
@@ -313,6 +430,11 @@ def _integration_response(
         )
         provisioning = _native_provisioning_response(native_state)
         integration_status = INTEGRATION_STATUS_CONFIGURED if configured else INTEGRATION_STATUS_UNCONFIGURED
+    elif runtime_availability is not None:
+        configured = runtime_availability.configured
+        source = _coerce_integration_source(runtime_availability.source)
+        availability = _runtime_availability_response(runtime_availability)
+        integration_status = INTEGRATION_STATUS_CONFIGURED if configured else INTEGRATION_STATUS_UNCONFIGURED
     return IntegrationResponse(
         id=status.integration_id,
         display_name=status.display_name,
@@ -337,6 +459,58 @@ def _integration_response(
         status=integration_status,
         last_tested_at=status.last_tested_at,
         last_test_error=status.last_test_error,
+    )
+
+
+def _custom_integration_response(record: CustomApiIntegrationRecord) -> IntegrationResponse:
+    field = IntegrationFieldSpecResponse(
+        id="api_key",
+        label="API key",
+        secret=True,
+        required=True,
+        placeholder=None,
+        help=f"Sent in the {record.auth_header_name} header." if record.auth_header_name else None,
+    )
+    fields = [field] if record.auth_type == "api_key" else []
+    field_status = (
+        [
+            IntegrationFieldStatusResponse(
+                id="api_key",
+                configured=record.configured,
+                last_four=record.last_four,
+                source="tenant" if record.configured else "none",
+            )
+        ]
+        if fields
+        else []
+    )
+    source: IntegrationSource = "tenant" if fields and record.configured else "none"
+    return IntegrationResponse(
+        id=record.id,
+        kind="custom_api",
+        display_name=record.display_name,
+        category="Custom API",
+        description=record.description,
+        auth_scheme=record.auth_type,
+        credential_mode="tenant_api",
+        capabilities=["http_api"],
+        fields=fields,
+        tool_bindings=[
+            IntegrationToolBindingResponse(tool_name=tool_name, agent_name=agent_id)
+            for tool_name, agent_id in record.tool_bindings
+        ],
+        agent_bindings=[],
+        availability=_availability_response(configured=record.configured, source=source),
+        configured=record.configured,
+        source=source,
+        field_status=field_status,
+        status=record.status,
+        last_tested_at=record.last_tested_at,
+        last_test_error=record.last_test_error,
+        base_url=record.base_url,
+        auth_header_name=record.auth_header_name,
+        operation_count=len({binding[0] for binding in record.tool_bindings}),
+        revision=record.revision,
     )
 
 
@@ -375,7 +549,7 @@ async def _native_states_for_statuses(
     native_ids = [
         status.integration_id
         for status in statuses
-        if not INTEGRATION_SPECS[status.integration_id].uses_external_api_keys
+        if _uses_native_provisioning(INTEGRATION_SPECS[status.integration_id])
     ]
     if not native_ids:
         return {}
@@ -400,15 +574,89 @@ async def _safe_native_state(provider_id: str, tenant_id: str) -> NativeIntegrat
         return None
 
 
-async def _invalidate_native_integration_caches(operation: str) -> None:
+def _uses_native_provisioning(spec: IntegrationManifest) -> bool:
+    return spec.credential_mode == "managed_key_pair"
+
+
+def _uses_managed_oauth_installation(spec: IntegrationManifest) -> bool:
+    return spec.credential_mode == "managed_oauth_installation"
+
+
+async def _managed_oauth_availabilities_for_statuses(
+    statuses: list[IntegrationStatus],
+    tenant_id: str,
+) -> dict[str, IntegrationAvailability]:
+    integration_ids = [
+        status.integration_id
+        for status in statuses
+        if _uses_managed_oauth_installation(INTEGRATION_SPECS[status.integration_id])
+    ]
+    if not integration_ids:
+        return {}
+    resolved = await asyncio.gather(
+        *(get_integration_availability(integration_id, tenant_id=tenant_id) for integration_id in integration_ids),
+    )
+    return dict(zip(integration_ids, resolved, strict=True))
+
+
+async def _test_managed_oauth_integration(
+    spec: IntegrationManifest,
+    tenant_id: str,
+) -> IntegrationTestResponse:
+    if spec.provider_id != "slack_agent":
+        raise HTTPException(
+            status_code=400,
+            detail=f"Managed OAuth integration {spec.provider_id!r} does not support connection tests.",
+        )
+
+    from framework.services.slack_integration_service import get_slack_integration_service
+
+    availability = await get_integration_availability(spec.provider_id, tenant_id=tenant_id)
+    if not availability.configured:
+        return IntegrationTestResponse(ok=False, error=availability.reason)
+    if availability.source == "shared":
+        try:
+            await execute_shared_integration_action(
+                provider_id="slack",
+                capability="channels_read",
+                action="slack.conversations.list",
+                payload={},
+                tool_name="test_slack_connection",
+            )
+        except ToolError as exc:
+            return IntegrationTestResponse(ok=False, error=redact_text(exc.message, max_chars=500))
+        return IntegrationTestResponse(ok=True)
+
+    service = get_slack_integration_service()
+    installations = await service.list_installations(tenant_id=tenant_id, include_disabled=False)
+    if not installations:
+        return IntegrationTestResponse(ok=False, error="No enabled Slack workspace installation is available.")
+
+    try:
+        result = await service.test_installation_connection(
+            tenant_id=tenant_id,
+            slack_team_id=str(installations[0].slack_team_id),
+        )
+    except Exception as exc:  # noqa: BLE001 - connection tests return sanitized status instead of raw 500s
+        error = redact_text(str(exc), max_chars=500) or "Slack connection test failed."
+        logger.warning(
+            f"Slack managed OAuth integration test failed for {tenant_id}: {error}",
+            event="integration.test.slack_failed",
+            data={"integration_id": spec.provider_id, "error_type": type(exc).__name__},
+        )
+        return IntegrationTestResponse(ok=False, error=error)
+    return IntegrationTestResponse(ok=result.ok, error=result.error)
+
+
+async def _invalidate_integration_caches(operation: str) -> None:
     try:
         tool_registry.invalidate_tenant_state()
-        await get_agent_registry().invalidate_cache()
+        await invalidate_agent_runtime_cache(operation, registry_factory=get_agent_registry)
     except Exception as exc:
         logger.error(
-            f"Native integration mutation committed but cache invalidation failed after {operation}: "
+            f"Integration mutation committed but cache invalidation failed after {operation}: "
             f"{redact_text(str(exc), max_chars=500)}",
-            event="native_integration.cache_invalidation_failed",
+            event="integration.cache_invalidation_failed",
             data={"operation": operation},
             exc_info=True,
         )
@@ -418,56 +666,140 @@ async def _invalidate_native_integration_caches(operation: str) -> None:
         ) from exc
 
 
-async def _invalidate_native_integration_caches_best_effort(operation: str) -> None:
+async def _invalidate_integration_caches_best_effort(operation: str) -> None:
     try:
-        await _invalidate_native_integration_caches(operation)
+        await _invalidate_integration_caches(operation)
     except HTTPException:
         return
 
 
 @router.get("", response_model=IntegrationListResponse)
 async def list_integrations(
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> IntegrationListResponse:
     """List every integration with its per-tenant configuration status."""
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
-    statuses = await get_tenant_external_api_key_service().list_integration_status(current_user.tenant_name)
+    await set_request_tool_context(current_user=current_user, credentials=credentials)
+    statuses, custom_integrations = await asyncio.gather(
+        get_tenant_external_api_key_service().list_integration_status(current_user.tenant_name),
+        get_custom_api_integration_service().list_integrations(current_user.tenant_name),
+    )
     native_states = await _native_states_for_statuses(statuses, current_user.tenant_name)
+    managed_oauth_availabilities = await _managed_oauth_availabilities_for_statuses(statuses, current_user.tenant_name)
     return IntegrationListResponse(
         integrations=[
-            _integration_response(status, native_state=native_states.get(status.integration_id)) for status in statuses
+            _integration_response(
+                status,
+                native_state=native_states.get(status.integration_id),
+                runtime_availability=managed_oauth_availabilities.get(status.integration_id),
+            )
+            for status in statuses
         ]
+        + [_custom_integration_response(record) for record in custom_integrations]
     )
+
+
+@router.post("", response_model=IntegrationResponse, status_code=201)
+async def create_custom_api_integration(
+    payload: CustomApiIntegrationCreateRequest,
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+) -> IntegrationResponse:
+    """Create a tenant API definition and project its reviewed operations into tools."""
+    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+    try:
+        record = await get_custom_api_integration_service().create_integration(
+            tenant_id=current_user.tenant_name,
+            slug=payload.slug,
+            display_name=payload.display_name,
+            description=payload.description,
+            base_url=payload.base_url,
+            auth_type=payload.auth_type,
+            auth_header_name=payload.auth_header_name,
+            api_key=payload.api_key,
+            operations=[operation.to_service_dict() for operation in payload.operations],
+            agent_ids=payload.agent_ids,
+            user_id=current_user.user_id,
+        )
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=redact_text(str(exc))) from exc
+    except IntegrityError as exc:
+        if sqlstate(exc) != PG_UNIQUE_VIOLATION:
+            raise
+        raise HTTPException(
+            status_code=409,
+            detail="A custom API integration with this slug or generated tool name already exists.",
+        ) from exc
+    await _invalidate_integration_caches("custom API integration create")
+    return _custom_integration_response(record)
 
 
 @router.get("/{integration_id}", response_model=IntegrationResponse)
 async def get_integration(
     integration_id: str = Path(..., min_length=1, max_length=64),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> IntegrationResponse:
     """Return a single integration with its per-tenant configuration status."""
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+    await set_request_tool_context(current_user=current_user, credentials=credentials)
+    if integration_id not in INTEGRATION_SPECS:
+        if not _is_custom_integration_id(integration_id):
+            raise HTTPException(status_code=404, detail=f"Unknown integration id {integration_id!r}.")
+        custom = await get_custom_api_integration_service().get_integration(current_user.tenant_name, integration_id)
+        if custom is None:
+            raise HTTPException(status_code=404, detail=f"Unknown integration id {integration_id!r}.")
+        return _custom_integration_response(custom)
     status = await _integration_status_or_404(current_user.tenant_name, integration_id)
     native_state = None
-    if not INTEGRATION_SPECS[integration_id].uses_external_api_keys:
+    runtime_availability = None
+    spec = INTEGRATION_SPECS[integration_id]
+    if _uses_native_provisioning(spec):
         native_state = await _safe_native_state(integration_id, current_user.tenant_name)
-    return _integration_response(status, native_state=native_state)
+    elif _uses_managed_oauth_installation(spec):
+        runtime_availability = await get_integration_availability(integration_id, tenant_id=current_user.tenant_name)
+    return _integration_response(status, native_state=native_state, runtime_availability=runtime_availability)
 
 
 @router.put("/{integration_id}", response_model=IntegrationResponse)
 async def save_integration(
     request: Request,
     integration_id: str = Path(..., min_length=1, max_length=64),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> IntegrationResponse:
     """Replace an integration's credentials (full set of required fields)."""
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
-    spec = _require_external_api_key_integration(integration_id)
     try:
         payload = await request.json()
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="Request body must be valid JSON.") from exc
     credentials = _validate_save_integration_payload(payload)
+
+    if integration_id not in INTEGRATION_SPECS:
+        if not _is_custom_integration_id(integration_id):
+            raise HTTPException(status_code=404, detail=f"Unknown integration id {integration_id!r}.")
+        if set(credentials) != {"api_key"}:
+            raise HTTPException(status_code=400, detail="Custom API credentials must contain exactly api_key.")
+        try:
+            saved = await get_custom_api_integration_service().save_api_key(
+                tenant_id=current_user.tenant_name,
+                integration_id=integration_id,
+                api_key=credentials["api_key"],
+                user_id=current_user.user_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=redact_text(str(exc))) from exc
+        if not saved:
+            raise HTTPException(status_code=404, detail=f"Unknown integration id {integration_id!r}.")
+        await invalidate_agent_runtime_cache(
+            "custom API credential save", registry_factory=get_agent_registry, raise_on_failure=False
+        )
+        custom = await get_custom_api_integration_service().get_integration(current_user.tenant_name, integration_id)
+        if custom is None:
+            raise HTTPException(status_code=404, detail=f"Unknown integration id {integration_id!r}.")
+        return _custom_integration_response(custom)
+
+    spec = _require_external_api_key_integration(integration_id)
 
     valid_field_ids = {field.field_id for field in spec.fields}
     unknown = sorted(set(credentials) - valid_field_ids)
@@ -507,19 +839,25 @@ async def save_integration(
             tenant_id=current_user.tenant_name,
             integration_id=integration_id,
             credentials=credentials,
-            user_id=current_user.auth0_user_id,
+            user_id=current_user.user_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=redact_text(str(exc))) from exc
 
+    await invalidate_agent_runtime_cache(
+        "integration credential save",
+        registry_factory=get_agent_registry,
+        raise_on_failure=False,
+    )
     status = await _integration_status_or_404(current_user.tenant_name, integration_id)
     return _integration_response(status)
 
 
 @router.post("/{integration_id}/test", response_model=IntegrationTestResponse)
 async def test_integration(
-    integration_id: str = Path(..., min_length=1, max_length=64),
-    current_user: Auth0User = Depends(get_current_principal),
+    integration_id: Annotated[str, Path(min_length=1, max_length=64)],
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    authorization: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
 ) -> IntegrationTestResponse:
     """Run a real live-connection probe against the integration's provider.
 
@@ -531,14 +869,28 @@ async def test_integration(
     directly. The probe result is persisted on the active integration row.
     """
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+    set_resolved_request_tool_context(
+        current_user=current_user,
+        credentials=authorization,
+        is_tenant_admin=True,
+    )
+    if integration_id not in INTEGRATION_SPECS:
+        if not _is_custom_integration_id(integration_id):
+            raise HTTPException(status_code=404, detail=f"Unknown integration id {integration_id!r}.")
+        custom = await get_custom_api_integration_service().get_integration(current_user.tenant_name, integration_id)
+        if custom is None:
+            raise HTTPException(status_code=404, detail=f"Unknown integration id {integration_id!r}.")
+        raise HTTPException(status_code=400, detail="Custom API operations are tested by running an assigned tool.")
     spec = _require_known_integration(integration_id)
     tenant_id = current_user.tenant_name
-    if not spec.uses_external_api_keys:
+    if _uses_native_provisioning(spec):
         try:
             result = await get_native_integration_provisioning_service().test_connection(integration_id, tenant_id)
             return IntegrationTestResponse(ok=result.ok, error=result.error)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if _uses_managed_oauth_installation(spec):
+        return await _test_managed_oauth_integration(spec, tenant_id)
 
     ok = True
     error: str | None = None
@@ -618,7 +970,7 @@ async def test_integration(
 @router.post("/{integration_id}/install", response_model=IntegrationInstallResponse)
 async def install_integration(
     integration_id: str = Path(..., min_length=1, max_length=64),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> IntegrationInstallResponse:
     """Install a native manifest-backed integration by converging existing code capabilities."""
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
@@ -628,12 +980,17 @@ async def install_integration(
             status_code=400,
             detail=f"Integration {integration_id!r} is configured by saving credentials, not catalog install.",
         )
+    if not _uses_native_provisioning(spec):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Integration {integration_id!r} is managed through its dedicated OAuth endpoints.",
+        )
     try:
         result = await get_native_integration_provisioning_service().install(integration_id, current_user.tenant_name)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:  # noqa: BLE001 - native install failures must not expose raw backend details
-        await _invalidate_native_integration_caches_best_effort("failed native integration install")
+        await _invalidate_integration_caches_best_effort("failed native integration install")
         logger.error(
             f"Native integration install failed for {current_user.tenant_name}/{integration_id}: "
             f"{redact_text(str(exc), max_chars=500)}",
@@ -641,7 +998,7 @@ async def install_integration(
             data={"integration_id": integration_id, "error_type": type(exc).__name__},
         )
         raise HTTPException(status_code=500, detail="Native integration install failed.") from exc
-    await _invalidate_native_integration_caches("native integration install")
+    await _invalidate_integration_caches("native integration install")
     status = await _integration_status_or_404(current_user.tenant_name, integration_id)
     integration = _integration_response(status, native_state=result.state)
     provisioned_binding_count = len(result.provisioned_tool_names) + len(result.provisioned_agent_names)
@@ -662,20 +1019,105 @@ async def install_integration(
     )
 
 
+@router.patch("/{integration_id}", response_model=IntegrationResponse)
+async def update_custom_api_integration(
+    payload: CustomApiIntegrationUpdateRequest,
+    integration_id: str = Path(..., min_length=1, max_length=64),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+) -> IntegrationResponse:
+    """Update mutable custom API metadata with optimistic concurrency."""
+    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+    if integration_id in INTEGRATION_SPECS:
+        raise HTTPException(status_code=400, detail="First-party integration definitions are code-managed.")
+    if not _is_custom_integration_id(integration_id):
+        raise HTTPException(status_code=404, detail=f"Unknown integration id {integration_id!r}.")
+    try:
+        record = await get_custom_api_integration_service().update_integration(
+            tenant_id=current_user.tenant_name,
+            integration_id=integration_id,
+            expected_revision=payload.expected_revision,
+            display_name=payload.display_name,
+            description=payload.description,
+            base_url=payload.base_url,
+            auth_header_name=payload.auth_header_name,
+            user_id=current_user.user_id,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=400, detail=redact_text(str(exc))) from exc
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"Unknown integration id {integration_id!r}.")
+    await _invalidate_integration_caches("custom API integration update")
+    return _custom_integration_response(record)
+
+
+@router.put("/{integration_id}/operations", response_model=IntegrationResponse)
+async def replace_custom_api_operations(
+    payload: CustomApiOperationsReplaceRequest,
+    integration_id: str = Path(..., min_length=1, max_length=64),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+) -> IntegrationResponse:
+    """Atomically replace reviewed operations while preserving stable tool rows."""
+    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+    if integration_id in INTEGRATION_SPECS:
+        raise HTTPException(status_code=400, detail="First-party integration operations are code-managed.")
+    if not _is_custom_integration_id(integration_id):
+        raise HTTPException(status_code=404, detail=f"Unknown integration id {integration_id!r}.")
+    try:
+        record = await get_custom_api_integration_service().replace_operations(
+            tenant_id=current_user.tenant_name,
+            integration_id=integration_id,
+            expected_revision=payload.expected_revision,
+            operations=[operation.to_service_dict() for operation in payload.operations],
+            agent_ids=payload.agent_ids,
+            user_id=current_user.user_id,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=400, detail=redact_text(str(exc))) from exc
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"Unknown integration id {integration_id!r}.")
+    await _invalidate_integration_caches("custom API operations replace")
+    return _custom_integration_response(record)
+
+
 @router.delete("/{integration_id}", response_model=SuccessResponse)
 async def delete_integration(
     integration_id: str = Path(..., min_length=1, max_length=64),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> SuccessResponse:
     """Soft-delete a tenant integration's stored credentials."""
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+    if integration_id not in INTEGRATION_SPECS:
+        if not _is_custom_integration_id(integration_id):
+            raise HTTPException(status_code=404, detail=f"Unknown integration id {integration_id!r}.")
+        try:
+            deleted = await get_custom_api_integration_service().delete_integration(
+                tenant_id=current_user.tenant_name,
+                integration_id=integration_id,
+                user_id=current_user.user_id,
+            )
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not deleted:
+            raise HTTPException(status_code=404, detail=f"Unknown integration id {integration_id!r}.")
+        await _invalidate_integration_caches("custom API integration delete")
+        return SuccessResponse(success=True)
     _require_external_api_key_integration(integration_id)
     try:
-        await get_tenant_external_api_key_service().delete_integration(
+        deleted = await get_tenant_external_api_key_service().delete_integration(
             tenant_id=current_user.tenant_name,
             integration_id=integration_id,
-            user_id=current_user.auth0_user_id,
+            user_id=current_user.user_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if deleted:
+        await invalidate_agent_runtime_cache(
+            "integration credential delete",
+            registry_factory=get_agent_registry,
+            raise_on_failure=False,
+        )
     return SuccessResponse(success=True)

@@ -8,6 +8,7 @@ import pytest
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
 from framework.models.agent_models import AgentConfig
+from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 from framework.services.tool_service import ToolData, tool_runtime_from_data
 from framework.tools.tool import Tool
 
@@ -76,6 +77,28 @@ def test_register_agent_implementations_uses_decorator_names():
             AgentFactory.register_implementation(name, impl)
 
 
+def test_worker_bootstrap_loads_customer_modules_before_tenant_convergence():
+    original_implementations = AgentFactory.list_implementations()
+
+    def register_core_agent() -> None:
+        AgentFactory.register_implementation("FactoryGateAgent", FactoryGateAgent)
+
+    try:
+        AgentFactory.clear_registrations()
+        with (
+            patch("agents.register_agent_implementations", side_effect=register_core_agent),
+            patch("framework.extensions.load_configured_extensions") as load_configured_extensions,
+        ):
+            AgentFactory.ensure_implementations_registered()
+
+        load_configured_extensions.assert_called_once_with()
+        assert AgentFactory.list_implementations()["FactoryGateAgent"] is FactoryGateAgent
+    finally:
+        AgentFactory.clear_registrations()
+        for name, impl in original_implementations.items():
+            AgentFactory.register_implementation(name, impl)
+
+
 def test_register_agent_implementations_orders_root_agents_first_then_alphabetical():
     """Discovery must register root ``Agent`` classes ahead of any ``SubAgent``
     subclass, then keep each group in alphabetical order.
@@ -102,9 +125,7 @@ def test_register_agent_implementations_orders_root_agents_first_then_alphabetic
 
         assert root_agent_names, "register_agent_implementations registered no root Agent classes"
         assert root_agent_names[0] == "MainAgent"
-        assert root_agent_names == sorted(root_agent_names), (
-            f"root agents not in alphabetical order: {root_agent_names}"
-        )
+        assert root_agent_names[1:] == sorted(root_agent_names[1:]), f"root agents not ordered: {root_agent_names}"
         assert sub_agent_names == sorted(sub_agent_names), f"sub-agents not in alphabetical order: {sub_agent_names}"
         assert registered_names == root_agent_names + sub_agent_names, (
             f"root agents and sub-agents interleaved: {registered_names}"
@@ -116,16 +137,14 @@ def test_register_agent_implementations_orders_root_agents_first_then_alphabetic
 
 
 @pytest.mark.asyncio
-async def test_create_from_db_filters_disabled_capability_tools(monkeypatch: pytest.MonkeyPatch):
-    """DB-scoped tool loading must not re-add capability tools disabled by config."""
+async def test_create_from_db_keeps_disabled_capability_out_of_tool_manager(monkeypatch: pytest.MonkeyPatch):
+    """A disabled internal capability must never enter the model-callable tool manager."""
 
-    reflection_tool = Tool(name="reflection", description="Reflect on work", func=lambda: None)
     normal_tool = Tool(name="normal_tool", description="Normal tool", func=lambda: None)
     agent_data = AgentConfig(
         id="agent_123",
         name="FactoryGateAgent",
         is_system_agent=True,
-        enable_planning=False,
         enable_reflection=False,
     )
     mock_db = SimpleNamespace(get_agent=AsyncMock(return_value=agent_data))
@@ -140,17 +159,28 @@ async def test_create_from_db_filters_disabled_capability_tools(monkeypatch: pyt
             AsyncMock(return_value=mock_db),
         )
         monkeypatch.setattr(
-            "framework.agents.agent.tool_registry.get_capability_tools",
-            lambda: {"reflection": reflection_tool},
+            "framework.agents.agent_factory.get_active_agent_tool_assignments",
+            AsyncMock(
+                return_value={
+                    "agent_123": ActiveAgentToolAssignments(
+                        agent_id="agent_123",
+                        agent_name="FactoryGateAgent",
+                        tool_fingerprints=(("normal_tool", ""),),
+                    )
+                }
+            ),
         )
-        monkeypatch.setattr("framework.agents.agent.tool_registry.get_code_tools_for_agent", lambda _agent_name: [])
         monkeypatch.setattr(
-            "framework.agents.agent_factory.tool_registry.get_effective_tools_for_agent",
-            AsyncMock(return_value=[reflection_tool, normal_tool]),
+            "framework.agents.agent_factory.AgentFactory._resolve_assignment_tools",
+            AsyncMock(return_value=[normal_tool]),
         )
         monkeypatch.setattr(
             "framework.agents.agent_factory.AgentFactory.ensure_implementations_registered",
             lambda: None,
+        )
+        monkeypatch.setattr(
+            "framework.agents.agent_factory.AgentFactory._load_tool_catalog_approval_defaults",
+            AsyncMock(return_value=None),
         )
         monkeypatch.setattr(
             "framework.agents.agent_factory.AgentFactory._load_tool_config_overrides",
@@ -169,6 +199,7 @@ async def test_create_from_db_filters_disabled_capability_tools(monkeypatch: pyt
 
         assert agent.tool_manager.get_tool("normal_tool") is normal_tool
         assert agent.tool_manager.get_tool("reflection") is None
+        assert agent.get_capabilities()["reflection"] is False
     finally:
         AgentFactory.clear_registrations()
         for name, impl in original_implementations.items():
@@ -176,18 +207,16 @@ async def test_create_from_db_filters_disabled_capability_tools(monkeypatch: pyt
 
 
 @pytest.mark.asyncio
-async def test_create_from_db_preserves_enabled_capability_tools_without_tenant_assignment(
+async def test_create_from_db_keeps_enabled_capability_internal_without_tenant_assignment(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """Capability flags, not tenant tool assignments, gate built-in capability tools."""
+    """An enabled capability remains flag-visible but never becomes an LLM tool."""
 
-    reflection_tool = Tool(name="reflection", description="Reflect on work", func=lambda: None)
     normal_tool = Tool(name="normal_tool", description="Normal tool", func=lambda: None)
     agent_data = AgentConfig(
         id="agent_123",
         name="FactoryGateAgent",
         is_system_agent=True,
-        enable_planning=False,
         enable_reflection=True,
     )
     mock_db = SimpleNamespace(get_agent=AsyncMock(return_value=agent_data))
@@ -202,17 +231,28 @@ async def test_create_from_db_preserves_enabled_capability_tools_without_tenant_
             AsyncMock(return_value=mock_db),
         )
         monkeypatch.setattr(
-            "framework.agents.agent.tool_registry.get_capability_tools",
-            lambda: {"reflection": reflection_tool},
+            "framework.agents.agent_factory.get_active_agent_tool_assignments",
+            AsyncMock(
+                return_value={
+                    "agent_123": ActiveAgentToolAssignments(
+                        agent_id="agent_123",
+                        agent_name="FactoryGateAgent",
+                        tool_fingerprints=(("normal_tool", ""),),
+                    )
+                }
+            ),
         )
-        monkeypatch.setattr("framework.agents.agent.tool_registry.get_code_tools_for_agent", lambda _agent_name: [])
         monkeypatch.setattr(
-            "framework.agents.agent_factory.tool_registry.get_effective_tools_for_agent",
+            "framework.agents.agent_factory.AgentFactory._resolve_assignment_tools",
             AsyncMock(return_value=[normal_tool]),
         )
         monkeypatch.setattr(
             "framework.agents.agent_factory.AgentFactory.ensure_implementations_registered",
             lambda: None,
+        )
+        monkeypatch.setattr(
+            "framework.agents.agent_factory.AgentFactory._load_tool_catalog_approval_defaults",
+            AsyncMock(return_value=None),
         )
         monkeypatch.setattr(
             "framework.agents.agent_factory.AgentFactory._load_tool_config_overrides",
@@ -230,7 +270,8 @@ async def test_create_from_db_preserves_enabled_capability_tools_without_tenant_
         agent = await AgentFactory.create_from_db("agent_123")
 
         assert agent.tool_manager.get_tool("normal_tool") is normal_tool
-        assert agent.tool_manager.get_tool("reflection") is reflection_tool
+        assert agent.tool_manager.get_tool("reflection") is None
+        assert agent.get_capabilities()["reflection"] is True
     finally:
         AgentFactory.clear_registrations()
         for name, impl in original_implementations.items():
@@ -248,6 +289,7 @@ async def test_load_tool_config_overrides_disables_tools_with_malformed_policy()
                 "approval_calc": {"require_approval": False},
                 "unsafe_tool": {"require_approval": "maybe"},
                 "string_timeout": {"require_approval": True, "approval_timeout": "120"},
+                "short_timeout": {"require_approval": True, "approval_timeout": 1},
                 "bad_shape": ["require_approval", True],
             }
         )
@@ -258,13 +300,18 @@ async def test_load_tool_config_overrides_disables_tools_with_malformed_policy()
     assert tool_manager.overrides["send_email"].enabled is True
     assert tool_manager.overrides["send_email"].timeout_seconds == 120
     assert tool_manager.overrides["approval_calc"] is None
-    assert set(tool_manager.removed) == {"unsafe_tool", "string_timeout", "bad_shape"}
+    assert set(tool_manager.removed) == {"unsafe_tool", "string_timeout", "short_timeout", "bad_shape"}
 
 
 @pytest.mark.asyncio
 async def test_catalog_approval_defaults_load_before_assignment_overrides():
     tool_manager = _ApprovalToolManager()
-    tool_manager.tools = {"send_email": object(), "approval_calc": object()}
+    tool_manager.tools = {
+        "send_email": object(),
+        "approval_calc": object(),
+        "short_timeout": object(),
+        "bad_shape": object(),
+    }
     agent = SimpleNamespace(tool_manager=tool_manager)
 
     class FakeRows:
@@ -279,6 +326,11 @@ async def test_catalog_approval_defaults_load_before_assignment_overrides():
                     name="approval_calc",
                     configuration={"require_approval": True, "approval_timeout": 90},
                 ),
+                SimpleNamespace(
+                    name="short_timeout",
+                    configuration={"require_approval": True, "approval_timeout": 1},
+                ),
+                SimpleNamespace(name="bad_shape", configuration=[]),
             ]
 
     class FakeSession:
@@ -305,6 +357,7 @@ async def test_catalog_approval_defaults_load_before_assignment_overrides():
     assert tool_manager.overrides["send_email"].timeout_seconds == 120
     assert tool_manager.overrides["approval_calc"].enabled is True
     assert tool_manager.overrides["approval_calc"].timeout_seconds == 90
+    assert tool_manager.removed == ["short_timeout", "bad_shape"]
 
     await AgentFactory._load_tool_config_overrides(FakeDB(), agent, "agent_123")  # type: ignore[arg-type]
 
@@ -313,13 +366,46 @@ async def test_catalog_approval_defaults_load_before_assignment_overrides():
     assert tool_manager.overrides["approval_calc"] is None
 
 
+def test_apply_metadata_approval_config_rejects_falsey_non_object_metadata():
+    agent = SimpleNamespace(approval_config=None)
+
+    with pytest.raises(ValueError, match="agents.metadata must be an object or null"):
+        AgentFactory._apply_metadata_approval_config(SimpleNamespace(metadata=[]), agent)  # type: ignore[arg-type]
+
+
 @pytest.mark.asyncio
-async def test_load_tool_config_overrides_does_not_block_agent_creation_on_db_failure():
+async def test_load_tool_config_overrides_fails_closed_on_db_failure():
     tool_manager = _ApprovalToolManager()
     agent = SimpleNamespace(tool_manager=tool_manager)
     mock_db = SimpleNamespace(get_agent_tool_configs=AsyncMock(side_effect=RuntimeError("db unavailable")))
 
-    await AgentFactory._load_tool_config_overrides(mock_db, agent, "agent_123")  # type: ignore[arg-type]
+    with pytest.raises(RuntimeError, match="hydrate assigned tool policy"):
+        await AgentFactory._load_tool_config_overrides(mock_db, agent, "agent_123")  # type: ignore[arg-type]
+
+    assert tool_manager.overrides == {}
+    assert tool_manager.removed == []
+
+
+@pytest.mark.asyncio
+async def test_load_tool_catalog_approval_defaults_fails_closed_on_db_failure():
+    tool_manager = _ApprovalToolManager()
+    tool_manager.tools = {"send_email": object()}
+    agent = SimpleNamespace(tool_manager=tool_manager)
+
+    class FailingSession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def execute(self, *_args, **_kwargs):
+            raise RuntimeError("db unavailable")
+
+    mock_db = SimpleNamespace(async_session_factory=FailingSession)
+
+    with pytest.raises(RuntimeError, match="hydrate tool catalog approval policy"):
+        await AgentFactory._load_tool_catalog_approval_defaults(mock_db, agent, "agent_123")  # type: ignore[arg-type]
 
     assert tool_manager.overrides == {}
     assert tool_manager.removed == []
@@ -351,19 +437,18 @@ async def test_create_from_db_registers_new_customer_tool_from_tenant_registry(m
                     "required": ["value"],
                 },
             },
-            tool_type="customer_toolkit",
-            metadata={"origin": "customer_toolkit", "toolkit_id": "acme_tools", "version": 1},
+            source="toolkit",
+            metadata={"module_name": "acme_tools", "version": 1},
         )
     )
     agent_data = AgentConfig(
         id="agent_123",
         name="FactoryGateAgent",
         is_system_agent=True,
-        enable_planning=False,
         enable_reflection=False,
     )
     mock_db = SimpleNamespace(get_agent=AsyncMock(return_value=agent_data))
-    scoped_lookup = AsyncMock(return_value=[customer_tool])
+    assignment_resolver = AsyncMock(return_value=[customer_tool])
     original_implementations = AgentFactory.list_implementations()
 
     try:
@@ -374,15 +459,29 @@ async def test_create_from_db_registers_new_customer_tool_from_tenant_registry(m
             "framework.agents.agent_factory.get_database",
             AsyncMock(return_value=mock_db),
         )
-        monkeypatch.setattr("framework.agents.agent.tool_registry.get_capability_tools", lambda: {})
-        monkeypatch.setattr("framework.agents.agent.tool_registry.get_code_tools_for_agent", lambda _agent_name: [])
         monkeypatch.setattr(
-            "framework.agents.agent_factory.tool_registry.get_effective_tools_for_agent",
-            scoped_lookup,
+            "framework.agents.agent_factory.get_active_agent_tool_assignments",
+            AsyncMock(
+                return_value={
+                    "agent_123": ActiveAgentToolAssignments(
+                        agent_id="agent_123",
+                        agent_name="FactoryGateAgent",
+                        tool_fingerprints=(("customer_lookup", ""),),
+                    )
+                }
+            ),
+        )
+        monkeypatch.setattr(
+            "framework.agents.agent_factory.AgentFactory._resolve_assignment_tools",
+            assignment_resolver,
         )
         monkeypatch.setattr(
             "framework.agents.agent_factory.AgentFactory.ensure_implementations_registered",
             lambda: None,
+        )
+        monkeypatch.setattr(
+            "framework.agents.agent_factory.AgentFactory._load_tool_catalog_approval_defaults",
+            AsyncMock(return_value=None),
         )
         monkeypatch.setattr(
             "framework.agents.agent_factory.AgentFactory._load_tool_config_overrides",
@@ -399,7 +498,8 @@ async def test_create_from_db_registers_new_customer_tool_from_tenant_registry(m
 
         agent = await AgentFactory.create_from_db("agent_123")
 
-        scoped_lookup.assert_awaited_once_with("FactoryGateAgent")
+        assignment_resolver.assert_awaited_once()
+        assert assignment_resolver.await_args.args[1] == ["customer_lookup"]
         assert agent.tool_manager.get_tool("customer_lookup") is customer_tool
         assert customer_tool.secure_execution is True
         assert customer_tool.sandbox_mode == "deno"

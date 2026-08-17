@@ -7,26 +7,24 @@ Server-side IP geolocation is intentionally not used because it resolves the
 backend egress IP, not the end user's device location.
 """
 
-from typing import Annotated, Any, Literal
+from collections.abc import Mapping
+from typing import Annotated, Any
 
 import httpx
 from pydantic import Field
 
-from framework import tool
+from framework import ToolRuntimeContext, tool
 from framework.exceptions import ToolError
-from framework.execution.runtime_context import RuntimeContext
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import LocationResult
 
 logger = get_logger()
 
-LocationMethod = Literal["auto", "manual"]
 Latitude = Annotated[float | None, Field(ge=-90, le=90)]
 Longitude = Annotated[float | None, Field(ge=-180, le=180)]
 
 
 @tool(
-    agent=["MainAgent"],
     label="Get User Location",
     icon="map_pin",
     icon_color="green",
@@ -35,10 +33,10 @@ Longitude = Annotated[float | None, Field(ge=-180, le=180)]
     description="Resolve a user location from browser/client-provided coordinates",
 )
 async def get_user_location(
-    method: LocationMethod = "auto",
     latitude: Latitude = None,  # For manual location setting
     longitude: Longitude = None,  # For manual location setting
-    **_kwargs,  # Framework-injected context
+    *,
+    runtime: ToolRuntimeContext,
 ) -> LocationResult:
     """
     Resolve the user's current location from explicit coordinates.
@@ -51,10 +49,9 @@ async def get_user_location(
     IPs, so reporting that as the user's location would be misleading.
 
     Args:
-        method (str): Detection method - "auto" or "manual".
         latitude (float, optional): Manual latitude for precise location
         longitude (float, optional): Manual longitude for precise location
-        **kwargs: Framework-injected context parameters
+        runtime: Framework-injected tool runtime context.
 
     Returns:
         LocationResult: Structured location data with coordinates, address, and metadata
@@ -62,18 +59,10 @@ async def get_user_location(
     Raises:
         Exception: If location detection fails
     """
-
-    logger.info(f"Starting location detection with method: {method}")
+    logger.info("Starting location detection")
 
     try:
-        if method not in {"auto", "manual"}:
-            raise ToolError(
-                "method must be 'auto' or 'manual'. Server-side IP geolocation is disabled.",
-                tool_name="get_user_location",
-                error_type="INVALID_LOCATION_METHOD",
-                is_retryable=False,
-            )
-        if method == "manual" or latitude is not None or longitude is not None:
+        if latitude is not None or longitude is not None:
             if latitude is None or longitude is None:
                 raise ToolError(
                     "Both latitude and longitude are required to resolve a user location.",
@@ -101,7 +90,7 @@ async def get_user_location(
                 map_url=f"https://www.openstreetmap.org/?mlat={latitude}&mlon={longitude}&zoom=12",
             )
 
-        browser_location = _extract_browser_location(_kwargs)
+        browser_location = _extract_browser_location(runtime)
         if browser_location is not None:
             latitude, longitude, metadata = browser_location
 
@@ -184,7 +173,7 @@ def _validate_coordinates(latitude: Any, longitude: Any) -> tuple[float, float]:
     return latitude, longitude
 
 
-def _extract_browser_location(kwargs: dict[str, Any]) -> tuple[float, float, dict[str, Any]] | None:
+def _extract_browser_location(runtime: ToolRuntimeContext) -> tuple[float, float, dict[str, Any]] | None:
     """Read the browser_location normalized by request_preparation.
 
     ``request_preparation._extract_browser_location_context`` is the single
@@ -193,11 +182,8 @@ def _extract_browser_location(kwargs: dict[str, Any]) -> tuple[float, float, dic
     ``RuntimeContext.browser_location`` with canonical keys
     ``latitude`` / ``longitude`` / ``accuracy_meters``.
     """
-    request_context = kwargs.get("request_context")
-    if not isinstance(request_context, RuntimeContext):
-        return None
-    candidate = request_context.browser_location
-    if not isinstance(candidate, dict):
+    candidate = runtime.client.browser_location
+    if not isinstance(candidate, Mapping):
         return None
 
     has_latitude = "latitude" in candidate
@@ -212,7 +198,7 @@ def _extract_browser_location(kwargs: dict[str, Any]) -> tuple[float, float, dic
             is_retryable=False,
         )
     latitude, longitude = _validate_coordinates(candidate["latitude"], candidate["longitude"])
-    return latitude, longitude, candidate
+    return latitude, longitude, dict(candidate)
 
 
 def _coerce_optional_accuracy(metadata: dict[str, Any]) -> float | None:

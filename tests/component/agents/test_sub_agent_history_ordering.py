@@ -26,13 +26,15 @@ from framework.agents.message_seq import SEQ_KEY, strip_seq_keys
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.batch.processor import process_sub_agent_job
-from framework.context.tool_context import clear_context, set_full_context
+from framework.context.tool_context import clear_context
 from framework.database.base import ConversationPartData
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.services import ServiceRegistry
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.kwargs_utils import build_call_id
+from tests.fixtures.batch_jobs import make_batch_job_ownership
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.utils.agent_dispatch import execute_agent_sub_agent
 
 pytestmark = [
@@ -222,10 +224,10 @@ class TestInitialSeqPropagation:
     @pytest.fixture
     def _background_execution_context(self, monkeypatch):
         monkeypatch.setenv("INTERNAL_API_TOKEN", "test-internal-token")
-        set_full_context(
+        set_full_context_fixture(
             bearer_token="foreground-token-not-persisted",
             tenant_id="tenant_component",
-            user_id="auth0|component-user",
+            user_id=canonical_test_user_id("auth0|component-user"),
             agent_id="agent_component",
         )
         yield
@@ -259,6 +261,7 @@ class TestInitialSeqPropagation:
             conversation_id="conv_seq",
             message_id="m1",
             conversation_history=[],
+            persist_trace_phases=True,
         )
         # Advance the parent's seq to a non-zero value
         for _ in range(50):
@@ -285,11 +288,13 @@ class TestInitialSeqPropagation:
 
         class SeqCapturingSub(SubAgent):
             captured_initial_seq: int | None = None
+            captured_persist_trace_phases: bool | None = None
             captured_kwargs: dict[str, object] = {}
 
             async def _do(self, _input, context, **kwargs):
                 setup_order.append("sub_agent")
                 SeqCapturingSub.captured_initial_seq = context.initial_seq
+                SeqCapturingSub.captured_persist_trace_phases = context.persist_trace_phases
                 SeqCapturingSub.captured_kwargs = kwargs
                 yield Event.delta(
                     call_id=context.call_id,
@@ -310,6 +315,7 @@ class TestInitialSeqPropagation:
             conversation_id="conv_tool_executor_blocking",
             message_id="m1",
             conversation_history=_prior_history_with_sub_agent_segment("CaptureSubBlocking"),
+            persist_trace_phases=True,
         )
         for _ in range(40):
             context.next_seq()
@@ -330,22 +336,38 @@ class TestInitialSeqPropagation:
                 },
             }
         ]
-        get_history = AsyncMock(return_value=[])
+        dispatch_setup_timeline: list[str] = []
+
+        get_history_kwargs: dict[str, object] = {}
+
+        async def _get_history(**kwargs):
+            get_history_kwargs.update(kwargs)
+            dispatch_setup_timeline.append("history_start")
+            await asyncio.sleep(0)
+            dispatch_setup_timeline.append("history_end")
+            return []
 
         async def _start_execution_part(**_kwargs):
             await asyncio.sleep(0.01)
+            dispatch_setup_timeline.append("start_write")
             setup_order.append("start")
 
         async def _record_delegated_query(**_kwargs):
+            dispatch_setup_timeline.append("delegated_write")
             setup_order.append("delegated")
 
         reserved_block_start = 100_000
-        reserve_block = AsyncMock(return_value=reserved_block_start)
+
+        async def _reserve_block(_conversation_id):
+            dispatch_setup_timeline.append("reserve_start")
+            await asyncio.sleep(0.01)
+            dispatch_setup_timeline.append("reserve_end")
+            return reserved_block_start
 
         with (
             patch(
                 "framework.agents.tool_executor.get_sub_agent_scoped_history_cached",
-                get_history,
+                _get_history,
             ),
             patch(
                 "framework.agents.tool_executor.ExecutionService.start_execution_part",
@@ -362,7 +384,7 @@ class TestInitialSeqPropagation:
             ),
             patch(
                 "framework.services.conversation_service.ConversationService.reserve_conversation_part_seq_block",
-                reserve_block,
+                _reserve_block,
             ),
         ):
             async for _ in executor.execute(
@@ -383,12 +405,17 @@ class TestInitialSeqPropagation:
         # used for the delegated query, and the child runs from block_start + 1
         # so its first part sorts after the delegated query and inside the block.
         assert SeqCapturingSub.captured_initial_seq == reserved_block_start + 1
-        assert get_history.await_args.kwargs["before_seq"] == parent_seq_before
+        assert SeqCapturingSub.captured_persist_trace_phases is True
+        assert get_history_kwargs["before_seq"] == parent_seq_before
+        assert dispatch_setup_timeline.index("history_start") < dispatch_setup_timeline.index("reserve_end")
+        assert dispatch_setup_timeline.index("reserve_start") < dispatch_setup_timeline.index("history_end")
+        assert dispatch_setup_timeline.index("history_end") < dispatch_setup_timeline.index("delegated_write")
+        assert dispatch_setup_timeline.index("reserve_end") < dispatch_setup_timeline.index("delegated_write")
         assert SeqCapturingSub.captured_kwargs.get("max_tokens") == 321
         assert SeqCapturingSub.captured_kwargs.get("top_p") == 0.55
         assert SeqCapturingSub.captured_kwargs.get("frequency_penalty") == -0.25
         assert SeqCapturingSub.captured_kwargs.get("presence_penalty") == 0.75
-        assert SeqCapturingSub.captured_kwargs.get("reasoning_effort") == "high"
+        assert SeqCapturingSub.captured_kwargs.get("reasoning_effort") is None
         assert setup_order[-1] == "sub_agent"
         assert set(setup_order[:2]) == {"start", "delegated"}
 
@@ -424,6 +451,7 @@ class TestInitialSeqPropagation:
             conversation_id="conv_tool_executor_non_blocking",
             message_id="m1",
             conversation_history=[],
+            persist_trace_phases=True,
         )
         for _ in range(30):
             context.next_seq()
@@ -516,7 +544,8 @@ class TestInitialSeqPropagation:
         assert payload["top_p"] == 0.42
         assert payload["frequency_penalty"] == 0.1
         assert payload["presence_penalty"] == -0.4
-        assert payload["reasoning_effort"] == "medium"
+        assert payload["reasoning_effort"] is None
+        assert payload["persist_trace_phases"] is True
         assert payload["voice"] == "friendly"
         assert payload["style"] == "balanced"
         assert payload["verbosity"] == "low"
@@ -854,10 +883,12 @@ class TestInitialSeqPropagation:
 
         class SeqCapturingBatchSub(SubAgent):
             captured_initial_seq: int | None = None
+            captured_persist_trace_phases: bool | None = None
             captured_kwargs: dict[str, object] = {}
 
             async def _do(self, _input, context, **kwargs):
                 SeqCapturingBatchSub.captured_initial_seq = context.initial_seq
+                SeqCapturingBatchSub.captured_persist_trace_phases = context.persist_trace_phases
                 SeqCapturingBatchSub.captured_kwargs = kwargs
                 yield Event.delta(
                     call_id=context.call_id,
@@ -870,7 +901,10 @@ class TestInitialSeqPropagation:
         sub = SeqCapturingBatchSub(name="CaptureSubBatch", description="test")
 
         with (
-            patch("framework.batch.processor.mark_processing", new_callable=AsyncMock, return_value=True),
+            patch(
+                "framework.batch.processor.mark_processing",
+                new=AsyncMock(side_effect=make_batch_job_ownership),
+            ),
             patch("framework.batch.processor.save_results", new_callable=AsyncMock, return_value=None),
             patch("framework.batch.processor.mark_completed", new_callable=AsyncMock, return_value=True),
             patch("framework.batch.processor.mark_failed", new_callable=AsyncMock, return_value=None),
@@ -892,6 +926,7 @@ class TestInitialSeqPropagation:
                 parent_call_id="parent_call",
                 root_call_id="root_call",
                 scoped_history=[],
+                depth=1,
                 initial_seq=777,
                 max_tokens=444,
                 top_p=0.9,
@@ -901,9 +936,11 @@ class TestInitialSeqPropagation:
                 voice="professional",
                 style="step-by-step",
                 verbosity="high",
+                persist_trace_phases=True,
             )
 
         assert SeqCapturingBatchSub.captured_initial_seq == 777
+        assert SeqCapturingBatchSub.captured_persist_trace_phases is True
         assert SeqCapturingBatchSub.captured_kwargs.get("max_tokens") == 444
         assert SeqCapturingBatchSub.captured_kwargs.get("top_p") == 0.9
         assert SeqCapturingBatchSub.captured_kwargs.get("frequency_penalty") == 0.2

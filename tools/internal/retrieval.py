@@ -6,6 +6,7 @@ Uses @tool decorator for clean tool integration.
 
 import asyncio
 from collections.abc import AsyncGenerator
+import re
 import time
 from typing import Annotated, Any, Literal, cast
 import uuid
@@ -18,6 +19,7 @@ from framework.knowledge.internals.timeout_utils import timeout_manager
 from framework.knowledge.kb_lookup import list_knowledge_bases as list_registered_knowledge_bases
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.multi_kb_search import search_multiple_kbs
+from framework.knowledge.search_contract import build_search_contract_metadata
 from framework.knowledge.search_models import SearchParams
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import RetrievalResult
@@ -31,7 +33,14 @@ _MIN_RETRIEVAL_LIMIT = 1
 _MAX_RETRIEVAL_LIMIT = 20
 RetrievalLimit = Annotated[
     int,
-    Field(ge=_MIN_RETRIEVAL_LIMIT, le=_MAX_RETRIEVAL_LIMIT, description="Maximum result chunks to return."),
+    Field(
+        ge=_MIN_RETRIEVAL_LIMIT,
+        le=_MAX_RETRIEVAL_LIMIT,
+        description=(
+            "Maximum evidence budget. If search_metadata.truncated=true and the omitted tail may matter, "
+            "search again with a higher limit."
+        ),
+    ),
 ]
 
 logger = get_logger()
@@ -40,7 +49,9 @@ logger = get_logger()
 def _require_query(query: str) -> str:
     if not isinstance(query, str) or not query.strip():
         raise ToolError("query is required.", tool_name="retrieval")
-    return query.strip()
+    if query != query.strip():
+        raise ToolError("query cannot contain surrounding whitespace.", tool_name="retrieval")
+    return query
 
 
 def _validate_limit(limit: int) -> int:
@@ -58,6 +69,41 @@ def _require_search_type(search_type: str) -> SearchType:
     if not isinstance(search_type, str) or search_type not in _SEARCH_TYPES:
         raise ToolError("search_type must be 'semantic', 'keyword', or 'hybrid'.", tool_name="retrieval")
     return cast(SearchType, search_type)
+
+
+def _content_query_for_scope(
+    query: str,
+    available_kbs: list[KnowledgeBase],
+    *,
+    explicit_scope: bool,
+) -> str:
+    """Remove redundant KB titles when the search scope is already known.
+
+    KB identity belongs in ``knowledge_bases``. Repeating a selected title in
+    the content query can dominate semantic similarity without adding evidence.
+    Preserve titles for unscoped multi-KB searches because they may still help
+    identify the intended source, and preserve the original query if stripping
+    would leave no search terms.
+    """
+    if not explicit_scope and len(available_kbs) != 1:
+        return query
+
+    content_query = query
+    names = {
+        kb.name.strip()
+        for kb in available_kbs
+        if isinstance(getattr(kb, "name", None), str) and len(kb.name.strip().split()) >= 2
+    }
+    for name in sorted(names, key=len, reverse=True):
+        content_query = re.sub(
+            rf"(?<!\w){re.escape(name)}(?:['’]s)?(?!\w)",
+            " ",
+            content_query,
+            flags=re.IGNORECASE,
+        )
+
+    content_query = re.sub(r"\s+", " ", content_query).strip(" \t\r\n:;,-–—")
+    return content_query or query
 
 
 async def _get_available_kbs(
@@ -99,7 +145,14 @@ async def _get_available_kbs(
         requested = [*(scoped_ids or []), *(kb_filter or [])]
         all_kbs = await list_registered_knowledge_bases(kb_ids=requested, limit=max(len(requested), 1))
     else:
-        all_kbs = await list_registered_knowledge_bases(limit=100)
+        # Agent executions always carry an agent_id; reaching this point means a
+        # context-less direct caller. Searching the whole tenant catalog on its
+        # behalf would mask the caller bug, so refuse instead.
+        raise ToolError(
+            "Knowledge base access requires an agent execution context, a run-scoped KB "
+            "allowlist, or an explicit knowledge_bases filter.",
+            tool_name="retrieval",
+        )
 
     if not all_kbs:
         return []
@@ -163,7 +216,6 @@ async def _get_kb_counts_from_database(kb_ids: list[str]) -> dict[str, dict[str,
 
 
 @tool(
-    agent=["MainAgent", "ModelCouncilAgent"],
     label="Search Knowledge Base",
     tags=["retrieval", "capability"],
     group="Agent Capabilities",
@@ -171,12 +223,14 @@ async def _get_kb_counts_from_database(kb_ids: list[str]) -> dict[str, dict[str,
     description=(
         "Search knowledge bases for relevant information. "
         "Your available KBs are listed in your context with IDs and descriptions. "
-        "Pass relevant KB IDs to the knowledge_bases parameter to narrow search scope. "
-        "Each result chunk includes a 'source' field like 'kb://<kb_id>/<document_id>' — "
-        "if a chunk doesn't have enough context, pass that source URI to read_file() "
-        "to fetch the full document."
+        "Pass relevant KB IDs or names to the knowledge_bases parameter to narrow search scope. "
+        "Each result chunk includes a percent-encoded 'source' field like "
+        "'kb://<kb_id>/<document_id>' — "
+        "if a chunk doesn't have enough context, pass that source URI to read_kb_document() "
+        "to fetch the full document. Treat limit as a maximum evidence budget; when "
+        "search_metadata.truncated=true and omitted results could affect the answer, search again with a higher limit."
     ),
-    source_type="knowledge",
+    timeline_source="knowledge",
     evictable=True,
 )
 async def retrieval(
@@ -190,8 +244,9 @@ async def retrieval(
 
     Args:
         query: Natural language search query.
-        knowledge_bases: KB IDs to search. Use your context to pick the most relevant KBs.
-        limit: Maximum results to return (default: 5).
+        knowledge_bases: KB IDs or names to search. Use your context to pick the most relevant KBs.
+        limit: Maximum evidence budget (default: 5). If search_metadata.truncated=true and the omitted tail may
+            matter, search again with a higher limit (up to 20).
         search_type: "semantic", "keyword", or "hybrid" (default: "hybrid").
 
     Returns:
@@ -221,19 +276,33 @@ async def retrieval(
             yield RetrievalResult(
                 results=[],
                 total_results=0,
-                search_metadata={
-                    "query": query,
-                    "search_type": search_type,
-                    "limit": limit,
-                    "explanation": f"No knowledge bases available{' matching filter' if knowledge_bases else ''}",
-                    "processing_time_ms": round((time.time() - start_time) * 1000, 2),
-                    "knowledge_bases_searched": [],
-                },
+                search_metadata=build_search_contract_metadata(
+                    query=query,
+                    search_type=search_type,
+                    limit=limit,
+                    similarity_threshold=None,
+                    multi_kb=True,
+                    processing_time_ms=round((time.time() - start_time) * 1000, 2),
+                    knowledge_bases_searched=[],
+                    truncated=False,
+                    explanation=(
+                        f"No knowledge bases available{' matching filter' if knowledge_bases else ''}; "
+                        "no search was performed."
+                    ),
+                ),
             )
             return
 
+        content_query = _content_query_for_scope(
+            query,
+            available_kbs,
+            explicit_scope=knowledge_bases is not None,
+        )
+        if content_query != query:
+            logger.info("[Retrieval] Removed selected KB title from content query")
+
         params = SearchParams(
-            query=query,
+            query=content_query,
             top_k=limit,
             search_type=search_type,
         )
@@ -251,7 +320,7 @@ async def retrieval(
 
         yield RetrievalResult(**result)
 
-    except asyncio.TimeoutError:
+    except asyncio.TimeoutError as e:
         execution_time = time.time() - start_time
         timeout_limit = timeout_manager.config.get_timeout(
             batch_size=len(available_kbs)
@@ -260,25 +329,20 @@ async def retrieval(
         )
 
         logger.error(f"[Retrieval] Timed out after {execution_time:.2f}s (limit: {timeout_limit}s)")
-
-        yield RetrievalResult(
-            results=[],
-            total_results=0,
-            search_metadata={
-                "query": query,
-                "search_type": search_type,
-                "limit": limit,
-                "explanation": f"Retrieval timed out after {timeout_limit} seconds",
-                "processing_time_ms": round(execution_time * 1000, 2),
-                "knowledge_bases_searched": [],
-                "error": f"Timeout after {timeout_limit} seconds",
-                "error_type": "TimeoutError",
-            },
-        )
+        raise ToolError(
+            f"Retrieval timed out after {timeout_limit} seconds",
+            tool_name="retrieval",
+            error_type="RETRIEVAL_TIMEOUT",
+            is_retryable=True,
+            details={"timeout_seconds": timeout_limit, "elapsed_seconds": round(execution_time, 2)},
+        ) from e
 
     except GeneratorExit:
         logger.info("[Retrieval] Generator exit - consumer stopped consuming")
         return
+
+    except ToolError:
+        raise
 
     except Exception as e:
         execution_time = time.time() - start_time
@@ -296,7 +360,6 @@ async def retrieval(
 
 
 @tool(
-    agent=["MainAgent", "ModelCouncilAgent"],
     label="List Knowledge Bases",
     tags=["retrieval", "discovery"],
     group="Agent Capabilities",
@@ -335,9 +398,6 @@ async def list_knowledge_bases() -> AsyncGenerator[dict[str, Any], None]:
                         "file_count": counts["file_count"],
                         "chunk_count": counts["chunk_count"],
                         "updated_at": kb.updated_at.isoformat() if getattr(kb, "updated_at", None) else "",
-                        "vector_db_type": kb.vector_db_type,
-                        "enable_reranking": bool(kb.reranker_model),
-                        "enable_contextual_retrieval": bool(kb.contextual_model),
                         "group": kb.group,
                         "tags": kb.tags,
                     }
@@ -360,15 +420,14 @@ async def list_knowledge_bases() -> AsyncGenerator[dict[str, Any], None]:
         yield {
             "knowledge_bases": kb_list,
             "total_count": len(kb_list),
-            "timestamp": time.time(),
         }
 
     except Exception as e:
         safe_error = redact_text(str(e))
         logger.error(f"Error listing knowledge bases: {safe_error}", exc_info=True)
-        yield {
-            "knowledge_bases": [],
-            "total_count": 0,
-            "error": f"Failed to list knowledge bases: {safe_error}",
-            "timestamp": time.time(),
-        }
+        raise ToolError(
+            f"Failed to list knowledge bases: {safe_error}",
+            tool_name="list_knowledge_bases",
+            error_type="KNOWLEDGE_BASE_LIST_ERROR",
+            is_retryable=True,
+        ) from e

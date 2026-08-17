@@ -1,17 +1,8 @@
-"""
-Regression pins for W2.1: SubAgent is a native tool-manager entry.
-
-These tests guard the invariants that the refactor established. If a future
-change re-introduces a parallel ``sub_agents`` registry, wraps a SubAgent in
-a ``Tool``, or loses the ``role``-based discriminator, one of the assertions
-below will fire.
-"""
+"""Production-shaped sub-agent dispatch regressions."""
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
-import inspect
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -23,14 +14,24 @@ from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
-from framework.context.tool_context import clear_context, get_agent_id, set_full_context
+from framework.context.tool_context import clear_context, get_agent_id
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus
-from framework.models.enums import ExecutionType, MessageRole
+from framework.models.enums import MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
+from framework.services.agent_relationship_authority_service import (
+    ActiveSubAgentRelationship,
+    InactiveSubAgentRelationshipError,
+    require_active_sub_agent_relationships,
+)
+from framework.services.agent_tool_assignment_service import (
+    AgentToolAuthorityError,
+    require_active_agent_tools,
+)
 from framework.services.approval_manager import get_approval_manager
 from framework.tools.tool import Tool
 from framework.utils.kwargs_utils import build_call_id
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.core, pytest.mark.sub_agents]
 
@@ -245,123 +246,6 @@ class _ControlCollisionCaptureInputSubAgent(_CaptureInputSubAgent):
     _sub_agent_input_model = _ControlCollisionHandoffInput
 
 
-def test_register_sub_agent_stores_subagent_directly_in_tool_manager():
-    """A registered sub-agent IS the tool_manager entry — not a Tool wrapper.
-
-    If this fails, someone put back a fake-Tool wrapper around SubAgent.
-    """
-    master = Agent(name="M1", description="t")
-    sub = _EchoSubAgent(name="DirectSub")
-    master.register_sub_agent(sub)
-
-    entry = master.tool_manager.get_tool("DirectSub")
-    assert entry is sub, "tool_manager must store the SubAgent instance itself, not a wrapper"
-    assert not isinstance(entry, Tool), "SubAgent entries must not be wrapped in Tool"
-    assert isinstance(entry, SubAgent), "tool_manager entry must remain a SubAgent"
-
-
-def test_tool_manager_entry_role_is_sub_agent():
-    """Dispatch relies on ``entry.role == SUB_AGENT``.
-
-    If this fails, the discriminator that ToolExecutor uses to branch
-    sub-agent vs tool was dropped or renamed.
-    """
-    master = Agent(name="M2", description="t")
-    master.register_sub_agent(_EchoSubAgent(name="RoleSub"))
-
-    entry = master.tool_manager.get_tool("RoleSub")
-    assert entry is not None
-    assert entry.role == ExecutionType.SUB_AGENT
-
-
-def test_agent_has_no_parallel_sub_agents_dict():
-    """The ``_sub_agents`` parallel registry must stay gone.
-
-    If a future patch re-introduces a separate name→SubAgent dict, this
-    test fails before it can silently drift out of sync with the
-    tool_manager-backed source of truth.
-    """
-    master = Agent(name="M3", description="t")
-    master.register_sub_agent(_EchoSubAgent(name="NoParallelSub"))
-
-    # The public property ``sub_agents`` is a computed view, not a stored dict
-    # — remove it via the type to prove nothing else holds state.
-    assert not hasattr(master, "_sub_agents"), (
-        "Agent must not maintain a parallel ``_sub_agents`` dict; the tool_manager "
-        "is the single source of truth for sub-agent registrations."
-    )
-    # ``sub_agents`` is a property view that projects over the tool_manager.
-    view_attr = type(master).__dict__.get("sub_agents")
-    assert isinstance(view_attr, property), "Agent.sub_agents must be a computed property view"
-
-
-def test_tool_executor_constructor_does_not_accept_sub_agents_kwarg():
-    """``ToolExecutor(sub_agents=...)`` must stay dropped.
-
-    The constructor takes tool_manager + memory_manager; sub-agents are
-    resolved from tool_manager by role. If this fails, someone added a
-    shim that threads a ``sub_agents`` dict in parallel again.
-    """
-    sig = inspect.signature(ToolExecutor.__init__)
-    assert "sub_agents" not in sig.parameters, (
-        "ToolExecutor must not accept a ``sub_agents`` kwarg — sub-agents are looked up from ``tool_manager`` by role."
-    )
-
-
-def test_tool_executor_has_no_sub_agents_attribute():
-    """The executor must not store a ``sub_agents`` attribute on instances."""
-    master = Agent(name="M4", description="t")
-    executor = ToolExecutor(
-        tool_manager=master.tool_manager,
-        memory_manager=master.memory_manager,
-        agent_name=master.name,
-    )
-    assert not hasattr(executor, "sub_agents"), (
-        "ToolExecutor must not carry a ``sub_agents`` attribute; dispatch is "
-        "driven by ``tool_manager.get_tool(name).role``."
-    )
-
-
-def test_tool_does_not_expose_callable_type_kwarg_or_sub_agent_instance():
-    """The fake-Tool wrapper's marker fields must stay removed.
-
-    If someone reintroduces ``callable_type=`` or ``sub_agent_instance=``
-    kwargs on ``Tool``, this test fires before the old wrapper pattern
-    can sneak back in.
-    """
-    t = Tool(name="plain_tool", description="t", func=lambda: None)
-    assert not hasattr(t, "callable_type"), (
-        "Tool.callable_type was used to mark fake-Tool sub-agent wrappers; "
-        "it must stay removed now that SubAgent has its own registry entry."
-    )
-    assert not hasattr(t, "sub_agent_instance"), (
-        "Tool.sub_agent_instance was the back-reference from the fake-Tool "
-        "wrapper to the real SubAgent; it must stay removed."
-    )
-    assert t.role == ExecutionType.TOOL
-
-
-def test_sub_agent_exposes_tool_protocol_surface():
-    """SubAgent must expose the same surface ToolManager expects from Tool.
-
-    If a rename drops one of these, ToolManager will silently fall back
-    to empty dicts in ``_format_tools`` — easy to miss without this pin.
-    """
-    sub = _EchoSubAgent(name="SurfaceSub")
-    # Identity / routing surface
-    assert isinstance(sub.id, str) and sub.id
-    assert sub.name == "SurfaceSub"
-    assert sub.role == ExecutionType.SUB_AGENT
-    # LLM-facing schema surface
-    assert callable(sub.get_tool_definition)
-    tool_def = sub.get_tool_definition()
-    assert tool_def["type"] == "function"
-    assert tool_def["function"]["name"] == "SurfaceSub"
-    # ToolManager reads these directly for API/internal serialization
-    assert isinstance(sub.input_schema_openai, dict)
-    assert sub.args_schema is not None
-
-
 @pytest.mark.asyncio
 async def test_dispatch_routes_sub_agent_by_role_not_name():
     """End-to-end: a tool_call against a sub-agent reaches the SubAgent's ``_do``.
@@ -430,7 +314,7 @@ async def test_blocking_sub_agent_dispatch_is_approval_gated():
             stream=True,
             verbose=True,
             conversation_history=[],
-            user_id="auth0|approval-user",
+            user_id=canonical_test_user_id("auth0|approval-user"),
         )
         executor = ToolExecutor(
             tool_manager=master.tool_manager,
@@ -439,35 +323,17 @@ async def test_blocking_sub_agent_dispatch_is_approval_gated():
         )
 
         events: list[Event] = []
-
-        async def _drain() -> None:
-            async for event in executor.execute(tool_calls=tool_calls, context=context, content=""):
-                events.append(event)
-
-        task = asyncio.create_task(_drain())
-        try:
-            for _ in range(100):
-                required = [event for event in events if event.type == EventType.APPROVAL_REQUIRED]
-                if required:
-                    break
-                await asyncio.sleep(0.01)
-            assert required
-            assert sub.run_kwargs == {}
-            approval_event = required[0]
-            assert approval_event.call_id == "tc_approval_sub"
-            assert approval_event.parent_call_id == context.call_id
-            approval_id = approval_event.content["id"]
-            await get_approval_manager().respond_to_approval(
-                approval_id,
-                ApprovalStatus.APPROVED,
-                "auth0|approval-user",
-            )
-            await task
-        finally:
-            if not task.done():
-                task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await task
+        async for event in executor.execute(tool_calls=tool_calls, context=context, content=""):
+            events.append(event)
+            if event.type is EventType.APPROVAL_REQUIRED:
+                assert sub.run_kwargs == {}
+                assert event.call_id == "tc_approval_sub"
+                assert event.parent_call_id == context.call_id
+                await get_approval_manager().respond_to_approval(
+                    event.content["id"],
+                    ApprovalStatus.APPROVED,
+                    canonical_test_user_id("auth0|approval-user"),
+                )
 
         assert any(event.type == EventType.APPROVAL_APPROVED for event in events)
         assert any(event.type == EventType.END and event.call_id == "tc_approval_sub" for event in events)
@@ -479,7 +345,9 @@ async def test_blocking_sub_agent_dispatch_is_approval_gated():
 @pytest.mark.asyncio
 async def test_dispatch_binds_child_agent_context_before_sub_agent_do_wrapper():
     clear_context()
-    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-a", agent_id="parent-agent-id")
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-a"), agent_id="parent-agent-id"
+    )
     _ContextCapturingToolSubAgent.seen_do_agent_id = None
     _ContextCapturingToolSubAgent.seen_tool_agent_id = None
 
@@ -636,7 +504,6 @@ async def test_dispatch_prefers_sub_agent_tool_reasoning_effort_over_defaults():
             context=context,
             content="",
             params=LLMCallOverrides(reasoning_effort="low"),
-            request_context=RuntimeContext(sub_agent_reasoning_effort="medium"),
         )
     ]
 
@@ -696,22 +563,10 @@ async def test_dispatch_does_not_inherit_parent_reasoning_effort_by_default():
 
 
 @pytest.mark.asyncio
-async def test_dispatch_uses_sub_agent_reasoning_effort_setting_when_present():
-    master = Agent(name="SubAgentReasoningMaster", description="t")
-    sub = _CaptureRunKwargsSubAgent(name="ConfiguredReasoningSub")
+async def test_dispatch_propagates_explicit_generation_overrides():
+    master = Agent(name="ParentGenerationMaster", description="t")
+    sub = _CaptureRunKwargsSubAgent(name="ConfiguredGenerationSub")
     master.register_sub_agent(sub)
-
-    tool_calls = [
-        {
-            "id": "tc_configured_reasoning_1",
-            "type": "function",
-            "function": {
-                "name": "ConfiguredReasoningSub",
-                "arguments": json.dumps({"message": "go"}),
-            },
-        }
-    ]
-
     context = ExecutionContext(
         call_id=build_call_id("dispatch_parent"),
         stream=True,
@@ -724,19 +579,32 @@ async def test_dispatch_uses_sub_agent_reasoning_effort_setting_when_present():
         agent_name=master.name,
     )
 
-    events = [
-        event
-        async for event in executor.execute(
-            tool_calls=tool_calls,
-            context=context,
-            content="",
-            params=LLMCallOverrides(reasoning_effort="low"),
-            request_context=RuntimeContext(sub_agent_reasoning_effort="medium"),
-        )
-    ]
+    async for _event in executor.execute(
+        tool_calls=[
+            {
+                "id": "tc_generation_override_1",
+                "type": "function",
+                "function": {
+                    "name": "ConfiguredGenerationSub",
+                    "arguments": json.dumps({"message": "go"}),
+                },
+            }
+        ],
+        context=context,
+        content="",
+        params=LLMCallOverrides(
+            max_tokens=2400,
+            top_p=0.8,
+            frequency_penalty=0.2,
+            presence_penalty=-0.1,
+        ),
+    ):
+        pass
 
-    assert any(event.type == EventType.END and event.call_id == "tc_configured_reasoning_1" for event in events)
-    assert sub.run_kwargs["reasoning_effort"] == "medium"
+    assert sub.run_kwargs["max_tokens"] == 2400
+    assert sub.run_kwargs["top_p"] == 0.8
+    assert sub.run_kwargs["frequency_penalty"] == 0.2
+    assert sub.run_kwargs["presence_penalty"] == -0.1
 
 
 @pytest.mark.asyncio
@@ -789,6 +657,66 @@ async def test_dispatch_excludes_reasoning_from_sub_agent_tool_result():
     tool_messages = [m for m in context.conversation_history if m.get("role") == MessageRole.TOOL]
     assert len(tool_messages) == 1
     assert tool_messages[0]["tool_call_id"] == "tc_reasoning_1"
+    assert json.loads(tool_messages[0]["content"]) == "ack"
+
+
+@pytest.mark.asyncio
+async def test_dispatch_forwards_nested_reasoning_when_verbose_false():
+    """Nested sub-agent reasoning is live timeline data, but not tool result text."""
+    master = Agent(name="NonVerboseReasoningDispatchMaster", description="t")
+    master.register_sub_agent(_ReasoningEchoSubAgent(name="NonVerboseReasoningDispatchSub"))
+
+    tool_calls = [
+        {
+            "id": "tc_non_verbose_reasoning_1",
+            "type": "function",
+            "function": {
+                "name": "NonVerboseReasoningDispatchSub",
+                "arguments": json.dumps({"message": "go"}),
+            },
+        }
+    ]
+
+    root_call_id = build_call_id("dispatch_parent")
+    context = ExecutionContext(
+        call_id=root_call_id,
+        root_call_id=root_call_id,
+        stream=True,
+        verbose=False,
+        conversation_history=[],
+    )
+
+    executor = ToolExecutor(
+        tool_manager=master.tool_manager,
+        memory_manager=master.memory_manager,
+        agent_name=master.name,
+    )
+
+    events = [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="")]
+
+    reasoning_deltas = [
+        event
+        for event in events
+        if event.type == EventType.DELTA
+        and event.call_id == "tc_non_verbose_reasoning_1"
+        and getattr(event.metadata, "content_type", None) == "reasoning"
+    ]
+    assert [event.content for event in reasoning_deltas] == ["private reasoning"]
+    assert all(event.parent_call_id == root_call_id for event in reasoning_deltas)
+
+    visible_text_deltas = [
+        event
+        for event in events
+        if event.type == EventType.DELTA
+        and event.call_id == "tc_non_verbose_reasoning_1"
+        and getattr(event.metadata, "content_type", None) != "reasoning"
+        and event.content == "ack"
+    ]
+    assert visible_text_deltas == []
+
+    tool_messages = [message for message in context.conversation_history if message.get("role") == MessageRole.TOOL]
+    assert len(tool_messages) == 1
+    assert tool_messages[0]["tool_call_id"] == "tc_non_verbose_reasoning_1"
     assert json.loads(tool_messages[0]["content"]) == "ack"
 
 
@@ -882,16 +810,6 @@ async def test_dispatch_ignores_llm_supplied_sub_agent_model_override(llm_suppli
 
     assert any(event.type == EventType.END and event.call_id == "tc_model_override_1" for event in events)
     assert sub.run_kwargs["model"] == "openai/gpt-5.4"
-
-
-@pytest.mark.asyncio
-async def test_dispatch_rejects_invalid_request_context_sub_agent_model_override():
-    events, sub = await _execute_model_override_capture(request_context=RuntimeContext(sub_agent_model="null"))
-
-    error = next(event for event in events if event.type == EventType.ERROR)
-    assert "Invalid sub-agent model override" in error.content["error_message"]
-    assert "'null'" in error.content["error_message"]
-    assert sub.run_kwargs == {}
 
 
 @pytest.mark.asyncio
@@ -1088,3 +1006,245 @@ async def test_json_valued_delegated_message_survives_single_extraction():
 
     # The exact JSON string, not a re-serialized "Structured input:" wrapper.
     assert sub.do_input == json_message
+
+
+@contextlib.asynccontextmanager
+async def _noop_execution_guard(**_kwargs):
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _active_tool_assignment_authority(monkeypatch):
+    # The recheck opens one shared session before calling the (here stubbed)
+    # require_* functions, so the fake DB must satisfy session acquisition.
+    monkeypatch.setattr("framework.agents.tool_executor.get_database", AsyncMock(return_value=_RecheckDb()))
+    monkeypatch.setattr("framework.agents.tool_executor.execution_guard", _noop_execution_guard)
+    monkeypatch.setattr("framework.agents.tool_executor.execution_start_guard", _noop_execution_guard)
+    monkeypatch.setattr("framework.agents.tool_executor.require_active_agent_tools", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.require_active_sub_agent_relationships",
+        AsyncMock(return_value=None),
+    )
+
+
+# ===========================================================================
+# Dispatch recheck exercised with the REAL authority functions (only the DB
+# row fetch under them is patched). These override the module autouse stub so
+# the enforcement seam actually runs.
+# ===========================================================================
+
+
+class _RecheckSession:
+    async def __aenter__(self) -> _RecheckSession:
+        return self
+
+    async def __aexit__(self, *_exc: object) -> bool:
+        return False
+
+
+class _RecheckDb:
+    def async_session_factory(self) -> _RecheckSession:
+        return _RecheckSession()
+
+
+def _use_real_authority(monkeypatch, *, tool_snapshot=None, relationship_snapshot=None):
+    """Restore the real require_* seam and patch only the DB row fetch beneath it."""
+    monkeypatch.setattr("framework.agents.tool_executor.get_database", AsyncMock(return_value=_RecheckDb()))
+    monkeypatch.setattr("framework.agents.tool_executor.require_active_agent_tools", require_active_agent_tools)
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.require_active_sub_agent_relationships",
+        require_active_sub_agent_relationships,
+    )
+    if tool_snapshot is not None:
+        monkeypatch.setattr(
+            "framework.services.agent_tool_assignment_service.get_active_agent_tool_assignments",
+            tool_snapshot,
+        )
+    if relationship_snapshot is not None:
+        monkeypatch.setattr(
+            "framework.services.agent_relationship_authority_service.get_active_sub_agent_relationships",
+            relationship_snapshot,
+        )
+
+
+@pytest.mark.asyncio
+async def test_dispatch_recheck_allows_active_sub_agent(monkeypatch):
+    master = Agent(name="RecheckActiveMaster", description="t")
+    master._db_agent_id = "parent-id"
+    sub = _EchoSubAgent(name="RecheckActiveSub")
+    sub._db_agent_id = "child-id"
+    master.register_sub_agent(sub)
+
+    async def relationships(_db, parent_ids, *, session=None):
+        return {
+            parent_id: (
+                (ActiveSubAgentRelationship(child_id="child-id", child_name="RecheckActiveSub", fingerprint="fp"),)
+                if parent_id == "parent-id"
+                else ()
+            )
+            for parent_id in parent_ids
+        }
+
+    _use_real_authority(monkeypatch, relationship_snapshot=relationships)
+
+    executor = ToolExecutor(
+        tool_manager=master.tool_manager,
+        memory_manager=master.memory_manager,
+        agent_name=master.name,
+        agent_id="parent-id",
+    )
+    tool_calls = [
+        {
+            "id": "tc_recheck_active",
+            "type": "function",
+            "function": {"name": "RecheckActiveSub", "arguments": json.dumps({"message": "go"})},
+        }
+    ]
+    context = ExecutionContext(
+        call_id=build_call_id("recheck_active_parent"), stream=True, verbose=True, conversation_history=[]
+    )
+
+    events = [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="")]
+    assert any(event.type == EventType.END and event.call_id == "tc_recheck_active" for event in events)
+
+
+@pytest.mark.asyncio
+async def test_dispatch_recheck_blocks_disabled_tool(monkeypatch):
+    master = Agent(name="RecheckDisabledToolMaster", description="t")
+    master._db_agent_id = "parent-id"
+    master.register_tool(Tool(name="live_tool", description="t", func=lambda: "ok"))
+
+    async def empty_tool_snapshot(_db, agent_ids, *, session=None):
+        # Tool no longer active: its assignment vanished mid-turn.
+        return {}
+
+    _use_real_authority(monkeypatch, tool_snapshot=empty_tool_snapshot)
+
+    executor = ToolExecutor(
+        tool_manager=master.tool_manager,
+        memory_manager=master.memory_manager,
+        agent_name=master.name,
+        agent_id="parent-id",
+    )
+    tool_calls = [
+        {
+            "id": "tc_recheck_disabled_tool",
+            "type": "function",
+            "function": {"name": "live_tool", "arguments": "{}"},
+        }
+    ]
+    context = ExecutionContext(
+        call_id=build_call_id("recheck_disabled_parent"), stream=True, verbose=True, conversation_history=[]
+    )
+
+    with pytest.raises(AgentToolAuthorityError):
+        async for _ in executor.execute(tool_calls=tool_calls, context=context, content=""):
+            pass
+
+
+@pytest.mark.asyncio
+async def test_dispatch_recheck_blocks_deactivated_relationship(monkeypatch):
+    master = Agent(name="RecheckDeactivatedMaster", description="t")
+    master._db_agent_id = "parent-id"
+    sub = _EchoSubAgent(name="RecheckDeactivatedSub")
+    sub._db_agent_id = "child-id"
+    master.register_sub_agent(sub)
+
+    async def no_relationships(_db, parent_ids, *, session=None):
+        return dict.fromkeys(parent_ids, ())
+
+    _use_real_authority(monkeypatch, relationship_snapshot=no_relationships)
+
+    executor = ToolExecutor(
+        tool_manager=master.tool_manager,
+        memory_manager=master.memory_manager,
+        agent_name=master.name,
+        agent_id="parent-id",
+    )
+    tool_calls = [
+        {
+            "id": "tc_recheck_deactivated",
+            "type": "function",
+            "function": {"name": "RecheckDeactivatedSub", "arguments": json.dumps({"message": "go"})},
+        }
+    ]
+    context = ExecutionContext(
+        call_id=build_call_id("recheck_deactivated_parent"), stream=True, verbose=True, conversation_history=[]
+    )
+
+    with pytest.raises(InactiveSubAgentRelationshipError):
+        async for _ in executor.execute(tool_calls=tool_calls, context=context, content=""):
+            pass
+
+
+@pytest.mark.asyncio
+async def test_sub_agent_disabled_during_approval_wait_blocks_execution(monkeypatch):
+    """A sub-agent detached mid-approval-wait must not dispatch after approval:
+    the post-approval recheck raises a loud authority error and the child never runs."""
+    get_approval_manager.cache_clear()
+    try:
+        master = Agent(name="ApprovalRaceMaster", description="t")
+        master._db_agent_id = "parent-id"
+        sub = _CaptureRunKwargsSubAgent(name="ApprovalRaceSub")
+        sub._db_agent_id = "child-id"
+        sub.approval_config = ApprovalConfig(timeout_seconds=30)
+        master.register_sub_agent(sub)
+
+        reads = {"n": 0}
+
+        async def relationships(_db, parent_ids, *, session=None):
+            reads["n"] += 1
+            # The pre-dispatch recheck sees the active edge; the post-approval
+            # recheck (second read) sees it removed.
+            active = reads["n"] == 1
+            return {
+                parent_id: (
+                    (ActiveSubAgentRelationship(child_id="child-id", child_name="ApprovalRaceSub", fingerprint="fp"),)
+                    if active and parent_id == "parent-id"
+                    else ()
+                )
+                for parent_id in parent_ids
+            }
+
+        _use_real_authority(monkeypatch, relationship_snapshot=relationships)
+
+        executor = ToolExecutor(
+            tool_manager=master.tool_manager,
+            memory_manager=master.memory_manager,
+            agent_name=master.name,
+            agent_id="parent-id",
+        )
+        tool_calls = [
+            {
+                "id": "tc_approval_race",
+                "type": "function",
+                "function": {"name": "ApprovalRaceSub", "arguments": json.dumps({"message": "go"})},
+            }
+        ]
+        context = ExecutionContext(
+            call_id=build_call_id("approval_race_parent"),
+            stream=True,
+            verbose=True,
+            conversation_history=[],
+            user_id=canonical_test_user_id("auth0|approval-user"),
+        )
+
+        events: list[Event] = []
+        async for event in executor.execute(tool_calls=tool_calls, context=context, content=""):
+            events.append(event)
+            if event.type is EventType.APPROVAL_REQUIRED:
+                assert sub.run_kwargs == {}
+                await get_approval_manager().respond_to_approval(
+                    event.content["id"],
+                    ApprovalStatus.APPROVED,
+                    canonical_test_user_id("auth0|approval-user"),
+                )
+
+        # The child never ran, and no APPROVAL_APPROVED was emitted (the recheck
+        # fired before the approval event and aborted dispatch).
+        assert sub.run_kwargs == {}
+        assert not any(event.type == EventType.APPROVAL_APPROVED for event in events)
+        assert reads["n"] >= 2, "the post-approval recheck must issue a second authority read"
+        assert not any(event.type == EventType.END and event.call_id == "tc_approval_race" for event in events)
+    finally:
+        get_approval_manager.cache_clear()

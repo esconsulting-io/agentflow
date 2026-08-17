@@ -1,27 +1,19 @@
 """
 Database contracts and row models for AgentFlow.
 
-PostgreSQL is the only in-repo database implementation. The interface below is
-kept as a compatibility/type boundary for application code, not as an invitation
-to add backend abstractions without a second concrete implementation.
+PostgreSQL is the only in-repo database implementation; package-level compatibility
+aliases live in ``framework.database``.
 """
 
-from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 import os
-from typing import TYPE_CHECKING, Annotated, Any, Literal, TypeAlias, TypedDict
+from typing import Annotated, Any, Literal, TypeAlias, TypedDict
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from framework.models.enums import ExecutionType
-
-if TYPE_CHECKING:
-    from sqlalchemy.orm import sessionmaker
-
-    from framework.memory.recall import ArchivalMemoryMatch
-    from framework.models.agent_models import AgentConfig
-
 
 # asyncpg connect_args required behind pgbouncer in transaction pool mode:
 # pgbouncer rebinds the server connection between transactions, so asyncpg's
@@ -102,17 +94,16 @@ class ConversationInboxCountsData(TypedDict):
 
 SLACK_THREAD_ORIGIN_TYPE = "slack_thread"
 AGENT_LAB_ORIGIN_TYPE = "agent_lab"
-AGENT_LAB_LANE_ORIGIN_TYPE = "agent_lab_lane"
+WORKFLOW_CHAT_ORIGIN_TYPE = "workflow_chat"
 CONVERSATION_ORIGIN_TYPES = frozenset(
     {
         "user_chat",
         "embedded_chat",
-        "workflow_chat",
+        WORKFLOW_CHAT_ORIGIN_TYPE,
         "system_chat",
         "direct_tool_chat",
         "direct_sub_agent_chat",
         AGENT_LAB_ORIGIN_TYPE,
-        AGENT_LAB_LANE_ORIGIN_TYPE,
         SLACK_THREAD_ORIGIN_TYPE,
     }
 )
@@ -124,7 +115,6 @@ ConversationOriginType: TypeAlias = Literal[
     "direct_tool_chat",
     "direct_sub_agent_chat",
     "agent_lab",
-    "agent_lab_lane",
     "slack_thread",
 ]
 # Origin types whose conversations are surfaced to a human in the chat UI and
@@ -136,7 +126,7 @@ USER_VISIBLE_CHAT_ORIGIN_TYPES = frozenset(
     {
         "user_chat",
         "embedded_chat",
-        "workflow_chat",
+        WORKFLOW_CHAT_ORIGIN_TYPE,
     }
 )
 
@@ -180,8 +170,6 @@ CONVERSATION_MARKER_KINDS = frozenset(CONVERSATION_ATTENTION_PRIORITIES)
 ConversationMarkerKind: TypeAlias = Literal["needs_approval", "needs_reply", "needs_review"]
 CONVERSATION_MARKER_STATES = frozenset({"active", "resolved"})
 ConversationMarkerState: TypeAlias = Literal["active", "resolved"]
-CONVERSATION_MARKER_SEVERITIES = frozenset({"info", "warning", "error"})
-ConversationMarkerSeverity: TypeAlias = Literal["info", "warning", "error"]
 CONVERSATION_MARKER_SOURCE_TYPES = frozenset({"approval_request", "question_request", "artifact", "goal"})
 ConversationMarkerSourceType: TypeAlias = Literal["approval_request", "question_request", "artifact", "goal"]
 
@@ -198,11 +186,20 @@ ArtifactSystemEventBuilder: TypeAlias = Callable[
 ]
 
 
-class AttachmentLinkingError(ValueError):
-    """Raised when a conversation part cannot atomically claim its attachments."""
+ATTACHMENT_REFERENCE_IDS_METADATA_KEY = "attachment_reference_ids"
 
-    def __init__(self, attachment_ids: Sequence[str]):
+
+class AttachmentLinkingError(ValueError):
+    """Raised when a conversation part cannot atomically claim its attachments.
+
+    ``already_linked_ids`` contains existing attachment links that can be
+    represented as message references. Missing attachment IDs remain in
+    ``attachment_ids`` and fail closed at the request boundary.
+    """
+
+    def __init__(self, attachment_ids: Sequence[str], *, already_linked_ids: Sequence[str] = ()):
         self.attachment_ids = tuple(attachment_ids)
+        self.already_linked_ids = tuple(already_linked_ids)
         super().__init__("One or more attachments could not be linked to the message.")
 
 
@@ -333,6 +330,8 @@ class ConversationData(BaseModel):
     updated_at: datetime
     is_active: bool = True
     replay_version: int = 0
+    append_seq: int = 0
+    structural_version: int = 0
     has_active_generation: bool = False
     message_count: int | None = None
     attention_status: ConversationAttentionStatus | None = None
@@ -432,6 +431,13 @@ class ConversationRunData(BaseModel):
     metadata: JsonObjectBag = Field(default_factory=dict)
 
 
+class GoalBackgroundTurnCountsData(TypedDict):
+    """Aggregate hidden goal-run counts for budget enforcement."""
+
+    daily_count: int
+    total_count: int
+
+
 class ConversationMarkerData(BaseModel):
     """Data structure for user/system-facing conversation markers.
 
@@ -447,7 +453,6 @@ class ConversationMarkerData(BaseModel):
     state: ConversationMarkerState = "active"
     source_type: ConversationMarkerSourceType | None = None
     source_id: str | None = None
-    severity: ConversationMarkerSeverity | None = None
     value: JsonObjectBag = Field(default_factory=dict)
     created_at: datetime
     updated_at: datetime
@@ -455,6 +460,42 @@ class ConversationMarkerData(BaseModel):
 
 
 AGENT_TEXT_PART_TYPE = "agent_text"
+
+# Compare variants are distinct root executions of ONE user turn. Variant 0
+# keeps the turn's own root_call_id and later variants are suffixed "__v1",
+# "__v2". Defined here because the timeline, the LLM history rebuilder, and the
+# conversation service all parse this format and must not drift apart.
+COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR = "__v"
+
+
+def split_compare_variant_root_call_id(root_call_id: str | None) -> tuple[str, int] | None:
+    """Split a variant handle into (base, index), or None if it is not one.
+
+    Only a numeric suffix counts, so a handle that merely contains the
+    separator is left alone.
+    """
+    if not isinstance(root_call_id, str) or not root_call_id:
+        return None
+    base, separator, suffix = root_call_id.partition(COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR)
+    if not separator or not base or not suffix.isdigit():
+        return None
+    return base, int(suffix)
+
+
+def compare_variant_group(root_call_id: str | None) -> str | None:
+    """Group key for a root execution: its variant base, or itself."""
+    if not isinstance(root_call_id, str) or not root_call_id:
+        return None
+    split = split_compare_variant_root_call_id(root_call_id)
+    return split[0] if split else root_call_id
+
+
+def compare_variant_index(root_call_id: str | None) -> int:
+    """Variant position for a root execution. Variant 0 owns the turn handle."""
+    split = split_compare_variant_root_call_id(root_call_id)
+    return split[1] if split else 0
+
+
 AGENT_REASONING_PART_TYPE = "agent_reasoning"
 AGENT_TRANSCRIPT_PART_TYPES = {AGENT_TEXT_PART_TYPE, AGENT_REASONING_PART_TYPE}
 SYSTEM_EVENT_PART_TYPE = "system_event"
@@ -493,6 +534,7 @@ CONVERSATION_PART_STATUSES = frozenset(
         "queued",
         "running",
         "streaming",
+        "pending_reflection",
         "completed",
         "failed",
         "cancelled",
@@ -504,6 +546,7 @@ ConversationPartStatus: TypeAlias = Literal[
     "queued",
     "running",
     "streaming",
+    "pending_reflection",
     "completed",
     "failed",
     "cancelled",
@@ -537,7 +580,7 @@ class ConversationPartData(BaseModel):
     output_data: dict[str, Any] | None = None
     error_info: dict[str, Any] | None = None
     # Execution rows use queued/running/completed/failed/cancelled. Agent text
-    # rows may also use streaming/failed_partial/cancelled_partial while a
+    # rows may also use streaming/pending_reflection/failed_partial/cancelled_partial while a
     # streamed assistant response is being durably checkpointed.
     status: ConversationPartStatus | None = None
 
@@ -556,25 +599,9 @@ class ConversationPartData(BaseModel):
 
     # Reflection (self-critique) outcomes on the final assistant text row.
     # ``None`` on rows reflection never ran for; set on the accepted/forced
-    # final turn so the flagged-inadequate set is queryable without a JSON scan.
+    # final turn so the failed-reflection set is queryable without a JSON scan.
     reflection_forced_final: bool | None = None
     reflection_rejected_count: StrictIntValue | None = None
-
-
-EXECUTION_RESPONSE_PART_TYPES = {"tool_response", "sub_agent_response"}
-EXECUTION_REQUEST_TO_RESPONSE_PART_TYPE = {
-    "tool_request": "tool_response",
-    "sub_agent_request": "sub_agent_response",
-}
-EXECUTION_REQUEST_PART_TYPES = set(EXECUTION_REQUEST_TO_RESPONSE_PART_TYPE)
-
-
-def is_execution_request_part_type(part_type: str | None) -> bool:
-    return part_type is not None and part_type in EXECUTION_REQUEST_PART_TYPES
-
-
-def is_execution_response_part_type(part_type: str | None) -> bool:
-    return part_type is not None and part_type in EXECUTION_RESPONSE_PART_TYPES
 
 
 def is_trace_phase_request_part_type(part_type: str | None) -> bool:
@@ -583,13 +610,6 @@ def is_trace_phase_request_part_type(part_type: str | None) -> bool:
 
 def is_trace_phase_response_part_type(part_type: str | None) -> bool:
     return part_type == TRACE_PHASE_RESPONSE_PART_TYPE
-
-
-def response_part_type_for_request(part_type: str) -> str:
-    response_part_type = EXECUTION_REQUEST_TO_RESPONSE_PART_TYPE.get(part_type)
-    if response_part_type is None:
-        raise ValueError(f"Unsupported execution request part type: {part_type}")
-    return response_part_type
 
 
 USER_VISIBLE_PART_TYPES = frozenset({"user", AGENT_TEXT_PART_TYPE})
@@ -693,9 +713,10 @@ class PromptConfigData(BaseModel):
     id: str
     agent_id: str
     user_id: str | None = None
-    static_block_ids: list[str]
-    dynamic_block_ids: list[str]
+    block_ids: list[str]
     custom_instructions: str | None = None
+    configuration_source: Literal["system_default", "tenant_custom", "user_override"] = "system_default"
+    revision: int = 1
     created_by_user_id: str | None = None
     created_at: datetime
     updated_at: datetime
@@ -715,12 +736,41 @@ class PromptBlockData(BaseModel):
     order: int | None = None
     ttl: int | None = None
     agents: list[str] = Field(default_factory=list)
+    owner_agent_id: str | None = None
     body: str | None = None
     previous: dict[str, Any] | None = None
     enabled: bool = True
+    revision: int = 1
     created_by_user_id: str | None = None
     created_at: datetime
     updated_at: datetime
+
+
+class PromptRevisionConflict(RuntimeError):
+    """Atomic prompt mutation failed optimistic revision validation."""
+
+    def __init__(
+        self,
+        *,
+        resource_id: str,
+        current_revision: int | None,
+        last_updated: datetime | None = None,
+        updated_by: str | None = None,
+    ) -> None:
+        super().__init__(f"Prompt revision conflict for {resource_id}")
+        self.resource_id = resource_id
+        self.current_revision = current_revision
+        self.last_updated = last_updated
+        self.updated_by = updated_by
+
+
+class PromptBlockReferenced(RuntimeError):
+    """Prompt block delete blocked: active prompt configs still select it."""
+
+    def __init__(self, *, block_name: str, agent_ids: list[str]) -> None:
+        super().__init__(f"Prompt block {block_name!r} is selected by active agent configurations")
+        self.block_name = block_name
+        self.agent_ids = agent_ids
 
 
 class MemoryData(BaseModel):
@@ -732,9 +782,29 @@ class MemoryData(BaseModel):
     agent_id: str | None = None
     kind: Literal["core", "archival"]
     content: str
+    source_conversation_id: str | None = None
+    valid_until: datetime | None = None
     created_at: datetime
     updated_at: datetime
     deleted_at: datetime | None = None
+
+
+CORE_MEMORY_PROMPT_MAX_CHARS = 20_000
+
+
+def memory_prompt_line(content: str) -> str:
+    return content if content.startswith("- ") else f"- {content}"
+
+
+def memory_prompt_line_length(content: str) -> int:
+    line = memory_prompt_line(content.strip())
+    return len(line) + line.count("</")
+
+
+def memory_prompt_length(contents: Sequence[str]) -> int:
+    if not contents:
+        return 0
+    return sum(memory_prompt_line_length(content) for content in contents) + len(contents) - 1
 
 
 class MemoryMutationData(BaseModel):
@@ -746,16 +816,28 @@ class MemoryMutationData(BaseModel):
     agent_id: str | None = None
     kind: Literal["core", "archival"] | None = None
     content: str | None = None
+    source_conversation_id: str | None = None
+    valid_until: datetime | None = None
+    set_valid_until: bool = False
     # Final-state archival embedding (None for core rows, which are never
     # searched, and for deletes). Populated by the memory service before the
     # write so the row and its vector land in one transaction.
     content_embedding: list[float] | None = None
     # True when this ``update`` is a write-time dedup redirect of an archival
-    # ``add`` onto a near-duplicate row probed in a separate session. If that
-    # target was soft-deleted between probe and write, the batch reverts this
-    # mutation to an insert of the original add rather than aborting — the add's
-    # scope/agent/kind/content/embedding are all carried on this row.
+    # ``add`` onto a near-duplicate row. If that target was soft-deleted before
+    # the target lock, the batch reverts this mutation to an insert of the
+    # original add rather than aborting — the add's scope/agent/kind/content/
+    # embedding are all carried on this row.
     dedup_redirect: bool = False
+
+
+class MemoryDedupProbeData(BaseModel):
+    """One archival-add vector probe used by the database write path."""
+
+    operation_index: int
+    scope: Literal["user", "agent"]
+    agent_id: str | None = None
+    query_embedding: list[float]
 
 
 class WikiPageData(BaseModel):
@@ -766,6 +848,11 @@ class WikiPageData(BaseModel):
     content: str
     created_at: datetime
     updated_at: datetime
+
+
+WikiPageMoveStatus = Literal["moved", "not_found", "conflict", "collision"]
+WikiPageWriteStatus = Literal["saved", "not_found", "conflict", "exists"]
+WikiPageDeleteStatus = Literal["deleted", "not_found", "conflict"]
 
 
 class WikiPageSummaryData(BaseModel):
@@ -785,15 +872,32 @@ class WikiDirectorySummaryData(BaseModel):
     page_count: int
 
 
-class WikiTreeEntryData(BaseModel):
-    """Immediate child directory or page in the user-owned wiki tree."""
+class WikiDirectoryTreeEntryData(BaseModel):
+    """Immediate child directory in the user-owned wiki tree."""
 
-    kind: str
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["directory"] = "directory"
     path: str
-    page_count: int | None = None
-    size_chars: int | None = None
-    created_at: datetime | None = None
-    updated_at: datetime | None = None
+    page_count: int
+
+
+class WikiPageTreeEntryData(BaseModel):
+    """Immediate child page in the user-owned wiki tree."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["page"] = "page"
+    path: str
+    size_chars: int
+    created_at: datetime
+    updated_at: datetime
+
+
+WikiTreeEntryData = Annotated[
+    WikiDirectoryTreeEntryData | WikiPageTreeEntryData,
+    Field(discriminator="kind"),
+]
 
 
 class ArtifactData(BaseModel):
@@ -815,1432 +919,34 @@ class ArtifactData(BaseModel):
     updated_at: datetime | None = None
 
 
-class DatabaseInterface(ABC):
-    """Compatibility interface for tenant-scoped database operations.
+ArtifactReviewMarkerProjector: TypeAlias = Callable[
+    [ArtifactData, ConversationMarkerData | None],
+    ConversationMarkerData | None,
+]
 
-    ``PostgreSQLDatabase`` is the only implementation in this repo. Keep this
-    boundary stable for existing type hints and imports; avoid expanding it as a
-    generic multi-backend layer unless another implementation actually exists.
-    """
 
-    def __init__(self, config: DatabaseConfig):
-        self.config = config
+@dataclass(frozen=True, slots=True)
+class ArtifactReviewMarkerProjection:
+    artifact_type: str
+    catalog_updated_at: datetime
+    review_resolves_on: frozenset[str]
+    projector: ArtifactReviewMarkerProjector | None
 
-    @property
-    @abstractmethod
-    def async_session_factory(self) -> "sessionmaker":
-        """Return the SQLAlchemy async session factory bound to this backend."""
 
-    @abstractmethod
-    async def initialize(self) -> None:
-        """Initialize the database connection and schema."""
-        pass
+@dataclass(frozen=True, slots=True)
+class InternalArtifactPersistenceProjection:
+    artifact_type: str
+    catalog_updated_at: None = None
+    projector: None = None
 
-    @abstractmethod
-    async def close(self) -> None:
-        """Close the database connection."""
-        pass
 
-    @abstractmethod
-    async def health_check(self) -> bool:
-        """Check if the database is healthy and reachable."""
-        pass
+@dataclass(frozen=True, slots=True)
+class ApprovalArtifactPersistenceProjection:
+    artifact_type: str
+    catalog_updated_at: None = None
+    projector: None = None
 
-    # Conversation operations
-    @abstractmethod
-    async def create_conversation(self, conversation: ConversationData) -> ConversationData:
-        """Create a new conversation."""
-        pass
 
-    @abstractmethod
-    async def get_conversation(self, conversation_id: str, user_id: str | None = None) -> ConversationData | None:
-        """Get a conversation by ID."""
-        pass
-
-    @abstractmethod
-    async def find_conversation_by_origin(
-        self,
-        *,
-        owner_user_id: str,
-        origin_type: str,
-        origin_id: str,
-    ) -> ConversationData | None:
-        """Return the conversation matching ``(owner_user_id, origin_type, origin_id)`` if any."""
-        pass
-
-    @abstractmethod
-    async def update_conversation(self, conversation_id: str, updates: dict[str, Any]) -> ConversationData | None:
-        """Update a conversation."""
-        pass
-
-    @abstractmethod
-    async def list_conversations(
-        self,
-        user_id: str | None = None,
-        limit: int = 50,
-        offset: int = 0,
-        agent_id: str | None = None,
-        origin_type: str | None = None,
-        context_ref_filter: dict[str, str] | None = None,
-        exclude_origin_type: str | None = None,
-        attention_status: str | None = None,
-        attention_user_id: str | None = None,
-        access_level: str | None = None,
-        unread: bool | None = None,
-        viewer_user_id: str | None = None,
-    ) -> list[ConversationData]:
-        """List conversations with pagination, optionally filtered by user."""
-        pass
-
-    @abstractmethod
-    async def count_conversations(
-        self,
-        user_id: str | None = None,
-        agent_id: str | None = None,
-        origin_type: str | None = None,
-        context_ref_filter: dict[str, str] | None = None,
-        exclude_origin_type: str | None = None,
-        attention_status: str | None = None,
-        attention_user_id: str | None = None,
-        access_level: str | None = None,
-        unread: bool | None = None,
-        viewer_user_id: str | None = None,
-    ) -> int:
-        """Count conversations matching the same filters as list_conversations."""
-        pass
-
-    @abstractmethod
-    async def count_conversation_inbox(
-        self,
-        user_id: str | None = None,
-        agent_id: str | None = None,
-        origin_type: str | None = None,
-        context_ref_filter: dict[str, str] | None = None,
-        exclude_origin_type: str | None = None,
-        attention_user_id: str | None = None,
-        access_level: str | None = None,
-        unread: bool | None = None,
-        viewer_user_id: str | None = None,
-        allow_tenant_scope: bool = False,
-    ) -> ConversationInboxCountsData:
-        """Count conversation inbox buckets in one consistent query."""
-        pass
-
-    @abstractmethod
-    async def conversation_attention_statuses(
-        self,
-        conversation_ids: Sequence[str],
-        *,
-        user_id: str | None = None,
-    ) -> dict[str, str]:
-        """Return priority attention statuses for conversations."""
-        pass
-
-    @abstractmethod
-    async def merge_conversation_metadata(self, conversation_id: str, metadata_delta: dict[str, Any]) -> None:
-        """Atomically merge metadata_delta into a conversation's metadata."""
-        pass
-
-    @abstractmethod
-    async def set_scoped_conversation_metadata(
-        self,
-        conversation_id: str,
-        collection_key: str,
-        scope_key: str,
-        value: dict[str, Any],
-    ) -> None:
-        """Atomically set metadata[collection_key][scope_key] on a conversation."""
-        pass
-
-    @abstractmethod
-    async def clear_scoped_conversation_metadata(
-        self,
-        conversation_id: str,
-        collection_key: str,
-        scope_key: str,
-    ) -> None:
-        """Atomically remove metadata[collection_key][scope_key] from a conversation."""
-        pass
-
-    @abstractmethod
-    async def compare_and_set_memory_checkpoint(
-        self,
-        conversation_id: str,
-        checkpoint: dict[str, Any],
-        expected_updated_at: str | None,
-    ) -> bool:
-        """Atomically compare-and-set the llm_memory_checkpoint inside conversation metadata.
-
-        Returns True if the checkpoint was written, False if the compare
-        condition failed (a concurrent writer already advanced the checkpoint).
-        """
-        pass
-
-    @abstractmethod
-    async def compare_and_set_scoped_memory_checkpoint(
-        self,
-        conversation_id: str,
-        scope_key: str,
-        checkpoint: dict[str, Any],
-        expected_updated_at: str | None,
-    ) -> bool:
-        """Atomically compare-and-set one scoped memory checkpoint.
-
-        Returns True if the checkpoint was written, False if the compare
-        condition failed (a concurrent writer already advanced that scoped
-        checkpoint).
-        """
-        pass
-
-    @abstractmethod
-    async def delete_conversation(self, conversation_id: str) -> bool:
-        """Delete a conversation and all related data."""
-        pass
-
-    @abstractmethod
-    async def list_conversation_grants(self, conversation_id: str) -> list[ConversationGrantData]:
-        """List active access grants for a conversation."""
-        pass
-
-    @abstractmethod
-    async def upsert_conversation_grant(self, grant: ConversationGrantData) -> ConversationGrantData:
-        """Create or update an active access grant for a conversation grantee."""
-        pass
-
-    @abstractmethod
-    async def replace_conversation_context_refs(
-        self,
-        conversation_id: str,
-        refs: Sequence[ConversationContextRefData],
-    ) -> list[ConversationContextRefData]:
-        """Replace a conversation's context references with the provided exact set."""
-        pass
-
-    @abstractmethod
-    async def revoke_conversation_grant(self, conversation_id: str, grant_id: str) -> bool:
-        """Soft-revoke an active conversation access grant."""
-        pass
-
-    @abstractmethod
-    async def reserve_conversation_part_seq_block(
-        self,
-        conversation_id: str,
-        block_size: int,
-        *,
-        session: Any | None = None,
-    ) -> int:
-        """Atomically reserve a contiguous seq block and return its starting seq."""
-        pass
-
-    # Conversation run operations
-    @abstractmethod
-    async def create_conversation_run(self, run: ConversationRunData) -> ConversationRunData:
-        """Create a durable conversation execution lifecycle row."""
-        pass
-
-    @abstractmethod
-    async def get_conversation_run(self, run_id: str) -> ConversationRunData | None:
-        """Get a conversation run by ID."""
-        pass
-
-    @abstractmethod
-    async def update_conversation_run(self, run_id: str, updates: dict[str, Any]) -> ConversationRunData | None:
-        """Update a conversation run."""
-        pass
-
-    @abstractmethod
-    async def list_conversation_runs(
-        self,
-        conversation_id: str,
-        *,
-        status: str | None = None,
-        statuses: Sequence[str] | None = None,
-        message_id: str | None = None,
-        limit: int = 50,
-        offset: int = 0,
-    ) -> list[ConversationRunData]:
-        """List runs for a conversation, newest first."""
-        pass
-
-    @abstractmethod
-    async def count_conversation_runs(
-        self,
-        conversation_id: str,
-        *,
-        status: str | None = None,
-    ) -> int:
-        """Count runs for a conversation."""
-        pass
-
-    @abstractmethod
-    async def list_all_conversation_runs(
-        self,
-        *,
-        status: str | None = None,
-        since: datetime | None = None,
-        limit: int = 50,
-        offset: int = 0,
-    ) -> list[ConversationRunData]:
-        """List runs across tenant conversations, newest first."""
-        pass
-
-    @abstractmethod
-    async def count_all_conversation_runs(
-        self,
-        *,
-        status: str | None = None,
-        since: datetime | None = None,
-    ) -> int:
-        """Count runs across tenant conversations."""
-        pass
-
-    @abstractmethod
-    async def get_conversation_run_by_root_call_id(self, root_call_id: str) -> ConversationRunData | None:
-        """Lookup a conversation run by its ``root_call_id``.
-
-        Used by the cancellation endpoint to resolve which conversation owns a
-        cancelled call when no parts have been persisted yet (e.g. user
-        cancels before the first ``agent_text`` row lands).
-        """
-        pass
-
-    # Conversation marker operations
-    @abstractmethod
-    async def create_conversation_marker(self, marker: ConversationMarkerData) -> ConversationMarkerData:
-        """Create a conversation marker."""
-        pass
-
-    @abstractmethod
-    async def get_conversation_marker(self, marker_id: str) -> ConversationMarkerData | None:
-        """Get a conversation marker by ID."""
-        pass
-
-    @abstractmethod
-    async def update_conversation_marker(
-        self,
-        marker_id: str,
-        updates: dict[str, Any],
-    ) -> ConversationMarkerData | None:
-        """Update a conversation marker."""
-        pass
-
-    @abstractmethod
-    async def resolve_conversation_marker(self, marker_id: str) -> ConversationMarkerData | None:
-        """Resolve a conversation marker."""
-        pass
-
-    @abstractmethod
-    async def resolve_artifact_review_markers(self, artifact_type: str) -> int:
-        """Resolve active artifact review markers for the given artifact type."""
-        pass
-
-    @abstractmethod
-    async def list_conversation_markers(
-        self,
-        conversation_id: str,
-        *,
-        user_id: str | None = None,
-        kind: str | None = None,
-        state: str | None = None,
-        limit: int = 100,
-        offset: int = 0,
-    ) -> list[ConversationMarkerData]:
-        """List markers for a conversation."""
-        pass
-
-    # Conversation parts operations
-    @abstractmethod
-    async def create_conversation_part(
-        self,
-        part: ConversationPartData,
-        *,
-        session: Any | None = None,
-    ) -> ConversationPartData:
-        """Create a new conversation part record."""
-        pass
-
-    @abstractmethod
-    async def create_conversation_part_with_attachments(
-        self,
-        part: ConversationPartData,
-        attachment_ids: Sequence[str],
-    ) -> ConversationPartData:
-        """Create a conversation part and link attachments in the same transaction."""
-        pass
-
-    @abstractmethod
-    async def update_conversation_part(
-        self,
-        part_id: str,
-        updates: dict[str, Any],
-        *,
-        bump_conversation_activity: bool = False,
-        bump_replay_version: bool = True,
-    ) -> ConversationPartData | None:
-        """Update an existing conversation part record.
-
-        ``bump_conversation_activity`` refreshes the parent conversation's
-        activity/replay metadata. For visible root messages this also bumps
-        ``last_message_at`` for unread calculations.
-        """
-        pass
-
-    @abstractmethod
-    async def complete_execution_part_atomic(
-        self,
-        *,
-        request_part_id: str,
-        response_part_id: str,
-        request_updates: dict[str, Any],
-        response_updates: dict[str, Any],
-        session: Any | None = None,
-    ) -> "ConversationPartData | None":
-        """Finalize an execution request and persist its terminal response in one transaction.
-
-        Reads the existing request row, applies ``request_updates`` to it,
-        and either updates the existing response row (if one already exists
-        for ``response_part_id``) with ``response_updates`` or inserts a
-        fresh response row derived from the request row. All operations
-        commit together so a connection drop can never leave the request
-        marked completed without a matching response.
-        Returns the response part on success, or None if the request row
-        is missing.
-        """
-        pass
-
-    @abstractmethod
-    async def get_conversation_parts(
-        self,
-        conversation_id: str,
-        *,
-        parent_call_id: str | None = "__unset__",
-        limit: int | None = None,
-        offset: int = 0,
-        min_seq: int | None = None,
-        part_type: str | None = None,
-        root_call_id: str | None = None,
-        include_replaced: bool = False,
-    ) -> list[ConversationPartData]:
-        """Get conversation parts ordered by seq ASC.
-
-        If parent_call_id is "__unset__", no parent_call_id filter is applied.
-        If parent_call_id is None, only root parts (parent_call_id IS NULL) are returned.
-        If min_seq is provided, only parts with seq > min_seq are returned.
-        If part_type or root_call_id are provided, only matching rows are returned.
-        If ``include_replaced`` is true, the active-view filter is bypassed —
-        used by cancellation paths that must see replaced-but-still-running
-        rows (runtime execution state, not UI visibility).
-        """
-        pass
-
-    @abstractmethod
-    async def list_conversation_message_parts(
-        self,
-        conversation_id: str,
-        *,
-        limit: int = 50,
-        offset: int = 0,
-    ) -> tuple[list[ConversationPartData], int]:
-        """List user/assistant text conversation parts and return ``(parts, total)``."""
-        pass
-
-    @abstractmethod
-    async def count_visible_root_message_parts(self, conversation_id: str) -> int:
-        """Count active root user/assistant message parts visible to users."""
-        pass
-
-    @abstractmethod
-    async def get_conversation_parts_stats(self, conversation_id: str) -> dict[str, Any]:
-        """Get aggregate stats (type counts, total, latest timestamp) in a single query."""
-        pass
-
-    @abstractmethod
-    async def get_conversation_stream_change_token(self, conversation_id: str) -> dict[str, Any] | None:
-        """Get cheap scalar fields that determine whether stream change state should refresh."""
-        pass
-
-    @abstractmethod
-    async def get_parts_by_call_id(self, call_id: str) -> list[ConversationPartData]:
-        """Get parts produced within a given call_id scope ordered by seq ASC."""
-        pass
-
-    @abstractmethod
-    async def get_tool_response_by_call_id(self, conversation_id: str, call_id: str) -> ConversationPartData | None:
-        """Get the active tool_response part for a call_id scoped to one conversation."""
-        pass
-
-    @abstractmethod
-    async def get_sub_agent_history_parts(
-        self, conversation_id: str, tool_name: str, before_seq: int, *, limit: int = 1000
-    ) -> list[ConversationPartData]:
-        """Get prior sub-agent history parts for a conversation/tool before a seq cutoff."""
-        pass
-
-    @abstractmethod
-    async def get_pending_injections(
-        self,
-        conversation_id: str,
-        parent_call_id: str,
-        exclude_part_ids: set[str] | None = None,
-    ) -> list[ConversationPartData]:
-        """Get injected user parts scoped to a sub-agent execution."""
-        pass
-
-    @abstractmethod
-    async def get_conversation_part(
-        self,
-        part_id: str,
-        *,
-        session: Any | None = None,
-    ) -> "ConversationPartData | None":
-        """Fetch a single conversation part by id (regardless of replaced_at).
-
-        Used by regenerate to validate the target user message exists
-        before issuing the cascade-replace.
-        """
-        pass
-
-    @abstractmethod
-    async def mark_conversation_parts_replaced(
-        self,
-        conversation_id: str,
-        from_seq: int,
-        *,
-        clear_metadata_keys: Sequence[str] = (),
-    ) -> list[tuple[str, str | None]]:
-        """Mark all unreplaced parts at or above ``from_seq`` as replaced.
-
-        Returns ``(part_id, call_id)`` for each part updated (``call_id`` is
-        ``None`` for parts with no agent call). Used by regenerate to
-        cascade-supersede a user message and everything that followed it
-        in a single statement before persisting the new turn, and to drive
-        any artifacts those parts produced to a terminal status (matched by
-        either the producing ``call_id`` or the replaced part's own row id).
-
-        ``clear_metadata_keys`` lists JSONB keys to strip from
-        ``conversations.metadata`` atomically with the cascade so cached
-        per-turn state (e.g. the LLM ``last_response_id``) cannot survive
-        a regenerate that fails before its replacement turn commits.
-        """
-        pass
-
-    # Execution metrics operations
-    @abstractmethod
-    async def create_execution_metric(self, metric: ExecutionMetricData) -> ExecutionMetricData:
-        """Create a new execution metric record."""
-        pass
-
-    @abstractmethod
-    async def get_execution_metrics(self, call_id: str) -> list[ExecutionMetricData]:
-        """Get execution metrics for a call."""
-        pass
-
-    @abstractmethod
-    async def get_conversation_metrics(self, conversation_id: str) -> list[ExecutionMetricData]:
-        """Get all execution metrics for a conversation."""
-        pass
-
-    @abstractmethod
-    async def get_metrics_summary(self, conversation_id: str) -> dict[str, Any]:
-        """Get aggregated metrics summary for a conversation."""
-        pass
-
-    # Attachment operations
-    @abstractmethod
-    async def create_attachment(self, attachment: AttachmentData) -> AttachmentData:
-        """Create a new attachment record."""
-        pass
-
-    @abstractmethod
-    async def get_attachment(self, attachment_id: str) -> AttachmentData | None:
-        """Get an attachment by ID."""
-        pass
-
-    @abstractmethod
-    async def get_conversation_attachments(
-        self,
-        conversation_id: str,
-        file_type: str | None = None,
-        limit: int = 100,
-    ) -> list[AttachmentData]:
-        """Get attachments for a conversation with optional filtering."""
-        pass
-
-    @abstractmethod
-    async def update_attachment_part(
-        self, attachment_id: str, part_id: str, conversation_id: str | None = None
-    ) -> bool:
-        """Link an attachment to a conversation part after the part is created."""
-        pass
-
-    @abstractmethod
-    async def delete_attachment(self, attachment_id: str) -> bool:
-        """Delete an attachment record."""
-        pass
-
-    @abstractmethod
-    async def search_attachments(
-        self,
-        query: str = "",
-        file_type: str | None = None,
-        conversation_id: str | None = None,
-        limit: int = 100,
-    ) -> list[AttachmentData]:
-        """Search attachments by filename substring, file type, and/or conversation."""
-        pass
-
-    @abstractmethod
-    async def search_conversations(
-        self,
-        query: str,
-        limit: int = 20,
-        user_id: str | None = None,
-        agent_id: str | None = None,
-        attention_user_id: str | None = None,
-        exclude_origin_type: str | None = None,
-        min_score: float = 0.0,
-    ) -> list[ConversationData]:
-        """Search conversations by content."""
-        pass
-
-    @abstractmethod
-    async def search_conversations_for_recall(
-        self,
-        query: str,
-        *,
-        user_id: str,
-        agent_id: str,
-        limit: int = 5,
-        min_score: float = 0.0,
-        exclude_origin_type: str | None = None,
-    ) -> list[ConversationRecallMatch]:
-        """Rank conversations by part-level FTS for the recall tool layer."""
-        pass
-
-    # Memory operations
-    @abstractmethod
-    async def get_memory(
-        self,
-        owner_user_id: str,
-        memory_id: str,
-    ) -> MemoryData | None:
-        """Get an active memory by id."""
-        pass
-
-    @abstractmethod
-    async def create_memory(
-        self,
-        owner_user_id: str,
-        scope: str,
-        agent_id: str | None,
-        kind: str,
-        content: str,
-        *,
-        content_embedding: list[float] | None = None,
-    ) -> MemoryData:
-        """Create a memory row, storing ``content_embedding`` for archival rows."""
-        pass
-
-    @abstractmethod
-    async def update_memory(
-        self,
-        owner_user_id: str,
-        memory_id: str,
-        *,
-        content: str | None = None,
-        kind: str | None = None,
-        content_embedding: list[float] | None = None,
-    ) -> MemoryData | None:
-        """Update an active memory by id, rewriting its ``content_embedding``.
-
-        An update always changes content and/or kind, so the row's vector is
-        always recomputed from the final state: ``content_embedding`` is the new
-        archival vector, or ``None`` to clear it (core rows / archival→core).
-        """
-        pass
-
-    @abstractmethod
-    async def list_memories(
-        self,
-        owner_user_id: str,
-        *,
-        scope: str | None = None,
-        agent_id: str | None = None,
-        kind: str | None = None,
-        limit: int | None = None,
-        offset: int = 0,
-    ) -> list[MemoryData]:
-        """List active memories for a user, optionally filtered by scope/kind."""
-        pass
-
-    @abstractmethod
-    async def count_memories(
-        self,
-        owner_user_id: str,
-        *,
-        scope: str | None = None,
-        agent_id: str | None = None,
-        kind: str | None = None,
-    ) -> int:
-        """Count active memories for a user, optionally filtered by scope/kind."""
-        pass
-
-    @abstractmethod
-    async def delete_memory(
-        self,
-        owner_user_id: str,
-        memory_id: str,
-    ) -> bool:
-        """Soft-delete an active memory."""
-        pass
-
-    @abstractmethod
-    async def apply_memory_operations(
-        self,
-        owner_user_id: str,
-        operations: Sequence[MemoryMutationData],
-    ) -> list[MemoryData]:
-        """Apply memory row mutations in one transaction."""
-        pass
-
-    @abstractmethod
-    async def recall_archival_memories(
-        self,
-        user_id: str,
-        query: str,
-        *,
-        agent_id: str | None = None,
-        limit: int,
-        min_score: float = 0.0,
-        query_embedding: list[float] | None = None,
-    ) -> "list[ArchivalMemoryMatch] | None":
-        """Rank archival memories for ``user_id`` by hybrid (vector + FTS) recall.
-
-        ``limit`` is required and must be a positive integer; callers own the
-        cap (API/tool callers enforce their own public limits).
-
-        When ``query`` is non-empty and ``query_embedding`` is provided the
-        semantic (cosine, ``min_score``-floored) and keyword (FTS) branches are
-        fused via RRF. An empty/whitespace query (or absent embedding) uses the
-        keyword "return all" ordering alone.
-
-        Returns ``None`` when the user has zero archival memories stored; an
-        empty list means "memories exist but nothing cleared ``min_score``" so
-        the tool surface can distinguish "no data" from "no match".
-        """
-        pass
-
-    @abstractmethod
-    async def select_archival_candidates(
-        self,
-        user_id: str,
-        *,
-        scope: str,
-        agent_id: str | None,
-        query_embedding: list[float],
-        limit: int,
-    ) -> list[MemoryData]:
-        """Return the ``limit`` archival rows in one scope nearest ``query_embedding``."""
-        pass
-
-    @abstractmethod
-    async def find_nearest_archival(
-        self,
-        user_id: str,
-        *,
-        scope: str,
-        agent_id: str | None,
-        query_embedding: list[float],
-    ) -> tuple[str, float] | None:
-        """Return the nearest archival row in one scope and its cosine similarity, or None."""
-        pass
-
-    # Wiki operations
-    @abstractmethod
-    async def get_wiki_page(self, owner_user_id: str, path: str) -> WikiPageData | None:
-        """Get a user-owned wiki page by path."""
-        pass
-
-    @abstractmethod
-    async def count_wiki_pages(self, owner_user_id: str) -> int:
-        """Count wiki pages owned by a user."""
-        pass
-
-    @abstractmethod
-    async def list_wiki_page_summaries(
-        self,
-        owner_user_id: str,
-        *,
-        prefix: str | None = None,
-        limit: int,
-    ) -> list[WikiPageSummaryData]:
-        """List lightweight wiki page metadata, optionally narrowed by path prefix."""
-        pass
-
-    @abstractmethod
-    async def list_wiki_directory_summaries(
-        self,
-        owner_user_id: str,
-        *,
-        limit: int,
-    ) -> list[WikiDirectorySummaryData]:
-        """List top-level wiki directory page counts."""
-        pass
-
-    @abstractmethod
-    async def list_wiki_tree_entries(
-        self,
-        owner_user_id: str,
-        *,
-        prefix: str | None = None,
-        limit: int,
-    ) -> list[WikiTreeEntryData]:
-        """List immediate child directories and pages under a wiki prefix."""
-        pass
-
-    @abstractmethod
-    async def search_wiki_page_candidates(
-        self,
-        owner_user_id: str,
-        query: str,
-        *,
-        prefix: str | None = None,
-        limit: int,
-    ) -> list[WikiPageData]:
-        """Return bounded wiki pages whose path or content contains query."""
-        pass
-
-    @abstractmethod
-    async def upsert_wiki_page(
-        self,
-        owner_user_id: str,
-        path: str,
-        content: str,
-        *,
-        expected_updated_at: datetime | None = None,
-        check_cas: bool = False,
-    ) -> WikiPageData | None:
-        """Create or update a wiki page, optionally guarded by updated_at CAS."""
-        pass
-
-    @abstractmethod
-    async def delete_wiki_page(
-        self,
-        owner_user_id: str,
-        path: str,
-        *,
-        expected_updated_at: datetime,
-    ) -> bool | None:
-        """Delete a wiki page.
-
-        Returns True when deleted, False when missing, and None when the
-        expected_updated_at CAS check fails.
-        """
-        pass
-
-    # Agent operations
-    @abstractmethod
-    async def create_agent(self, agent: "AgentConfig") -> "AgentConfig":
-        """Create a new agent."""
-        pass
-
-    @abstractmethod
-    async def get_agent(self, agent_id: str) -> "AgentConfig | None":
-        """Get an agent by ID."""
-        pass
-
-    @abstractmethod
-    async def get_agent_by_name(self, name: str) -> "AgentConfig | None":
-        """Get an agent by name."""
-        pass
-
-    @abstractmethod
-    async def update_agent(self, agent_id: str, updates: dict[str, Any]) -> "AgentConfig | None":
-        """Update an agent."""
-        pass
-
-    @abstractmethod
-    async def list_agents(
-        self, limit: int | None = 50, offset: int = 0, active_only: bool = True
-    ) -> list["AgentConfig"]:
-        """List agents with pagination."""
-        pass
-
-    @abstractmethod
-    async def delete_agent(self, agent_id: str) -> bool:
-        """Delete an agent."""
-        pass
-
-    @abstractmethod
-    async def search_agents(self, query: str, limit: int = 20) -> list["AgentConfig"]:
-        """Search agents by name or description."""
-        pass
-
-    @abstractmethod
-    async def count_agents(self) -> int:
-        """Return the total number of agents."""
-        pass
-
-    # Agent-tool assignment operations
-    @abstractmethod
-    async def assign_tool_to_agent(self, agent_id: str, tool_name: str, config: dict[str, Any] | None = None) -> bool:
-        """Assign a tool to an agent."""
-        pass
-
-    @abstractmethod
-    async def unassign_tool_from_agent(self, agent_id: str, tool_name: str) -> bool:
-        """Remove a tool assignment from an agent."""
-        pass
-
-    @abstractmethod
-    async def update_agent_tool_config(self, agent_id: str, tool_name: str, config_patch: dict[str, Any]) -> bool:
-        """Merge a config patch into an agent tool assignment."""
-        pass
-
-    # Agent-resource assignment operations
-    @abstractmethod
-    async def assign_knowledge_base(self, agent_id: str, knowledge_base_id: str) -> bool:
-        """Assign a knowledge base to an agent."""
-        pass
-
-    @abstractmethod
-    async def unassign_knowledge_base(self, agent_id: str, knowledge_base_id: str) -> bool:
-        """Remove a knowledge base assignment from an agent."""
-        pass
-
-    @abstractmethod
-    async def get_knowledge_bases(self, agent_id: str) -> list[str]:
-        """Return knowledge base IDs assigned to an agent."""
-        pass
-
-    @abstractmethod
-    async def assign_skill(self, agent_id: str, skill_id: str) -> bool:
-        """Assign a skill to an agent."""
-        pass
-
-    @abstractmethod
-    async def assign_skill_if_absent(self, agent_id: str, skill_id: str) -> bool:
-        """Assign a skill only when no active or inactive row exists."""
-        pass
-
-    @abstractmethod
-    async def unassign_skill(self, agent_id: str, skill_id: str) -> bool:
-        """Remove a skill assignment from an agent."""
-        pass
-
-    @abstractmethod
-    async def get_skills(self, agent_id: str) -> list[str]:
-        """Return skill IDs assigned to an agent."""
-        pass
-
-    @abstractmethod
-    async def assign_artifact(self, agent_id: str, artifact_id: str) -> bool:
-        """Assign an artifact type to an agent."""
-        pass
-
-    @abstractmethod
-    async def assign_artifact_if_absent(self, agent_id: str, artifact_id: str) -> bool:
-        """Assign an artifact type only when no active or inactive row exists."""
-        pass
-
-    @abstractmethod
-    async def unassign_artifact(self, agent_id: str, artifact_id: str) -> bool:
-        """Remove an artifact type assignment from an agent."""
-        pass
-
-    @abstractmethod
-    async def get_artifacts(self, agent_id: str) -> list[str]:
-        """Return artifact type IDs assigned to an agent."""
-        pass
-
-    @abstractmethod
-    async def get_agent_names_by_skill(self, skill_ids: list[str]) -> dict[str, list[str]]:
-        """Return agent names assigned to each skill ID."""
-        pass
-
-    @abstractmethod
-    async def get_agent_names_by_artifact(self, artifact_ids: list[str]) -> dict[str, list[str]]:
-        """Return agent names assigned to each artifact type ID."""
-        pass
-
-    # Skill catalog operations
-    @abstractmethod
-    async def upsert_db_skill(
-        self,
-        *,
-        id: str,
-        name: str,
-        description: str,
-        body: str,
-        tags: list[str] | None = None,
-        files: dict[str, str] | None = None,
-        created_by_user_id: str | None = None,
-        is_system_skill: bool = False,
-    ) -> dict[str, Any]:
-        """Create or replace a skill catalog row."""
-        pass
-
-    @abstractmethod
-    async def get_db_skill(
-        self,
-        *,
-        id: str | None = None,
-        name: str | None = None,
-        include_disabled: bool = False,
-    ) -> dict[str, Any] | None:
-        """Get a skill catalog row by ID or name."""
-        pass
-
-    @abstractmethod
-    async def list_db_skills(self, *, include_disabled: bool = False) -> list[dict[str, Any]]:
-        """List active skill catalog rows."""
-        pass
-
-    @abstractmethod
-    async def create_db_skill(
-        self,
-        *,
-        name: str,
-        description: str,
-        body: str,
-        tags: list[str] | None = None,
-        files: dict[str, str] | None = None,
-        created_by_user_id: str | None,
-    ) -> dict[str, Any]:
-        """Create a new skill catalog row."""
-        pass
-
-    @abstractmethod
-    async def update_db_skill(
-        self,
-        skill_id: str,
-        *,
-        description: str | None = None,
-        body: str | None = None,
-        tags: list[str] | None = None,
-        upsert_files: dict[str, str] | None = None,
-        delete_file_paths: list[str] | None = None,
-        expected_revision: int | None = None,
-    ) -> dict[str, Any] | None:
-        """Update a skill catalog row."""
-        pass
-
-    @abstractmethod
-    async def delete_db_skill(self, skill_id: str) -> bool:
-        """Soft-delete a skill catalog row."""
-        pass
-
-    @abstractmethod
-    async def set_db_skill_available(self, skill_id: str, available: bool) -> dict[str, Any] | None:
-        """Set catalog availability for an active skill row."""
-        pass
-
-    # Artifact type catalog operations
-    @abstractmethod
-    async def upsert_db_artifact(
-        self,
-        *,
-        id: str,
-        name: str,
-        description: str,
-        body: str,
-        label: str,
-        icon: str,
-        default_status: str = "Draft",
-        in_progress_status: str = "",
-        actions: dict[str, str | None] | None = None,
-        requires_review: bool = False,
-        review_resolves_on: Sequence[str] | None = None,
-        supports_streaming: bool = True,
-        display_mode: str = "panel",
-        summarizer_name: str | None = None,
-        created_by_user_id: str | None = None,
-    ) -> dict[str, Any]:
-        """Create or replace an artifact type catalog row."""
-        pass
-
-    @abstractmethod
-    async def get_db_artifact(
-        self,
-        *,
-        id: str | None = None,
-        name: str | None = None,
-        include_disabled: bool = False,
-    ) -> dict[str, Any] | None:
-        """Get an artifact type catalog row by ID or name."""
-        pass
-
-    @abstractmethod
-    async def list_db_artifacts(self, *, include_disabled: bool = False) -> list[dict[str, Any]]:
-        """List active artifact type catalog rows."""
-        pass
-
-    @abstractmethod
-    async def create_db_artifact(
-        self,
-        *,
-        name: str,
-        description: str,
-        body: str,
-        label: str,
-        icon: str = "sparkles",
-        default_status: str = "Draft",
-        in_progress_status: str = "",
-        actions: dict[str, str | None] | None = None,
-        requires_review: bool = False,
-        review_resolves_on: Sequence[str] | None = None,
-        supports_streaming: bool = True,
-        display_mode: str = "panel",
-        summarizer_name: str | None = None,
-        created_by_user_id: str | None,
-    ) -> dict[str, Any]:
-        """Create a new artifact type catalog row."""
-        pass
-
-    @abstractmethod
-    async def create_db_artifact_assigned_to_agent(
-        self,
-        *,
-        agent_id: str,
-        name: str,
-        description: str,
-        body: str,
-        label: str,
-        icon: str = "sparkles",
-        default_status: str = "Draft",
-        in_progress_status: str = "",
-        actions: dict[str, str | None] | None = None,
-        requires_review: bool = False,
-        review_resolves_on: Sequence[str] | None = None,
-        supports_streaming: bool = True,
-        display_mode: str = "panel",
-        summarizer_name: str | None = None,
-        created_by_user_id: str | None,
-    ) -> dict[str, Any]:
-        """Create a new artifact type catalog row and active agent assignment atomically."""
-        pass
-
-    @abstractmethod
-    async def update_db_artifact(
-        self,
-        artifact_id: str,
-        *,
-        description: str | None = None,
-        body: str | None = None,
-        label: str | None = None,
-        icon: str | None = None,
-        default_status: str | None = None,
-        in_progress_status: str | None = None,
-        actions: dict[str, str | None] | None = None,
-        requires_review: bool | None = None,
-        review_resolves_on: Sequence[str] | None = None,
-        supports_streaming: bool | None = None,
-        display_mode: str | None = None,
-        summarizer_name: str | None = None,
-    ) -> dict[str, Any] | None:
-        """Update an artifact type catalog row."""
-        pass
-
-    @abstractmethod
-    async def delete_db_artifact(self, artifact_id: str) -> bool:
-        """Soft-delete an artifact type catalog row."""
-        pass
-
-    @abstractmethod
-    async def set_db_artifact_available(self, artifact_id: str, available: bool) -> dict[str, Any] | None:
-        """Set catalog availability for an active artifact type row."""
-        pass
-
-    # User settings operations
-    @abstractmethod
-    async def get_user_settings(self, user_id: str) -> UserSettingsData | None:
-        """Get user settings by Auth0 user ID."""
-        pass
-
-    @abstractmethod
-    async def upsert_user_settings(self, user_id: str, settings: dict[str, Any]) -> UserSettingsData:
-        """Create or update user settings.
-
-        Args:
-            user_id: Auth0 user ID string
-            settings: Settings dictionary
-        """
-        pass
-
-    # Prompt config operations
-    @abstractmethod
-    async def get_prompt_config(self, agent_id: str, user_id: str | None) -> PromptConfigData | None:
-        """Get a prompt config row for an agent/user scope."""
-        pass
-
-    @abstractmethod
-    async def list_prompt_configs_for_user(self, user_id: str) -> list[PromptConfigData]:
-        """List user-specific prompt configs."""
-        pass
-
-    @abstractmethod
-    async def list_prompt_default_configs(self) -> list[PromptConfigData]:
-        """List tenant-default prompt configs."""
-        pass
-
-    @abstractmethod
-    async def upsert_prompt_config(
-        self,
-        *,
-        agent_id: str,
-        user_id: str | None,
-        static_block_ids: list[str],
-        dynamic_block_ids: list[str],
-        custom_instructions: str | None,
-        created_by_user_id: str | None,
-    ) -> PromptConfigData:
-        """Create or update a prompt config row."""
-        pass
-
-    @abstractmethod
-    async def delete_prompt_config(self, agent_id: str, user_id: str | None) -> bool:
-        """Delete a prompt config row for an agent/user scope."""
-        pass
-
-    # Prompt block operations
-    @abstractmethod
-    async def create_prompt_block(
-        self,
-        *,
-        name: str,
-        description: str,
-        message: str,
-        block_type: str,
-        mode: str,
-        scope: str,
-        tags: list[str],
-        order: int | None,
-        ttl: int | None,
-        agents: list[str],
-        body: str | None,
-        enabled: bool,
-        created_by_user_id: str | None,
-    ) -> PromptBlockData:
-        """Create a DB-backed prompt block."""
-        pass
-
-    @abstractmethod
-    async def get_prompt_block(self, name: str) -> PromptBlockData | None:
-        """Get a DB-backed prompt block by name."""
-        pass
-
-    @abstractmethod
-    async def list_prompt_blocks(self, agent_name: str | None = None) -> list[PromptBlockData]:
-        """List active DB-backed prompt blocks, optionally filtered by agent name."""
-        pass
-
-    @abstractmethod
-    async def update_prompt_block(self, name: str, updates: dict[str, Any]) -> PromptBlockData | None:
-        """Update a DB-backed prompt block by name."""
-        pass
-
-    @abstractmethod
-    async def delete_prompt_block(self, name: str) -> bool:
-        """Soft-delete a DB-backed prompt block by name."""
-        pass
-
-    # Access control operations
-    @abstractmethod
-    async def verify_conversation_access(
-        self,
-        conversation_id: str,
-        user_id: str | None = None,
-        *,
-        required_access_level: str = "viewer",
-    ) -> bool:
-        """Verify tenant-local conversation existence or user grant access."""
-        pass
-
-    @abstractmethod
-    async def mark_conversation_read(self, conversation_id: str, user_id: str) -> datetime | None:
-        """Stamp ``last_read_at`` in per-user conversation state.
-
-        Returns the new ``last_read_at`` timestamp on success, or ``None`` if the
-        conversation does not exist or is not grant-visible to the caller.
-        """
-        pass
-
-    # Artifact operations
-    @abstractmethod
-    async def create_artifact(self, artifact: "ArtifactData") -> "ArtifactData":
-        """Create a new artifact."""
-        pass
-
-    @abstractmethod
-    async def create_artifact_with_system_events(
-        self,
-        artifact: "ArtifactData",
-        system_events: Sequence[dict[str, Any]],
-    ) -> "ArtifactData":
-        """Create a new artifact and upsert deterministic system-event parts in one transaction."""
-        pass
-
-    @abstractmethod
-    async def get_artifact(self, artifact_id: str) -> "ArtifactData | None":
-        """Get an artifact by ID."""
-        pass
-
-    @abstractmethod
-    async def get_artifacts_by_conversation(self, conversation_id: str) -> list["ArtifactData"]:
-        """Get all artifacts for a conversation, ordered by ``(created_at, id)`` ascending."""
-        pass
-
-    @abstractmethod
-    async def get_artifacts_by_type(
-        self,
-        artifact_type: str,
-        conversation_id: str | None = None,
-    ) -> list["ArtifactData"]:
-        """Get artifacts filtered by type, optionally scoped to a conversation.
-
-        Ordered by ``(created_at, id)`` ascending.
-        """
-        pass
-
-    @abstractmethod
-    async def get_artifacts_by_creator_part_ids(
-        self,
-        conversation_id: str,
-        part_ids: Sequence[str],
-        *,
-        exclude_artifact_types: Sequence[str] = (),
-    ) -> list["ArtifactData"]:
-        """Get a conversation's artifacts created or updated by one of ``part_ids``.
-
-        Ordered by ``(created_at, id)`` ascending.
-        """
-        pass
-
-    @abstractmethod
-    async def list_artifacts_for_user(
-        self,
-        user_id: str,
-        *,
-        artifact_type: str | None = None,
-        state: str | None = None,
-        exclude_artifact_types: Sequence[str] = (),
-        limit: int = 50,
-        offset: int = 0,
-    ) -> list["ArtifactData"]:
-        """List artifacts in conversations visible to a user."""
-        pass
-
-    @abstractmethod
-    async def count_artifacts_for_user(
-        self,
-        user_id: str,
-        *,
-        artifact_type: str | None = None,
-        state: str | None = None,
-        exclude_artifact_types: Sequence[str] = (),
-    ) -> int:
-        """Count artifacts matching ``list_artifacts_for_user`` filters."""
-        pass
-
-    @abstractmethod
-    async def delete_artifact(self, artifact_id: str) -> bool:
-        """Delete an artifact instance by ID."""
-        pass
-
-    @abstractmethod
-    async def update_artifact_state(self, artifact_id: str, state: dict[str, Any]) -> "ArtifactData | None":
-        """Update an artifact's state (user interaction state like sent, cancelled, etc.)."""
-        pass
-
-    @abstractmethod
-    async def update_artifact_state_and_system_events(
-        self,
-        artifact_id: str,
-        state: dict[str, Any],
-        system_events: Sequence[dict[str, Any]] = (),
-        *,
-        system_event_builder: ArtifactStateSystemEventBuilder | None = None,
-    ) -> tuple["ArtifactData | None", dict[str, Any]]:
-        """Update artifact state and upsert deterministic system-event parts in one transaction."""
-        pass
-
-    @abstractmethod
-    async def update_artifact_state_and_system_events_if_matches(
-        self,
-        artifact_id: str,
-        state: dict[str, Any],
-        expected_state: dict[str, Any],
-        system_events: Sequence[dict[str, Any]] = (),
-        *,
-        system_event_builder: ArtifactStateSystemEventBuilder | None = None,
-    ) -> tuple["ArtifactData | None", dict[str, Any], bool]:
-        """Update artifact state and system events only when selected current state values match."""
-        pass
-
-    @abstractmethod
-    async def update_artifact_state_if_matches(
-        self,
-        artifact_id: str,
-        state: dict[str, Any],
-        expected_state: dict[str, Any],
-    ) -> tuple["ArtifactData | None", dict[str, Any], bool]:
-        """Update artifact state only when selected current state values match."""
-        pass
-
-    @abstractmethod
-    async def update_artifact_content(
-        self,
-        artifact_id: str,
-        content: dict[str, Any],
-        updated_by_part_id: str,
-        expected_version: int | None = None,
-        merge_content: bool = False,
-        merge_content_base: dict[str, Any] | None = None,
-        bump_conversation_activity: bool = True,
-    ) -> "ArtifactData | None":
-        """Update an artifact's content (agent updating an existing artifact).
-
-        Args:
-            expected_version: If set, reject when the stored content's ``version``
-                field doesn't match (optimistic locking within the same transaction).
-            merge_content: If true, merge ``content`` into the locked current content
-                instead of replacing the whole object.
-            merge_content_base: Optional starting content snapshot. When provided
-                with ``merge_content``, each key is updated only if the locked
-                current value still matches the starting value. Missing keys are
-                distinguished from explicit null values.
-            bump_conversation_activity: If true, refresh the parent
-                conversation's activity/replay metadata after the artifact write.
-                Partial streaming checkpoints should pass false.
-        """
-        pass
-
-    @abstractmethod
-    async def update_artifact_content_with_system_events(
-        self,
-        artifact_id: str,
-        content: dict[str, Any],
-        updated_by_part_id: str,
-        system_events: Sequence[dict[str, Any]] = (),
-        expected_version: int | None = None,
-        preserve_content_keys: Sequence[str] = (),
-        *,
-        system_event_builder: ArtifactSystemEventBuilder | None = None,
-    ) -> "ArtifactData | None":
-        """Update artifact content and upsert deterministic system-event parts in one transaction."""
-        pass
-
-    @abstractmethod
-    async def update_artifact_content_state_with_system_events(
-        self,
-        artifact_id: str,
-        content: dict[str, Any],
-        state: dict[str, Any],
-        updated_by_part_id: str,
-        system_events: Sequence[dict[str, Any]] = (),
-        expected_version: int | None = None,
-        *,
-        system_event_builder: ArtifactSystemEventBuilder | None = None,
-    ) -> "ArtifactData | None":
-        """Update artifact content/state and upsert deterministic system-event parts in one transaction."""
-        pass
+ArtifactPersistenceProjection: TypeAlias = (
+    ArtifactReviewMarkerProjection | InternalArtifactPersistenceProjection | ApprovalArtifactPersistenceProjection
+)

@@ -6,15 +6,26 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from app.endpoints.attachment_access import get_authorized_attachment_metadata
+from app.endpoints.knowledge_bases.file_metadata import (
+    derive_document_file_type,
+    derive_document_media_type,
+    get_document_filename,
+)
+from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentViewerLocator
 from app.endpoints.shared import _resolve_agent_db_id, get_agent_by_id
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.attachments import get_attachment_content
+from framework.knowledge.document_source import resolve_document_source_type
 from framework.knowledge.kb_document_lookup import lookup_kb_document_reference
+from framework.knowledge.kb_source_objects import (
+    KBSourceObjectIntegrityError,
+    KBSourceObjectStoreError,
+    read_kb_source_object,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.services.s3_service import get_s3_service
 
@@ -34,6 +45,12 @@ class DocumentViewerResponse(BaseModel):
     size: int
     last_modified: str | None = None
     file_type: str
+    media_type: str | None = None
+    source_type: str | None = None
+    document_id: str | None = None
+    display_name: str | None = None
+    byte_size: int | None = None
+    viewer_locator: KnowledgeBaseDocumentViewerLocator | None = None
     encoding: str = "utf-8"
     summary: str | None = None
 
@@ -74,9 +91,9 @@ def _decode_utf8(content_bytes: bytes) -> str:
         raise HTTPException(status_code=400, detail="Binary files not supported in viewer") from None
 
 
-def _file_type(filename: str) -> str:
-    suffix = Path(filename).suffix.lstrip(".")
-    return suffix.upper() if suffix else "UNKNOWN"
+def _document_display_name(file_path: str, document_id: str) -> str:
+    """Return the canonical KB display name used by files and detail responses."""
+    return get_document_filename({"source_file": file_path, "document_id": document_id})
 
 
 def _document_payload(
@@ -87,6 +104,12 @@ def _document_payload(
     size: int,
     last_modified: Any | None,
     file_type: str,
+    media_type: str | None = None,
+    source_type: str | None = None,
+    document_id: str | None = None,
+    display_name: str | None = None,
+    byte_size: int | None = None,
+    viewer_locator: KnowledgeBaseDocumentViewerLocator | None = None,
     summary: str | None = None,
     include_summary: bool = False,
 ) -> dict[str, Any]:
@@ -99,6 +122,18 @@ def _document_payload(
         "file_type": file_type,
         "encoding": "utf-8",
     }
+    if media_type is not None:
+        payload["media_type"] = media_type
+    if source_type is not None:
+        payload["source_type"] = source_type
+    if document_id is not None:
+        payload["document_id"] = document_id
+    if display_name is not None:
+        payload["display_name"] = display_name
+    if byte_size is not None:
+        payload["byte_size"] = byte_size
+    if viewer_locator is not None:
+        payload["viewer_locator"] = viewer_locator.model_dump()
     if include_summary or summary is not None:
         payload["summary"] = summary
     return payload
@@ -106,7 +141,7 @@ def _document_payload(
 
 async def get_knowledge_base_document_view(
     *,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     kb_id: str | None,
     document_id: str | None = None,
     file_path: str | None = None,
@@ -136,38 +171,88 @@ async def get_knowledge_base_document_view(
     if document_ref:
         viewer_path = document_ref["file_path"]
         s3_key = document_ref["s3_key"]
-    if not s3_key:
-        filename = Path(viewer_path).name
-        s3_key = f"knowledge_bases/{resolved_kb_id}/{filename}"
-    else:
-        filename = Path(s3_key).name
+    if not document_ref:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Document '{normalized_document_id or viewer_path}' has no authorized viewer source",
+        )
 
-    s3_service = get_s3_service(current_user.tenant_name)
-    content_bytes = await s3_service.download_file(s3_key, return_content=True)
-    content_text = _decode_utf8(content_bytes)
+    document_metadata = {
+        **document_ref,
+        "source_file": document_ref.get("source_file") or document_ref.get("file_path") or viewer_path,
+    }
+    source_type = resolve_document_source_type(
+        document_metadata,
+        default_source_type=getattr(kb, "source_type", None),
+    )
+    viewer_locator = (
+        KnowledgeBaseDocumentViewerLocator(
+            kb_id=resolved_kb_id,
+            document_id=normalized_document_id,
+        )
+        if normalized_document_id
+        else None
+    )
+    # The indexed source path is authoritative for the user-facing name.
+    filename = get_document_filename(document_metadata) or Path(s3_key).name
 
-    size = len(content_bytes)
-    last_modified = None
     try:
-        s3_metadata = await s3_service.get_file_metadata(s3_key)
-        size = int(s3_metadata.get("size", size) or size)
-        last_modified = s3_metadata.get("last_modified")
-    except (BotoCoreError, ClientError, ConnectionError, TimeoutError, OSError) as e:
-        logger.debug(f"Could not get S3 metadata for viewer document {s3_key}: {e}")
+        source_object = await read_kb_source_object(
+            tenant_id=current_user.tenant_name,
+            kb_id=resolved_kb_id,
+            document_id=document_ref["document_id"],
+            s3_key=document_ref["s3_key"],
+            s3_service_factory=get_s3_service,
+        )
+    except KBSourceObjectIntegrityError as exc:
+        logger.error(
+            "KB document source object integrity failure",
+            event="knowledge_base.source_object_integrity_failure",
+            data={"kb_id": resolved_kb_id, "document_id": document_ref["document_id"], "reason": exc.reason},
+        )
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "kb_source_object_unavailable",
+                "message": "The document source is unavailable. Refresh or re-ingest the knowledge base.",
+            },
+        ) from exc
+    except KBSourceObjectStoreError as exc:
+        logger.error(
+            "KB document source object store unavailable",
+            event="knowledge_base.source_object_store_unavailable",
+            data={"kb_id": resolved_kb_id, "document_id": document_ref["document_id"]},
+        )
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "kb_source_store_unavailable",
+                "message": "Document storage is temporarily unavailable. Try again later.",
+            },
+        ) from exc
+
+    content_text = _decode_utf8(source_object.content)
+    size = source_object.size
 
     return _document_payload(
         filename=filename,
         file_path=viewer_path,
         content=content_text,
         size=size,
-        last_modified=last_modified,
-        file_type=_file_type(filename),
+        last_modified=source_object.last_modified,
+        file_type=derive_document_file_type(filename, document_metadata, default_source_type=source_type),
+        media_type=derive_document_media_type(filename, document_metadata, default_source_type=source_type),
+        source_type=source_type,
+        document_id=normalized_document_id,
+        display_name=filename,
+        byte_size=size,
+        viewer_locator=viewer_locator,
     )
 
 
 async def get_attachment_document_view(
     *,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     file_id: str | None,
     agent_id: str | None = None,
 ) -> dict[str, Any]:
@@ -205,7 +290,7 @@ async def get_attachment_document_view(
 @router.get("/viewer", response_model=DocumentViewerResponse, response_model_exclude_none=True)
 async def get_document_viewer(
     source: DocumentSource = Query(..., description="Document source type"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     kb_id: str | None = Query(None, description="Knowledge base ID when source=knowledge_base"),
     document_id: str | None = Query(None, description="Knowledge base document ID when source=knowledge_base"),
     file_path: str | None = Query(None, description="Knowledge base source file path when source=knowledge_base"),

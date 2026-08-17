@@ -1,20 +1,23 @@
 from collections.abc import AsyncGenerator
-import logging
 
 import aiohttp
 from aiohttp import TCPConnector
 from bs4 import BeautifulSoup
 
 from framework.knowledge.base import BaseKnowledgeSource, Document
-from framework.knowledge.chunking import ChunkingConfig, DocumentSplitter
+from framework.knowledge.chunking import ChunkingConfig
+from framework.knowledge.sources.html_text import extract_html_text
 from framework.knowledge.sources.url_safety import (
     PublicNetworkResolver,
     UnsafeUrlError,
     fetch_text_with_safe_redirects,
     parse_http_url,
 )
+from framework.logging.enhanced_logger import get_logger
 
-logger = logging.getLogger(__name__)
+# Framework logger: the bare stdlib module logger has no handler under the
+# app's logging config, so its records never reach output.
+logger = get_logger()
 
 
 class UrlKnowledgeSource(BaseKnowledgeSource):
@@ -30,10 +33,7 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
         kb_metadata: dict | None = None,
     ):
         self.urls = [parse_http_url(url).geturl() for url in urls]
-        self.enrichment_schema = enrichment_schema
-        self.kb_metadata = kb_metadata or {}
-        self.chunking_config = chunking_config
-        self.chunker = DocumentSplitter.create_chunker(chunking_config)
+        self._initialize_source(chunking_config, enrichment_schema, kb_metadata)
 
     async def _fetch_url_content(self, session: aiohttp.ClientSession, url: str) -> tuple[str, dict]:
         """Fetches content from a URL and returns text with metadata."""
@@ -77,48 +77,13 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
             if meta_author:
                 metadata["author"] = meta_author.get("content", "")
 
-            # Remove unwanted elements
-            for element in soup(["script", "style", "nav", "footer", "header", "aside"]):
-                element.decompose()
-
-            # Extract main content with structure
-            text_parts = []
-
-            # Add title if available
-            if metadata["title"]:
-                text_parts.append(f"# {metadata['title']}\n\n")
-
-            # Extract headings and content
-            for element in soup.find_all(
-                [
-                    "h1",
-                    "h2",
-                    "h3",
-                    "h4",
-                    "h5",
-                    "h6",
-                    "p",
-                    "div",
-                    "article",
-                    "section",
-                ]
-            ):
-                text = element.get_text().strip()
-                if not text:
-                    continue
-
-                # Format headings
-                if element.name.startswith("h"):
-                    level = int(element.name[1])
-                    text_parts.append(f"\n{'#' * level} {text}\n\n")
-                elif len(text) > 20:  # Only include substantial paragraphs
-                    text_parts.append(f"{text}\n\n")
-
-            # If no structured content found, fall back to all text
-            if not text_parts:
-                text_parts.append(soup.get_text())
-
-            return "\n".join(text_parts), metadata
+            extraction = extract_html_text(soup)
+            metadata["html_extraction"] = {
+                "candidate_block_count": extraction.candidate_block_count,
+                "duplicate_block_count": extraction.duplicate_block_count,
+                "duplicate_block_ratio": extraction.duplicate_block_ratio,
+            }
+            return extraction.text, metadata
 
         except UnsafeUrlError:
             raise
@@ -130,6 +95,8 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
         """
         Fetches content from URLs, chunks using enhanced strategies, and yields Documents with batch enrichment.
         """
+        self._reset_source_documents()
+
         # Step 1: Fetch all URLs and prepare metadata
         urls_to_process = []
 
@@ -144,17 +111,18 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
                         logger.warning(f"No text content found at URL {url}. Skipping.")
                         continue
 
-                    # Prepare metadata for chunking
+                    # Prepare metadata for chunking. Pass the extracted page
+                    # metadata through except per-fetch bookkeeping, which
+                    # stays in the fetch layer (same contract as website.py).
                     chunking_metadata = {
                         "source_file": url,
                         "source_type": "html",
                         "url": url,
-                        **url_metadata,  # Include URL-specific metadata
+                        **{k: v for k, v in url_metadata.items() if k not in {"status_code", "html_extraction"}},
                     }
 
                     # Merge user-supplied metadata
-                    if self.kb_metadata:
-                        chunking_metadata.update(self.kb_metadata)
+                    chunking_metadata.update(self.kb_metadata)
 
                     urls_to_process.append(
                         {
@@ -180,11 +148,17 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
         # Step 3: Chunk and yield documents
         for url_data in urls_to_process:
             try:
-                # Split content into enhanced chunks
+                source_file = url_data["url"]
+                self._record_source_document(source_file, url_data["content"])
+
+                # Split content into enhanced chunks. file_path=None: URLs are
+                # not files, and running the file metadata extractor on one
+                # yields junk (file_size 0, empty keywords clobbering the
+                # page's keywords meta tag) — same contract as website.py.
                 enhanced_chunks = await self.chunker.chunk_text_with_metadata(
                     url_data["content"],
-                    url_data["url"],
-                    url_data["metadata"],
+                    None,
+                    {**url_data["metadata"], "source_file": source_file},
                     enable_llm_enrichment=False,
                 )
 

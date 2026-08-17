@@ -19,17 +19,22 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 import sqlalchemy as sa
 
 from framework.database.connection import get_database, set_current_tenant
+from framework.services.child_message_wake_jobs import child_message_wake_job_id
+from framework.services.outbox_handlers import HANDLER_TRIGGER_CHILD_MESSAGE_WAKE
 from framework.services.outbox_service import (
     _handlers,
     drain_outbox,
     enqueue_outbox,
     register_outbox_handler,
 )
+from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [
     pytest.mark.integration,
@@ -231,6 +236,105 @@ class TestDrainOutbox:
     async def test_drain_empty_returns_zero(self):
         processed = await drain_outbox(limit=10)
         assert processed == 0
+
+    @pytest.mark.asyncio
+    async def test_child_message_wake_survives_outbox_drain_and_completes_from_the_durable_job(
+        self,
+        monkeypatch,
+    ):
+        from framework.batch.processor import process_async_job
+        from framework.services import outbox_service
+
+        def _capture_post_commit(coro, **_kwargs):
+            coro.close()
+
+        monkeypatch.setattr(outbox_service, "fire_and_forget", _capture_post_commit)
+
+        child_job_id = "sub_agent_call_outbox_integration"
+        seq = 424242
+        wake_job_id = child_message_wake_job_id(child_job_id=child_job_id, seq=seq)
+        payload = {
+            "user_id": canonical_test_user_id("auth0|outbox-integration"),
+            "job_id": child_job_id,
+            "conversation_id": "conv_outbox_integration",
+            "sub_agent_name": "ResearchAgent",
+            "child_call_id": "call_outbox_integration",
+            "message": "Need a decision.",
+            "wants_reply": True,
+            "seq": seq,
+        }
+
+        try:
+            await enqueue_outbox(
+                HANDLER_TRIGGER_CHILD_MESSAGE_WAKE,
+                payload,
+                apply_inline=False,
+            )
+
+            assert await drain_outbox(limit=1) == 1
+            assert await _count_outbox_rows() == 0
+
+            db = await get_database()
+            async with db.async_session_factory() as session:
+                row = (
+                    (
+                        await session.execute(
+                            sa.text("SELECT status, metadata FROM batch_jobs WHERE id = :job_id"),
+                            {"job_id": wake_job_id},
+                        )
+                    )
+                    .mappings()
+                    .one()
+                )
+            assert row["status"] == "queued"
+            assert row["metadata"]["operation"] == "child_message_wake"
+            assert row["metadata"]["config"]["child_job_id"] == child_job_id
+            assert row["metadata"]["config"]["message"] == "Need a decision."
+
+            wake_parent = AsyncMock()
+            monkeypatch.setattr(
+                "framework.batch.processor.ConversationService.get_conversation",
+                AsyncMock(return_value=SimpleNamespace(agent_id="OutboxIntegrationAgent")),
+            )
+            monkeypatch.setattr("framework.batch.processor.wake_parent_with_child_message", wake_parent)
+
+            request_payload = dict(row["metadata"]["config"])
+            request_payload["operation"] = row["metadata"]["operation"]
+            await process_async_job(
+                wake_job_id,
+                request_payload=request_payload,
+                tenant_id=os.environ["TENANT"],
+                user_id=payload["user_id"],
+            )
+
+            wake_parent.assert_awaited_once_with(
+                job_id=child_job_id,
+                conversation_id=payload["conversation_id"],
+                sub_agent_name=payload["sub_agent_name"],
+                child_call_id=payload["child_call_id"],
+                message=payload["message"],
+                wants_reply=True,
+                seq=seq,
+                child_is_terminal=False,
+            )
+            async with db.async_session_factory() as session:
+                completed_status = await session.scalar(
+                    sa.text("SELECT status FROM batch_jobs WHERE id = :job_id"),
+                    {"job_id": wake_job_id},
+                )
+            assert completed_status == "completed"
+        finally:
+            db = await get_database()
+            async with db.async_session_factory() as session:
+                await session.execute(
+                    sa.text("DELETE FROM batch_job_items WHERE job_id = :job_id"),
+                    {"job_id": wake_job_id},
+                )
+                await session.execute(
+                    sa.text("DELETE FROM batch_jobs WHERE id = :job_id"),
+                    {"job_id": wake_job_id},
+                )
+                await session.commit()
 
 
 class TestHandlerRegistry:

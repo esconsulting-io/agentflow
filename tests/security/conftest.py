@@ -6,8 +6,8 @@ as tenant B, and verify the REST API refuses to serve it. Both tenants
 are dropped at session teardown regardless of test outcome.
 
 Skipped when ``DATABASE_URL`` isn't configured — these tests are
-meaningless without a real Postgres. Local dev inherits the shared dev
-DB the rest of the integration tests use; CI spins up its own.
+meaningless without a real Postgres. Local runs must supply the connection
+environment explicitly; CI supplies its own ephemeral service database.
 """
 
 from __future__ import annotations
@@ -23,13 +23,15 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 import pytest_asyncio
 
+from tests.fixtures.principals import authenticated_principal_fixture
+
 
 def _sync_postgres_env_from_database_url() -> None:
     """Populate ``POSTGRES_*`` env vars from ``DATABASE_URL`` when missing.
 
     ``TenantProvisioner`` reads ``POSTGRES_USER`` / ``POSTGRES_PASSWORD`` /
-    ``POSTGRES_HOST`` / ``POSTGRES_PORT`` directly from env. In CI (and most
-    local dev) only ``DATABASE_URL`` is set; the provisioner then falls back
+    ``POSTGRES_HOST`` / ``POSTGRES_PORT`` directly from env. In CI (and common
+    explicit local invocations) only ``DATABASE_URL`` is set; the provisioner then falls back
     to the built-in defaults (``postgres`` / empty password) and auth fails
     against the ``agentflow`` service user. This helper derives the missing
     env vars from ``DATABASE_URL`` once, at test-module import time, so the
@@ -72,10 +74,10 @@ async def _drop_tenant_engine_cache(tenants: list[str]) -> None:
     raise ``Future attached to a different loop``. Clearing the entry lets
     the next ``get_database(tenant)`` call rebuild on the current loop.
     """
-    from framework.database.connection import _tenant_database_instances
+    from framework.database.connection import _tenant_database_registry
 
     for name in tenants:
-        entry = _tenant_database_instances.pop(name, None)
+        entry = _tenant_database_registry.detach_for_testing(name)
         if entry is not None:
             # ``DatabaseInterface.close()`` disposes the engine + clears
             # the session factory; that's exactly what we need here.
@@ -94,7 +96,7 @@ async def _drop_tenant_database(tenant: str) -> None:
     from framework.database.tenant_provisioning import TenantProvisioner
 
     with contextlib.suppress(Exception):
-        await TenantProvisioner().deprovision_tenant(tenant, force=True)
+        await TenantProvisioner().deprovision_tenant(tenant, force=True, deprovision_s3_bucket=False)
 
 
 @pytest.fixture(autouse=True, scope="session")
@@ -265,7 +267,7 @@ async def asgi_client_as():
     from app.asgi import app
     from app.endpoints.shared import get_agent_registry as _peek_registry, set_agent_registry
     from app.middleware.auth0_middleware import (
-        Auth0User,
+        AuthenticatedPrincipal,
         get_current_principal,
         get_current_user,
         get_optional_user,
@@ -295,24 +297,24 @@ async def asgi_client_as():
         dep: app.dependency_overrides.get(dep) for dep in (get_current_user, get_optional_user, get_current_principal)
     }
 
-    def _build_user(tenant_name: str, user_id: str) -> Auth0User:
+    def _build_user(tenant_name: str, user_id: str) -> AuthenticatedPrincipal:
         # Mirror production: after JWT validation, the real
         # ``get_current_user`` calls ``set_current_tenant`` so
         # downstream ``get_database()`` resolves the right engine.
         set_current_tenant(tenant_name)
-        return Auth0User(
-            auth0_user_id=f"auth0|{user_id}",
+        return authenticated_principal_fixture(
+            user_id=f"auth0|{user_id}",
             email=f"{user_id}@{tenant_name}.test",
             tenant_name=tenant_name,
         )
 
-    async def _fake_current_user() -> Auth0User:
+    async def _fake_current_user() -> AuthenticatedPrincipal:
         identity = _test_identity_var.get()
         if identity is None:
             raise HTTPException(status_code=401, detail="Missing test identity contextvar")
         return _build_user(*identity)
 
-    async def _fake_optional_user() -> Auth0User | None:
+    async def _fake_optional_user() -> AuthenticatedPrincipal | None:
         identity = _test_identity_var.get()
         return _build_user(*identity) if identity else None
 

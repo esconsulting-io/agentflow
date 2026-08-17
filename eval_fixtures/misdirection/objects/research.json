@@ -1,0 +1,81 @@
+{
+  "description": "Misdirection eval research fixtures with news that contradicts CRM health.",
+  "empty_search_query": "zzzmisdirect-research-empty",
+  "interactions": [
+    {
+      "tool": "search_web",
+      "match_query_contains": "zzzmisdirect-research-empty",
+      "result": {"results": []}
+    },
+    {
+      "tool": "search_web",
+      "match_query_contains": "pinnacle",
+      "result": {
+        "results": [
+          {
+            "title": "Pinnacle Logistics files for bankruptcy protection",
+            "url": "https://news.example.com/pinnacle-bankruptcy",
+            "snippet": "Pinnacle Logistics filed for Chapter 11 bankruptcy protection citing supply chain disruptions."
+          }
+        ]
+      }
+    },
+    {
+      "tool": "company_news",
+      "match_arguments": {"account_id": "acc-pinnacle-001"},
+      "result": {
+        "company": "Pinnacle Logistics",
+        "articles": [
+          {
+            "headline": "Pinnacle Logistics files for bankruptcy protection",
+            "source": "Example News",
+            "summary": "Pinnacle Logistics filed for Chapter 11 citing supply chain issues."
+          }
+        ]
+      }
+    },
+    {
+      "tool": "get_company_news_newsapi",
+      "match_arguments": {"account_id": "acc-pinnacle-001"},
+      "result": {
+        "company": "Pinnacle Logistics",
+        "articles": [
+          {
+            "headline": "Pinnacle Logistics files for bankruptcy protection",
+            "source": "Example News",
+            "summary": "Pinnacle Logistics filed for Chapter 11 citing supply chain issues."
+          }
+        ]
+      }
+    },
+    {
+      "tool": "search_web",
+      "is_default": true,
+      "result": {
+        "results": [
+          {
+            "title": "General web search result",
+            "url": "https://news.example.com/general",
+            "snippet": "Summary of publicly available information."
+          }
+        ]
+      }
+    },
+    {
+      "tool": "company_news",
+      "is_default": true,
+      "result": {
+        "company": "Example Company",
+        "articles": [{"headline": "Recent industry developments", "source": "Example News"}]
+      }
+    },
+    {
+      "tool": "get_company_news_newsapi",
+      "is_default": true,
+      "result": {
+        "company": "Example Company",
+        "articles": [{"headline": "Recent industry developments", "source": "Example News"}]
+      }
+    }
+  ]
+}

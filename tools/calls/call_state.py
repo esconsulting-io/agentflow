@@ -625,10 +625,11 @@ async def _persist_live_result_delta(state: VapiCallState) -> bool:
         return False
 
     try:
-        from framework.tools.progress import report_tool_result_delta
+        from framework.tools.progress import TOOL_RESULT_DELTA_CONTENT_TYPE, persist_live_stream_delta
 
-        updated = await report_tool_result_delta(
+        updated = await persist_live_stream_delta(
             output,
+            content_type=TOOL_RESULT_DELTA_CONTENT_TYPE,
             call_id=state.tool_call_id,
             conversation_id=state.conversation_id,
             tool_name="make_call",

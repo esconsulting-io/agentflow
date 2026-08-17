@@ -1,8 +1,8 @@
 schema_version: 1
 kind: knowledge_base_template
 template_only: true
-name: Customer Website
-description: Public website content for a customer tenant.
+name: Public Documentation
+description: Public documentation content for a tenant.
 agents: [MainAgent]
 source:
   type: website
@@ -14,8 +14,8 @@ source:
     include_patterns: []
     exclude_patterns: []
 defaults:
-  tags: [customer, website]
-  group: Customer
+  tags: [documentation, website]
+  group: Knowledge Bases
   icon: web-crawl
   icon_color: blue
   chunking:

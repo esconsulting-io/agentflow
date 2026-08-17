@@ -18,16 +18,27 @@ from typing import Any
 # it without an import cycle.
 INJECTED_CONTINUATION_KEY = "_injected_continuation"
 
+# Internal timestamp stamped on the in-memory user-turn message after the raw
+# user part is persisted. The prompt mixin uses it to render the live turn with
+# the same compact ``<sent_at/>`` anchor the history rebuilder will emit on the
+# next request. The LLM layer strips it before provider dispatch.
+USER_TURN_STARTED_AT_KEY = "_user_turn_started_at"
+
+# Internal marker on the temporary trailing system message that carries
+# request-scoped runtime context. Prompt-cache placement skips it because it is
+# deliberately outside the persisted history prefix; provider dispatch strips
+# it like the other internal message keys.
+ACTIVE_TURN_RUNTIME_CONTEXT_KEY = "_active_turn_runtime_context"
+
 # Sidecar key stamped on the system message dict by the prompt mixin when the
-# system prompt has both an agent-static prefix and a per-user session-static
-# remainder. Its value is the character offset where the agent-static prefix
-# ends within the joined ``content`` string (``content[:offset]`` is the
-# agent-static prefix, ``content[offset:]`` the session-static remainder). The
-# Anthropic cache helper is the sole reader: it splits ``content`` at this
-# offset so the agent-static prefix becomes a cross-user-shareable cached block
-# and per-user identity stays outside it. Every dispatch path strips the key
-# before the provider call. Defined on this low, dependency-free module so both
-# the LLM layer and the agents layer can import it without an import cycle.
+# system prompt has stable prefixes followed by per-user/session-volatile text.
+# Its value is an int offset, or a tuple of int offsets, into the joined
+# ``content`` string. The Anthropic cache helper is the sole reader: it splits
+# ``content`` at these offsets so stable prefixes become cross-user or
+# tenant-shareable cached blocks and per-user identity/memory stays outside
+# them. Every dispatch path strips the key before the provider call. Defined on
+# this low, dependency-free module so both the LLM layer and the agents layer can
+# import it without an import cycle.
 SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY = "_cache_breakpoint_offset"
 
 

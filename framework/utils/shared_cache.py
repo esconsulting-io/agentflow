@@ -16,8 +16,8 @@ This module gives those caches a drop-in replacement that:
 - Falls back to the in-process TTL+LRU when Redis is unavailable or when
   a Redis operation fails mid-request, so we never crash a hot path on
   cache infrastructure failure
-- Wraps every Redis call in a circuit-breaker-style exception handler so
-  transient Redis hiccups don't cascade to user-visible failures
+- Bounds and catches every Redis call so transient Redis hiccups don't
+  cascade to user-visible failures
 - Emits hit/miss metrics via the observability client so we can graph
   each cache's contribution
 
@@ -40,6 +40,8 @@ from framework.utils.redis_pool import close_redis_client
 
 logger = get_logger()
 _shared_cache_instances: WeakSet[SharedCache] = WeakSet()
+_REDIS_OPERATION_TIMEOUT_SECONDS = 1.0
+_REDIS_DELETE_BATCH_SIZE = 500
 
 
 class _InProcessTTLLRU:
@@ -81,6 +83,11 @@ class _InProcessTTLLRU:
 
     def delete(self, key: str) -> None:
         self._store.pop(key, None)
+
+    def delete_prefix(self, prefix: str) -> None:
+        for key in tuple(self._store):
+            if key.startswith(prefix):
+                self._store.pop(key, None)
 
 
 class SharedCache:
@@ -189,7 +196,8 @@ class SharedCache:
         redis_client = await self._get_redis()
         if redis_client is not None:
             try:
-                raw = await redis_client.get(self._redis_key(key))
+                async with asyncio.timeout(_REDIS_OPERATION_TIMEOUT_SECONDS):
+                    raw = await redis_client.get(self._redis_key(key))
                 if raw is not None:
                     try:
                         value = json.loads(raw)
@@ -211,9 +219,9 @@ class SharedCache:
         """Store a JSON-serializable ``value`` in Redis (when available)
         and in the in-process fallback.
 
-        Non-JSON-serializable values are kept in the local cache but skipped
-        for Redis with a warning. Do not stringify unsupported objects into
-        Redis; that changes the cache contract and corrupts readback shape.
+        Non-JSON-serializable values stay local and are skipped for Redis with
+        a warning. Do not stringify unsupported objects into Redis; that
+        changes the cache contract and corrupts readback shape.
         """
         self._local.set(key, value)
         redis_client = await self._get_redis()
@@ -227,7 +235,8 @@ class SharedCache:
             )
             return
         try:
-            await redis_client.set(self._redis_key(key), payload, ex=int(self._ttl_sec))
+            async with asyncio.timeout(_REDIS_OPERATION_TIMEOUT_SECONDS):
+                await redis_client.set(self._redis_key(key), payload, ex=int(self._ttl_sec))
         except Exception as e:  # noqa: BLE001 — tolerate Redis hiccups
             logger.warning(f"SharedCache[{self._cache_name}]: Redis write failed for {key}: {e}")
 
@@ -251,9 +260,34 @@ class SharedCache:
         if redis_client is None:
             return
         try:
-            await redis_client.delete(self._redis_key(key))
+            async with asyncio.timeout(_REDIS_OPERATION_TIMEOUT_SECONDS):
+                await redis_client.delete(self._redis_key(key))
         except Exception as e:  # noqa: BLE001 — tolerate Redis hiccups
             logger.warning(f"SharedCache[{self._cache_name}]: Redis delete failed for {key}: {e}")
+
+    async def delete_prefix(self, prefix: str) -> None:
+        """Evict every key beginning with ``prefix`` from both backends."""
+        self._local.delete_prefix(prefix)
+        redis_client = await self._get_redis()
+        if redis_client is None:
+            return
+        try:
+            pattern = f"{self._redis_key(prefix)}*"
+            cursor = 0
+            while True:
+                async with asyncio.timeout(_REDIS_OPERATION_TIMEOUT_SECONDS):
+                    cursor, redis_keys = await redis_client.scan(
+                        cursor=cursor,
+                        match=pattern,
+                        count=_REDIS_DELETE_BATCH_SIZE,
+                    )
+                for batch_start in range(0, len(redis_keys), _REDIS_DELETE_BATCH_SIZE):
+                    async with asyncio.timeout(_REDIS_OPERATION_TIMEOUT_SECONDS):
+                        await redis_client.delete(*redis_keys[batch_start : batch_start + _REDIS_DELETE_BATCH_SIZE])
+                if cursor == 0:
+                    break
+        except Exception as e:  # noqa: BLE001 — tolerate Redis hiccups
+            logger.warning(f"SharedCache[{self._cache_name}]: Redis prefix delete failed for {prefix}: {e}")
 
     async def aclose(self) -> None:
         """Close this cache's Redis client, if one was opened."""

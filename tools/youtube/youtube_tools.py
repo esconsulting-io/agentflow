@@ -23,7 +23,7 @@ from framework.base_client import depends_on_client
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.security.redaction import redact_text
-from framework.utils.validation import require_int_range_tool
+from framework.utils.validation import validate_integer_range
 from tools.youtube.client_singleton import (
     MAX_YOUTUBE_RESULTS,
     MAX_YOUTUBE_VIDEO_IDS,
@@ -60,7 +60,6 @@ YouTubeLanguages = Annotated[list[YouTubeLanguage], Field(min_length=1, max_leng
 @tool(
     name="search_youtube_videos",
     label="Search YouTube",
-    agent=["MainAgent"],
     description="Search YouTube videos and return videoId/title/description/thumbnail metadata.",
     icon="youtube",
     icon_color="red",
@@ -94,7 +93,6 @@ async def search_youtube_videos(
 @tool(
     name="list_youtube_videos",
     label="Get Video Details",
-    agent=["MainAgent"],
     description="Fetch detailed info for given video IDs (snippet, contentDetails, statistics).",
     icon="youtube",
     icon_color="red",
@@ -119,13 +117,14 @@ async def list_youtube_videos(video_ids: YouTubeVideoIds) -> dict[str, Any]:
 
 @tool(
     name="get_youtube_transcript",
+    cache="threshold",
     label="Get YouTube Transcript",
-    agent=["MainAgent"],
     description="Fetch the transcript/captions for one YouTube video URL or video ID.",
     icon="youtube",
     icon_color="red",
     tags=["youtube", "transcript", "captions"],
     group="YouTube",
+    evictable=True,
 )
 async def get_youtube_transcript(
     video_url_or_id: YouTubeVideoRef,
@@ -269,7 +268,7 @@ def _extract_video_id(value: Any) -> str:
 
 
 def _validate_max_results(value: Any) -> int:
-    return require_int_range_tool(
+    return validate_integer_range(
         value,
         field_name="max_results",
         tool_name="search_youtube_videos",
@@ -279,7 +278,7 @@ def _validate_max_results(value: Any) -> int:
 
 
 def _validate_transcript_max_chars(value: Any) -> int:
-    return require_int_range_tool(
+    return validate_integer_range(
         value,
         field_name="max_chars",
         tool_name="get_youtube_transcript",

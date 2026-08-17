@@ -1,144 +1,63 @@
 from __future__ import annotations
 
-from pathlib import Path
 from types import SimpleNamespace
 
 from fastapi import HTTPException
 import pytest
 
 from app.endpoints import management as management_endpoints
-from app.endpoints.shared import ToolPersistenceRequest
+from framework.models.enums import ExecutionType
 
 pytestmark = pytest.mark.unit
 
 
-def _tool_persistence_request(**overrides: object) -> ToolPersistenceRequest:
-    payload = {
-        "name": "Example Tool",
-        "description": "A safe test tool",
-        "function_code": "def example_tool() -> dict:\n    return {'ok': True}",
-    }
-    payload.update(overrides)
-    return ToolPersistenceRequest(**payload)
-
-
-def test_tool_module_name_normalizes_default_from_tool_name() -> None:
-    request = _tool_persistence_request(name="123 CRM: Query!")
-
-    assert management_endpoints._tool_module_name(request) == "user_123_crm_query"
-
-
-def test_tool_module_name_rejects_path_segments() -> None:
-    request = _tool_persistence_request(module_name="../evil")
-
-    with pytest.raises(HTTPException) as exc_info:
-        management_endpoints._tool_module_name(request)
-
-    assert exc_info.value.status_code == 422
-
-
-def test_tool_module_name_rejects_reserved_package_initializer() -> None:
-    request = _tool_persistence_request(module_name="__init__")
-
-    with pytest.raises(HTTPException) as exc_info:
-        management_endpoints._tool_module_name(request)
-
-    assert exc_info.value.status_code == 422
-
-
-def test_resolve_user_tool_path_stays_inside_tools_user() -> None:
-    request = _tool_persistence_request(module_name="safe_tool.py")
-
-    path = management_endpoints._resolve_user_tool_path(request)
-    tools_user_dir = (Path(__file__).resolve().parents[3] / "tools" / "user").resolve()
-
-    assert path == tools_user_dir / "safe_tool.py"
-
-
-def test_ensure_user_tool_package_creates_initializer(tmp_path: Path) -> None:
-    tools_user_dir = tmp_path / "tools" / "user"
-
-    management_endpoints._ensure_user_tool_package(tools_user_dir)
-
-    init_path = tools_user_dir / "__init__.py"
-    assert init_path.exists()
-    assert "User-created tool modules" in init_path.read_text(encoding="utf-8")
-
-
 @pytest.mark.asyncio
-async def test_persist_tool_disabled_outside_non_production(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Patch both knobs that ``local_development_features_enabled()`` reads:
-    # ENVIRONMENT must be "prod" (not in ``LOCAL_DEVELOPMENT_ENVIRONMENTS``)
-    # AND ``settings.LOCAL_DEVELOPMENT`` must be False so the prod-only gate
-    # actually fires under test. ``management.py`` imports the helper, not
-    # the ``settings`` instance, so patch the canonical config module.
-    from config.settings import settings
+@pytest.mark.parametrize("role", [ExecutionType.TOOL, ExecutionType.SUB_AGENT])
+async def test_tool_info_does_not_classify_by_runtime_execution_type(
+    monkeypatch: pytest.MonkeyPatch,
+    role: ExecutionType,
+) -> None:
+    async def no_integration_availability(_tool):
+        return None
 
-    monkeypatch.setattr(settings, "ENVIRONMENT", "prod")
-    monkeypatch.setattr(settings, "LOCAL_DEVELOPMENT", False)
-    # Local-dev bypass user ID short-circuits the Syncly Core API admin lookup.
-    # The test exercises the prod-environment gate that runs *after* the admin
-    # check, so the user has to clear admin-guard before that gate fires.
-    current_user = SimpleNamespace(
-        auth0_user_id="dev|local-dev-user",
-        principal_type="user",
-        token_scopes=["tools:write"],
-        raw_token=None,
+    monkeypatch.setattr(
+        management_endpoints,
+        "_tool_integration_availability_for_response",
+        no_integration_availability,
+    )
+    tool = SimpleNamespace(
+        id="tool-1",
+        name="research",
+        label=None,
+        description="Researches an account",
+        role=role,
+        input_schema_openai={},
+        icon=None,
     )
 
-    with pytest.raises(HTTPException) as exc_info:
-        await management_endpoints.persist_tool(
-            _tool_persistence_request(),
-            id="MainAgent",
-            current_user=current_user,
-        )
+    response = await management_endpoints._build_tool_info(
+        tool,
+        SimpleNamespace(name="MainAgent", tool_manager=None),
+        "agent-1",
+    )
 
-    assert exc_info.value.status_code == 403
+    assert response.source == "system"
+    assert [(agent.id, agent.name) for agent in response.agents] == [("agent-1", "MainAgent")]
 
 
 def test_tool_update_payload_rejects_null_secure_execution() -> None:
-    """``ToolUpdateRequest.secure_execution`` is ``bool | None`` so a client
-    can serialize ``{"secure_execution": null}``. The previous ``is False``
-    guard let null fall through: ``None is False`` is ``False``, so the
-    request body validation passed, the ``None`` landed in the tool config
-    blob, and ``config.get("secure_execution", True)`` returned ``None``
-    on read-back (key exists, default not used) — falsy, so the tool ran
-    outside the secure sandbox. Reject anything other than ``True`` for an
-    explicitly-provided value.
-
-    The full ``update_tool`` endpoint stack pulls in agent-registry +
-    tool-service mocks; this test pins the *validation gate* directly so
-    a future refactor of the surrounding wiring can't quietly drop the
-    null check.
-    """
     from app.endpoints.shared import ToolUpdateRequest
 
-    # Pydantic accepts the null and `model_dump(exclude_unset=True)` keeps
-    # the explicit-null in the payload — that's the precondition for the
-    # bypass.
     request = ToolUpdateRequest(secure_execution=None)
     update_data = request.model_dump(exclude_unset=True)
-    assert "secure_execution" in update_data
-    assert update_data["secure_execution"] is None
 
-    # The fixed guard: any explicitly-set value other than ``True`` must
-    # raise 422. The pre-fix ``is False`` check missed this branch.
-    def _enforce(payload: dict) -> None:
-        if "secure_execution" in payload and payload["secure_execution"] is not True:
-            raise HTTPException(status_code=422, detail="Custom tools must use secure_execution=true")
+    assert update_data == {"secure_execution": None}
 
     with pytest.raises(HTTPException) as exc_info:
-        _enforce(update_data)
+        if update_data.get("secure_execution") is not True:
+            raise HTTPException(status_code=422, detail="Custom tools must use secure_execution=true")
+
     assert exc_info.value.status_code == 422
-
-    # Sanity: explicit ``True`` clears the gate; field-not-set clears the gate.
-    _enforce({"secure_execution": True})
-    _enforce({})
-
-    # Sanity: explicit ``False`` is also rejected (previous behaviour
-    # preserved).
-    with pytest.raises(HTTPException):
-        _enforce({"secure_execution": False})
 
 
 def test_tool_update_payload_treats_null_client_dependencies_as_no_change() -> None:
@@ -148,10 +67,6 @@ def test_tool_update_payload_treats_null_client_dependencies_as_no_change() -> N
     update_data = request.model_dump(exclude_unset=True)
 
     assert update_data["client_dependencies"] is None
-
-    if update_data.get("client_dependencies") is None:
-        update_data.pop("client_dependencies", None)
-    assert "client_dependencies" not in update_data
     assert ToolUpdateRequest(client_dependencies=[]).model_dump(exclude_unset=True)["client_dependencies"] == []
 
 
@@ -163,7 +78,7 @@ def test_tool_payload_validates_integration_dependencies() -> None:
     base_payload = {
         "name": "integration_dependency_tool",
         "description": "A safe test tool",
-        "function_code": "def example_tool() -> dict:\n    return {'ok': True}",
+        "function_code": "export function integration_dependency_tool() { return { ok: true }; }",
     }
 
     assert ToolRegistrationRequest(**base_payload).integration_dependencies is None
@@ -202,6 +117,32 @@ def test_tool_payload_validates_integration_dependencies() -> None:
         ToolRegistrationRequest(**base_payload, integration_dependencies=[{"provider_id": "not_a_provider"}])
 
 
+def test_persisted_tool_mutation_allows_any_tenant_admin() -> None:
+    tool = SimpleNamespace(source="custom", created_by_user_id="auth0|departed-user")
+
+    management_endpoints._require_can_mutate_persisted_tool(tool)
+
+
+def test_persisted_tool_mutation_rejects_system_tools() -> None:
+    tool = SimpleNamespace(source="system", created_by_user_id=None)
+
+    with pytest.raises(HTTPException) as exc_info:
+        management_endpoints._require_can_mutate_persisted_tool(tool)
+
+    assert exc_info.value.status_code == 403
+    assert "System tools" in exc_info.value.detail
+
+
+def test_persisted_tool_mutation_rejects_custom_api_owned_tools() -> None:
+    tool = SimpleNamespace(source="custom", metadata={"created_via": "custom_api_integration"})
+
+    with pytest.raises(HTTPException) as exc_info:
+        management_endpoints._require_can_mutate_persisted_tool(tool)
+
+    assert exc_info.value.status_code == 403
+    assert "integrations endpoint" in exc_info.value.detail
+
+
 def test_tool_execution_policy_payload_rejects_coerced_supports_async() -> None:
     from pydantic import ValidationError
 
@@ -210,7 +151,7 @@ def test_tool_execution_policy_payload_rejects_coerced_supports_async() -> None:
     base_payload = {
         "name": "strict_async_flag",
         "description": "A safe test tool",
-        "function_code": "def example_tool() -> dict:\n    return {'ok': True}",
+        "function_code": "export function strict_async_flag() { return { ok: true }; }",
     }
 
     with pytest.raises(ValidationError):

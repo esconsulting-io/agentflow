@@ -12,26 +12,32 @@ import importlib.util
 import os
 from pathlib import Path
 import sys
-import time
 import types
 import types as _types_mod
 import uuid
 import warnings
 
-from dotenv import load_dotenv
 import pytest
 
-# Load .env so DATABASE_URL and other config is available to all tests.
-# Individual test files should NOT need their own load_dotenv() calls.
-load_dotenv()
+# Tests inherit only environment variables supplied by the invoking process.
+# Never load a developer .env implicitly: it can contain a real tenant database
+# identity, and database-backed tests commit writes through both framework and
+# direct SQLAlchemy connections. python-dotenv honors this process-wide switch,
+# including load_dotenv() calls in imported application and test modules.
+os.environ["PYTHON_DOTENV_DISABLED"] = "1"
 
 # Prevent botocore from probing EC2 instance metadata during tests.
 os.environ.setdefault("AWS_EC2_METADATA_DISABLED", "true")
 
+# Pristine snapshot of the code-owned artifact defaults, captured in
+# ``pytest_configure`` and restored after every test by the autouse
+# ``_restore_artifact_defaults`` fixture. ``None`` until configure runs.
+_ARTIFACT_DEFAULTS_BASELINE = None
+
 # Enable the dev-auth bypass for the test process. Admin-gated tests use
 # the ``dev|local-dev-user`` short-circuit in
-# ``require_tenant_admin_principal`` so they don't need a live Syncly Core
-# API mock. The principal_guards gate makes that short-circuit conditional
+# ``require_tenant_admin_principal`` so they don't need a signed Auth0 token.
+# The principal_guards gate makes that short-circuit conditional
 # on this env var being truthy in production. Individual tests covering
 # the production-gated behaviour monkey-patch
 # ``settings.DEV_AUTH_BYPASS`` back to False locally.
@@ -104,9 +110,6 @@ def _stub_module(name: str, **attrs) -> types.ModuleType:
 
 
 sys.modules.setdefault("bs4", _stub_module("bs4", BeautifulSoup=object))
-sys.modules.setdefault(
-    "framework.knowledge.sources.url", _stub_module("framework.knowledge.sources.url", UrlKnowledgeSource=object)
-)
 # Only stub docx if not actually available
 try:
     import docx as _docx_check  # noqa: F401
@@ -171,105 +174,100 @@ def _get_test_utils():
     try:
         from tests.utils.unified_test_utils import (
             TestAssertions,
-            TestDataBuilders,
             TestServiceFactory,
         )
 
-        return TestAssertions, TestDataBuilders, TestServiceFactory
+        return TestAssertions, TestServiceFactory
     except ImportError:
-        return None, None, None
+        return None, None
 
 
 # Only import if not causing issues
 try:
     ServiceRegistry = _get_service_registry()
-    TestAssertions, TestDataBuilders, TestServiceFactory = _get_test_utils()
+    TestAssertions, TestServiceFactory = _get_test_utils()
 except (ImportError, RuntimeError, ValueError):
     # If imports fail, create dummy objects
     ServiceRegistry = None
     TestAssertions = None
-    TestDataBuilders = None
     TestServiceFactory = None
 
 
-@pytest.fixture(scope="function", autouse=True)
-def clean_test_environment():
-    """
-    Automatically clean test environment before and after each test.
-
-    This fixture runs automatically for every test and ensures complete
-    isolation by cleaning up any services or registries.
-    """
+def _prepare_clean_test_environment() -> None:
     from framework.context.tool_context import clear_context
 
     clear_context()
-    # Rebuild the shared Redis client on this test's event loop (see the
-    # teardown note below) and clear the in-process dedup fallback so a
-    # client/lock leaked by a prior test or pytest invocation can't
-    # poison this one before its own teardown runs.
     _redis_pool.reset_shared_redis()
     _request_dedup._reset_for_testing()
     _conversation_serializer._reset_for_testing()
     _detached_run_state._reset_for_testing()
     _wake_throttle._reset_for_testing()
-    _reset_syncly_user_service_state()
-    yield
 
-    # Clean up after test
+
+def _finish_clean_test_environment() -> None:
+    from framework.context.tool_context import clear_context
+
     clear_context()
     if TestServiceFactory is not None:
         TestServiceFactory.cleanup_test_environment()
-
-    # ``framework.database.connection`` caches one DatabaseInterface per tenant
-    # in a module-level dict. Each pytest-asyncio test runs on its own event
-    # loop, so an instance cached during test A leaks asyncpg connections bound
-    # to A's loop into test B, where SQLAlchemy raises
-    # ``Future ... attached to a different loop``. Drop the cache after every
-    # test so a fresh pool is built lazily on the new loop. We don't await the
-    # close because we may be outside any event loop here — connections will be
-    # GC'd; the leak we're preventing is the cached *instance*, not the
-    # underlying sockets.
-    _db_connection._tenant_database_instances.clear()
-    _db_connection._tenant_init_locks.clear()
-
-    # Same event-loop-binding hazard as the DB cache above: the shared
-    # ``redis.asyncio`` client binds its connection pool to the loop that
-    # first used it. Cached across tests, every Redis op in a later test
-    # raises ``Event loop is closed`` — silently defeating the
-    # request-dedup compare-and-delete, so a successfully-acquired
-    # ``agentflow_request_lock:*`` key is never released and 409s the
-    # next same-key request for its full 30s TTL. Drop the client (rebuilt
-    # lazily on the next test's loop) and the in-process dedup fallback
-    # state so request-dedup is order- and loop-independent per test.
     _redis_pool.reset_shared_redis()
     _request_dedup._reset_for_testing()
     _conversation_serializer._reset_for_testing()
     _detached_run_state._reset_for_testing()
     _wake_throttle._reset_for_testing()
-    _reset_syncly_user_service_state()
 
 
-def _reset_syncly_user_service_state() -> None:
-    """Drop the tenant-admin permission cache and any mocked Core-API client.
+async def _close_loop_bound_test_clients() -> None:
+    """Close async clients on the event loop that used them."""
+    await _redis_pool.close_shared_redis()
+    await _shared_cache.close_shared_cache_clients()
+    litellm_service = sys.modules.get("framework.llm.litellm_service")
+    if litellm_service is not None:
+        close_llm_counter_redis = getattr(litellm_service, "close_llm_counter_redis", None)
+        if close_llm_counter_redis is not None:
+            await close_llm_counter_redis()
 
-    ``syncly_user_service`` memoizes ``permissionType`` lookups in a
-    module-level cache and reuses a module-level ``httpx.AsyncClient``. A test
-    that resolves a principal as ``admin`` (or installs a mock client that
-    returns ``admin``) otherwise leaks that into a later test that builds a
-    same-keyed non-admin principal, so the admin guard order-dependently grants
-    access. Resetting both per test makes the guard tests deterministic without
-    relying on collection order. The client is dropped (not awaited) — it's
-    rebuilt lazily, and tests install in-memory ``MockTransport`` clients with
-    no sockets to drain.
 
-    Imported lazily so loading this conftest doesn't pull the service (and its
-    transitive ``httpx`` / graphql-client imports) into the process before the
-    first test runs, which would perturb artifact-discovery import ordering.
-    """
-    from framework.services import syncly_user_service
+if os.getenv("CI_TEST_SHARD") in {"all", "serial"}:
 
-    syncly_user_service.invalidate_permission_cache()
-    syncly_user_service._http_client = None
+    @pytest.fixture(scope="function", autouse=True)
+    async def clean_test_environment(monkeypatch):
+        """Isolate process-external clients and dispose loop-bound resources."""
+        from config import settings as config_settings
+
+        # Ordinary tests exercise the deterministic local cache/lock fallback.
+        # Tests of Redis itself opt in by restoring the configured URL. This
+        # prevents sync TestClient portal loops from leaking real connections
+        # and prevents stable test IDs from sharing locks/counters across runs.
+        monkeypatch.delenv("REDIS_URL", raising=False)
+        monkeypatch.setattr(config_settings, "REDIS_URL", None)
+        litellm_service = sys.modules.get("framework.llm.litellm_service")
+        if litellm_service is not None:
+            monkeypatch.setattr(litellm_service, "REDIS_URL", None)
+        await _close_loop_bound_test_clients()
+        _prepare_clean_test_environment()
+        yield
+        await _close_loop_bound_test_clients()
+        _finish_clean_test_environment()
+        if _db_connection.get_initialized_tenants():
+            await _db_connection.close_database()
+
+else:
+
+    @pytest.fixture(scope="function", autouse=True)
+    def clean_test_environment(monkeypatch):
+        """Reset process-local state and keep ordinary tests off real Redis."""
+        from config import settings as config_settings
+
+        monkeypatch.delenv("REDIS_URL", raising=False)
+        monkeypatch.setattr(config_settings, "REDIS_URL", None)
+        litellm_service = sys.modules.get("framework.llm.litellm_service")
+        if litellm_service is not None:
+            monkeypatch.setattr(litellm_service, "REDIS_URL", None)
+        _prepare_clean_test_environment()
+        yield
+        _finish_clean_test_environment()
+        _db_connection._reset_tenant_registry_for_testing()
 
 
 async def _knowledge_base_record_exists(kb_id: str, tenant: str | None) -> bool | None:
@@ -341,11 +339,75 @@ async def cleanup_created_knowledge_bases(monkeypatch):
             set_current_tenant(tenant or os.getenv("TENANT") or previous_tenant)
             kb = await KnowledgeBase.load_from_database(kb_id)
             if kb is None:
-                kb_registry.unregister(kb_id=kb_id)
+                registered_kb = kb_registry.get_by_id(kb_id)
+                if registered_kb is not None:
+                    kb_registry.unregister(kb_id=kb_id, kb_name=registered_kb.name)
                 continue
             await delete_kb_resources(kb)
     finally:
         set_current_tenant(previous_tenant)
+
+
+@pytest.fixture(scope="function", autouse=True)
+def _clear_tenant_litellm_credential_cache():
+    """Empty the process-wide resolved-credential cache around every test.
+
+    The cache lives for the life of the process, so without this a test that
+    resolves credentials for a tenant/model pair would serve them to the next
+    test that patches ``resolve_tenant_litellm_credentials`` — the patched
+    resolver would never be called and the assertion would fail only for some
+    collection orders.
+    """
+    from framework.services.tenant_llm_service import _credential_cache
+
+    _credential_cache.clear()
+    yield
+    _credential_cache.clear()
+
+
+@pytest.fixture(scope="function", autouse=True)
+def _clear_agent_artifact_name_cache():
+    """Drop the per-(tenant, agent) artifact-name cache around every test.
+
+    It is process-global and keyed on tenant names tests reuse freely
+    (``tenant-a``, ``t1``), so an entry written by one test would otherwise
+    answer another test's read and make failures collection-order dependent.
+    """
+    from framework.artifacts import clear_agent_artifact_names_cache
+
+    clear_agent_artifact_names_cache()
+    yield
+    clear_agent_artifact_names_cache()
+
+
+@pytest.fixture(scope="function", autouse=True)
+def _restore_artifact_defaults():
+    """Restore ``_DEFAULTS`` to the pristine discovered baseline after every test.
+
+    Tests legitimately register transient artifact types, and stream-middleware
+    helpers mutate real ``ArtifactDefault``
+    entries in place (``default_agents.append(...)``, ``supports_streaming = ...``)
+    or pop them outright. Without a restore, that state leaks into whichever test
+    runs next in the same worker, so an assertion on ``_DEFAULTS[...]`` fails only
+    for some collection orders.
+
+    The baseline is captured in ``pytest_configure`` (before collection imports
+    any demo module), so it holds only the code-owned artifacts and never a demo
+    grant. ``@artifact`` decorators fire exactly once and the ARTIFACT.py modules
+    stay cached in ``sys.modules``, so a cleared ``_DEFAULTS`` cannot be rebuilt
+    by re-scanning — we restore from the deep copy instead of re-import.
+    """
+    import copy
+
+    from framework.artifacts.defaults import _DEFAULTS
+    from framework.streaming.artifact_parsers import invalidate_artifact_type_caches
+
+    yield
+
+    if _ARTIFACT_DEFAULTS_BASELINE is not None:
+        _DEFAULTS.clear()
+        _DEFAULTS.update(copy.deepcopy(_ARTIFACT_DEFAULTS_BASELINE))
+        invalidate_artifact_type_caches()
 
 
 @pytest.fixture(scope="function")
@@ -357,19 +419,6 @@ def isolated_service_registry():
     """
     # Registry is already clean from autouse fixture
     yield ServiceRegistry
-    # Cleanup handled by autouse fixture
-
-
-@pytest.fixture(scope="function")
-def mock_llm_service():
-    """
-    Provides a standard mock LLM service with realistic behavior.
-
-    This fixture creates and registers a mock LLM service that simulates
-    realistic response patterns without requiring actual API calls.
-    """
-    services = TestServiceFactory.setup_minimal_test_environment() if TestServiceFactory else None
-    yield services["llm_service"]
     # Cleanup handled by autouse fixture
 
 
@@ -386,194 +435,26 @@ def full_test_environment():
 
 
 @pytest.fixture(scope="function")
-def test_data_builder():
-    """Provides access to standardized test data builders."""
-    return TestDataBuilders if TestDataBuilders else None
-
-
-@pytest.fixture(scope="function")
 def test_assertions():
     """Provides access to standardized test assertions."""
     return TestAssertions if TestAssertions else None
 
 
-@pytest.fixture(scope="function")
-def mock_agent():
-    """
-    Provides a standard test agent with mock services.
-
-    Use this for tests that need a basic agent setup.
-    """
-    if TestServiceFactory:
-        agent = TestServiceFactory.create_test_agent(name="TestAgent", enable_planning=False)
-    else:
-        agent = None
-    yield agent
-    # Cleanup handled by autouse fixture
-
-
-@pytest.fixture(scope="function")
-def enhanced_mock_llm_service():
-    """
-    Provides an enhanced mock LLM service with advanced response patterns.
-
-    This fixture creates a more sophisticated mock that can handle
-    complex interactions and streaming responses.
-    """
-    from tests.utils.enhanced_mock_service import EnhancedMockLLMService
-
-    enhanced_service = EnhancedMockLLMService()
-    ServiceRegistry.register("llm_service", enhanced_service)
-    yield enhanced_service
-    # Cleanup handled by autouse fixture
-
-
-@pytest.fixture(scope="function")
-def agent_with_tools():
-    """
-    Provides a test agent pre-configured with common tools.
-
-    Use this for tests that need an agent with tools already registered.
-    """
-    from framework.agents.agent import Agent
-    from framework.registry import tool_registry
-
-    agent = Agent(
-        name="AgentWithTools",
-        description="Test agent with tools pre-registered",
-        enable_planning=True,
-    )
-
-    # Register common tools
-    all_tools = tool_registry.list_all_tools()
-    for tool in all_tools[:5]:  # Register first 5 tools for testing
-        if not agent.tool_manager.has_tool_id(tool.id):
-            agent.tool_manager.register_tool(tool)
-
-    yield agent
-    # Cleanup handled by autouse fixture
-
-
-@pytest.fixture(scope="function")
-def ensure_tools_loaded():
-    """
-    Ensures that global tool registry has tools loaded.
-
-    Use this for tests that depend on tools being available in the global registry.
-    """
-    # Tools are loaded automatically via @tool decorators when modules are imported
-    # This fixture simply ensures the tools package is imported
-    from framework.registry import tool_registry
-    import tools  # noqa: F401
-
-    # Verify tools are available
-    tools_list = tool_registry.list_all_tools()
-    if not tools_list:
-        # Load basic test tools if none available
-        from tools.basic.calculator import calculator
-
-        tool_registry.register_tool(calculator._tool)
-
-    yield True
-    # Cleanup handled by autouse fixture
-
-
-@pytest.fixture(scope="function")
-def event_collector():
-    """
-    Provides an event collector for capturing and analyzing agent events.
-
-    Use this for tests that need to capture and validate event streams.
-    """
-    collected_events = []
-
-    async def collect_events(event_stream):
-        """Collect events from an async generator."""
-        events = []
-        async for event in event_stream:
-            events.append(event)
-            collected_events.append(event)
-        return events
-
-    collector = {
-        "events": collected_events,
-        "collect": collect_events,
-        "clear": lambda: collected_events.clear(),
-        "count": lambda: len(collected_events),
-    }
-
-    yield collector
-    # Cleanup handled by autouse fixture
-
-
-@pytest.fixture(scope="function")
-def error_tracker():
-    """
-    Provides an error tracker for testing error conditions.
-
-    Use this for tests that need to track and validate errors.
-    """
-    import time
-
-    errors = []
-
-    def track_error(error, context=None):
-        errors.append({"error": error, "context": context, "timestamp": time.time()})
-
-    tracker = {
-        "errors": errors,
-        "track": track_error,
-        "clear": lambda: errors.clear(),
-        "count": lambda: len(errors),
-    }
-
-    yield tracker
-    # Cleanup handled by autouse fixture
-
-
-# Test performance monitoring
-@pytest.fixture(scope="function")
-def performance_monitor():
-    """Monitor test performance and resource usage."""
-    start_time = time.time()
-    start_memory = _get_memory_usage()
-
-    monitor_data = {
-        "start_time": start_time,
-        "start_memory": start_memory,
-        "peak_memory": start_memory,
-    }
-
-    yield monitor_data
-
-    end_time = time.time()
-    end_memory = _get_memory_usage()
-
-    duration = end_time - start_time
-    memory_delta = end_memory - start_memory
-
-    # Log performance data for slow tests
-    if duration > 1.0:  # Tests taking longer than 1 second
-        print(f"\n⚠️  Slow test detected: {duration:.2f}s")
-
-    if memory_delta > 10 * 1024 * 1024:  # Memory increase > 10MB
-        print(f"\n⚠️  High memory usage: +{memory_delta / 1024 / 1024:.1f}MB")
-
-
-def _get_memory_usage():
-    """Get current memory usage (simplified)."""
-    try:
-        import psutil
-
-        process = psutil.Process(os.getpid())
-        return process.memory_info().rss
-    except ImportError:
-        return 0
-
-
 # Pytest configuration
 def pytest_configure(config):
     """Configure pytest settings."""
+    # Snapshot the code-owned artifact defaults before collection imports any
+    # test (in particular any demo module whose registration grants extra
+    # agents). ``_restore_artifact_defaults`` repopulates ``_DEFAULTS`` from this
+    # pristine deep copy after every test.
+    global _ARTIFACT_DEFAULTS_BASELINE
+    import copy
+
+    from framework.artifacts.defaults import _DEFAULTS, load_artifact_defaults
+
+    load_artifact_defaults()
+    _ARTIFACT_DEFAULTS_BASELINE = copy.deepcopy(_DEFAULTS)
+
     # Add custom markers
     config.addinivalue_line("markers", "integration: marks tests as integration tests")
     config.addinivalue_line("markers", "slow: marks tests as slow running")
@@ -609,17 +490,8 @@ def pytest_sessionstart(session):  # noqa: ARG001
 def pytest_sessionfinish(session, exitstatus):  # noqa: ARG001
     """Called after whole test run finished."""
 
-    async def _close_async_clients() -> None:
-        await _redis_pool.close_shared_redis()
-        await _shared_cache.close_shared_cache_clients()
-        litellm_service = sys.modules.get("framework.llm.litellm_service")
-        if litellm_service is not None:
-            close_budget_redis = getattr(litellm_service, "close_budget_redis", None)
-            if close_budget_redis is not None:
-                await close_budget_redis()
-
     with contextlib.suppress(Exception):
-        asyncio.run(_close_async_clients())
+        asyncio.run(_close_loop_bound_test_clients())
 
     print("\n" + "=" * 60)
     if exitstatus == 0:
@@ -627,227 +499,6 @@ def pytest_sessionfinish(session, exitstatus):  # noqa: ARG001
     else:
         print("❌ Some tests failed.")
     print("🏁 Test suite completed")
-
-
-@pytest.fixture(scope="function")
-async def multi_kb_fixture():
-    """
-    Creates multiple knowledge bases for testing multi-KB functionality.
-    Returns a dict with 'tech', 'business', and 'product' KBs.
-    """
-    import os
-    import tempfile
-
-    from framework.knowledge import kb_registry
-    from framework.knowledge.knowledge_base import KnowledgeBase
-
-    # Create temporary test content files
-    temp_dir = tempfile.mkdtemp()
-
-    # Tech KB content - longer content to meet chunking requirements
-    tech_file = os.path.join(temp_dir, "tech.txt")
-    with open(tech_file, "w") as f:
-        f.write(
-            """
-Python is a powerful programming language created by Guido van Rossum in 1991.
-It is known for its simple syntax and readability, making it excellent for beginners.
-Python supports procedural, object-oriented, and functional programming paradigms.
-
-Machine learning is a subset of artificial intelligence that enables computers
-to learn and make decisions from data without explicit programming.
-It uses algorithms and statistical models to identify patterns in data.
-Popular algorithms include neural networks, decision trees, and random forests.
-
-API stands for Application Programming Interface. It is a set of protocols,
-routines, and tools for building software applications.
-APIs specify how software components should interact.
-RESTful APIs are commonly used in web development for service communication.
-
-Deep learning is a machine learning technique that teaches computers to learn.
-It is inspired by the structure and function of the brain's neurons.
-Neural networks are computing systems inspired by biological neural networks.
-        """.strip()
-        )
-
-    # Business KB content - longer content to meet chunking requirements
-    business_file = os.path.join(temp_dir, "business.txt")
-    with open(business_file, "w") as f:
-        f.write(
-            """
-Sales revenue is important for growth and business sustainability.
-Companies must focus on generating consistent revenue streams.
-Customer satisfaction drives retention and repeat business.
-Satisfied customers are more likely to become brand ambassadors.
-Marketing campaigns increase brand awareness effectively.
-
-Customer success ensures customers achieve their desired outcomes
-while using your product or service.
-It involves proactive engagement, regular check-ins, and value delivery.
-Customer onboarding helps new users understand your product.
-
-Business development focuses on identifying new opportunities and
-building strategic partnerships to expand market reach.
-Effective business development requires understanding market trends.
-Strategic planning and execution are essential components.
-        """.strip()
-        )
-
-    # Product KB content - longer content to meet chunking requirements
-    product_file = os.path.join(temp_dir, "product.txt")
-    with open(product_file, "w") as f:
-        f.write(
-            """
-Product features enhance user experience and provide value to customers.
-Well-designed features solve real user problems and improve satisfaction.
-Quality assurance ensures reliability throughout the development lifecycle.
-Product roadmap guides development priorities for the team.
-
-Product strategy involves defining the vision, goals, and direction.
-It requires understanding market needs, user requirements, and objectives.
-Product management encompasses planning, development, and marketing.
-User research and feedback collection inform decision-making.
-
-Product analytics provide insights into user behavior and feature usage.
-Data-driven product decisions lead to better outcomes.
-A/B testing and experimentation help validate hypotheses.
-        """.strip()
-        )
-
-    # Create knowledge bases
-    tech_kb = KnowledgeBase(
-        name="test_tech_kb",
-        description="Technology knowledge base",
-        source_paths=[tech_file],
-        tags=["tech", "test"],
-    )
-
-    business_kb = KnowledgeBase(
-        name="test_business_kb",
-        description="Business knowledge base",
-        source_paths=[business_file],
-        tags=["business", "test"],
-    )
-
-    product_kb = KnowledgeBase(
-        name="test_product_kb",
-        description="Product knowledge base",
-        source_paths=[product_file],
-        tags=["product", "test"],
-    )
-
-    # Register and initialize the knowledge bases
-    await kb_registry.register(tech_kb, auto_initialize=True)
-    await kb_registry.register(business_kb, auto_initialize=True)
-    await kb_registry.register(product_kb, auto_initialize=True)
-
-    kbs = {"tech": tech_kb, "business": business_kb, "product": product_kb}
-
-    yield kbs
-
-    # Cleanup - remove from global registry
-    with contextlib.suppress(BaseException):
-        kb_registry.clear()
-
-    # Remove temp files
-    try:
-        import shutil
-
-        shutil.rmtree(temp_dir)
-    except OSError:
-        pass
-
-
-@pytest.fixture(scope="function")
-async def test_kbs():
-    """
-    Creates knowledge bases with different search types for testing search features.
-    Returns a dict with 'semantic', 'keyword', and 'hybrid' KBs.
-    """
-    import os
-    import tempfile
-
-    from framework.knowledge.knowledge_base import KnowledgeBase
-
-    # Create temporary test content files with different content types
-    temp_dir = tempfile.mkdtemp()
-
-    # Technical content for semantic search testing
-    semantic_file = os.path.join(temp_dir, "semantic.txt")
-    with open(semantic_file, "w") as f:
-        f.write(
-            """
-        Machine learning algorithms analyze data patterns to make predictions.
-        Artificial intelligence encompasses various techniques including neural networks and deep learning.
-        Natural language processing enables computers to understand human language.
-        Computer vision allows machines to interpret visual information from images.
-        API authentication ensures secure access to application programming interfaces.
-        """
-        )
-
-    # Technical keywords content for keyword search testing
-    keyword_file = os.path.join(temp_dir, "keyword.txt")
-    with open(keyword_file, "w") as f:
-        f.write(
-            """
-        API authentication bearer token authorization
-        Error handling HTTP status codes 404 500 200
-        Customer support email contact help desk
-        Database query SQL SELECT INSERT UPDATE DELETE
-        Cache memory storage Redis MongoDB PostgreSQL
-        """
-        )
-
-    # Mixed content for hybrid search testing
-    hybrid_file = os.path.join(temp_dir, "hybrid.txt")
-    with open(hybrid_file, "w") as f:
-        f.write(
-            """
-        Machine learning API implementation requires proper authentication and error handling.
-        Customer support automation uses natural language processing for intelligent responses.
-        Database optimization involves query performance tuning and cache management strategies.
-        Authentication error handling should return appropriate HTTP status codes.
-        API documentation must include examples of successful and error responses.
-        """
-        )
-
-    # Create knowledge bases with different search type defaults
-    semantic_kb = KnowledgeBase(
-        name="test_semantic_kb",
-        description="Semantic search knowledge base",
-        source_paths=[semantic_file],
-        tags=["semantic", "test"],
-    )
-
-    keyword_kb = KnowledgeBase(
-        name="test_keyword_kb",
-        description="Keyword search knowledge base",
-        source_paths=[keyword_file],
-        tags=["keyword", "test"],
-    )
-
-    hybrid_kb = KnowledgeBase(
-        name="test_hybrid_kb",
-        description="Hybrid search knowledge base",
-        source_paths=[hybrid_file],
-        tags=["hybrid", "test"],
-    )
-
-    # Initialize the knowledge bases
-    await semantic_kb.initialize()
-    await keyword_kb.initialize()
-    await hybrid_kb.initialize()
-
-    test_kbs = {"semantic": semantic_kb, "keyword": keyword_kb, "hybrid": hybrid_kb}
-
-    yield test_kbs
-
-    # Cleanup
-    try:
-        import shutil
-
-        shutil.rmtree(temp_dir)
-    except OSError:
-        pass
 
 
 @pytest.fixture(scope="function")
@@ -927,62 +578,6 @@ def create_unique_tool_copy(tool_function):
     tool_copy.name = f"{tool_copy.name}_{id(tool_copy)}"
 
     return tool_copy
-
-
-@pytest.fixture(scope="session")
-def sample_files():
-    """
-    Provides sample file paths for knowledge base testing.
-
-    Returns list of absolute paths to sample documents that exist.
-    """
-    # Sample files for testing
-    sample_file_names = ["sample1.txt", "sample2.md", "sample3.txt"]
-
-    # Get test fixtures directory
-    test_files_dir = Path(__file__).parent / "fixtures" / "sample_documents"
-
-    file_paths = []
-    for filename in sample_file_names:
-        file_path = test_files_dir / filename
-        if file_path.exists():
-            file_paths.append(str(file_path.absolute()))
-        else:
-            pytest.fail(f"Required sample file not found: {file_path}")
-
-    if not file_paths:
-        pytest.fail("No sample files found for testing")
-
-    return file_paths
-
-
-@pytest.fixture(scope="function")
-async def kb_search(sample_files):
-    """
-    Provides an initialized KnowledgeBase for search and metadata testing.
-
-    Returns a KnowledgeBase instance configured for testing.
-    """
-    # Import here to avoid circular imports
-    import uuid as _uuid
-
-    from framework.knowledge import kb_registry
-    from framework.knowledge.knowledge_base import KnowledgeBase
-
-    kb = KnowledgeBase(
-        name=f"test_search_{_uuid.uuid4().hex[:8]}",
-        description="Test search functionality",
-        source_paths=sample_files,
-    )
-
-    # Initialize the knowledge base
-    await kb.initialize()
-
-    yield kb
-
-    # Cleanup after test
-    with contextlib.suppress(Exception):
-        kb_registry.clear()
 
 
 # Custom test collection

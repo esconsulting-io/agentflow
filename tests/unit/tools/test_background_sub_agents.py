@@ -6,15 +6,37 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_full_context
+from framework.context.tool_context import clear_context
 from framework.database.base import AGENT_REASONING_PART_TYPE, AGENT_TEXT_PART_TYPE
 from framework.exceptions import ToolError
-from framework.services.agent_follow_up_service import AgentFollowUpResult
+from framework.services.root_agent_follow_up_service import AgentFollowUpResult
+from framework.tools.runtime_context import (
+    ToolConversationContext,
+    ToolExecutionContext,
+    ToolRuntimeContext,
+    build_tool_runtime_context,
+)
+from tests.fixtures.batch_jobs import make_batch_job_ownership
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.internal import background_sub_agents
 from tools.internal.background_sub_agents import (
     _build_progress_context,
     _elapsed_seconds_since,
 )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_conversation_wake_budget(monkeypatch):
+    """Keep unit tests off the process-external conversation wake counter."""
+    monkeypatch.setattr(
+        background_sub_agents,
+        "increment_conversation_wake_count",
+        AsyncMock(return_value=1),
+    )
+
+
+def _runtime() -> ToolRuntimeContext:
+    return build_tool_runtime_context(call_id="tool_call_1", conversation_id="conv_1")
 
 
 def _part(part_type: str, content: str | None = None, **kwargs):
@@ -157,15 +179,18 @@ def test_elapsed_seconds_since_accepts_naive_database_timestamps():
 
 
 @pytest.mark.asyncio
-async def test_fetch_sub_agent_progress_uses_llm_history(monkeypatch):
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id="parent_agent")
+async def test_get_sub_agent_progress_uses_llm_history(monkeypatch):
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id="parent_agent"
+    )
     captured: dict[str, object] = {}
 
     async def _get_status(_task_id: str):
         return {
             "status": "processing",
-            "created_by_user_id": "user_1",
-            "started_at": datetime.now(timezone.utc),
+            "created_by_user_id": canonical_test_user_id("user_1"),
+            "started_at": datetime.now(timezone.utc) - timedelta(hours=1),
+            "heartbeat_at": datetime.now(timezone.utc),
             "metadata": {
                 "operation": "sub_agent_async",
                 "config": {
@@ -206,9 +231,10 @@ async def test_fetch_sub_agent_progress_uses_llm_history(monkeypatch):
     )
 
     try:
-        result = await background_sub_agents.fetch_sub_agent_progress(
+        result = await background_sub_agents.get_sub_agent_progress(
             "task_1",
             question="What should I tell the user?",
+            runtime=_runtime(),
         )
     finally:
         clear_context()
@@ -218,19 +244,22 @@ async def test_fetch_sub_agent_progress_uses_llm_history(monkeypatch):
     assert result["question"] == "What should I tell the user?"
     assert result["next_check_after_seconds"] == 5
     assert result["stale_after_seconds"] == 900
+    assert result["stale"] is False
     assert result["execution_state"] == {"part_id": "sub_call_1", "status": "running", "seq": 12}
     assert captured["tenant_id"] == "tenant_1"
     assert captured["messages"][-1] == {"role": "user", "content": "What should I tell the user?"}
 
 
 @pytest.mark.asyncio
-async def test_fetch_sub_agent_progress_reports_queued_without_llm(monkeypatch):
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id="parent_agent")
+async def test_get_sub_agent_progress_reports_queued_without_llm(monkeypatch):
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id="parent_agent"
+    )
 
     async def _get_status(_task_id: str):
         return {
             "status": "queued",
-            "created_by_user_id": "user_1",
+            "created_by_user_id": canonical_test_user_id("user_1"),
             "created_at": datetime.now(timezone.utc),
             "metadata": {
                 "operation": "sub_agent_async",
@@ -254,7 +283,7 @@ async def test_fetch_sub_agent_progress_reports_queued_without_llm(monkeypatch):
     )
 
     try:
-        result = await background_sub_agents.fetch_sub_agent_progress("task_queued")
+        result = await background_sub_agents.get_sub_agent_progress("task_queued", runtime=_runtime())
     finally:
         clear_context()
 
@@ -263,17 +292,23 @@ async def test_fetch_sub_agent_progress_reports_queued_without_llm(monkeypatch):
     assert result["next_check_after_seconds"] == 5
     assert result["stale_after_seconds"] == 900
     assert "queued" in result["summary"]
+    # Status summaries are framework-authored text about the child, so they
+    # must speak in third person, not as the sub-agent.
+    assert result["summary"].startswith("The background sub-agent")
+    assert "I have not" not in result["summary"]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tool_name", ["fetch_sub_agent_progress", "message_sub_agent"])
+@pytest.mark.parametrize("tool_name", ["get_sub_agent_progress", "message_sub_agent"])
 async def test_sub_agent_message_tools_reject_plain_tool_async_jobs(monkeypatch, tool_name):
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id="parent_agent")
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id="parent_agent"
+    )
 
     async def _get_status(_task_id: str):
         return {
             "status": "processing",
-            "created_by_user_id": "user_1",
+            "created_by_user_id": canonical_test_user_id("user_1"),
             "metadata": {
                 "operation": "tool_async",
                 "config": {
@@ -288,23 +323,25 @@ async def test_sub_agent_message_tools_reject_plain_tool_async_jobs(monkeypatch,
 
     try:
         with pytest.raises(ToolError, match="sub_agent_async"):
-            if tool_name == "fetch_sub_agent_progress":
-                await background_sub_agents.fetch_sub_agent_progress("task_tool")
+            if tool_name == "get_sub_agent_progress":
+                await background_sub_agents.get_sub_agent_progress("task_tool", runtime=_runtime())
             else:
-                await background_sub_agents.message_sub_agent("task_tool", "Any update?")
+                await background_sub_agents.message_sub_agent("task_tool", "Any update?", runtime=_runtime())
     finally:
         clear_context()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tool_name", ["fetch_sub_agent_progress", "message_sub_agent"])
+@pytest.mark.parametrize("tool_name", ["get_sub_agent_progress", "message_sub_agent"])
 async def test_sub_agent_message_tools_reject_cross_conversation_jobs(monkeypatch, tool_name):
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id="parent_agent")
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id="parent_agent"
+    )
 
     async def _get_status(_task_id: str):
         return {
             "status": "processing",
-            "created_by_user_id": "user_1",
+            "created_by_user_id": canonical_test_user_id("user_1"),
             "metadata": {
                 "operation": "sub_agent_async",
                 "config": {
@@ -320,23 +357,25 @@ async def test_sub_agent_message_tools_reject_cross_conversation_jobs(monkeypatc
 
     try:
         with pytest.raises(ToolError, match="current conversation"):
-            if tool_name == "fetch_sub_agent_progress":
-                await background_sub_agents.fetch_sub_agent_progress("task_1", conversation_id="conv_1")
+            if tool_name == "get_sub_agent_progress":
+                await background_sub_agents.get_sub_agent_progress("task_1", runtime=_runtime())
             else:
-                await background_sub_agents.message_sub_agent("task_1", "Any update?", conversation_id="conv_1")
+                await background_sub_agents.message_sub_agent("task_1", "Any update?", runtime=_runtime())
     finally:
         clear_context()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tool_name", ["fetch_sub_agent_progress", "message_sub_agent"])
+@pytest.mark.parametrize("tool_name", ["get_sub_agent_progress", "message_sub_agent"])
 async def test_sub_agent_message_tools_reject_cross_agent_jobs(monkeypatch, tool_name):
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id="parent_agent")
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id="parent_agent"
+    )
 
     async def _get_status(_task_id: str):
         return {
             "status": "processing",
-            "created_by_user_id": "user_1",
+            "created_by_user_id": canonical_test_user_id("user_1"),
             "metadata": {
                 "operation": "sub_agent_async",
                 "config": {
@@ -352,23 +391,25 @@ async def test_sub_agent_message_tools_reject_cross_agent_jobs(monkeypatch, tool
 
     try:
         with pytest.raises(ToolError, match="current agent"):
-            if tool_name == "fetch_sub_agent_progress":
-                await background_sub_agents.fetch_sub_agent_progress("task_1", conversation_id="conv_1")
+            if tool_name == "get_sub_agent_progress":
+                await background_sub_agents.get_sub_agent_progress("task_1", runtime=_runtime())
             else:
-                await background_sub_agents.message_sub_agent("task_1", "Any update?", conversation_id="conv_1")
+                await background_sub_agents.message_sub_agent("task_1", "Any update?", runtime=_runtime())
     finally:
         clear_context()
 
 
 @pytest.mark.asyncio
 async def test_message_sub_agent_persists_parent_message_metadata(monkeypatch):
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id="parent_agent")
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id="parent_agent"
+    )
     created_parts = []
 
     async def _get_status(_task_id: str):
         return {
             "status": "processing",
-            "created_by_user_id": "user_1",
+            "created_by_user_id": canonical_test_user_id("user_1"),
             "metadata": {
                 "operation": "sub_agent_async",
                 "config": {
@@ -409,6 +450,7 @@ async def test_message_sub_agent_persists_parent_message_metadata(monkeypatch):
             "task_1",
             "Can you share a quick update?",
             mode="send",
+            runtime=_runtime(),
         )
     finally:
         clear_context()
@@ -432,6 +474,210 @@ async def test_message_sub_agent_persists_parent_message_metadata(monkeypatch):
     }
 
 
+def _runnable_task(*, task_id: str, tool_name: str | None = None) -> dict[str, str]:
+    task = {"task_id": task_id}
+    if tool_name is not None:
+        task["tool_name"] = tool_name
+    return task
+
+
+@pytest.mark.asyncio
+async def test_message_sub_agent_not_found_lists_runnable_task_ids(monkeypatch):
+    """REGRESSION (Datadog: ``Background task not found: Research Agent``): a lookup
+    miss on a display label must fail loudly with the exact set of runnable task_ids
+    from the authoritative catalog — no fuzzy match, no invented id. The error
+    contract must carry ``error_type='VALIDATION_ERROR'`` and structured
+    ``details.available_tasks`` so an agent can self-correct on the next call."""
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id="parent_agent"
+    )
+
+    async def _get_status(_task_id: str):
+        return None
+
+    queued_row = _runnable_task(task_id="sub_agent_call_queued", tool_name="ResearchAgent")
+    processing_row = _runnable_task(task_id="sub_agent_call_processing", tool_name="AnalystAgent")
+
+    async def _list_runnable_tasks(*, user_id, tenant_id, conversation_id, agent_id, limit):
+        assert user_id == canonical_test_user_id("user_1")
+        assert tenant_id == "tenant_1"
+        assert conversation_id == "conv_1"
+        assert agent_id == "parent_agent"
+        assert limit == 5
+        return [queued_row, processing_row], 2
+
+    monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
+    monkeypatch.setattr(background_sub_agents, "list_runnable_sub_agent_jobs", _list_runnable_tasks)
+
+    try:
+        with pytest.raises(ToolError) as excinfo:
+            await background_sub_agents.message_sub_agent(
+                "Research Agent",
+                "Any update?",
+                mode="send",
+                runtime=_runtime(),
+            )
+    finally:
+        clear_context()
+
+    error = excinfo.value
+    assert error.error_type == "VALIDATION_ERROR"
+    assert error.tool_name == "message_sub_agent"
+    # The rejected label is quoted so the agent sees exactly what it passed.
+    assert "'Research Agent'" in error.message
+    # Both runnable task ids are surfaced, each paired with the delegating tool name
+    # so the agent can map "Research Agent" -> the actual id without a fuzzy match.
+    assert "sub_agent_call_queued (ResearchAgent)" in error.message
+    assert "sub_agent_call_processing (AnalystAgent)" in error.message
+    assert "not a display label" in error.message
+    assert "showing all" in error.message
+    assert error.details == {
+        "requested_task_id": "Research Agent",
+        "available_tasks": [
+            {"task_id": "sub_agent_call_processing", "tool_name": "AnalystAgent"},
+            {"task_id": "sub_agent_call_queued", "tool_name": "ResearchAgent"},
+        ],
+        "available_tasks_total": 2,
+        "available_tasks_truncated": False,
+    }
+    serialized_details = error.to_error_info().details
+    assert isinstance(serialized_details["available_tasks"], list)
+
+
+@pytest.mark.asyncio
+async def test_message_sub_agent_not_found_reports_truncated_runnable_catalog(monkeypatch):
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id="parent_agent"
+    )
+
+    async def _get_status(_task_id: str):
+        return None
+
+    async def _list_runnable_tasks(**_kwargs):
+        return [_runnable_task(task_id="sub_agent_recent", tool_name="ResearchAgent")], 11
+
+    monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
+    monkeypatch.setattr(background_sub_agents, "list_runnable_sub_agent_jobs", _list_runnable_tasks)
+
+    try:
+        with pytest.raises(ToolError) as excinfo:
+            await background_sub_agents.message_sub_agent(
+                "Research Agent", "Any update?", mode="send", runtime=_runtime()
+            )
+    finally:
+        clear_context()
+
+    error = excinfo.value
+    assert "showing 1 of 11" in error.message
+    assert error.details["available_tasks"] == [
+        {"task_id": "sub_agent_recent", "tool_name": "ResearchAgent"},
+    ]
+    assert error.details["available_tasks_total"] == 11
+    assert error.details["available_tasks_truncated"] is True
+
+
+@pytest.mark.asyncio
+async def test_message_sub_agent_not_found_scopes_runnable_list_to_current_agent(monkeypatch):
+    """The runnable catalog query receives the runtime principal and conversation scope."""
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id="parent_agent"
+    )
+
+    async def _get_status(_task_id: str):
+        return None
+
+    mine = _runnable_task(task_id="sub_agent_mine", tool_name="ResearchAgent")
+    runtime = build_tool_runtime_context(
+        call_id="tool_call_1",
+        conversation_id="runtime_conv_1",
+        user_id=canonical_test_user_id("runtime_user"),
+        tenant_id="runtime_tenant",
+        agent_id="runtime_parent_agent",
+    )
+
+    async def _list_runnable_tasks(*, user_id, tenant_id, conversation_id, agent_id, limit):
+        assert user_id == canonical_test_user_id("runtime_user")
+        assert tenant_id == "runtime_tenant"
+        assert conversation_id == "runtime_conv_1"
+        assert agent_id == "runtime_parent_agent"
+        assert limit == 5
+        return [mine], 1
+
+    monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
+    monkeypatch.setattr(background_sub_agents, "list_runnable_sub_agent_jobs", _list_runnable_tasks)
+
+    try:
+        with pytest.raises(ToolError) as excinfo:
+            await background_sub_agents.message_sub_agent("Research Agent", "Any update?", mode="send", runtime=runtime)
+    finally:
+        clear_context()
+
+    assert excinfo.value.details["available_tasks"] == [
+        {"task_id": "sub_agent_mine", "tool_name": "ResearchAgent"},
+    ]
+    assert excinfo.value.details["available_tasks_total"] == 1
+    assert excinfo.value.details["available_tasks_truncated"] is False
+
+
+@pytest.mark.asyncio
+async def test_message_sub_agent_not_found_fails_closed_without_runtime_identity(monkeypatch):
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id="parent_agent"
+    )
+    list_runnable_tasks = AsyncMock(return_value=([], 0))
+    monkeypatch.setattr(background_sub_agents, "get_status", AsyncMock(return_value=None))
+    monkeypatch.setattr(background_sub_agents, "list_runnable_sub_agent_jobs", list_runnable_tasks)
+    runtime = ToolRuntimeContext(
+        execution=ToolExecutionContext(call_id="tool_call_1"),
+        conversation=ToolConversationContext(conversation_id="conv_1"),
+    )
+
+    try:
+        with pytest.raises(ToolError):
+            await background_sub_agents.message_sub_agent("Research Agent", "Any update?", mode="send", runtime=runtime)
+    finally:
+        clear_context()
+
+    list_runnable_tasks.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_message_sub_agent_not_found_when_no_runnable_tasks(monkeypatch):
+    """When the parent has no runnable sub-agents in the conversation, the error
+    still fails loudly with ``VALIDATION_ERROR`` and an empty ``available_tasks``
+    list — no fabricated fallback and no silent no-op."""
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id="parent_agent"
+    )
+
+    async def _get_status(_task_id: str):
+        return None
+
+    async def _list_runnable_tasks(**_kwargs):
+        return [], 0
+
+    monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
+    monkeypatch.setattr(background_sub_agents, "list_runnable_sub_agent_jobs", _list_runnable_tasks)
+
+    try:
+        with pytest.raises(ToolError) as excinfo:
+            await background_sub_agents.message_sub_agent(
+                "Research Agent", "Any update?", mode="send", runtime=_runtime()
+            )
+    finally:
+        clear_context()
+
+    error = excinfo.value
+    assert error.error_type == "VALIDATION_ERROR"
+    assert "No runnable sub-agent tasks" in error.message
+    assert error.details == {
+        "requested_task_id": "Research Agent",
+        "available_tasks": [],
+        "available_tasks_total": 0,
+        "available_tasks_truncated": False,
+    }
+
+
 def _sub_agent_job(
     *, status="processing", agent_id="parent_agent", conversation_id="conv_1", tool_call_id="sub_call_1"
 ):
@@ -444,7 +690,7 @@ def _sub_agent_job(
     """
     return {
         "status": status,
-        "created_by_user_id": "user_1",
+        "created_by_user_id": canonical_test_user_id("user_1"),
         "metadata": {
             "operation": "sub_agent_async",
             "config": {
@@ -473,13 +719,15 @@ _CHILD_EXEC_CALL_ID = "sub_call_1"
 _MESSAGE_PARENT_TOOL_CALL_ID = "msgparent_toolcall_xyz"
 
 
-def _message_parent_runtime_kwargs() -> dict[str, str]:
-    """Hidden kwargs as the framework injects them for a sub-agent-invoked tool."""
+def _message_parent_runtime_kwargs() -> dict[str, ToolRuntimeContext]:
+    """Runtime context as the framework injects it for a sub-agent-invoked tool."""
     return {
-        "call_id": _MESSAGE_PARENT_TOOL_CALL_ID,
-        "parent_call_id": _CHILD_EXEC_CALL_ID,
-        "conversation_id": "conv_1",
-        "root_call_id": "root_1",
+        "runtime": build_tool_runtime_context(
+            call_id=_MESSAGE_PARENT_TOOL_CALL_ID,
+            parent_call_id=_CHILD_EXEC_CALL_ID,
+            conversation_id="conv_1",
+            root_call_id="root_1",
+        )
     }
 
 
@@ -496,6 +744,8 @@ class _InMemoryPartStore:
     def __init__(self):
         self._parts: list[Any] = []
         self._seq = 0
+        self.outbox_payloads: list[tuple[str, dict[str, Any]]] = []
+        self.async_session_factory = lambda: _InMemorySession()
 
     async def reserve_conversation_part_seq_block(self, _conversation_id, size, **_kwargs):
         start = self._seq + 1
@@ -545,6 +795,7 @@ class _InMemoryPartStore:
         offset=0,
         min_seq=None,
         part_type=None,
+        part_types=None,
         root_call_id=None,
         include_replaced=False,
     ):
@@ -555,6 +806,8 @@ class _InMemoryPartStore:
             rows = [p for p in rows if p.seq > min_seq]
         if part_type is not None:
             rows = [p for p in rows if p.part_type == part_type]
+        if part_types is not None:
+            rows = [p for p in rows if p.part_type in part_types]
         return sorted(rows, key=lambda p: p.seq)
 
     async def get_agent(self, _agent_id):
@@ -569,6 +822,46 @@ def _bind_in_memory_db(monkeypatch, store: _InMemoryPartStore) -> None:
     monkeypatch.setattr("framework.services.execution_service.get_database", _get_db)
     monkeypatch.setattr("framework.database.connection.get_database", _get_db)
 
+    async def _enqueue_outbox_in_session(_session, handler_name, payload):
+        store.outbox_payloads.append((handler_name, payload))
+        return f"outbox_{len(store.outbox_payloads)}"
+
+    def _schedule_outbox_apply(_outbox_id, _handler_name, payload):
+        from framework.batch.processor import wake_parent_with_child_message
+        from framework.utils.async_tasks import fire_and_forget
+
+        wake_payload = {key: value for key, value in payload.items() if key != "user_id"}
+        fire_and_forget(
+            wake_parent_with_child_message(**wake_payload),
+            description=f"test child→parent wake {payload['job_id']}",
+        )
+
+    monkeypatch.setattr(
+        "framework.services.outbox_service.enqueue_outbox_in_session",
+        _enqueue_outbox_in_session,
+    )
+    monkeypatch.setattr(
+        "framework.services.outbox_service.schedule_outbox_apply",
+        _schedule_outbox_apply,
+    )
+
+
+class _InMemorySession:
+    def begin_nested(self):
+        return self
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, _exc_type, _exc, _tb):
+        return False
+
+    async def flush(self):
+        return None
+
+    async def commit(self):
+        return None
+
 
 @pytest.mark.asyncio
 async def test_message_parent_child_caller_is_not_job_owner_agent(monkeypatch):
@@ -578,7 +871,9 @@ async def test_message_parent_child_caller_is_not_job_owner_agent(monkeypatch):
     equality. Before the fix this raised PermissionError → ToolError."""
     # Context agent id is the CHILD's id, while the job's config.agent_id is the
     # PARENT — the exact production mismatch the old code rejected.
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_CHILD_AGENT_ID)
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_CHILD_AGENT_ID
+    )
     store = _InMemoryPartStore()
     _bind_in_memory_db(monkeypatch, store)
     wakes = []
@@ -608,11 +903,24 @@ async def test_message_parent_child_caller_is_not_job_owner_agent(monkeypatch):
         clear_context()
 
     assert result["sent"] is True
-    assert result["parent_wake_scheduled"] is True
+    assert result["parent_wake_enqueued"] is True
     # Genuinely persisted in the child scope through real ConversationService code.
     child_parts = await store.get_conversation_parts("conv_1", parent_call_id="sub_call_1")
     assert len(child_parts) == 1
     assert child_parts[0].extra_metadata["message_kind"] == "child_agent_message"
+    assert len(store.outbox_payloads) == 1
+    handler_name, wake_payload = store.outbox_payloads[0]
+    assert handler_name == "trigger_child_message_wake"
+    assert wake_payload == {
+        "user_id": canonical_test_user_id("user_1"),
+        "job_id": "sub_agent_sub_call_1",
+        "conversation_id": "conv_1",
+        "sub_agent_name": "ResearchAgent",
+        "child_call_id": "sub_call_1",
+        "message": "First source reviewed.",
+        "wants_reply": False,
+        "seq": child_parts[0].seq,
+    }
     await asyncio.wait_for(woken.wait(), timeout=1.0)
     assert wakes[0]["child_call_id"] == "sub_call_1"
 
@@ -634,7 +942,9 @@ async def test_message_parent_resolves_scope_from_parent_call_id_not_call_id(mon
     from framework.models.executable import ExecutionContext
     from framework.registry import tool_registry
 
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_CHILD_AGENT_ID)
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_CHILD_AGENT_ID
+    )
     store = _InMemoryPartStore()
     _bind_in_memory_db(monkeypatch, store)
     requested_job_ids: list[str] = []
@@ -669,13 +979,20 @@ async def test_message_parent_resolves_scope_from_parent_call_id_not_call_id(mon
         parent_call_id=_CHILD_EXEC_CALL_ID,
         root_call_id="root_1",
         conversation_id="conv_1",
-        user_id="user_1",
+        user_id=canonical_test_user_id("user_1"),
     )
 
     try:
         result = await tool._execute_function_directly(
             {"message": "First source reviewed.", "mode": "send_and_continue"},
             context,
+            build_tool_runtime_context(
+                call_id=_MESSAGE_PARENT_TOOL_CALL_ID,
+                parent_call_id=_CHILD_EXEC_CALL_ID,
+                root_call_id="root_1",
+                conversation_id="conv_1",
+                user_id=canonical_test_user_id("user_1"),
+            ),
         )
     finally:
         clear_context()
@@ -700,7 +1017,9 @@ async def test_message_sub_agent_keeps_strict_agent_id_check(monkeypatch):
     a caller whose agent id is not the job's config.agent_id is rejected. This
     guards against the finding-A fix accidentally weakening the parent direction."""
     # Caller agent id differs from the job's config.agent_id on the parent path.
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id="some_other_agent")
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id="some_other_agent"
+    )
 
     async def _get_status(_task_id):
         return _sub_agent_job(agent_id=_PARENT_AGENT_ID)
@@ -709,9 +1028,7 @@ async def test_message_sub_agent_keeps_strict_agent_id_check(monkeypatch):
 
     try:
         with pytest.raises(ToolError, match="current agent"):
-            await background_sub_agents.message_sub_agent(
-                "task_1", "Any update?", mode="send", conversation_id="conv_1"
-            )
+            await background_sub_agents.message_sub_agent("task_1", "Any update?", mode="send", runtime=_runtime())
     finally:
         clear_context()
 
@@ -721,7 +1038,9 @@ async def test_message_parent_send_and_continue_round_trips_real_persistence(mon
     """Child→parent send_and_continue persists in the child scope via REAL
     ConversationService code, wakes the parent fire-and-forget, and returns
     immediately so the child keeps running."""
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_CHILD_AGENT_ID)
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_CHILD_AGENT_ID
+    )
     store = _InMemoryPartStore()
     _bind_in_memory_db(monkeypatch, store)
     wakes = []
@@ -752,7 +1071,7 @@ async def test_message_parent_send_and_continue_round_trips_real_persistence(mon
 
     assert result["sent"] is True
     assert result["mode"] == "send_and_continue"
-    assert result["parent_wake_scheduled"] is True
+    assert result["parent_wake_enqueued"] is True
     assert result["task_id"] == "sub_agent_sub_call_1"
     # Displayed message persists in the CHILD scope so it nests in the container.
     child_parts = await store.get_conversation_parts("conv_1", parent_call_id="sub_call_1")
@@ -770,6 +1089,49 @@ async def test_message_parent_send_and_continue_round_trips_real_persistence(mon
     assert len(wakes) == 1
     assert wakes[0]["wants_reply"] is False
     assert wakes[0]["child_call_id"] == "sub_call_1"
+
+
+@pytest.mark.asyncio
+async def test_message_parent_remains_successful_when_inline_wake_scheduling_fails(monkeypatch):
+    set_full_context_fixture(
+        bearer_token=None,
+        tenant_id="tenant_1",
+        user_id=canonical_test_user_id("user_1"),
+        agent_id=_CHILD_AGENT_ID,
+    )
+    store = _InMemoryPartStore()
+    _bind_in_memory_db(monkeypatch, store)
+
+    async def _get_status(_task_id):
+        return _sub_agent_job()
+
+    async def _incr(_job_id):
+        return 1
+
+    monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
+    monkeypatch.setattr(background_sub_agents, "increment_child_message_wake_count", _incr)
+
+    def _fail_schedule(*_args, **_kwargs):
+        raise RuntimeError("scheduler unavailable")
+
+    monkeypatch.setattr(
+        "framework.services.outbox_service.schedule_outbox_apply",
+        _fail_schedule,
+    )
+
+    try:
+        result = await background_sub_agents.message_parent(
+            "Durably notify the parent.",
+            mode="send_and_continue",
+            **_message_parent_runtime_kwargs(),
+        )
+    finally:
+        clear_context()
+
+    assert result["sent"] is True
+    assert result["parent_wake_enqueued"] is True
+    assert len(store.outbox_payloads) == 1
+    assert len(await store.get_conversation_parts("conv_1", parent_call_id="sub_call_1")) == 1
 
 
 @pytest.mark.asyncio
@@ -801,12 +1163,14 @@ async def test_message_parent_send_and_wait_decoupled_round_trip_no_deadlock(mon
         return 1
 
     async def _wake(**kwargs):
-        set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_PARENT_AGENT_ID)
+        set_full_context_fixture(
+            bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_PARENT_AGENT_ID
+        )
         await background_sub_agents.message_sub_agent(
             kwargs["job_id"],
             "Yes — prioritize churn risk.",
             mode="send",
-            conversation_id="conv_1",
+            runtime=_runtime(),
         )
         # Model a parent turn that does not return before the child needs its
         # reply. Awaiting this wake (the old behavior) would deadlock the child.
@@ -816,7 +1180,9 @@ async def test_message_parent_send_and_wait_decoupled_round_trip_no_deadlock(mon
     monkeypatch.setattr(background_sub_agents, "increment_child_message_wake_count", _incr)
     monkeypatch.setattr("framework.batch.processor.wake_parent_with_child_message", _wake)
 
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_CHILD_AGENT_ID)
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_CHILD_AGENT_ID
+    )
     try:
         result = await asyncio.wait_for(
             background_sub_agents.message_parent(
@@ -861,19 +1227,23 @@ async def test_message_parent_send_and_wait_reply_delivered_exactly_once(monkeyp
         return 1
 
     async def _wake(**kwargs):
-        set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_PARENT_AGENT_ID)
+        set_full_context_fixture(
+            bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_PARENT_AGENT_ID
+        )
         await background_sub_agents.message_sub_agent(
             kwargs["job_id"],
             "Yes — prioritize churn risk.",
             mode="send",
-            conversation_id="conv_1",
+            runtime=_runtime(),
         )
 
     monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
     monkeypatch.setattr(background_sub_agents, "increment_child_message_wake_count", _incr)
     monkeypatch.setattr("framework.batch.processor.wake_parent_with_child_message", _wake)
 
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_CHILD_AGENT_ID)
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_CHILD_AGENT_ID
+    )
     try:
         result = await asyncio.wait_for(
             background_sub_agents.message_parent(
@@ -918,7 +1288,9 @@ async def test_message_parent_aggregate_reject_does_not_burn_per_child_counter(m
     incremented when the conversation-aggregate gate rejects the message. The
     aggregate gate is checked first, so a child whose message is dropped for
     aggregate-budget reasons keeps its full per-child budget intact."""
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_CHILD_AGENT_ID)
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_CHILD_AGENT_ID
+    )
     store = _InMemoryPartStore()
     _bind_in_memory_db(monkeypatch, store)
     per_child_increments = 0
@@ -977,9 +1349,11 @@ async def test_woken_parent_calls_message_sub_agent_no_hang(monkeypatch):
         return 1
 
     async def _wake(**kwargs):
-        set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_PARENT_AGENT_ID)
+        set_full_context_fixture(
+            bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_PARENT_AGENT_ID
+        )
         await background_sub_agents.message_sub_agent(
-            kwargs["job_id"], "Acknowledged.", mode="send", conversation_id="conv_1"
+            kwargs["job_id"], "Acknowledged.", mode="send", runtime=_runtime()
         )
         parent_called.set()
         # The woken parent turn outlives the child's wait; awaiting it (old
@@ -993,7 +1367,9 @@ async def test_woken_parent_calls_message_sub_agent_no_hang(monkeypatch):
     monkeypatch.setattr(background_sub_agents, "increment_child_message_wake_count", _incr)
     monkeypatch.setattr("framework.batch.processor.wake_parent_with_child_message", _wake)
 
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_CHILD_AGENT_ID)
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_CHILD_AGENT_ID
+    )
     try:
         result = await asyncio.wait_for(
             background_sub_agents.message_parent(
@@ -1016,7 +1392,9 @@ async def test_woken_parent_calls_message_sub_agent_no_hang(monkeypatch):
 async def test_message_parent_persists_child_scope_and_root_wake_seed(monkeypatch):
     """The displayed message is child-scoped (never in the root timeline); the wake
     seed is a root-scope ui_hidden user part written by trigger_agent_follow_up."""
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id="parent_agent")
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id="parent_agent"
+    )
     seed_calls = {}
 
     async def _trigger_agent_follow_up(**kwargs):
@@ -1024,6 +1402,7 @@ async def test_message_parent_persists_child_scope_and_root_wake_seed(monkeypatc
         return AgentFollowUpResult(seed_part_id=kwargs["seed_part_id"], skipped=False)
 
     monkeypatch.setattr("framework.batch.processor.trigger_agent_follow_up", _trigger_agent_follow_up)
+    monkeypatch.setattr("framework.batch.processor._conversation_root_agent_has_tool", AsyncMock(return_value=True))
 
     from framework.batch.processor import wake_parent_with_child_message
 
@@ -1048,11 +1427,37 @@ async def test_message_parent_persists_child_scope_and_root_wake_seed(monkeypatc
     assert seed_calls["extra_metadata"]["child_call_id"] == "sub_call_1"
     # Finding F: the interim wake seed is FULLY hidden — no timeline event chip.
     assert seed_calls["extra_metadata"]["fully_hidden"] is True
+    assert seed_calls["run_on_incomplete_duplicate_seed"] is True
     # Finding B/C: the woken parent gets its full toolset (selected_tools omitted
     # ⇒ full set) so it can actually reply via message_sub_agent etc.
     assert "selected_tools" not in seed_calls["run_kwargs"]
-    assert seed_calls["run_kwargs"]["enable_planning"] is False
     assert seed_calls["run_kwargs"]["enable_reflection"] is False
+
+
+@pytest.mark.asyncio
+async def test_wake_parent_surfaces_a_failed_follow_up_for_durable_retry(monkeypatch):
+    async def _trigger_agent_follow_up(**kwargs):
+        return AgentFollowUpResult(
+            seed_part_id=kwargs["seed_part_id"],
+            skipped=False,
+            error={"error_message": "parent model failed"},
+        )
+
+    monkeypatch.setattr("framework.batch.processor.trigger_agent_follow_up", _trigger_agent_follow_up)
+    monkeypatch.setattr("framework.batch.processor._conversation_root_agent_has_tool", AsyncMock(return_value=True))
+
+    from framework.batch.processor import wake_parent_with_child_message
+
+    with pytest.raises(RuntimeError, match="parent model failed"):
+        await wake_parent_with_child_message(
+            job_id="sub_agent_sub_call_1",
+            conversation_id="conv_1",
+            sub_agent_name="ResearchAgent",
+            child_call_id="sub_call_1",
+            message="Need a decision.",
+            wants_reply=True,
+            seq=51,
+        )
 
 
 @pytest.mark.asyncio
@@ -1062,7 +1467,9 @@ async def test_message_parent_over_budget_persists_nothing(monkeypatch):
     child kept appending parts and burning seq blocks unbounded. The budget is
     now checked BEFORE persistence: over budget, nothing new is written and the
     parent is not woken."""
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_CHILD_AGENT_ID)
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_CHILD_AGENT_ID
+    )
     store = _InMemoryPartStore()
     _bind_in_memory_db(monkeypatch, store)
 
@@ -1089,7 +1496,7 @@ async def test_message_parent_over_budget_persists_nothing(monkeypatch):
         clear_context()
 
     assert result["sent"] is False
-    assert result["parent_wake_scheduled"] is False
+    assert result["parent_wake_enqueued"] is False
     assert "budget" in result["note"]
     # Nothing persisted in any scope (the over-budget message is dropped, not appended).
     assert await store.get_conversation_parts("conv_1", parent_call_id="sub_call_1") == []
@@ -1100,7 +1507,9 @@ async def test_message_parent_over_budget_persists_nothing(monkeypatch):
 async def test_message_parent_within_budget_persists(monkeypatch):
     """A within-budget message IS persisted (no silent drop) — complements the
     over-budget drop test so finding E's fix doesn't drop legitimate messages."""
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_CHILD_AGENT_ID)
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_CHILD_AGENT_ID
+    )
     store = _InMemoryPartStore()
     _bind_in_memory_db(monkeypatch, store)
 
@@ -1153,7 +1562,9 @@ async def test_message_sub_agent_send_and_wait_ignores_child_interim_message(mon
     child_agent_message part in the scope and only returns a genuine sub-agent
     agent_text reply. Both are persisted in the same scope through the real
     ConversationService/_wait_for_scoped_reply code."""
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_PARENT_AGENT_ID)
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_PARENT_AGENT_ID
+    )
     store = _InMemoryPartStore()
     _bind_in_memory_db(monkeypatch, store)
 
@@ -1183,6 +1594,8 @@ async def test_message_sub_agent_send_and_wait_ignores_child_interim_message(mon
                 sub_agent_name="ResearchAgent",
                 message="Heads up: still working.",
                 mode="send_and_continue",
+                seq=await store.reserve_conversation_part_seq_block("conv_1", 1),
+                session=_InMemorySession(),
             )
             reply_seq = await store.reserve_conversation_part_seq_block("conv_1", 1)
             await ExecutionService.record_agent_text_segment(
@@ -1208,7 +1621,7 @@ async def test_message_sub_agent_send_and_wait_ignores_child_interim_message(mon
                 "Please summarize.",
                 mode="send_and_wait",
                 timeout_seconds=5.0,
-                conversation_id="conv_1",
+                runtime=_runtime(),
             ),
             timeout=5.0,
         )
@@ -1242,14 +1655,18 @@ async def test_message_parent_requires_child_execution_call_id():
     injected ``parent_call_id`` (the sub-agent's execution call_id) there is no
     scope to resolve, so it errors loudly. A bare ``call_id`` is the tool call's
     own id and is not enough."""
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id="parent_agent")
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id="parent_agent"
+    )
     try:
         with pytest.raises(ToolError, match="inside a running sub-agent"):
             await background_sub_agents.message_parent(
                 "Hi",
                 mode="send_and_continue",
-                call_id=_MESSAGE_PARENT_TOOL_CALL_ID,
-                conversation_id="conv_1",
+                runtime=build_tool_runtime_context(
+                    call_id=_MESSAGE_PARENT_TOOL_CALL_ID,
+                    conversation_id="conv_1",
+                ),
             )
     finally:
         clear_context()
@@ -1257,7 +1674,9 @@ async def test_message_parent_requires_child_execution_call_id():
 
 @pytest.mark.asyncio
 async def test_stop_sub_agent_cancels_running_child(monkeypatch):
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id="parent_agent")
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id="parent_agent"
+    )
     cancelled = {}
 
     async def _get_status(_task_id):
@@ -1273,7 +1692,7 @@ async def test_stop_sub_agent_cancels_running_child(monkeypatch):
     monkeypatch.setattr(background_sub_agents, "cancel_call", _cancel_call)
 
     try:
-        result = await background_sub_agents.stop_sub_agent("task_1", conversation_id="conv_1")
+        result = await background_sub_agents.stop_sub_agent("task_1", runtime=_runtime())
     finally:
         clear_context()
 
@@ -1281,12 +1700,14 @@ async def test_stop_sub_agent_cancels_running_child(monkeypatch):
     assert result["status"] == "cancellation_requested"
     assert cancelled["call_id"] == "sub_call_1"
     assert cancelled["tenant"] == "tenant_1"
-    assert cancelled["user_id"] == "user_1"
+    assert cancelled["user_id"] == canonical_test_user_id("user_1")
 
 
 @pytest.mark.asyncio
 async def test_stop_sub_agent_marks_queued_child_cancelled(monkeypatch):
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id="parent_agent")
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id="parent_agent"
+    )
     marked = {}
 
     async def _get_status(_task_id):
@@ -1305,7 +1726,7 @@ async def test_stop_sub_agent_marks_queued_child_cancelled(monkeypatch):
     monkeypatch.setattr(background_sub_agents, "cancel_call", _cancel_call)
 
     try:
-        result = await background_sub_agents.stop_sub_agent("task_1", conversation_id="conv_1")
+        result = await background_sub_agents.stop_sub_agent("task_1", runtime=_runtime())
     finally:
         clear_context()
 
@@ -1316,7 +1737,9 @@ async def test_stop_sub_agent_marks_queued_child_cancelled(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_stop_sub_agent_rejects_terminal_child(monkeypatch):
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id="parent_agent")
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id="parent_agent"
+    )
 
     async def _get_status(_task_id):
         return _sub_agent_job(status="completed")
@@ -1324,7 +1747,7 @@ async def test_stop_sub_agent_rejects_terminal_child(monkeypatch):
     monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
 
     try:
-        result = await background_sub_agents.stop_sub_agent("task_1", conversation_id="conv_1")
+        result = await background_sub_agents.stop_sub_agent("task_1", runtime=_runtime())
     finally:
         clear_context()
 
@@ -1364,6 +1787,7 @@ async def test_interim_wake_semaphore_bounds_concurrent_parent_wakes(monkeypatch
         return AgentFollowUpResult(seed_part_id="seed", skipped=False)
 
     monkeypatch.setattr("framework.batch.processor.trigger_agent_follow_up", _trigger_agent_follow_up)
+    monkeypatch.setattr("framework.batch.processor._conversation_root_agent_has_tool", AsyncMock(return_value=True))
 
     wakes = [
         asyncio.create_task(
@@ -1390,7 +1814,7 @@ async def test_interim_wake_semaphore_bounds_concurrent_parent_wakes(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_completion_followup_not_gated_by_interim_wake_cap(monkeypatch):
+async def test_completion_follow_up_not_gated_by_interim_wake_cap(monkeypatch):
     """REGRESSION (F1 guard): a sub-agent COMPLETION follow-up runs inline,
     bounded only by the worker pool — it must NOT be gated by the interim-wake
     semaphore. With the interim cap fully saturated (all slots held), a completion
@@ -1417,55 +1841,77 @@ async def test_completion_followup_not_gated_by_interim_wake_cap(monkeypatch):
     completion_ran = asyncio.Event()
     events: list[tuple[str, Any]] = []
 
-    async def _trigger_completion(**kwargs):
-        events.append(("trigger_followup", kwargs))
-        completion_ran.set()
+    class _Session:
+        async def __aenter__(self):
+            return self
 
-    async def _reserve(_conversation_id, block_size=1):
-        return 99
+        async def __aexit__(self, *_exc):
+            return None
 
-    async def _mark_completed(job_id):
-        events.append(("mark_completed", job_id))
+        async def commit(self):
+            events.append(("commit", None))
+
+        async def rollback(self):
+            events.append(("rollback", None))
+
+    session = _Session()
+
+    async def _mark_terminal(_session, **kwargs):
+        assert _session is session
+        events.append(("mark_terminal", kwargs))
         return True
+
+    async def _enqueue_outbox(_session, handler, payload):
+        assert _session is session
+        events.append(("enqueue_outbox", {"handler": handler, "payload": payload}))
+        return "outbox_1"
+
+    def _schedule_outbox(outbox_id, handler, payload):
+        events.append(("schedule_outbox", {"outbox_id": outbox_id, "handler": handler, "payload": payload}))
+        completion_ran.set()
 
     async def _complete_execution_part(**kwargs):
         events.append(("complete_execution_part", kwargs))
-        return None
+        return SimpleNamespace(id="sub_call_done__response")
 
     async def _clear_last_response_id(conversation_id):
         events.append(("clear_last_response_id", conversation_id))
         return None
 
-    async def _get_status(_job_id):
-        return {"status": "completed"}
+    async def _notify(conversation_id):
+        events.append(("notify", conversation_id))
 
     async def _get_database():
         class _DB:
+            def async_session_factory(self):
+                return session
+
             async def get_parts_by_call_id(self, _call_id):
                 return []
 
         return _DB()
 
-    monkeypatch.setattr("framework.batch.processor._trigger_agent_background_followup", _trigger_completion)
-    monkeypatch.setattr("framework.batch.processor.mark_completed", _mark_completed)
     monkeypatch.setattr(
-        "framework.services.conversation_service.ConversationService.reserve_conversation_part_seq_block", _reserve
+        "framework.batch.processor.mark_async_job_terminal_in_session",
+        _mark_terminal,
     )
     monkeypatch.setattr(
         "framework.services.execution_service.ExecutionService.complete_execution_part",
         _complete_execution_part,
     )
+    monkeypatch.setattr("framework.batch.processor.enqueue_outbox_in_session", _enqueue_outbox)
+    monkeypatch.setattr("framework.batch.processor.schedule_outbox_apply", _schedule_outbox)
+    monkeypatch.setattr("framework.batch.processor.notify_conversation_stream_changed", _notify)
     monkeypatch.setattr(
         "framework.services.conversation_service.ConversationService.clear_last_response_id",
         _clear_last_response_id,
     )
-    monkeypatch.setattr("framework.batch.processor.get_status", _get_status)
     monkeypatch.setattr("framework.batch.processor.get_database", _get_database)
 
     try:
         await asyncio.wait_for(
             _finalize_background_job(
-                job_id="sub_agent_done",
+                ownership=make_batch_job_ownership("sub_agent_done"),
                 role="sub-agent",
                 tool_call_id="sub_call_done",
                 tool_name="ResearchAgent",
@@ -1479,12 +1925,15 @@ async def test_completion_followup_not_gated_by_interim_wake_cap(monkeypatch):
         assert completion_ran.is_set()
         assert wake_throttle.interim_wake_slot().locked()
         assert [event[0] for event in events] == [
-            "mark_completed",
+            "mark_terminal",
             "complete_execution_part",
+            "enqueue_outbox",
+            "commit",
+            "notify",
             "clear_last_response_id",
-            "trigger_followup",
+            "schedule_outbox",
         ]
-        assert events[-1][1] == {
+        assert events[2][1]["payload"] == {
             "job_id": "sub_agent_done",
             "conversation_id": "conv_done",
             "role": "sub-agent",
@@ -1501,23 +1950,44 @@ async def test_completion_followup_not_gated_by_interim_wake_cap(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_completion_followup_trigger_failure_is_logged(monkeypatch):
+async def test_completion_follow_up_outbox_enqueue_failure_rolls_back_terminal_state(monkeypatch):
     from framework.batch.processor import _finalize_background_job
 
-    async def _mark_completed(_job_id):
+    events: list[tuple[str, Any]] = []
+
+    class _Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return None
+
+        async def commit(self):
+            events.append(("commit", None))
+
+        async def rollback(self):
+            events.append(("rollback", None))
+
+    session = _Session()
+
+    async def _mark_terminal(_session, **kwargs):
+        assert _session is session
+        events.append(("mark_terminal", kwargs))
         return True
 
-    async def _reserve(_conversation_id, block_size=1):
-        return 99
+    async def _complete_execution_part(**kwargs):
+        events.append(("complete_execution_part", kwargs))
+        return SimpleNamespace(id="sub_call_done__response")
 
-    async def _noop(*_args, **_kwargs):
-        return None
-
-    async def _trigger_failure(**_kwargs):
-        raise RuntimeError("wake failed")
+    async def _enqueue_outbox(*_args, **_kwargs):
+        events.append(("enqueue_outbox", None))
+        raise RuntimeError("outbox insert failed")
 
     async def _get_database():
         class _DB:
+            def async_session_factory(self):
+                return session
+
             async def get_parts_by_call_id(self, _call_id):
                 return []
 
@@ -1528,18 +1998,27 @@ async def test_completion_followup_trigger_failure_is_logged(monkeypatch):
     def _log_error(message, **kwargs):
         logged_errors.append((message, kwargs))
 
-    monkeypatch.setattr("framework.batch.processor.mark_completed", _mark_completed)
     monkeypatch.setattr(
-        "framework.services.conversation_service.ConversationService.reserve_conversation_part_seq_block", _reserve
+        "framework.batch.processor.mark_async_job_terminal_in_session",
+        _mark_terminal,
     )
-    monkeypatch.setattr("framework.services.execution_service.ExecutionService.complete_execution_part", _noop)
-    monkeypatch.setattr("framework.services.conversation_service.ConversationService.clear_last_response_id", _noop)
+    monkeypatch.setattr(
+        "framework.services.execution_service.ExecutionService.complete_execution_part",
+        _complete_execution_part,
+    )
+    monkeypatch.setattr("framework.batch.processor.enqueue_outbox_in_session", _enqueue_outbox)
+    monkeypatch.setattr(
+        "framework.batch.processor.schedule_outbox_apply", lambda *_args: events.append(("schedule", None))
+    )
+    monkeypatch.setattr(
+        "framework.batch.processor.notify_conversation_stream_changed",
+        lambda *_args, **_kwargs: events.append(("notify", None)),
+    )
     monkeypatch.setattr("framework.batch.processor.get_database", _get_database)
-    monkeypatch.setattr("framework.batch.processor._trigger_agent_background_followup", _trigger_failure)
     monkeypatch.setattr("framework.batch.processor.logger.error", _log_error)
 
     await _finalize_background_job(
-        job_id="sub_agent_done",
+        ownership=make_batch_job_ownership("sub_agent_done"),
         role="sub-agent",
         tool_call_id="sub_call_done",
         tool_name="ResearchAgent",
@@ -1548,21 +2027,96 @@ async def test_completion_followup_trigger_failure_is_logged(monkeypatch):
         background_result={"ok": True},
     )
 
-    assert logged_errors == [
-        (
-            "Failed to trigger background sub-agent follow-up",
-            {
-                "extra": {
-                    "job_id": "sub_agent_done",
-                    "conversation_id": "conv_done",
-                    "role": "sub-agent",
-                    "tool_name": "ResearchAgent",
-                    "tool_call_id": "sub_call_done",
-                    "error": "wake failed",
-                }
-            },
-        )
+    assert [event[0] for event in events] == [
+        "mark_terminal",
+        "complete_execution_part",
+        "enqueue_outbox",
+        "rollback",
     ]
+    assert logged_errors[0][0] == "Failed to finalize background sub-agent job"
+    assert logged_errors[0][1]["extra"]["error"] == "outbox insert failed"
+
+
+@pytest.mark.asyncio
+async def test_finalize_ignores_non_contract_terminal_outcome_in_result_body(monkeypatch):
+    """A tool result that happens to carry a non-contract ``terminal_outcome``
+    key must not strand finalization — the stray value is dropped, not raised.
+    """
+    from framework.batch.processor import _finalize_background_job
+
+    events: list[tuple[str, Any]] = []
+
+    class _Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return None
+
+        async def commit(self):
+            events.append(("commit", None))
+
+        async def rollback(self):
+            events.append(("rollback", None))
+
+    session = _Session()
+
+    async def _mark_terminal(_session, **kwargs):
+        events.append(("mark_terminal", kwargs))
+        return True
+
+    async def _complete_execution_part(**kwargs):
+        events.append(("complete_execution_part", kwargs))
+        return SimpleNamespace(id="sub_call_stray__response")
+
+    async def _enqueue_outbox(*_args, **_kwargs):
+        events.append(("enqueue_outbox", None))
+        return "outbox_row_1"
+
+    async def _get_database():
+        class _DB:
+            def async_session_factory(self):
+                return session
+
+            async def get_parts_by_call_id(self, _call_id):
+                return []
+
+        return _DB()
+
+    monkeypatch.setattr(
+        "framework.batch.processor.mark_async_job_terminal_in_session",
+        _mark_terminal,
+    )
+    monkeypatch.setattr(
+        "framework.services.execution_service.ExecutionService.complete_execution_part",
+        _complete_execution_part,
+    )
+    monkeypatch.setattr("framework.batch.processor.enqueue_outbox_in_session", _enqueue_outbox)
+    monkeypatch.setattr(
+        "framework.batch.processor.schedule_outbox_apply", lambda *_args: events.append(("schedule", None))
+    )
+    monkeypatch.setattr(
+        "framework.batch.processor.notify_conversation_stream_changed",
+        lambda *_args, **_kwargs: events.append(("notify", None)),
+    )
+    monkeypatch.setattr("framework.batch.processor.get_database", _get_database)
+
+    await _finalize_background_job(
+        ownership=make_batch_job_ownership("sub_agent_stray"),
+        role="sub-agent",
+        tool_call_id="sub_call_stray",
+        tool_name="ResearchAgent",
+        conversation_id="conv_stray",
+        success=True,
+        background_result={"ok": True, "terminal_outcome": "not_a_contract_value"},
+    )
+
+    event_names = [event[0] for event in events]
+    assert "commit" in event_names
+    assert "rollback" not in event_names
+    complete_kwargs = next(kwargs for name, kwargs in events if name == "complete_execution_part")
+    assert complete_kwargs["status"] == "completed"
+    assert complete_kwargs["extra_metadata"] is None
 
 
 @pytest.mark.asyncio
@@ -1572,7 +2126,9 @@ async def test_message_parent_aggregate_budget_blocks_distinct_children(monkeypa
     DISTINCT child within its own per-child budget. The per-child budget alone
     cannot bound this (every child reads wake_count==1)."""
     monkeypatch.setenv("CONVERSATION_WAKE_BUDGET", "2")
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_CHILD_AGENT_ID)
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_CHILD_AGENT_ID
+    )
     store = _InMemoryPartStore()
     _bind_in_memory_db(monkeypatch, store)
     wakes: list[dict] = []
@@ -1623,7 +2179,7 @@ async def test_message_parent_aggregate_budget_blocks_distinct_children(monkeypa
     assert second["sent"] is True
     # Third is over the aggregate cap of 2: not sent, parent not woken.
     assert third["sent"] is False
-    assert third["parent_wake_scheduled"] is False
+    assert third["parent_wake_enqueued"] is False
     assert "aggregate" in third["note"]
     # Only the two within-budget messages persisted in the child scope.
     child_parts = await store.get_conversation_parts("conv_1", parent_call_id="sub_call_1")
@@ -1632,9 +2188,7 @@ async def test_message_parent_aggregate_budget_blocks_distinct_children(monkeypa
 
 @pytest.mark.asyncio
 async def test_wake_parent_prompt_directs_reply_when_wants_reply(monkeypatch):
-    """PROMPT: the wants_reply=True follow-up prompt must firmly direct the parent
-    to reply via message_sub_agent(task_id=...) so the blocked child isn't left
-    hanging."""
+    """A reply request names the delivery tool without assuming stale child status."""
     seed_calls: dict = {}
 
     async def _trigger_agent_follow_up(**kwargs):
@@ -1642,6 +2196,7 @@ async def test_wake_parent_prompt_directs_reply_when_wants_reply(monkeypatch):
         return AgentFollowUpResult(seed_part_id=kwargs["seed_part_id"], skipped=False)
 
     monkeypatch.setattr("framework.batch.processor.trigger_agent_follow_up", _trigger_agent_follow_up)
+    monkeypatch.setattr("framework.batch.processor._conversation_root_agent_has_tool", AsyncMock(return_value=True))
 
     from framework.batch.processor import wake_parent_with_child_message
 
@@ -1656,7 +2211,8 @@ async def test_wake_parent_prompt_directs_reply_when_wants_reply(monkeypatch):
     )
     prompt = seed_calls["prompt"]
     assert "message_sub_agent" in prompt
-    assert "BLOCKED" in prompt
+    assert "if the task still accepts messages" in prompt
+    assert "claiming it remains blocked" in prompt
     assert "sub_agent_sub_call_1" in prompt
 
 
@@ -1669,7 +2225,9 @@ async def test_message_parent_send_and_wait_signals_parent_ran_no_reply(monkeypa
     from framework.batch.processor import child_message_wake_seed_part_id
     from framework.services.conversation_service import ConversationService
 
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_CHILD_AGENT_ID)
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_CHILD_AGENT_ID
+    )
     store = _InMemoryPartStore()
     _bind_in_memory_db(monkeypatch, store)
 
@@ -1703,7 +2261,7 @@ async def test_message_parent_send_and_wait_signals_parent_ran_no_reply(monkeypa
         result = await background_sub_agents.message_parent(
             "Should I include archived rows?",
             mode="send_and_wait",
-            timeout_seconds=2.0,
+            timeout_seconds=0.05,
             **_message_parent_runtime_kwargs(),
         )
     finally:
@@ -1720,7 +2278,9 @@ async def test_message_parent_send_and_wait_signals_wake_not_observed(monkeypatc
     """SIGNAL (other branch): when no wake seed exists at timeout, the child is told
     the wake was not observed (distinct reason), still with a stated-assumption
     instruction."""
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_CHILD_AGENT_ID)
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_CHILD_AGENT_ID
+    )
     store = _InMemoryPartStore()
     _bind_in_memory_db(monkeypatch, store)
 
@@ -1742,7 +2302,7 @@ async def test_message_parent_send_and_wait_signals_wake_not_observed(monkeypatc
         result = await background_sub_agents.message_parent(
             "Should I include archived rows?",
             mode="send_and_wait",
-            timeout_seconds=2.0,
+            timeout_seconds=0.05,
             **_message_parent_runtime_kwargs(),
         )
     finally:

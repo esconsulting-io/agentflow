@@ -7,10 +7,14 @@ registries are properly scoped per-tenant and never leak across tenants.
 No database required — all dependencies are mocked.
 """
 
+import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+
+from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -192,6 +196,19 @@ class TestDatabaseBackedRegistryTenantIsolation:
         assert "AgentB" in registry._name_to_id_cache["tenant_b"]
 
     @pytest.mark.asyncio
+    async def test_invalidate_agent_cache_drops_tenant_name_index(self, registry):
+        agent_mock = _make_mock_agent("X", "x-id")
+        registry._cache["tenant_a"] = {"x-id": agent_mock, "other-id": agent_mock}
+        registry._name_to_id_cache["tenant_a"] = {"AgentA": "x-id", "OtherAgent": "other-id"}
+
+        with patch("framework.agents.database_registry.get_current_tenant", return_value="tenant_a"):
+            await registry.invalidate_cache("x-id")
+
+        assert "x-id" not in registry._cache["tenant_a"]
+        assert "other-id" in registry._cache["tenant_a"]
+        assert "tenant_a" not in registry._name_to_id_cache
+
+    @pytest.mark.asyncio
     async def test_invalidate_cache_global(self, registry):
         """invalidate_cache(global_invalidation=True) clears ALL tenants."""
 
@@ -242,38 +259,30 @@ class TestTenantToolState:
         tools_for_a = tool_state._resolve_effective_tools_for_agent(
             "AgentA",
             code_tools={},
-            decorator_targets_by_tool={},
         )
         tool_names = {t.name for t in tools_for_a}
         assert "tool_a" in tool_names
         assert "tool_b" not in tool_names
         assert "tool_unassigned" not in tool_names
 
-    def test_db_assignment_does_not_extend_decorator_targets(self, tool_state):
-        """System tool placement is code-owned; tenant rows can disable, not retarget."""
+    def test_active_db_assignment_grants_code_tool_outside_decorator_default(self, tool_state):
+        """Persisted assignment rows, not decorator defaults, govern runtime access."""
         tool_sf = _make_mock_tool("salesforce_query")
         code_tools = {"salesforce_query": tool_sf}
 
-        decorator_declared_targets = {"salesforce_query": {"RecordsAgent"}}
         tool_state._tenant_active_assignments["salesforce_query"] = {"MainAgent"}
 
         tools = tool_state._resolve_effective_tools_for_agent(
             "RecordsAgent",
             code_tools=code_tools,
-            decorator_targets_by_tool=decorator_declared_targets,
         )
+        assert not any(t.name == "salesforce_query" for t in tools)
+
+        tools = tool_state._resolve_effective_tools_for_agent("MainAgent", code_tools=code_tools)
         assert any(t.name == "salesforce_query" for t in tools)
 
-        for agent_name in ("MainAgent", "OtherAgent"):
-            tools = tool_state._resolve_effective_tools_for_agent(
-                agent_name,
-                code_tools=code_tools,
-                decorator_targets_by_tool=decorator_declared_targets,
-            )
-            assert not any(t.name == "salesforce_query" for t in tools)
-
-    def test_db_assignment_does_not_restrict_unscoped_system_tools(self, tool_state):
-        """A global system tool remains global unless an explicit inactive row disables it for an agent."""
+    def test_unscoped_system_tool_still_requires_persisted_assignment(self, tool_state):
+        """Unscoped decorators seed all agents but do not bypass persisted state."""
         tool = _make_mock_tool("global_search")
         code_tools = {"global_search": tool}
         tool_state._tenant_active_assignments["global_search"] = {"MainAgent"}
@@ -281,30 +290,18 @@ class TestTenantToolState:
         tools = tool_state._resolve_effective_tools_for_agent(
             "RecordsAgent",
             code_tools=code_tools,
-            decorator_targets_by_tool={},
         )
 
-        assert any(t.name == "global_search" for t in tools)
-
-        tool_state._tenant_disabled_assignments["global_search"] = {"RecordsAgent"}
-        tools = tool_state._resolve_effective_tools_for_agent(
-            "RecordsAgent",
-            code_tools=code_tools,
-            decorator_targets_by_tool={},
-        )
         assert not any(t.name == "global_search" for t in tools)
 
-    def test_disabled_db_assignment_overrides_decorator_target(self, tool_state):
-        """Explicitly disabled rows are a hard ceiling over decorator targets."""
+    def test_inactive_db_assignment_does_not_grant_decorator_target(self, tool_state):
+        """An inactive row is absent from the runtime's active assignment set."""
         tool_sf = _make_mock_tool("salesforce_query")
         code_tools = {"salesforce_query": tool_sf}
-        decorator_declared_targets = {"salesforce_query": {"RecordsAgent"}}
-        tool_state._tenant_disabled_assignments["salesforce_query"] = {"RecordsAgent"}
 
         tools = tool_state._resolve_effective_tools_for_agent(
             "RecordsAgent",
             code_tools=code_tools,
-            decorator_targets_by_tool=decorator_declared_targets,
         )
 
         assert not any(t.name == "salesforce_query" for t in tools)
@@ -312,47 +309,37 @@ class TestTenantToolState:
     def test_invalidate_resets_loaded_flag(self, tool_state):
         """invalidate() resets _loaded so ensure_loaded() re-reads from DB."""
         tool_state._loaded = True
+        tool_state._system_tool_sync_complete = True
         tool_state._tenant_active_assignments["tool_x"] = {"AgentA"}
         tool_state._user_tools["user_tool"] = _make_mock_tool("user_tool")
 
         tool_state.invalidate()
 
         assert tool_state._loaded is False
+        assert tool_state._system_tool_sync_complete is False
         assert len(tool_state._tenant_active_assignments) == 0
-        assert len(tool_state._tenant_disabled_assignments) == 0
-        assert tool_state._active_system_tool_names is None
         assert len(tool_state._user_tools) == 0
 
     @pytest.mark.asyncio
-    async def test_load_tool_assignments_from_db_replaces_stale_targets(self, tool_state):
+    async def test_load_tool_assignments_from_db_replaces_stale_targets(self, tool_state, monkeypatch):
         """Reloading assignments rebuilds the map instead of retaining pruned rows."""
 
-        class _Result:
-            def __init__(self, rows):
-                self._rows = rows
-
-            def fetchall(self):
-                return self._rows
-
-        class _Session:
-            def __init__(self):
-                self.calls = 0
-
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, exc_type, exc, tb):
-                return False
-
-            async def execute(self, *_args, **_kwargs):
-                self.calls += 1
-                if self.calls == 1:
-                    return _Result([SimpleNamespace(name="tool_x")])
-                return _Result([SimpleNamespace(tool_name="tool_x", agent_name="AgentB", is_active=True)])
-
         class _Db:
-            def async_session_factory(self):
-                return _Session()
+            pass
+
+        async def fake_get_active_agent_tool_assignments(_db):
+            return {
+                "agent-b": ActiveAgentToolAssignments(
+                    agent_id="agent-b",
+                    agent_name="AgentB",
+                    tool_fingerprints=(("tool_x", ""),),
+                )
+            }
+
+        monkeypatch.setattr(
+            "framework.registry.get_active_agent_tool_assignments",
+            fake_get_active_agent_tool_assignments,
+        )
 
         tool_state._tenant_active_assignments["tool_x"] = {"AgentA"}
 
@@ -360,7 +347,6 @@ class TestTenantToolState:
 
         assert count == 1
         assert tool_state._tenant_active_assignments == {"tool_x": {"AgentB"}}
-        assert tool_state._active_system_tool_names == {"tool_x"}
 
     @pytest.mark.asyncio
     async def test_ensure_loaded_uses_sync_populated_assignments(self, tool_state, monkeypatch):
@@ -377,19 +363,46 @@ class TestTenantToolState:
             nonlocal sync_calls
             assert raise_on_error is True
             sync_calls += 1
-            tool_state._active_system_tool_names = {"synced_tool"}
             tool_state._tenant_active_assignments["synced_tool"].add("MainAgent")
             return 1
-
-        async def fail_assignment_load(_db):
-            raise AssertionError("assignment load should be handled by sync")
 
         async def fake_list_tools(**_kwargs):
             return []
 
         monkeypatch.setattr("framework.database.connection.get_database", fake_get_database)
-        monkeypatch.setattr(tool_state, "sync_decorator_targets_to_db", fake_sync)
-        monkeypatch.setattr(tool_state, "_load_tool_assignments_from_db", fail_assignment_load)
+        monkeypatch.setattr(tool_state, "sync_system_tools_to_db", fake_sync)
+
+        from framework.services.tool_service import ToolService
+
+        monkeypatch.setattr(ToolService, "list_tools", fake_list_tools)
+
+        await tool_state.ensure_loaded()
+        await tool_state.ensure_loaded()
+
+        assert sync_calls == 1
+        assert tool_state._loaded is True
+        assert tool_state._tenant_active_assignments == {"synced_tool": {"MainAgent"}}
+
+    @pytest.mark.asyncio
+    async def test_ensure_loaded_skips_completed_decorator_sync(self, tool_state, monkeypatch):
+        """Bootstrap convergence is not repeated when lazy loading follows it."""
+        tool_state._system_tool_sync_complete = True
+        tool_state._tenant_active_assignments["synced_tool"].add("MainAgent")
+
+        class _Db:
+            async_session_factory = object()
+
+        async def fake_get_database():
+            return _Db()
+
+        async def unexpected_sync(*_args, **_kwargs):
+            raise AssertionError("completed decorator sync must not run twice")
+
+        async def fake_list_tools(**_kwargs):
+            return []
+
+        monkeypatch.setattr("framework.database.connection.get_database", fake_get_database)
+        monkeypatch.setattr(tool_state, "sync_system_tools_to_db", unexpected_sync)
 
         from framework.services.tool_service import ToolService
 
@@ -397,68 +410,40 @@ class TestTenantToolState:
 
         await tool_state.ensure_loaded()
 
-        assert sync_calls == 1
         assert tool_state._loaded is True
-        assert tool_state._active_system_tool_names == {"synced_tool"}
         assert tool_state._tenant_active_assignments == {"synced_tool": {"MainAgent"}}
 
-    def test_resolve_effective_tools_for_agent_respects_global_system_tool_disable(self, tool_state):
-        """A disabled tools row is the runtime ceiling even when decorators target an agent."""
-        active_tool = _make_mock_tool("active_tool")
-        disabled_tool = _make_mock_tool("disabled_tool")
-        tool_state._active_system_tool_names = {"active_tool"}
+    @pytest.mark.asyncio
+    async def test_ensure_system_tools_synced_coalesces_concurrent_calls(self, tool_state, monkeypatch):
+        """Concurrent cold catalog reads share one tenant convergence pass."""
+        sync_started = asyncio.Event()
+        release_sync = asyncio.Event()
+        sync_calls = 0
 
-        tools = tool_state._resolve_effective_tools_for_agent(
-            "MainAgent",
-            code_tools={"active_tool": active_tool, "disabled_tool": disabled_tool},
-            decorator_targets_by_tool={"active_tool": {"MainAgent"}, "disabled_tool": {"MainAgent"}},
-        )
+        async def fake_sync(_db, *, raise_on_error=True):
+            nonlocal sync_calls
+            assert raise_on_error is False
+            sync_calls += 1
+            sync_started.set()
+            await release_sync.wait()
+            tool_state._system_tool_sync_complete = True
+            return 1
 
-        assert [tool.name for tool in tools] == ["active_tool"]
+        monkeypatch.setattr(tool_state, "sync_system_tools_to_db", fake_sync)
+
+        first = asyncio.create_task(tool_state.ensure_system_tools_synced(object(), raise_on_error=False))
+        await sync_started.wait()
+        second = asyncio.create_task(tool_state.ensure_system_tools_synced(object(), raise_on_error=False))
+        release_sync.set()
+
+        assert await asyncio.gather(first, second) == [1, 0]
+        assert sync_calls == 1
 
     @pytest.mark.asyncio
-    async def test_explicit_decorator_sync_raises_while_lazy_sync_degrades(self, tool_state):
-        """Bootstrap should see sync failures, while lazy tenant loading stays best-effort."""
-        from framework.registry import tool_registry
-
-        class _Session:
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, exc_type, exc, tb):
-                return False
-
-            async def execute(self, *_args, **_kwargs):
-                raise RuntimeError("database unavailable")
-
-        class _Db:
-            def async_session_factory(self):
-                return _Session()
-
-        with tool_registry._lock:
-            original_tools = dict(tool_registry._tools_by_name)
-            original_targets = {
-                name: set(targets) for name, targets in tool_registry._decorator_declared_targets.items()
-            }
-            tool_registry._tools_by_name.clear()
-            tool_registry._tools_by_name["sync_failure_tool"] = _make_mock_tool("sync_failure_tool")
-            tool_registry._decorator_declared_targets.clear()
-
-        try:
-            with pytest.raises(RuntimeError, match="database unavailable"):
-                await tool_state.sync_decorator_targets_to_db(_Db())
-
-            assert await tool_state.sync_decorator_targets_to_db(_Db(), raise_on_error=False) == 0
-        finally:
-            with tool_registry._lock:
-                tool_registry._tools_by_name.clear()
-                tool_registry._tools_by_name.update(original_tools)
-                tool_registry._decorator_declared_targets.clear()
-                tool_registry._decorator_declared_targets.update(original_targets)
-
-    @pytest.mark.asyncio
-    async def test_decorator_sync_preserves_explicit_inactive_assignment(self, tool_state):
-        """Code-declared tool targets recover sync-pruned rows but preserve explicit inactive conflicts."""
+    async def test_decorator_sync_prunes_removed_system_tools_when_code_snapshot_is_empty(
+        self, tool_state, monkeypatch
+    ):
+        """An empty successful code snapshot still deactivates stale system tools."""
         from framework.registry import tool_registry
 
         class _Result:
@@ -482,8 +467,134 @@ class TestTenantToolState:
             async def execute(self, statement, params=None):
                 sql = str(statement)
                 self.executions.append((sql, params))
-                if "SELECT name FROM tools" in sql and "NOT (name = ANY" not in sql:
-                    return _Result(rows=[SimpleNamespace(name="sync_tool")])
+                if "SELECT id, name FROM agents" in sql:
+                    return _Result(rows=[])
+                if "FROM agent_subagents rel" in sql:
+                    return _Result(rows=[])
+                if "SELECT id::text, name FROM tools" in sql:
+                    return _Result(rows=[])
+                if "SELECT DISTINCT a.name" in sql:
+                    return _Result(rows=[])
+                if "SELECT name FROM tools" in sql and "NOT (name = ANY" in sql:
+                    return _Result(rows=[SimpleNamespace(name="removed_system_tool")])
+                if "FROM agents a" in sql and "LEFT JOIN agent_tools" in sql:
+                    return _Result(rows=[])
+                return _Result(rowcount=1)
+
+            async def commit(self):
+                return None
+
+        class _Db:
+            def __init__(self):
+                self.session = _Session()
+
+            def async_session_factory(self):
+                return self.session
+
+        db = _Db()
+        from agents import tool_defaults
+
+        monkeypatch.setattr(tool_defaults, "SYSTEM_AGENT_TOOL_DEFAULTS", {})
+        with tool_registry._lock:
+            original_tools = dict(tool_registry._tools_by_name)
+            tool_registry._tools_by_name.clear()
+
+        try:
+            synced = await tool_state.sync_system_tools_to_db(db)
+        finally:
+            with tool_registry._lock:
+                tool_registry._tools_by_name.clear()
+                tool_registry._tools_by_name.update(original_tools)
+
+        assert synced == 2
+        stale_update = next(sql for sql, _params in db.session.executions if "UPDATE tools" in sql)
+        assert "name = ANY(:stale_names)" in stale_update
+        stale_delete = next(sql for sql, _params in db.session.executions if "DELETE FROM agent_tools" in sql)
+        assert "assignment_source = :assignment_source" in stale_delete
+        assert "_managed_by_kb_capability" in stale_delete
+
+    def test_resolve_effective_tools_for_agent_respects_global_system_tool_disable(self, tool_state):
+        """A disabled tools row is the runtime ceiling even when decorators target an agent."""
+        active_tool = _make_mock_tool("active_tool")
+        disabled_tool = _make_mock_tool("disabled_tool")
+        tool_state._tenant_active_assignments["active_tool"] = {"MainAgent"}
+
+        tools = tool_state._resolve_effective_tools_for_agent(
+            "MainAgent",
+            code_tools={"active_tool": active_tool, "disabled_tool": disabled_tool},
+        )
+
+        assert [tool.name for tool in tools] == ["active_tool"]
+
+    @pytest.mark.asyncio
+    async def test_explicit_decorator_sync_raises_while_lazy_sync_degrades(self, tool_state, monkeypatch):
+        """Bootstrap should see sync failures, while lazy tenant loading stays best-effort."""
+        from framework.registry import tool_registry
+
+        class _Session:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            async def execute(self, *_args, **_kwargs):
+                raise RuntimeError("database unavailable")
+
+        class _Db:
+            def async_session_factory(self):
+                return _Session()
+
+        from agents import tool_defaults
+
+        monkeypatch.setattr(
+            tool_defaults,
+            "SYSTEM_AGENT_TOOL_DEFAULTS",
+            {"MainAgent": frozenset({"sync_failure_tool"})},
+        )
+        with tool_registry._lock:
+            original_tools = dict(tool_registry._tools_by_name)
+            tool_registry._tools_by_name.clear()
+            tool_registry._tools_by_name["sync_failure_tool"] = _make_mock_tool("sync_failure_tool")
+
+        try:
+            with pytest.raises(RuntimeError, match="database unavailable"):
+                await tool_state.sync_system_tools_to_db(_Db())
+
+            assert await tool_state.sync_system_tools_to_db(_Db(), raise_on_error=False) == 0
+        finally:
+            with tool_registry._lock:
+                tool_registry._tools_by_name.clear()
+                tool_registry._tools_by_name.update(original_tools)
+
+    @pytest.mark.asyncio
+    async def test_decorator_sync_only_updates_system_default_assignments(self, tool_state, monkeypatch):
+        """User-owned active or inactive rows remain authoritative during convergence."""
+        from framework.registry import tool_registry
+
+        class _Result:
+            def __init__(self, rows=None, rowcount=0):
+                self._rows = rows or []
+                self.rowcount = rowcount
+
+            def fetchall(self):
+                return self._rows
+
+        class _Session:
+            def __init__(self):
+                self.executions: list[tuple[str, dict | None]] = []
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            async def execute(self, statement, params=None):
+                sql = str(statement)
+                self.executions.append((sql, params))
+                if "SELECT id::text, name FROM tools" in sql:
+                    return _Result(rows=[SimpleNamespace(id="sync-tool-id", name="sync_tool")])
                 if "SELECT id, name FROM agents" in sql:
                     return _Result(rows=[SimpleNamespace(id="agent-main", name="MainAgent")])
                 if "SELECT at.tool_name" in sql:
@@ -508,40 +619,148 @@ class TestTenantToolState:
         tool.approval_config = None
         db = _Db()
 
+        from agents import tool_defaults
+
+        monkeypatch.setattr(
+            tool_defaults,
+            "SYSTEM_AGENT_TOOL_DEFAULTS",
+            {"MainAgent": frozenset({"sync_tool"})},
+        )
+
         with tool_registry._lock:
             original_tools = dict(tool_registry._tools_by_name)
-            original_targets = {
-                name: set(targets) for name, targets in tool_registry._decorator_declared_targets.items()
-            }
             tool_registry._tools_by_name.clear()
             tool_registry._tools_by_name["sync_tool"] = tool
-            tool_registry._decorator_declared_targets.clear()
-            tool_registry._decorator_declared_targets["sync_tool"] = {"MainAgent"}
 
         try:
-            await tool_state.sync_decorator_targets_to_db(db)
+            await tool_state.sync_system_tools_to_db(db)
         finally:
             with tool_registry._lock:
                 tool_registry._tools_by_name.clear()
                 tool_registry._tools_by_name.update(original_tools)
-                tool_registry._decorator_declared_targets.clear()
-                tool_registry._decorator_declared_targets.update(original_targets)
 
         agent_tool_inserts = [sql for sql, _ in db.session.executions if "INSERT INTO agent_tools" in sql]
         assert agent_tool_inserts
-        assert "VALUES (:agent_id, :tool_name, '{}'::jsonb, true)" in agent_tool_inserts[0]
-        assert "ON CONFLICT (agent_id, tool_name) DO UPDATE SET" in agent_tool_inserts[0]
-        assert "agent_tools.config->>'disabled_reason'" in agent_tool_inserts[0]
-        assert "IN ('moved_from_decorator_target', 'removed_from_code')" in agent_tool_inserts[0]
-        assert "ELSE agent_tools.is_active" in agent_tool_inserts[0]
-        tool_upserts = [sql for sql, _ in db.session.executions if "ON CONFLICT (name) DO UPDATE SET" in sql]
+        assert "assignment_source" in agent_tool_inserts[0]
+        assert "ON CONFLICT (agent_id, tool_id) DO UPDATE SET" in agent_tool_inserts[0]
+        assert "- '_managed_by_kb_capability'" in agent_tool_inserts[0]
+        assert "WHERE agent_tools.assignment_source = :assignment_source" in agent_tool_inserts[0]
+        tool_upserts = [
+            (sql, params) for sql, params in db.session.executions if "ON CONFLICT (name) DO UPDATE SET" in sql
+        ]
         assert tool_upserts
-        assert "tools.configuration->>'disabled_reason' = 'removed_from_code'" in tool_upserts[0]
-        assert "ELSE tools.is_active" in tool_upserts[0]
+        tool_upsert_sql, tool_upsert_params = tool_upserts[0]
+        assert "tools.configuration->>'disabled_reason' = 'removed_from_code'" in tool_upsert_sql
+        assert "ELSE tools.is_active" in tool_upsert_sql
+        assert "target_agents" not in json.loads(tool_upsert_params["config"])
 
     @pytest.mark.asyncio
-    async def test_decorator_sync_does_not_prune_unscoped_system_tool_rows(self, tool_state):
-        """Unscoped system tools are global; active rows are not stale moved assignments."""
+    async def test_decorator_sync_uses_explicit_consumer_manifest(self, tool_state, monkeypatch):
+        """Bundled assignments come only from the consumer-side manifest."""
+        from framework.registry import tool_registry
+
+        class _Result:
+            def __init__(self, rows=None, rowcount=0):
+                self._rows = rows or []
+                self.rowcount = rowcount
+
+            def fetchall(self):
+                return self._rows
+
+        class _Session:
+            def __init__(self):
+                self.agent_tool_inserts: list[dict] = []
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            async def execute(self, statement, params=None):
+                sql = str(statement)
+                if "SELECT id, name FROM agents" in sql:
+                    return _Result(
+                        rows=[
+                            SimpleNamespace(id="agent-main", name="MainAgent"),
+                            SimpleNamespace(id="agent-registered-sub", name="RegisteredSubAgent"),
+                            SimpleNamespace(id="agent-db-sub", name="DbSubAgent"),
+                            SimpleNamespace(id="agent-tenant-root", name="TenantRootAgent"),
+                        ]
+                    )
+                if "FROM agent_subagents rel" in sql:
+                    return _Result(rows=[SimpleNamespace(name="DbSubAgent")])
+                if "SELECT name FROM tools" in sql and "NOT (name = ANY" in sql:
+                    return _Result(rows=[])
+                if "SELECT id::text, name FROM tools" in sql:
+                    return _Result(
+                        rows=[
+                            SimpleNamespace(id="root-tool-id", name="root_role_tool"),
+                            SimpleNamespace(id="sub-tool-id", name="sub_role_tool"),
+                        ]
+                    )
+                if "INSERT INTO agent_tools" in sql and "tool_id" in (params or {}):
+                    self.agent_tool_inserts.append(params or {})
+                if "SELECT at.tool_name" in sql:
+                    return _Result(rows=[])
+                return _Result(rowcount=1)
+
+            async def commit(self):
+                return None
+
+        class _Db:
+            def __init__(self):
+                self.session = _Session()
+
+            def async_session_factory(self):
+                return self.session
+
+        root_tool = _make_mock_tool("root_role_tool")
+        sub_tool = _make_mock_tool("sub_role_tool")
+        for tool in (root_tool, sub_tool):
+            tool.auth = None
+            tool.supports_async = False
+            tool.approval_config = None
+
+        db = _Db()
+        from agents import tool_defaults
+
+        monkeypatch.setattr(
+            tool_defaults,
+            "SYSTEM_AGENT_TOOL_DEFAULTS",
+            {
+                "MainAgent": frozenset({"root_role_tool"}),
+                "TenantRootAgent": frozenset({"root_role_tool"}),
+                "RegisteredSubAgent": frozenset({"sub_role_tool"}),
+                "DbSubAgent": frozenset({"sub_role_tool"}),
+            },
+        )
+
+        with tool_registry._lock:
+            original_tools = dict(tool_registry._tools_by_name)
+            tool_registry._tools_by_name.clear()
+            tool_registry._tools_by_name.update({"root_role_tool": root_tool, "sub_role_tool": sub_tool})
+
+        try:
+            await tool_state.sync_system_tools_to_db(db)
+        finally:
+            with tool_registry._lock:
+                tool_registry._tools_by_name.clear()
+                tool_registry._tools_by_name.update(original_tools)
+
+        tool_names_by_id = {"root-tool-id": "root_role_tool", "sub-tool-id": "sub_role_tool"}
+        inserted_agent_ids_by_tool = {}
+        for params in db.session.agent_tool_inserts:
+            inserted_agent_ids_by_tool.setdefault(tool_names_by_id[params["tool_id"]], set()).add(params["agent_id"])
+
+        assert inserted_agent_ids_by_tool == {
+            "root_role_tool": {"agent-main", "agent-tenant-root"},
+            "sub_role_tool": {"agent-registered-sub", "agent-db-sub"},
+        }
+
+    @pytest.mark.asyncio
+    async def test_decorator_sync_prunes_seed_defaults_absent_from_consumer_manifest(self, tool_state, monkeypatch):
+        """Definitions without consumers do not create implicit assignments."""
         from framework.registry import tool_registry
 
         class _Result:
@@ -565,8 +784,8 @@ class TestTenantToolState:
             async def execute(self, statement, params=None):
                 sql = str(statement)
                 self.executions.append(sql)
-                if "SELECT name FROM tools" in sql and "NOT (name = ANY" not in sql:
-                    return _Result(rows=[SimpleNamespace(name="global_tool")])
+                if "SELECT id::text, name FROM tools" in sql:
+                    return _Result(rows=[SimpleNamespace(id="global-tool-id", name="global_tool")])
                 if "SELECT id, name FROM agents" in sql:
                     return _Result(rows=[SimpleNamespace(id="agent-main", name="MainAgent")])
                 if "SELECT at.tool_name" in sql:
@@ -591,26 +810,118 @@ class TestTenantToolState:
         tool.approval_config = None
         db = _Db()
 
+        from agents import tool_defaults
+
+        monkeypatch.setattr(tool_defaults, "SYSTEM_AGENT_TOOL_DEFAULTS", {"MainAgent": frozenset()})
+
         with tool_registry._lock:
             original_tools = dict(tool_registry._tools_by_name)
-            original_targets = {
-                name: set(targets) for name, targets in tool_registry._decorator_declared_targets.items()
-            }
             tool_registry._tools_by_name.clear()
             tool_registry._tools_by_name["global_tool"] = tool
-            tool_registry._decorator_declared_targets.clear()
 
         try:
-            await tool_state.sync_decorator_targets_to_db(db)
+            await tool_state.sync_system_tools_to_db(db)
         finally:
             with tool_registry._lock:
                 tool_registry._tools_by_name.clear()
                 tool_registry._tools_by_name.update(original_tools)
-                tool_registry._decorator_declared_targets.clear()
-                tool_registry._decorator_declared_targets.update(original_targets)
 
-        prune_statements = [sql for sql in db.session.executions if "UPDATE agent_tools" in sql]
-        assert prune_statements == []
+        prune_statements = [sql for sql in db.session.executions if "DELETE FROM agent_tools at" in sql]
+        assert len(prune_statements) == 1
+        assert "at.assignment_source = :assignment_source" in prune_statements[0]
+        assert "a.name = ANY" in prune_statements[0]
+
+    @pytest.mark.asyncio
+    async def test_decorator_sync_materializes_only_explicit_consumer_defaults(self, tool_state, monkeypatch):
+        """A registered definition without a manifest consumer remains unassigned."""
+        from framework.registry import tool_registry
+
+        class _Result:
+            def __init__(self, rows=None, rowcount=0):
+                self._rows = rows or []
+                self.rowcount = rowcount
+
+            def fetchall(self):
+                return self._rows
+
+        class _Session:
+            def __init__(self):
+                self.executions: list[tuple[str, dict | None]] = []
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            async def execute(self, statement, params=None):
+                sql = str(statement)
+                self.executions.append((sql, params))
+                if "INSERT INTO agent_tools" in sql:
+                    return _Result(rowcount=1)
+                if "SELECT id::text, name FROM tools" in sql:
+                    return _Result(
+                        rows=[
+                            SimpleNamespace(id="global-tool-id", name="global_tool"),
+                            SimpleNamespace(id="scoped-tool-id", name="scoped_tool"),
+                        ]
+                    )
+                if "SELECT id, name FROM agents" in sql:
+                    return _Result(rows=[SimpleNamespace(id="agent-main", name="MainAgent")])
+                if "SELECT at.tool_name" in sql:
+                    return _Result(rows=[])
+                if "SELECT name FROM tools" in sql and "NOT (name = ANY(:active_names))" in sql:
+                    return _Result(rows=[])
+                return _Result(rowcount=0)
+
+            async def commit(self):
+                return None
+
+        class _Db:
+            def __init__(self):
+                self.session = _Session()
+
+            def async_session_factory(self):
+                return self.session
+
+        global_tool = _make_mock_tool("global_tool")
+        scoped_tool = _make_mock_tool("scoped_tool")
+        for tool in (global_tool, scoped_tool):
+            tool.auth = None
+            tool.supports_async = False
+            tool.approval_config = None
+        db = _Db()
+
+        from agents import tool_defaults
+
+        monkeypatch.setattr(
+            tool_defaults,
+            "SYSTEM_AGENT_TOOL_DEFAULTS",
+            {"MainAgent": frozenset({"scoped_tool"})},
+        )
+
+        with tool_registry._lock:
+            original_tools = dict(tool_registry._tools_by_name)
+            tool_registry._tools_by_name.clear()
+            tool_registry._tools_by_name.update({"global_tool": global_tool, "scoped_tool": scoped_tool})
+
+        try:
+            synced = await tool_state.sync_system_tools_to_db(db)
+        finally:
+            with tool_registry._lock:
+                tool_registry._tools_by_name.clear()
+                tool_registry._tools_by_name.update(original_tools)
+
+        assignment_inserts = [
+            (sql, params)
+            for sql, params in db.session.executions
+            if "INSERT INTO agent_tools" in sql and "tool_id" in (params or {})
+        ]
+        assert synced == 1
+        assert len(assignment_inserts) == 1
+        assert all("WHERE agent_tools.assignment_source = :assignment_source" in sql for sql, _ in assignment_inserts)
+        assert {params["tool_id"] for _, params in assignment_inserts} == {"scoped-tool-id"}
+        assert all(params["agent_id"] == "agent-main" for _, params in assignment_inserts)
 
 
 class TestGlobalToolRegistryTenantState:
@@ -621,6 +932,10 @@ class TestGlobalToolRegistryTenantState:
         from framework.registry import GlobalToolRegistry
 
         return GlobalToolRegistry()
+
+    def test_registry_has_no_manual_database_load_alias(self, tool_registry):
+        """Tenant state loads only through the lazy tenant-state contract."""
+        assert not hasattr(tool_registry, "load_from_database")
 
     @pytest.mark.asyncio
     async def test_get_tenant_state_creates_per_tenant(self, tool_registry):
@@ -668,15 +983,23 @@ class TestGlobalToolRegistryTenantState:
         tool_registry.invalidate_tenant_state(global_invalidation=True)
         assert len(tool_registry._tenant_states) == 0
 
-    def test_global_re_registration_without_targets_preserves_existing_targets(self, tool_registry):
-        """Idempotent duplicate registration should not erase an existing scoped target set."""
+    def test_idempotent_registration_has_no_consumer_state(self, tool_registry):
         scoped_tool = _make_mock_tool("scoped_tool")
         global_tool = _make_mock_tool("scoped_tool")
 
-        tool_registry.register_tool(scoped_tool, ["RecordsAgent"])
-        tool_registry.register_tool(global_tool, None)
+        tool_registry.register_tool(scoped_tool)
+        tool_registry.register_tool(global_tool)
 
-        assert tool_registry._decorator_declared_targets["scoped_tool"] == {"RecordsAgent"}
+        assert tool_registry.get_tool("scoped_tool") is scoped_tool
+
+    def test_internal_reflection_capability_is_not_a_catalog_definition(self, tool_registry):
+        from tools.internal.reflection import get_reflection_tool
+
+        reflection = get_reflection_tool()
+
+        assert reflection.name == "reflection"
+        assert tool_registry.get_tool("reflection") is None
+        assert tool_registry._code_tool_snapshot() == {}
 
 
 # ===========================================================================
@@ -720,14 +1043,12 @@ class TestKnowledgeBaseTenantIsolation:
         ):
             await kb_registry.register(kb_a, auto_initialize=False)
             assert kb_registry.get_by_name("docs") is kb_a
-            assert kb_registry.count() == 1
 
         with patch(
             "framework.knowledge.kb_registry._tenant_key",
             return_value="tenant_b",
         ):
             assert kb_registry.get_by_name("docs") is None
-            assert kb_registry.count() == 0
 
             await kb_registry.register(kb_b, auto_initialize=False)
             assert kb_registry.get_by_name("docs") is kb_b
@@ -784,11 +1105,12 @@ class TestTenantAgnosticStartup:
 
         with (
             patch.dict("os.environ", {}, clear=True),
-            patch("framework.bootstrap.startup.AgentFactory") as mock_factory,
+            patch("framework.agents.agent_factory.AgentFactory") as mock_factory,
             patch("agents.register_agent_implementations"),
             patch("framework.content_validation.validate_and_summarize"),
             patch.object(app, "_create_litellm_service", new_callable=AsyncMock),
             patch.object(app, "_load_application_tools", new_callable=AsyncMock),
+            patch.object(app, "_validate_composed_registries"),
         ):
             mock_factory.list_implementations.return_value = {}
 
@@ -825,11 +1147,12 @@ class TestTenantAgnosticStartup:
                 {"ENVIRONMENT": "prod", "AGENTFLOW_ALLOW_NO_DATABASE": "true"},
                 clear=True,
             ),
-            patch("framework.bootstrap.startup.AgentFactory") as mock_factory,
+            patch("framework.agents.agent_factory.AgentFactory") as mock_factory,
             patch("agents.register_agent_implementations"),
             patch("framework.content_validation.validate_and_summarize"),
             patch.object(app, "_create_litellm_service", new_callable=AsyncMock),
             patch.object(app, "_load_application_tools", new_callable=AsyncMock),
+            patch.object(app, "_validate_composed_registries"),
         ):
             mock_factory.list_implementations.return_value = {}
 
@@ -857,11 +1180,12 @@ class TestTenantAgnosticStartup:
                 },
                 clear=True,
             ),
-            patch("framework.bootstrap.startup.AgentFactory") as mock_factory,
+            patch("framework.agents.agent_factory.AgentFactory") as mock_factory,
             patch("agents.register_agent_implementations"),
             patch("framework.content_validation.validate_and_summarize"),
             patch.object(app, "_create_litellm_service", new_callable=AsyncMock),
             patch.object(app, "_load_application_tools", new_callable=AsyncMock),
+            patch.object(app, "_validate_composed_registries"),
             patch.object(app, "_prewarm_tenant", side_effect=record_unready_tenant),
             pytest.raises(RuntimeError, match=r"Startup tenant pre-warming failed: agentflow"),
         ):
@@ -895,11 +1219,12 @@ class TestTenantAgnosticStartup:
 
         with (
             patch.dict("os.environ", {}, clear=True),
-            patch("framework.bootstrap.startup.AgentFactory") as mock_factory,
+            patch("framework.agents.agent_factory.AgentFactory") as mock_factory,
             patch("agents.register_agent_implementations", side_effect=_track_register),
             patch("framework.content_validation.validate_and_summarize", side_effect=_track_validate),
             patch.object(app, "_create_litellm_service", new_callable=AsyncMock),
             patch.object(app, "_load_application_tools", new_callable=AsyncMock),
+            patch.object(app, "_validate_composed_registries"),
         ):
             mock_factory.list_implementations.return_value = {}
 

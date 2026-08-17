@@ -1,17 +1,276 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, call, patch
 
 import pytest
 
+from framework.batch import job_store, processor as processor_module
+from framework.batch.job_store import BatchJobClaimLost, BatchJobOwnership
 from framework.batch.processor import process_batch_job, process_kb_ingest_job, process_tool_job
 from framework.llm.task_executor import OperationConfig
+from framework.models.executable import Event, EventType
+from framework.tools.runtime_context import ToolRuntimeSnapshot
+from tests.fixtures.batch_jobs import make_batch_job_ownership
 
 
 def _pending_from_payload(request_payload: dict) -> list[SimpleNamespace]:
     return [SimpleNamespace(index=index, data=item) for index, item in enumerate(request_payload["items"])]
+
+
+async def _renew(ownership: BatchJobOwnership) -> BatchJobOwnership:
+    return ownership
+
+
+@pytest.mark.asyncio
+async def test_child_message_wake_runs_with_real_processing_heartbeat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ownership = make_batch_job_ownership("wake-job-1")
+    heartbeat_refreshed = asyncio.Event()
+    save_results = AsyncMock()
+    mark_completed = AsyncMock()
+
+    async def refresh_processing_lease(claim: BatchJobOwnership) -> BatchJobOwnership:
+        assert claim == ownership
+        heartbeat_refreshed.set()
+        return claim
+
+    async def wake_parent_with_child_message(**_kwargs: object) -> None:
+        await asyncio.wait_for(heartbeat_refreshed.wait(), timeout=1)
+
+    monkeypatch.setattr(processor_module, "ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS", 0.001)
+    monkeypatch.setattr(processor_module, "mark_processing", AsyncMock(return_value=ownership))
+    monkeypatch.setattr(processor_module, "refresh_processing_lease", refresh_processing_lease)
+    monkeypatch.setattr(processor_module, "get_status", AsyncMock(return_value={"status": "processing"}))
+    monkeypatch.setattr(processor_module, "wake_parent_with_child_message", wake_parent_with_child_message)
+    monkeypatch.setattr(processor_module, "save_results", save_results)
+    monkeypatch.setattr(processor_module, "mark_completed", mark_completed)
+
+    await processor_module.process_child_message_wake_job(
+        job_id=ownership.job_id,
+        child_job_id="child-job-1",
+        conversation_id="conversation-1",
+        sub_agent_name="ResearchAgent",
+        child_call_id="child-call-1",
+        message="The result is ready.",
+        wants_reply=True,
+        seq=12,
+    )
+
+    assert heartbeat_refreshed.is_set()
+    save_results.assert_awaited_once()
+    assert save_results.await_args.args[0] == ownership
+    mark_completed.assert_awaited_once_with(ownership)
+
+
+@pytest.mark.asyncio
+async def test_processing_stops_when_heartbeat_loses_ownership(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ownership = make_batch_job_ownership("wake-job-lost")
+    wake_started = asyncio.Event()
+    mark_completed = AsyncMock()
+
+    async def wake_parent_with_child_message(**_kwargs: object) -> None:
+        wake_started.set()
+        await asyncio.Event().wait()
+
+    async def lose_ownership(_ownership: BatchJobOwnership) -> None:
+        await wake_started.wait()
+        return None
+
+    monkeypatch.setattr(processor_module, "ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS", 0.001)
+    monkeypatch.setattr(processor_module, "mark_processing", AsyncMock(return_value=ownership))
+    monkeypatch.setattr(processor_module, "refresh_processing_lease", lose_ownership)
+    monkeypatch.setattr(processor_module, "get_status", AsyncMock(return_value={"status": "processing"}))
+    monkeypatch.setattr(processor_module, "wake_parent_with_child_message", wake_parent_with_child_message)
+    monkeypatch.setattr(processor_module, "save_results", AsyncMock())
+    monkeypatch.setattr(processor_module, "mark_completed", mark_completed)
+
+    with pytest.raises(asyncio.CancelledError):
+        await processor_module.process_child_message_wake_job(
+            job_id=ownership.job_id,
+            child_job_id="child-job-1",
+            conversation_id="conversation-1",
+            sub_agent_name="ResearchAgent",
+            child_call_id="child-call-1",
+            message="The result is ready.",
+            wants_reply=True,
+            seq=12,
+        )
+
+    mark_completed.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_terminal_job_does_not_cancel_its_post_processing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ownership = make_batch_job_ownership("wake-job-terminal")
+    heartbeat_checked = asyncio.Event()
+    mark_completed = AsyncMock(return_value=True)
+
+    async def wake_parent_with_child_message(**_kwargs: object) -> None:
+        await heartbeat_checked.wait()
+
+    async def terminal_ownership(_ownership: BatchJobOwnership) -> None:
+        heartbeat_checked.set()
+        return None
+
+    monkeypatch.setattr(processor_module, "ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS", 0.001)
+    monkeypatch.setattr(processor_module, "mark_processing", AsyncMock(return_value=ownership))
+    monkeypatch.setattr(processor_module, "refresh_processing_lease", terminal_ownership)
+    monkeypatch.setattr(processor_module, "get_status", AsyncMock(return_value={"status": "completed"}))
+    monkeypatch.setattr(processor_module, "wake_parent_with_child_message", wake_parent_with_child_message)
+    monkeypatch.setattr(processor_module, "save_results", AsyncMock())
+    monkeypatch.setattr(processor_module, "mark_completed", mark_completed)
+
+    await processor_module.process_child_message_wake_job(
+        job_id=ownership.job_id,
+        child_job_id="child-job-1",
+        conversation_id="conversation-1",
+        sub_agent_name="ResearchAgent",
+        child_call_id="child-call-1",
+        message="The result is ready.",
+        wants_reply=True,
+        seq=12,
+    )
+
+    mark_completed.assert_awaited_once_with(ownership)
+
+
+@pytest.mark.asyncio
+async def test_processing_heartbeat_recovers_after_transient_storage_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ownership = make_batch_job_ownership("heartbeat-transient-error")
+    stop_event = asyncio.Event()
+    protected_task = asyncio.create_task(asyncio.Event().wait())
+    attempts = 0
+
+    async def refresh(_ownership: BatchJobOwnership) -> BatchJobOwnership:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("database unavailable")
+        stop_event.set()
+        return ownership
+
+    monkeypatch.setattr(processor_module, "refresh_processing_lease", refresh)
+    try:
+        await processor_module._heartbeat_processing_lease(
+            ownership=ownership,
+            role="test",
+            stop_event=stop_event,
+            protected_task=protected_task,
+            interval_seconds=0.001,
+        )
+        assert attempts == 2
+        assert not protected_task.done()
+    finally:
+        protected_task.cancel()
+        await asyncio.gather(protected_task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_processing_heartbeat_cancels_work_when_storage_error_outlives_lease(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ownership = replace(
+        make_batch_job_ownership("heartbeat-expired-error"),
+        lease_expires_at=datetime.now(timezone.utc) - timedelta(seconds=1),
+    )
+    protected_task = asyncio.create_task(asyncio.Event().wait())
+
+    async def unavailable(_ownership: BatchJobOwnership) -> BatchJobOwnership:
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(processor_module, "refresh_processing_lease", unavailable)
+    await processor_module._heartbeat_processing_lease(
+        ownership=ownership,
+        role="test",
+        stop_event=asyncio.Event(),
+        protected_task=protected_task,
+        interval_seconds=0.001,
+    )
+    await asyncio.gather(protected_task, return_exceptions=True)
+    assert protected_task.cancelled()
+
+
+@pytest.mark.asyncio
+async def test_owned_operation_is_cancelled_when_lease_renewal_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ownership = make_batch_job_ownership("manual-operation-lost")
+    work_cancelled = asyncio.Event()
+
+    async def work() -> None:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            work_cancelled.set()
+
+    monkeypatch.setattr(job_store, "refresh_processing_lease", AsyncMock(return_value=None))
+
+    with pytest.raises(BatchJobClaimLost):
+        await job_store.run_with_processing_lease(work(), ownership, interval_seconds=0.001)
+
+    assert work_cancelled.is_set()
+
+
+@pytest.mark.asyncio
+async def test_owned_operation_survives_transient_lease_refresh_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ownership = make_batch_job_ownership("manual-operation-refresh-recovery")
+    attempts = 0
+
+    async def refresh(_ownership: BatchJobOwnership) -> BatchJobOwnership:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("database unavailable")
+        return ownership
+
+    monkeypatch.setattr(job_store, "refresh_processing_lease", refresh)
+
+    async def work() -> str:
+        while attempts < 2:
+            await asyncio.sleep(0)
+        return "completed"
+
+    assert await job_store.run_with_processing_lease(work(), ownership, interval_seconds=0.001) == "completed"
+
+
+@pytest.mark.asyncio
+async def test_owned_operation_is_cancelled_when_refresh_errors_outlive_lease(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ownership = replace(
+        make_batch_job_ownership("manual-operation-refresh-expired"),
+        lease_expires_at=datetime.now(timezone.utc) - timedelta(seconds=1),
+    )
+    work_cancelled = asyncio.Event()
+
+    async def work() -> None:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            work_cancelled.set()
+
+    async def unavailable(_ownership: BatchJobOwnership) -> BatchJobOwnership:
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(job_store, "refresh_processing_lease", unavailable)
+
+    with pytest.raises(BatchJobClaimLost, match="could not be verified"):
+        await job_store.run_with_processing_lease(work(), ownership, interval_seconds=0.001)
+
+    assert work_cancelled.is_set()
 
 
 def _pending_fetcher(items: list[SimpleNamespace]):
@@ -60,7 +319,7 @@ async def test_process_batch_job_persists_chunks_and_refreshes_processing_lease(
         ]
 
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=True)),
+        patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
         patch("framework.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
         patch("framework.batch.processor.deregister_call", new=AsyncMock()),
         patch(
@@ -69,7 +328,7 @@ async def test_process_batch_job_persists_chunks_and_refreshes_processing_lease(
         ),
         patch("framework.batch.processor.execute_operation", new=fake_execute_operation),
         patch("framework.batch.processor.save_results", new=AsyncMock()) as save_results,
-        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(return_value=True)) as refresh_lease,
+        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(side_effect=_renew)) as refresh_lease,
         patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=True)),
         patch("framework.batch.processor._deliver_batch_webhook", new=AsyncMock()),
     ):
@@ -82,7 +341,57 @@ async def test_process_batch_job_persists_chunks_and_refreshes_processing_lease(
     assert len(second_chunk) == 1
     assert first_chunk[0]["index"] == 0
     assert second_chunk[0]["index"] == 100
-    refresh_lease.assert_has_awaits([call("job_123"), call("job_123")])
+    refresh_lease.assert_has_awaits(
+        [call(make_batch_job_ownership("job_123")), call(make_batch_job_ownership("job_123"))]
+    )
+
+
+@pytest.mark.asyncio
+async def test_process_batch_job_terminalizes_claim_when_call_registration_fails():
+    ownership = make_batch_job_ownership("job_register_failure")
+    mark_failed = AsyncMock()
+
+    with (
+        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=ownership)),
+        patch("framework.batch.processor.register_call", new=AsyncMock(side_effect=RuntimeError("registry down"))),
+        patch("framework.batch.processor.mark_failed", new=mark_failed),
+        pytest.raises(RuntimeError, match="registry down"),
+    ):
+        await process_batch_job("job_register_failure", {"operation": "run", "items": []}, "tenant_a")
+
+    mark_failed.assert_awaited_once_with(ownership, "registry down")
+
+
+@pytest.mark.asyncio
+async def test_process_batch_job_claim_loss_emits_no_failure_projection():
+    request_payload = {
+        "operation": "run",
+        "items": [{"content": "x"}],
+        "webhook_url": "https://example.test/hook",
+    }
+    mark_failed = AsyncMock()
+    deliver_webhook = AsyncMock()
+
+    with (
+        patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
+        patch("framework.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
+        patch("framework.batch.processor.deregister_call", new=AsyncMock()),
+        patch(
+            "framework.batch.processor.get_pending_items",
+            new=_pending_fetcher(_pending_from_payload(request_payload)),
+        ),
+        patch(
+            "framework.batch.processor.execute_operation",
+            new=AsyncMock(return_value=[{"index": 0, "success": True, "result": {"ok": True}, "error": None}]),
+        ),
+        patch("framework.batch.processor.save_results", new=AsyncMock(side_effect=BatchJobClaimLost("lost"))),
+        patch("framework.batch.processor.mark_failed", new=mark_failed),
+        patch("framework.batch.processor._deliver_batch_webhook", new=deliver_webhook),
+    ):
+        await process_batch_job("job_claim_lost", request_payload, tenant_id="tenant_a", user_id="auth0|user_123")
+
+    mark_failed.assert_not_awaited()
+    deliver_webhook.assert_not_awaited()
 
 
 async def _stub_execute_operation(
@@ -111,7 +420,7 @@ async def test_process_batch_job_skips_completed_webhook_when_mark_completed_ret
     deliver_webhook = AsyncMock()
 
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=True)),
+        patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
         patch("framework.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
         patch("framework.batch.processor.deregister_call", new=AsyncMock()),
         patch(
@@ -120,7 +429,7 @@ async def test_process_batch_job_skips_completed_webhook_when_mark_completed_ret
         ),
         patch("framework.batch.processor.execute_operation", new=_stub_execute_operation),
         patch("framework.batch.processor.save_results", new=AsyncMock()),
-        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(return_value=True)),
+        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(side_effect=_renew)),
         patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=False)),
         patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "failed"})),
         patch("framework.batch.processor._deliver_batch_webhook", new=deliver_webhook),
@@ -138,7 +447,7 @@ async def test_process_batch_job_skips_completed_webhook_when_job_already_cancel
     deliver_webhook = AsyncMock()
 
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=True)),
+        patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
         patch("framework.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
         patch("framework.batch.processor.deregister_call", new=AsyncMock()),
         patch(
@@ -147,7 +456,7 @@ async def test_process_batch_job_skips_completed_webhook_when_job_already_cancel
         ),
         patch("framework.batch.processor.execute_operation", new=_stub_execute_operation),
         patch("framework.batch.processor.save_results", new=AsyncMock()),
-        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(return_value=True)),
+        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(side_effect=_renew)),
         patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=False)),
         patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "cancelled"})),
         patch("framework.batch.processor._deliver_batch_webhook", new=deliver_webhook),
@@ -177,7 +486,7 @@ async def test_process_batch_job_aborts_chunk_after_per_chunk_timeout(monkeypatc
     mark_failed_mock = AsyncMock(return_value=True)
 
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=True)),
+        patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
         patch("framework.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
         patch("framework.batch.processor.deregister_call", new=AsyncMock()),
         patch(
@@ -186,7 +495,7 @@ async def test_process_batch_job_aborts_chunk_after_per_chunk_timeout(monkeypatc
         ),
         patch("framework.batch.processor.execute_operation", new=_hang),
         patch("framework.batch.processor.save_results", new=AsyncMock()),
-        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(return_value=True)),
+        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(side_effect=_renew)),
         patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=True)),
         patch("framework.batch.processor.mark_failed", new=mark_failed_mock),
         patch("framework.batch.processor._deliver_batch_webhook", new=AsyncMock()),
@@ -195,7 +504,7 @@ async def test_process_batch_job_aborts_chunk_after_per_chunk_timeout(monkeypatc
 
     mark_failed_mock.assert_awaited_once()
     args, _ = mark_failed_mock.await_args
-    assert args[0] == "job_hang"
+    assert args[0] == make_batch_job_ownership("job_hang")
     # `str(asyncio.TimeoutError())` is the empty string — without the
     # explicit handler, operators see a blank error column. Assert the
     # persisted message is non-empty and identifies the timeout cause.
@@ -225,7 +534,7 @@ async def test_process_batch_job_timeout_fires_failed_webhook(monkeypatch):
     deliver_webhook = AsyncMock()
 
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=True)),
+        patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
         patch("framework.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
         patch("framework.batch.processor.deregister_call", new=AsyncMock()),
         patch(
@@ -234,7 +543,7 @@ async def test_process_batch_job_timeout_fires_failed_webhook(monkeypatch):
         ),
         patch("framework.batch.processor.execute_operation", new=_hang),
         patch("framework.batch.processor.save_results", new=AsyncMock()),
-        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(return_value=True)),
+        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(side_effect=_renew)),
         patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=True)),
         patch("framework.batch.processor.mark_failed", new=AsyncMock(return_value=True)),
         patch("framework.batch.processor._deliver_batch_webhook", new=deliver_webhook),
@@ -265,13 +574,13 @@ async def test_process_batch_job_timeout_webhook_uses_hydrated_worker_payload(mo
     deliver_webhook = AsyncMock()
 
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=True)),
+        patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
         patch("framework.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
         patch("framework.batch.processor.deregister_call", new=AsyncMock()),
         patch("framework.batch.processor.get_pending_items", new=_pending_fetcher(pending_items)),
         patch("framework.batch.processor.execute_operation", new=_hang),
         patch("framework.batch.processor.save_results", new=AsyncMock()),
-        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(return_value=True)),
+        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(side_effect=_renew)),
         patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=True)),
         patch("framework.batch.processor.mark_failed", new=AsyncMock(return_value=True)),
         patch("framework.batch.processor._deliver_batch_webhook", new=deliver_webhook),
@@ -323,13 +632,13 @@ async def test_process_batch_job_resumes_only_pending_items_from_checkpoint():
         ]
 
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=True)),
+        patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
         patch("framework.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
         patch("framework.batch.processor.deregister_call", new=AsyncMock()),
         patch("framework.batch.processor.get_pending_items", new=_pending_fetcher(pending_items)),
         patch("framework.batch.processor.execute_operation", new=fake_execute_operation),
         patch("framework.batch.processor.save_results", new=AsyncMock()) as save_results,
-        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(return_value=True)),
+        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(side_effect=_renew)),
         patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=True)),
         patch("framework.batch.processor._deliver_batch_webhook", new=AsyncMock()),
     ):
@@ -359,7 +668,7 @@ async def test_process_batch_job_fails_incomplete_chunk_without_false_completion
         ]
 
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=True)),
+        patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
         patch("framework.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
         patch("framework.batch.processor.deregister_call", new=AsyncMock()),
         patch(
@@ -368,7 +677,7 @@ async def test_process_batch_job_fails_incomplete_chunk_without_false_completion
         ),
         patch("framework.batch.processor.execute_operation", new=incomplete_execute_operation),
         patch("framework.batch.processor.save_results", new=AsyncMock()) as save_results,
-        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(return_value=True)),
+        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(side_effect=_renew)),
         patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=True)) as mark_completed,
         patch("framework.batch.processor.mark_failed", new=AsyncMock(return_value=True)) as mark_failed,
         patch("framework.batch.processor._deliver_batch_webhook", new=AsyncMock()),
@@ -389,7 +698,7 @@ async def test_process_batch_job_fails_when_item_checkpoints_are_missing():
     }
 
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=True)),
+        patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
         patch("framework.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
         patch("framework.batch.processor.deregister_call", new=AsyncMock()),
         patch("framework.batch.processor.get_pending_items", new=AsyncMock(return_value=[])),
@@ -405,7 +714,9 @@ async def test_process_batch_job_fails_when_item_checkpoints_are_missing():
     execute_operation.assert_not_awaited()
     save_results.assert_not_awaited()
     mark_completed.assert_not_awaited()
-    mark_failed.assert_awaited_once_with("job_missing_items", "Batch job has no item checkpoints to process")
+    mark_failed.assert_awaited_once_with(
+        make_batch_job_ownership("job_missing_items"), "Batch job has no item checkpoints to process"
+    )
     assert deliver_webhook.await_args.kwargs["status"] == "failed"
 
 
@@ -417,7 +728,7 @@ async def test_process_batch_job_fails_recovered_all_failed_item_checkpoints():
     }
 
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=True)),
+        patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
         patch("framework.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
         patch("framework.batch.processor.deregister_call", new=AsyncMock()),
         patch("framework.batch.processor.get_pending_items", new=AsyncMock(return_value=[])),
@@ -433,14 +744,14 @@ async def test_process_batch_job_fails_recovered_all_failed_item_checkpoints():
     execute_operation.assert_not_awaited()
     save_results.assert_not_awaited()
     mark_completed.assert_not_awaited()
-    mark_failed.assert_awaited_once_with("job_all_failed", "All 2 items failed")
+    mark_failed.assert_awaited_once_with(make_batch_job_ownership("job_all_failed"), "All 2 items failed")
     assert deliver_webhook.await_args.kwargs["status"] == "failed"
 
 
 class _SlowSuccessTool:
     async def run(self, **_kwargs):  # type: ignore[override]
         await asyncio.sleep(0.05)
-        yield SimpleNamespace(type=SimpleNamespace(value="end"), content={"result": {"ok": True}})
+        yield Event(type=EventType.END, call_id="tool_call_heartbeat", content={"result": {"ok": True}})
 
 
 @pytest.mark.asyncio
@@ -450,11 +761,11 @@ async def test_process_tool_job_refreshes_processing_lease_while_running(monkeyp
     with (
         patch("framework.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
         patch("framework.batch.processor.deregister_call", new=AsyncMock()),
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=True)),
+        patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
         patch("framework.batch.processor.save_results", new=AsyncMock()),
         patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=True)),
-        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(return_value=True)) as refresh_lease,
-        patch("framework.batch.processor.ExecutionService.update_execution_part_status", new=AsyncMock()),
+        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(side_effect=_renew)) as refresh_lease,
+        patch("framework.batch.processor.ExecutionService.begin_queued_execution_part", new=AsyncMock()),
     ):
         await process_tool_job(
             job_id="tool_job_heartbeat",
@@ -466,7 +777,7 @@ async def test_process_tool_job_refreshes_processing_lease_while_running(monkeyp
             message_id=None,
             parent_call_id="parent_1",
             root_call_id="root_1",
-            request_context=None,
+            runtime_snapshot=ToolRuntimeSnapshot(),
         )
 
     assert refresh_lease.await_count >= 1
@@ -484,11 +795,11 @@ async def test_process_kb_ingest_job_uses_pending_item_checkpoints():
     ]
 
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=True)),
+        patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
         patch("framework.batch.processor.get_pending_items", new=_pending_fetcher(pending_items)),
         patch("framework.batch.processor.count_item_statuses", new=AsyncMock(return_value={"completed": 2})),
         patch("framework.batch.processor.save_results", new=AsyncMock()) as save_results,
-        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(return_value=True)),
+        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(side_effect=_renew)),
         patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=True)) as mark_completed,
         patch("framework.batch.processor.mark_failed", new=AsyncMock()) as mark_failed,
         patch(
@@ -510,7 +821,7 @@ async def test_process_kb_ingest_job_uses_pending_item_checkpoints():
     )
     save_results.assert_awaited_once()
     assert [record["index"] for record in save_results.await_args.args[1]] == [4, 7]
-    mark_completed.assert_awaited_once_with("kb_job_resume")
+    mark_completed.assert_awaited_once_with(make_batch_job_ownership("kb_job_resume"))
     mark_failed.assert_not_awaited()
 
 
@@ -522,11 +833,11 @@ async def test_process_kb_ingest_job_finalizes_terminal_checkpoint_without_repro
     )
 
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=True)),
+        patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
         patch("framework.batch.processor.get_pending_items", new=AsyncMock(return_value=[])),
         patch("framework.batch.processor.count_item_statuses", new=AsyncMock(return_value={"completed": 2})),
         patch("framework.batch.processor.save_results", new=AsyncMock()) as save_results,
-        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(return_value=True)),
+        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(side_effect=_renew)),
         patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=True)) as mark_completed,
         patch("framework.batch.processor.mark_failed", new=AsyncMock()) as mark_failed,
         patch(
@@ -538,7 +849,7 @@ async def test_process_kb_ingest_job_finalizes_terminal_checkpoint_without_repro
 
     fake_kb.add_content.assert_not_awaited()
     save_results.assert_not_awaited()
-    mark_completed.assert_awaited_once_with("kb_job_done")
+    mark_completed.assert_awaited_once_with(make_batch_job_ownership("kb_job_done"))
     mark_failed.assert_not_awaited()
 
 
@@ -550,7 +861,7 @@ async def test_process_kb_ingest_job_fails_without_item_checkpoints():
     )
 
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=True)),
+        patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
         patch("framework.batch.processor.get_pending_items", new=AsyncMock(return_value=[])),
         patch("framework.batch.processor.count_item_statuses", new=AsyncMock(return_value={})),
         patch("framework.batch.processor.save_results", new=AsyncMock()) as save_results,
@@ -567,7 +878,10 @@ async def test_process_kb_ingest_job_fails_without_item_checkpoints():
     fake_kb.add_content.assert_not_awaited()
     save_results.assert_not_awaited()
     mark_completed.assert_not_awaited()
-    mark_failed.assert_awaited_once_with("kb_job_missing_items", "KB ingest job has no item checkpoints to process")
+    mark_failed.assert_awaited_once_with(
+        make_batch_job_ownership("kb_job_missing_items"),
+        "KB ingest job has no item checkpoints to process",
+    )
 
 
 @pytest.mark.asyncio
@@ -582,11 +896,11 @@ async def test_process_kb_ingest_job_stops_when_lease_is_lost():
     ]
 
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=True)),
+        patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
         patch("framework.batch.processor.get_pending_items", new=_pending_fetcher(pending_items)),
         patch("framework.batch.processor.count_item_statuses", new=AsyncMock(return_value={"completed": 1})),
         patch("framework.batch.processor.save_results", new=AsyncMock()) as save_results,
-        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(return_value=False)),
+        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(return_value=None)),
         patch("framework.batch.processor.mark_completed", new=AsyncMock()) as mark_completed,
         patch("framework.batch.processor.mark_failed", new=AsyncMock()) as mark_failed,
         patch(
@@ -597,6 +911,25 @@ async def test_process_kb_ingest_job_stops_when_lease_is_lost():
         await process_kb_ingest_job("kb_job_cancelled_mid_page", {"kb_id": "kb_1"}, tenant_id="tenant_a")
 
     fake_kb.add_content.assert_awaited_once_with(s3_key="s3://bucket/one.pdf", force_reprocess=True)
-    save_results.assert_awaited_once()
+    save_results.assert_not_awaited()
     mark_completed.assert_not_awaited()
     mark_failed.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_process_kb_ingest_job_terminalizes_claim_when_setup_fails():
+    ownership = make_batch_job_ownership("kb_job_setup_failure")
+    mark_failed = AsyncMock()
+
+    with (
+        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=ownership)),
+        patch("framework.batch.processor.mark_failed", new=mark_failed),
+        patch(
+            "framework.knowledge.knowledge_base.KnowledgeBase.load_from_database",
+            new=AsyncMock(side_effect=RuntimeError("database unavailable")),
+        ),
+        pytest.raises(RuntimeError, match="database unavailable"),
+    ):
+        await process_kb_ingest_job("kb_job_setup_failure", {"kb_id": "kb_1"}, tenant_id="tenant_a")
+
+    mark_failed.assert_awaited_once_with(ownership, "database unavailable")

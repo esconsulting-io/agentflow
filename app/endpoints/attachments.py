@@ -6,8 +6,11 @@ Handles file upload, processing, and management for agent conversations.
 """
 
 import os
+import shutil
+import tempfile
 from typing import Literal, overload
 from urllib.parse import quote
+import uuid
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, Query, UploadFile
 from fastapi.params import Form as FormParam
@@ -20,15 +23,22 @@ from app.endpoints.attachment_access import (
 )
 from app.endpoints.document_viewer import get_attachment_document_view
 from app.endpoints.shared import MessageResponse, get_agent_by_id
-from app.middleware.auth0_middleware import Auth0User, get_current_user
-from framework.artifacts.attachment_formats import ATTACHMENT_SOURCE_TAGS
-from framework.attachments import delete_attachment, get_attachment_content, ingest_file, search_attachment_files
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.artifacts.attachment_formats import attachment_source_tags
+from framework.attachments import (
+    build_attachment_excerpt,
+    delete_attachment,
+    get_attachment_content,
+    ingest_file,
+    search_attachment_files,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
 from framework.services.access_control_service import require_conversation_access
 
 # Module-level singleton to avoid B008 linting error
 _FILE_UPLOAD = File(..., description="File to upload")
+MAX_UPLOAD_SIZE = 5 * 1024 * 1024  # 5MB
 
 logger = get_logger()
 
@@ -58,6 +68,16 @@ class AttachmentListResponse(BaseModel):
     attachments: list[AttachmentResponse]
     total_count: int
     query_params: dict
+
+
+class AttachmentExcerptResponse(BaseModel):
+    """Bounded attachment text for transient citation previews."""
+
+    filename: str
+    file_type: str
+    size: int
+    excerpt: str
+    truncated: bool
 
 
 @overload
@@ -95,10 +115,11 @@ def _validate_upload_source(source: object) -> str | None:
         raise HTTPException(status_code=400, detail="source must be a string")
     if source != source.strip():
         raise HTTPException(status_code=400, detail="source cannot include leading or trailing whitespace")
-    if source not in _ALLOWED_UPLOAD_SOURCES:
+    allowed_sources = _allowed_upload_sources()
+    if source not in allowed_sources:
         raise HTTPException(
             status_code=400,
-            detail=f"Unsupported source: {source}. Allowed: {sorted(_ALLOWED_UPLOAD_SOURCES)}",
+            detail=f"Unsupported source: {source}. Allowed: {sorted(allowed_sources)}",
         )
     return source
 
@@ -150,7 +171,7 @@ def _download_headers(filename: str, media_type: str | None) -> dict[str, str]:
 
 @router.post("/{id}/attachments", response_model=AttachmentResponse)
 async def upload_attachment(
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     id: str = Path(..., description="The agent ID"),
     conversation_id: str = Form(..., description="Conversation ID for the attachment"),
     file: UploadFile = _FILE_UPLOAD,
@@ -163,7 +184,7 @@ async def upload_attachment(
     """
 
     conversation_id = _validate_conversation_id(conversation_id, required=True)
-    await require_conversation_access(conversation_id, current_user.auth0_user_id)
+    await require_conversation_access(conversation_id, current_user.user_id)
 
     agent = await get_agent_by_id(id)
     agent_metadata_id = _agent_metadata_id(agent, id)
@@ -181,21 +202,17 @@ async def upload_attachment(
         )
 
     # Validate file size (check content-length if available)
-    MAX_SIZE = 5 * 1024 * 1024  # 5MB
-    if file.size and file.size > MAX_SIZE:
+    if file.size and file.size > MAX_UPLOAD_SIZE:
         raise HTTPException(
             status_code=400,
             detail=f"File too large: {file.size / 1024 / 1024:.1f}MB (max: 5MB)",
         )
 
     # Write to temp file for parsing, then upload to S3
-    import tempfile
-    import uuid
-
     content = await file.read()
 
     # Double-check file size
-    if len(content) > MAX_SIZE:
+    if len(content) > MAX_UPLOAD_SIZE:
         raise HTTPException(
             status_code=400,
             detail=f"File too large: {len(content) / 1024 / 1024:.1f}MB (max: 5MB)",
@@ -219,7 +236,7 @@ async def upload_attachment(
             agent_id=agent_metadata_id,
             conversation_id=conversation_id,
             tenant=current_user.tenant_name,  # Upload to tenant-scoped S3 bucket
-            uploaded_by_user_id=current_user.auth0_user_id,
+            uploaded_by_user_id=current_user.user_id,
         )
 
         metadata = result["metadata"]
@@ -240,14 +257,12 @@ async def upload_attachment(
 
     finally:
         # Always clean up temp file/dir
-        import shutil
-
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
 @router.get("/{id}/attachments", response_model=AttachmentListResponse)
 async def list_attachments(
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     id: str = Path(..., description="The agent ID"),
     conversation_id: str | None = None,
     file_type: str | None = None,
@@ -261,7 +276,7 @@ async def list_attachments(
     agent_metadata_id = await _get_agent_metadata_id(id)
     conversation_id = _validate_conversation_id(conversation_id, required=False)
     if conversation_id:
-        await require_conversation_access(conversation_id, current_user.auth0_user_id)
+        await require_conversation_access(conversation_id, current_user.user_id)
 
     try:
         # Search attachments
@@ -296,7 +311,7 @@ async def list_attachments(
 
 @router.get("/{id}/attachments/{file_id}")
 async def get_attachment_details(
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     id: str = Path(..., description="The agent ID"),
     file_id: str = Path(..., description="The file ID"),
 ):
@@ -336,7 +351,7 @@ async def get_attachment_details(
 
 @router.delete("/{id}/attachments/{file_id}", response_model=MessageResponse)
 async def delete_attachment_endpoint(
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     id: str = Path(..., description="The agent ID"),
     file_id: str = Path(..., description="The file ID"),
 ):
@@ -363,7 +378,7 @@ async def delete_attachment_endpoint(
 
 @router.get("/{id}/attachments/{file_id}/content")
 async def get_attachment_content_endpoint(
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     id: str = Path(..., description="The agent ID"),
     file_id: str = Path(..., description="The file ID"),
 ):
@@ -373,7 +388,7 @@ async def get_attachment_content_endpoint(
 
 @router.get("/{id}/attachments/{file_id}/download")
 async def download_attachment(
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     id: str = Path(..., description="The agent ID"),
     file_id: str = Path(..., description="The file ID"),
 ):
@@ -431,21 +446,21 @@ universal_router = APIRouter(
 # ``(artifact_type, fmt)`` pair lights up here without a hand edit.
 # ``chart_png`` is the one upload-only tag — browser-rendered chart screenshots
 # bypass vision-LLM parsing and never originate from save_as_file.
-_ALLOWED_UPLOAD_SOURCES = ATTACHMENT_SOURCE_TAGS | frozenset({"chart_png"})
+def _allowed_upload_sources() -> frozenset[str]:
+    return attachment_source_tags() | frozenset({"chart_png"})
 
 
 # Universal attachment upload (no agent requirement)
 @universal_router.post("", response_model=AttachmentResponse)
 async def upload_universal_attachment(
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     conversation_id: str | None = Form(None, description="Conversation ID for the attachment"),
     source: str | None = Form(
         None,
         description=(
             "Optional provenance tag persisted in attachment metadata. Recognized values: "
             "'chart_png' (browser-rendered chart screenshots — skips vision-LLM parsing); "
-            f"{', '.join(repr(tag) for tag in sorted(ATTACHMENT_SOURCE_TAGS))} "
-            "(set by the save_as_file tool)."
+            "artifact export tags set by the save_as_file tool."
         ),
     ),
     file: UploadFile = _FILE_UPLOAD,
@@ -467,7 +482,7 @@ async def upload_universal_attachment(
 
     if conversation_id:
         try:
-            await require_conversation_access(conversation_id, current_user.auth0_user_id)
+            await require_conversation_access(conversation_id, current_user.user_id)
         except HTTPException as exc:
             if exc.status_code == 404:
                 raise HTTPException(status_code=400, detail=f"conversation_id not found: {conversation_id}") from exc
@@ -491,20 +506,16 @@ async def upload_universal_attachment(
         )
 
     # Validate file size (check content-length if available)
-    MAX_SIZE = 5 * 1024 * 1024  # 5MB
-    if file.size and file.size > MAX_SIZE:
+    if file.size and file.size > MAX_UPLOAD_SIZE:
         raise HTTPException(
             status_code=400,
             detail=f"File too large: {file.size / 1024 / 1024:.1f}MB (max: 5MB)",
         )
 
-    import tempfile
-    import uuid
-
     content = await file.read()
 
     # Double-check file size
-    if len(content) > MAX_SIZE:
+    if len(content) > MAX_UPLOAD_SIZE:
         raise HTTPException(
             status_code=400,
             detail=f"File too large: {len(content) / 1024 / 1024:.1f}MB (max: 5MB)",
@@ -528,7 +539,7 @@ async def upload_universal_attachment(
             agent_id="universal",  # Use universal agent_id
             conversation_id=conversation_id,
             tenant=current_user.tenant_name,  # Upload to tenant-scoped S3 bucket
-            uploaded_by_user_id=current_user.auth0_user_id,
+            uploaded_by_user_id=current_user.user_id,
             source=normalized_source,
         )
 
@@ -550,15 +561,13 @@ async def upload_universal_attachment(
 
     finally:
         # Always clean up temp file/dir
-        import shutil
-
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
 # Universal attachment listing (no agent requirement)
 @universal_router.get("", response_model=AttachmentListResponse)
 async def list_universal_attachments(
-    current_user: Auth0User = Depends(get_current_user),  # Required for tenant context
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),  # Required for tenant context
     conversation_id: str | None = None,
     file_type: str | None = None,
     query: str | None = None,
@@ -569,7 +578,7 @@ async def list_universal_attachments(
     """
     conversation_id = _validate_conversation_id(conversation_id, required=False)
     if conversation_id:
-        await require_conversation_access(conversation_id, current_user.auth0_user_id)
+        await require_conversation_access(conversation_id, current_user.user_id)
 
     # Search attachments without agent_id filter
     results = await search_attachment_files(
@@ -601,7 +610,7 @@ async def list_universal_attachments(
 # Universal attachment details (no agent requirement)
 @universal_router.get("/{file_id}")
 async def get_universal_attachment_details(
-    current_user: Auth0User = Depends(get_current_user),  # Required for tenant context
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),  # Required for tenant context
     file_id: str = Path(..., description="The file ID"),
 ):
     """Get detailed information about a specific attachment."""
@@ -634,17 +643,35 @@ async def get_universal_attachment_details(
 # Universal attachment content (no agent requirement)
 @universal_router.get("/{file_id}/content")
 async def get_universal_attachment_content(
-    current_user: Auth0User = Depends(get_current_user),  # Required for tenant context
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),  # Required for tenant context
     file_id: str = Path(..., description="The file ID"),
 ):
     """Get full text content of an attachment for preview."""
     return await get_attachment_document_view(current_user=current_user, file_id=file_id)
 
 
+@universal_router.get("/{file_id}/excerpt", response_model=AttachmentExcerptResponse)
+async def get_universal_attachment_excerpt(
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    file_id: str = Path(..., description="The file ID"),
+):
+    """Get a bounded text excerpt for a transient attachment citation preview."""
+    metadata = await get_authorized_attachment_metadata(file_id, current_user)
+    excerpt, overflow_truncated = build_attachment_excerpt(metadata.get("text_excerpt") or "")
+
+    return AttachmentExcerptResponse(
+        filename=metadata["original_name"],
+        file_type=metadata["file_type"].replace(".", ""),
+        size=metadata["file_size"],
+        excerpt=excerpt,
+        truncated=bool(metadata.get("text_excerpt_truncated")) or overflow_truncated,
+    )
+
+
 # Universal attachment deletion (no agent requirement)
 @universal_router.delete("/{file_id}", response_model=MessageResponse)
 async def delete_universal_attachment(
-    current_user: Auth0User = Depends(get_current_user),  # Required for tenant context
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),  # Required for tenant context
     file_id: str = Path(..., description="The file ID"),
 ):
     """Delete an attachment."""
@@ -674,7 +701,7 @@ async def download_universal_attachment(
             "the ondelete=SET NULL orphan-attachment race for replayed conversations."
         ),
     ),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Download the original attachment file."""
 

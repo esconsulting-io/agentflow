@@ -138,6 +138,32 @@ async def test_tool_error_marked_not_retryable_bypasses_matching_retry_type():
 
 
 @pytest.mark.asyncio
+async def test_default_retry_catches_retryable_tool_execution_error():
+    attempts = 0
+    config = RetryManager.configure_retry(
+        strategy=RetryStrategy.FIXED,
+        max_retries=1,
+        retry_delay=0,
+    )
+
+    async def fail_once_with_retryable_tool_error():
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise ToolExecutionError(
+                "temporary tool execution failure",
+                tool_name="retryable_tool",
+                is_retryable=True,
+            )
+        return "ok"
+
+    result = await RetryManager.execute_with_retry(fail_once_with_retryable_tool_error, config)
+
+    assert result == "ok"
+    assert attempts == 2
+
+
+@pytest.mark.asyncio
 async def test_exhausted_retry_raises_original_exception():
     config = RetryManager.configure_retry(
         strategy=RetryStrategy.FIXED,

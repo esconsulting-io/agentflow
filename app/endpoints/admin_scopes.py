@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.middleware.auth0_middleware import Auth0User, get_current_principal
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from config import settings as config_settings
 from framework.plugins.contracts import (
     AuthPrincipal,
@@ -331,7 +331,9 @@ def get_scoped_config_effective_service(
     )
 
 
-async def _require_scope_admin(current_principal: Auth0User = Depends(get_current_principal)) -> Auth0User:
+async def _require_scope_admin(
+    current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
+) -> AuthenticatedPrincipal:
     await require_tenant_admin_principal(current_principal, detail=_ADMIN_DETAIL)
     return current_principal
 
@@ -341,10 +343,13 @@ def _titleize(value: str) -> str:
 
 
 def _plugin_principal(
-    current_principal: Auth0User,
+    current_principal: AuthenticatedPrincipal,
     *,
     extra_metadata: Mapping[str, Any] | None = None,
 ) -> AuthPrincipal:
+    principal_type = current_principal.principal_type
+    if principal_type == "system":
+        raise ValueError("system principals cannot be exposed to installation plugins")
     metadata = {
         "auth0_client_id": current_principal.auth0_client_id,
         "account_id": current_principal.account_id,
@@ -354,15 +359,21 @@ def _plugin_principal(
         "account_type": current_principal.account_type,
         "role": current_principal.role,
         "deployment_env": current_principal.deployment_env,
+        "credential_identity": (
+            current_principal.credential_identity.model_dump(mode="json", exclude_computed_fields=True)
+            if current_principal.credential_identity is not None
+            else None
+        ),
     }
     metadata.update({key: value for key, value in (extra_metadata or {}).items() if value is not None})
     return AuthPrincipal(
-        provider="agentflow",
-        subject=current_principal.token_subject or current_principal.auth0_user_id,
-        principal_type=current_principal.principal_type,
+        provider=current_principal.identity.provider,
+        issuer=current_principal.identity.issuer,
+        subject=current_principal.identity.subject,
+        principal_type=principal_type,
         tenant_name=current_principal.tenant_name,
         tenant_id=current_principal.tenant_name,
-        user_id=current_principal.auth0_user_id,
+        user_id=current_principal.user_id,
         email=current_principal.email,
         display_name=current_principal.name,
         scopes=tuple(current_principal.token_scopes or []),
@@ -755,7 +766,7 @@ def _tenant_mapping_from_plugin(mapping: PluginTenantMapping) -> TenantMapping:
 
 @router.get("/providers", response_model=ScopeProviderListResponse)
 async def list_scope_providers(
-    _current_principal: Auth0User = Depends(_require_scope_admin),
+    _current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
 ) -> ScopeProviderListResponse:
     provider_id = _configured_provider_id("scope_directory")
     if provider_id in _EMPTY_PROVIDER_IDS:
@@ -776,7 +787,7 @@ async def list_scope_options(
     parent_value: str | None = Query(None),
     q: str | None = Query(None),
     query: str | None = Query(None),
-    current_principal: Auth0User = Depends(_require_scope_admin),
+    current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
 ) -> ScopeOptionListResponse:
     provider = _get_directory_provider(provider_id)
     if (parent_level_id is None) != (parent_value is None):
@@ -815,7 +826,7 @@ async def get_scope_path(
     provider_id: str = Query(..., min_length=1),
     scope_type: str = Query(..., min_length=1),
     scope_id: str = Query(..., min_length=1),
-    current_principal: Auth0User = Depends(_require_scope_admin),
+    current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
 ) -> ScopePathResponse:
     scope = ScopeRef(provider=provider_id, scope_type=scope_type, scope_id=scope_id)
     path, segments, resolved = await _resolve_scope_path(
@@ -829,7 +840,7 @@ async def get_scope_path(
 @router.post("/effective-config", response_model=EffectiveConfigResponse)
 async def post_effective_config(
     request: EffectiveConfigRequest,
-    current_principal: Auth0User = Depends(_require_scope_admin),
+    current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
     effective_service: ScopedConfigEffectiveService = Depends(get_scoped_config_effective_service),
 ) -> EffectiveConfigResponse:
     provider_id = _ensure_known_scope_provider(request.provider_id)
@@ -859,7 +870,7 @@ async def get_effective_config(
     provider_id: str = Query(..., min_length=1),
     scope_type: str | None = Query(None),
     scope_id: str | None = Query(None),
-    current_principal: Auth0User = Depends(_require_scope_admin),
+    current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
     effective_service: ScopedConfigEffectiveService = Depends(get_scoped_config_effective_service),
 ) -> EffectiveConfigResponse:
     if (scope_type is None) != (scope_id is None):
@@ -883,7 +894,7 @@ async def get_scoped_config_override(
     provider_id: str = Query(..., min_length=1),
     scope_type: str = Query(..., min_length=1),
     scope_id: str = Query(..., min_length=1),
-    _current_principal: Auth0User = Depends(_require_scope_admin),
+    _current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
     override_service: ScopedConfigOverrideService = Depends(get_scoped_config_override_service),
 ) -> ScopedConfigOverrideGetResponse:
     provider_id = _ensure_known_scope_provider(provider_id)
@@ -906,7 +917,7 @@ async def get_scoped_config_override(
 @router.put("/overrides", response_model=ScopedConfigOverrideResponse)
 async def put_scoped_config_override(
     request: ScopedConfigOverrideRequest,
-    current_principal: Auth0User = Depends(_require_scope_admin),
+    current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
     override_service: ScopedConfigOverrideService = Depends(get_scoped_config_override_service),
 ) -> ScopedConfigOverrideResponse:
     provider_id = _ensure_known_scope_provider(request.provider_id)
@@ -917,7 +928,7 @@ async def put_scoped_config_override(
             scope_id=request.scope_id,
             override_document=request.override_document,
             display_name=request.display_name,
-            user_id=current_principal.auth0_user_id,
+            user_id=current_principal.user_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
@@ -929,7 +940,7 @@ async def delete_scoped_config_override(
     provider_id: str = Query(..., min_length=1),
     scope_type: str = Query(..., min_length=1),
     scope_id: str = Query(..., min_length=1),
-    _current_principal: Auth0User = Depends(_require_scope_admin),
+    _current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
     override_service: ScopedConfigOverrideService = Depends(get_scoped_config_override_service),
 ) -> DeleteResponse:
     provider_id = _ensure_known_scope_provider(provider_id)
@@ -951,7 +962,7 @@ async def list_scoped_resource_bindings(
     scope_id: str = Query(..., min_length=1),
     resource_type: str | None = Query(None),
     resource_id: str | None = Query(None),
-    _current_principal: Auth0User = Depends(_require_scope_admin),
+    _current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
     binding_service: ScopedResourceBindingService = Depends(get_scoped_resource_binding_service),
 ) -> ScopedResourceBindingListResponse:
     if resource_id is not None and resource_type is None:
@@ -977,7 +988,7 @@ async def list_scoped_resource_bindings(
 @router.put("/resource-bindings", response_model=ScopedResourceBindingResponse)
 async def put_scoped_resource_binding(
     request: ScopedResourceBindingRequest,
-    _current_principal: Auth0User = Depends(_require_scope_admin),
+    _current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
     binding_service: ScopedResourceBindingService = Depends(get_scoped_resource_binding_service),
 ) -> ScopedResourceBindingResponse:
     provider_id = _ensure_known_scope_provider(request.provider_id)
@@ -1006,7 +1017,7 @@ async def delete_scoped_resource_binding(
     scope_id: str = Query(..., min_length=1),
     resource_type: str = Query(..., min_length=1),
     resource_id: str = Query(..., min_length=1),
-    _current_principal: Auth0User = Depends(_require_scope_admin),
+    _current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
     binding_service: ScopedResourceBindingService = Depends(get_scoped_resource_binding_service),
 ) -> DeleteResponse:
     provider_id = _ensure_known_scope_provider(provider_id)
@@ -1028,7 +1039,7 @@ async def list_tenant_mappings(
     provider_id: str | None = Query(None),
     external_scope_type: str | None = Query(None),
     agentflow_tenant: str | None = Query(None),
-    _current_principal: Auth0User = Depends(_require_scope_admin),
+    _current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
     tenant_mapping_service: TenantMappingService = Depends(get_tenant_mapping_service),
 ) -> TenantMappingListResponse:
     if provider_id is not None:
@@ -1048,7 +1059,7 @@ async def list_tenant_mappings(
 @router.put("/tenant-mappings", response_model=TenantMappingResponse)
 async def put_tenant_mapping(
     request: TenantMappingRequest,
-    _current_principal: Auth0User = Depends(_require_scope_admin),
+    _current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
     tenant_mapping_service: TenantMappingService = Depends(get_tenant_mapping_service),
 ) -> TenantMappingResponse:
     provider_id = _ensure_known_scope_provider(request.provider_id)
@@ -1068,7 +1079,7 @@ async def put_tenant_mapping(
 @router.post("/tenant-mappings/provision", response_model=TenantMappingResponse)
 async def provision_tenant_mapping(
     request: TenantMappingRequest,
-    current_principal: Auth0User = Depends(_require_scope_admin),
+    current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
     tenant_mapping_service: TenantMappingService = Depends(get_tenant_mapping_service),
 ) -> TenantMappingResponse:
     return await put_tenant_mapping(
@@ -1081,7 +1092,7 @@ async def provision_tenant_mapping(
 @router.post("/tenant-mappings/resolve", response_model=TenantMappingResponse)
 async def resolve_tenant_mapping(
     request: TenantMappingResolveRequest,
-    current_principal: Auth0User = Depends(_require_scope_admin),
+    current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
     tenant_mapping_service: TenantMappingService = Depends(get_tenant_mapping_service),
 ) -> TenantMappingResponse:
     provider = _get_tenant_mapping_provider(request.provider_id)
@@ -1116,7 +1127,7 @@ async def delete_tenant_mapping(
     provider_id: str = Query(..., min_length=1),
     external_scope_type: str = Query(..., min_length=1),
     external_scope_id: str = Query(..., min_length=1),
-    _current_principal: Auth0User = Depends(_require_scope_admin),
+    _current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
     tenant_mapping_service: TenantMappingService = Depends(get_tenant_mapping_service),
 ) -> DeleteResponse:
     provider_id = _ensure_known_scope_provider(provider_id)

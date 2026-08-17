@@ -10,40 +10,41 @@ from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
     SYSTEM_EVENT_PART_TYPE,
     ConversationContextRefData,
-    ConversationGrantData,
     validate_conversation_grant_source,
     validate_conversation_grant_values,
+)
+from framework.services.agent_lab_conversations import (
+    AGENT_LAB_METADATA_KEY,
+    AGENT_LAB_RECORD_TYPE_KEY,
+    AGENT_LAB_SESSION_RECORD_TYPE,
 )
 from framework.services.conversation_service import ConversationService
 
 pytestmark = pytest.mark.unit
 
 
-class _RecordingSession:
-    def __init__(self) -> None:
-        self.executes: list[tuple[str, dict[str, object]]] = []
-        self.commits = 0
+@pytest.mark.asyncio
+async def test_list_markers_for_conversations_uses_one_tenant_database_call() -> None:
+    markers = [SimpleNamespace(id="marker-one"), SimpleNamespace(id="marker-two")]
+    database = SimpleNamespace(list_conversation_markers_for_conversations=AsyncMock(return_value=markers))
 
-    async def execute(self, statement: object, params: dict[str, object]) -> None:
-        self.executes.append((str(statement), params))
+    with patch("framework.services.conversation_service.get_database", AsyncMock(return_value=database)) as get_db:
+        result = await ConversationService.list_markers_for_conversations(
+            ["conv-one", "conv-two"],
+            user_id="auth0|viewer",
+            state="active",
+            limit_per_conversation=200,
+        )
 
-    async def commit(self) -> None:
-        self.commits += 1
-
-
-class _RecordingSessionContext:
-    def __init__(self, session: _RecordingSession) -> None:
-        self.session = session
-
-    async def __aenter__(self) -> _RecordingSession:
-        return self.session
-
-    async def __aexit__(self, exc_type: object, exc: object, tb: object) -> bool:
-        return False
-
-
-def _recording_database(session: _RecordingSession) -> SimpleNamespace:
-    return SimpleNamespace(async_session_factory=lambda: _RecordingSessionContext(session))
+    assert result == markers
+    get_db.assert_awaited_once_with()
+    database.list_conversation_markers_for_conversations.assert_awaited_once_with(
+        ["conv-one", "conv-two"],
+        user_id="auth0|viewer",
+        kind=None,
+        state="active",
+        limit_per_conversation=200,
+    )
 
 
 def test_validate_conversation_grant_values_restricts_owner_and_tenant_write_access():
@@ -227,6 +228,19 @@ async def test_read_filter_services_default_viewer_to_user_id_for_access_level()
 
 
 @pytest.mark.asyncio
+async def test_update_conversation_can_change_agent() -> None:
+    db = AsyncMock()
+    updated = SimpleNamespace(id="conv_1", agent_id="agent_new")
+    db.update_conversation.return_value = updated
+
+    with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
+        result = await ConversationService.update_conversation("conv_1", agent_id="agent_new")
+
+    assert result is updated
+    db.update_conversation.assert_awaited_once_with("conv_1", {"agent_id": "agent_new"})
+
+
+@pytest.mark.asyncio
 async def test_read_filter_services_reject_distinct_attention_and_viewer_users() -> None:
     db = AsyncMock()
     db.list_conversations.return_value = []
@@ -366,21 +380,43 @@ async def test_reserve_conversation_part_seq_block_only_defaults_when_size_omitt
 
 
 @pytest.mark.asyncio
-async def test_refresh_run_activity_uses_empty_update_to_refresh_updated_at():
+async def test_guardrail_evaluation_transition_uses_database_compare_and_set():
     db = AsyncMock()
-    db.update_conversation_run.return_value = SimpleNamespace(id="run_123")
+    db.update_conversation_run_guardrail_evaluation_if_status.return_value = SimpleNamespace(id="run_123")
+    updates = {"status": "blocked_not_applied", "error_type": "GuardrailSettlementInterrupted"}
 
     with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
-        result = await ConversationService.refresh_run_activity("run_123")
+        result = await ConversationService.update_guardrail_evaluation_if_status(
+            "run_123",
+            expected_status="block_pending",
+            evaluation_updates=updates,
+        )
 
     assert result.id == "run_123"
-    db.update_conversation_run.assert_awaited_once_with("run_123", {})
+    db.update_conversation_run_guardrail_evaluation_if_status.assert_awaited_once_with(
+        "run_123",
+        expected_status="block_pending",
+        evaluation_updates=updates,
+    )
 
 
 @pytest.mark.asyncio
-async def test_update_run_rejects_non_object_metadata():
-    with pytest.raises(ValueError, match="metadata must be a JSON object"):
-        await ConversationService.update_run("run_123", metadata=[])  # type: ignore[arg-type]
+async def test_record_run_guardrail_evaluation_delegates_atomic_write():
+    db = AsyncMock()
+    payload = {"status": "allowed"}
+
+    with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
+        await ConversationService.record_run_guardrail_evaluation(
+            "run_123",
+            "response_background",
+            payload,
+        )
+
+    db.record_conversation_run_guardrail_evaluation.assert_awaited_once_with(
+        "run_123",
+        "response_background",
+        payload,
+    )
 
 
 @pytest.mark.asyncio
@@ -433,80 +469,6 @@ async def test_update_marker_rejects_non_object_value():
             "marker_1",
             value=[],  # type: ignore[arg-type]
         )
-
-
-@pytest.mark.asyncio
-async def test_project_marker_and_run_status_executes_single_cte_write():
-    session = _RecordingSession()
-    db = _recording_database(session)
-    notifications: list[tuple[str, int]] = []
-
-    async def _notify(conversation_id: str) -> None:
-        notifications.append((conversation_id, session.commits))
-
-    with (
-        patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)),
-        patch("framework.services.conversation_service.notify_conversation_stream_changed", new=_notify),
-    ):
-        await ConversationService.project_marker_and_run_status(
-            marker_id="marker_123",
-            conversation_id="conv_123",
-            user_id="auth0|u",
-            kind="needs_approval",
-            marker_state="active",
-            run_id="run_123",
-            run_status="waiting_for_user",
-            source_type="approval_request",
-            source_id="approval_123",
-            severity="warning",
-            value={"request_id": "approval_123"},
-        )
-
-    assert len(session.executes) == 1
-    sql, params = session.executes[0]
-    assert "WITH marker_write AS" in sql
-    assert "run_write AS" in sql
-    assert "ON CONFLICT (id) DO UPDATE" in sql
-    assert "WHERE conversation_markers.conversation_id = EXCLUDED.conversation_id" in sql
-    assert "AND conversation_markers.kind = EXCLUDED.kind" in sql
-    assert "WHERE CAST(:run_id AS text) IS NOT NULL" in sql
-    assert "AND id = CAST(:run_id AS text)" in sql
-    assert "AND conversation_id = :conversation_id" in sql
-    assert params["marker_id"] == "marker_123"
-    assert params["conversation_id"] == "conv_123"
-    assert params["run_id"] == "run_123"
-    assert params["run_status"] == "waiting_for_user"
-    assert params["value_json"] == '{"request_id": "approval_123"}'
-    assert session.commits == 1
-    assert notifications == [("conv_123", 1)]
-
-
-@pytest.mark.asyncio
-async def test_project_marker_and_run_status_resolve_is_scoped_to_conversation_and_kind():
-    session = _RecordingSession()
-    db = _recording_database(session)
-
-    with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
-        await ConversationService.project_marker_and_run_status(
-            marker_id="marker_123",
-            conversation_id="conv_123",
-            kind="needs_reply",
-            marker_state="resolved",
-            run_id="run_123",
-            run_status="running",
-        )
-
-    assert len(session.executes) == 1
-    sql, params = session.executes[0]
-    assert "WHERE id = :marker_id" in sql
-    assert "AND conversation_id = :conversation_id" in sql
-    assert "AND kind = :kind" in sql
-    assert "WHERE CAST(:run_id AS text) IS NOT NULL" in sql
-    assert "AND id = CAST(:run_id AS text)" in sql
-    assert params["conversation_id"] == "conv_123"
-    assert params["kind"] == "needs_reply"
-    assert params["run_status"] == "running"
-    assert session.commits == 1
 
 
 @pytest.mark.asyncio
@@ -773,14 +735,15 @@ async def test_get_or_create_conversation_by_origin_always_creates_when_origin_i
 
 
 @pytest.mark.asyncio
-async def test_delete_conversation_removes_agent_lab_lanes_before_parent():
+async def test_delete_conversation_removes_agent_lab_children_before_parent():
     result_cache = AsyncMock()
     db = AsyncMock()
     db.get_conversation.return_value = SimpleNamespace(
         id="conv_lab",
         origin_type=AGENT_LAB_ORIGIN_TYPE,
         metadata={
-            "agent_lab": {
+            AGENT_LAB_METADATA_KEY: {
+                AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_SESSION_RECORD_TYPE,
                 "lanes": [
                     {"conversation_id": "conv_lane_a"},
                     {"conversation_id": "conv_lane_b"},
@@ -812,43 +775,19 @@ async def test_delete_conversation_removes_agent_lab_lanes_before_parent():
     ]
 
 
+def test_agent_lab_child_cleanup_requires_session_record_type():
+    conversation = SimpleNamespace(
+        id="conv_lab",
+        origin_type=AGENT_LAB_ORIGIN_TYPE,
+        metadata={AGENT_LAB_METADATA_KEY: {"lanes": [{"conversation_id": "conv_lane_a"}]}},
+    )
+
+    assert ConversationService._agent_lab_child_conversation_ids(conversation) == []
+
+
 @pytest.mark.asyncio
 async def test_sync_managed_access_grants_reconciles_policy_without_touching_direct_shares():
     db = AsyncMock()
-    db.list_conversation_grants.return_value = [
-        ConversationGrantData(
-            id="cg_owner",
-            conversation_id="conv_1",
-            grantee_type="user",
-            grantee_id="auth0|owner",
-            access_level="owner",
-            grant_source="owner",
-        ),
-        ConversationGrantData(
-            id="cg_tenant",
-            conversation_id="conv_1",
-            grantee_type="tenant",
-            grantee_id="*",
-            access_level="viewer",
-            grant_source="conversation_access_visibility",
-        ),
-        ConversationGrantData(
-            id="cg_share",
-            conversation_id="conv_1",
-            grantee_type="user",
-            grantee_id="auth0|shared",
-            access_level="viewer",
-            grant_source="conversation_access_share",
-        ),
-        ConversationGrantData(
-            id="cg_direct",
-            conversation_id="conv_1",
-            grantee_type="user",
-            grantee_id="auth0|direct",
-            access_level="editor",
-            grant_source="direct_share",
-        ),
-    ]
 
     with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
         await ConversationService.sync_managed_access_grants(
@@ -862,6 +801,12 @@ async def test_sync_managed_access_grants_reconciles_policy_without_touching_dir
                 },
                 {
                     "grantee_type": "user",
+                    "grantee_id": "auth0|shared",
+                    "access_level": "viewer",
+                    "grant_source": "conversation_access_share",
+                },
+                {
+                    "grantee_type": "user",
                     "grantee_id": "auth0|direct",
                     "access_level": "viewer",
                     "grant_source": "conversation_access_share",
@@ -870,9 +815,17 @@ async def test_sync_managed_access_grants_reconciles_policy_without_touching_dir
             managed_sources=frozenset({"conversation_access_visibility", "conversation_access_share"}),
         )
 
-    db.revoke_conversation_grant.assert_awaited_once_with("conv_1", "cg_tenant")
-    db.upsert_conversation_grant.assert_awaited_once()
-    upserted = db.upsert_conversation_grant.await_args.args[0]
-    assert upserted.grantee_id == "auth0|shared"
-    assert upserted.access_level == "editor"
-    assert upserted.grant_source == "conversation_access_share"
+    db.reconcile_managed_conversation_grants.assert_awaited_once()
+    conversation_id, desired = db.reconcile_managed_conversation_grants.await_args.args
+    assert conversation_id == "conv_1"
+    assert [(grant.grantee_id, grant.access_level) for grant in desired] == [
+        ("auth0|shared", "editor"),
+        ("auth0|direct", "viewer"),
+    ]
+    assert db.reconcile_managed_conversation_grants.await_args.kwargs["managed_sources"] == {
+        "conversation_access_share",
+        "conversation_access_visibility",
+    }
+    db.list_conversation_grants.assert_not_awaited()
+    db.revoke_conversation_grant.assert_not_awaited()
+    db.upsert_conversation_grant.assert_not_awaited()

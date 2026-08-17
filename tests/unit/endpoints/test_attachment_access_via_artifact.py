@@ -7,20 +7,21 @@ from fastapi import HTTPException
 import pytest
 
 from app.endpoints import attachment_access
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.base import ArtifactData
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 
 def _user(
     *,
-    user_id: str = "auth0|owner",
+    user_id: str = canonical_test_user_id("auth0|owner"),
     principal_type: str = "user",
     scopes: list[str] | None = None,
-) -> Auth0User:
-    return Auth0User(
-        auth0_user_id=user_id,
+) -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=user_id,
         email="owner@example.com",
         tenant_name="syncly",
         principal_type=principal_type,  # type: ignore[arg-type]
@@ -79,7 +80,7 @@ def mock_get_metadata(monkeypatch: pytest.MonkeyPatch) -> dict:
 def mock_require_conversation_access(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str | None]]:
     calls: list[tuple[str, str | None]] = []
 
-    async def _require(conversation_id: str, user_id: str | None = None) -> None:
+    async def _require(conversation_id: str, user_id: str) -> None:
         calls.append((conversation_id, user_id))
 
     monkeypatch.setattr(attachment_access, "require_conversation_access", _require)
@@ -100,7 +101,7 @@ async def test_happy_path_returns_metadata(
     )
 
     assert metadata == mock_get_metadata["metadata"]
-    assert mock_require_conversation_access == [("conv_1", "auth0|owner")]
+    assert mock_require_conversation_access == [("conv_1", canonical_test_user_id("auth0|owner"))]
 
 
 async def test_tenant_admin_shortcut_skips_artifact_check(
@@ -247,7 +248,7 @@ async def test_conversation_access_denied_403_remapped(
 ) -> None:
     mock_artifact_service["artifact"] = _artifact()
 
-    async def _deny(conversation_id: str, user_id: str | None = None) -> None:  # noqa: ARG001
+    async def _deny(conversation_id: str, user_id: str) -> None:  # noqa: ARG001
         raise HTTPException(status_code=403, detail="conversation denied")
 
     monkeypatch.setattr(attachment_access, "require_conversation_access", _deny)
@@ -269,7 +270,7 @@ async def test_conversation_access_denied_404_remapped_to_403(
 ) -> None:
     mock_artifact_service["artifact"] = _artifact()
 
-    async def _deny(conversation_id: str, user_id: str | None = None) -> None:  # noqa: ARG001
+    async def _deny(conversation_id: str, user_id: str) -> None:  # noqa: ARG001
         raise HTTPException(status_code=404, detail="conversation not found")
 
     monkeypatch.setattr(attachment_access, "require_conversation_access", _deny)
@@ -323,7 +324,7 @@ async def test_orphaned_attachment_uses_stored_metadata_conversation_id(
     )
 
     assert metadata == mock_get_metadata["metadata"]
-    assert mock_require_conversation_access == [("conv_1", "auth0|owner")]
+    assert mock_require_conversation_access == [("conv_1", canonical_test_user_id("auth0|owner"))]
 
 
 async def test_attachment_from_different_conversation_returns_403(

@@ -79,7 +79,7 @@ def _render_body(artifact: ArtifactData) -> str:
     return _neutralize_context_delimiters(rendered)
 
 
-def _build_entity(artifact: ArtifactData, *, label: str = "") -> dict[str, Any]:
+def _build_entity(artifact: ArtifactData, *, ref_id: str, label: str = "") -> dict[str, Any]:
     title = label or _artifact_title(artifact)
     block = (
         f'<agentflow_output_context type="{xml_attr(artifact.artifact_type)}" '
@@ -90,6 +90,7 @@ def _build_entity(artifact: ArtifactData, *, label: str = "") -> dict[str, Any]:
     return {
         "system": "agentflow",
         "type": artifact.artifact_type,
+        "ref_id": ref_id,
         "id": artifact.id,
         "name": title,
         "content": block,
@@ -123,14 +124,14 @@ async def _resolve_artifact_ref(ref: dict[str, Any]) -> list[dict[str, Any]]:
             },
         )
         return []
-    return [_build_entity(artifact, label=_clean(ref.get("label")))]
+    return [_build_entity(artifact, ref_id=_clean(ref.get("ref_id")), label=_clean(ref.get("label")))]
 
 
 async def _resolve_conversation_ref(ref: dict[str, Any]) -> list[dict[str, Any]]:
     conversation_id = _clean(ref.get("ref_id"))
     artifacts = await ArtifactService.get_artifacts_by_conversation(conversation_id)
     return [
-        _build_entity(artifact)
+        _build_entity(artifact, ref_id=conversation_id)
         for artifact in artifacts
         if not ArtifactService.is_internal_artifact_type(artifact.artifact_type)
     ]

@@ -1,0 +1,136 @@
+name: API Contract PR Comment
+
+on:
+  pull_request:
+    # Must match api-contract-impact.yml. This job waits for that workflow's run,
+    # so on a PR it never triggers for — a stacked PR onto a feature branch — the
+    # wait can only ever time out and fail.
+    branches: [main, dev]
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions:
+  actions: read
+  contents: read
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: api-contract-comment-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  comment:
+    runs-on: ubicloud-standard-2
+    steps:
+      - name: Check out trusted comment renderer
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Wait for matching contract analysis
+        id: analysis
+        uses: actions/github-script@v9
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const head_sha = process.env.HEAD_SHA;
+            const prNumber = Number.parseInt(process.env.PR_NUMBER, 10);
+            const deadline = Date.now() + 5 * 60 * 1000;
+            const currentRun = await github.rest.actions.getWorkflowRun({
+              owner,
+              repo,
+              run_id: context.runId,
+            });
+            const eventWindowStart = Date.parse(currentRun.data.created_at) - 30_000;
+
+            while (Date.now() < deadline) {
+              const response = await github.rest.actions.listWorkflowRuns({
+                owner,
+                repo,
+                workflow_id: "api-contract-impact.yml",
+                event: "pull_request",
+                head_sha,
+                per_page: 20,
+              });
+              const run = response.data.workflow_runs
+                .filter(
+                  (candidate) =>
+                    Date.parse(candidate.created_at) >= eventWindowStart &&
+                    candidate.pull_requests.some((pullRequest) => pullRequest.number === prNumber),
+                )
+                .sort((left, right) => right.id - left.id)[0];
+
+              if (run?.status === "completed") {
+                if (run.conclusion !== "success") {
+                  core.setFailed(`API contract analysis ${run.id} concluded with ${run.conclusion}`);
+                  return;
+                }
+                core.setOutput("run-id", String(run.id));
+                return;
+              }
+
+              await new Promise((resolve) => setTimeout(resolve, 10_000));
+            }
+
+            core.setFailed(`Timed out waiting for API contract analysis for ${head_sha}`);
+
+      - name: Download contract impact report
+        uses: actions/download-artifact@v8
+        with:
+          name: api-contract-impact
+          path: api-contract-impact
+          repository: ${{ github.repository }}
+          run-id: ${{ steps.analysis.outputs.run-id }}
+          github-token: ${{ github.token }}
+
+      - name: Render PR comment
+        env:
+          ANALYSIS_RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ steps.analysis.outputs.run-id }}
+        run: |
+          python scripts/render_api_contract_comment.py \
+            api-contract-impact/report.txt \
+            api-contract-impact/comment.md \
+            --run-url "$ANALYSIS_RUN_URL"
+
+      - name: Post or update PR comment
+        uses: actions/github-script@v9
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        with:
+          script: |
+            const fs = require("fs");
+
+            const marker = "<!-- agentflow-api-contract-impact -->";
+            const body = fs.readFileSync("api-contract-impact/comment.md", "utf8").trim();
+            const report = fs.readFileSync("api-contract-impact/report.txt", "utf8").trim();
+            const issue_number = Number.parseInt(process.env.PR_NUMBER, 10);
+            const { owner, repo } = context.repo;
+
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number,
+              per_page: 100,
+            });
+            const existing = comments.find(
+              (comment) => comment.user?.type === "Bot" && comment.body?.includes(marker),
+            );
+
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner,
+                repo,
+                comment_id: existing.id,
+                body,
+              });
+              console.log(`Updated API contract impact comment: ${existing.id}`);
+            } else if (report !== "No breaking changes") {
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+              console.log("Created API contract impact warning comment");
+            } else {
+              console.log("No destructive changes and no prior warning comment to resolve");
+            }

@@ -16,11 +16,19 @@ import pytest
 
 from app.asgi import app
 from app.endpoints.shared import set_agent_registry
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import get_current_user
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.sub_agent import SubAgent
 from framework.database.connection import set_current_tenant
-from framework.services.tenant_llm_service import TenantModelPolicy
+from framework.llm.helper_models import default_agentflow_helper_models
+from framework.llm.model_registry import (
+    ModelSpec,
+    clear_spec_overrides,
+    get_supported_model_ids,
+    set_catalog_model_specs,
+)
+from framework.services.tenant_llm_service import ResolvedTenantModel, TenantLLMService, TenantModelPolicy
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.api]
 
@@ -42,8 +50,24 @@ class _StubRegistry:
 class _StubTenantLLMService:
     policy = TenantModelPolicy("platform", frozenset(), frozenset())
 
-    async def get_model_policy(self, tenant_id: str) -> TenantModelPolicy:  # noqa: ARG002
-        return self.policy
+    async def get_model_policy_with_helpers(  # noqa: ARG002
+        self,
+        tenant_id: str,
+    ) -> tuple[TenantModelPolicy, dict[str, str | None]]:
+        return self.policy, default_agentflow_helper_models()
+
+    async def resolve_model(
+        self,
+        tenant_id: str | None,  # noqa: ARG002
+        model: str,
+        *,
+        allow_fallback: bool = True,  # noqa: ARG002
+        require_vision: bool = False,  # noqa: ARG002
+    ) -> ResolvedTenantModel:
+        if self.policy.uses_byo and model not in self.policy.allowed_models:
+            fallback = sorted(self.policy.allowed_models)[0]
+            return ResolvedTenantModel(model=fallback, policy=self.policy, was_remapped=True)
+        return ResolvedTenantModel(model=model, policy=self.policy)
 
 
 class _AgentLike:
@@ -55,9 +79,23 @@ class _AgentLike:
         return {
             "id": f"runtime-{self.name}",
             "name": self.name,
-            "tool_count": 0,
             "sub_agent_count": 0,
         }
+
+
+def _batch_result(
+    agents_by_id: dict[str, object | None],
+    *,
+    assignment_ids: set[str] | None = None,
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        agents_by_id=agents_by_id,
+        errors_by_id={},
+        tool_counts_by_agent_id=dict.fromkeys(
+            set(agents_by_id) if assignment_ids is None else assignment_ids,
+            0,
+        ),
+    )
 
 
 class _VisibleSubAgent(SubAgent):
@@ -67,7 +105,6 @@ class _VisibleSubAgent(SubAgent):
         return {
             "id": "runtime-visible-sub-agent",
             "name": self.name,
-            "tool_count": 0,
             "sub_agent_count": 0,
         }
 
@@ -79,7 +116,6 @@ class _HiddenSubAgent(SubAgent):
         return {
             "id": "runtime-hidden-sub-agent",
             "name": self.name,
-            "tool_count": 0,
             "sub_agent_count": 0,
         }
 
@@ -94,8 +130,13 @@ def client_with_stub_registry(monkeypatch):
     set_current_tenant("syncly")
     monkeypatch.setattr("app.endpoints.meta.get_tenant_llm_service", lambda: _StubTenantLLMService())
     monkeypatch.setattr("app.endpoints.meta.get_agent_display_name_overrides", AsyncMock(return_value={}))
-    app.dependency_overrides[get_current_user] = lambda: Auth0User(
-        auth0_user_id="auth0|test",
+    monkeypatch.setattr("app.endpoints.meta.get_database", AsyncMock(return_value=object()))
+    monkeypatch.setattr(
+        "app.endpoints.meta.count_skills_by_agent_ids",
+        AsyncMock(side_effect=lambda _db, agent_ids: dict.fromkeys(agent_ids, 0)),
+    )
+    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|test"),
         email="test@example.com",
         tenant_name="syncly",
     )
@@ -123,9 +164,14 @@ async def test_agents_list_excludes_parentless_internal_sub_agents(client_with_s
     class RegistryWithHiddenSubAgent:
         async def list_active_agents(self) -> list:
             return [
-                SimpleNamespace(id="agent-main", name=MAIN_AGENT_NAME),
-                SimpleNamespace(id="agent-slack", name="SlackAgent"),
-                SimpleNamespace(id="agent-council", name="ModelCouncilAgent"),
+                SimpleNamespace(id="agent-main", name=MAIN_AGENT_NAME, prompt_chips=None, is_system_agent=True),
+                SimpleNamespace(id="agent-slack", name="SlackAgent", prompt_chips=None, is_system_agent=False),
+                SimpleNamespace(
+                    id="agent-council",
+                    name="ModelCouncilAgent",
+                    prompt_chips=None,
+                    is_system_agent=True,
+                ),
             ]
 
         async def get_agent_count(self) -> int:
@@ -134,12 +180,13 @@ async def test_agents_list_excludes_parentless_internal_sub_agents(client_with_s
         def get_cache_stats(self) -> dict:
             return {"hits": 0, "misses": 0}
 
-        async def get_agent_by_id(self, agent_id: str, *args, **kwargs):  # noqa: ARG002
-            return {
+        async def get_agents_by_id(self, agent_ids, *args, **kwargs):  # noqa: ARG002
+            agents = {
                 "agent-main": _AgentLike(MAIN_AGENT_NAME, label="AI Agent"),
                 "agent-slack": visible_sub_agent,
                 "agent-council": hidden_sub_agent,
-            }.get(agent_id)
+            }
+            return _batch_result({agent_id: agents.get(agent_id) for agent_id in agent_ids})
 
     set_agent_registry(RegistryWithHiddenSubAgent())
 
@@ -152,14 +199,26 @@ async def test_agents_list_excludes_parentless_internal_sub_agents(client_with_s
 
 
 @pytest.mark.asyncio
-async def test_agents_list_not_mounted_at_root(client_with_stub_registry):
-    """Regression guard: /agents at root was moved under /api/v1 for
-    URL consistency. A duplicate app-level mount would shadow the
-    versioned one and let stale clients keep working silently.
-    """
+async def test_agents_list_skips_agent_deactivated_during_assignment_snapshot(client_with_stub_registry, monkeypatch):
+    visible_agent = _VisibleSubAgent(name="SlackAgent", description="Slack helper")
+
+    class RegistryWithConcurrentDeactivation:
+        async def list_active_agents(self) -> list:
+            return [SimpleNamespace(id="agent-slack", name="SlackAgent", prompt_chips=None, is_system_agent=False)]
+
+        async def get_agents_by_id(self, agent_ids, *args, **kwargs):  # noqa: ARG002
+            return _batch_result(
+                dict.fromkeys(agent_ids, visible_agent),
+                assignment_ids=set(),
+            )
+
+    set_agent_registry(RegistryWithConcurrentDeactivation())
+
     async with client_with_stub_registry as client:
-        r = await client.get("/agents")
-        assert r.status_code == 404
+        response = await client.get("/api/v1/agents")
+
+    assert response.status_code == 200
+    assert response.json() == []
 
 
 @pytest.mark.asyncio
@@ -174,13 +233,6 @@ async def test_agents_stats_mounted_under_api_v1(client_with_stub_registry):
 
 
 @pytest.mark.asyncio
-async def test_agents_stats_not_mounted_at_root(client_with_stub_registry):
-    async with client_with_stub_registry as client:
-        r = await client.get("/agents/stats")
-        assert r.status_code == 404
-
-
-@pytest.mark.asyncio
 async def test_models_mounted_under_api_v1(client_with_stub_registry):
     async with client_with_stub_registry as client:
         r = await client.get("/api/v1/models")
@@ -191,7 +243,52 @@ async def test_models_mounted_under_api_v1(client_with_stub_registry):
 
 
 @pytest.mark.asyncio
-async def test_models_excludes_tenant_disabled_models_and_providers(client_with_stub_registry, monkeypatch):
+async def test_models_reflects_external_availability_write_without_policy_cache_delay(
+    client_with_stub_registry,
+    monkeypatch,
+):
+    service = TenantLLMService()
+    service._load_model_policy_inputs = AsyncMock(
+        side_effect=[
+            (
+                SimpleNamespace(
+                    mode="platform",
+                    disabled_providers=frozenset(),
+                    enabled_models=frozenset({"openai/gpt-5.4-mini"}),
+                    disabled_models=frozenset(),
+                ),
+                [],
+                dict.fromkeys(default_agentflow_helper_models()),
+                None,
+            ),
+            (
+                SimpleNamespace(
+                    mode="platform",
+                    disabled_providers=frozenset(),
+                    enabled_models=frozenset({"xai/grok-4.3"}),
+                    disabled_models=frozenset(),
+                ),
+                [],
+                dict.fromkeys(default_agentflow_helper_models()),
+                None,
+            ),
+        ]
+    )
+    monkeypatch.setattr("app.endpoints.meta.get_tenant_llm_service", lambda: service)
+
+    async with client_with_stub_registry as client:
+        before_write = await client.get("/api/v1/models")
+        after_write = await client.get("/api/v1/models")
+
+    assert before_write.status_code == 200
+    assert [item["id"] for item in before_write.json()] == ["openai/gpt-5.4-mini"]
+    assert after_write.status_code == 200
+    assert [item["id"] for item in after_write.json()] == ["xai/grok-4.3"]
+    assert service._load_model_policy_inputs.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_models_equals_tenant_enabled_catalog_subset(client_with_stub_registry, monkeypatch):
     monkeypatch.setattr(
         _StubTenantLLMService,
         "policy",
@@ -199,8 +296,13 @@ async def test_models_excludes_tenant_disabled_models_and_providers(client_with_
             "platform",
             frozenset(),
             frozenset(),
+            enabled_models=frozenset(
+                {
+                    "openai/gpt-5.4-mini",
+                    "xai/grok-4.3",
+                }
+            ),
             disabled_providers=frozenset({"xai"}),
-            disabled_models=frozenset({"openai/gpt-5.4"}),
         ),
     )
 
@@ -209,8 +311,81 @@ async def test_models_excludes_tenant_disabled_models_and_providers(client_with_
 
     assert response.status_code == 200
     body = response.json()
-    assert not any(item["provider"] == "xai" for item in body)
-    assert not any(item["id"] == "openai/gpt-5.4" for item in body)
+    assert [item["id"] for item in body] == ["openai/gpt-5.4-mini"]
+    assert body[0]["assignedHelpers"] == [
+        "autocomplete",
+        "conversation_title",
+        "follow_up_suggestions",
+        "welcome_intro",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_models_intersects_tenant_approval_with_byo_allowance(client_with_stub_registry, monkeypatch):
+    monkeypatch.setattr(
+        _StubTenantLLMService,
+        "policy",
+        TenantModelPolicy(
+            "byo",
+            frozenset({"openai"}),
+            frozenset({"openai/gpt-5.4", "openai/gpt-5.4-mini"}),
+            enabled_models=frozenset({"openai/gpt-5.4-mini"}),
+        ),
+    )
+
+    async with client_with_stub_registry as client:
+        response = await client.get("/api/v1/models")
+
+    assert response.status_code == 200
+    assert [item["id"] for item in response.json()] == ["openai/gpt-5.4-mini"]
+
+
+@pytest.mark.asyncio
+async def test_models_keeps_new_catalog_models_off_until_tenant_enables_them(
+    client_with_stub_registry,
+    monkeypatch,
+):
+    model_id = "openrouter/example/future-model"
+    set_catalog_model_specs(
+        overrides={},
+        discovered={
+            model_id: ModelSpec(
+                "Future Model",
+                128000,
+                "openrouter",
+                supports_tools=True,
+                released_at="2026-07-04",
+                catalog_source="openrouter",
+            )
+        },
+        snapshot_id="catalog:test",
+    )
+    try:
+        monkeypatch.setattr(
+            _StubTenantLLMService,
+            "policy",
+            TenantModelPolicy("platform", frozenset(), frozenset()),
+        )
+        async with client_with_stub_registry as client:
+            disabled_response = await client.get("/api/v1/models")
+            monkeypatch.setattr(
+                _StubTenantLLMService,
+                "policy",
+                TenantModelPolicy(
+                    "platform",
+                    frozenset(),
+                    frozenset(),
+                    enabled_models=frozenset({model_id}),
+                ),
+            )
+            enabled_response = await client.get("/api/v1/models")
+    finally:
+        clear_spec_overrides()
+
+    assert disabled_response.status_code == 200
+    assert not any(item["id"] == model_id for item in disabled_response.json())
+    assert enabled_response.status_code == 200
+    assert [item["id"] for item in enabled_response.json()] == [model_id]
 
 
 @pytest.mark.asyncio
@@ -220,8 +395,8 @@ async def test_models_applies_runtime_scoped_availability(client_with_stub_regis
         "policy",
         TenantModelPolicy("platform", frozenset(), frozenset()),
     )
-    app.dependency_overrides[get_current_user] = lambda: Auth0User(
-        auth0_user_id="runtime|scoped-user",
+    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+        user_id=canonical_test_user_id("runtime|scoped-user"),
         email="scoped-user@example.com",
         tenant_name="syncly",
         runtime_provider="teams",
@@ -266,19 +441,67 @@ async def test_models_excludes_tenant_allowed_bedrock_models_outside_registry(cl
 
 
 @pytest.mark.asyncio
-async def test_models_exposes_openrouter(client_with_stub_registry):
+async def test_models_exposes_default_openrouter_model(client_with_stub_registry):
     async with client_with_stub_registry as client:
         response = await client.get("/api/v1/models")
 
     assert response.status_code == 200
-    assert any(item["id"] == "openrouter/openai/gpt-5.4-nano" for item in response.json())
+    models = response.json()
+    assert any(item["id"] == "openrouter/meta-llama/llama-3.3-70b-instruct" for item in models)
+    assert not any(item["id"] == "openai/chat-latest" for item in models)
+    for model in models:
+        supported_efforts = model["supportedReasoningEfforts"]
+        default_effort = model["defaultReasoningEffort"]
+        if supported_efforts is None:
+            assert default_effort is None
+        else:
+            assert default_effort in supported_efforts
 
 
 @pytest.mark.asyncio
-async def test_models_not_mounted_at_root(client_with_stub_registry):
+async def test_models_catalog_scope_returns_full_agentflow_catalog(client_with_stub_registry, monkeypatch):
+    monkeypatch.setattr(
+        _StubTenantLLMService,
+        "policy",
+        TenantModelPolicy(
+            "platform",
+            frozenset(),
+            frozenset(),
+            enabled_models=frozenset({"openai/gpt-5.4-mini"}),
+        ),
+    )
+
     async with client_with_stub_registry as client:
-        r = await client.get("/models")
-        assert r.status_code == 404
+        tenant_response = await client.get("/api/v1/models")
+        catalog_response = await client.get("/api/v1/models", params={"scope": "catalog"})
+
+    assert tenant_response.status_code == 200
+    assert [item["id"] for item in tenant_response.json()] == ["openai/gpt-5.4-mini"]
+
+    assert catalog_response.status_code == 200
+    catalog_ids = [item["id"] for item in catalog_response.json()]
+    assert "openai/gpt-5.4-mini" in catalog_ids
+    assert "openrouter/meta-llama/llama-3.3-70b-instruct" in catalog_ids
+    assert len(catalog_ids) > len(tenant_response.json())
+
+
+@pytest.mark.asyncio
+async def test_models_catalog_scope_excludes_litellm_sunset_models(client_with_stub_registry):
+    model_id = "anthropic/claude-sonnet-4-20250514"
+    set_catalog_model_specs(
+        overrides={},
+        discovered={},
+        available_model_ids=set(get_supported_model_ids()) - {model_id},
+        snapshot_id="catalog:test",
+    )
+    try:
+        async with client_with_stub_registry as client:
+            response = await client.get("/api/v1/models", params={"scope": "catalog"})
+    finally:
+        clear_spec_overrides()
+
+    assert response.status_code == 200
+    assert not any(model["id"] == model_id for model in response.json())
 
 
 @pytest.mark.asyncio

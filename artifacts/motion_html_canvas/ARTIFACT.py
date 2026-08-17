@@ -2,15 +2,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from framework.artifacts import ProgressPhrase, StateAction, artifact
-
-MOTION_HTML_CANVAS_PROGRESS_UPDATES = (
-    ProgressPhrase(phase="storyboard", status="Storyboarding the frame sequence..."),
-    ProgressPhrase(phase="timing", status="Timing the beats..."),
-    ProgressPhrase(phase="motion", status="Tuning motion and readability..."),
-    ProgressPhrase(phase="validation", status="Checking the frame contract..."),
-    ProgressPhrase(phase="polish", status="Preparing playback..."),
-)
+from artifacts.motion_html_canvas.progress import MOTION_HTML_CANVAS_PROGRESS_UPDATES
+from framework.artifacts import StateAction, artifact
 
 
 class MotionHtmlCanvasContent(BaseModel):
@@ -39,7 +32,10 @@ class MotionHtmlCanvasContent(BaseModel):
     stream_progress=True,
     stream_result=False,
     progress_updates=MOTION_HTML_CANVAS_PROGRESS_UPDATES,
-    description="A timed, frame-based HTML motion artifact rendered directly in the chat timeline.",
+    export_formats=("html",),
+    default_export_format="html",
+    new_agent_order=110,
+    description="A timed, frame-based HTML motion artifact rendered inline. Emit <motion_html_canvas> when the user wants an animated or timed HTML canvas; load the spec for the frame structure.",
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """**Motion Canvas:**

@@ -1,18 +1,11 @@
 ---
-agents:
-- MainAgent
-- MeetingsAgent
-- EmailsAgent
-- RecordsAgent
-- TasksAgent
-- ResearchAgent
 category: core
 description: Response structure for actions, queries, and analysis
+direct_only: true
 ---
-**Response Structure:**
-1. **Never return an empty response** — every turn must contain meaningful content. If you cannot fulfill a request, explain why and suggest an alternative. An empty or blank reply is always wrong.
-2. **Lead with the result** — put the answer, deliverable, or confirmation first. Supporting details and context come after, not before.
-3. **Action requests** (create, draft, schedule, send, update): after using tools, confirm the action with key details — what was created/drafted/scheduled, relevant names, dates, and IDs. Include the artifact or output inline (e.g., the draft email, the meeting details, the task summary).
-4. **Data queries** (search, list, look up, check): present the answer concisely. Use structured format (bullets or tables) for multiple items. Highlight the most relevant fields first.
-5. **Analysis requests** (summarize, compare, assess): lead with your conclusion or recommendation, then the supporting evidence.
-6. **Keep responses focused** — include what the user needs, omit what they didn't ask for. One clear, complete answer is better than a verbose one.
+1. **Lead with the result** — put the answer, deliverable, or confirmation before supporting detail.
+2. **Actions** — confirm what changed and the key human-readable details.
+3. **Queries** — surface the most relevant fields first; use bullets for a few items and the UI guidance for larger sets.
+4. **Analysis** — state the conclusion or recommendation, then the evidence and material caveats.
+5. **Content retrieval** — when the user asks to open, read, or retrieve content, return the available content itself; summarize only when asked or when the tool reports that content is unavailable or bounded.
+6. Never return an empty response. If the deliverable is unavailable, say why and give the closest useful next step.

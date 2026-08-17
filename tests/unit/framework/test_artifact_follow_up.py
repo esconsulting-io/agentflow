@@ -18,11 +18,10 @@ from framework.artifacts.follow_up import (
     trigger_artifact_action_follow_up,
     trigger_goal_progress_after_artifact_action,
 )
-from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.goals.models import GoalRunData, GoalSnapshot
-from framework.services.agent_follow_up_service import AgentFollowUpResult
-from framework.services.goal_checkpoint_controller import GoalCheckpointRunResult
 from framework.services.goal_follow_up_context import GoalFollowUpContext
+from framework.services.root_agent_follow_up_service import AgentFollowUpResult
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 
@@ -77,7 +76,7 @@ def test_artifact_action_follow_up_call_id_is_deterministic():
     )
 
     assert first == second
-    assert first.startswith("artifact_followup_")
+    assert first.startswith("artifact_follow_up_")
 
 
 def test_artifact_action_follow_up_job_id_is_deterministic():
@@ -93,17 +92,17 @@ def test_artifact_action_follow_up_job_id_is_deterministic():
     )
 
     assert first == second
-    assert first.startswith("artifact_goal_followup_")
+    assert first.startswith("artifact_goal_follow_up_")
 
 
 def test_goal_progress_after_artifact_action_job_id_is_deterministic():
     first = goal_progress_after_artifact_action_job_id(
         conversation_id="conv_123",
-        action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+        artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
     )
     second = goal_progress_after_artifact_action_job_id(
         conversation_id="conv_123",
-        action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+        artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
     )
 
     assert first == second
@@ -124,7 +123,7 @@ async def test_enqueue_artifact_action_follow_up_job_uses_batch_jobs():
             label="Choice Card",
             action_name="choice_selected",
             event_id="evt_abc",
-            action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+            artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
             summary={"choice": "Plan A"},
             seed_part_id="msg_art_art_123_choice_selected_evt_abc",
         )
@@ -143,7 +142,7 @@ async def test_enqueue_artifact_action_follow_up_job_uses_batch_jobs():
         "label": "Choice Card",
         "action_name": "choice_selected",
         "event_id": "evt_abc",
-        "action_part_id": "ctx_action_art_123_choice_selected_evt_abc",
+        "artifact_action_part_id": "ctx_action_art_123_choice_selected_evt_abc",
         "summary": {"choice": "Plan A"},
         "seed_part_id": "msg_art_art_123_choice_selected_evt_abc",
     }
@@ -158,7 +157,7 @@ async def test_enqueue_goal_progress_after_artifact_action_job_uses_batch_jobs()
         job_id = await enqueue_goal_progress_after_artifact_action_job(
             conversation_id="conv_123",
             user_id="auth0|user_1",
-            action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+            artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
         )
 
     create_job_mock.assert_awaited_once()
@@ -170,7 +169,7 @@ async def test_enqueue_goal_progress_after_artifact_action_job_uses_batch_jobs()
     assert metadata.tenant_id == "tenant_1"
     assert metadata.config == {
         "conversation_id": "conv_123",
-        "action_part_id": "ctx_action_art_123_choice_selected_evt_abc",
+        "artifact_action_part_id": "ctx_action_art_123_choice_selected_evt_abc",
     }
 
 
@@ -191,7 +190,7 @@ async def test_enqueue_artifact_action_follow_up_job_logs_and_propagates_create_
             label="Choice Card",
             action_name="choice_selected",
             event_id="evt_abc",
-            action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+            artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
             summary={"choice": "Plan A"},
             seed_part_id="msg_art_art_123_choice_selected_evt_abc",
         )
@@ -206,7 +205,7 @@ def test_build_artifact_action_follow_up_prompt_is_self_contained():
         label="Choice Card",
         action_name="choice_selected",
         event_id="evt_abc",
-        action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+        artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
         summary={"choice": "Plan A", "reason": "Fastest"},
     )
 
@@ -235,9 +234,9 @@ async def test_trigger_artifact_action_follow_up_delegates_to_shared_runner():
             new=AsyncMock(return_value=_follow_up_context(snapshot)),
         ),
         patch(
-            "framework.artifacts.follow_up._checkpoint_goal_after_artifact_follow_up",
+            "framework.artifacts.follow_up._review_goal_after_artifact_follow_up",
             new=AsyncMock(),
-        ) as checkpoint_mock,
+        ) as review_mock,
     ):
         result = await trigger_artifact_action_follow_up(
             conversation_id="conv_123",
@@ -246,7 +245,7 @@ async def test_trigger_artifact_action_follow_up_delegates_to_shared_runner():
             label="Choice Card",
             action_name="choice_selected",
             event_id="evt_abc",
-            action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+            artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
             summary={"choice": "Plan A"},
             seed_part_id=seed_part_id,
         )
@@ -259,7 +258,7 @@ async def test_trigger_artifact_action_follow_up_delegates_to_shared_runner():
     assert runner_kwargs["seed_part_id"] == seed_part_id
     assert runner_kwargs["trigger_type"] == "artifact_action_follow_up"
     assert runner_kwargs["trigger_display"] == "Choice Card: choice selected"
-    assert runner_kwargs["call_id_prefix"] == "artifact_followup"
+    assert runner_kwargs["call_id_prefix"] == "artifact_follow_up"
     assert runner_kwargs["root_call_id"] == artifact_action_follow_up_call_id(
         artifact_id="art_123",
         action_name="choice_selected",
@@ -271,16 +270,42 @@ async def test_trigger_artifact_action_follow_up_delegates_to_shared_runner():
         "artifact_type": "choice_card",
         "action_name": "choice_selected",
         "event_id": "evt_abc",
-        "action_part_id": "ctx_action_art_123_choice_selected_evt_abc",
+        "artifact_action_part_id": "ctx_action_art_123_choice_selected_evt_abc",
     }
     assert "request_context" in runner_kwargs["run_kwargs"]
     assert '"choice": "Plan A"' in runner_kwargs["prompt"]
-    checkpoint_mock.assert_awaited_once_with(
+    review_mock.assert_awaited_once_with(
         snapshot,
         root_call_id="root_1",
-        action_part_id="ctx_action_art_123_choice_selected_evt_abc",
     )
     assert result.error is None
+
+
+@pytest.mark.asyncio
+async def test_artifact_action_follow_up_without_goal_runs_as_direct_agent():
+    with (
+        patch(
+            "framework.artifacts.follow_up.trigger_agent_follow_up",
+            new=AsyncMock(
+                return_value=AgentFollowUpResult(seed_part_id="msg_seed", skipped=False, root_call_id="root_1")
+            ),
+        ) as runner_mock,
+        patch("framework.artifacts.follow_up._goal_follow_up_context", new=AsyncMock(return_value=None)),
+    ):
+        await trigger_artifact_action_follow_up(
+            conversation_id="conv_123",
+            artifact_id="art_123",
+            artifact_type="choice_card",
+            label="Choice Card",
+            action_name="choice_selected",
+            event_id="evt_abc",
+            artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+            summary={"choice": "Plan A"},
+            seed_part_id="msg_seed",
+        )
+
+    request_context = runner_mock.await_args.kwargs["run_kwargs"]["request_context"]
+    assert request_context.agent_invocation_mode is AgentInvocationMode.DIRECT
 
 
 @pytest.mark.asyncio
@@ -288,7 +313,6 @@ async def test_trigger_artifact_action_follow_up_checkpoints_active_goal():
     seed_part_id = "msg_art_art_123_choice_selected_evt_abc"
     snapshot = _snapshot()
     checkpoint_snapshot = _snapshot(version=3)
-    terminal_snapshot = _snapshot(status="completed", version=4)
 
     with (
         patch(
@@ -306,13 +330,13 @@ async def test_trigger_artifact_action_follow_up_checkpoints_active_goal():
             new=AsyncMock(return_value=_follow_up_context(snapshot)),
         ),
         patch(
-            "framework.artifacts.follow_up.checkpoint_active_goal_after_completed_run_result",
-            new=AsyncMock(return_value=GoalCheckpointRunResult("checkpointed", checkpoint_snapshot)),
+            "framework.artifacts.follow_up.review_goal_turn_best_effort",
+            new=AsyncMock(),
         ) as checkpoint_mock,
         patch(
-            "framework.artifacts.follow_up.run_goal_progress_follow_up",
-            new=AsyncMock(return_value=terminal_snapshot),
-        ) as progress_mock,
+            "framework.artifacts.follow_up.enforce_goal_turn_contract",
+            new=AsyncMock(return_value=checkpoint_snapshot),
+        ),
     ):
         result = await trigger_artifact_action_follow_up(
             conversation_id="conv_123",
@@ -321,7 +345,7 @@ async def test_trigger_artifact_action_follow_up_checkpoints_active_goal():
             label="Choice Card",
             action_name="choice_selected",
             event_id="evt_abc",
-            action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+            artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
             summary={"choice": "Plan A"},
             seed_part_id=seed_part_id,
         )
@@ -332,10 +356,6 @@ async def test_trigger_artifact_action_follow_up_checkpoints_active_goal():
         root_call_id="root_1",
         goal_id="goal_1",
         expected_goal_version=2,
-    )
-    progress_mock.assert_awaited_once_with(
-        checkpoint_snapshot,
-        reason_key="artifact_action_follow_up:ctx_action_art_123_choice_selected_evt_abc",
     )
 
 
@@ -363,7 +383,7 @@ async def test_trigger_artifact_action_follow_up_propagates_run_failure():
             label="Choice Card",
             action_name="choice_selected",
             event_id="evt_abc",
-            action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+            artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
             summary={"choice": "Plan A"},
             seed_part_id=seed_part_id,
         )
@@ -400,7 +420,7 @@ async def test_trigger_artifact_action_follow_up_blocks_active_goal_on_run_failu
             label="Choice Card",
             action_name="choice_selected",
             event_id="evt_abc",
-            action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+            artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
             summary={"choice": "Plan A"},
             seed_part_id=seed_part_id,
         )
@@ -442,7 +462,7 @@ async def test_trigger_artifact_action_follow_up_raises_when_failure_checkpoint_
             label="Choice Card",
             action_name="choice_selected",
             event_id="evt_abc",
-            action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+            artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
             summary={"choice": "Plan A"},
             seed_part_id=seed_part_id,
         )
@@ -465,7 +485,7 @@ async def test_trigger_goal_progress_after_artifact_action_blocks_goal_when_prog
     ):
         await trigger_goal_progress_after_artifact_action(
             conversation_id="conv_123",
-            action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+            artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
         )
 
     record_checkpoint_mock.assert_awaited_once()
@@ -492,7 +512,7 @@ async def test_trigger_goal_progress_after_artifact_action_raises_when_missing_p
     ):
         await trigger_goal_progress_after_artifact_action(
             conversation_id="conv_123",
-            action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+            artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
         )
 
     record_checkpoint_mock.assert_awaited_once()
@@ -517,7 +537,7 @@ async def test_trigger_goal_progress_after_artifact_action_blocks_goal_when_prog
     ):
         await trigger_goal_progress_after_artifact_action(
             conversation_id="conv_123",
-            action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+            artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
         )
 
     record_checkpoint_mock.assert_awaited_once()

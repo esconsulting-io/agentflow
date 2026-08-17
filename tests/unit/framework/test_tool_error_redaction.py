@@ -82,9 +82,9 @@ def test_redact_value_still_redacts_secret_keys():
         assert value == "[REDACTED]", f"{key!r} should have been redacted, got {value!r}"
 
 
-def test_redact_text_redacts_inline_secret_pairs_in_diagnostics():
+def test_redact_text_masks_inline_secret_pairs():
     """Regression: provider diagnostics flatten secrets into free text as
-    ``key=value`` / ``key: value`` pairs or short ``Bearer`` tokens.
+    ``key=value`` / ``key: value`` pairs or credential-shaped ``Bearer`` tokens.
     ``SENSITIVE_VALUE_PATTERNS`` only matched well-formed token shapes, so
     these leaked. Shared ``redact_text`` must now cover them so the tool-side
     fork is unnecessary."""
@@ -95,8 +95,12 @@ def test_redact_text_redacts_inline_secret_pairs_in_diagnostics():
         "provider failed api_key=secret-value": ("api_key=[REDACTED]", "secret-value"),
         "connect https://api.x.com/v2?api-key=plainshortkey&q=acme": ("api-key=[REDACTED]", "plainshortkey"),
         "authorization: Bearer secret-token": ("authorization: [REDACTED]", "secret-token"),
+        "Proxy-Authorization: Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==": (
+            "Proxy-Authorization: [REDACTED]",
+            "QWxhZGRpbjpvcGVuIHNlc2FtZQ==",
+        ),
         "auth header authorization=Token sshhh": ("authorization=[REDACTED]", "sshhh"),
-        "Bearer abcdEFGH short": ("Bearer [REDACTED]", "abcdEFGH"),
+        "Bearer secret-token-value": ("Bearer [REDACTED]", "secret-token-value"),
         "token=plainsessionvalue leaked": ("token=[REDACTED]", "plainsessionvalue"),
     }
 
@@ -116,6 +120,39 @@ def test_redact_text_keeps_observability_counters():
     assert redact_text(text) == text
 
 
+def test_redact_text_does_not_treat_auth_schemes_as_prose_secrets():
+    """Auth schemes are only meaningful in auth-header context.
+
+    Free-floating scheme words appear in ordinary prompt/tool text; treating
+    them as credentials corrupts request snapshots and diagnostics.
+    """
+    from framework.security.redaction import redact_text
+
+    cases = [
+        "Performs basic calculations with two numbers",
+        "basic calculations",
+        "The bearer of this message is not an authorization header",
+        "Bearer calculations should remain readable outside an auth header",
+    ]
+
+    for text in cases:
+        assert redact_text(text) == text
+
+
+def test_redact_text_redacts_authorization_bearer_and_basic_headers():
+    from framework.security.redaction import redact_text
+
+    cases = {
+        "Authorization: Bearer abcdefghijklmnop": "Authorization: [REDACTED]",
+        "Authorization: Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==": "Authorization: [REDACTED]",
+        "Proxy-Authorization=Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==": "Proxy-Authorization=[REDACTED]",
+        "Bearer abcdefghijklmnop": "Bearer [REDACTED]",
+    }
+
+    for raw, expected in cases.items():
+        assert redact_text(raw) == expected
+
+
 def test_redact_text_redacts_quoted_multi_word_secret_values():
     """A quoted secret value that contains spaces must be redacted in full.
     The unquoted single-token capture stops at the first space, so a quoted
@@ -126,7 +163,7 @@ def test_redact_text_redacts_quoted_multi_word_secret_values():
     cases = {
         'password: "hunter2 long phrase" end': ("password: [REDACTED] end", "long phrase"),
         "api_key='multi word secret' trailing": ("api_key=[REDACTED] trailing", "word secret"),
-        'Bearer "quoted token value" tail': ("Bearer [REDACTED] tail", "token value"),
+        'token: "quoted token value" tail': ("token: [REDACTED] tail", "token value"),
     }
 
     for raw, (expected, tail) in cases.items():
@@ -196,3 +233,14 @@ def test_redact_text_masks_query_param_credentials():
         redacted = redact_text(raw)
         assert expected_fragment in redacted, f"{raw!r} -> {redacted!r}"
         assert secret not in redacted, f"{secret!r} leaked from {raw!r}"
+
+
+def test_error_payload_from_exception_redacts_exception_messages():
+    from framework.security.redaction import error_payload_from_exception
+
+    payload = error_payload_from_exception(RuntimeError('request failed with api_key="secret-value"'))
+
+    assert payload == {
+        "error_type": "RuntimeError",
+        "error_message": "request failed with api_key=[REDACTED]",
+    }

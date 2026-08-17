@@ -17,6 +17,7 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 
 from framework.context.tool_context import clear_context, current_tenant_id
+from framework.llm.litellm_service import _BudgetReservationBundle
 from framework.llm.utils import extract_provider
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -167,6 +168,43 @@ class TestResolveLiteLLMCredentials:
         svc = TenantLLMService()
         svc.secrets_manager = MagicMock()
         return svc
+
+    async def test_platform_openai_without_managed_secret_defers_to_litellm_environment(self, service):
+        service._tenant_uses_custom_keys = AsyncMock(return_value=False)
+        service.secrets_manager.get_api_key = AsyncMock(return_value=None)
+
+        resolved = await service.resolve_litellm_credentials("tenant-a", "openai/gpt-5.4-mini")
+
+        assert resolved.params == {}
+
+    async def test_platform_openai_managed_secret_is_explicit_litellm_key(self, service):
+        service._tenant_uses_custom_keys = AsyncMock(return_value=False)
+        service.secrets_manager.get_api_key = AsyncMock(return_value="sk-managed-platform")
+
+        resolved = await service.resolve_litellm_credentials("tenant-a", "openai/gpt-5.4-mini")
+
+        assert resolved.params == {"api_key": "sk-managed-platform"}
+
+    async def test_platform_openrouter_uses_canonical_key_and_request_metadata(self, service, monkeypatch):
+        service._tenant_uses_custom_keys = AsyncMock(return_value=False)
+        service.secrets_manager.get_api_key = AsyncMock(return_value="sk-managed-openrouter")
+        monkeypatch.setenv("OPENROUTER_API_BASE", "https://openrouter.example/api/v1")
+        monkeypatch.setenv("OR_SITE_URL", "https://agentflow.example")
+        monkeypatch.setenv("OR_APP_NAME", "AgentFlow")
+
+        resolved = await service.resolve_litellm_credentials(
+            "tenant-a",
+            "openrouter/openai/gpt-oss-safeguard-20b",
+        )
+
+        assert resolved.params == {
+            "api_key": "sk-managed-openrouter",
+            "base_url": "https://openrouter.example/api/v1",
+            "extra_headers": {
+                "HTTP-Referer": "https://agentflow.example",
+                "X-OpenRouter-Title": "AgentFlow",
+            },
+        }
 
     async def test_bedrock_byo_api_key_auth_returns_region_and_api_key(self, service):
         from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_API_KEY, BedrockCredentialPayload
@@ -480,7 +518,6 @@ class TestKeyCaching:
         """save_tenant_key pops the cached entry for (tenant_id, provider)."""
         # Pre-populate the cache
         service._key_cache[("t1", "openai")] = ("sk-old", time.monotonic() + 999)
-        service._custom_keys_cache["t1"] = (True, time.monotonic() + 999)
 
         # Build an async context manager that yields mock_session
         mock_session = MagicMock()
@@ -500,13 +537,20 @@ class TestKeyCaching:
 
         service._get_encryption = MagicMock()
         service._get_encryption.return_value.encrypt.return_value = "encrypted-value"
+        service._lock_model_policy_state_in_session = AsyncMock(
+            return_value=SimpleNamespace(
+                mode="platform",
+                disabled_providers=frozenset(),
+                enabled_models=frozenset(),
+                disabled_models=frozenset(),
+            )
+        )
 
         with patch("framework.services.tenant_llm_service.get_database", AsyncMock(return_value=mock_db)):
             await service.save_tenant_key("t1", "openai", "sk-new", "user-1")
 
-        # Both caches should be invalidated
+        # The decrypted key cache should be invalidated.
         assert ("t1", "openai") not in service._key_cache
-        assert "t1" not in service._custom_keys_cache
 
     async def test_save_tenant_key_integrity_retry_uses_byo_policy_gate(self, service):
         """Concurrent insert recovery must not bypass BYO readiness validation."""
@@ -527,7 +571,14 @@ class TestKeyCaching:
         mock_db.async_session_factory.return_value = ctx
         service._get_encryption = MagicMock()
         service._get_encryption.return_value.encrypt.return_value = "encrypted-value"
-        service.get_llm_key_mode = AsyncMock(return_value="platform")
+        service._lock_model_policy_state_in_session = AsyncMock(
+            return_value=SimpleNamespace(
+                mode="platform",
+                disabled_providers=frozenset(),
+                enabled_models=frozenset(),
+                disabled_models=frozenset(),
+            )
+        )
         service._apply_byo_mode_if_policy_ready_in_session = AsyncMock()
         service._set_tenant_uses_custom_keys_in_session = AsyncMock()
 
@@ -535,12 +586,12 @@ class TestKeyCaching:
             await service.save_tenant_key("t1", "openai", "sk-new", "user-1")
 
         assert service._apply_byo_mode_if_policy_ready_in_session.await_count == 2
+        assert service._lock_model_policy_state_in_session.await_count == 2
         service._set_tenant_uses_custom_keys_in_session.assert_not_awaited()
 
     async def test_delete_tenant_key_invalidates_cache(self, service):
         """delete_tenant_key pops cached entries for the deleted config's tenant+provider."""
         service._key_cache[("t1", "openai")] = ("sk-cached", time.monotonic() + 999)
-        service._custom_keys_cache["t1"] = (True, time.monotonic() + 999)
 
         mock_config = MagicMock()
         mock_config.provider = "openai"
@@ -556,13 +607,21 @@ class TestKeyCaching:
         ctx.__aenter__ = AsyncMock(return_value=mock_session)
         ctx.__aexit__ = AsyncMock(return_value=False)
         mock_db.async_session_factory.return_value = ctx
+        service._lock_model_policy_state_in_session = AsyncMock(
+            return_value=SimpleNamespace(
+                mode="platform",
+                disabled_providers=frozenset(),
+                enabled_models=frozenset(),
+                disabled_models=frozenset(),
+            )
+        )
 
         with patch("framework.services.tenant_llm_service.get_database", AsyncMock(return_value=mock_db)):
             deleted = await service.delete_tenant_key("t1", "cfg-uuid", "user-1")
 
         assert deleted is True
+        service._lock_model_policy_state_in_session.assert_awaited_once_with(mock_session)
         assert ("t1", "openai") not in service._key_cache
-        assert "t1" not in service._custom_keys_cache
 
     async def test_none_result_is_cached(self, service):
         """Unconfigured providers (None) are also cached to avoid repeated DB hits."""
@@ -877,7 +936,7 @@ class TestRerankerErrorPropagation:
         with (
             patch(
                 "framework.knowledge.rerankers.litellm_reranker.check_and_reserve_tenant_capacity",
-                new_callable=AsyncMock,
+                new=AsyncMock(return_value=_BudgetReservationBundle()),
             ),
             patch(
                 "framework.knowledge.rerankers.litellm_reranker.resolve_tenant_api_key",
@@ -889,8 +948,6 @@ class TestRerankerErrorPropagation:
                 new_callable=AsyncMock,
                 side_effect=_pass_through_resolved_model,
             ),
-            patch("framework.knowledge.rerankers.litellm_reranker.resolve_usage_user_id", return_value="user-a"),
-            patch("framework.knowledge.rerankers.litellm_reranker.release_budget_reservation", new_callable=AsyncMock),
             pytest.raises(RuntimeError, match="No key for provider"),
         ):
             await reranker.rerank("query", docs)
@@ -908,7 +965,7 @@ class TestRerankerErrorPropagation:
         with (
             patch(
                 "framework.knowledge.rerankers.litellm_reranker.check_and_reserve_tenant_capacity",
-                new_callable=AsyncMock,
+                new=AsyncMock(return_value=_BudgetReservationBundle()),
             ),
             patch(
                 "framework.knowledge.rerankers.litellm_reranker.resolve_tenant_api_key",
@@ -921,8 +978,6 @@ class TestRerankerErrorPropagation:
                 side_effect=_pass_through_resolved_model,
             ),
             patch("litellm.arerank", new_callable=AsyncMock, side_effect=ConnectionError("network error")),
-            patch("framework.knowledge.rerankers.litellm_reranker.resolve_usage_user_id", return_value="user-a"),
-            patch("framework.knowledge.rerankers.litellm_reranker.release_budget_reservation", new_callable=AsyncMock),
             patch.object(reranker_module.logger, "warning", log_warning),
             pytest.raises(ConnectionError),
         ):
@@ -1139,48 +1194,3 @@ class TestSingleton:
             assert first is second
         finally:
             mod.get_tenant_llm_service.cache_clear()
-
-
-# ============================================================================
-# I. _tenant_uses_custom_keys caching
-# ============================================================================
-
-
-class TestCustomKeysFlagCaching:
-    """Verify _tenant_uses_custom_keys caches results per tenant."""
-
-    @pytest.fixture
-    def service(self):
-        from framework.services.tenant_llm_service import TenantLLMService
-
-        return TenantLLMService()
-
-    async def test_cached_result_avoids_db_call(self, service):
-        """Pre-populated cache hit prevents any DB interaction."""
-        service._custom_keys_cache["t1"] = (True, time.monotonic() + 999)
-
-        # No DB mock needed -- if it tried to access DB it would fail
-        result = await service._tenant_uses_custom_keys("t1")
-        assert result is True
-
-    async def test_expired_cache_triggers_db_call(self, service):
-        """Expired cache causes a fresh DB lookup."""
-        service._custom_keys_cache["t1"] = (True, time.monotonic() - 1)
-
-        mock_session = MagicMock()
-        mock_result = MagicMock()
-        mock_result.scalar_one_or_none.return_value = None  # No BYOK configs
-        mock_session.execute = AsyncMock(return_value=mock_result)
-
-        mock_db = MagicMock()
-        ctx = MagicMock()
-        ctx.__aenter__ = AsyncMock(return_value=mock_session)
-        ctx.__aexit__ = AsyncMock(return_value=False)
-        mock_db.async_session_factory.return_value = ctx
-
-        with patch("framework.services.tenant_llm_service.get_database", AsyncMock(return_value=mock_db)):
-            result = await service._tenant_uses_custom_keys("t1")
-
-        assert result is False
-        # Cache should be refreshed
-        assert service._custom_keys_cache["t1"][0] is False

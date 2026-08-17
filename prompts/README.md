@@ -12,8 +12,8 @@ block, and assembles them into the agent's system + per-turn messages.
    - Dynamic: `prompts/dynamic/<your_block_name>/`
    - Copy `prompts/static/_template/` or `prompts/dynamic/_template/` to start.
 3. **Write the block:**
-   - Static — `PROMPT.md`: YAML frontmatter (`agents`, `category`, `description`)
-     followed by the body the LLM should see.
+   - Static — `PROMPT.md`: YAML frontmatter (`category`, `description`, and
+     optional exact `agents`) followed by the body the LLM should see.
    - Dynamic — `PROMPT.py`: an async `render()` decorated with
      `@prompt_block(...)` that returns a `str` (or raises `PromptBlockEmpty`).
 4. **Restart the server** so discovery picks up the new folder. The block
@@ -37,7 +37,7 @@ prompts/
   static/
     10-soul/PROMPT.md           # numbered: agent prompt-render order
     20-role/PROMPT.md
-    25-sub_agent_context/PROMPT.md
+    40-communication/PROMPT.md
     ...
     99-ui_core/PROMPT.md
     _template/PROMPT.md         # copy-starter, skipped by discovery
@@ -58,7 +58,7 @@ copy-starters live alongside real blocks without registering.
 | Parameter | Type | Default | What it controls |
 |---|---|---|---|
 | `name` | `str \| None` | folder name | Canonical identifier; XML wrap tag. |
-| `agents` | `list[str] \| None` | `None` (all) | Which agents this block targets. List form only. |
+| `agents` | `list[str] \| None` | `None` (all) | Exact agent names this block targets. List form only; omit for all agents. |
 | `ttl` | `int \| None` | 300 | Per-block cache lifetime, seconds. |
 | `category` | `"core" \| "capabilities" \| "context"` | `"context"` | Surface bucket in the prompt-config UI. |
 | `order` | `int \| None` | folder prefix | Render position. Smaller = earlier. |
@@ -70,12 +70,19 @@ copy-starters live alongside real blocks without registering.
 | `no_cache` | `bool` | `False` | Bypass the per-block cache entirely. Mutually exclusive with `scope_key`. |
 | `scope_key` | `() -> str` | `None` | Cache key suffix for blocks whose output varies with a request-scoped contextvar. |
 | `configurable` | `bool` | `False` | Surface in the prompt-config UI so admins can toggle per agent. |
+| `cache_scope` | `"user" \| "tenant"` | `"user"` | Whether cached output is user-specific or shared for the tenant. |
+| `agent_cache_scope` | `"agent" \| "shared"` | `"agent"` | Whether cached output is agent-specific or shared across agents. |
 
 `message`, `mode`, and `scope` move together — set `scope` and the other two
 auto-derive sensibly. Override only when you need a non-default combination.
 
 `static_block(name, content, *, agents=..., category=..., order=..., description=...)`
 takes the same `agents`, `category`, `order`, `description` parameters.
+
+Do not pass `agents=[]`; it is rejected because it reads as "no agents." Omit
+`agents` for all-agent blocks. Use an explicit list only for blocks that are
+intentionally scoped to exact agent names. Do not copy the full current roster
+to mean "all agents"; that creates drift when the roster changes.
 
 ## Numeric prefix rubric (static blocks)
 
@@ -85,73 +92,15 @@ value automatically. Use these bands so authors don't guess:
 
 | Range | Purpose | Examples |
 |---|---|---|
-| `10-29` | Identity | `10-soul`, `20-role`, `25-sub_agent_context` |
+| `10-29` | Identity | `10-soul`, `20-role` |
 | `30-49` | Behaviour | `30-constitution`, `40-communication` |
-| `50-69` | Task framing | `50-instructions`, `60-answer_format` |
+| `50-69` | Task framing | `50-execution_protocol`, `60-answer_format` |
 | `70-89` | Output guidance | `70-tool_guidance`, `75-action_guidance`, `80-cached_results`, `85-mentions`, `87-citations` |
 | `90-99` | Chrome | `90-error_handling`, `99-ui_core` |
 
 Pick a number inside the band that matches the block's purpose. Adjacent
 numbers (e.g. `26-`, `27-`) are fine; the only constraint is uniqueness within
 a subtree.
-
-## Pipeline helper for fetch+render blocks
-
-Most dynamic blocks share the same shape: fetch one or more values in
-parallel, skip the block when there's nothing to say, render a small
-template, and degrade gracefully when a dependency fails. The
-`framework.prompts.data` package collapses that pattern into a single
-declarative call.
-
-When to use it:
-
-- **Use `pipeline()`** when the block fetches data (GraphQL, computation,
-  multiple sources) and renders a body.
-- **Stay with plain `@prompt_block`** for context plucks, constant strings,
-  or anything that doesn't need parallel fetch + degrade-on-failure.
-
-Four building blocks:
-
-- `pipeline(sources, *, skip_when, render, on_failure, wrap, block_name)` —
-  runs sources via `asyncio.gather`, applies `skip_when`, renders the body
-  with Jinja2 (string template) or a callable, auto-wraps with the block's
-  XML tag, and raises `SkipPromptBlockCache` on partial failure.
-- `gql(query, *, operation_name, variables, path, tool_name)` — GraphQL
-  Source with dotted-path extraction. Missing paths raise `KeyError` (no
-  silent defaults).
-- `compute(fn)` — wraps a sync or async zero-arg callable as a Source.
-- `Source` — type alias for `Awaitable[Any]`. Anything awaitable is a Source.
-
-Example, from `prompts/dynamic/tasks_overview/PROMPT.py`. The hand-rolled
-form of the same block needs a per-source helper, an `asyncio.gather`
-call, two `BaseException` checks, two `logger.warning` calls, and manual
-`lines.append` + `SkipPromptBlockCache` plumbing. Routed through the
-pipeline:
-
-```python
-return await pipeline(
-    sources={
-        "outstanding": gql(_TASKS_COUNT_QUERY, operation_name="TasksQuery",
-                           variables=..., path="tasks.pagination.total"),
-        "overdue":     gql(_TASKS_COUNT_QUERY, operation_name="TasksQuery",
-                           variables=..., path="tasks.pagination.total"),
-    },
-    skip_when=lambda d: not d.outstanding,
-    render="""\
-  outstanding: {{ outstanding }}
-{%- if overdue %}
-  overdue: {{ overdue }}
-{%- endif %}""",
-)
-```
-
-`on_failure` defaults to `"degrade"` (recommended): replace failed values
-with `None`, render, raise `SkipPromptBlockCache` so the body is used this
-turn but not cached. Override to `"raise"` when you want the block to fail
-loud, or `"skip"` when partial data should omit the block entirely.
-
-See `prompts/dynamic/_template_pipeline/PROMPT.py` for a copy-ready
-exemplar.
 
 ## Empty state
 
@@ -205,6 +154,10 @@ These checks run at server startup, before any tenant work begins:
 - **Name collision** — two blocks registering under the same name from
   different source files raise. Re-imports of the same file are idempotent.
 - **Single-string `agents=`** — both `@prompt_block` and `static_block` reject
-  the legacy single-string form. Use `agents=["MainAgent"]`, not
+  single-string targets. Use `agents=["MainAgent"]`, not
   `agents="MainAgent"`. YAML frontmatter likewise requires a list:
   `agents: [MainAgent]` or `agents:\n  - MainAgent`.
+- **Unsupported agent aliases** — `root_agent`, `all_sub_agents`, and `all_agents`
+  are rejected. Omit `agents` for all agents or list exact agent names.
+- **Empty `agents=[]`** — prompt blocks reject empty lists. Omit `agents` for
+  all-agent targeting, or list the exact agent names that should receive the block.

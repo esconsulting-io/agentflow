@@ -21,12 +21,18 @@ transition and per-event mutations.
 ``/artifacts/schemas`` endpoint emits for frontend consumption. It can also
 declare ``triggers_follow_up=True`` when recording the event should cause the
 backend to start a follow-up agent message.
+
+``ToolAction`` declares the exact tools an authenticated app-owned backend
+action may execute after the user reviews and confirms the artifact. This is
+the code-owned authority boundary for bypassing a second tool approval prompt;
+it is independent of any agent's assigned tool catalog.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from pydantic import BaseModel
@@ -66,6 +72,126 @@ class EventAction:
     triggers_follow_up: bool = False
 
 
+@dataclass(frozen=True)
+class ContentEditAction:
+    """Action derived from a row-locked before/after content comparison.
+
+    The summarizer returns a concise replay string, or ``None`` when the
+    change is not meaningful enough to promote into the conversation.
+    """
+
+    summarizer: Callable[[dict[str, Any], dict[str, Any]], str | None]
+    action_name: str = "user_edited"
+
+
+@dataclass(frozen=True)
+class ToolAction:
+    """Tools and lifecycle states owned by one reviewed backend action.
+
+    ``tool_names`` is the complete allowlist for the action. The backend may
+    choose one or more of these tools while executing the action, but no
+    undeclared tool can inherit the artifact-review approval.
+
+    The state names are semantic roots. Their timestamp and audit companions
+    are derived consistently by the framework:
+
+    - ``<completed_state>_at``
+    - ``<in_progress_state>_at``
+    - ``<action_name>_failed_at``
+    - ``<action_name>_outcome_unknown``
+    - ``<action_name>_outcome_unknown_at``
+    - ``<completed_state>_content_hash``
+    - ``<completed_state>_tool_name``
+    - ``<completed_state>_approval_source``
+    """
+
+    tool_names: tuple[str, ...]
+    completed_state: str
+    in_progress_state: str
+    discarded_state: str | None = "discarded"
+    lease_timeout_seconds: int = 900
+
+
+@dataclass(frozen=True, slots=True)
+class ArtifactToolActionConfig:
+    """Validated, artifact-qualified execution contract for a ``ToolAction``."""
+
+    artifact_type: str
+    action_name: str
+    tool_names: tuple[str, ...]
+    completed_state: str
+    in_progress_state: str
+    discarded_state: str | None = "discarded"
+    lease_timeout_seconds: int = 900
+
+    @property
+    def completed_at_state(self) -> str:
+        return f"{self.completed_state}_at"
+
+    @property
+    def in_progress_at_state(self) -> str:
+        return f"{self.in_progress_state}_at"
+
+    @property
+    def failed_at_state(self) -> str:
+        return f"{self.action_name}_failed_at"
+
+    @property
+    def outcome_unknown_state(self) -> str:
+        return f"{self.action_name}_outcome_unknown"
+
+    @property
+    def outcome_unknown_at_state(self) -> str:
+        return f"{self.outcome_unknown_state}_at"
+
+    @property
+    def content_hash_state(self) -> str:
+        return f"{self.completed_state}_content_hash"
+
+    @property
+    def tool_name_state(self) -> str:
+        return f"{self.completed_state}_tool_name"
+
+    @property
+    def approval_source_state(self) -> str:
+        return f"{self.completed_state}_approval_source"
+
+    @property
+    def discarded_at_state(self) -> str | None:
+        return f"{self.discarded_state}_at" if self.discarded_state is not None else None
+
+    @property
+    def managed_state_fields(self) -> tuple[tuple[str, str], ...]:
+        fields = [
+            ("completed_state", self.completed_state),
+            ("completed_at_state", self.completed_at_state),
+            ("in_progress_state", self.in_progress_state),
+            ("in_progress_at_state", self.in_progress_at_state),
+            ("failed_at_state", self.failed_at_state),
+            ("outcome_unknown_state", self.outcome_unknown_state),
+            ("outcome_unknown_at_state", self.outcome_unknown_at_state),
+            ("content_hash_state", self.content_hash_state),
+            ("tool_name_state", self.tool_name_state),
+            ("approval_source_state", self.approval_source_state),
+        ]
+        if self.discarded_state is not None:
+            fields.append(("discarded_state", self.discarded_state))
+        if self.discarded_at_state is not None:
+            fields.append(("discarded_at_state", self.discarded_at_state))
+        return tuple(fields)
+
+    @property
+    def managed_state_keys(self) -> frozenset[str]:
+        return frozenset(state_key for _field_name, state_key in self.managed_state_fields)
+
+
 ActionSpec = StateAction | EventAction
 
-__all__ = ["ActionSpec", "EventAction", "StateAction"]
+__all__ = [
+    "ActionSpec",
+    "ArtifactToolActionConfig",
+    "ContentEditAction",
+    "EventAction",
+    "StateAction",
+    "ToolAction",
+]

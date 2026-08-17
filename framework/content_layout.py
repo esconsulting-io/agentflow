@@ -1,9 +1,4 @@
-"""
-Shared helpers for the filesystem content layout used by prompts and skills.
-Keeps the ``N-<name>`` folder-prefix parser and the ``agents`` input
-normalizer in one place so every content discovery path agrees on the same
-rules.
-"""
+"""Shared helpers for filesystem content layout and exact agent-name lists."""
 
 from __future__ import annotations
 
@@ -26,39 +21,46 @@ def split_order_prefix(folder_name: str) -> tuple[str, int | None]:
     return match.group(2), int(match.group(1))
 
 
-def normalize_agents(agent: str | list[str] | None) -> list[str]:
-    """Normalize ``agent=`` / ``agents:`` input to a clean list of names.
+def validate_agent_names(
+    agent: str | list[str] | None,
+    *,
+    field_name: str = "agents",
+    allow_single: bool = False,
+) -> list[str]:
+    """Validate an exact agent-name list.
 
-    Accepts ``None``, an empty string, a single agent name, or a list of
-    names. Whitespace is stripped; empty strings are dropped; duplicates
-    collapse to the first occurrence. Any other type, including non-string
-    list elements, raises ``TypeError`` so YAML-frontmatter typos fail loudly
-    at parse time rather than producing a silently-empty list.
-
-    Prompt registrations (``@prompt_block``, ``static_block``) reject the
-    single-string form at their API boundary; this helper still accepts it
-    for ``@tool`` / ``@artifact`` callsites that pre-date the list-only
-    convention.
-
-    Single normalization used by ``@prompt_block``, ``@artifact``,
-    ``static_block``, ``@tool``, and YAML-frontmatter discovery — one
-    function prevents subtle divergence in what each registration accepts.
+    ``None`` means "not scoped." Callers with an intentionally singular API may
+    opt into accepting one exact string via ``allow_single``.
     """
-    if agent is None or agent == "":
+    if agent is None:
         return []
     if isinstance(agent, str):
-        name = agent.strip()
-        return [name] if name else []
+        if not allow_single:
+            raise TypeError(f"{field_name} must be list[str] | None; got str")
+        _validate_agent_name(agent, field_name=f"{field_name}")
+        return [agent]
     if isinstance(agent, list):
-        names: list[str] = []
+        validated: list[str] = []
+        seen: set[str] = set()
         for index, item in enumerate(agent):
             if not isinstance(item, str):
-                raise TypeError(f"agent list entries must be strings; item {index} has type {type(item).__name__}")
-            name = item.strip()
-            if name:
-                names.append(name)
-        return list(dict.fromkeys(names))
-    raise TypeError(f"agent must be str | list[str] | None, got {type(agent).__name__}")
+                raise TypeError(
+                    f"{field_name} list entries must be strings; item {index} has type {type(item).__name__}"
+                )
+            _validate_agent_name(item, field_name=f"{field_name}[{index}]")
+            if item in seen:
+                raise ValueError(f"{field_name} contains duplicate agent name {item!r}")
+            seen.add(item)
+            validated.append(item)
+        return validated
+    raise TypeError(f"{field_name} must be str | list[str] | None, got {type(agent).__name__}")
 
 
-__all__ = ["normalize_agents", "split_order_prefix"]
+def _validate_agent_name(agent_name: str, *, field_name: str) -> None:
+    if not agent_name:
+        raise ValueError(f"{field_name} cannot be blank")
+    if agent_name != agent_name.strip():
+        raise ValueError(f"{field_name} cannot contain leading or trailing whitespace")
+
+
+__all__ = ["split_order_prefix", "validate_agent_names"]

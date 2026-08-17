@@ -1,143 +1,113 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
 
-from config.settings import MAIN_AGENT_NAME
+from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
-from framework.context.tool_context import clear_context, set_personalization
-from framework.execution.runtime_context import RuntimeContext
-from framework.personalization import extract_personalization, normalize_personalization_update
-from framework.prompts.block_registry import prompt_block_registry
-from prompts.dynamic.personalization.PROMPT import render
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.personalization import (
+    extract_personalization,
+    normalize_personalization_update,
+    validate_personalization_update,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
-def test_personalization_normalizer_preserves_canonical_prompt_preferences():
-    normalized = normalize_personalization_update(
+def test_personalization_normalizer_strips_about_user():
+    normalized = normalize_personalization_update({"aboutUser": " CSM leader "})
+
+    assert normalized == {"aboutUser": "CSM leader"}
+
+
+def test_personalization_update_rejects_agent_owned_response_shaping_keys():
+    """Voice / style / verbosity / custom instructions are agent-owned; the
+    user-settings PATCH rejects them loudly instead of silently dropping."""
+    for removed_key in ("voice", "style", "verbosity", "customInstructions"):
+        with pytest.raises(ValueError, match="configured per agent"):
+            validate_personalization_update({removed_key: "anything"})
+
+
+def test_extract_personalization_returns_identity_context_only():
+    personalization = extract_personalization({"personalization": {"aboutUser": "CSM leader"}})
+
+    assert personalization == {"aboutUser": "CSM leader", "nickname": "", "role": "", "location": ""}
+    assert extract_personalization({}) is None
+
+
+def test_personalization_profile_fields_round_trip():
+    """The structured profile fields are accepted and surfaced by extraction."""
+    validated = validate_personalization_update({"nickname": "Jay", "role": "Head of Sales", "location": "Austin, TX"})
+    assert validated == {"nickname": "Jay", "role": "Head of Sales", "location": "Austin, TX"}
+
+    extracted = extract_personalization(
         {
-            "voice": "friendly",
-            "style": "step-by-step",
-            "verbosity": "low",
-            "customInstructions": " Keep it practical. ",
-            "aboutUser": " CSM leader ",
+            "personalization": {
+                "aboutUser": "CSM leader",
+                "nickname": "Jay",
+                "role": "Head of Sales",
+                "location": "Austin",
+            }
         }
     )
-
-    assert normalized == {
-        "voice": "friendly",
-        "style": "step-by-step",
-        "verbosity": "low",
-        "customInstructions": "Keep it practical.",
-        "aboutUser": "CSM leader",
-    }
+    assert extracted == {"aboutUser": "CSM leader", "nickname": "Jay", "role": "Head of Sales", "location": "Austin"}
 
 
-def test_extract_personalization_returns_prompt_ready_defaults():
-    personalization = extract_personalization({"personalization": {"voice": "friendly"}})
-
-    assert personalization == {
-        "voice": "friendly",
-        "style": "default",
-        "verbosity": "medium",
-        "customInstructions": "",
-        "aboutUser": "",
-    }
+def test_personalization_update_rejects_unknown_key():
+    with pytest.raises(ValueError, match="Unsupported personalization setting"):
+        validate_personalization_update({"pronouns": "they/them"})
 
 
-@pytest.mark.asyncio
-async def test_personalization_prompt_renders_main_agent_voice_and_style():
-    clear_context()
-    set_personalization(
-        {
-            "voice": "friendly",
-            "style": "bullet-pointed",
-            "verbosity": "low",
-            "customInstructions": "Use examples only when they help.",
-            "aboutUser": "CSM leader",
-        }
+def test_personalization_update_rejects_non_string_profile_field():
+    with pytest.raises(ValueError, match="settings.personalization.role must be a string"):
+        validate_personalization_update({"role": 42})
+
+
+@pytest.mark.parametrize("field", ["nickname", "role", "location"])
+def test_personalization_update_rejects_surrounding_whitespace(field: str):
+    with pytest.raises(ValueError, match="must not have surrounding whitespace"):
+        validate_personalization_update({field: " value "})
+
+
+def test_root_agent_renders_its_own_response_defaults():
+    """Response shaping is agent-owned for every agent, not just sub-agents:
+    a root agent's configured voice/style/verbosity render from its config."""
+    agent = Agent(
+        name="RootDefaultsAgent",
+        voice="candid",
+        style="narrative",
+        verbosity="high",
     )
 
-    try:
-        content = await render()
-    finally:
-        clear_context()
+    content = agent._build_system_messages(
+        request_context=RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
+    )[0]["content"]
 
-    registration = prompt_block_registry.get_block("personalization")
-    assert registration is not None
-    assert registration.agents == [MAIN_AGENT_NAME]
-    assert "Voice: Friendly - Warm, approachable, and encouraging." in content
-    assert "Style: Bullet-Pointed - Prefer clear bullet lists and scannable structure." in content
-    assert "Verbosity: Low - Keep responses brief and direct." in content
-    assert "About user:" in content
-    assert "CSM leader" in content
-    assert "Use examples only when they help." in content
-
-
-def test_personalization_prompt_cache_scope_changes_with_preferences():
-    registration = prompt_block_registry.get_block("personalization")
-    assert registration is not None
-    assert registration.scope_key is not None
-
-    clear_context()
-    try:
-        set_personalization({"voice": "friendly", "style": "balanced", "verbosity": "medium"})
-        first_key = registration.scope_key()
-        set_personalization({"voice": "friendly", "style": "balanced", "verbosity": "high"})
-        second_key = registration.scope_key()
-    finally:
-        clear_context()
-
-    assert first_key
-    assert second_key
-    assert first_key != second_key
-
-
-def test_main_agent_personalization_aligns_provider_verbosity():
-    from app.endpoints.execution import _apply_main_agent_personalization
-
-    request = SimpleNamespace(verbosity=None)
-    personalization = {"voice": "default", "style": "default", "verbosity": "high"}
-
-    aligned = _apply_main_agent_personalization(request, personalization)
-
-    assert request.verbosity == "high"
-    assert aligned == personalization
-
-    request = SimpleNamespace(verbosity="low")
-    aligned = _apply_main_agent_personalization(request, personalization)
-
-    assert request.verbosity == "low"
-    assert aligned == {**personalization, "verbosity": "low"}
-
-    request = SimpleNamespace(voice="friendly", style="step-by-step", verbosity=None)
-    aligned = _apply_main_agent_personalization(request, None)
-
-    assert request.verbosity is None
-    assert aligned == {"voice": "friendly", "style": "step-by-step"}
+    assert "Voice: Candid - Plainspoken, direct, and honest." in content
+    assert "Style: Narrative - Use smooth prose paragraphs rather than lists." in content
+    assert "Verbosity: High - Provide thorough detail, nuance, and examples when helpful." in content
 
 
 def test_sub_agent_uses_configured_response_defaults_and_call_overrides():
     sub_agent = SubAgent(
         name="StyleSubAgent",
-        system_prompt="Base sub-agent prompt",
         voice="friendly",
         style="balanced",
         verbosity="low",
     )
 
-    content = sub_agent._build_system_messages(request_context=RuntimeContext())[0]["content"]
+    content = sub_agent._build_system_messages(
+        request_context=RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
+    )[0]["content"]
 
-    assert "Base sub-agent prompt" in content
     assert "Voice: Friendly - Warm, approachable, and encouraging." in content
     assert "Style: Balanced - Use a natural mix of short prose and scannable lists." in content
     assert "Verbosity: Low - Keep responses brief and direct." in content
 
     overridden = sub_agent._build_system_messages(
         request_context=RuntimeContext(
-            agent_response_preferences={"voice": "candid", "style": "step-by-step", "verbosity": "high"}
+            agent_invocation_mode=AgentInvocationMode.DIRECT,
+            agent_response_preferences={"voice": "candid", "style": "step-by-step", "verbosity": "high"},
         )
     )[0]["content"]
 

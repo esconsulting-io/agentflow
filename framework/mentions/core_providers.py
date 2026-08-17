@@ -1,0 +1,240 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+
+from fastapi import HTTPException
+
+from framework.attachments import get_attachment_metadata, search_attachment_files
+from framework.context.tool_context import get_is_tenant_admin, get_tenant_context
+from framework.database.connection import get_database
+from framework.knowledge_bases.registry import list_knowledge_bases
+from framework.mentions.models import (
+    MentionDefinition,
+    MentionHydrationResult,
+    MentionOption,
+    MentionSearchContext,
+)
+from framework.mentions.providers import MentionSearchProvider
+from framework.services.access_control_service import require_conversation_access
+
+
+def _exact_id(value: Any) -> str | None:
+    if not isinstance(value, str) or not value:
+        return None
+    return value if value == value.strip() else None
+
+
+def _text(value: Any) -> str:
+    return str(value).strip() if value not in (None, "") else ""
+
+
+def _join_parts(*parts: Any) -> str | None:
+    rendered = [_text(part) for part in parts]
+    joined = " | ".join(part for part in rendered if part)
+    return joined or None
+
+
+def _ref_metadata(definition: MentionDefinition, **metadata: Any) -> dict[str, Any]:
+    return {
+        "ref_system": definition.ref_config.get("system"),
+        "ref_type": definition.ref_config.get("type"),
+        "mention_type_key": definition.key,
+        **{key: value for key, value in metadata.items() if value not in (None, "", [])},
+    }
+
+
+class _DeveloperOwnedMentionProvider(MentionSearchProvider):
+    generic_hydration_available = False
+    custom_config_available = False
+
+
+class KnowledgeBaseMentionProvider(_DeveloperOwnedMentionProvider):
+    key = "knowledge_base"
+    label = "Knowledge bases"
+    description = "Search AgentFlow knowledge bases visible to the current agent and caller."
+
+    async def hydrate(
+        self,
+        definition: MentionDefinition,
+        *,
+        ref_id: str,
+        ref: dict[str, Any] | None = None,
+    ) -> MentionHydrationResult | None:
+        _ = (definition, ref)
+        db = await get_database()
+        knowledge_bases = await list_knowledge_bases(
+            db=db,
+            agent_id=None,
+            user_id=None,
+            include_private=get_is_tenant_admin(),
+            enforce_read_policy=True,
+        )
+        match = next((kb for kb in knowledge_bases if kb.id == ref_id), None)
+        return MentionHydrationResult(id=ref_id, name=match.name) if match else None
+
+    async def search(
+        self,
+        definition: MentionDefinition,
+        *,
+        query: str,
+        limit: int = 10,
+        context: MentionSearchContext | None = None,
+    ) -> list[MentionOption]:
+        current_user = context.current_user if context else None
+        user_id = _exact_id(getattr(current_user, "user_id", None))
+        if user_id is None:
+            return []
+
+        db = await get_database()
+        knowledge_bases = await list_knowledge_bases(
+            db=db,
+            agent_id=context.agent_id if context else None,
+            user_id=user_id,
+            include_private=get_is_tenant_admin(),
+            enforce_read_policy=True,
+        )
+        normalized_query = query.casefold().strip()
+        results: list[MentionOption] = []
+        for kb in knowledge_bases:
+            haystack = f"{kb.name} {kb.description or ''}".casefold()
+            if normalized_query and normalized_query not in haystack:
+                continue
+            results.append(
+                MentionOption(
+                    id=kb.id,
+                    name=kb.name,
+                    subtitle=kb.description,
+                    icon=definition.icon,
+                    icon_color=definition.icon_color,
+                    metadata=_ref_metadata(definition, description=kb.description),
+                )
+            )
+            if len(results) >= limit:
+                break
+        return results
+
+
+class FileMentionProvider(_DeveloperOwnedMentionProvider):
+    key = "file"
+    label = "Files"
+    description = "Search uploaded files visible to the current caller."
+
+    async def search(
+        self,
+        definition: MentionDefinition,
+        *,
+        query: str,
+        limit: int = 10,
+        context: MentionSearchContext | None = None,
+    ) -> list[MentionOption]:
+        current_user = context.current_user if context else None
+        tenant = _exact_id(getattr(current_user, "tenant_name", None))
+        if current_user is None or tenant is None:
+            return []
+
+        search_limit = min(max(limit * 4, limit), 200)
+        attachments = await search_attachment_files(
+            query=query.strip(),
+            agent_id=(context.agent_id if context else "") or "",
+            limit=search_limit,
+            tenant=tenant,
+        )
+        visible_attachments = await self._filter_visible_attachments(attachments, current_user)
+
+        options: list[MentionOption] = []
+        for attachment in visible_attachments:
+            file_id = _exact_id(attachment.get("file_id"))
+            name = _text(attachment.get("original_name"))
+            if file_id is None or not name:
+                continue
+            options.append(
+                MentionOption(
+                    id=file_id,
+                    name=name,
+                    subtitle=_join_parts(attachment.get("summary"), attachment.get("file_type")),
+                    icon=definition.icon,
+                    icon_color=definition.icon_color,
+                    metadata=_ref_metadata(
+                        definition,
+                        file_type=attachment.get("file_type"),
+                        file_size=attachment.get("file_size"),
+                        conversation_id=attachment.get("conversation_id"),
+                        uploaded_at=attachment.get("uploaded_at"),
+                        estimated_tokens=attachment.get("estimated_tokens"),
+                    ),
+                )
+            )
+            if len(options) >= limit:
+                break
+        return options
+
+    async def hydrate(
+        self,
+        definition: MentionDefinition,
+        *,
+        ref_id: str,
+        ref: dict[str, Any] | None = None,
+    ) -> MentionHydrationResult | None:
+        """Resolve a file id to the name it has now.
+
+        Visibility is re-checked here rather than trusted from whenever the
+        mention was written: a file the caller can no longer open must read as
+        gone, not render its name back to them.
+        """
+        _ = ref
+        tenant_id, user_id = get_tenant_context()
+        attachment = await get_attachment_metadata(ref_id, tenant=tenant_id)
+        if attachment is None:
+            return None
+
+        visible = await self._filter_visible_attachments([attachment], SimpleNamespace(user_id=user_id))
+        if not visible:
+            return None
+
+        name = _text(attachment.get("original_name"))
+        if not name:
+            return None
+        return MentionHydrationResult(
+            id=ref_id,
+            name=name,
+            fields=_ref_metadata(
+                definition,
+                file_type=attachment.get("file_type"),
+                file_size=attachment.get("file_size"),
+                conversation_id=attachment.get("conversation_id"),
+                uploaded_at=attachment.get("uploaded_at"),
+            ),
+        )
+
+    async def _filter_visible_attachments(
+        self,
+        attachments: list[dict[str, Any]],
+        current_user: Any,
+    ) -> list[dict[str, Any]]:
+        if get_is_tenant_admin():
+            return attachments
+
+        user_id = _exact_id(getattr(current_user, "user_id", None))
+        if user_id is None:
+            return []
+
+        visible: list[dict[str, Any]] = []
+        for attachment in attachments:
+            conversation_id = _exact_id(attachment.get("conversation_id"))
+            if conversation_id:
+                try:
+                    await require_conversation_access(conversation_id, user_id)
+                except HTTPException as exc:
+                    if exc.status_code in {403, 404}:
+                        continue
+                    raise
+                visible.append(attachment)
+                continue
+            if _exact_id(attachment.get("uploaded_by_user_id")) == user_id:
+                visible.append(attachment)
+        return visible
+
+
+def get_core_mention_providers() -> list[MentionSearchProvider]:
+    return [KnowledgeBaseMentionProvider(), FileMentionProvider()]

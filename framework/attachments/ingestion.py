@@ -7,7 +7,7 @@ Metadata is stored in PostgreSQL database (attachments table).
 
 import asyncio
 import contextlib
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import os
 from pathlib import Path
@@ -23,6 +23,7 @@ from framework.llm.litellm_errors import is_litellm_exception
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
 from framework.services.s3_service import get_s3_service
+from framework.utils.datetime_utils import utc_now_naive
 from framework.vision.image_utils import (
     determine_detail_level,
     encode_image_to_base64,
@@ -36,6 +37,20 @@ logger = get_logger()
 # Configuration constants
 MAX_FILE_SIZE = 5 * 1024 * 1024  # 5MB
 MAX_CONTEXT_TOKENS = 50_000  # Reasonable context limit
+ATTACHMENT_EXCERPT_MAX_CHARS = 280
+
+
+def build_attachment_excerpt(text: str) -> tuple[str, bool]:
+    """Return normalized hover-card text within the public response bound."""
+    normalized = " ".join(str(text or "").split())
+    if len(normalized) <= ATTACHMENT_EXCERPT_MAX_CHARS:
+        return normalized, False
+
+    content_limit = ATTACHMENT_EXCERPT_MAX_CHARS - 1
+    candidate = normalized[: content_limit + 1]
+    final_space = candidate.rfind(" ")
+    cutoff = final_space if final_space >= int(content_limit * 0.7) else content_limit
+    return f"{normalized[:cutoff].rstrip()}…", True
 
 
 @contextlib.asynccontextmanager
@@ -258,6 +273,8 @@ async def ingest_file(
 
         logger.info(f"Uploaded file to S3: {s3_key}")
 
+        text_excerpt, text_excerpt_truncated = build_attachment_excerpt(parsed_content["text"])
+
         # Create file metadata
         metadata = {
             "file_id": file_id,
@@ -270,6 +287,8 @@ async def ingest_file(
             "uploaded_at": datetime.now(timezone.utc).isoformat(),
             "estimated_tokens": token_count,
             "summary": parsed_content["summary"],
+            "text_excerpt": text_excerpt,
+            "text_excerpt_truncated": text_excerpt_truncated,
             "file_path": file_path,
             "s3_key": s3_key,  # Store S3 key if available
             "source": source,
@@ -328,6 +347,8 @@ async def save_attachment_metadata(metadata: dict[str, Any], tenant: str | None 
                 "uploaded_by_user_id": metadata.get("uploaded_by_user_id"),
                 "estimated_tokens": metadata.get("estimated_tokens"),
                 "summary": metadata.get("summary"),
+                "text_excerpt": metadata.get("text_excerpt"),
+                "text_excerpt_truncated": metadata.get("text_excerpt_truncated"),
                 "s3_key": metadata.get("s3_key"),
                 "source": metadata.get("source"),
                 "source_metadata": metadata.get("source_metadata"),
@@ -523,6 +544,8 @@ async def ingest_bytes(
             "uploaded_at": datetime.now(timezone.utc).isoformat(),
             "estimated_tokens": 0,
             "summary": f"Materialized {cleaned_source}",
+            "text_excerpt": "",
+            "text_excerpt_truncated": False,
             "file_path": "",
             "s3_key": s3_key,
             "source": cleaned_source,
@@ -575,6 +598,10 @@ async def get_attachment_metadata(file_id: str, tenant: str | None = None) -> di
             "uploaded_by_user_id": attachment.metadata.get("uploaded_by_user_id") if attachment.metadata else None,
             "estimated_tokens": attachment.metadata.get("estimated_tokens") if attachment.metadata else None,
             "summary": attachment.metadata.get("summary") if attachment.metadata else None,
+            "text_excerpt": attachment.metadata.get("text_excerpt") if attachment.metadata else None,
+            "text_excerpt_truncated": (
+                attachment.metadata.get("text_excerpt_truncated") if attachment.metadata else None
+            ),
             "s3_key": attachment.metadata.get("s3_key") if attachment.metadata else None,
             "source": attachment.metadata.get("source") if attachment.metadata else None,
         }
@@ -644,9 +671,20 @@ async def get_attachment_content(
                 try:
                     os.remove(temp_file_path)
                 except OSError:
-                    logger.warning(f"Failed to cleanup temp attachment file {temp_file_path}", exc_info=True)
+                    logger.warning(
+                        "Failed to clean up temporary attachment file",
+                        event="attachment.content.cleanup_failed",
+                        exc_info=True,
+                    )
 
-            logger.info(f"Successfully retrieved attachment {normalized_file_id} from S3")
+            logger.info(
+                "Attachment content retrieved from S3",
+                event="attachment.content.retrieved",
+                data={
+                    "include_vision_image": include_vision_image,
+                    "vision_image_included": vision_image is not None,
+                },
+            )
 
             payload = {"metadata": resolved_metadata, "content": content}
             if vision_image is not None:
@@ -654,8 +692,9 @@ async def get_attachment_content(
             return payload
         except Exception as e:
             logger.error(
-                f"Error reading attachment from S3 file_id={normalized_file_id} "
-                f"s3_key={s3_key} tenant={normalized_tenant}",
+                "Attachment content retrieval from S3 failed",
+                event="attachment.content.read_failed",
+                data={"include_vision_image": include_vision_image},
                 exc_info=True,
             )
             raise RuntimeError(f"Failed to read attachment content for {normalized_file_id}") from e
@@ -785,7 +824,7 @@ async def delete_attachment(file_id: str, tenant: str | None = None) -> bool:
 
         # Delete local file if it exists
         file_path = metadata.get("file_path")
-        if file_path and os.path.exists(file_path):
+        if file_path and Path(file_path).exists():
             try:
                 os.remove(file_path)
                 logger.debug(f"Deleted local file: {file_path}")
@@ -823,8 +862,6 @@ async def cleanup_old_attachments(days: int = 30, tenant: str | None = None) -> 
     Returns:
         Number of attachments deleted
     """
-    from datetime import timedelta
-
     from framework.database.connection import get_database
 
     if not isinstance(days, int) or days <= 0:
@@ -838,7 +875,7 @@ async def cleanup_old_attachments(days: int = 30, tenant: str | None = None) -> 
     async with _optional_tenant_context(normalized_tenant):
         db = await get_database()
         # Use naive datetime for comparison with DB (TIMESTAMP WITHOUT TIME ZONE)
-        cutoff_date = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=days)
+        cutoff_date = utc_now_naive() - timedelta(days=days)
 
         # Get all attachments and filter by date
         # Note: In production, this should be a database query with date filter

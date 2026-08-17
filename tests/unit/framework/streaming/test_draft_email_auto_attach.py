@@ -54,7 +54,7 @@ def middleware() -> ArtifactMiddleware:
 @pytest.fixture(autouse=True)
 def _tenant_ctx() -> None:
     """Drive the middleware through the same context var stack production uses."""
-    set_tenant_context(tenant_id="tenant-auto-attach", user_id=None)
+    set_tenant_context(tenant_id="tenant-auto-attach")
 
 
 @pytest.fixture
@@ -152,13 +152,13 @@ async def test_auto_materialize_skips_when_file_id_already_present(
     ):
         enriched = await middleware._enrich_attachment_carrying_content(
             "draft_email",
-            {"attachments": [{"art_id": "art_x", "file_id": "file-already", "name": "Done.html"}]},
+            {"attachments": [{"art_id": "art_x", "format": "html", "file_id": "file-already", "name": "Done.html"}]},
         )
 
     [att] = enriched["attachments"]
     assert att["file_id"] == "file-already"
-    # art_id stays — only successful materialization strips it.
-    assert att["art_id"] == "art_x"
+    assert "art_id" not in att
+    assert "format" not in att
 
 
 async def test_auto_materialize_fails_on_materialization_failure(

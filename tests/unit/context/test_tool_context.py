@@ -8,7 +8,7 @@ from contextvars import copy_context
 import pytest
 
 from framework.context.tool_context import (
-    AuthPrincipal,
+    bind_client_capabilities_from_request_context,
     bind_resource_scopes_from_request_context,
     bind_tool_approval_policies_from_request_context,
     build_internal_proxy_principal,
@@ -18,6 +18,7 @@ from framework.context.tool_context import (
     get_artifacts,
     get_auth_principal,
     get_bearer_token,
+    get_effective_user_subject,
     get_is_tenant_admin,
     get_knowledge_bases,
     get_memory_policy,
@@ -25,12 +26,14 @@ from framework.context.tool_context import (
     get_skills,
     get_tenant_context,
     get_tool_approval_policy,
+    is_interactive_client,
     set_agent_id,
     set_agent_name,
     set_artifacts,
     set_auth_principal,
     set_bearer_token,
     set_full_context,
+    set_interactive_client,
     set_knowledge_bases,
     set_memory_policy,
     set_personalization,
@@ -40,8 +43,49 @@ from framework.context.tool_context import (
 )
 from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.execution.runtime_context import RuntimeContext
+from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor, PrincipalRef
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
+
+
+def _auth_principal(
+    *,
+    principal_type: str,
+    subject: str,
+    user_id: str | None = None,
+    tenant_id: str = "tenant-a",
+    client_id: str | None = None,
+    scopes: tuple[str, ...] = (),
+    token_use: str | None = None,
+    raw_token: str | None = None,
+) -> AuthenticatedPrincipal:
+    effective_identity = PrincipalRef(
+        provider="agentflow-test",
+        issuer="https://identity.agentflow.test",
+        subject=user_id or subject,
+        kind="service" if principal_type == "machine" and user_id in {None, subject} else "human",
+    )
+    credential_identity = effective_identity
+    delegated_actor = None
+    if principal_type in {"machine", "internal_proxy"} and effective_identity.kind == "human":
+        credential_identity = PrincipalRef(
+            provider="test",
+            issuer="https://issuer.example",
+            subject=subject,
+            kind="service",
+        )
+        delegated_actor = DelegatedActor(identity=effective_identity)
+    return authenticated_principal_fixture(
+        identity=effective_identity,
+        credential_identity=credential_identity,
+        delegated_actor=delegated_actor,
+        tenant_name=tenant_id,
+        auth0_client_id=client_id,
+        token_scopes=scopes,
+        token_use=token_use,
+        raw_token=raw_token,
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -51,31 +95,44 @@ def reset_tool_context():
     clear_context()
 
 
-def test_set_full_context_preserves_exact_values():
-    set_full_context(
-        bearer_token="token123",
-        tenant_id="tenant-a",
-        user_id="user-a",
-        agent_id="agent-a",
-    )
+def test_set_full_context_requires_explicit_principal():
+    actor = PrincipalRef(provider="auth0", issuer="https://issuer.example", subject="user-a", kind="human")
+    with pytest.raises(ValueError, match="requires auth_principal"):
+        set_full_context(
+            bearer_token=None,
+            tenant_id="tenant-a",
+            user_id=actor.user_id,
+            agent_id="agent-a",
+        )
 
-    tenant_id, user_id = get_tenant_context()
-    assert get_bearer_token() == "token123"
-    assert tenant_id == "tenant-a"
-    assert user_id == "user-a"
-    assert get_agent_id() == "agent-a"
-    assert get_is_tenant_admin() is False
-    assert get_auth_principal() == AuthPrincipal(
+
+def test_set_full_context_preserves_exact_values():
+    principal = _auth_principal(
         principal_type="user",
         subject="user-a",
         user_id="user-a",
         tenant_id="tenant-a",
         raw_token="token123",
     )
+    set_full_context(
+        bearer_token="token123",
+        tenant_id="tenant-a",
+        user_id=principal.user_id,
+        agent_id="agent-a",
+        auth_principal=principal,
+    )
+
+    tenant_id, user_id = get_tenant_context()
+    assert get_bearer_token() == "token123"
+    assert tenant_id == "tenant-a"
+    assert user_id == principal.user_id
+    assert get_agent_id() == "agent-a"
+    assert get_is_tenant_admin() is False
+    assert get_auth_principal() == principal
 
 
 def test_set_full_context_accepts_explicit_auth_principal():
-    principal = AuthPrincipal(
+    principal = _auth_principal(
         principal_type="machine",
         subject="client-a@clients",
         client_id="client-a",
@@ -88,7 +145,7 @@ def test_set_full_context_accepts_explicit_auth_principal():
     set_full_context(
         bearer_token=None,
         tenant_id="tenant-a",
-        user_id="user-a",
+        user_id=principal.user_id,
         auth_principal=principal,
     )
 
@@ -96,20 +153,29 @@ def test_set_full_context_accepts_explicit_auth_principal():
 
 
 def test_build_internal_proxy_principal_sets_background_identity():
-    principal = build_internal_proxy_principal(tenant_id="tenant-a", user_id="user-a")
-
-    assert principal == AuthPrincipal(
-        principal_type="internal_proxy",
-        subject="agentflow-background-worker",
-        user_id="user-a",
-        tenant_id="tenant-a",
-        scopes=("agentflow:background_async",),
-        token_use="internal_proxy",
+    actor = PrincipalRef(
+        provider="auth0",
+        issuer="https://tenant.auth0.test",
+        subject="user-a",
+        kind="human",
     )
+    principal = build_internal_proxy_principal(tenant_id="tenant-a", user_id=actor.user_id)
+
+    assert principal.user_id == actor.user_id
+    assert principal.identity.kind == "human"
+    assert principal.credential_identity is not None
+    assert principal.credential_identity.kind == "service"
+    assert principal.token_scopes == ("agentflow:background_async",)
+    assert principal.token_use == "internal_proxy"
+
+
+def test_build_internal_proxy_principal_rejects_bare_subject():
+    with pytest.raises(ValueError, match="canonical AgentFlow principal ID"):
+        build_internal_proxy_principal(tenant_id="tenant-a", user_id="auth0|user-a")
 
 
 def test_set_full_context_rejects_explicit_auth_principal_tenant_drift():
-    principal = AuthPrincipal(
+    principal = _auth_principal(
         principal_type="machine",
         subject="client-a@clients",
         client_id="client-a",
@@ -117,19 +183,19 @@ def test_set_full_context_rejects_explicit_auth_principal_tenant_drift():
         tenant_id="other-tenant",
     )
 
-    with pytest.raises(ValueError, match="auth_principal\\.tenant_id must match tenant_id"):
+    with pytest.raises(ValueError, match="auth_principal\\.tenant_name must match tenant_id"):
         set_full_context(
             bearer_token=None,
             tenant_id="tenant-a",
-            user_id="user-a",
+            user_id=principal.user_id,
             auth_principal=principal,
         )
 
 
 def test_set_full_context_rejects_explicit_auth_principal_user_drift():
-    principal = AuthPrincipal(
+    principal = _auth_principal(
         principal_type="user",
-        subject="auth0|user-b",
+        subject=canonical_test_user_id("auth0|user-b"),
         user_id="user-b",
         tenant_id="tenant-a",
     )
@@ -144,7 +210,11 @@ def test_set_full_context_rejects_explicit_auth_principal_user_drift():
 
 
 def test_set_auth_principal_round_trip_and_clear():
-    principal = AuthPrincipal(principal_type="user", subject="auth0|user", user_id="auth0|user")
+    principal = _auth_principal(
+        principal_type="user",
+        subject=canonical_test_user_id("auth0|user"),
+        user_id=canonical_test_user_id("auth0|user"),
+    )
 
     set_auth_principal(principal)
     assert get_auth_principal() is principal
@@ -154,12 +224,25 @@ def test_set_auth_principal_round_trip_and_clear():
     assert get_auth_principal() is None
 
 
+def test_effective_user_subject_omits_machine_identity():
+    principal = _auth_principal(
+        principal_type="machine",
+        subject="client-a@clients",
+    )
+
+    set_auth_principal(principal)
+
+    assert get_effective_user_subject() is None
+
+
 def test_set_full_context_tracks_tenant_admin_flag():
+    principal = _auth_principal(principal_type="user", subject="user-a", user_id="user-a")
     set_full_context(
         bearer_token=None,
         tenant_id="tenant-a",
-        user_id="user-a",
+        user_id=principal.user_id,
         is_tenant_admin=True,
+        auth_principal=principal,
     )
 
     assert get_is_tenant_admin() is True
@@ -170,10 +253,12 @@ def test_set_full_context_tracks_tenant_admin_flag():
 
 
 def test_set_full_context_starts_a_fresh_request_scope():
+    principal = _auth_principal(principal_type="user", subject="user-a", user_id="user-a")
     set_full_context(
         bearer_token=None,
         tenant_id="tenant-a",
-        user_id="user-a",
+        user_id=principal.user_id,
+        auth_principal=principal,
     )
     set_agent_name("MainAgent")
     set_artifacts(["artifact-a"])
@@ -185,7 +270,8 @@ def test_set_full_context_starts_a_fresh_request_scope():
     set_full_context(
         bearer_token=None,
         tenant_id="tenant-a",
-        user_id="user-a",
+        user_id=principal.user_id,
+        auth_principal=principal,
     )
 
     assert get_agent_name() is None
@@ -216,12 +302,12 @@ def test_set_bearer_token_rejects_surrounding_whitespace():
 
 def test_set_tenant_context_rejects_blank_tenant():
     with pytest.raises(ValueError, match="tenant_id cannot be empty"):
-        set_tenant_context("", "user-a")
+        set_tenant_context("")
 
 
 def test_set_tenant_context_rejects_repaired_tenant():
     with pytest.raises(ValueError, match="tenant_id cannot include leading or trailing whitespace"):
-        set_tenant_context(" tenant-a ", "user-a")
+        set_tenant_context(" tenant-a ")
 
 
 def test_set_agent_id_rejects_blank_agent():
@@ -290,6 +376,55 @@ def test_tool_approval_policies_bind_from_runtime_context():
     bind_tool_approval_policies_from_request_context(request_context)
 
     assert get_tool_approval_policy("approval_calc") == "never"
+
+
+def test_client_capability_bind_respects_machine_principal():
+    principal = _auth_principal(
+        principal_type="machine",
+        subject="client-a",
+        user_id="client-a",
+        tenant_id="tenant-a",
+    )
+    set_full_context(
+        bearer_token=None,
+        tenant_id="tenant-a",
+        auth_principal=principal,
+        user_id=principal.user_id,
+    )
+
+    bind_client_capabilities_from_request_context(RuntimeContext())
+
+    assert is_interactive_client() is False
+
+
+def test_client_capability_bind_respects_internal_proxy_principal():
+    actor_user_id = PrincipalRef(
+        provider="auth0",
+        issuer="https://tenant.auth0.test",
+        subject="user-a",
+        kind="human",
+    ).user_id
+    set_full_context(
+        bearer_token=None,
+        tenant_id="tenant-a",
+        user_id=actor_user_id,
+        auth_principal=build_internal_proxy_principal(
+            tenant_id="tenant-a",
+            user_id=actor_user_id,
+        ),
+    )
+
+    bind_client_capabilities_from_request_context(RuntimeContext())
+
+    assert is_interactive_client() is False
+
+
+def test_client_capability_bind_ignores_missing_request_context():
+    set_interactive_client(False)
+
+    bind_client_capabilities_from_request_context(None)
+
+    assert is_interactive_client() is False
 
 
 def test_resource_scopes_bind_from_runtime_context_preserves_empty_allowlists():

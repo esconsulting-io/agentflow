@@ -31,7 +31,9 @@ from framework.services.execution_contract import (
     is_terminal_status,
     validate_execution_status,
 )
-from framework.utils.datetime_utils import utc_now_naive
+from framework.services.trace_phase_payloads import TracePhasePayloadWrite
+from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
+from framework.utils.datetime_utils import as_utc_aware, utc_now_naive
 
 logger = get_logger()
 
@@ -280,6 +282,58 @@ class ExecutionService:
         return await db.update_conversation_part(part_id, {"status": status}, bump_conversation_activity=True)
 
     @staticmethod
+    async def begin_queued_execution_part(
+        part_id: str,
+        *,
+        started_at: datetime,
+    ) -> ConversationPartData | None:
+        """Move a queued execution row to ``running`` at the instant it starts.
+
+        A non-blocking tool or sub-agent writes its request row when the call
+        is *dispatched*, so ``started_at`` is queue-entry time. The batch
+        worker only claims the job on its next poll, and defers it entirely
+        while background task capacity is full — so the wait is bounded by
+        nothing. ``duration_ms`` is derived from ``completed_at - started_at``,
+        which made every background execution's duration the wait plus the
+        work, dominated by the wait.
+
+        Restamping here makes ``duration_ms`` the work. The wait is not
+        discarded: ``queued_at`` and ``queued_ms`` go onto the row's
+        ``extra_metadata``, which the conversation trace payload already
+        carries, so a queue backlog is visible as a queue backlog instead of
+        disguised as a slow tool.
+        """
+        run_started_at = _database_datetime(started_at, "started_at")
+        if run_started_at is None:
+            raise ValueError("started_at is required")
+        db = await get_database()
+        part = await db.get_conversation_part(part_id)
+        if part is None:
+            return None
+        if not is_pending_status(part.status):
+            # Cancellation can settle a row while its job is still claimable.
+            # Overwriting ``started_at`` on a row that already reached a
+            # terminal state would rewrite a finished execution's duration, so
+            # the lost race ends here rather than in the row.
+            logger.warning(f"Skipping run stamp for execution part {part_id!r}: status is {part.status!r}, not pending")
+            return None
+        if part.started_at is None:
+            raise ValueError(f"Queued execution part {part_id!r} has no started_at to measure the wait from")
+        return await db.update_conversation_part(
+            part_id,
+            {
+                "status": "running",
+                "started_at": run_started_at,
+                "extra_metadata": {
+                    **part.extra_metadata,
+                    "queued_at": part.started_at.isoformat(),
+                    "queued_ms": max(0, int((run_started_at - part.started_at).total_seconds() * 1000)),
+                },
+            },
+            bump_conversation_activity=True,
+        )
+
+    @staticmethod
     async def update_execution_part_progress(
         part_id: str,
         output_data: dict[str, Any],
@@ -298,6 +352,64 @@ class ExecutionService:
         )
 
     @staticmethod
+    async def begin_approved_execution_part(
+        part_id: str,
+        *,
+        started_at: datetime,
+        approval_requested_at: datetime,
+    ) -> ConversationPartData | None:
+        """Restamp an execution row's start to the instant its approval gate resolved.
+
+        An approval-gated executable writes its request row when the call is
+        dispatched, and only then asks a human. The gate is a strict prefix of
+        the work — ``Tool._do`` runs it before it touches the wrapped function,
+        and the tool executor runs it before it builds a sub-agent runner — so
+        everything between the request row's ``started_at`` and the approver's
+        answer is think-time. ``duration_ms`` is derived from
+        ``completed_at - started_at``, which made a 200ms tool read as however
+        long its approver took to click.
+
+        Restamping here makes ``duration_ms`` the work. The wait is not
+        discarded: ``approval_requested_at`` and ``approval_wait_ms`` go onto
+        the row's ``extra_metadata``, which the conversation trace payload
+        already carries, so a slow approver is visible as a slow approver
+        instead of disguised as a slow tool. A denied, timed-out, or cancelled
+        gate is restamped the same way — no work ran, so the row reports the
+        work it did (none) and names the wait that actually happened.
+        """
+        run_started_at = _database_datetime(started_at, "started_at")
+        if run_started_at is None:
+            raise ValueError("started_at is required")
+        requested_at = _database_datetime(approval_requested_at, "approval_requested_at")
+        if requested_at is None:
+            raise ValueError("approval_requested_at is required")
+        db = await get_database()
+        part = await db.get_conversation_part(part_id)
+        if part is None:
+            return None
+        if not is_pending_status(part.status):
+            # Cancellation can settle a row while its approval is still
+            # outstanding. Overwriting ``started_at`` on a row that already
+            # reached a terminal state would rewrite a finished execution's
+            # duration, so the lost race ends here rather than in the row.
+            logger.warning(
+                f"Skipping approval start stamp for execution part {part_id!r}: status is {part.status!r}, not pending"
+            )
+            return None
+        return await db.update_conversation_part(
+            part_id,
+            {
+                "started_at": run_started_at,
+                "extra_metadata": {
+                    **part.extra_metadata,
+                    "approval_requested_at": requested_at.isoformat(),
+                    "approval_wait_ms": max(0, int((run_started_at - requested_at).total_seconds() * 1000)),
+                },
+            },
+            bump_conversation_activity=True,
+        )
+
+    @staticmethod
     async def complete_execution_part(
         part_id: str,
         output_data: dict[str, Any] | None = None,
@@ -306,6 +418,7 @@ class ExecutionService:
         seq: int | None = None,
         extra_metadata: dict[str, Any] | None = None,
         *,
+        completed_at: datetime | None = None,
         session: Any | None = None,
     ) -> ConversationPartData | None:
         """Finalize an execution request row and persist a terminal response row.
@@ -314,12 +427,24 @@ class ExecutionService:
         transaction via ``db.complete_execution_part_atomic`` so a
         connection drop mid-completion can never leave a request marked
         ``completed`` without a matching response row.
+
+        ``completed_at`` is when the work actually finished. A caller that
+        completes inline finishes as it calls, so omitting it is correct there.
+        A caller that writes the row later — the tool executor outboxes it,
+        stale-job recovery settles a crashed worker's row on a sweep that may
+        run up to a full lease after the fact — must pass the real instant, or
+        the row's ``duration_ms`` silently absorbs the gap.
         """
         validate_execution_status(status)
         if not is_terminal_status(status):
             raise ValueError(f"Execution completion requires a terminal status, got {status!r}")
         db = await get_database()
-        completed_at = utc_now_naive()
+        # ``conversation_parts`` timestamps are ``timestamp without time zone``.
+        # Recovery reads its instant off a ``TIMESTAMPTZ`` column, so normalize
+        # before the subtraction that derives ``duration_ms``.
+        completed_at = _database_datetime(completed_at, "completed_at")
+        if completed_at is None:
+            completed_at = utc_now_naive()
 
         response_part_id = build_execution_response_part_id(part_id)
         request_updates: dict[str, Any] = {
@@ -453,6 +578,7 @@ class ExecutionService:
         content: str = "",
         extra_metadata: dict[str, Any] | None = None,
         started_at: datetime | None = None,
+        stream_state: str = "streaming",
     ) -> ConversationPartData:
         """Create the durable row for a streaming assistant message.
 
@@ -461,7 +587,7 @@ class ExecutionService:
         """
         metadata = {
             "content_type": "text",
-            "stream_state": "streaming",
+            "stream_state": stream_state,
             "partial": True,
             **json_object_arg(extra_metadata, "extra_metadata"),
         }
@@ -474,7 +600,7 @@ class ExecutionService:
             seq=seq,
             extra_metadata=metadata,
             part_id=part_id,
-            status="streaming",
+            status=stream_state,
             started_at=started_at,
         )
 
@@ -497,7 +623,7 @@ class ExecutionService:
             {
                 "content_type": "text",
                 "stream_state": stream_state,
-                "partial": stream_state in {"streaming", "failed_partial", "cancelled_partial"},
+                "partial": stream_state in {"streaming", "pending_reflection", "failed_partial", "cancelled_partial"},
                 **json_object_arg(extra_metadata, "extra_metadata"),
             },
         )
@@ -575,6 +701,7 @@ class ExecutionService:
         completed = _database_datetime(completed_at, "completed_at") or utc_now_naive()
         request_input = json_object_arg(input_data, "input_data")
         response_output = json_object_arg(output_data, "output_data")
+        response_error = json_object_arg(error_info, "error_info") if error_info is not None else None
         phase_extra_metadata = json_object_arg(extra_metadata, "extra_metadata")
         phase_display_metadata = json_object_arg(display_metadata, "display_metadata")
         duration_ms = max(0, int((completed - started).total_seconds() * 1000))
@@ -596,6 +723,21 @@ class ExecutionService:
         }
 
         db = await get_database()
+        trace_payloads = [
+            TracePhasePayloadWrite(
+                part_id=call_id,
+                payload={"input_data": request_input},
+                # ``agent_lab_trace_phase_payloads.created_at`` is a timestamptz
+                # column; ``started``/``completed`` stay naive for the
+                # ``conversation_parts`` (naive) columns and the duration below.
+                created_at=as_utc_aware(started),
+            ),
+            TracePhasePayloadWrite(
+                part_id=build_execution_response_part_id(call_id),
+                payload={"output_data": response_output, "error_info": response_error},
+                created_at=as_utc_aware(completed),
+            ),
+        ]
         request_updates = {
             "part_type": TRACE_PHASE_REQUEST_PART_TYPE,
             "seq": request_seq,
@@ -603,7 +745,7 @@ class ExecutionService:
             "parent_call_id": parent_call_id,
             "root_call_id": root_call_id,
             "tool_name": phase_name,
-            "input_data": request_input,
+            "input_data": None,
             "status": status,
             "display_metadata": display,
             "extra_metadata": metadata,
@@ -611,78 +753,91 @@ class ExecutionService:
             "completed_at": completed,
             "duration_ms": duration_ms,
         }
-        existing_request = await db.update_conversation_part(
-            call_id,
-            request_updates,
-            bump_conversation_activity=False,
-            bump_replay_version=False,
-        )
-        persisted_request_seq = request_seq
-        if existing_request is None:
-            request_part = await _create_conversation_part_with_seq_recovery(
-                ConversationPartData(
-                    id=call_id,
-                    conversation_id=conversation_id,
-                    part_type=TRACE_PHASE_REQUEST_PART_TYPE,
-                    seq=request_seq,
-                    call_id=call_id,
-                    parent_call_id=parent_call_id,
-                    root_call_id=root_call_id,
-                    tool_name=phase_name,
-                    input_data=request_input,
-                    status=status,
-                    started_at=started,
-                    completed_at=completed,
-                    duration_ms=duration_ms,
-                    display_metadata=display,
-                    extra_metadata=metadata,
-                ),
-                operation="ExecutionService.record_trace_phase.request",
-            )
-            persisted_request_seq = request_part.seq
-        else:
-            persisted_request_seq = existing_request.seq
+        async with db.async_session_factory() as session:
+            try:
+                existing_request = await db.update_conversation_part(
+                    call_id,
+                    request_updates,
+                    bump_conversation_activity=False,
+                    bump_replay_version=False,
+                    session=session,
+                )
+                persisted_request_seq = request_seq
+                if existing_request is None:
+                    request_part = await _create_conversation_part_with_seq_recovery(
+                        ConversationPartData(
+                            id=call_id,
+                            conversation_id=conversation_id,
+                            part_type=TRACE_PHASE_REQUEST_PART_TYPE,
+                            seq=request_seq,
+                            call_id=call_id,
+                            parent_call_id=parent_call_id,
+                            root_call_id=root_call_id,
+                            tool_name=phase_name,
+                            input_data=None,
+                            status=status,
+                            started_at=started,
+                            completed_at=completed,
+                            duration_ms=duration_ms,
+                            display_metadata=display,
+                            extra_metadata=metadata,
+                        ),
+                        operation="ExecutionService.record_trace_phase.request",
+                        session=session,
+                    )
+                    persisted_request_seq = request_part.seq
+                else:
+                    persisted_request_seq = existing_request.seq
 
-        response_part_id = build_execution_response_part_id(call_id)
-        if response_seq_value <= persisted_request_seq:
-            response_seq_value = persisted_request_seq + 1
-        existing_response = await db.update_conversation_part(
-            response_part_id,
-            {
-                "seq": response_seq_value,
-                "output_data": response_output,
-                "error_info": error_info,
-                "status": status,
-                "completed_at": completed,
-                "duration_ms": duration_ms,
-                "extra_metadata": metadata,
-            },
-            bump_conversation_activity=True,
-            bump_replay_version=True,
-        )
-        if existing_response is not None:
-            return existing_response
-
-        return await _create_conversation_part_with_seq_recovery(
-            ConversationPartData(
-                id=response_part_id,
-                conversation_id=conversation_id,
-                part_type=TRACE_PHASE_RESPONSE_PART_TYPE,
-                seq=response_seq_value,
-                call_id=call_id,
-                parent_call_id=parent_call_id,
-                root_call_id=root_call_id,
-                tool_name=phase_name,
-                output_data=response_output,
-                error_info=error_info,
-                status=status,
-                started_at=completed,
-                completed_at=completed,
-                duration_ms=duration_ms,
-                extra_metadata=metadata,
-            ),
-            operation="ExecutionService.record_trace_phase.response",
-        )
+                response_part_id = build_execution_response_part_id(call_id)
+                if response_seq_value <= persisted_request_seq:
+                    response_seq_value = persisted_request_seq + 1
+                existing_response = await db.update_conversation_part(
+                    response_part_id,
+                    {
+                        "seq": response_seq_value,
+                        "output_data": None,
+                        "error_info": None,
+                        "status": status,
+                        "completed_at": completed,
+                        "duration_ms": duration_ms,
+                        "extra_metadata": metadata,
+                    },
+                    bump_conversation_activity=True,
+                    bump_replay_version=True,
+                    session=session,
+                )
+                if existing_response is not None:
+                    response_result = existing_response
+                else:
+                    response_result = await _create_conversation_part_with_seq_recovery(
+                        ConversationPartData(
+                            id=response_part_id,
+                            conversation_id=conversation_id,
+                            part_type=TRACE_PHASE_RESPONSE_PART_TYPE,
+                            seq=response_seq_value,
+                            call_id=call_id,
+                            parent_call_id=parent_call_id,
+                            root_call_id=root_call_id,
+                            tool_name=phase_name,
+                            output_data=None,
+                            error_info=None,
+                            status=status,
+                            started_at=completed,
+                            completed_at=completed,
+                            duration_ms=duration_ms,
+                            extra_metadata=metadata,
+                        ),
+                        operation="ExecutionService.record_trace_phase.response",
+                        session=session,
+                    )
+                await db.upsert_trace_phase_payloads(trace_payloads, session=session)
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                raise
+        await notify_conversation_stream_changed(conversation_id)
+        return response_result
 
     @staticmethod
     async def supersede_assistant_message_state(
@@ -771,6 +926,7 @@ class ExecutionService:
         root_call_id: str | None,
         content: str,
         seq: int,
+        user_turn_metadata: dict[str, Any] | None = None,
     ) -> ConversationPartData:
         """Write the delegated query as a user part inside a sub-agent scope."""
         part_id = f"dq_{uuid.uuid4().hex[:12]}"
@@ -781,6 +937,7 @@ class ExecutionService:
                 part_type="user",
                 seq=seq,
                 content=content,
+                enrichment_data=user_turn_metadata,
                 parent_call_id=parent_call_id,
                 root_call_id=root_call_id,
                 started_at=utc_now_naive(),

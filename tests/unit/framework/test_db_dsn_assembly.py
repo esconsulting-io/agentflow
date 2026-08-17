@@ -33,8 +33,7 @@ from framework.database.connection import (
 
 
 def _reset_connection_state() -> None:
-    connection_module._tenant_database_instances.clear()
-    connection_module._tenant_init_locks.clear()
+    connection_module._reset_tenant_registry_for_testing()
     connection_module._healthcheck_database_instance = None
 
 

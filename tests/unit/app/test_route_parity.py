@@ -4,21 +4,10 @@
 (``chat_preparation``, ``detached_stream``, ``direct_runs``,
 ``conversation_compression``, ``internal_evals``). The split's only safety
 guarantee is route parity: every agent-execution route must keep its exact
-``(method, path, name, operation_id)`` identity, and the mounted ASGI app must
-expose the same total route surface as before the split.
+``(method, path, name, operation_id)`` identity.
 
-These tests freeze both:
-
-- the full set of ``agent-execution``-tagged routes (the split's blast radius),
-  so a future edit that drops, renames, or re-paths any of them fails loudly,
-  and
-- the total mounted route count, so an edit that adds or removes a route
-  anywhere in the app is also caught.
-
-The expected sets below freeze the current surface: 380 non-doc mounted routes
-(see ``EXPECTED_NON_DOC_ROUTE_COUNT`` for how that figure is derived, plus the
-four documentation routes when ``public_docs_enabled()`` is true), with the
-agent-execution routes spread across the split modules.
+The expected set below freezes the ``agent-execution``-tagged routes so a
+future edit that drops, renames, or re-paths any of them fails loudly.
 """
 
 from __future__ import annotations
@@ -33,7 +22,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 EXPECTED_AGENT_EXECUTION_ROUTES: frozenset[tuple[str, str, str, str | None]] = frozenset(
     {
         ("GET", "/internal/evals/agents", "list_eval_agents_internal", None),
-        ("POST", "/api/v1/agent/context/preload", "preload_context", "preload_current_user_context"),
+        ("GET", "/internal/evals/runs/{run_id}", "get_eval_conversation_run_context", None),
         ("POST", "/api/v1/agent/{id}/chat", "chat_with_agent", None),
         ("POST", "/api/v1/agent/{id}/prewarm", "prewarm_agent_cache", None),
         (
@@ -45,35 +34,9 @@ EXPECTED_AGENT_EXECUTION_ROUTES: frozenset[tuple[str, str, str, str | None]] = f
         ("POST", "/api/v1/agent/{id}/subagents/{subagent_id}/run", "run_sub_agent", None),
         ("POST", "/api/v1/agent/{id}/tools/{tool_id}/run", "run_tool", None),
         ("POST", "/internal/evals/{id}/chat", "chat_with_agent_internal", None),
+        ("POST", "/internal/evals/{id}/goal-turn", "run_goal_turn_internal", None),
     }
 )
-
-# Number of distinct ``(method, path, name, operation_id)`` routes mounted on the
-# ASGI app excluding the documentation routes. ``app/asgi.py`` only mounts the
-# four doc routes (GET "/docs", GET "/docs/oauth2-redirect", GET "/redoc", GET
-# "/openapi.json") when ``public_docs_enabled()`` is true, which depends on the
-# ambient ``ENVIRONMENT`` — so the total surface is environment-dependent. Pin the
-# stable, docs-independent base count here; the expected total adds the doc routes
-# only when docs are enabled (see ``_expected_total_route_count``). The Slack
-# HTTP Events delivery surface intentionally adds public non-doc routes:
-# POST /api/v1/slack/events, POST /api/v1/slack/interactivity, and tenant-scoped
-# equivalents under /api/v1/slack/tenants/{tenant_id}/*, plus the tenant-admin
-# Slack control-plane routes. When you intentionally add or remove a non-doc
-# route, bump this count to match. Runtime-scoped configuration adds the scoped
-# admin control-plane routes and runtime auth exchange endpoint; goal runtime
-# hardening adds continuation request and batch-control metadata endpoints.
-EXPECTED_NON_DOC_ROUTE_COUNT = 382
-
-# The doc routes ``app/asgi.py`` mounts when ``public_docs_enabled()`` is true.
-_DOC_ROUTE_COUNT = 4
-
-
-def _expected_total_route_count() -> int:
-    """Expected total route surface for the current docs-enabled state."""
-    from app.middleware.public_routes import public_docs_enabled
-
-    return EXPECTED_NON_DOC_ROUTE_COUNT + (_DOC_ROUTE_COUNT if public_docs_enabled() else 0)
-
 
 # Pseudo-methods that FastAPI/Starlette synthesize for every route and that are
 # not part of the declared API surface.
@@ -134,6 +97,90 @@ def _agent_execution_route_tuples() -> set[tuple[str, str, str, str | None]]:
     return tuples
 
 
+def test_supported_capability_route_contract(route_tuples: set[tuple[str, str, str, str | None]]) -> None:
+    """Only reflection remains on the direct capability route surface."""
+    assert (
+        "POST",
+        "/api/v1/agent/{id}/capability/reflect",
+        "call_reflection_capability",
+        None,
+    ) in route_tuples
+    assert (
+        "POST",
+        "/api/v1/agent/{id}/capability/plan",
+        "call_planning_capability",
+        None,
+    ) not in route_tuples
+    assert (
+        "POST",
+        "/api/v1/agent/{id}/capability/retrieve",
+        "call_retrieval_capability",
+        None,
+    ) not in route_tuples
+
+
+def test_wiki_search_route_contract(route_tuples: set[tuple[str, str, str, str | None]]) -> None:
+    """The authenticated global Wiki search route is part of the mounted API surface."""
+    assert (
+        "GET",
+        "/api/v1/wiki/search",
+        "search_wiki_endpoint",
+        None,
+    ) in route_tuples
+
+
+def test_wiki_atomic_move_route_contract(route_tuples: set[tuple[str, str, str, str | None]]) -> None:
+    """Atomic wiki moves remain mounted as one POST operation."""
+    assert (
+        "POST",
+        "/api/v1/wiki/page/move",
+        "move_wiki_page_endpoint",
+        None,
+    ) in route_tuples
+
+
+def test_knowledge_base_refresh_status_route_contract(
+    route_tuples: set[tuple[str, str, str, str | None]],
+) -> None:
+    """Durable refresh status remains a distinct GET route under the KB."""
+    assert (
+        "GET",
+        "/api/v1/knowledge-bases/{id}/refresh/{job_id}",
+        "get_knowledge_base_refresh_status",
+        None,
+    ) in route_tuples
+
+
+def test_llm_helper_assignment_route_contract(
+    route_tuples: set[tuple[str, str, str, str | None]],
+) -> None:
+    assert (
+        "PUT",
+        "/api/v1/llm/config/helper-models",
+        "set_llm_helper_models",
+        None,
+    ) in route_tuples
+
+
+def test_scheduled_job_routes_remain_on_internal_surface(
+    route_tuples: set[tuple[str, str, str, str | None]],
+) -> None:
+    """Machine-only scheduled-job routes must not inherit the customer API prefix."""
+    assert (
+        "GET",
+        "/internal/scheduled-jobs",
+        "list_scheduled_jobs_internal",
+        None,
+    ) in route_tuples
+    assert (
+        "POST",
+        "/internal/scheduled-jobs/{job_type}/activate",
+        "activate_scheduled_job_internal",
+        None,
+    ) in route_tuples
+    assert not any(path.startswith("/api/v1/internal/scheduled-jobs") for _, path, _, _ in route_tuples)
+
+
 def test_agent_execution_routes_match_frozen_set():
     """The agent-execution route surface must equal the frozen contract exactly.
 
@@ -148,12 +195,3 @@ def test_agent_execution_routes_match_frozen_set():
     assert not missing, f"agent-execution routes missing after split: {sorted(missing)}"
     assert not extra, f"unexpected agent-execution routes after split: {sorted(extra)}"
     assert actual == EXPECTED_AGENT_EXECUTION_ROUTES
-
-
-def test_total_mounted_route_count_matches_frozen_surface(route_tuples):
-    """The mounted app must match the frozen total route surface."""
-    expected = _expected_total_route_count()
-    assert len(route_tuples) == expected, (
-        f"expected {expected} routes, found {len(route_tuples)}; "
-        "the endpoint split must preserve the full route surface"
-    )

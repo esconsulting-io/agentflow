@@ -1,9 +1,12 @@
 """Shared data models for the agent module."""
 
+import asyncio
 import dataclasses
 from datetime import datetime
 import enum
 from typing import TYPE_CHECKING, Any
+
+from framework.guardrails.execution import GuardrailExecutionPlan
 
 if TYPE_CHECKING:
     from framework.agents.response_chain import ResponseChainManager
@@ -14,9 +17,9 @@ if TYPE_CHECKING:
     from framework.services.tenant_llm_service import ResolvedTenantModel
 
 
-# Bounds completion-boundary rechecks for parent messages that land after the
-# turn's top-of-loop injection poll.
-_COMPLETION_INJECTION_RECHECK_LIMIT = 3
+# Bounds completion-boundary rechecks for external input that lands after the
+# turn's top-of-loop input poll.
+_COMPLETION_CONTINUATION_RECHECK_LIMIT = 3
 
 
 @dataclasses.dataclass
@@ -28,6 +31,7 @@ class ChatTurnResult:
     reasoning: str
     content_start_seq: int
     reasoning_start_seq: int | None
+    finish_reason: str | None = None
     content_started_at: datetime | None = None
     content_completed_at: datetime | None = None
     reasoning_started_at: datetime | None = None
@@ -48,6 +52,11 @@ class ChatTurnResult:
     # reject path drives these rows terminal — without this they would
     # survive as records for content the user never saw.
     streamed_artifact_ids: list[str] = dataclasses.field(default_factory=list)
+    # Compact provider/adapter counters retained when a turn has no visible
+    # content or tool calls. Full prompt/tool payloads stay in opt-in request
+    # snapshots; these counters make empty-response failures diagnosable from
+    # the normal agent trace.
+    stream_diagnostics: dict[str, Any] | None = None
 
 
 @dataclasses.dataclass
@@ -65,7 +74,9 @@ class ChatTurnPayload:
     reasoning_summary: str | None
     thinking_blocks: list[dict[str, Any]] | None
     reasoning_items: dict[str, Any] | None
+    finish_reason: str | None = None
     streamed_artifact_ids: list[str] = dataclasses.field(default_factory=list)
+    stream_diagnostics: dict[str, Any] | None = None
 
 
 @dataclasses.dataclass
@@ -79,10 +90,12 @@ class TurnBudget:
 
     base_max_turns: int
     reflection_extension_limit: int = 0
-    completion_injection_recheck_limit: int = _COMPLETION_INJECTION_RECHECK_LIMIT
+    response_guardrail_extension_limit: int = 0
+    completion_continuation_recheck_limit: int = _COMPLETION_CONTINUATION_RECHECK_LIMIT
     reflection_extensions_granted: int = 0
-    completion_injection_rechecks: int = 0
-    completion_injection_extensions_granted: int = 0
+    response_guardrail_extensions_granted: int = 0
+    completion_continuation_rechecks: int = 0
+    completion_continuation_extensions_granted: int = 0
     parent_reply_extensions_granted: int = 0
 
     @property
@@ -94,7 +107,8 @@ class TurnBudget:
         return (
             self.base_max_turns
             + self.reflection_extensions_granted
-            + self.completion_injection_extensions_granted
+            + self.response_guardrail_extensions_granted
+            + self.completion_continuation_extensions_granted
             + self.parent_reply_extensions_granted
         )
 
@@ -119,13 +133,19 @@ class TurnBudget:
         self.reflection_extensions_granted += 1
         return True
 
-    def can_recheck_completion_injection(self) -> bool:
-        return self.completion_injection_rechecks < self.completion_injection_recheck_limit
+    def grant_response_guardrail_extension(self) -> bool:
+        if not self.enabled or self.response_guardrail_extensions_granted >= self.response_guardrail_extension_limit:
+            return False
+        self.response_guardrail_extensions_granted += 1
+        return True
 
-    def record_completion_injection_recheck(self, turn: int) -> None:
-        self.completion_injection_rechecks += 1
+    def can_recheck_completion_continuation(self) -> bool:
+        return self.completion_continuation_rechecks < self.completion_continuation_recheck_limit
+
+    def record_completion_continuation_recheck(self, turn: int) -> None:
+        self.completion_continuation_rechecks += 1
         if self.is_exhausted(turn):
-            self.completion_injection_extensions_granted += 1
+            self.completion_continuation_extensions_granted += 1
 
     def grant_parent_reply_extension(self, turn: int) -> bool:
         if not self.is_exhausted(turn) or self.parent_reply_extensions_granted >= self.parent_reply_extension_limit:
@@ -140,9 +160,11 @@ class TurnBudget:
             "remaining_turns": self.remaining_turns(turn),
             "reflection_extensions_granted": self.reflection_extensions_granted,
             "reflection_extension_limit": self.reflection_extension_limit,
-            "completion_injection_rechecks": self.completion_injection_rechecks,
-            "completion_injection_recheck_limit": self.completion_injection_recheck_limit,
-            "completion_injection_extensions_granted": self.completion_injection_extensions_granted,
+            "response_guardrail_extensions_granted": self.response_guardrail_extensions_granted,
+            "response_guardrail_extension_limit": self.response_guardrail_extension_limit,
+            "completion_continuation_rechecks": self.completion_continuation_rechecks,
+            "completion_continuation_recheck_limit": self.completion_continuation_recheck_limit,
+            "completion_continuation_extensions_granted": self.completion_continuation_extensions_granted,
             "parent_reply_extensions_granted": self.parent_reply_extensions_granted,
             "parent_reply_extension_limit": self.parent_reply_extension_limit,
         }
@@ -155,12 +177,18 @@ class TurnState:
     turn: int = 0
     completed: bool = False
     reflection_attempts: int = 0
+    response_guardrail_attempts: int = 0
     # Transient empty-LLM-response retries. Tracked separately from ``turn``
     # so a model that returns nothing (no content, no tool calls) does not
     # burn the user's ``max_turns`` budget for zero progress. Reset to 0 on
     # any turn that produces output (content or tool calls), so the cap bounds
     # consecutive empty blips rather than accumulating run-wide.
     empty_response_retries: int = 0
+    # Transient provider stream failures that happen before client-visible
+    # assistant text escaped. Refunded like empty responses because the failed
+    # turn made no user-visible progress.
+    turn_stream_retries: int = 0
+    total_turn_stream_retries: int = 0
     continue_after_parent_message_reply: bool = False
     # Last non-empty assistant text the agent streamed to the user this run
     # (pre-tool preamble before a tool call). Used as the forced-final
@@ -174,9 +202,11 @@ class TurnState:
     # key so surfacing the already-streamed answer checkpoints that row
     # instead of writing a duplicate ``agent_text`` row.
     last_assistant_part_id: str | None = None
+    last_assistant_finish_reason: str | None = None
     # False when reflection buffered and suppressed the pre-tool text from the
     # client stream. The forced-final fallback must emit it before persisting.
     last_assistant_content_streamed: bool = True
+    turn_budget_warning_injected: bool = False
 
     def refund_empty_response_turn(self) -> None:
         self.turn = max(self.turn - 1, 0)
@@ -202,15 +232,17 @@ class RuntimeContextInvariants:
     purely from ``request_context``.
 
     ``request_context`` is built once in ``_prepare_run`` and never mutated
-    mid-run, so the injected prefixes, reminders, and non-datetime context
+    mid-run, so the injected prefixes, reminders, datetime, and context
     blocks are invariant for the whole run and are resolved once here. The
-    datetime block (``now``) and the injection target (latest user message)
-    are *not* memoized: ``now`` must stay current for long-running tool loops,
-    and compaction/recovery can replace history between turns.
+    injection target (latest user message) is not memoized because
+    compaction/recovery can replace history between turns.
     """
 
     should_include_datetime: bool = False
+    datetime_context_block: str | None = None
     context_blocks_without_datetime: list[str] = dataclasses.field(default_factory=list)
+    persisted_context_blocks: list[str] = dataclasses.field(default_factory=list)
+    request_scoped_context_blocks: list[str] = dataclasses.field(default_factory=list)
     reminders: list[str] = dataclasses.field(default_factory=list)
     prefixes: list[str] = dataclasses.field(default_factory=list)
 
@@ -236,6 +268,7 @@ class LLMCallOverrides:
     reasoning_effort: str | None = None
     reasoning_summary: str | None = None
     tool_choice: str | dict[str, Any] | None = None
+    response_format: dict[str, Any] | None = None
 
 
 @dataclasses.dataclass
@@ -257,7 +290,7 @@ class _RunState:
     injection_invariants: "RuntimeContextInvariants"
     max_turns: dataclasses.InitVar[int]
     max_reflection_attempts: int
-    effective_capabilities: dict[str, bool]
+    effective_reflection: bool
     # Raw user input for this turn: a plain string on text-only turns, or a
     # multimodal content-part list on vision turns. Reflection consumes this
     # so it can judge the answer against the original images.
@@ -266,7 +299,11 @@ class _RunState:
     turn_state: TurnState
     llmobs_handle: "LLMObsSpanHandle | None"
     execution_start: float
+    guardrail_execution_plan: GuardrailExecutionPlan = dataclasses.field(default_factory=GuardrailExecutionPlan)
+    guardrail_run_id: str | None = None
+    max_response_guardrail_retries: int = 2
     trace_events: list["Event"] = dataclasses.field(default_factory=list)
+    context_usage_snapshot_tasks: list[asyncio.Task[Any]] = dataclasses.field(default_factory=list)
     resolved_tenant_model: "ResolvedTenantModel | None" = None
     mcp_use_user_credential: bool = False
     allowed_artifact_types: frozenset[str] | None = None
@@ -277,6 +314,11 @@ class _RunState:
     # parent is itself suspended awaiting the child. So the per-turn pending
     # injection SELECT is pure latency and ``_run_turn`` skips it entirely.
     is_blocking_sub_agent: bool = False
+    # Seq of the persisted root user-message part that started this run. The
+    # per-turn root delivery rail treats any ``artifact_action`` system event
+    # with a greater seq as external input that landed mid-turn and must reach
+    # the running agent. ``None`` when this run has no root user-message seq.
+    root_user_message_seq: int | None = None
     # Set when a per-attempt refinement-event part failed to persist. The
     # final-part ``reflection_history`` is the authoritative audit trail, so a
     # dropped refinement-event row is non-fatal — but it must be visible, not
@@ -289,4 +331,5 @@ class _RunState:
         self.turn_budget = TurnBudget(
             base_max_turns=max_turns,
             reflection_extension_limit=self.max_reflection_attempts,
+            response_guardrail_extension_limit=self.max_response_guardrail_retries,
         )

@@ -13,22 +13,28 @@ from __future__ import annotations
 
 import types
 from typing import Any
+from unittest.mock import Mock
 
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 import pytest
 
 import app.endpoints.llm as llm_endpoint
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import get_current_principal, get_current_user
 from framework.context.tool_context import clear_context
 from framework.llm.litellm_service import _resolve_usage_agent_id
 from framework.services.service_registry import ServiceRegistry
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 
 @pytest.fixture(autouse=True)
-def _reset_context():
+def _isolate_endpoint_state(monkeypatch: pytest.MonkeyPatch):
+    async def _acquire_sse_slot(**_kwargs: object):
+        return Mock()
+
+    monkeypatch.setattr(llm_endpoint, "try_acquire_sse_slot", _acquire_sse_slot)
     clear_context()
     yield
     clear_context()
@@ -86,6 +92,14 @@ class _RecordingLLMService:
         )
 
 
+def _stub_helper_model_resolver(monkeypatch) -> None:
+    async def _resolve_helper_model(*_args, **_kwargs):
+        return types.SimpleNamespace(model="gpt-test")
+
+    tenant_service = types.SimpleNamespace(resolve_helper_model=_resolve_helper_model)
+    monkeypatch.setattr(llm_endpoint, "get_tenant_llm_service", lambda: tenant_service)
+
+
 @pytest.fixture
 def llm_service(monkeypatch) -> _RecordingLLMService:
     service = _RecordingLLMService()
@@ -96,6 +110,7 @@ def llm_service(monkeypatch) -> _RecordingLLMService:
         return model
 
     monkeypatch.setattr(llm_endpoint, "_resolve_request_model", _passthrough_model)
+    _stub_helper_model_resolver(monkeypatch)
     yield service
     ServiceRegistry._services.clear()
     ServiceRegistry._services.update(snapshot)
@@ -111,6 +126,7 @@ def failing_llm_service(monkeypatch) -> _RecordingLLMService:
         return model
 
     monkeypatch.setattr(llm_endpoint, "_resolve_request_model", _passthrough_model)
+    _stub_helper_model_resolver(monkeypatch)
     yield service
     ServiceRegistry._services.clear()
     ServiceRegistry._services.update(snapshot)
@@ -119,11 +135,15 @@ def failing_llm_service(monkeypatch) -> _RecordingLLMService:
 def _client() -> AsyncClient:
     app = FastAPI()
     app.include_router(llm_endpoint.router)
-    app.dependency_overrides[get_current_user] = lambda: Auth0User(
-        auth0_user_id="auth0|attribution-user",
+    principal = authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|attribution-user"),
         email="attribution@example.com",
         tenant_name="test-tenant",
     )
+    app.dependency_overrides[get_current_user] = lambda: principal
+    # /llm/chat authenticates via get_current_principal (it also serves
+    # machine-token backends); the sibling endpoints stay user-only.
+    app.dependency_overrides[get_current_principal] = lambda: principal
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 
 
@@ -265,8 +285,7 @@ async def test_chat_source_emits_welcome_intro_observability(
             "/llm/chat",
             json={
                 **CHAT_PAYLOAD,
-                "model": "gpt-test",
-                "source": "welcome_intro",
+                "helper": "welcome_intro",
                 "agent_id": AGENT_ID,
             },
         )
@@ -321,8 +340,7 @@ async def test_chat_failure_emits_welcome_intro_observability(
             "/llm/chat",
             json={
                 **CHAT_PAYLOAD,
-                "model": "gpt-test",
-                "source": "welcome_intro",
+                "helper": "welcome_intro",
                 "agent_id": AGENT_ID,
             },
         )

@@ -7,7 +7,7 @@ code-time default; the per-tenant JSONB column
 
 Resolution order for agents (highest priority first):
     1. tenant override (``tenant_config.agent_display_names[name]``)
-    2. decorator label (``cls._agent_label`` / ``self.label``)
+    2. decorator label (``AgentConfig.label`` / ``self.label``)
     3. humanized agent name (split camelCase + " Agent" suffix)
 
 Resolution order for tools (no tenant override yet):

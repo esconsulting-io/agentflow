@@ -16,14 +16,16 @@ from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
     AGENT_TEXT_PART_TYPE,
     AGENT_TRANSCRIPT_PART_TYPES,
-    SYSTEM_EVENT_PART_TYPE,
+    ATTACHMENT_REFERENCE_IDS_METADATA_KEY,
+    CONVERSATION_RUN_OPEN_STATUSES,
     SYSTEM_EVENT_PART_TYPES,
     ConversationPartData,
     ConversationRunData,
-    is_execution_request_part_type,
-    is_execution_response_part_type,
+    compare_variant_group,
+    compare_variant_index,
     is_trace_phase_request_part_type,
     is_trace_phase_response_part_type,
+    split_compare_variant_root_call_id,
 )
 from framework.guardrails.review import (
     guardrail_review_from_assistant_extra,
@@ -31,6 +33,18 @@ from framework.guardrails.review import (
 )
 from framework.llm.model_registry import get_model_provider
 from framework.logging.enhanced_logger import get_logger
+from framework.services.agent_chat_error_classifier import classification_from_error_info
+from framework.services.execution_contract import (
+    TERMINAL_OUTCOME_USER_STOPPED,
+    is_execution_request_part_type,
+    is_execution_response_part_type,
+    validate_terminal_outcome,
+)
+from framework.services.system_events import (
+    SystemEventTimelinePosition,
+    project_system_event_timeline_metadata,
+    system_event_timeline_position,
+)
 from framework.tools.progress import get_live_stream_content_type
 
 logger = get_logger()
@@ -45,14 +59,13 @@ def _is_timeline_execution_response_part_type(part_type: str | None) -> bool:
 
 
 _REFLECTION_METADATA_KEYS = (
-    "reflection_adequate",
+    "reflection_outcome",
     "reflection_reason",
     "reflection_attempt",
     "reflection_attempts",
     "reflection_max_attempts",
     "reflection_history",
     "reflection_forced_final",
-    "reflection_verdict_missing",
     "reflection_rejected_count",
     "reflection_event_persist_failed",
 )
@@ -72,6 +85,14 @@ _INTERACTION_PROJECTION_METADATA_KEYS = (
     "approval_event_type",
     "interaction_payload",
     "approval_payload",
+)
+
+_PENDING_INTERACTION_EVENT_TYPES = frozenset(
+    {
+        "approval_required",
+        "approval_pending",
+        "question_required",
+    }
 )
 
 _TRANSCRIPT_DISPLAY_BY_PART_TYPE = {
@@ -105,6 +126,19 @@ def _trace_phase_metadata(extra_metadata: dict[str, Any] | None) -> dict[str, An
     if not isinstance(phase_name, str) or not phase_name:
         return {}
     return {key: extra_metadata[key] for key in _TRACE_PHASE_METADATA_KEYS if key in extra_metadata}
+
+
+def _terminal_outcome_metadata(extra_metadata: dict[str, Any] | None) -> dict[str, Any]:
+    """Return exact terminal outcome metadata from persisted execution state."""
+    if isinstance(extra_metadata, dict) and "terminal_outcome" in extra_metadata:
+        try:
+            return {"terminal_outcome": validate_terminal_outcome(extra_metadata["terminal_outcome"])}
+        except (ValueError, TypeError) as exc:
+            logger.warning(
+                "Ignoring invalid persisted terminal outcome metadata while building timeline",
+                extra={"terminal_outcome": extra_metadata.get("terminal_outcome"), "error": str(exc)},
+            )
+    return {}
 
 
 def _transcript_event_metadata(part: ConversationPartData, *, default_show_in_timeline: bool) -> dict[str, Any]:
@@ -349,12 +383,14 @@ class TimelineBuilder:
         attachments: list[Any] | None = None,
         conversation_metadata: dict[str, Any] | None = None,
         runs_by_message_id: dict[str, ConversationRunData] | None = None,
+        memory_recall_viewer_user_id: str | None = None,
     ) -> None:
         self._parts = parts
         self._metrics = metrics
         self._attachments = attachments or []
         self._conversation_metadata = conversation_metadata or {}
         self._runs_by_message_id = runs_by_message_id or {}
+        self._memory_recall_viewer_user_id = memory_recall_viewer_user_id
 
         # Lookup tables built during _prepare()
         self._attachments_by_id: dict[str, list[dict[str, Any]]] = {}
@@ -362,6 +398,7 @@ class TimelineBuilder:
         self._root_parts: list[ConversationPartData] = []
         self._children_by_parent: dict[str, list[ConversationPartData]] = {}
         self._response_parts_by_call_id: dict[str, ConversationPartData] = {}
+        self._compare_group_root_counts: dict[str, int] = {}
         self._system_generated: bool = False
         self._first_user_part_id: str | None = None
         self._prepared = False
@@ -381,11 +418,16 @@ class TimelineBuilder:
 
         ui_messages.sort(
             key=lambda m: (
+                int(m.get("_timeline_sort_seq", m.get("seq") or 0)),
+                int(m.get("_timeline_sort_priority", 1)),
                 int(m.get("seq") or 0),
                 int(m.get("timestamp") or 0),
                 str(m.get("id") or ""),
             )
         )
+        for message in ui_messages:
+            message.pop("_timeline_sort_seq", None)
+            message.pop("_timeline_sort_priority", None)
         return ui_messages
 
     def visible_assistant_part_ids(self) -> set[str]:
@@ -399,7 +441,11 @@ class TimelineBuilder:
             _, non_sc_parts = self._extract_system_events(turn_parts)
             if not non_sc_parts:
                 continue
-            visible_agent_parts = [p for p in non_sc_parts if p.part_type == AGENT_TEXT_PART_TYPE]
+            visible_agent_parts = [
+                p
+                for p in non_sc_parts
+                if p.part_type == AGENT_TEXT_PART_TYPE and not _is_interaction_projection_part(p)
+            ]
             if visible_agent_parts and visible_agent_parts[-1].id:
                 visible_ids.add(visible_agent_parts[-1].id)
         return visible_ids
@@ -437,6 +483,7 @@ class TimelineBuilder:
         self._metrics_by_call_id = {m.call_id: m for m in self._metrics}
 
         # Partition parts into root vs nested
+        compare_group_roots: dict[str, set[str]] = {}
         for p in self._parts:
             if p.parent_call_id is None:
                 self._root_parts.append(p)
@@ -448,11 +495,61 @@ class TimelineBuilder:
                 and p.call_id.strip()
             ):
                 self._response_parts_by_call_id[p.call_id] = p
+            # Every assistant message asks whether its root execution shares a
+            # compare group with siblings. Counting the distinct roots per group
+            # once keeps that an O(1) lookup instead of a parts scan per message.
+            root_call_id = p.root_call_id
+            compare_group = compare_variant_group(root_call_id)
+            if root_call_id and compare_group:
+                compare_group_roots.setdefault(compare_group, set()).add(root_call_id)
+        self._compare_group_root_counts = {group: len(roots) for group, roots in compare_group_roots.items()}
 
+        self._add_interaction_only_root_anchors()
         self._system_generated = bool(self._conversation_metadata.get("system_generated"))
         sorted_roots = sorted(self._root_parts, key=self._part_sort_key)
         self._first_user_part_id = next((p.id for p in sorted_roots if p.part_type == "user"), None)
         self._prepared = True
+
+    def _add_interaction_only_root_anchors(self) -> None:
+        """Expose pending interactions before the root transcript is persisted."""
+        root_transcript_call_ids = {
+            part.call_id
+            for part in self._root_parts
+            if part.part_type in AGENT_TRANSCRIPT_PART_TYPES
+            and not _is_interaction_projection_part(part)
+            and isinstance(part.call_id, str)
+            and part.call_id
+            and part.call_id.strip() == part.call_id
+        }
+        anchors_by_root_call_id: dict[str, ConversationPartData] = {}
+        for part in self._parts:
+            if (
+                part.part_type != AGENT_TEXT_PART_TYPE
+                or _interaction_event_type(part.extra_metadata, part=part) not in _PENDING_INTERACTION_EVENT_TYPES
+            ):
+                continue
+            root_call_id = part.root_call_id
+            if (
+                not isinstance(root_call_id, str)
+                or not root_call_id
+                or root_call_id.strip() != root_call_id
+                or root_call_id in root_transcript_call_ids
+            ):
+                continue
+            current_anchor = anchors_by_root_call_id.get(root_call_id)
+            if current_anchor is None or self._part_sort_key(part) < self._part_sort_key(current_anchor):
+                anchors_by_root_call_id[root_call_id] = part
+
+        self._root_parts.extend(
+            part.model_copy(
+                update={
+                    "call_id": root_call_id,
+                    "parent_call_id": None,
+                    "root_call_id": root_call_id,
+                }
+            )
+            for root_call_id, part in anchors_by_root_call_id.items()
+        )
 
     # ------------------------------------------------------------------
     # Phase 2: Group root parts into turns
@@ -481,11 +578,84 @@ class TimelineBuilder:
                 current_turn.append(p)
         if current_turn:
             turns.append(current_turn)
-        return turns
+        return [split for turn in turns for split in self._split_compare_variant_turn(turn)]
+
+    @staticmethod
+    def _split_compare_variant_turn(turn: list[ConversationPartData]) -> list[list[ConversationPartData]]:
+        """Give each compare variant in a turn its own assistant message.
+
+        A turn collects every non-user part after its user part, so without this
+        the variants of one compare turn would concatenate into a single
+        assistant message and the UI would never see cards to choose between.
+        Variants are distinct root executions sharing one user part, so the turn
+        is split by root execution — variant 0 keeps the user part (it anchors
+        the turn), and each later variant becomes a standalone assistant turn.
+
+        Only parts that carry a root execution decide the split. Turn-level
+        parts are written without one — the user part, plus system events such
+        as the model-change and cancellation pills — and a model change is the
+        very thing that triggers a compare turn, so treating an unattributed
+        root as its own group would collapse the split on reload.
+        """
+        roots = {part.root_call_id for part in turn if part.part_type != "user" and part.root_call_id}
+        if len(roots) < 2 or len({compare_variant_group(root) for root in roots}) != 1:
+            return [turn]
+
+        by_variant: dict[int, list[ConversationPartData]] = {}
+        for part in turn:
+            if part.part_type == "user":
+                by_variant.setdefault(0, []).insert(0, part)
+                continue
+            # An unattributed part indexes to variant 0, so it rides with the
+            # user part in the turn-anchoring message rather than duplicating.
+            by_variant.setdefault(compare_variant_index(part.root_call_id), []).append(part)
+        return [by_variant[index] for index in sorted(by_variant)]
 
     # ------------------------------------------------------------------
     # Phase 3: Build execution event trees
     # ------------------------------------------------------------------
+
+    def _memory_recall_content(self, part: ConversationPartData | None) -> dict[str, Any] | None:
+        if part is None or not isinstance(part.enrichment_data, dict):
+            return None
+        recall_metadata = part.enrichment_data.get("archival_recall")
+        if not isinstance(recall_metadata, dict):
+            return None
+        if (
+            self._memory_recall_viewer_user_id is None
+            or recall_metadata.get("owner_user_id") != self._memory_recall_viewer_user_id
+        ):
+            return None
+        return {
+            "count": recall_metadata["count"],
+            "memories": recall_metadata["memories"],
+        }
+
+    def _build_memory_recall_event(
+        self,
+        part: ConversationPartData | None,
+        *,
+        call_id: str | None,
+        parent_call_id: str | None,
+        root_call_id: str | None,
+        seq: int,
+        call_name: str,
+    ) -> dict[str, Any] | None:
+        recall_content = self._memory_recall_content(part)
+        if recall_content is None:
+            return None
+        return {
+            "type": "delta",
+            "call_id": call_id,
+            "parent_call_id": parent_call_id,
+            "root_call_id": root_call_id,
+            "content": recall_content,
+            "metadata": {"content_type": "memory_recall", "show_in_timeline": True},
+            "timestamp": part.started_at.isoformat() if part and part.started_at else None,
+            "call_type": "agent",
+            "call_name": call_name,
+            "seq": seq,
+        }
 
     def _build_tool_events(
         self,
@@ -582,6 +752,19 @@ class TimelineBuilder:
             for child in sorted(self._children_by_parent[ep.call_id], key=self._child_sort_key):
                 child_extra = child.extra_metadata
                 interaction_event_type = _interaction_event_type(child_extra, part=child)
+
+                if child.part_type == "user":
+                    memory_recall_event = self._build_memory_recall_event(
+                        child,
+                        call_id=ep.call_id,
+                        parent_call_id=ep.parent_call_id,
+                        root_call_id=ep.root_call_id or ep.call_id,
+                        seq=seq_cursor,
+                        call_name=ep.tool_name or display_label or "Agent",
+                    )
+                    if memory_recall_event is not None:
+                        events.append(memory_recall_event)
+                        seq_cursor += 1
 
                 if child.part_type == AGENT_TEXT_PART_TYPE and interaction_event_type is not None:
                     events.append(
@@ -730,21 +913,21 @@ class TimelineBuilder:
 
             # Emit user message
             user_msg = self._build_user_message(user_part)
-            if user_msg is not None:
-                if user_msg.get("_hide_user"):
-                    user_part = None
-                else:
-                    ui_messages.append(user_msg)
+            if user_msg is not None and not user_msg.get("_hide_user"):
+                ui_messages.append(user_msg)
 
             if not all_agent_parts:
                 continue
 
             # Build assistant message with unifiedEvents
             asst_msg = self._build_assistant_message(
+                user_part,
                 all_agent_parts,
                 agent_parts,
                 reasoning_agent_parts,
             )
+            if user_part is not None and user_msg is not None and user_msg.get("role") == "user":
+                asst_msg["request_user_part_id"] = user_part.id
             ui_messages.append(asst_msg)
 
         return ui_messages
@@ -760,22 +943,28 @@ class TimelineBuilder:
         """Split durable system events from regular conversation parts."""
         sc_events: list[dict[str, Any]] = []
         non_sc: list[ConversationPartData] = []
+        turn_user_seq = next((part.seq for part in turn_parts if part.part_type == "user"), None)
         for p in turn_parts:
             if p.part_type in SYSTEM_EVENT_PART_TYPES:
                 sc_extra = p.extra_metadata
                 if sc_extra.get("show_in_timeline") is False:
                     continue
-                sc_events.append(
-                    {
-                        "type": "event",
-                        "id": p.id,
-                        "role": "event",
-                        "content": str(sc_extra.get("trigger_display", "System update")),
-                        "timestamp": self._to_timestamp_ms(p.started_at, p.completed_at),
-                        "seq": p.seq,
-                        "metadata": self._system_event_metadata(sc_extra),
-                    }
-                )
+                event = {
+                    "type": "event",
+                    "id": p.id,
+                    "role": "event",
+                    "content": str(sc_extra.get("trigger_display", "System update")),
+                    "timestamp": self._to_timestamp_ms(p.started_at, p.completed_at),
+                    "seq": p.seq,
+                    "metadata": self._system_event_metadata(sc_extra),
+                }
+                if (
+                    turn_user_seq is not None
+                    and system_event_timeline_position(sc_extra) == SystemEventTimelinePosition.BEFORE_TURN_USER
+                ):
+                    event["_timeline_sort_seq"] = turn_user_seq
+                    event["_timeline_sort_priority"] = 0
+                sc_events.append(event)
             else:
                 non_sc.append(p)
         return sc_events, non_sc
@@ -799,8 +988,15 @@ class TimelineBuilder:
             # timeline row at all — it must not surface even as an event chip.
             if bool(user_extra.get("fully_hidden")):
                 return {"_hide_user": True}
-            trigger_type = str(user_extra.get("trigger_type") or "background_followup")
+            trigger_type = str(user_extra.get("trigger_type") or "background_follow_up")
             trigger_display = str(user_extra.get("trigger_display") or "System event")
+            metadata: dict[str, Any] = {
+                "ui_hidden": True,
+                "trigger_type": trigger_type,
+            }
+            trigger_link = self._trigger_link_metadata(user_extra)
+            if trigger_link is not None:
+                metadata["trigger_link"] = trigger_link
             return {
                 "type": "event",
                 "id": user_part.id,
@@ -808,7 +1004,7 @@ class TimelineBuilder:
                 "content": trigger_display,
                 "timestamp": ts_ms,
                 "seq": user_part.seq,
-                "metadata": {"ui_hidden": True, "trigger_type": trigger_type},
+                "metadata": metadata,
             }
 
         msg: dict[str, Any] = {
@@ -825,12 +1021,41 @@ class TimelineBuilder:
             guardrail_review = guardrail_review_from_run_metadata(run.metadata)
             if guardrail_review is not None:
                 msg["metadata"]["guardrails"] = guardrail_review
-        if user_part.id in self._attachments_by_id:
-            msg["attachments"] = self._attachments_by_id[user_part.id]
+        message_attachments = self._attachments_by_id.get(user_part.id, [])
+        reference_ids = user_extra.get(ATTACHMENT_REFERENCE_IDS_METADATA_KEY)
+        attachment_snapshots = (
+            user_part.enrichment_data.get("attachments") if isinstance(user_part.enrichment_data, dict) else None
+        )
+        if isinstance(reference_ids, list) and isinstance(attachment_snapshots, list):
+            linked_file_ids = {
+                attachment.get("file_id")
+                for attachment in message_attachments
+                if isinstance(attachment, dict) and isinstance(attachment.get("file_id"), str)
+            }
+            snapshots_by_id = {
+                snapshot.get("file_id"): snapshot
+                for snapshot in attachment_snapshots
+                if isinstance(snapshot, dict) and isinstance(snapshot.get("file_id"), str) and snapshot.get("file_id")
+            }
+            message_attachments = [
+                *message_attachments,
+                *(
+                    {
+                        "file_id": file_id,
+                        "original_name": snapshots_by_id[file_id].get("filename"),
+                        "file_type": snapshots_by_id[file_id].get("file_type"),
+                    }
+                    for file_id in reference_ids
+                    if isinstance(file_id, str) and file_id in snapshots_by_id and file_id not in linked_file_ids
+                ),
+            ]
+        if message_attachments:
+            msg["attachments"] = message_attachments
         return msg
 
     def _build_assistant_message(
         self,
+        user_part: ConversationPartData | None,
         all_agent_parts: list[ConversationPartData],
         agent_parts: list[ConversationPartData],
         reasoning_agent_parts: list[ConversationPartData],
@@ -840,7 +1065,10 @@ class TimelineBuilder:
         metric = self._metrics_by_call_id.get(root_call_id) if root_call_id else None
         full_content = "\n\n".join(p.content for p in agent_parts if p.content)
         reasoning_summary = "\n\n".join(p.content for p in reasoning_agent_parts if p.content)
-        feedback_part = agent_parts[-1] if agent_parts else None
+        feedback_part = next(
+            (part for part in reversed(agent_parts) if not _is_interaction_projection_part(part)),
+            None,
+        )
         last_agent = feedback_part or all_agent_parts[-1]
         seq_candidates = [p.seq for p in all_agent_parts if p.seq is not None]
         message_seq = (
@@ -856,6 +1084,10 @@ class TimelineBuilder:
         is_cancelled_root = any((ap.status or "") in {"cancelled", "cancelled_partial"} for ap in all_agent_parts)
         error_agent_parts = [ap for ap in agent_parts if bool(ap.extra_metadata.get("is_error"))]
         is_error_root = bool(error_agent_parts)
+        run = self._runs_by_message_id.get(user_part.id) if user_part is not None else None
+        is_open_root = bool(
+            run is not None and run.root_call_id == root_call_id and run.status in CONVERSATION_RUN_OPEN_STATUSES
+        )
 
         # Collect execution parts (skip for background completion turns)
         exec_parts: list[ConversationPartData] = []
@@ -866,6 +1098,7 @@ class TimelineBuilder:
             direct_interaction_parts = [p for p in root_children if _is_interaction_projection_part(p)]
 
         unified_events = self._build_unified_events(
+            user_part,
             root_call_id,
             all_agent_parts,
             exec_parts,
@@ -880,6 +1113,7 @@ class TimelineBuilder:
             root_call_id,
             has_background_agent,
             is_error_root,
+            is_open_root,
         )
         for ap in all_agent_parts:
             ap_extra = ap.extra_metadata
@@ -893,6 +1127,7 @@ class TimelineBuilder:
         if is_error_root:
             error_extra = error_agent_parts[-1].extra_metadata
             asst_metadata["is_error"] = True
+            asst_metadata.update(classification_from_error_info(error_extra))
             if error_extra.get("error_type"):
                 asst_metadata["error_type"] = error_extra.get("error_type")
             if error_extra.get("error_message"):
@@ -922,6 +1157,20 @@ class TimelineBuilder:
                 asst_metadata["guardrails"] = guardrail_review
                 break
 
+        if root_call_id:
+            # The client addresses a variant server-side by its root execution,
+            # and groups the cards by the shared base handle. Both are derived
+            # here so a reload reconstructs the same grouping the live stream
+            # showed via variant_index.
+            asst_metadata["root_call_id"] = root_call_id
+            compare_group_id = compare_variant_group(root_call_id)
+            if compare_group_id and (
+                split_compare_variant_root_call_id(root_call_id) is not None
+                or self._compare_group_root_counts.get(compare_group_id, 0) > 1
+            ):
+                asst_metadata["compare_group_id"] = compare_group_id
+                asst_metadata["variant_index"] = compare_variant_index(root_call_id)
+
         asst_msg: dict[str, Any] = {
             "type": "message",
             "id": feedback_part.id if feedback_part else f"assistant_{root_call_id or last_agent.id}",
@@ -940,12 +1189,13 @@ class TimelineBuilder:
                 else None
             ),
         }
-        if reasoning_summary:
+        if reasoning_summary and not (user_part and bool(user_part.extra_metadata.get("ui_hidden"))):
             asst_msg["reasoningSummary"] = reasoning_summary
         return asst_msg
 
     def _build_unified_events(
         self,
+        user_part: ConversationPartData | None,
         root_call_id: str | None,
         all_agent_parts: list[ConversationPartData],
         exec_parts: list[ConversationPartData],
@@ -957,6 +1207,14 @@ class TimelineBuilder:
         unified_events: list[dict[str, Any]] = []
         has_nested_events = bool(exec_parts or direct_interaction_parts)
         root_started_at, root_completed_at, root_duration_ms = self._root_agent_bounds(all_agent_parts, exec_parts)
+        memory_recall_event = self._build_memory_recall_event(
+            user_part,
+            call_id=root_call_id,
+            parent_call_id=None,
+            root_call_id=root_call_id,
+            seq=user_part.seq if user_part and user_part.seq is not None else 0,
+            call_name="Assistant",
+        )
 
         # Agent START event
         if root_call_id and (has_nested_events or len(all_agent_parts) > 1):
@@ -964,6 +1222,8 @@ class TimelineBuilder:
             all_seqs = [ap.seq for ap in all_agent_parts if ap.seq is not None]
             all_seqs.extend(ep.seq for ep in exec_parts if ep.seq is not None)
             all_seqs.extend(p.seq for p in direct_interaction_parts if p.seq is not None)
+            if memory_recall_event is not None:
+                all_seqs.append(memory_recall_event["seq"])
             min_seq = min(all_seqs) if all_seqs else (first_part.seq if first_part.seq else 0)
             agent_start_seq = min_seq - 1 if min_seq > 0 else 0
             unified_events.append(
@@ -982,6 +1242,9 @@ class TimelineBuilder:
                     "seq": agent_start_seq,
                 }
             )
+
+        if memory_recall_event is not None:
+            unified_events.append(memory_recall_event)
 
         # Agent text, reasoning, and durable agent-local events
         for ap in all_agent_parts:
@@ -1052,8 +1315,11 @@ class TimelineBuilder:
             unified_events.extend(tool_events)
 
         # Agent terminal event
+        has_root_transcript = any(not _is_interaction_projection_part(part) for part in all_agent_parts)
         should_emit_terminal = bool(
-            root_call_id and (has_nested_events or len(all_agent_parts) > 1 or is_cancelled_root)
+            root_call_id
+            and has_root_transcript
+            and (has_nested_events or len(all_agent_parts) > 1 or is_cancelled_root)
         )
         if should_emit_terminal:
             max_seq = max((ev.get("seq", 0) for ev in unified_events if isinstance(ev.get("seq"), int)), default=0)
@@ -1063,8 +1329,18 @@ class TimelineBuilder:
                 all_agent_parts[-1],
             )
             if is_cancelled_root:
-                terminal_metadata = {"display_name": "Cancelled", "icon": "x_circle", "execution_status": "cancelled"}
-                terminal_content: dict[str, Any] = {"result": full_content, "cancelled": True}
+                terminal_metadata = {
+                    "display_name": "Cancelled",
+                    "icon": "x_circle",
+                    "execution_status": "cancelled",
+                    "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+                }
+                terminal_content: dict[str, Any] = {
+                    "result": full_content,
+                    "cancelled": True,
+                    "status": "cancelled",
+                    "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+                }
             else:
                 terminal_metadata = {"display_name": "Assistant", "icon": "check_circle"}
                 terminal_content = {"result": full_content}
@@ -1132,8 +1408,11 @@ class TimelineBuilder:
         root_call_id: str | None,
         has_background_agent: bool,
         is_error_root: bool,
+        is_open_root: bool,
     ) -> dict[str, Any]:
         """Build assistant metadata, handling missing metrics gracefully."""
+        if metric is None and is_open_root:
+            return {}
         if has_background_agent or is_error_root:
             if metric is not None:
                 try:
@@ -1183,8 +1462,11 @@ class TimelineBuilder:
             "call_name": call_name,
             "seq": seq,
         }
+        metadata = _terminal_outcome_metadata(extra)
         if show_prompt_to_user:
-            event["metadata"] = {"show_prompt_to_user": True, "display_name": call_name or "Assistant"}
+            metadata = {"show_prompt_to_user": True, "display_name": call_name or "Assistant", **metadata}
+        if metadata:
+            event["metadata"] = metadata
         return event
 
     @staticmethod
@@ -1209,6 +1491,7 @@ class TimelineBuilder:
                 "content_type": dm.get("content_type"),
                 "non_blocking": is_non_blocking,
                 "execution_status": execution_status,
+                **_terminal_outcome_metadata(terminal_part.extra_metadata),
                 **_trace_phase_metadata(terminal_part.extra_metadata),
             },
             "timestamp": terminal_part.completed_at.isoformat(),
@@ -1226,7 +1509,7 @@ class TimelineBuilder:
             "root_call_id": ep.root_call_id or ep.call_id,
             "content": terminal_part.error_info,
             "display_config": {
-                "icon": "exclamation-circle",
+                "icon": "error",
                 "title": ep.tool_name,
                 "duration_ms": terminal_part.duration_ms,
             },
@@ -1255,7 +1538,7 @@ class TimelineBuilder:
                 terminal_part.output_data,
                 terminal_part.extra_metadata,
             )
-            or {"cancelled": True},
+            or {"cancelled": True, "status": "cancelled", "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED},
             "display_config": {
                 "icon": dm.get("icon"),
                 "icon_color": dm.get("icon_color"),
@@ -1266,6 +1549,7 @@ class TimelineBuilder:
                 "display_name": "Cancelled",
                 "non_blocking": is_non_blocking,
                 "execution_status": execution_status,
+                **_terminal_outcome_metadata(terminal_part.extra_metadata),
                 **_trace_phase_metadata(terminal_part.extra_metadata),
             },
             "timestamp": (terminal_part.completed_at or terminal_part.started_at).isoformat()
@@ -1325,7 +1609,7 @@ class TimelineBuilder:
 
     @staticmethod
     def _is_background_agent_part(part: ConversationPartData) -> bool:
-        if part.part_type != AGENT_TEXT_PART_TYPE:
+        if part.part_type != AGENT_TEXT_PART_TYPE or _is_interaction_projection_part(part):
             return False
         extra = part.extra_metadata
         return bool(extra.get("background"))
@@ -1344,49 +1628,36 @@ class TimelineBuilder:
 
     @staticmethod
     def _system_event_metadata(extra: dict[str, Any]) -> dict[str, Any]:
-        """Build the timeline metadata for a durable ``system_event`` part.
-
-        Every system event carries ``trigger_type``. ``history_compaction``
-        events additionally carry the data the SPA needs to render the
-        "History summarized — N earlier turns compacted" divider and tint the
-        turns the checkpoint covers: ``covered_until_seq`` (the boundary up to
-        which earlier turns were folded into the summary), ``compacted_count``
-        (how many messages were folded), the agent-facing ``summary_text``, and
-        the server-authored ``trigger_display`` label. These are surfaced only
-        when present so non-compaction events keep their minimal shape.
-        """
-        trigger_type = str(extra.get("trigger_type", SYSTEM_EVENT_PART_TYPE))
-        metadata: dict[str, Any] = {"trigger_type": trigger_type}
-        if trigger_type != "history_compaction":
-            return metadata
-        trigger_display = extra.get("trigger_display")
-        if isinstance(trigger_display, str) and trigger_display:
-            metadata["trigger_display"] = trigger_display
-        # ``covered_until_seq`` and ``compacted_count`` are written together with
-        # the compaction event in ``_record_compaction_event``, so a missing or
-        # malformed value here means the SPA renders an incomplete marker — a
-        # write-side defect that must be visible rather than silently dropped.
-        # ``bool`` is an ``int`` subclass but is never a valid value for either
-        # field, so reject it explicitly.
-        covered_until_seq = extra.get("covered_until_seq")
-        if isinstance(covered_until_seq, int) and not isinstance(covered_until_seq, bool):
-            metadata["covered_until_seq"] = covered_until_seq
-        else:
+        """Build the timeline metadata for a registered durable system event."""
+        projection = project_system_event_timeline_metadata(extra)
+        metadata = dict(projection.metadata)
+        trigger_link = TimelineBuilder._trigger_link_metadata(extra)
+        if trigger_link is not None:
+            metadata["trigger_link"] = trigger_link
+        trigger_type = str(metadata["trigger_type"])
+        trigger_display = metadata.get("trigger_display")
+        for field_name in projection.invalid_required_fields:
             logger.warning(
-                "history_compaction event missing/malformed covered_until_seq",
-                data={"covered_until_seq": covered_until_seq, "trigger_display": trigger_display},
+                f"{trigger_type} event missing/malformed {field_name}",
+                data={field_name: extra.get(field_name), "trigger_display": trigger_display},
             )
-        compacted_count = extra.get("compacted_count")
-        if isinstance(compacted_count, int) and not isinstance(compacted_count, bool):
-            metadata["compacted_count"] = compacted_count
-        else:
+        if projection.invalid_internal_action:
             logger.warning(
-                "history_compaction event missing/malformed compacted_count",
-                data={"compacted_count": compacted_count, "trigger_display": trigger_display},
+                f"{trigger_type} event has malformed internal_action",
+                data={"internal_action": extra.get("internal_action"), "trigger_display": trigger_display},
             )
-        # ``summary_text`` is written only when the summary is non-empty, so its
-        # absence is a valid state (count-only marker) and is not logged.
-        summary_text = extra.get("summary_text")
-        if isinstance(summary_text, str) and summary_text.strip():
-            metadata["summary_text"] = summary_text.strip()
         return metadata
+
+    @staticmethod
+    def _trigger_link_metadata(extra: dict[str, Any]) -> dict[str, str] | None:
+        trigger_link = extra.get("trigger_link")
+        if not isinstance(trigger_link, dict):
+            return None
+        url = trigger_link.get("url")
+        if not isinstance(url, str) or not url:
+            return None
+        label = trigger_link.get("label")
+        return {
+            "url": url,
+            "label": label if isinstance(label, str) and label else "Open source",
+        }

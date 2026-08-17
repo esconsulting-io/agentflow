@@ -11,59 +11,135 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 import contextlib
-from typing import Any, cast
+from datetime import datetime
+from typing import Any
 
-from framework.cancellation import OperationCancelled
-from framework.context.tool_context import apply_tool_approval_policy, get_agent_name, get_user_id
+from framework.cancellation import OperationCancelled, await_with_cancellation
+from framework.context.tool_context import (
+    get_agent_name,
+    get_user_id,
+)
 from framework.exceptions import ToolExecutionError
 from framework.logging.enhanced_logger import get_logger
-from framework.models.approval_models import ApprovalConfig, ApprovalRequest, ApprovalStatus
+from framework.models.approval_models import (
+    ApprovalConfig,
+    ApprovalOrphanedError,
+    ApprovalRequest,
+    ApprovalResponse,
+    ApprovalStatus,
+)
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.security.redaction import redact_text, redact_value
 from framework.services.approval_manager import get_approval_manager
+from framework.services.execution_contract import (
+    TERMINAL_OUTCOME_APPROVAL_DENIED,
+    TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
+    TERMINAL_OUTCOME_USER_STOPPED,
+    execution_status_for_terminal_outcome,
+    validate_terminal_outcome,
+    validate_terminal_outcome_status,
+)
+from framework.services.execution_service import ExecutionService
+from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
+APPROVAL_PENDING_HEARTBEAT_SECONDS = 25
 
 
-def _coerce_approval_status(status: Any) -> ApprovalStatus | None:
-    if isinstance(status, ApprovalStatus):
-        return status
-    try:
-        return ApprovalStatus(str(status))
-    except (TypeError, ValueError):
+def _approval_orphaned_tool_error(
+    *,
+    tool_name: str,
+    arguments: dict[str, Any],
+    execution_id: str,
+    approval_request_id: str,
+    reason: str,
+) -> ToolExecutionError:
+    return ToolExecutionError(
+        message=redact_text(f"Approval orphaned for tool '{tool_name}': {reason}"),
+        tool_name=tool_name,
+        inputs=redact_value(arguments),
+        execution_id=execution_id,
+        is_retryable=False,
+        error_type="APPROVAL_ORPHANED",
+        details={"approval_request_id": approval_request_id, "reason": reason},
+    )
+
+
+def approval_terminal_payload_from_event(event: Event) -> dict[str, Any] | None:
+    """Return the non-executed tool payload for terminal approval outcomes."""
+    expected_outcomes = {
+        EventType.APPROVAL_DENIED: TERMINAL_OUTCOME_APPROVAL_DENIED,
+        EventType.APPROVAL_TIMEOUT: TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
+        EventType.APPROVAL_CANCELLED: TERMINAL_OUTCOME_USER_STOPPED,
+    }
+    expected_outcome = expected_outcomes.get(event.type)
+    if expected_outcome is None:
         return None
+    content = event.interaction_content
+    event_metadata = event.metadata.additional_data if event.metadata else {}
+    raw_outcome = event_metadata.get("terminal_outcome")
+    if raw_outcome is not None:
+        if not isinstance(raw_outcome, str):
+            raise ValueError("terminal_outcome must be a string")
+        if validate_terminal_outcome(raw_outcome) != expected_outcome:
+            raise ValueError(
+                f"terminal_outcome {raw_outcome!r} does not match approval event type {event.type.value!r}"
+            )
+    raw_status = event_metadata.get("execution_status")
+    if raw_status is not None:
+        if not isinstance(raw_status, str):
+            raise ValueError("execution_status must be a string")
+        validate_terminal_outcome_status(expected_outcome, raw_status)
+    result: dict[str, Any] = {
+        "executed": False,
+        "terminal_outcome": expected_outcome,
+        "approval_request_id": content.get("id"),
+        "tool_name": content.get("tool_name"),
+    }
+    for key in ("approver", "reason", "timeout"):
+        if key in content:
+            result[key] = content[key]
+    return result
 
 
-async def _await_approval_response(future: asyncio.Future[Any], context: ExecutionContext) -> Any:
+def approval_terminal_event_from_event(
+    event: Event,
+    *,
+    call_id: str,
+    parent_call_id: str | None,
+    root_call_id: str | None,
+    metadata: EventMetadata | None = None,
+    seq: int | None = None,
+) -> Event | None:
+    """Return the terminal END event for an approval gate that did not execute."""
+    result = approval_terminal_payload_from_event(event)
+    if result is None:
+        return None
+    outcome = str(result["terminal_outcome"])
+    return Event.end(
+        call_id=call_id,
+        result=result,
+        parent_call_id=parent_call_id,
+        root_call_id=root_call_id,
+        metadata=(metadata or event.metadata or EventMetadata(content_type="json"))
+        .with_content_type("json")
+        .with_terminal_outcome(outcome, execution_status=execution_status_for_terminal_outcome(outcome)),
+        seq=seq,
+    )
+
+
+async def _await_approval_response(
+    future: asyncio.Future[ApprovalResponse],
+    context: ExecutionContext,
+) -> ApprovalResponse:
     cancellation_token = context.cancellation_token
     if cancellation_token is None:
         return await future
-    if cancellation_token.is_set():
-        raise OperationCancelled(context.call_id)
-
-    cancel_task = asyncio.create_task(cancellation_token.wait())
-    try:
-        done, _pending = await asyncio.wait({future, cancel_task}, return_when=asyncio.FIRST_COMPLETED)
-        if future in done:
-            return future.result()
-        raise OperationCancelled(context.call_id)
-    finally:
-        cancel_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await cancel_task
-
-
-async def _wait_for_approval_escalation(mgr: Any, request_id: str, future: asyncio.Future[Any]) -> bool:
-    while not future.done():
-        try:
-            request = await mgr.get_approval_request(request_id)
-        except Exception as exc:  # noqa: BLE001 - escalation visibility must not break approval waiting
-            logger.warning(f"Failed checking approval escalation state for {request_id}: {exc}")
-            return False
-        if request is not None and getattr(request, "escalated", False):
-            return True
-        await asyncio.sleep(0.1)
-    return False
+    return await await_with_cancellation(
+        asyncio.shield(future),
+        cancellation_token=cancellation_token,
+        call_id=context.call_id,
+    )
 
 
 def _approval_metadata(
@@ -91,7 +167,7 @@ def _approval_escalated_event(
     approval_request: ApprovalRequest,
     context: ExecutionContext,
     tool_name: str,
-    timeout: int,
+    timeout: int | None,
     display_metadata: dict[str, Any] | None,
     call_id: str,
     parent_call_id: str | None,
@@ -112,6 +188,68 @@ def _approval_escalated_event(
     )
 
 
+def _approval_pending_event(
+    *,
+    approval_request: ApprovalRequest,
+    context: ExecutionContext,
+    tool_name: str,
+    timeout: int | None,
+    display_metadata: dict[str, Any] | None,
+    call_id: str,
+    parent_call_id: str | None,
+    root_call_id: str | None,
+    escalated: bool,
+) -> Event:
+    content: dict[str, Any] = {
+        "id": approval_request.id,
+        "tool_name": tool_name,
+        "timeout": timeout,
+    }
+    if escalated:
+        content["escalated"] = True
+    return Event(
+        type=EventType.APPROVAL_PENDING,
+        call_id=call_id,
+        parent_call_id=parent_call_id,
+        root_call_id=root_call_id,
+        content=content,
+        metadata=_approval_metadata(display_metadata, description="Approval still pending"),
+        seq=context.next_seq(),
+    )
+
+
+async def _restamp_execution_start_after_approval(
+    *,
+    context: ExecutionContext,
+    part_id: str,
+    approval_requested_at: datetime,
+) -> None:
+    """Move the gated execution row's start from dispatch to approval resolution.
+
+    Persistence is a projection of the run, so a failure here is recorded and
+    swallowed. The gate sits between the approver's answer and the terminal
+    approval event, so an exception escaping this call would abandon the
+    generator and drop the approval/denial the caller is waiting on — losing
+    the decision entirely to fix a timestamp. The driver layer also raises
+    outside SQLAlchemy's wrapping (a bad tenant surfaces a raw
+    ``asyncpg.InvalidCatalogNameError``), so the catch is deliberately broad
+    and always logged.
+    """
+    if not context.conversation_id:
+        return
+    try:
+        await ExecutionService.begin_approved_execution_part(
+            part_id,
+            started_at=utc_now_naive(),
+            approval_requested_at=approval_requested_at,
+        )
+    except Exception as e:  # noqa: BLE001 — a trace-row correction must never break an approval gate
+        logger.warning(
+            f"Failed to restamp execution start after approval (part_id={part_id!r}): {e}",
+            data={"call_id": part_id, "conversation_id": context.conversation_id},
+        )
+
+
 async def handle_executable_approval_workflow(
     *,
     tool_id: str,
@@ -123,6 +261,7 @@ async def handle_executable_approval_workflow(
     agent_name: str | None,
     display_metadata: dict[str, Any] | None = None,
     validate_modified_arguments: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+    on_approved: Callable[[], Awaitable[None]] | None = None,
     call_id: str | None = None,
     parent_call_id: str | None = None,
     root_call_id: str | None = None,
@@ -131,16 +270,24 @@ async def handle_executable_approval_workflow(
 
     ``arguments`` is mutated in place when an approver supplies modified
     arguments.
+
+    ``on_approved`` runs after an approving response and before control returns
+    to the caller — the last chance to revalidate execution permission that may have
+    changed during the approval wait. Raising from it
+    aborts dispatch through the standard tool-error path.
+
+    ``approval_config`` must already be policy-resolved by the caller. This helper
+    does not re-read ambient ``tool_approval_policies`` ContextVars — those must
+    not be consulted across an approval wait after ``tool_runtime_scope`` exits.
     """
-    effective_config = apply_tool_approval_policy(tool_name, approval_config)
-    if not (effective_config and effective_config.enabled):
+    if not (approval_config and approval_config.enabled):
         return
 
     event_call_id = call_id or context.call_id
     event_parent_call_id = parent_call_id if parent_call_id is not None else context.parent_call_id
     event_root_call_id = root_call_id if root_call_id is not None else context.root_call_id
     mgr = get_approval_manager()
-    timeout = int(getattr(effective_config, "timeout_seconds", 300))
+    timeout = approval_config.timeout_seconds
     requested_arguments = dict(arguments)
     approval_request = ApprovalRequest(
         tool_id=tool_id,
@@ -148,44 +295,62 @@ async def handle_executable_approval_workflow(
         arguments=requested_arguments,
         description=description,
         conversation_id=context.conversation_id,
-        user_id=getattr(context, "user_id", None) or get_user_id(),
-        agent_name=getattr(context, "agent_name", None) or agent_name or get_agent_name(),
+        user_id=context.user_id or get_user_id(),
+        agent_name=agent_name or get_agent_name(),
         call_id=event_call_id,
-        session_id=getattr(context, "session_id", None),
         timeout_seconds=timeout,
     )
-    future = await mgr.register_pending_request(approval_request, effective_config)
-
-    yield Event(
-        type=EventType.APPROVAL_REQUIRED,
-        call_id=event_call_id,
-        parent_call_id=event_parent_call_id,
-        root_call_id=event_root_call_id,
-        content={
-            "id": approval_request.id,
-            "tool_id": tool_id,
-            "tool_name": tool_name,
-            "arguments": dict(requested_arguments),
-            "timeout": timeout,
-            "conversation_id": context.conversation_id,
-            "call_id": event_call_id,
-        },
-        metadata=_approval_metadata(display_metadata, description="Waiting for approval..."),
-        seq=context.next_seq(),
-    )
+    try:
+        future = await mgr.register_pending_request(
+            approval_request,
+            escalate_on_timeout=approval_config.escalate_on_timeout,
+        )
+    except ApprovalOrphanedError as exc:
+        raise _approval_orphaned_tool_error(
+            tool_name=tool_name,
+            arguments=requested_arguments,
+            execution_id=event_call_id,
+            approval_request_id=approval_request.id,
+            reason=str(exc),
+        ) from exc
 
     escalation_emitted = False
     escalation_task: asyncio.Task[bool] | None = None
-    if effective_config.escalate_on_timeout:
-        escalation_task = asyncio.create_task(_wait_for_approval_escalation(mgr, approval_request.id, future))
+    heartbeat_task: asyncio.Task[None] | None = None
+    response_task: asyncio.Task[ApprovalResponse] | None = None
+    # The wait starts here, before the approver is even told. Everything until
+    # the response resolves is human think-time sitting inside the execution
+    # row's ``started_at``.
+    approval_requested_at = utc_now_naive()
     try:
+        yield Event(
+            type=EventType.APPROVAL_REQUIRED,
+            call_id=event_call_id,
+            parent_call_id=event_parent_call_id,
+            root_call_id=event_root_call_id,
+            content={
+                "id": approval_request.id,
+                "tool_id": tool_id,
+                "tool_name": tool_name,
+                "arguments": dict(requested_arguments),
+                "timeout": timeout,
+                "conversation_id": context.conversation_id,
+                "call_id": event_call_id,
+            },
+            metadata=_approval_metadata(display_metadata, description="Waiting for approval..."),
+            seq=context.next_seq(),
+        )
+        if approval_config.escalate_on_timeout:
+            escalation_task = asyncio.create_task(mgr.wait_for_escalation(approval_request.id, future))
         response_task = asyncio.create_task(_await_approval_response(future, context))
+        heartbeat_task = asyncio.create_task(asyncio.sleep(APPROVAL_PENDING_HEARTBEAT_SECONDS))
         wait_tasks: set[asyncio.Task[Any]] = {response_task}
         if escalation_task is not None:
             wait_tasks.add(escalation_task)
+        wait_tasks.add(heartbeat_task)
 
-        response = None
-        while response is None:
+        response: ApprovalResponse
+        while True:
             done, _pending = await asyncio.wait(wait_tasks, return_when=asyncio.FIRST_COMPLETED)
             if escalation_task is not None and escalation_task in done:
                 wait_tasks.discard(escalation_task)
@@ -204,6 +369,22 @@ async def handle_executable_approval_workflow(
                 escalation_task = None
             if response_task in done:
                 response = response_task.result()
+                break
+            if heartbeat_task in done:
+                wait_tasks.discard(heartbeat_task)
+                yield _approval_pending_event(
+                    approval_request=approval_request,
+                    context=context,
+                    tool_name=tool_name,
+                    timeout=timeout,
+                    display_metadata=display_metadata,
+                    call_id=event_call_id,
+                    parent_call_id=event_parent_call_id,
+                    root_call_id=event_root_call_id,
+                    escalated=escalation_emitted,
+                )
+                heartbeat_task = asyncio.create_task(asyncio.sleep(APPROVAL_PENDING_HEARTBEAT_SECONDS))
+                wait_tasks.add(heartbeat_task)
     except (OperationCancelled, asyncio.CancelledError, GeneratorExit):
         with contextlib.suppress(Exception):
             await mgr.cancel_approval(
@@ -217,16 +398,28 @@ async def handle_executable_approval_workflow(
             escalation_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await escalation_task
-        cleanup_request = getattr(mgr, "_cleanup_request", None)
-        if callable(cleanup_request):
-            cleanup_request_fn = cast(Callable[[str], Awaitable[Any]], cleanup_request)
-            with contextlib.suppress(Exception):
-                await cleanup_request_fn(approval_request.id)
+        if heartbeat_task is not None:
+            heartbeat_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await heartbeat_task
+        if response_task is not None and not response_task.done():
+            response_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await response_task
+        with contextlib.suppress(Exception):
+            await mgr.cleanup_request(approval_request.id)
 
-    response_status = _coerce_approval_status(getattr(response, "status", None))
-    if response_status == ApprovalStatus.DENIED:
-        denial_reason = getattr(response, "reason", None)
-        approver = getattr(response, "approver", "Unknown")
+    # The gate is resolved and the work — if any — begins now. Every caller
+    # wrote its execution request row before reaching this helper, so the row's
+    # ``started_at`` is dispatch time and its ``duration_ms`` would otherwise
+    # bill the approver's think-time to the executable.
+    await _restamp_execution_start_after_approval(
+        context=context,
+        part_id=event_call_id,
+        approval_requested_at=approval_requested_at,
+    )
+
+    if response.status == ApprovalStatus.DENIED:
         yield Event(
             type=EventType.APPROVAL_DENIED,
             call_id=event_call_id,
@@ -235,30 +428,18 @@ async def handle_executable_approval_workflow(
             content={
                 "id": approval_request.id,
                 "tool_name": tool_name,
-                "approver": approver,
-                "reason": denial_reason,
+                "approver": response.approver,
+                "reason": response.reason,
             },
-            metadata=_approval_metadata(display_metadata, description="Approval denied"),
+            metadata=_approval_metadata(display_metadata, description="Approval denied").with_terminal_outcome(
+                TERMINAL_OUTCOME_APPROVAL_DENIED,
+                execution_status="completed",
+            ),
             seq=context.next_seq(),
         )
-        message = f"Approval denied for tool '{tool_name}' by {approver}"
-        if denial_reason:
-            message = f"{message}: {denial_reason}"
-        raise ToolExecutionError(
-            message=redact_text(message),
-            tool_name=tool_name,
-            inputs=redact_value(arguments),
-            execution_id=event_call_id,
-            is_retryable=False,
-            error_type="APPROVAL_DENIED",
-            details={
-                "approval_request_id": approval_request.id,
-                "approver": approver,
-                "reason": denial_reason,
-            },
-        )
-    if response_status == ApprovalStatus.TIMEOUT:
-        if getattr(response, "escalated", False) and not escalation_emitted:
+        return
+    if response.status == ApprovalStatus.TIMEOUT:
+        if response.escalated and not escalation_emitted:
             yield _approval_escalated_event(
                 approval_request=approval_request,
                 context=context,
@@ -275,31 +456,38 @@ async def handle_executable_approval_workflow(
             parent_call_id=event_parent_call_id,
             root_call_id=event_root_call_id,
             content={"id": approval_request.id, "tool_name": tool_name, "timeout": timeout},
-            metadata=_approval_metadata(display_metadata, description="Approval timed out"),
+            metadata=_approval_metadata(display_metadata, description="Approval timed out").with_terminal_outcome(
+                TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
+                execution_status="completed",
+            ),
             seq=context.next_seq(),
         )
-        raise ToolExecutionError(
-            message=f"Approval request timed out for tool '{tool_name}'",
-            tool_name=tool_name,
-            inputs=redact_value(arguments),
-            execution_id=event_call_id,
-            is_retryable=False,
-            error_type="APPROVAL_TIMEOUT",
-            details={"approval_request_id": approval_request.id, "timeout_seconds": timeout},
+        return
+    if response.status == ApprovalStatus.CANCELLED:
+        reason = response.reason or "Approval request was cancelled"
+        yield Event(
+            type=EventType.APPROVAL_CANCELLED,
+            call_id=event_call_id,
+            parent_call_id=event_parent_call_id,
+            root_call_id=event_root_call_id,
+            content={"id": approval_request.id, "tool_name": tool_name, "reason": reason},
+            metadata=_approval_metadata(display_metadata, description="Approval cancelled").with_terminal_outcome(
+                TERMINAL_OUTCOME_USER_STOPPED,
+                execution_status="cancelled",
+            ),
+            seq=context.next_seq(),
         )
-    if response_status == ApprovalStatus.CANCELLED:
-        reason = getattr(response, "reason", None) or "Approval request was cancelled"
-        raise ToolExecutionError(
-            message=redact_text(f"Approval cancelled for tool '{tool_name}': {reason}"),
+        return
+    if response.status == ApprovalStatus.ORPHANED:
+        reason = response.reason or "Approval request is orphaned"
+        raise _approval_orphaned_tool_error(
             tool_name=tool_name,
-            inputs=redact_value(arguments),
+            arguments=requested_arguments,
             execution_id=event_call_id,
-            is_retryable=False,
-            error_type="APPROVAL_CANCELLED",
-            details={"approval_request_id": approval_request.id, "reason": reason},
+            approval_request_id=approval_request.id,
+            reason=reason,
         )
-    if response_status not in {ApprovalStatus.APPROVED, ApprovalStatus.BYPASSED}:
-        status_label = getattr(response, "status", None)
+    if response.status != ApprovalStatus.APPROVED:
         raise ToolExecutionError(
             message=redact_text(f"Approval did not resolve to an executable status for tool '{tool_name}'"),
             tool_name=tool_name,
@@ -307,42 +495,30 @@ async def handle_executable_approval_workflow(
             execution_id=event_call_id,
             is_retryable=False,
             error_type="APPROVAL_INVALID_STATUS",
-            details={"approval_request_id": approval_request.id, "status": str(status_label)},
+            details={"approval_request_id": approval_request.id, "status": response.status.value},
         )
 
-    modified_arguments = getattr(response, "modified_arguments", None)
+    modified_arguments = response.modified_arguments
     if modified_arguments is not None:
-        if not isinstance(modified_arguments, dict):
-            raise ToolExecutionError(
-                message=redact_text(f"Approved argument changes for tool '{tool_name}' must be an object"),
-                tool_name=tool_name,
-                inputs=redact_value(modified_arguments),
-                execution_id=event_call_id,
-                is_retryable=False,
-                error_type="APPROVAL_ARGUMENT_VALIDATION",
-                details={"approval_request_id": approval_request.id},
-            )
         updated_args = dict(modified_arguments)
         if validate_modified_arguments is not None:
             updated_args = validate_modified_arguments(updated_args)
         arguments.clear()
         arguments.update(updated_args)
 
+    if on_approved is not None:
+        await on_approved()
     yield Event(
-        type=EventType.APPROVAL_BYPASSED if response_status == ApprovalStatus.BYPASSED else EventType.APPROVAL_APPROVED,
+        type=EventType.APPROVAL_APPROVED,
         call_id=event_call_id,
         parent_call_id=event_parent_call_id,
         root_call_id=event_root_call_id,
         content={
             "id": approval_request.id,
             "tool_name": tool_name,
-            "approver": getattr(response, "approver", "System"),
-            "auto_approved": getattr(response, "auto_approved", False),
+            "approver": response.approver,
             "modified_arguments": modified_arguments,
         },
-        metadata=_approval_metadata(
-            display_metadata,
-            description="Approval bypassed" if response_status == ApprovalStatus.BYPASSED else "Approval granted",
-        ),
+        metadata=_approval_metadata(display_metadata, description="Approval granted"),
         seq=context.next_seq(),
     )

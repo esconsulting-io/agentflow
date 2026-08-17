@@ -2,15 +2,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from framework.artifacts import ProgressPhrase, StateAction, artifact
-
-HTML_CANVAS_PROGRESS_UPDATES = (
-    ProgressPhrase(phase="brief", status="Reading the brief..."),
-    ProgressPhrase(phase="composition", status="Sketching the canvas layout..."),
-    ProgressPhrase(phase="visuals", status="Balancing type, color, and spacing..."),
-    ProgressPhrase(phase="validation", status="Checking the sandbox contract..."),
-    ProgressPhrase(phase="polish", status="Giving the HTML a final polish..."),
-)
+from artifacts.html_canvas.progress import HTML_CANVAS_PROGRESS_UPDATES
+from framework.artifacts import StateAction, artifact
 
 
 class HtmlCanvasContent(BaseModel):
@@ -36,7 +29,10 @@ class HtmlCanvasContent(BaseModel):
     stream_progress=True,
     stream_result=False,
     progress_updates=HTML_CANVAS_PROGRESS_UPDATES,
-    description="A general-purpose sandboxed HTML artifact rendered directly in the chat timeline.",
+    export_formats=("html",),
+    default_export_format="html",
+    new_agent_order=70,
+    description="A general-purpose sandboxed HTML document rendered inline in the chat. Emit <html_canvas> when the user wants custom interactive or visual HTML; load the spec for the tag structure.",
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """**HTML Canvas:**

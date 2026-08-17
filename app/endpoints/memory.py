@@ -4,9 +4,9 @@ from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database.base import MemoryData
 from framework.memory.memory_service import (
     MAX_MEMORY_CONTENT_CHARS,
@@ -18,9 +18,10 @@ from framework.memory.memory_service import (
     delete_memory,
     get_memory,
     list_memories as list_memories_service,
-    recall_archival_entries,
+    recall_archival_matches,
     update_memory,
 )
+from framework.utils.datetime_utils import iso_or_none
 
 router = APIRouter(prefix="/memories", tags=["Memory"])
 
@@ -33,6 +34,8 @@ class MemoryResponse(BaseModel):
     content: str
     scope: Scope
     agent_id: str | None = None
+    source_conversation_id: str | None = None
+    valid_until: str | None = None
     created_at: str
     updated_at: str
 
@@ -51,6 +54,7 @@ class MemoryCreateRequest(BaseModel):
     content: str = Field(min_length=1, max_length=MAX_MEMORY_CONTENT_CHARS)
     scope: Scope = "user"
     agent_id: str | None = None
+    valid_until: AwareDatetime | None = None
 
     @field_validator("content")
     @classmethod
@@ -65,6 +69,7 @@ class MemoryUpdateRequest(BaseModel):
 
     kind: MemoryKind | None = None
     content: str | None = Field(default=None, min_length=1, max_length=MAX_MEMORY_CONTENT_CHARS)
+    valid_until: AwareDatetime | None = None
 
     @field_validator("content")
     @classmethod
@@ -75,8 +80,8 @@ class MemoryUpdateRequest(BaseModel):
 
     @model_validator(mode="after")
     def _requires_patch_field(self) -> "MemoryUpdateRequest":
-        if self.kind is None and self.content is None:
-            raise ValueError("at least one of kind or content is required")
+        if self.kind is None and self.content is None and "valid_until" not in self.model_fields_set:
+            raise ValueError("at least one of kind, content, or valid_until is required")
         return self
 
 
@@ -88,13 +93,15 @@ class MemoryRecallRequest(BaseModel):
     limit: int = Field(default=10, ge=1, le=50)
 
 
-class MemoryRecallResultResponse(BaseModel):
+class MemoryRecallMatchResponse(BaseModel):
     id: str
     content: str
     score: float
     kind: MemoryKind
     scope: Scope
     agent_id: str | None = None
+    source_conversation_id: str | None = None
+    valid_until: str | None = None
     updated_at: str
 
 
@@ -109,6 +116,8 @@ def _memory_response(memory: MemoryData) -> MemoryResponse:
         content=memory.content,
         scope=memory.scope,
         agent_id=memory.agent_id,
+        source_conversation_id=memory.source_conversation_id,
+        valid_until=iso_or_none(memory.valid_until, assume_utc=True),
         created_at=memory.created_at.isoformat(),
         updated_at=memory.updated_at.isoformat(),
     )
@@ -116,7 +125,7 @@ def _memory_response(memory: MemoryData) -> MemoryResponse:
 
 @router.get("", response_model=MemoryListResponse)
 async def list_memories(
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     scope: MemoryListScope = Query("user", description="Memory scope to list: user, agent, or all"),
     agent_id: str | None = Query(None, description="Required when scope=agent"),
     kind: MemoryKind | None = Query(None, description="Optional memory kind filter"),
@@ -125,7 +134,7 @@ async def list_memories(
 ) -> MemoryListResponse:
     try:
         memories = await list_memories_service(
-            current_user.auth0_user_id,
+            current_user.user_id,
             scope=scope,
             agent_id=agent_id,
             kind=kind,
@@ -133,7 +142,7 @@ async def list_memories(
             offset=offset,
         )
         total = await count_memories_service(
-            current_user.auth0_user_id,
+            current_user.user_id,
             scope=scope,
             agent_id=agent_id,
             kind=kind,
@@ -151,15 +160,16 @@ async def list_memories(
 @router.post("", response_model=MemoryResponse, status_code=status.HTTP_201_CREATED)
 async def create_memory_endpoint(
     request: MemoryCreateRequest,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     try:
         memory = await create_memory(
-            current_user.auth0_user_id,
+            current_user.user_id,
             request.content,
             request.kind,
             scope=request.scope,
             agent_id=request.agent_id,
+            valid_until=request.valid_until,
         )
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
@@ -169,9 +179,9 @@ async def create_memory_endpoint(
 @router.get("/{memory_id}", response_model=MemoryResponse)
 async def get_memory_endpoint(
     memory_id: UUID = Path(...),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> MemoryResponse:
-    memory = await get_memory(current_user.auth0_user_id, str(memory_id))
+    memory = await get_memory(current_user.user_id, str(memory_id))
     if memory is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Memory not found")
     return _memory_response(memory)
@@ -181,14 +191,16 @@ async def get_memory_endpoint(
 async def update_memory_endpoint(
     request: MemoryUpdateRequest,
     memory_id: UUID = Path(...),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     try:
         memory = await update_memory(
-            current_user.auth0_user_id,
+            current_user.user_id,
             str(memory_id),
             content=request.content,
             kind=request.kind,
+            valid_until=request.valid_until,
+            set_valid_until="valid_until" in request.model_fields_set,
         )
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
@@ -200,22 +212,22 @@ async def update_memory_endpoint(
 @router.delete("/{memory_id}", response_model=MemoryDeleteResponse)
 async def delete_memory_endpoint(
     memory_id: UUID = Path(...),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> MemoryDeleteResponse:
-    deleted = await delete_memory(current_user.auth0_user_id, str(memory_id))
+    deleted = await delete_memory(current_user.user_id, str(memory_id))
     if not deleted:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Memory not found")
     return MemoryDeleteResponse(status="deleted")
 
 
-@router.post("/recall", response_model=list[MemoryRecallResultResponse])
+@router.post("/recall", response_model=list[MemoryRecallMatchResponse])
 async def recall_memory_endpoint(
     request: MemoryRecallRequest,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
-    results = (
-        await recall_archival_entries(
-            current_user.auth0_user_id,
+    matches = (
+        await recall_archival_matches(
+            current_user.user_id,
             request.query,
             agent_id=request.agent_id,
             limit=request.limit,
@@ -223,14 +235,16 @@ async def recall_memory_endpoint(
         or []
     )
     return [
-        MemoryRecallResultResponse(
-            id=result.id,
-            content=result.content,
-            score=result.score,
-            kind=result.kind,
-            scope=result.scope,
-            agent_id=result.agent_id,
-            updated_at=result.updated_at.isoformat(),
+        MemoryRecallMatchResponse(
+            id=match.id,
+            content=match.content,
+            score=match.score,
+            kind=match.kind,
+            scope=match.scope,
+            agent_id=match.agent_id,
+            source_conversation_id=match.source_conversation_id,
+            valid_until=iso_or_none(match.valid_until, assume_utc=True),
+            updated_at=match.updated_at.isoformat(),
         )
-        for result in results
+        for match in matches
     ]

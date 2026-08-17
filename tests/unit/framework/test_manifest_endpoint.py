@@ -13,7 +13,7 @@ import pytest
 
 from app.endpoints import manifests as manifest_endpoint
 from app.endpoints.manifests import artifacts, prompts, sub_agents, tools
-from framework.artifacts import Artifact
+from framework.artifacts import Artifact, specs as artifact_specs
 from framework.models.enums import ExecutionType
 import framework.prompts  # noqa: F401 — triggers content discovery
 from framework.tools.integration_dependencies import (
@@ -26,7 +26,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
 
 def test_prompts_for_main_agent_includes_core_blocks() -> None:
-    result = prompts("MainAgent")
+    result = prompts("MainAgent", role=ExecutionType.AGENT)
     static_names = [b["name"] for b in result["static"]]
     assert "soul" in static_names
     assert "role" in static_names
@@ -35,23 +35,10 @@ def test_prompts_for_main_agent_includes_core_blocks() -> None:
     assert orders == sorted(orders)
 
 
-def test_prompts_for_unknown_agent_returns_globals_only() -> None:
-    """Agents not targeted by any name-specific block get only ``agents=[]`` globals."""
-    result = prompts("NotARealAgent")
-    names = [b["name"] for b in result["static"]]
-    assert "role" in names
-    assert "communication" in names
-    assert "tool_guidance" in names
-    assert "soul" not in names
-    assert "constitution" not in names
-
-
 def test_prompts_dynamic_blocks_surfaced_for_main_agent() -> None:
-    result = prompts("MainAgent")
+    result = prompts("MainAgent", role=ExecutionType.AGENT)
     names = [b["name"] for b in result["dynamic"]]
-    assert "crm_context" in names
     assert "available_knowledge_bases" in names
-    assert "tasks_overview" in names
 
 
 def test_tools_returns_id_name_description_auth_async_shape() -> None:
@@ -211,11 +198,11 @@ def test_tools_excludes_sub_agents_registered_in_same_manager() -> None:
 async def test_artifacts_manifest_includes_event_only_actions(monkeypatch: pytest.MonkeyPatch) -> None:
     spec = Artifact(
         id="44444444-5555-6666-7777-888888888888",
-        name="tasks_table",
-        description="Tasks",
+        name="event_fixture",
+        description="Event fixture",
         body="",
-        label="Tasks",
-        icon="checklist",
+        label="Event fixture",
+        icon="activity",
         default_status="Loaded",
         in_progress_status="Loading",
     )
@@ -224,11 +211,16 @@ async def test_artifacts_manifest_includes_event_only_actions(monkeypatch: pytes
         return [spec]
 
     monkeypatch.setattr(manifest_endpoint, "list_artifacts", _list_artifacts)
+    monkeypatch.setitem(
+        artifact_specs._EVENT_ACTIONS,
+        "event_fixture",
+        frozenset({"item_created", "item_deleted", "item_updated"}),
+    )
 
     result = await artifacts(db=object(), agent_id="agent-1")
 
-    assert result[0]["actions"] == ["task_created", "task_deleted", "task_updated"]
-    assert result[0]["action_metadata"]["task_created"] == {
+    assert result[0]["actions"] == ["item_created", "item_deleted", "item_updated"]
+    assert result[0]["action_metadata"]["item_created"] == {
         "route": "event",
         "triggers_follow_up": False,
     }
@@ -240,11 +232,11 @@ async def test_artifacts_manifest_prefers_backend_actions_for_backend_routed_art
 ) -> None:
     spec = Artifact(
         id="55555555-6666-7777-8888-999999999999",
-        name="automation",
-        description="Automation",
+        name="podcast_episode",
+        description="Podcast episode",
         body="",
-        label="Automation",
-        icon="agentic-playbook",
+        label="Podcast Episode",
+        icon="waveform-lines",
         default_status="Ready",
         in_progress_status="Generating",
     )
@@ -256,15 +248,13 @@ async def test_artifacts_manifest_prefers_backend_actions_for_backend_routed_art
 
     result = await artifacts(db=object(), agent_id="agent-1")
 
-    assert result[0]["actions"] == ["update", "launch", "pause", "resume", "delete", "run_now"]
-    assert result[0]["action_metadata"]["update"] == {
+    assert result[0]["actions"] == ["regenerate"]
+    assert result[0]["action_metadata"]["regenerate"] == {
         "route": "backend",
         "triggers_follow_up": False,
         "method": "POST",
-        "path": "/artifacts/{artifact_id}/automation",
+        "path": "/artifacts/{artifact_id}/podcast-episode/regenerate",
     }
-    assert result[0]["action_metadata"]["pause"]["path"] == "/artifacts/{artifact_id}/automation/pause"
-    assert result[0]["action_metadata"]["run_now"]["path"] == "/artifacts/{artifact_id}/automation/run-now"
 
 
 def test_sub_agents_prefers_db_id_for_run_endpoint_compatibility() -> None:

@@ -25,15 +25,36 @@ from framework.observability.llmobs import resolve_ml_app, start_llmobs_span
 from framework.security.redaction import redact_text
 from framework.services.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
 from framework.services.conversation_service import ConversationService
-from framework.services.goal_checkpoint_controller import checkpoint_active_goal_after_run_best_effort
+from framework.services.execution_contract import (
+    TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
+    TERMINAL_OUTCOME_INCOMPLETE,
+    terminal_outcome_from_metadata,
+)
+from framework.services.goal_turn_review import review_goal_after_run_best_effort
 from framework.services.question_manager import get_question_manager
 from framework.utils.request_dedup import RequestLockLease
 
 logger = get_logger()
 
-_USER_INTERACTION_EVENT_TYPE_VALUES = frozenset(
-    event_type.value if isinstance(event_type, EventType) else str(event_type)
-    for event_type in USER_INTERACTION_EVENT_TYPES
+_USER_INTERACTION_EVENT_TYPE_VALUES = frozenset(event_type.value for event_type in USER_INTERACTION_EVENT_TYPES)
+_ACTIVE_INTERACTION_EVENT_TYPE_VALUES = frozenset(
+    {
+        EventType.APPROVAL_REQUIRED.value,
+        EventType.APPROVAL_ESCALATED.value,
+        EventType.APPROVAL_PENDING.value,
+        EventType.QUESTION_REQUIRED.value,
+    }
+)
+_APPROVAL_INTERACTION_EVENT_TYPE_VALUES = frozenset(
+    {
+        EventType.APPROVAL_REQUIRED.value,
+        EventType.APPROVAL_APPROVED.value,
+        EventType.APPROVAL_DENIED.value,
+        EventType.APPROVAL_TIMEOUT.value,
+        EventType.APPROVAL_CANCELLED.value,
+        EventType.APPROVAL_ESCALATED.value,
+        EventType.APPROVAL_PENDING.value,
+    }
 )
 CONVERSATION_RUN_FRESHNESS_INTERVAL = timedelta(seconds=60)
 CONVERSATION_RUN_FRESHNESS_SHUTDOWN_TIMEOUT_SECONDS = 1.0
@@ -97,6 +118,10 @@ def conversation_interaction_marker_id(conversation_id: str, kind: str, request_
     return f"cm_{kind}_{uuid.uuid5(uuid.NAMESPACE_URL, key).hex[:24]}"
 
 
+def _interaction_marker_kind(raw_event_type: str) -> str:
+    return "needs_approval" if raw_event_type in _APPROVAL_INTERACTION_EVENT_TYPE_VALUES else "needs_reply"
+
+
 async def auto_skip_pending_question_requests(*, conversation_id: str, user_id: str) -> None:
     """Skip active question requests and resolve stale question markers for a fresh user prompt."""
     try:
@@ -124,6 +149,7 @@ async def auto_skip_pending_question_requests(*, conversation_id: str, user_id: 
                 request_id=request_id,
                 responder=user_id,
                 answers={},
+                skipped=True,
             )
         except QuestionPermissionError as exc:
             logger.warning(
@@ -144,8 +170,7 @@ async def auto_skip_pending_question_requests(*, conversation_id: str, user_id: 
 
 def event_type_value(event: Any) -> str | None:
     if isinstance(event, Event):
-        raw_type = event.type.value if isinstance(event.type, EventType) else event.type
-        return raw_type if isinstance(raw_type, str) else None
+        return event.type.value
     if isinstance(event, dict):
         raw_type = event.get("type")
         return raw_type if isinstance(raw_type, str) else None
@@ -160,6 +185,24 @@ def event_content(event: Any) -> Any:
     return None
 
 
+def event_metadata(event: Any) -> dict[str, Any]:
+    if isinstance(event, Event):
+        metadata = event.metadata
+        if metadata is None:
+            return {}
+        return {
+            "icon": metadata.icon,
+            "display_name": metadata.display_name,
+            "description": metadata.description,
+            "content_type": metadata.content_type,
+            **(metadata.additional_data or {}),
+        }
+    if isinstance(event, dict):
+        metadata = event.get("metadata")
+        return metadata if isinstance(metadata, dict) else {}
+    return {}
+
+
 def event_call_ids(event: Any) -> tuple[str | None, str | None, str | None]:
     if isinstance(event, Event):
         return event.call_id, event.parent_call_id, event.root_call_id
@@ -168,12 +211,20 @@ def event_call_ids(event: Any) -> tuple[str | None, str | None, str | None]:
     return None, None, None
 
 
-def extract_event_request_id(event: Any) -> str | None:
+def interaction_event_content(event: Any) -> dict[str, Any]:
+    if isinstance(event, Event):
+        return event.interaction_content
     content = event_content(event)
-    if not isinstance(content, dict):
-        return None
-    raw_id = content.get("id") or content.get("request_id")
-    return raw_id if isinstance(raw_id, str) and raw_id else None
+    if type(content) is not dict:
+        raise TypeError("User-interaction event content must be a JSON object")
+    request_id = content.get("id")
+    if not isinstance(request_id, str) or not request_id or request_id != request_id.strip():
+        raise ValueError("User-interaction event content.id must be a non-empty unpadded string")
+    return content
+
+
+def extract_event_request_id(event: Any) -> str:
+    return interaction_event_content(event)["id"]
 
 
 def error_info_from_event(event: Any) -> dict[str, Any]:
@@ -211,9 +262,7 @@ def is_root_error_event(event: Any, root_call_id: str | None) -> bool:
 
 
 def error_info_from_end_result(result: Any) -> dict[str, Any] | None:
-    if not isinstance(result, dict) or "error_message" not in result:
-        return None
-    if "error_type" not in result and result.get("success") is not False:
+    if not isinstance(result, dict) or result.get("success") is not False or "error_message" not in result:
         return None
     return {
         "error_type": redact_text(str(result.get("error_type") or "ToolError"), max_chars=256),
@@ -242,6 +291,98 @@ def root_end_error_info(event: Any, root_call_id: str | None) -> dict[str, Any] 
     }
 
 
+def _fallback_terminal_error_info(outcome: str, *, call_id: str, root_call_id: str) -> dict[str, Any]:
+    if outcome == TERMINAL_OUTCOME_EXECUTION_TIMEOUT:
+        error_type = "ExecutionTimeout"
+        error_message = "Agent run timed out before completing."
+    elif outcome == TERMINAL_OUTCOME_INCOMPLETE:
+        error_type = "ExecutionIncomplete"
+        error_message = "Agent run stopped before producing a complete result."
+    else:
+        error_type = "ExecutionError"
+        error_message = "Agent run failed."
+    error_info = {
+        "error_type": error_type,
+        "error_message": error_message,
+        "terminal_outcome": outcome,
+        "call_id": call_id,
+        "root_call_id": root_call_id,
+    }
+    return {
+        **error_info,
+        **classification_from_error_info(error_info),
+    }
+
+
+def root_end_terminal_status(event: Any, root_call_id: str | None) -> tuple[str, dict[str, Any] | None] | None:
+    if event_type_value(event) != EventType.END.value:
+        return None
+    call_id, _, event_root_call_id = event_call_ids(event)
+    effective_root_call_id = root_call_id or event_root_call_id
+    if not (call_id and effective_root_call_id and call_id == effective_root_call_id):
+        return None
+    metadata_outcome, status = terminal_outcome_from_metadata(event_metadata(event))
+    if metadata_outcome is None or status is None:
+        return None
+    if status in {"completed", "cancelled"}:
+        return status, None
+    content = event_content(event)
+    result = content.get("result") if isinstance(content, dict) else None
+    error_info = error_info_from_end_result(result)
+    if error_info is None:
+        error_info = _fallback_terminal_error_info(
+            metadata_outcome,
+            call_id=call_id,
+            root_call_id=effective_root_call_id,
+        )
+    else:
+        error_info = {
+            **error_info,
+            "terminal_outcome": metadata_outcome,
+            "call_id": call_id,
+            "root_call_id": effective_root_call_id,
+        }
+    return status, error_info
+
+
+def root_end_cancelled_info(event: Any, root_call_id: str | None) -> dict[str, Any] | None:
+    terminal_status = root_end_terminal_status(event, root_call_id)
+    if terminal_status is None or terminal_status[0] != "cancelled":
+        return None
+    call_id, _, event_root_call_id = event_call_ids(event)
+    effective_root_call_id = root_call_id or event_root_call_id
+    metadata_outcome, _status = terminal_outcome_from_metadata(event_metadata(event))
+    return {
+        "terminal_outcome": metadata_outcome,
+        "call_id": call_id,
+        "root_call_id": effective_root_call_id,
+    }
+
+
+def root_max_turns_truncation_info(event: Any, root_call_id: str | None) -> dict[str, Any] | None:
+    if event_type_value(event) != EventType.REFINEMENT.value:
+        return None
+    call_id, _, event_root_call_id = event_call_ids(event)
+    effective_root_call_id = root_call_id or event_root_call_id
+    if not (call_id and effective_root_call_id and call_id == effective_root_call_id):
+        return None
+    content = event_content(event)
+    if not isinstance(content, dict):
+        return None
+    if content.get("stop_reason") != "max_turns" or content.get("truncated") is not True:
+        return None
+    return {
+        "error_type": "MaxTurnsExceeded",
+        "error_message": "Agent run reached its maximum turn budget before completing the requested work.",
+        "stop_reason": "max_turns",
+        "truncated": True,
+        "max_turns": content.get("max_turns"),
+        "turns": content.get("turns"),
+        "call_id": call_id,
+        "root_call_id": effective_root_call_id,
+    }
+
+
 def derive_run_status_from_events(
     events: list[dict[str, Any]],
     *,
@@ -251,11 +392,32 @@ def derive_run_status_from_events(
         if is_root_error_event(event, root_call_id):
             error_info = error_info_from_event(event)
             if error_info.get("error_type") == "OperationCancelled":
-                return "cancelled", error_info
+                return "cancelled", None
             return "failed", error_info
+        if terminal_status := root_end_terminal_status(event, root_call_id):
+            return terminal_status
         if end_error_info := root_end_error_info(event, root_call_id):
             return "failed", end_error_info
+        if truncation_info := root_max_turns_truncation_info(event, root_call_id):
+            return "failed", truncation_info
     return "completed", None
+
+
+def terminal_error_response_flags(error_info: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(error_info, dict):
+        return {}
+    flags: dict[str, Any] = {}
+    if error_info.get("truncated") is True:
+        flags["truncated"] = True
+    stop_reason = error_info.get("stop_reason")
+    if isinstance(stop_reason, str) and stop_reason:
+        flags["stop_reason"] = stop_reason
+    return flags
+
+
+def _require_conversation_run_user_id(user_id: str) -> None:
+    if not isinstance(user_id, str) or not user_id or user_id != user_id.strip():
+        raise ValueError("user_id must be a non-empty canonical string")
 
 
 async def start_conversation_run(
@@ -263,13 +425,14 @@ async def start_conversation_run(
     conversation_id: str,
     message_id: str,
     root_call_id: str,
-    user_id: str | None,
+    user_id: str,
     agent_id: str,
     stream: bool,
     origin_type: str,
     client_call_id: str | None = None,
 ) -> str:
     """Persist the root conversation run and fail if lifecycle tracking cannot start."""
+    _require_conversation_run_user_id(user_id)
     run = await ConversationService.create_run(
         conversation_id=conversation_id,
         message_id=message_id,
@@ -291,13 +454,14 @@ async def start_conversation_run_best_effort(
     conversation_id: str,
     message_id: str,
     root_call_id: str,
-    user_id: str | None,
+    user_id: str,
     agent_id: str,
     stream: bool,
     origin_type: str,
     client_call_id: str | None = None,
 ) -> str | None:
     """Persist the root run without blocking chat on lifecycle bookkeeping failures."""
+    _require_conversation_run_user_id(user_id)
     try:
         return await start_conversation_run(
             conversation_id=conversation_id,
@@ -326,7 +490,7 @@ async def finish_conversation_run_best_effort(
     if run_id is None:
         return
     try:
-        await ConversationService.update_run(run_id, status=status, error_info=error_info)
+        await ConversationService.finalize_run(run_id, status=status, error_info=error_info)
     except Exception as e:  # noqa: BLE001
         logger.warning(f"Failed to update conversation run {run_id} to {status}: {e}")
 
@@ -416,15 +580,27 @@ async def record_conversation_run_event_markers(
     raw_event_type = event_type_value(event)
     if raw_event_type not in _USER_INTERACTION_EVENT_TYPE_VALUES:
         return
+    if isinstance(event, Event) and event.seq is None:
+        raise ValueError(f"Event missing seq (call_id={event.call_id}, type={event.type.value})")
 
     request_id = extract_event_request_id(event)
-    if not request_id:
-        return
 
-    if raw_event_type in {EventType.APPROVAL_REQUIRED.value, EventType.QUESTION_REQUIRED.value}:
-        kind = "needs_approval" if raw_event_type == EventType.APPROVAL_REQUIRED.value else "needs_reply"
+    if raw_event_type in _ACTIVE_INTERACTION_EVENT_TYPE_VALUES:
+        kind = _interaction_marker_kind(raw_event_type)
         source_type = "approval_request" if kind == "needs_approval" else "question_request"
         call_id, parent_call_id, root_call_id = event_call_ids(event)
+        marker_value = {
+            "request_id": request_id,
+            "run_id": run_id,
+            "call_id": call_id,
+            "parent_call_id": parent_call_id,
+            "root_call_id": root_call_id,
+        }
+        content = interaction_event_content(event)
+        if raw_event_type == EventType.APPROVAL_ESCALATED.value or (
+            raw_event_type == EventType.APPROVAL_PENDING.value and content.get("escalated") is True
+        ):
+            marker_value["escalated"] = True
         try:
             await ConversationService.project_marker_and_run_status(
                 marker_id=conversation_interaction_marker_id(conversation_id, kind, request_id),
@@ -433,23 +609,15 @@ async def record_conversation_run_event_markers(
                 kind=kind,
                 marker_state="active",
                 run_id=run_id,
-                run_status="waiting_for_user",
                 source_type=source_type,
                 source_id=request_id,
-                severity="warning" if kind == "needs_approval" else "info",
-                value={
-                    "request_id": request_id,
-                    "run_id": run_id,
-                    "call_id": call_id,
-                    "parent_call_id": parent_call_id,
-                    "root_call_id": root_call_id,
-                },
+                value=marker_value,
             )
         except Exception as e:  # noqa: BLE001
             logger.warning(f"Failed to project {kind} marker/run status for request {request_id}: {e}")
         return
 
-    kind = "needs_approval" if raw_event_type.startswith("approval_") else "needs_reply"
+    kind = _interaction_marker_kind(raw_event_type)
     marker_id = conversation_interaction_marker_id(conversation_id, kind, request_id)
     try:
         await ConversationService.project_marker_and_run_status(
@@ -458,7 +626,6 @@ async def record_conversation_run_event_markers(
             kind=kind,
             marker_state="resolved",
             run_id=run_id,
-            run_status="running",
         )
     except Exception as e:  # noqa: BLE001
         logger.warning(f"Failed to resolve {kind} marker/run status {marker_id}: {e}")
@@ -531,7 +698,7 @@ async def consume_agent_chat_stream(
     finish_run_func: Callable[..., Any] | None = None,
     schedule_memory_func: Callable[..., Any] | None = None,
     record_markers_func: Callable[..., Any] | None = None,
-    checkpoint_active_goal_after_run_func: Callable[..., Any] | None = None,
+    review_goal_after_run_func: Callable[..., Any] | None = None,
 ) -> AgentChatConsumptionResult:
     """Consume an agent stream while preserving durable run cleanup.
 
@@ -544,9 +711,7 @@ async def consume_agent_chat_stream(
     finish_run = finish_run_func or finish_conversation_run_best_effort
     schedule_memory_creation_func = schedule_memory_func or schedule_memory_creation
     record_markers = record_markers_func or record_conversation_run_event_markers
-    checkpoint_active_goal_after_run = (
-        checkpoint_active_goal_after_run_func or checkpoint_active_goal_after_run_best_effort
-    )
+    review_goal_after_run = review_goal_after_run_func or review_goal_after_run_best_effort
     run_freshness_stop = asyncio.Event()
     run_freshness_task: asyncio.Task[None] | None = None
     workflow_llmobs_handle = start_llmobs_span(
@@ -601,9 +766,18 @@ async def consume_agent_chat_stream(
             )
             if is_root_error_event(event, root_call_id):
                 error_info = error_info_from_event(event)
-                final_status = "cancelled" if error_info.get("error_type") == "OperationCancelled" else "failed"
+                if error_info.get("error_type") == "OperationCancelled":
+                    error_info = None
+                    final_status = "cancelled"
+                else:
+                    final_status = "failed"
+            elif terminal_status := root_end_terminal_status(event, root_call_id):
+                final_status, error_info = terminal_status
             elif end_error_info := root_end_error_info(event, root_call_id):
                 error_info = end_error_info
+                final_status = "failed"
+            elif truncation_info := root_max_turns_truncation_info(event, root_call_id):
+                error_info = truncation_info
                 final_status = "failed"
             if not sink_failed:
                 try:
@@ -617,14 +791,7 @@ async def consume_agent_chat_stream(
                     )
     except asyncio.CancelledError:
         final_status = "cancelled"
-        error_info = enrich_error_info(
-            {
-                "error_type": "CancelledError",
-                "error_message": "Detached chat execution was cancelled.",
-                "root_call_id": root_call_id,
-            },
-            request_id=root_call_id,
-        )
+        error_info = None
         raise
     except Exception as e:  # noqa: BLE001
         logger.exception("Detached chat execution failed")
@@ -665,21 +832,22 @@ async def consume_agent_chat_stream(
                     status=final_status,
                     error_info=error_info,
                 )
-                checkpoint_goal_id = (
+                review_goal_id = (
                     getattr(active_goal_target, "goal_id", None) if active_goal_target is not None else active_goal_id
                 )
-                checkpoint_goal_version = (
+                review_goal_version = (
                     getattr(active_goal_target, "goal_version", None)
                     if active_goal_target is not None
                     else active_goal_version
                 )
-                await checkpoint_active_goal_after_run(
+                await review_goal_after_run(
                     conversation_id=conversation_id,
                     root_call_id=root_call_id,
                     status=final_status,
-                    goal_id=checkpoint_goal_id,
-                    expected_goal_version=checkpoint_goal_version,
+                    goal_id=review_goal_id,
+                    expected_goal_version=review_goal_version,
                     user_id=user_id,
+                    agent_id=agent_id,
                 )
             finally:
                 if lock_lease is not None:

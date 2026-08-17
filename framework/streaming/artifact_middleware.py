@@ -13,7 +13,7 @@ Two categories of tags are handled:
    markers.
 2. Buffered UI Components (timeline, task_list, etc.): Emits the opening tag as a loading shell, then
    buffers the body until the closing tag arrives
-   Unbuffered UI tags (table/charts/calendar/meetings) pass through
+   Unbuffered UI tags (tables/charts) pass through
    immediately. Cache-ref artifact tags (for example activity timelines)
    are resolved first, then handled by the artifact pipeline.
 
@@ -30,24 +30,28 @@ import time
 from typing import Any
 
 from framework.artifacts.defaults import ArtifactDefault, get_artifact_default
+from framework.artifacts.markers import (
+    ARTIFACT_ID_PATTERN,
+    ARTIFACT_MARKER_TAG_CANDIDATE_PATTERN,
+    ARTIFACT_MARKER_TAG_NAME,
+    scan_markdown_code_state,
+)
 from framework.artifacts.progress import (
     artifact_progress_payload,
     artifact_progress_state,
     artifact_result_delta_payload,
     artifact_uses_progress_stream,
 )
-from framework.artifacts.task_payloads import normalize_tasks_table_payload
 from framework.attachments import search_attachment_files
 from framework.cancellation import OperationCancelled
 from framework.context.tool_context import get_tenant_context
 from framework.database.base import ArtifactData
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
-from framework.services.artifact_service import ArtifactService
+from framework.services.artifact_service import ArtifactPresentationContractError, ArtifactService
 from framework.streaming.artifact_parsers import (
     SELF_CLOSING_TAGS,
-    UI_COMPONENT_TAGS as _UI_COMPONENT_TAGS,
-    UNBUFFERED_UI_COMPONENT_TAGS,
+    get_all_buffered_tags,
     get_artifact_types,
     get_streaming_artifact_types,
     parse_artifact_xml,
@@ -100,7 +104,7 @@ def _get_buffered_tags() -> set[str]:
     key = _tenant_cache_key()
     cached = _buffered_tags_cache.get(key)
     if cached is None:
-        cached = (get_artifact_types() | _UI_COMPONENT_TAGS) - UNBUFFERED_UI_COMPONENT_TAGS
+        cached = get_all_buffered_tags()
         _buffered_tags_cache[key] = cached
     return cached
 
@@ -118,7 +122,7 @@ def _get_tag_open_pattern() -> re.Pattern:
 # Pattern to detect potential partial opening tags at end of buffer.
 # Keeps incomplete starts like "<cite", "<cite type=\"web\"", and "<cal"
 # buffered until they can be parsed as complete opening/self-closing tags.
-PARTIAL_TAG_PATTERN = re.compile(r"<[a-z_][a-z0-9_]*(?:\s+[^<>]*)?$|<$")
+PARTIAL_TAG_PATTERN = re.compile(r"<[a-z_][a-z0-9_-]*(?:\s+[^<>]*)?$|<$")
 
 # Pattern for data-ref attributes inside magazine HTML (resolved to inline data).
 _MAGAZINE_DATA_REF_PATTERN = re.compile(r'\bdata-ref=(["\'])(cr_[a-f0-9]+)\1', re.IGNORECASE)
@@ -170,20 +174,9 @@ def _has_class_token(attrs: dict[str, str], token: str) -> bool:
     return token in attrs.get("class", "").split()
 
 
-def _tasks_table_payload_from_cache_ref(data: Any) -> Any:
-    """Normalize a cached ``list_tasks`` result for ``<tasks_table ref=... />``.
-
-    ``list_tasks`` caches the raw GraphQL response as ``{"tasks": {"data": [...]}}``,
-    while the persistent ``tasks_table`` artifact stores only ``taskUuids`` and
-    lets the UI fetch the live editable rows. Cache refs bridge those two
-    shapes so the model can use the same ref pattern as other artifacts.
-    """
-    return normalize_tasks_table_payload(data)
-
-
 # Pattern to detect an incomplete opening tag with attributes at end of buffer
 # Example: '<cite type="web" id="abc"' (no closing '>' yet)
-PARTIAL_OPEN_WITH_ATTRS_PATTERN = re.compile(r"<([a-z_]+)(?:\s+[^<>]*)?$")
+PARTIAL_OPEN_WITH_ATTRS_PATTERN = re.compile(r"<([a-z_][a-z0-9_-]*)(?:\s+[^<>]*)?$")
 
 # Buffer size safeguards to prevent memory issues with malformed XML
 MAX_BUFFER_SIZE = 512 * 1024  # 512KB - generous limit for large tables/data
@@ -191,10 +184,9 @@ BUFFER_WARNING_SIZE = 256 * 1024  # 256KB - log warning when exceeded
 PARTIAL_CONTENT_UPDATE_INTERVAL_BYTES = 2048
 PARTIAL_CONTENT_UPDATE_INTERVAL_SECONDS = 0.75
 ID_ATTR_PATTERN = re.compile(r'(?:^|\s)id=["\']([^"\']+)["\']')
-ARTIFACT_ID_PATTERN = re.compile(r"^art_[A-Za-z0-9_-]{1,128}$")
 
 # Self-closing tags with a cache ref attribute, e.g.
-# ``<meetings ref="cr_abc123def456" />`` (the prompt requires self-closing).
+# ``<artifact_type ref="cr_abc123def456" />``.
 CACHE_REF_TAG_PATTERN = re.compile(
     r"<(\w+)"  # group 1: tag name
     r"((?:\s+[^>]*?)?)"  # group 2: all attributes (optional)
@@ -219,41 +211,10 @@ CACHE_REF_TAG_CANDIDATE_PATTERN = re.compile(
 # up the artifact in the DB and splices an ``<artifact-marker .../>`` tag
 # into the stream in place of the tag.
 ARTIFACT_REF_TAG_NAME = "artifact"
-ARTIFACT_REF_TAG_PATTERN = re.compile(
-    r"<" + ARTIFACT_REF_TAG_NAME + r"(?![a-zA-Z0-9_])"  # name must not bleed into another tag
-    r"((?:\s+[^>]*?)?)"  # group 1: leading attributes (optional)
-    r'\s+ref=["\']'
-    r"(art_[A-Za-z0-9_-]{1,128})"  # group 2: artifact_id
-    r'["\']'
-    r"((?:\s+[^>]*?)?)"  # group 3: trailing attributes (optional)
-    r"\s*/>"
-)
-ARTIFACT_REF_TAG_CANDIDATE_PATTERN = re.compile(
-    r"<" + ARTIFACT_REF_TAG_NAME + r"(?![a-zA-Z0-9_])"  # name must not bleed into another tag
-    r"((?:\s+[^>]*?)?)"  # group 1: leading attributes (optional)
-    r'\s+ref=["\']'
-    r"(art_[^\"']*)"  # group 2: artifact_id candidate
-    r'["\']'
-    r"((?:\s+[^>]*?)?)"  # group 3: trailing attributes (optional)
-    r"\s*/>"
-)
+ARTIFACT_REF_TAG_PATTERN = re.compile(r'<artifact ref="(?P<artifact_id>art_[A-Za-z0-9_-]{1,128})" />')
+ARTIFACT_REF_TAG_CANDIDATE_PATTERN = re.compile(r"<artifact(?![A-Za-z0-9_-])(?:\"[^\"]*\"|'[^']*'|[^\"'>])*>")
+ARTIFACT_MARKER_TAG_START_PATTERN = re.compile(r"</?artifact-marker(?![A-Za-z0-9_-])")
 
-# Internal wire-format marker the streaming pipeline splices into the
-# outbound text stream so the SPA can render artifact lifecycle changes
-# (in_progress → executing → complete / error) inline. Self-closing XML tag
-# matching the existing ``<mention>`` / ``<cite>`` / ``<artifact ref>`` family.
-#
-# Example:
-#   <artifact-marker type="draft_email" id="art_xyz" stream_status="complete"
-#       has_renderable_payload="true" />
-ARTIFACT_MARKER_TAG_NAME = "artifact-marker"
-# Strict tag detector: at least one attribute, double-quoted values, self-closing.
-# Wire format is internal — malformed input is a backend bug, not a graceful-degradation case.
-ARTIFACT_MARKER_TAG_PATTERN = re.compile(
-    r"<" + ARTIFACT_MARKER_TAG_NAME + r"(?![a-zA-Z0-9_-])"
-    r"(?:\s+[a-z_]+=\"[^\"]*\")+"
-    r"\s*/>"
-)
 # Draft artifact types that carry an ``attachments`` field. The middleware
 # applies the same auto-materialization + metadata enrichment pipeline to all
 # of them so the agent can attach self-generated artifacts via a bare
@@ -426,6 +387,9 @@ class ArtifactMiddleware:
         # `<company_news>` aren't parsed as executable XML.
         self.in_fenced_code_block = False
         self.in_inline_code_span = False
+        self._fenced_code_delimiter_char: str | None = None
+        self._fenced_code_delimiter_length = 0
+        self._inline_code_delimiter_length = 0
         # Memoise cache_ref lookups for the stream's lifetime — the same
         # cr_... id can appear repeatedly (across chunks when an earlier
         # match landed in a fence, or within one chunk when the agent
@@ -435,7 +399,7 @@ class ArtifactMiddleware:
         # Same memoisation contract for ``<artifact ref="art_..." />`` tags.
         # ``None`` means the lookup ran and the artifact was not found (LLM
         # hallucinated the id) — distinct from "not yet looked up".
-        self._resolved_artifact_refs: dict[str, ArtifactData | None] = {}
+        self._resolved_artifact_refs: dict[str, ArtifactData] = {}
 
     def _known_artifact_types(self) -> set[str]:
         return get_artifact_types() | set(self.force_streaming_artifact_types)
@@ -517,8 +481,7 @@ class ArtifactMiddleware:
             state=state,
             conversation_id=self.conversation_id,
         )
-        if payload:
-            self._queued_live_stream_payloads.append(payload)
+        self._queued_live_stream_payloads.append(payload)
 
     async def process_chunk(self, chunk: str) -> str:
         """Process a streaming chunk from the LLM.
@@ -613,8 +576,7 @@ class ArtifactMiddleware:
         normal artifact/UI component.
 
         ``<table ref="cr_abc" />``                      → ``<table data='[...]' />``
-        ``<meetings ref="cr_abc" />``                   → ``<meetings>[...]</meetings>``
-        ``<calendar ref="cr_abc" />``                   → ``<calendar>[...]</calendar>``
+        ``<artifact_type ref="cr_abc" />``              → ``<artifact_type>[...]</artifact_type>``
         ``<account_activity_timeline ref="cr_abc" />``
             → ``<account_activity_timeline>{...}</account_activity_timeline>``
         """
@@ -716,8 +678,9 @@ class ArtifactMiddleware:
                     parts.append(f"<table{attr_str} data='{data_json}' />")
                 else:
                     is_artifact_type = tag_name in self._known_artifact_types()
-                    if tag_name == "tasks_table":
-                        data = _tasks_table_payload_from_cache_ref(data)
+                    artifact_default = get_artifact_default(tag_name) if is_artifact_type else None
+                    if artifact_default is not None and artifact_default.cache_ref_normalizer is not None:
+                        data = artifact_default.cache_ref_normalizer(data)
                     if is_artifact_type and isinstance(data, dict):
                         data = {**data, "_cache_id": cache_id}
                     data_json = _json_for_xml(data)
@@ -738,9 +701,6 @@ class ArtifactMiddleware:
         splices an ``<artifact-marker .../>`` into the buffer in place of the
         tag — the same wire format emitted by the streaming-artifact pipeline.
 
-        Unknown refs (LLM hallucinated the id) are dropped from the stream
-        with a warning so a bad id can't kill rendering.
-
         Lookups are memoised in ``_resolved_artifact_refs`` so the same
         artifact id costs one DB round-trip even when referenced multiple
         times in a single stream.
@@ -749,23 +709,17 @@ class ArtifactMiddleware:
         if not matches:
             return
 
-        # Map match index -> artifact_id, skipping matches inside markdown code
-        # (literal text, leave the tag alone).
+        # Map match index -> artifact_id, skipping literal examples in Markdown code.
         match_id_by_idx: dict[int, str] = {}
-        invalid_refs: set[int] = set()
         for i, match in enumerate(matches):
             if self._is_position_inside_markdown_code(match.start()):
                 continue
-            artifact_id = match.group(2)
-            if ARTIFACT_ID_PATTERN.fullmatch(artifact_id) is None:
-                logger.warning(
-                    f"Malformed artifact ref {artifact_id}; dropping tag",
-                    event="artifact.ref.malformed",
-                    data={"artifact_id": artifact_id, "conversation_id": self.conversation_id},
+            exact_match = ARTIFACT_REF_TAG_PATTERN.fullmatch(match.group(0))
+            if exact_match is None:
+                raise ArtifactPresentationContractError(
+                    'Artifact references must exactly match <artifact ref="art_xxx" />.'
                 )
-                invalid_refs.add(i)
-                continue
-            match_id_by_idx[i] = artifact_id
+            match_id_by_idx[i] = exact_match.group("artifact_id")
 
         # Distinct ids needing a DB lookup (skip ids already memoised). Use a
         # list to preserve order so the zip with gather results is correct —
@@ -778,68 +732,56 @@ class ArtifactMiddleware:
             seen.add(artifact_id)
             ids_to_fetch.append(artifact_id)
 
-        # Ids whose lookup raised in this pass — distinct from "looked up and
-        # not found." We don't memoise these so a later chunk can retry, and
-        # the reconstruction loop drops the tag silently (the failure was
-        # already logged here).
-        failed_lookups: set[str] = set()
         if ids_to_fetch:
-            results = await asyncio.gather(
-                *(self._get_reusable_artifact(art_id) for art_id in ids_to_fetch),
-                return_exceptions=True,
-            )
-            for art_id, result in zip(ids_to_fetch, results, strict=True):
-                if isinstance(result, BaseException):
-                    logger.warning(
-                        f"Artifact ref lookup failed for {art_id}: {result}",
-                        event="artifact.ref.lookup_failed",
-                        data={"artifact_id": art_id, "conversation_id": self.conversation_id},
-                    )
-                    failed_lookups.add(art_id)
-                else:
-                    artifact, _can_create_with_id = result
-                    self._resolved_artifact_refs[art_id] = artifact
+            results = await asyncio.gather(*(self._get_reusable_artifact(art_id) for art_id in ids_to_fetch))
+            for art_id, (artifact, can_create_with_id) in zip(ids_to_fetch, results, strict=True):
+                if artifact is None:
+                    reason = "does not exist" if can_create_with_id else "is not reusable in this conversation"
+                    raise ArtifactPresentationContractError(f"Presented artifact {art_id!r} {reason}.")
+                self._resolved_artifact_refs[art_id] = artifact
 
         parts: list[str] = []
         last_end = 0
         for i, match in enumerate(matches):
             parts.append(self.buffer[last_end : match.start()])
 
-            if i in invalid_refs:
-                pass
-            elif i not in match_id_by_idx:
+            if i not in match_id_by_idx:
                 # Inside markdown code — leave the literal tag in place.
                 parts.append(match.group(0))
             else:
                 artifact_id = match_id_by_idx[i]
-                if artifact_id in failed_lookups:
-                    # Lookup raised; failure already logged above. Drop the
-                    # tag silently so a transient error doesn't double-log.
-                    pass
-                else:
-                    artifact = self._resolved_artifact_refs[artifact_id]
-                    if artifact is None:
-                        logger.warning(
-                            f"Artifact ref {artifact_id} not found; dropping tag",
-                            event="artifact.ref.not_found",
-                            data={"artifact_id": artifact_id, "conversation_id": self.conversation_id},
-                        )
-                        # Drop the tag entirely — surrounding prose is preserved.
-                    elif not self._artifact_type_is_allowed(artifact.artifact_type):
-                        logger.warning(
-                            f"Artifact ref {artifact_id} has type {artifact.artifact_type}, which is unavailable",
-                            event="artifact.ref.unauthorized_type",
-                            data={
-                                "artifact_id": artifact_id,
-                                "artifact_type": artifact.artifact_type,
-                                "conversation_id": self.conversation_id,
-                            },
-                        )
-                    else:
-                        parts.append(self._render_artifact_ref_marker(artifact))
+                artifact = self._resolved_artifact_refs[artifact_id]
+                # The authoring catalog gates new artifact bodies. Existing
+                # refs are safe to present once reuse has enforced the same
+                # conversation and rejected internal artifact types.
+                parts.append(self._render_artifact_ref_marker(artifact))
 
             last_end = match.end()
 
+        parts.append(self.buffer[last_end:])
+        self.buffer = "".join(parts)
+        self._clear_pending_partial_tag_scan()
+
+    def _drop_model_authored_artifact_markers(self) -> None:
+        """Drop server-owned wire markers that appeared in model output."""
+        matches = list(ARTIFACT_MARKER_TAG_CANDIDATE_PATTERN.finditer(self.buffer))
+        if not matches:
+            return
+
+        parts: list[str] = []
+        last_end = 0
+        for match in matches:
+            parts.append(self.buffer[last_end : match.start()])
+            if self._is_position_inside_markdown_code(match.start()):
+                parts.append(match.group(0))
+                last_end = match.end()
+                continue
+            logger.warning(
+                "Dropped model-authored artifact marker",
+                event="artifact.marker.model_authored",
+                data={"conversation_id": self.conversation_id},
+            )
+            last_end = match.end()
         parts.append(self.buffer[last_end:])
         self.buffer = "".join(parts)
         self._clear_pending_partial_tag_scan()
@@ -1054,6 +996,7 @@ class ArtifactMiddleware:
         if self._pending_partial_tag_is_waiting():
             return ""
 
+        self._drop_model_authored_artifact_markers()
         await self._expand_cache_refs()
         await self._resolve_artifact_refs()
 
@@ -1131,12 +1074,25 @@ class ArtifactMiddleware:
         # Handles cases where attributes are still streaming and '>' has
         # not arrived yet, holding fragments like '<cite type="web" id="...'
         # back from the client until the tag is complete.
+        partial_marker = self._find_partial_artifact_marker()
+        if partial_marker:
+            marker_start, pending_name = partial_marker
+            output = self.buffer[:marker_start]
+            self.buffer = self.buffer[marker_start:]
+            self._remember_pending_partial_tag_scan(pending_name)
+            self._advance_markdown_code_context(output)
+            return prefix + output
+
         partial_open_with_attrs_match = PARTIAL_OPEN_WITH_ATTRS_PATTERN.search(self.buffer)
         if partial_open_with_attrs_match:
             partial_tag_type = partial_open_with_attrs_match.group(1)
             if (
-                partial_tag_type in self._buffered_tags() or partial_tag_type == ARTIFACT_REF_TAG_NAME
-            ) and not self._is_position_inside_markdown_code(partial_open_with_attrs_match.start()):
+                partial_tag_type in self._buffered_tags()
+                or partial_tag_type in {ARTIFACT_REF_TAG_NAME, ARTIFACT_MARKER_TAG_NAME}
+            ) and (
+                partial_tag_type == ARTIFACT_MARKER_TAG_NAME
+                or not self._is_position_inside_markdown_code(partial_open_with_attrs_match.start())
+            ):
                 output = self.buffer[: partial_open_with_attrs_match.start()]
                 self.buffer = self.buffer[partial_open_with_attrs_match.start() :]
                 self._remember_pending_partial_tag_scan(partial_tag_type)
@@ -1147,8 +1103,9 @@ class ArtifactMiddleware:
         if partial_match:
             partial_tag = partial_match.group(0)
             partial_name = self._partial_tag_name(partial_tag)
-            if self._should_buffer_partial_tag(partial_tag) and not self._is_position_inside_markdown_code(
-                partial_match.start()
+            if self._should_buffer_partial_tag(partial_tag) and (
+                partial_name == ARTIFACT_MARKER_TAG_NAME
+                or not self._is_position_inside_markdown_code(partial_match.start())
             ):
                 # Keep possible buffered-tag prefix in buffer, emit the rest.
                 output = self.buffer[: partial_match.start()]
@@ -1156,6 +1113,13 @@ class ArtifactMiddleware:
                 self._remember_pending_partial_tag_scan(partial_name)
                 self._advance_markdown_code_context(output)
                 return prefix + output
+
+        trailing_control_start = self._trailing_markdown_control_start()
+        if trailing_control_start is not None:
+            output = self.buffer[:trailing_control_start]
+            self.buffer = self.buffer[trailing_control_start:]
+            self._advance_markdown_code_context(output)
+            return prefix + output
 
         # No tag-related content, emit everything
         output = self.buffer
@@ -1168,37 +1132,30 @@ class ArtifactMiddleware:
         """Advance the instance's markdown code-span state over emitted text."""
         if not text:
             return
-        self.in_fenced_code_block, self.in_inline_code_span = self._scan_markdown_state(
-            text, self.in_fenced_code_block, self.in_inline_code_span
+        (
+            self._fenced_code_delimiter_char,
+            self._fenced_code_delimiter_length,
+            self._inline_code_delimiter_length,
+        ) = scan_markdown_code_state(
+            text,
+            self._fenced_code_delimiter_char,
+            self._fenced_code_delimiter_length,
+            self._inline_code_delimiter_length,
         )
+        self.in_fenced_code_block = self._fenced_code_delimiter_char is not None
+        self.in_inline_code_span = self._inline_code_delimiter_length > 0
 
     def _is_position_inside_markdown_code(self, position: int) -> bool:
         """Return True when the given buffer position is inside markdown code context."""
         if position <= 0:
             return self.in_fenced_code_block or self.in_inline_code_span
-        fenced, inline = self._scan_markdown_state(
-            self.buffer[:position], self.in_fenced_code_block, self.in_inline_code_span
+        fence_char, _, inline = scan_markdown_code_state(
+            self.buffer[:position],
+            self._fenced_code_delimiter_char,
+            self._fenced_code_delimiter_length,
+            self._inline_code_delimiter_length,
         )
-        return fenced or inline
-
-    @staticmethod
-    def _scan_markdown_state(text: str, fenced: bool, inline: bool) -> tuple[bool, bool]:
-        """Scan text for backtick runs and return updated (fenced, inline) state."""
-        idx = 0
-        text_len = len(text)
-        while idx < text_len:
-            if text[idx] != "`":
-                idx += 1
-                continue
-            run_len = 1
-            while idx + run_len < text_len and text[idx + run_len] == "`":
-                run_len += 1
-            if run_len >= 3 and not inline:
-                fenced = not fenced
-            elif not fenced:
-                inline = not inline
-            idx += run_len
-        return fenced, inline
+        return fence_char is not None or inline > 0
 
     def _find_first_match_outside_markdown_code(self, pattern: re.Pattern) -> re.Match | None:
         """Find first regex match not inside markdown inline/fenced code.
@@ -1206,18 +1163,56 @@ class ArtifactMiddleware:
         Uses incremental scanning: each buffer character is visited at most once
         across all candidate matches, making this O(n) instead of O(n*m).
         """
-        fenced = self.in_fenced_code_block
-        inline = self.in_inline_code_span
+        fence_char = self._fenced_code_delimiter_char
+        fence_length = self._fenced_code_delimiter_length
+        inline = self._inline_code_delimiter_length
         last_scanned = 0
 
         for match in pattern.finditer(self.buffer):
             pos = match.start()
             if pos > last_scanned:
-                fenced, inline = self._scan_markdown_state(self.buffer[last_scanned:pos], fenced, inline)
+                fence_char, fence_length, inline = scan_markdown_code_state(
+                    self.buffer[last_scanned:pos],
+                    fence_char,
+                    fence_length,
+                    inline,
+                )
                 last_scanned = pos
-            if not (fenced or inline):
+            if fence_char is None and inline == 0:
                 return match
         return None
+
+    def _find_partial_artifact_marker(self) -> tuple[int, str | None] | None:
+        """Find an unfinished model-authored marker while passing server markers through."""
+        for match in ARTIFACT_MARKER_TAG_START_PATTERN.finditer(self.buffer):
+            start = match.start()
+            if self._is_position_inside_markdown_code(start):
+                continue
+            if ARTIFACT_MARKER_TAG_CANDIDATE_PATTERN.match(self.buffer, start) is None:
+                pending_name = None if match.group(0).startswith("</") else ARTIFACT_MARKER_TAG_NAME
+                return start, pending_name
+
+        start = self.buffer.rfind("<")
+        if start == -1 or self._is_position_inside_markdown_code(start):
+            return None
+        fragment = self.buffer[start:]
+        prefixes = (f"<{ARTIFACT_MARKER_TAG_NAME}", f"</{ARTIFACT_MARKER_TAG_NAME}")
+        if any(prefix.startswith(fragment) for prefix in prefixes):
+            return start, None
+        return None
+
+    def _trailing_markdown_control_start(self) -> int | None:
+        """Hold trailing escapes/delimiters so chunk splits cannot change code state."""
+        if not self.buffer or self.buffer[-1] not in {"\\", "`", "~"}:
+            return None
+        control = self.buffer[-1]
+        start = len(self.buffer) - 1
+        while start > 0 and self.buffer[start - 1] == control:
+            start -= 1
+        if control in {"`", "~"}:
+            while start > 0 and self.buffer[start - 1] == "\\":
+                start -= 1
+        return start
 
     @staticmethod
     def _partial_tag_name(partial_tag: str) -> str | None:
@@ -1226,9 +1221,9 @@ class ArtifactMiddleware:
         if not partial_tag.startswith("<"):
             return None
         partial_body = partial_tag[1:].lstrip()
-        if not partial_body or partial_body.startswith("/"):
+        if not partial_body:
             return None
-        name_match = re.match(r"[a-z_][a-z0-9_]*", partial_body)
+        name_match = re.match(r"[a-z_][a-z0-9_-]*", partial_body)
         if not name_match:
             return None
         return name_match.group(0)
@@ -1237,12 +1232,12 @@ class ArtifactMiddleware:
         return self._partial_opener_text_is_viable(partial_tag)
 
     def _is_buffered_tag_prefix(self, partial_name: str) -> bool:
-        if ARTIFACT_REF_TAG_NAME.startswith(partial_name):
+        if ARTIFACT_REF_TAG_NAME.startswith(partial_name) or ARTIFACT_MARKER_TAG_NAME.startswith(partial_name):
             return True
         return any(tag.startswith(partial_name) for tag in self._buffered_tags())
 
     def _partial_tag_candidates(self) -> set[str]:
-        return self._buffered_tags() | {ARTIFACT_REF_TAG_NAME}
+        return self._buffered_tags() | {ARTIFACT_REF_TAG_NAME, ARTIFACT_MARKER_TAG_NAME}
 
     def _partial_opener_text_is_viable(self, text: str) -> bool:
         """Return True only while ``text`` can still become a buffered tag.
@@ -1257,10 +1252,10 @@ class ArtifactMiddleware:
             return True
 
         body = text[1:]
-        if not body or body.startswith("/"):
+        if not body:
             return False
 
-        name_match = re.match(r"[a-z_][a-z0-9_]*", body)
+        name_match = re.match(r"[a-z_][a-z0-9_-]*", body)
         if not name_match:
             return False
 
@@ -1389,6 +1384,8 @@ class ArtifactMiddleware:
     def _buffer_is_partial_tag_holdback(self) -> bool:
         if not self.buffer:
             return False
+        if self._find_partial_artifact_marker() is not None:
+            return True
         if self._pending_partial_tag_is_waiting():
             return True
         partial_match = PARTIAL_TAG_PATTERN.fullmatch(self.buffer)
@@ -1396,6 +1393,11 @@ class ArtifactMiddleware:
 
     def _find_closing_tag(self, closing_tag: str) -> int:
         """Locate ``closing_tag`` in the buffer without rescanning from 0.
+
+        Matching is case-insensitive: opening tags already match with
+        ``re.IGNORECASE``, and models often emit ``</Draft_artifact_renderer>``
+        (or similar) which would otherwise leave a completed payload buffered
+        forever and then get discarded by non-streaming rescue as ``""``.
 
         While inside a tag the buffer only grows by appended deltas, so a
         complete closing tag can only first appear straddling the bytes added
@@ -1409,10 +1411,19 @@ class ArtifactMiddleware:
         Returns the buffer index of the close tag, or -1 if not present.
         """
         start = min(self._close_scan_start, len(self.buffer))
-        idx = self.buffer.find(closing_tag, start)
-        if idx == -1:
+        # Case-insensitive search; ASCII tag names keep a fixed matched length.
+        pattern = re.compile(re.escape(closing_tag), re.IGNORECASE)
+        match = pattern.search(self.buffer, start)
+        if match is None:
             self._close_scan_start = max(start, len(self.buffer) - len(closing_tag) + 1)
-        return idx
+            return -1
+        return match.start()
+
+    def _closing_tag_length(self, closing_tag: str, closing_idx: int) -> int:
+        """Return the matched closing-tag length at ``closing_idx`` (case-insensitive)."""
+        pattern = re.compile(re.escape(closing_tag), re.IGNORECASE)
+        match = pattern.match(self.buffer, closing_idx)
+        return len(match.group(0)) if match else len(closing_tag)
 
     async def _process_tag_buffer(self) -> str:
         """Process buffer when inside a tag, waiting for closing tag.
@@ -1430,7 +1441,7 @@ class ArtifactMiddleware:
 
         if closing_idx != -1:
             # Found closing tag - extract complete tag content
-            tag_end = closing_idx + len(closing_tag)
+            tag_end = closing_idx + self._closing_tag_length(closing_tag, closing_idx)
             tag_xml = self.buffer[:tag_end]
             remaining = self.buffer[tag_end:]
             if self.tag_type == "magazine":
@@ -1447,11 +1458,19 @@ class ArtifactMiddleware:
                         output = await self._create_or_update_artifact(tag_xml)
                 except (ValueError, TypeError, RuntimeError) as e:
                     logger.error(f"Failed to create artifact: {e}")
-                    error_marker = await self._mark_incomplete_streaming_artifact_as_error(
-                        "finalize_failed",
-                        extra_state={"failure_reason": "finalize_failed"},
-                    )
-                    output = error_marker
+                    if self._is_streaming_artifact() and self.active_artifact_id:
+                        error_marker = await self._mark_incomplete_streaming_artifact_as_error(
+                            "finalize_failed",
+                            extra_state={"failure_reason": "finalize_failed"},
+                        )
+                        output = error_marker
+                    else:
+                        # Non-streaming artifacts (e.g. draft_artifact_renderer)
+                        # have no in-flight row. Returning "" here used to make
+                        # the agent loop treat a failed create as
+                        # LLMEmptyResponseError after the model spent a full
+                        # turn emitting the tag. Surface the real failure.
+                        raise
             else:
                 # UI Component: Emit complete XML directly (no DB storage)
                 # Frontend will parse and render the component
@@ -1477,7 +1496,7 @@ class ArtifactMiddleware:
         (``draft_email``, ``draft_slack_message``, ``draft_meeting_invite``).
 
         Three responsibilities:
-          1. Coerce a comma-separated string into a list.
+          1. Decode structured JSON text or coerce comma-separated filenames into a list.
           2. Auto-materialize ``{art_id: "art_..."}`` entries into ``{file_id, ...}``
              so the LLM can attach self-generated artifacts without first calling
              ``save_as_file``.
@@ -1488,9 +1507,18 @@ class ArtifactMiddleware:
         if not attachments:
             return content
 
-        # Handle comma-separated string format
+        # XML text fields preserve nested JSON as strings. Decode the documented
+        # structured attachment form before falling back to filename shorthand.
         if isinstance(attachments, str):
-            attachments = [a.strip() for a in attachments.split(",") if a.strip()]
+            try:
+                parsed_attachments = json.loads(attachments)
+            except json.JSONDecodeError:
+                parsed_attachments = None
+            attachments = (
+                parsed_attachments
+                if isinstance(parsed_attachments, list)
+                else [a.strip() for a in attachments.split(",") if a.strip()]
+            )
 
         if not isinstance(attachments, list):
             return content
@@ -1555,7 +1583,7 @@ class ArtifactMiddleware:
         carries ``attachments`` (email, slack message, meeting invite). We splice
         in the ``file_id``, ``name``, ``size``, and ``content_type`` produced by
         the same core materializer the tool uses. Entries that already carry
-        ``file_id`` pass through unchanged.
+        ``file_id`` skip materialization and shed transport-only ``art_id`` / ``format`` keys.
 
         ``art_id`` is a structured reference. If it is malformed, cross-conversation,
         or cannot be materialized, fail finalization instead of silently saving a
@@ -1569,8 +1597,14 @@ class ArtifactMiddleware:
             if not isinstance(att, dict):
                 resolved.append(att)
                 continue
+            if att.get("file_id"):
+                canonical = dict(att)
+                canonical.pop("art_id", None)
+                canonical.pop("format", None)
+                resolved.append(canonical)
+                continue
             art_id = att.get("art_id")
-            if not isinstance(art_id, str) or not art_id.strip() or att.get("file_id"):
+            if not isinstance(art_id, str) or not art_id.strip():
                 resolved.append(att)
                 continue
 
@@ -1860,7 +1894,6 @@ class ArtifactMiddleware:
             artifact_type=self.tag_type,
             artifact_default=artifact_default,
             index=index,
-            conversation_id=self.conversation_id,
         )
         if payload:
             self._queued_live_stream_payloads.append(payload)
@@ -2127,7 +2160,25 @@ class ArtifactMiddleware:
             stream_status=stream_status,
         )
         if self._can_handle_artifact_type(self.tag_type):
-            output = error_marker
+            if error_marker:
+                output = error_marker
+            elif not self._is_streaming_artifact() and self.tag_type and self.buffer:
+                # Non-streaming artifacts have no in-flight row, so the
+                # streaming error marker is empty. Attempt a last-chance
+                # create (e.g. after a case-mismatched close was repaired by
+                # synthesizing the close tag), otherwise surface a visible
+                # failure instead of silently dropping hundreds of tokens.
+                synthetic = self.buffer
+                close = f"</{self.tag_type}>"
+                if re.search(re.escape(close), synthetic, re.IGNORECASE) is None:
+                    synthetic = f"{synthetic}{close}"
+                try:
+                    output = await self._create_or_update_artifact(synthetic)
+                except (ValueError, TypeError, RuntimeError) as exc:
+                    logger.error(f"Failed to rescue non-streaming {self.tag_type} artifact ({failure_reason}): {exc}")
+                    output = f"\n\n[Failed to persist `{self.tag_type}` artifact: {exc}]\n"
+            else:
+                output = error_marker
         else:
             output = self._unemitted_current_ui_tag_buffer() + self._synthesize_close_tag()
         self.buffer = ""

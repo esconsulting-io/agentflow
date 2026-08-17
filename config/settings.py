@@ -8,7 +8,7 @@ import os
 from typing import Annotated, Any
 
 from dotenv import load_dotenv
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from framework.logging.enhanced_logger import get_logger
@@ -29,45 +29,66 @@ def _positive_int_env(name: str, default: str) -> int:
     return value
 
 
+def _model_env(name: str, default: str) -> str:
+    """Read an import-time model override with a caller-owned fallback."""
+    return os.getenv(name, default)
+
+
+def _unit_fraction_env(name: str, default: str) -> float:
+    """Read a float in the inclusive ``[0.0, 1.0]`` range, failing fast on bad values."""
+    value = float(os.getenv(name, default))
+    if not 0.0 <= value <= 1.0:
+        raise ValueError(f"{name} must be a float in [0.0, 1.0]")
+    return value
+
+
 # ============ LLM CONFIG DATACLASS ============
 @dataclass(frozen=True)
 class LLMConfig:
-    """Immutable LLM configuration. Single source of truth for model/temperature/max_tokens."""
+    """Immutable LLM configuration."""
 
     model: str
     temperature: float
     max_tokens: int | None = None
+    top_p: float | None = None
+    frequency_penalty: float | None = None
+    presence_penalty: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         cfg: dict[str, Any] = {"model": self.model, "temperature": self.temperature}
         if self.max_tokens is not None:
             cfg["max_tokens"] = self.max_tokens
+        if self.top_p is not None:
+            cfg["top_p"] = self.top_p
+        if self.frequency_penalty is not None:
+            cfg["frequency_penalty"] = self.frequency_penalty
+        if self.presence_penalty is not None:
+            cfg["presence_penalty"] = self.presence_penalty
         return cfg
 
 
 # ============ LLM CONFIGURATIONS ============
-# Agent and sub-agent default configs carry no max_tokens: an output cap is a
-# per-agent-instance llm_config setting, and an unset cap means no cap param
-# is sent to the provider.
-_AGENT_LLM = LLMConfig("openai/gpt-5.4", 1.0)
+DEFAULT_AGENT_MAX_TOKENS = 16384
+_AGENT_LLM = LLMConfig(
+    "openai/gpt-5.4",
+    1.0,
+    DEFAULT_AGENT_MAX_TOKENS,
+)
 _TOOL_LLM = LLMConfig("openai/gpt-5.4-mini", 0.0)
 _ENRICHMENT_LLM = LLMConfig("openai/gpt-5.4-mini", 1.0, 4096)
 _AUTOCOMPLETE_LLM = LLMConfig("openai/gpt-5.4-mini", 0.7, 100)
 _REFLECTION_LLM = LLMConfig("openai/gpt-5.4-mini", 0.0, 1024)
 _PLANNING_LLM = LLMConfig("openai/gpt-5.4-mini", 0.5, 2048)
 _TITLE_LLM = LLMConfig("openai/gpt-5.4-mini", 0.3, 100)
-_GOAL_CHECKPOINT_LLM = LLMConfig(os.getenv("DEFAULT_GOAL_CHECKPOINT_LLM_MODEL", _AGENT_LLM.model), 0.0, 1400)
+_GOAL_JUDGE_LLM = LLMConfig(_model_env("DEFAULT_GOAL_JUDGE_LLM_MODEL", _TOOL_LLM.model), 0.0, 1400)
 _RECOMMENDER_LLM = LLMConfig(_REFLECTION_LLM.model, 0.0, 512)
 _TRANSCRIPT_SUMMARY_LLM = LLMConfig("openai/gpt-5.4-mini", 0.0, 8192)
 _QUERY_PROCESSOR_LLM = LLMConfig("openai/gpt-5.4-mini", 0.3, 300)
-_GUARDRAIL_LLM = LLMConfig(_TOOL_LLM.model, 0.0, 256)
+_GUARDRAIL_LLM = LLMConfig(_TOOL_LLM.model, 0.0, 1024)
 
 # Scalar exports for callers that need one field; dict exports below are the full config shape.
 DEFAULT_AGENT_LLM_MODEL = _AGENT_LLM.model
 DEFAULT_AGENT_LLM_TEMPERATURE = _AGENT_LLM.temperature
-# Output caps for direct LLM endpoints, batch jobs, and tools that call the
-# LLM service directly — NOT defaults for agent chat (see _AGENT_LLM/_TOOL_LLM).
-DEFAULT_AGENT_MAX_TOKENS = 16384
 DEFAULT_TOOL_LLM_MODEL = _TOOL_LLM.model
 DEFAULT_TOOL_LLM_TEMPERATURE = _TOOL_LLM.temperature
 DEFAULT_TOOL_MAX_TOKENS = 20480
@@ -75,17 +96,14 @@ DEFAULT_ENRICHMENT_LLM_MODEL = _ENRICHMENT_LLM.model
 DEFAULT_ENRICHMENT_LLM_TEMPERATURE = _ENRICHMENT_LLM.temperature
 DEFAULT_ENRICHMENT_MAX_TOKENS = _ENRICHMENT_LLM.max_tokens
 DEFAULT_REFLECTION_LLM_MODEL = _REFLECTION_LLM.model
-DEFAULT_PLANNING_LLM_MODEL = _PLANNING_LLM.model
 DEFAULT_TITLE_LLM_MODEL = _TITLE_LLM.model
 DEFAULT_TITLE_LLM_TEMPERATURE = _TITLE_LLM.temperature
 DEFAULT_TITLE_MAX_TOKENS = _TITLE_LLM.max_tokens
-DEFAULT_GOAL_CHECKPOINT_LLM_MODEL = _GOAL_CHECKPOINT_LLM.model
-DEFAULT_GOAL_CHECKPOINT_LLM_TEMPERATURE = _GOAL_CHECKPOINT_LLM.temperature
-DEFAULT_GOAL_CHECKPOINT_MAX_TOKENS = _GOAL_CHECKPOINT_LLM.max_tokens
-DEFAULT_RECOMMENDER_LLM_MODEL = _RECOMMENDER_LLM.model
+DEFAULT_GOAL_JUDGE_LLM_MODEL = _GOAL_JUDGE_LLM.model
+DEFAULT_GOAL_JUDGE_LLM_TEMPERATURE = _GOAL_JUDGE_LLM.temperature
+DEFAULT_GOAL_JUDGE_MAX_TOKENS = _GOAL_JUDGE_LLM.max_tokens
 DEFAULT_RECOMMENDER_LLM_TEMPERATURE = _RECOMMENDER_LLM.temperature
 DEFAULT_RECOMMENDER_MAX_TOKENS = _RECOMMENDER_LLM.max_tokens
-DEFAULT_AUTOCOMPLETE_LLM_MODEL = _AUTOCOMPLETE_LLM.model
 DEFAULT_AUTOCOMPLETE_LLM_TEMPERATURE = _AUTOCOMPLETE_LLM.temperature
 DEFAULT_TRANSCRIPT_SUMMARY_LLM_MODEL = _TRANSCRIPT_SUMMARY_LLM.model
 DEFAULT_TRANSCRIPT_SUMMARY_LLM_TEMPERATURE = _TRANSCRIPT_SUMMARY_LLM.temperature
@@ -100,22 +118,27 @@ DEFAULT_GUARDRAIL_MAX_TOKENS = _GUARDRAIL_LLM.max_tokens
 # Dict exports (primary consumption pattern for tool/agent code)
 DEFAULT_AGENT_LLM_CONFIG = _AGENT_LLM.to_dict()
 DEFAULT_TOOL_LLM_CONFIG = _TOOL_LLM.to_dict()
-DEFAULT_ENRICHMENT_LLM_CONFIG = _ENRICHMENT_LLM.to_dict()
-DEFAULT_AUTOCOMPLETE_LLM_CONFIG = _AUTOCOMPLETE_LLM.to_dict()
 DEFAULT_REFLECTION_LLM_CONFIG = _REFLECTION_LLM.to_dict()
-DEFAULT_PLANNING_LLM_CONFIG = _PLANNING_LLM.to_dict()
-DEFAULT_GOAL_CHECKPOINT_LLM_CONFIG = _GOAL_CHECKPOINT_LLM.to_dict()
-DEFAULT_TRANSCRIPT_SUMMARY_LLM_CONFIG = _TRANSCRIPT_SUMMARY_LLM.to_dict()
-DEFAULT_QUERY_PROCESSOR_LLM_CONFIG = _QUERY_PROCESSOR_LLM.to_dict()
-DEFAULT_GUARDRAIL_LLM_CONFIG = _GUARDRAIL_LLM.to_dict()
-DEFAULT_GUARDRAIL_REQUEST_TIMEOUT = _positive_int_env("GUARDRAIL_LLM_TIMEOUT_SECONDS", "8")
+DEFAULT_GUARDRAIL_REQUEST_TIMEOUT = _positive_int_env("GUARDRAIL_LLM_TIMEOUT_SECONDS", "15")
 GOAL_FEATURE_TENANT_ALLOWLIST = frozenset(
     tenant.strip() for tenant in os.getenv("GOAL_FEATURE_TENANT_ALLOWLIST", "syncly").split(",") if tenant.strip()
 )
 GOAL_CONTINUATION_STALE_AFTER_SECONDS = int(os.getenv("GOAL_CONTINUATION_STALE_AFTER_SECONDS", str(7 * 24 * 60 * 60)))
 GOAL_TIMED_CONTINUATION_STALE_GRACE_SECONDS = int(os.getenv("GOAL_TIMED_CONTINUATION_STALE_GRACE_SECONDS", "300"))
 GOAL_CONTINUATION_RECONCILE_LIMIT = int(os.getenv("GOAL_CONTINUATION_RECONCILE_LIMIT", "25"))
-GOAL_CHECKPOINT_JOB_MAX_ATTEMPTS = int(os.getenv("GOAL_CHECKPOINT_JOB_MAX_ATTEMPTS", "3"))
+GOAL_ATTENTION_NUDGE_AFTER_SECONDS = int(
+    os.getenv("GOAL_ATTENTION_NUDGE_AFTER_SECONDS", str(GOAL_CONTINUATION_STALE_AFTER_SECONDS))
+)
+GOAL_DEFAULT_WAIT_CHECK_IN_SECONDS = int(os.getenv("GOAL_DEFAULT_WAIT_CHECK_IN_SECONDS", str(3 * 24 * 60 * 60)))
+GOAL_BACKGROUND_RUN_CONFLICT_MAX_ATTEMPTS = int(os.getenv("GOAL_BACKGROUND_RUN_CONFLICT_MAX_ATTEMPTS", "3"))
+GOAL_BACKGROUND_JOB_MAX_ATTEMPTS = int(os.getenv("GOAL_BACKGROUND_JOB_MAX_ATTEMPTS", "3"))
+GOAL_UNDECLARED_TURN_DEFAULT_WAIT_SECONDS = _positive_int_env("GOAL_UNDECLARED_TURN_DEFAULT_WAIT_SECONDS", "3600")
+GOAL_MAX_BACKGROUND_TURNS_PER_DAY = _positive_int_env("GOAL_MAX_BACKGROUND_TURNS_PER_DAY", "20")
+GOAL_MAX_BACKGROUND_TURNS_TOTAL = _positive_int_env("GOAL_MAX_BACKGROUND_TURNS_TOTAL", "200")
+GOAL_JUDGE_MODE = os.getenv("GOAL_JUDGE_MODE", "always")
+if GOAL_JUDGE_MODE not in {"always", "sample", "off"}:
+    raise ValueError("GOAL_JUDGE_MODE must be one of always, sample, off")
+GOAL_JUDGE_SAMPLE_RATE = _unit_fraction_env("GOAL_JUDGE_SAMPLE_RATE", "0.2")
 
 # Research phase configs (use existing LLM configs with custom temperatures)
 DEFAULT_RESEARCH_PLANNING_LLM_CONFIG: dict[str, Any] = {"model": _PLANNING_LLM.model, "temperature": 0.5}
@@ -218,6 +241,10 @@ DEFAULT_TOOL_BACKOFF_FACTOR = 2.0
 # Tune via LLM_CONCURRENCY_LIMIT env var; log line at service init shows the
 # effective value so ops can confirm it's wired correctly.
 DEFAULT_LLM_CONCURRENCY_LIMIT = int(os.getenv("LLM_CONCURRENCY_LIMIT", "30"))
+# Usage-budget reads and durable usage writes share each tenant's SQLAlchemy
+# pool with request traffic. Keep their independent admission limit below the
+# default pool size so batch fan-out cannot consume every checkout slot.
+DEFAULT_LLM_ACCOUNTING_DB_CONCURRENCY = _positive_int_env("LLM_ACCOUNTING_DB_CONCURRENCY", "2")
 
 # Shared, cross-replica request-per-minute limits for outbound LLM calls. A
 # value <= 0 disables that limiter; the local semaphore above still provides
@@ -245,6 +272,15 @@ MODEL_CATALOG_AUTO_REFRESH = os.getenv("MODEL_CATALOG_AUTO_REFRESH", "true").str
     "on",
 }
 MODEL_CATALOG_REFRESH_INTERVAL_SECONDS = _positive_int_env("MODEL_CATALOG_REFRESH_INTERVAL_SECONDS", "21600")
+# Tenant-agnostic runtime state. The model catalog writes the last good
+# snapshot here with an atomic replace and loads it during lifespan startup
+# before serving traffic. Production deployments that need cold-start
+# continuity across container replacement should point this at a persistent
+# runtime volume.
+AGENTFLOW_RUNTIME_DIR = os.getenv("AGENTFLOW_RUNTIME_DIR", "/tmp/agentflow").strip() or "/tmp/agentflow"
+MODEL_CATALOG_SNAPSHOT_PATH = os.getenv(
+    "MODEL_CATALOG_SNAPSHOT_PATH", os.path.join(AGENTFLOW_RUNTIME_DIR, "model_catalog_snapshot.json")
+).strip() or os.path.join(AGENTFLOW_RUNTIME_DIR, "model_catalog_snapshot.json")
 
 # Background MCP OAuth token refresh worker. Proactively refreshes active,
 # refreshable oauth credentials before they expire so the request path rarely
@@ -262,10 +298,9 @@ MCP_TOKEN_REFRESH_LEAD_SECONDS = _positive_int_env("MCP_TOKEN_REFRESH_LEAD_SECON
 
 # ============ LLM REQUEST SNAPSHOTS ============
 # Durable capture of the assembled request input (system/developer prefix,
-# serialized tool schema, and a hash of the agent-built message array) for every
-# LLM call, enqueued via the same outbox path as the usage event. Default ON; set
-# to false to disable capture entirely. ``SAMPLE_RATE`` (0..1) keeps a random
-# fraction of calls when full capture is too costly — 1.0 captures every call.
+# serialized tool schema, and the provider request) for every LLM call, enqueued
+# via the same outbox path as the usage event. Default ON; set to false to disable
+# capture entirely.
 LLM_REQUEST_SNAPSHOT_ENABLED = os.getenv("LLM_REQUEST_SNAPSHOT_ENABLED", "true").strip().lower() in {
     "1",
     "true",
@@ -273,25 +308,22 @@ LLM_REQUEST_SNAPSHOT_ENABLED = os.getenv("LLM_REQUEST_SNAPSHOT_ENABLED", "true")
     "on",
 }
 
-
-def _unit_fraction_env(name: str, default: str) -> float:
-    """Read a float in the inclusive ``[0.0, 1.0]`` range, failing fast on bad values."""
-    value = float(os.getenv(name, default))
-    if not 0.0 <= value <= 1.0:
-        raise ValueError(f"{name} must be a float in [0.0, 1.0]")
-    return value
-
-
-LLM_REQUEST_SNAPSHOT_SAMPLE_RATE = _unit_fraction_env("LLM_REQUEST_SNAPSHOT_SAMPLE_RATE", "1.0")
 # The llm_request_snapshot_reaper scheduled job deletes snapshot rows older than
 # this, then sweeps any blob no longer referenced by a surviving snapshot.
 LLM_REQUEST_SNAPSHOT_RETENTION_DAYS = _positive_int_env("LLM_REQUEST_SNAPSHOT_RETENTION_DAYS", "30")
 
+# ============ TRACE PHASES ============
+# Waterfall/debug rows are profiling data, not conversation history.
+# Datadog carries long-tail operational observability; this sidecar keeps
+# short-term UI debugging data on its own retention clock.
+AGENT_LAB_TRACE_PHASE_RETENTION_DAYS = _positive_int_env("AGENT_LAB_TRACE_PHASE_RETENTION_DAYS", "21")
+
 # ============ KNOWLEDGE BASE / RAG DEFAULTS ============
-# Website KB ingestion runs as an in-process FastAPI BackgroundTasks job; a
-# worker restart mid-crawl strands a KB at processing_status "queued"/"processing"
-# forever. The kb_processing_reaper scheduled job marks such KBs "failed" once
-# their last status write is older than this threshold.
+# Website-source ingestion runs as an in-process FastAPI BackgroundTasks job; a
+# worker restart mid-crawl can strand the source at processing_status
+# "queued"/"processing". The kb_processing_reaper removes unpublished
+# provisional rows and marks refreshes of published indexes failed once their
+# last status write is older than this threshold.
 KB_PROCESSING_STALE_THRESHOLD_SECONDS = _positive_int_env("KB_PROCESSING_STALE_THRESHOLD_SECONDS", "1800")
 DEFAULT_EMBEDDING_MODEL = "openai/text-embedding-3-small"
 DEFAULT_CHUNK_CONTEXT_MODEL = None
@@ -303,7 +335,7 @@ DEFAULT_CHAT_REASONING_EFFORT: str | None = "low"
 
 # ============ AGENT EXECUTION DEFAULTS ============
 DEFAULT_MAX_TURNS = 10
-DEFAULT_ENABLE_PLANNING = False
+TURN_BUDGET_WARNING_REMAINING_TURNS = 2
 DEFAULT_ENABLE_REFLECTION = False
 # Single source of truth for the per-agent reflection attempt default. Matches
 # the baseline schema's ``server_default="3"`` so no migration is needed; the
@@ -311,19 +343,17 @@ DEFAULT_ENABLE_REFLECTION = False
 # upsert all reference this constant.
 DEFAULT_MAX_REFLECTION_ATTEMPTS = 3
 # Saturating ceiling for the per-agent ``max_reflection_attempts`` config knob.
-# A config write above this clamps down (it does not fail) so a draft+judge loop
-# cannot be uncapped from the admin surface. Matches the bounded-optional-knob
-# clamp contract used by other config knobs (limit/offset/max_iterations).
+# Configuration writes outside this bound are rejected so the stored value is
+# always the exact caller-selected attempt count.
 REFLECTION_ATTEMPTS_CEILING = 5
-# A final no-tool-call draft this short (characters, stripped) on a turn that
-# used no tools is treated as trivial and skips the reflection judge round-trip.
-# Conservative by design: only clearly-trivial answers (greetings, one-liners)
-# qualify, so the judge still runs on any substantive answer.
-REFLECTION_TRIVIAL_DRAFT_MAX_CHARS = 80
+# Upper bound on the per-agent ``reflection_criteria`` rubric addendum. Writes
+# beyond this length are rejected at the API boundary rather than truncated so
+# the persisted rubric is always exactly what the caller supplied.
+REFLECTION_CRITERIA_MAX_CHARS = 2000
 # The reflection judge is a single blocking call on the critical path of a
 # user-visible turn. It must fail fast rather than inherit the 300s request
 # timeout — a slow judge would otherwise blank the UI for minutes before the
-# approve-with-``reflection_verdict_missing`` fallback can run.
+# fail-open fallback can run.
 REFLECTION_JUDGE_REQUEST_TIMEOUT_SECONDS = 25
 
 # ============ CONVERSATION HISTORY MANAGEMENT ============
@@ -359,7 +389,6 @@ GOAL_REMINDER_USER_TURN_INTERVAL = int(os.getenv("GOAL_REMINDER_USER_TURN_INTERV
 DEFAULT_RETRIEVAL_TOP_K = 10
 DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD = 0.1
 DEFAULT_RETRIEVAL_SEARCH_TYPE = "hybrid"
-DEFAULT_RETRIEVAL_CONTEXT_WINDOW = 1024
 
 # Caption-first retrieval: when a chat turn carries image attachments, the KB
 # search query text is enriched with a short vision-model caption of each image
@@ -368,7 +397,7 @@ RETRIEVAL_QUERY_CAPTION_MAX_IMAGES = int(os.getenv("RETRIEVAL_QUERY_CAPTION_MAX_
 RETRIEVAL_QUERY_CAPTION_MAX_CHARS = int(os.getenv("RETRIEVAL_QUERY_CAPTION_MAX_CHARS", "600"))
 
 # ============ RESEARCH TOOL CONFIGURATION ============
-DEFAULT_RESEARCH_MAX_ITERATIONS = 2
+DEFAULT_RESEARCH_MAX_ITERATIONS = 3
 DEFAULT_RESEARCH_QUALITY_THRESHOLD = 0.8
 DEFAULT_RESEARCH_SOURCES_PER_ITERATION = 3
 
@@ -382,26 +411,6 @@ DEFAULT_RECOMMENDER_SYSTEM_PROMPT = (
 
 # ============ AGENT NAMES ============
 MAIN_AGENT_NAME = "MainAgent"
-
-# Canonical names of the background-dispatchable MainAgent sub-agents (each
-# `@sub_agent` class defaults its name to the class name). Single source of
-# truth for tools scoped to every specialist sub-agent that can run as a
-# `sub_agent_async` background job but not the root agent, such as the
-# child-to-parent message channel. Only `@sub_agent` classes with
-# `parents=[MAIN_AGENT_NAME]` belong here. `ModelCouncilAgent` has `parents=[]`,
-# so it remains an internal tool implementation detail. A drift-guard test
-# (`tests/unit/config/test_sub_agent_names_roster.py`) cross-checks this list
-# against the actual registered roster.
-SUB_AGENT_NAMES = (
-    "DefaultSubAgent",
-    "ResearchAgent",
-    "RecordsAgent",
-    "EmailsAgent",
-    "TasksAgent",
-    "MeetingsAgent",
-    "SnowflakeAgent",
-    "SlackAgent",
-)
 
 # Auth0 custom-claim namespace + key. Override via env vars when AgentFlow
 # is deployed with a different Auth0 configuration.
@@ -419,22 +428,46 @@ if not AUTH0_CLAIM_KEY.strip():
 
 # ============ CONTENT PACKS ============
 # Base content defines this installation's default agent behavior and loads
-# before framework-shipped generic content. Extension content loads after the
-# effective base and can add content without replacing existing names.
+# before framework-shipped generic content. Loaded extension descriptors own
+# additive content roots that load after the effective base.
 def _env_path_list(name: str) -> list[str]:
     return [p.strip() for p in os.getenv(name, "").split(",") if p.strip()]
 
 
+def _env_bool(name: str, *, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    normalized = raw.strip().lower()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(f"{name} must be a boolean value: true/false, 1/0, yes/no, or on/off.")
+
+
 AGENTFLOW_BASE_CONTENT_PATHS: list[str] = _env_path_list("AGENTFLOW_BASE_CONTENT_PATHS")
-AGENTFLOW_EXTENSION_CONTENT_PATHS: list[str] = _env_path_list("AGENTFLOW_EXTENSION_CONTENT_PATHS")
 AGENTFLOW_EXTENSION_MODULES: list[str] = _env_path_list("AGENTFLOW_EXTENSION_MODULES")
+AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED = _env_bool("AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED", default=True)
 AGENTFLOW_ADMIN_AUTH_PROVIDER = os.getenv("AGENTFLOW_ADMIN_AUTH_PROVIDER", "default").strip() or "default"
 AGENTFLOW_RUNTIME_AUTH_PROVIDER = os.getenv("AGENTFLOW_RUNTIME_AUTH_PROVIDER", "default").strip() or "default"
 AGENTFLOW_SCOPE_DIRECTORY_PROVIDER = os.getenv("AGENTFLOW_SCOPE_DIRECTORY_PROVIDER", "default").strip() or "default"
 AGENTFLOW_SCOPE_RESOLVER_PROVIDER = os.getenv("AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "default").strip() or "default"
 AGENTFLOW_TENANT_MAPPING_PROVIDER = os.getenv("AGENTFLOW_TENANT_MAPPING_PROVIDER", "default").strip() or "default"
-_STRICT_DISCOVERY_RAW = os.getenv("AGENTFLOW_STRICT_DISCOVERY", "true").strip().lower()
-AGENTFLOW_STRICT_DISCOVERY = _STRICT_DISCOVERY_RAW not in {"0", "false", "no", "off"}
+AGENTFLOW_STRICT_DISCOVERY = _env_bool("AGENTFLOW_STRICT_DISCOVERY", default=True)
+AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED = _env_bool(
+    "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED",
+    default=True,
+)
+AGENTFLOW_SHARED_INTEGRATION_ACTIONS_ENABLED = _env_bool(
+    "AGENTFLOW_SHARED_INTEGRATION_ACTIONS_ENABLED",
+    default=False,
+)
+KB_CREATION_OPERATIONS_ENABLED = _env_bool("KB_CREATION_OPERATIONS_ENABLED", default=False)
+KB_CREATION_MAX_ACTIVE_PER_TENANT = int(os.getenv("KB_CREATION_MAX_ACTIVE_PER_TENANT", "10"))
+KB_CREATION_RETENTION_DAYS = int(os.getenv("KB_CREATION_RETENTION_DAYS", "7"))
+KB_CREATION_STALE_SECONDS = int(os.getenv("KB_CREATION_STALE_SECONDS", "900"))
+KB_CREATION_CLEANUP_MAX_RETRIES = int(os.getenv("KB_CREATION_CLEANUP_MAX_RETRIES", "8"))
 
 
 logger = get_logger()
@@ -453,7 +486,6 @@ class Settings(BaseSettings):
     OR_SITE_URL: str | None = None
     OR_APP_NAME: str | None = None
     OPENWEATHER_API_KEY: str | None = None
-    COHERE_API_KEY: str | None = None
 
     # Auth0 Configuration (for multi-tenant settings)
     AUTH0_DOMAIN: str | None = None
@@ -465,6 +497,7 @@ class Settings(BaseSettings):
     AUTH0_USER_TRUSTED_ISSUER_AUDIENCES: str | None = None
     AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES: str | None = None
     AUTH0_M2M_REQUIRED_SCOPE: str | None = None
+    AUTH0_M2M_DELEGATION_REQUIRED_SCOPE: str = "agentflow:delegate"
     AUTH_SERVICE_ISSUER: str | None = None
     AUTH_SERVICE_AUDIENCE: str | None = None
     AUTH_SERVICE_JWKS_URL: str | None = None
@@ -474,6 +507,9 @@ class Settings(BaseSettings):
     AGENTFLOW_RUNTIME_SESSION_AUDIENCE: str | None = None
     AGENTFLOW_RUNTIME_SESSION_TTL_SECONDS: int = 3600
     AGENTFLOW_RUNTIME_SESSION_SCOPES: str | None = None
+    HISTORY_REPLAY_ENRICHMENT_TTL_USER_TURNS: int = 3
+    AGENTFLOW_FILE_TOOL_MAX_KB_DOCUMENT_CHARS: Annotated[int, Field(gt=0, le=16_000_000)] = 4_000_000
+    AGENTFLOW_FILE_TOOL_MAX_KB_DOCUMENT_BYTES: Annotated[int, Field(gt=0, le=256 * 1024 * 1024)] = 64 * 1024 * 1024
 
     # Dev Mode - ONLY enable in development/testing, never in production
     # When enabled, auth is bypassed and a mock dev user is used
@@ -596,6 +632,13 @@ class Settings(BaseSettings):
 
         raise ValueError("AUTH0_ALGORITHMS must be a list or string")
 
+    @field_validator("HISTORY_REPLAY_ENRICHMENT_TTL_USER_TURNS")
+    @classmethod
+    def _validate_history_replay_enrichment_ttl(cls, value: int) -> int:
+        if value <= 0:
+            raise ValueError("HISTORY_REPLAY_ENRICHMENT_TTL_USER_TURNS must be greater than zero")
+        return value
+
 
 LOCAL_DEVELOPMENT_ENVIRONMENTS = {"dev", "development", "test", "testing", "local"}
 NON_PRODUCTION_ENVIRONMENTS = {*LOCAL_DEVELOPMENT_ENVIRONMENTS, "dev-next"}
@@ -661,6 +704,7 @@ __all__ = [
     "TOOL_THREADPOOL_MAX_WORKERS",
     "SANDBOX_TOOL_THREADPOOL_MAX_WORKERS",
     "DEFAULT_LLM_CONCURRENCY_LIMIT",
+    "DEFAULT_LLM_ACCOUNTING_DB_CONCURRENCY",
     "LLM_RATE_LIMIT_RPM_PER_TENANT",
     "LLM_RATE_LIMIT_RPM_PER_USER",
     "LLM_BUDGET_RESERVATION_USD",
@@ -674,13 +718,12 @@ __all__ = [
     # Capability configurations
     "DEFAULT_REFLECTION_LLM_CONFIG",
     "DEFAULT_REFLECTION_LLM_MODEL",
-    "DEFAULT_PLANNING_LLM_CONFIG",
-    "DEFAULT_PLANNING_LLM_MODEL",
-    "DEFAULT_ENABLE_PLANNING",
     "DEFAULT_ENABLE_REFLECTION",
     "DEFAULT_MAX_REFLECTION_ATTEMPTS",
+    "REFLECTION_CRITERIA_MAX_CHARS",
     "REFLECTION_JUDGE_REQUEST_TIMEOUT_SECONDS",
     "DEFAULT_MAX_TURNS",
+    "TURN_BUDGET_WARNING_REMAINING_TURNS",
     # Conversation history management
     "HISTORY_COMPACTION_THRESHOLD_PCT",
     "HISTORY_KEEP_MESSAGES",
@@ -691,38 +734,41 @@ __all__ = [
     "DEFAULT_TITLE_LLM_MODEL",
     "DEFAULT_TITLE_LLM_TEMPERATURE",
     "DEFAULT_TITLE_MAX_TOKENS",
-    "DEFAULT_GOAL_CHECKPOINT_LLM_CONFIG",
-    "DEFAULT_GOAL_CHECKPOINT_LLM_MODEL",
-    "DEFAULT_GOAL_CHECKPOINT_LLM_TEMPERATURE",
-    "DEFAULT_GOAL_CHECKPOINT_MAX_TOKENS",
+    "DEFAULT_GOAL_JUDGE_LLM_MODEL",
+    "DEFAULT_GOAL_JUDGE_LLM_TEMPERATURE",
+    "DEFAULT_GOAL_JUDGE_MAX_TOKENS",
     # Retrieval configuration
     "DEFAULT_RETRIEVAL_TOP_K",
     "DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD",
     "DEFAULT_RETRIEVAL_SEARCH_TYPE",
-    "DEFAULT_RETRIEVAL_CONTEXT_WINDOW",
     "RETRIEVAL_QUERY_CAPTION_MAX_IMAGES",
     "RETRIEVAL_QUERY_CAPTION_MAX_CHARS",
     # Transcript summary defaults
     "DEFAULT_TRANSCRIPT_SUMMARY_LLM_MODEL",
     "DEFAULT_TRANSCRIPT_SUMMARY_LLM_TEMPERATURE",
     "DEFAULT_TRANSCRIPT_SUMMARY_MAX_TOKENS",
-    "DEFAULT_TRANSCRIPT_SUMMARY_LLM_CONFIG",
     # Query processor defaults
     "DEFAULT_QUERY_PROCESSOR_LLM_MODEL",
     "DEFAULT_QUERY_PROCESSOR_LLM_TEMPERATURE",
     "DEFAULT_QUERY_PROCESSOR_MAX_TOKENS",
-    "DEFAULT_QUERY_PROCESSOR_LLM_CONFIG",
     # Guardrail defaults
     "DEFAULT_GUARDRAIL_LLM_MODEL",
     "DEFAULT_GUARDRAIL_LLM_TEMPERATURE",
     "DEFAULT_GUARDRAIL_MAX_TOKENS",
-    "DEFAULT_GUARDRAIL_LLM_CONFIG",
     "DEFAULT_GUARDRAIL_REQUEST_TIMEOUT",
     "GOAL_FEATURE_TENANT_ALLOWLIST",
-    "GOAL_CHECKPOINT_JOB_MAX_ATTEMPTS",
+    "GOAL_ATTENTION_NUDGE_AFTER_SECONDS",
+    "GOAL_BACKGROUND_RUN_CONFLICT_MAX_ATTEMPTS",
+    "GOAL_BACKGROUND_JOB_MAX_ATTEMPTS",
+    "GOAL_JUDGE_MODE",
+    "GOAL_JUDGE_SAMPLE_RATE",
     "GOAL_CONTINUATION_RECONCILE_LIMIT",
     "GOAL_CONTINUATION_STALE_AFTER_SECONDS",
+    "GOAL_DEFAULT_WAIT_CHECK_IN_SECONDS",
+    "GOAL_MAX_BACKGROUND_TURNS_PER_DAY",
+    "GOAL_MAX_BACKGROUND_TURNS_TOTAL",
     "GOAL_TIMED_CONTINUATION_STALE_GRACE_SECONDS",
+    "GOAL_UNDECLARED_TURN_DEFAULT_WAIT_SECONDS",
     # Timeout and retry configurations
     "DEFAULT_EXECUTABLE_TIMEOUT",
     "DEFAULT_TOOL_TIMEOUT",
@@ -739,7 +785,6 @@ __all__ = [
     "DEFAULT_ENRICHMENT_LLM_MODEL",
     "DEFAULT_ENRICHMENT_LLM_TEMPERATURE",
     "DEFAULT_ENRICHMENT_MAX_TOKENS",
-    "DEFAULT_ENRICHMENT_LLM_CONFIG",
     # Research tool configuration
     "DEFAULT_RESEARCH_MAX_ITERATIONS",
     "DEFAULT_RESEARCH_QUALITY_THRESHOLD",
@@ -749,17 +794,25 @@ __all__ = [
     "DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG",
     # Content packs
     "AGENTFLOW_BASE_CONTENT_PATHS",
-    "AGENTFLOW_EXTENSION_CONTENT_PATHS",
     "AGENTFLOW_EXTENSION_MODULES",
+    "AGENTFLOW_RUNTIME_DIR",
+    "MODEL_CATALOG_SNAPSHOT_PATH",
+    "AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED",
     "AGENTFLOW_ADMIN_AUTH_PROVIDER",
     "AGENTFLOW_RUNTIME_AUTH_PROVIDER",
     "AGENTFLOW_SCOPE_DIRECTORY_PROVIDER",
     "AGENTFLOW_SCOPE_RESOLVER_PROVIDER",
     "AGENTFLOW_TENANT_MAPPING_PROVIDER",
     "AGENTFLOW_STRICT_DISCOVERY",
+    "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED",
+    "AGENTFLOW_SHARED_INTEGRATION_ACTIONS_ENABLED",
+    "KB_CREATION_OPERATIONS_ENABLED",
+    "KB_CREATION_MAX_ACTIVE_PER_TENANT",
+    "KB_CREATION_RETENTION_DAYS",
+    "KB_CREATION_STALE_SECONDS",
+    "KB_CREATION_CLEANUP_MAX_RETRIES",
     # Main agent name
     "MAIN_AGENT_NAME",
-    "SUB_AGENT_NAMES",
     "LOCAL_DEVELOPMENT_ENVIRONMENTS",
     # Settings instance
     "local_development_features_enabled",

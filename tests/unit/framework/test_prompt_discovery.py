@@ -19,7 +19,6 @@ def _isolate_prompt_block_registry():
     from framework.prompts.block_registry import prompt_block_registry
 
     snapshot = dict(prompt_block_registry._blocks)
-    prompt_block_registry._blocks = {}
     yield
     prompt_block_registry._blocks = snapshot
 
@@ -51,12 +50,105 @@ def test_valid_static_block_is_registered(tmp_path: Path):
 
 
 def test_numeric_prefix_is_stripped_from_block_name(tmp_path: Path):
-    _write_static_prompt_md(tmp_path, "10-soul", "agents: [MainAgent]\ndescription: soul\ncategory: core")
+    _write_static_prompt_md(
+        tmp_path,
+        "10-prefix_test_soul",
+        "agents: [MainAgent]\ndescription: soul\ncategory: core",
+    )
 
     from framework.prompts.discovery import discover_prompts
 
     result = discover_prompts(tmp_path)
-    assert result.static == ["soul"]
+    assert result.static == ["prefix_test_soul"]
+
+
+def test_duplicate_numeric_prefix_is_rejected(tmp_path: Path):
+    alpha_folder = _write_static_prompt_md(
+        tmp_path,
+        "10-alpha",
+        "agents: [MainAgent]\ndescription: alpha\ncategory: core",
+    ).parent
+    beta_folder = _write_static_prompt_md(
+        tmp_path,
+        "10-beta",
+        "agents: [MainAgent]\ndescription: beta\ncategory: core",
+    ).parent
+
+    from framework.prompts.discovery import discover_prompts
+
+    result = discover_prompts(tmp_path)
+
+    assert result.static == ["alpha"]
+    duplicate_error = next(
+        message for message in result.errors.values() if "Duplicate prompt folder order prefix 10" in message
+    )
+    assert str(alpha_folder) in duplicate_error
+    assert str(beta_folder) in duplicate_error
+
+
+def test_prompt_block_agents_preserve_exact_names():
+    from framework.prompts.block_registry import prompt_block_registry, static_block
+
+    static_block(
+        "targeted_block",
+        "Group body.",
+        agents=["MainAgent", "ModelCouncilAgent"],
+        category="context",
+    )
+
+    registration = prompt_block_registry.get_block("targeted_block")
+    assert registration is not None
+    assert registration.agents == ["MainAgent", "ModelCouncilAgent"]
+
+
+def test_prompt_block_roles_preserve_exact_execution_roles():
+    from framework.prompts.block_registry import prompt_block_registry, static_block
+
+    static_block(
+        "role_targeted_block",
+        "Role body.",
+        roles=["sub_agent"],
+        category="context",
+    )
+
+    registration = prompt_block_registry.get_block("role_targeted_block")
+    assert registration is not None
+    assert registration.agents == []
+    assert registration.roles == ["sub_agent"]
+
+
+def test_prompt_block_agent_aliases_are_rejected():
+    from framework.prompts.block_registry import static_block
+
+    with pytest.raises(ValueError, match="agent alias 'all_sub_agents' is not supported"):
+        static_block(
+            "alias_block",
+            "Group body.",
+            agents=["all_sub_agents"],
+            category="context",
+        )
+
+
+def test_empty_prompt_block_agents_list_is_rejected():
+    from framework.prompts.block_registry import static_block
+
+    with pytest.raises(ValueError, match="agents=\\[\\]"):
+        static_block("ambiguous_agents", "Body.", agents=[], category="context")
+
+
+def test_empty_prompt_block_roles_list_is_rejected():
+    from framework.prompts.block_registry import static_block
+
+    with pytest.raises(ValueError, match="roles=\\[\\]"):
+        static_block("ambiguous_roles", "Body.", roles=[], category="context")
+
+
+@pytest.mark.parametrize("role", ["main_agent", "tool"])
+def test_unknown_prompt_block_role_is_rejected(role: str):
+    from framework.prompts.block_registry import static_block
+
+    with pytest.raises(ValueError, match=f"unknown prompt block role '{role}'"):
+        static_block("bad_role", "Body.", roles=[role], category="context")
 
 
 def test_agent_singular_alias_is_rejected(tmp_path: Path):
@@ -81,6 +173,34 @@ def test_unknown_field_is_rejected(tmp_path: Path):
     result = discover_prompts(tmp_path)
     assert "bad_field" not in result.static
     assert any("Unexpected frontmatter fields" in msg for msg in result.errors.values())
+
+
+@pytest.mark.parametrize(
+    ("frontmatter", "expected"),
+    [
+        ("agents: [MainAgent]\ndescription:\ncategory: context", "``description`` frontmatter field must be a string"),
+        ("agents: [MainAgent]\ndescription: ' padded '\ncategory: context", "cannot contain leading or trailing"),
+        (
+            "agents: [MainAgent]\ndescription: ''\ncategory: context",
+            "``description`` frontmatter field cannot be blank",
+        ),
+        ("agents: [MainAgent]\ndescription: x\ncategory: ''", "``category`` frontmatter field cannot be blank"),
+        ("agents: [MainAgent]\ndescription: x\ncategory: [context]", "``category`` frontmatter field must be a string"),
+        (
+            "agents: [MainAgent]\ndescription: x\ncategory: context\norder: '10'",
+            "``order`` frontmatter field must be an integer",
+        ),
+        ("roles: sub_agent\ndescription: x\ncategory: context", "``roles`` frontmatter field must be a YAML list"),
+    ],
+)
+def test_malformed_static_frontmatter_is_rejected(tmp_path: Path, frontmatter: str, expected: str):
+    _write_static_prompt_md(tmp_path, "bad_frontmatter", frontmatter)
+
+    from framework.prompts.discovery import discover_prompts
+
+    result = discover_prompts(tmp_path)
+    assert result.static == []
+    assert any(expected in msg for msg in result.errors.values())
 
 
 def test_non_raising_discovery_logs_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

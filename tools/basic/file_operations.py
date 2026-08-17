@@ -5,6 +5,7 @@ from datetime import datetime
 import glob
 import itertools
 import logging
+import mimetypes
 import os
 from pathlib import Path
 import re
@@ -15,9 +16,13 @@ from typing import Annotated, Any, Literal, get_args
 from fastapi import HTTPException
 from pydantic import Field
 
-from framework.attachments import get_attachment_content, get_attachment_metadata, search_attachment_files
+from config.settings import settings
+from framework.artifacts.attachment_formats import WORKSPACE_FILE_SOURCE_TAG
+from framework.attachments import get_attachment_content, get_attachment_metadata, ingest_bytes, search_attachment_files
+from framework.attachments.metadata import metadata_conversation_id
 from framework.context.tool_context import (
     get_agent_id,
+    get_conversation_id,
     get_is_tenant_admin,
     get_knowledge_bases,
     get_tenant_id,
@@ -27,12 +32,19 @@ from framework.database.connection import get_database
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.knowledge.access_policy import can_read_knowledge_base
+from framework.knowledge.citation_locator import parse_kb_document_locator
 from framework.knowledge.kb_document_lookup import lookup_kb_document_reference
 from framework.knowledge.kb_lookup import list_knowledge_bases as list_registered_knowledge_bases
+from framework.knowledge.kb_source_objects import (
+    KBSourceObjectIntegrityError,
+    KBSourceObjectStoreError,
+    KBSourceObjectTooLargeError,
+    read_kb_source_object,
+)
 from framework.services.access_control_service import require_conversation_access
 from framework.services.s3_service import get_s3_service
 from framework.utils.timeout_utils import run_with_timeout
-from framework.utils.validation import require_int_range_tool
+from framework.utils.validation import validate_integer_range
 
 # Setup logger for this module
 logger = logging.getLogger(__name__)
@@ -54,22 +66,23 @@ DirectoryPattern = Literal[
 
 # UUID pattern for detecting query result file UUIDs
 UUID_PATTERN = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
-# `kb://<kb_id>/<document_id>` URI for KB source-document reads via `read_file`.
-# Document IDs are stored as VARCHAR(255) without slashes (see ``KBDocumentModel``);
-# rejecting slashed segments here keeps malformed URIs from reaching the DB layer.
-_KB_RE = re.compile(r"^kb://([^/]+)/([^/]+)$")
+# `kb://<kb_id>/<percent-encoded-document_id>` URI for KB source-document reads.
 QUERY_RESULTS_DIR = Path("query_results")
 TOOL_WORKSPACE_BASE = Path(
     os.getenv("AGENTFLOW_TOOL_WORKSPACE_ROOT", str(Path(tempfile.gettempdir()) / "agentflow-tool-workspaces"))
 ).resolve()
 MAX_FILE_READ_CHARS = int(os.getenv("AGENTFLOW_FILE_TOOL_MAX_READ_CHARS", "262144"))
+MAX_KB_DOCUMENT_READ_CHARS = settings.AGENTFLOW_FILE_TOOL_MAX_KB_DOCUMENT_CHARS
 MAX_FILE_WRITE_CHARS = int(os.getenv("AGENTFLOW_FILE_TOOL_MAX_WRITE_CHARS", "262144"))
 MAX_FILE_PATH_CHARS = 512
 MAX_FILE_MAX_LINES = 10000
-MAX_KB_DOCUMENT_BYTES = int(os.getenv("AGENTFLOW_FILE_TOOL_MAX_KB_DOCUMENT_BYTES", str(MAX_FILE_READ_CHARS * 4)))
+MAX_KB_DOCUMENT_BYTES = settings.AGENTFLOW_FILE_TOOL_MAX_KB_DOCUMENT_BYTES
+MAX_KB_DOCUMENT_LINE_CHARS = 1024
+MAX_FILE_START_LINE = 2_147_483_647
 MAX_DIRECTORY_ENTRIES = int(os.getenv("AGENTFLOW_FILE_TOOL_MAX_DIRECTORY_ENTRIES", "200"))
 MAX_ATTACHMENT_SEARCH_CHARS = 200
 MAX_ATTACHMENT_CONVERSATION_ID_CHARS = 256
+MAX_ATTACHMENT_FILE_ID_CHARS = 36
 MAX_ATTACHMENT_SEARCH_LIMIT = 50
 ALLOWED_FILE_EXTENSIONS = frozenset(
     ext.strip().lower()
@@ -85,8 +98,10 @@ ALLOWED_DIRECTORY_PATTERNS = get_args(DirectoryPattern)
 FileToolPath = Annotated[str, Field(min_length=1, max_length=MAX_FILE_PATH_CHARS)]
 FileToolContent = Annotated[str, Field(max_length=MAX_FILE_WRITE_CHARS)]
 FileToolMaxLines = Annotated[int, Field(ge=0, le=MAX_FILE_MAX_LINES)]
+FileToolStartLine = Annotated[int, Field(ge=1, le=MAX_FILE_START_LINE)]
 AttachmentSearchText = Annotated[str, Field(max_length=MAX_ATTACHMENT_SEARCH_CHARS)]
 AttachmentConversationId = Annotated[str, Field(max_length=MAX_ATTACHMENT_CONVERSATION_ID_CHARS)]
+AttachmentFileId = Annotated[str, Field(max_length=MAX_ATTACHMENT_FILE_ID_CHARS)]
 AttachmentSearchLimit = Annotated[int, Field(ge=1, le=MAX_ATTACHMENT_SEARCH_LIMIT)]
 
 
@@ -148,15 +163,6 @@ def _workspace_root() -> Path:
     return root
 
 
-def _metadata_conversation_id(metadata: dict) -> str | None:
-    value = metadata.get("conversation_id")
-    if value in (None, ""):
-        return None
-    if not isinstance(value, str):
-        return None
-    return value if value == value.strip() else None
-
-
 async def _filter_authorized_attachment_results(results: list[dict]) -> list[dict]:
     """Apply request-scoped attachment visibility for tool results."""
     if get_is_tenant_admin():
@@ -169,7 +175,7 @@ async def _filter_authorized_attachment_results(results: list[dict]) -> list[dic
     visible: list[dict] = []
     conversation_visibility: dict[str, bool] = {}
     for file_info in results:
-        conversation_id = _metadata_conversation_id(file_info)
+        conversation_id = metadata_conversation_id(file_info)
         if conversation_id:
             allowed = conversation_visibility.get(conversation_id)
             if allowed is None:
@@ -191,26 +197,58 @@ async def _filter_authorized_attachment_results(results: list[dict]) -> list[dic
     return visible
 
 
+def _attachment_not_found_message(file_id: str) -> str:
+    return (
+        f"Attachment not found for UUID '{file_id}'. "
+        "Use the exact file_id returned by an available attachment search result. "
+        "Do not invent UUIDs or pass entity/record IDs as paths. "
+        "For KB use kb://<kb_id>/<document_id>; for workspace use a relative path."
+    )
+
+
+_KB_DOCUMENT_NOT_FOUND_MESSAGE = (
+    "KB document not found. "
+    "Use the exact source URI returned by an available knowledge-base search result and pass it unchanged. "
+    "Do not construct document IDs from slugs or filenames."
+)
+
+
+_WORKSPACE_FILE_NOT_FOUND_MESSAGE = (
+    "Workspace file not found. "
+    "Use the exact relative path returned when the file was created or listed. "
+    "For attachments or KB documents, use the exact identifier returned by an available search result."
+)
+
+
+def _not_found_error(*, tool_name: str, message: str) -> ToolError:
+    return ToolError(
+        tool_name=tool_name,
+        message=message,
+        error_type="NOT_FOUND",
+        is_retryable=False,
+    )
+
+
 async def _require_attachment_read_access(metadata: dict, *, file_id: str, tool_name: str) -> None:
     """Authorize attachment reads using request-scoped tenant/user context."""
     if get_is_tenant_admin():
         return
 
     user_id = get_user_id()
-    conversation_id = _metadata_conversation_id(metadata)
+    conversation_id = metadata_conversation_id(metadata)
     if conversation_id:
         if not user_id:
-            raise ToolError(tool_name=tool_name, message=f"Attachment not found for UUID '{file_id}'")
+            raise _not_found_error(tool_name=tool_name, message=_attachment_not_found_message(file_id))
         try:
             await require_conversation_access(conversation_id, user_id)
         except HTTPException as exc:
-            raise ToolError(tool_name=tool_name, message=f"Attachment not found for UUID '{file_id}'") from exc
+            raise _not_found_error(tool_name=tool_name, message=_attachment_not_found_message(file_id)) from exc
         return
 
     if user_id and metadata.get("uploaded_by_user_id") == user_id:
         return
 
-    raise ToolError(tool_name=tool_name, message=f"Attachment not found for UUID '{file_id}'")
+    raise _not_found_error(tool_name=tool_name, message=_attachment_not_found_message(file_id))
 
 
 def _validate_workspace_file_path(candidate: Path, *, original_path: str, require_extension: bool) -> None:
@@ -237,7 +275,14 @@ def _validate_workspace_file_path(candidate: Path, *, original_path: str, requir
         raise ValueError("Path is too long")
 
 
-async def _read_kb_document(kb_id: str, document_id: str, max_lines: int = 0) -> str:
+async def _read_kb_document(
+    kb_id: str,
+    document_id: str,
+    max_lines: int = 0,
+    start_line: int = 1,
+    *,
+    tool_name: str = "read_file",
+) -> str:
     """Fetch a KB source document by `kb://<kb_id>/<document_id>` and return its decoded text.
 
     Authorization mirrors ``tools.internal.retrieval._get_available_kbs`` and the
@@ -249,16 +294,16 @@ async def _read_kb_document(kb_id: str, document_id: str, max_lines: int = 0) ->
     """
     agent_id = get_agent_id()
     if not agent_id:
-        raise ToolError(tool_name="read_file", message="Agent context required for KB document access")
+        raise ToolError(tool_name=tool_name, message="Agent context required for KB document access")
 
     scoped_kb_ids = get_knowledge_bases()
     if scoped_kb_ids is not None and kb_id not in scoped_kb_ids:
-        raise ToolError(tool_name="read_file", message="KB document not found")
+        raise _not_found_error(tool_name=tool_name, message=_KB_DOCUMENT_NOT_FOUND_MESSAGE)
 
     db = await get_database()
     assigned_kb_ids = await db.get_knowledge_bases(agent_id)
     if kb_id not in assigned_kb_ids:
-        raise ToolError(tool_name="read_file", message="KB document not found")
+        raise _not_found_error(tool_name=tool_name, message=_KB_DOCUMENT_NOT_FOUND_MESSAGE)
 
     matching_kbs = await list_registered_knowledge_bases(kb_ids=[kb_id], limit=1)
     kb = next((candidate for candidate in matching_kbs if candidate.id == kb_id), None)
@@ -267,78 +312,118 @@ async def _read_kb_document(kb_id: str, document_id: str, max_lines: int = 0) ->
         user_id=get_user_id(),
         is_tenant_admin=get_is_tenant_admin(),
     ):
-        raise ToolError(tool_name="read_file", message="KB document not found")
+        raise _not_found_error(tool_name=tool_name, message=_KB_DOCUMENT_NOT_FOUND_MESSAGE)
 
     reference = await lookup_kb_document_reference(
         kb_id=kb_id,
         document_id=document_id,
         file_path=None,
     )
-    if reference is None or not reference["s3_key"]:
-        # Empty s3_key is legitimate for website-source KBs (column is nullable).
-        # Refuse with the same wording as missing/unauthorized so failure modes
-        # stay indistinguishable to the LLM.
-        raise ToolError(tool_name="read_file", message="KB document not found")
+    if reference is None:
+        raise _not_found_error(tool_name=tool_name, message=_KB_DOCUMENT_NOT_FOUND_MESSAGE)
 
     tenant = get_tenant_id()
     if not tenant:
-        raise ToolError(tool_name="read_file", message="Tenant context required for KB document access")
-
-    s3_service = get_s3_service(tenant)
-    await _ensure_kb_s3_size_allowed(s3_service, reference["s3_key"])
-    content = await s3_service.download_file(reference["s3_key"], return_content=True)
-    if not isinstance(content, (bytes, bytearray)):
-        raise ToolError(
-            tool_name="read_file",
-            message=f"KB document {kb_id}/{document_id} returned non-bytes content from S3",
+        raise ToolError(tool_name=tool_name, message="Tenant context required for KB document access")
+    try:
+        source_object = await read_kb_source_object(
+            tenant_id=tenant,
+            kb_id=kb_id,
+            document_id=document_id,
+            s3_key=reference.get("s3_key"),
+            max_bytes=MAX_KB_DOCUMENT_BYTES,
+            s3_service_factory=get_s3_service,
         )
-    content_bytes = bytes(content)
+    except KBSourceObjectTooLargeError as exc:
+        raise ToolError(
+            tool_name=tool_name,
+            message=(
+                f"KB document is too large to read directly ({exc.size:,} bytes). "
+                "Use retrieval/search snippets instead."
+            ),
+        ) from exc
+    except KBSourceObjectIntegrityError as exc:
+        logger.error(
+            "KB document source object integrity failure",
+            extra={"kb_id": kb_id, "document_id": document_id, "reason": exc.reason},
+        )
+        raise ToolError(
+            tool_name=tool_name,
+            message="KB document source is unavailable. Refresh or re-ingest the knowledge base.",
+        ) from exc
+    except KBSourceObjectStoreError as exc:
+        logger.error(
+            "KB document source object store unavailable",
+            extra={"kb_id": kb_id, "document_id": document_id},
+        )
+        raise ToolError(
+            tool_name=tool_name,
+            message="KB document storage is temporarily unavailable. Try again later.",
+        ) from exc
+    content_bytes = source_object.content
+    source_name = str(reference["file_path"] or source_object.key)
+    from framework.knowledge.sources.file import extract_file_bytes
 
     try:
-        text = content_bytes.decode("utf-8")
+        text = await extract_file_bytes(content_bytes, source_name=source_name)
     except UnicodeDecodeError:
-        raise ToolError(tool_name="read_file", message="KB document is not UTF-8 text") from None
+        raise ToolError(tool_name=tool_name, message="KB document is not UTF-8 text") from None
+    except Exception as exc:  # noqa: BLE001 - normalize parser-specific failures at the tool boundary
+        suffix = Path(source_name).suffix.lower() or "unknown"
+        raise ToolError(
+            tool_name=tool_name,
+            message=f"KB document text extraction failed for {suffix} source",
+        ) from exc
 
-    truncated = len(text) > MAX_FILE_READ_CHARS
-    if truncated:
-        text = text[:MAX_FILE_READ_CHARS]
+    source_lines = [
+        line_part
+        for line in text.splitlines()
+        for line_part in (
+            [line]
+            if len(line) <= MAX_KB_DOCUMENT_LINE_CHARS
+            else [
+                line[offset : offset + MAX_KB_DOCUMENT_LINE_CHARS]
+                for offset in range(0, len(line), MAX_KB_DOCUMENT_LINE_CHARS)
+            ]
+        )
+    ]
+    start_index = start_line - 1
+    if start_index >= len(source_lines) and source_lines:
+        raise ToolError(
+            tool_name=tool_name,
+            message=f"start_line {start_line} is beyond the document's {len(source_lines)} extracted lines",
+        )
+    requested_end_index = len(source_lines) if max_lines == 0 else min(len(source_lines), start_index + max_lines)
+    page_lines: list[str] = []
+    page_chars = 0
+    end_index = start_index
+    while end_index < requested_end_index:
+        line = source_lines[end_index]
+        added_chars = len(line) + bool(page_lines)
+        if page_lines and page_chars + added_chars > MAX_KB_DOCUMENT_READ_CHARS:
+            break
+        page_lines.append(line)
+        page_chars += added_chars
+        end_index += 1
+    text = "\n".join(page_lines)
+    has_more_lines = end_index < len(source_lines)
+    truncated = end_index < requested_end_index
 
     header_lines = [
         f"**Knowledge Base Document:** {reference['file_path']}",
         f"**KB ID:** {kb_id}",
         f"**Document ID:** {reference['document_id']}",
         f"**Size:** {len(content_bytes):,} bytes",
+        f"**Lines:** {start_line}-{end_index} of {len(source_lines)}",
         "",
         "**Content:**",
         text,
     ]
     if truncated:
-        header_lines.append(f"... [truncated to first {MAX_FILE_READ_CHARS} chars] ...")
-    full_content = "\n".join(header_lines)
-
-    if max_lines > 0:
-        lines = full_content.split("\n")
-        if len(lines) > max_lines:
-            limited_lines = lines[:max_lines]
-            limited_lines.append(f"... [truncated, showing first {max_lines} lines] ...")
-            full_content = "\n".join(limited_lines)
-
-    return full_content
-
-
-async def _ensure_kb_s3_size_allowed(s3_service: Any, s3_key: str) -> None:
-    get_file_metadata = getattr(s3_service, "get_file_metadata", None)
-    if not callable(get_file_metadata):
-        return
-    metadata = await get_file_metadata(s3_key)
-    size = metadata.get("size") if isinstance(metadata, dict) else None
-    if isinstance(size, int) and size > MAX_KB_DOCUMENT_BYTES:
-        raise ToolError(
-            tool_name="read_file",
-            message=(
-                f"KB document is too large to read directly ({size:,} bytes). Use retrieval/search snippets instead."
-            ),
-        )
+        header_lines.append(f"... [content truncated to first {MAX_KB_DOCUMENT_READ_CHARS} chars] ...")
+    if has_more_lines:
+        header_lines.append(f"... [more content available: call again with start_line={end_index + 1}] ...")
+    return "\n".join(header_lines)
 
 
 def _resolve_workspace_path(path: str, *, allow_missing: bool = False, expect_file: bool = True) -> Path:
@@ -376,21 +461,87 @@ def _resolve_workspace_path(path: str, *, allow_missing: bool = False, expect_fi
 
 
 @tool(
-    agent=["MainAgent"],
+    name="read_kb_document",
+    label="Read Knowledge Base Document",
+    description=(
+        "Read source text from an assigned knowledge base using only a "
+        "kb://<kb_id>/<document_id> URI copied unchanged from a knowledge-base search result's `source` field. "
+        "Never construct document IDs from filenames or slugs. "
+        "Large sources are automatically truncated to the model's available context; use max_lines and start_line "
+        "for smaller sequential reads. "
+        "This tool cannot read workspace files, attachments, or query results."
+    ),
+    tags=["read", "kb", "knowledge_base"],
+    group="Agent Capabilities",
+    icon="aws_s3",
+    evictable=True,
+)
+async def read_kb_document(
+    source: FileToolPath,
+    max_lines: FileToolMaxLines = 0,
+    start_line: FileToolStartLine = 1,
+) -> str:
+    """Read only an assigned KB source document; reject every other path kind."""
+    source = _validate_text_field(
+        source,
+        field_name="source",
+        tool_name="read_kb_document",
+        max_chars=MAX_FILE_PATH_CHARS,
+        required=True,
+        reject_surrounding_whitespace=True,
+    )
+    max_lines = validate_integer_range(
+        max_lines,
+        field_name="max_lines",
+        tool_name="read_kb_document",
+        minimum=0,
+        maximum=MAX_FILE_MAX_LINES,
+    )
+    start_line = validate_integer_range(
+        start_line,
+        field_name="start_line",
+        tool_name="read_kb_document",
+        minimum=1,
+        maximum=MAX_FILE_START_LINE,
+    )
+    try:
+        kb_id, document_id = parse_kb_document_locator(source)
+    except ValueError:
+        raise ToolError(
+            tool_name="read_kb_document",
+            message="source must be a kb://<kb_id>/<document_id> URI",
+        ) from None
+    return await _read_kb_document(
+        kb_id,
+        document_id,
+        max_lines=max_lines,
+        start_line=start_line,
+        tool_name="read_kb_document",
+    )
+
+
+@tool(
     name="read_file",
     label="Read File",
     description=(
         "Read file contents using a `kb://<kb_id>/<document_id>` URI, an attachment UUID, "
         "an SQL query result UUID, or a workspace file path. For uploaded attachments use the "
-        "UUID (shown in document headers like 'UUID: abc-123-def'), NOT the filename. For KB "
-        "source documents, copy the `source` field returned by retrieval chunks."
+        "UUID (shown in document headers like 'UUID: abc-123-def'), NOT the filename; use the UUID from an "
+        "attachment search result or document header, and never invent entity UUIDs or filenames. For KB source "
+        "documents, copy the `source` field returned by a knowledge-base search result verbatim. "
+        "Large KB sources are automatically "
+        "truncated to the model's available context; use max_lines and start_line for smaller sequential reads."
     ),
     tags=["file", "filesystem", "read", "uuid", "attachment", "kb", "knowledge_base"],
     group="File Operations",
     icon="aws_s3",
     evictable=True,
 )
-async def read_file(path: FileToolPath, max_lines: FileToolMaxLines = 0) -> str:
+async def read_file(
+    path: FileToolPath,
+    max_lines: FileToolMaxLines = 0,
+    start_line: FileToolStartLine = 1,
+) -> str:
     """Read a file from disk, an attachment, an SQL query result, or a KB source document.
 
     IMPORTANT: For uploaded attachments, always use the UUID identifier, not the filename.
@@ -401,6 +552,7 @@ async def read_file(path: FileToolPath, max_lines: FileToolMaxLines = 0) -> str:
             UUID of an uploaded attachment or saved SQL query result,
             or a workspace file path.
         max_lines: Maximum number of lines to read (0 means read entire file).
+        start_line: First extracted line for a KB source document (1-based).
 
     Returns:
         File contents as string
@@ -424,23 +576,32 @@ async def read_file(path: FileToolPath, max_lines: FileToolMaxLines = 0) -> str:
             required=True,
             reject_surrounding_whitespace=True,
         )
-        max_lines = require_int_range_tool(
+        max_lines = validate_integer_range(
             max_lines,
             field_name="max_lines",
             tool_name="read_file",
             minimum=0,
             maximum=MAX_FILE_MAX_LINES,
         )
-        kb_match = _KB_RE.match(path)
-        if kb_match:
-            kb_id = kb_match.group(1)
-            doc_id = kb_match.group(2)
-            if not kb_id or not doc_id:
+        start_line = validate_integer_range(
+            start_line,
+            field_name="start_line",
+            tool_name="read_file",
+            minimum=1,
+            maximum=MAX_FILE_START_LINE,
+        )
+        if path.startswith("kb://"):
+            try:
+                kb_id, doc_id = parse_kb_document_locator(path)
+            except ValueError:
                 raise ToolError(
                     tool_name="read_file",
                     message="kb:// URI must be 'kb://<kb_id>/<document_id>'",
-                )
-            return await _read_kb_document(kb_id, doc_id, max_lines=max_lines)
+                ) from None
+            return await _read_kb_document(kb_id, doc_id, max_lines=max_lines, start_line=start_line)
+
+        if start_line != 1:
+            raise ToolError(tool_name="read_file", message="start_line is supported only for kb:// source documents")
 
         # Check if path looks like a UUID
         if UUID_PATTERN.match(path):
@@ -461,16 +622,22 @@ async def read_file(path: FileToolPath, max_lines: FileToolMaxLines = 0) -> str:
                 if not tenant_id:
                     raise ToolError(
                         tool_name="read_file",
-                        message=f"Tenant context is required to read attachment UUID '{path}'",
+                        message="Tenant context is required to read an attachment UUID",
                     )
 
                 metadata = await get_attachment_metadata(path, tenant=tenant_id)
                 if not metadata:
-                    raise ToolError(tool_name="read_file", message=f"Attachment not found for UUID '{path}'")
+                    raise _not_found_error(
+                        tool_name="read_file",
+                        message=_attachment_not_found_message(path),
+                    )
                 await _require_attachment_read_access(metadata, file_id=path, tool_name="read_file")
                 file_content = await get_attachment_content(path, tenant=tenant_id)
                 if not file_content:
-                    raise ToolError(tool_name="read_file", message=f"Attachment not found for UUID '{path}'")
+                    raise _not_found_error(
+                        tool_name="read_file",
+                        message=_attachment_not_found_message(path),
+                    )
                 content = file_content["content"]
                 content_text = str(content.get("text") or "")
                 truncated = len(content_text) > MAX_FILE_READ_CHARS
@@ -499,19 +666,35 @@ async def read_file(path: FileToolPath, max_lines: FileToolMaxLines = 0) -> str:
                         limited_lines.append(f"... [truncated, showing first {max_lines} lines] ...")
                         full_content = "\n".join(limited_lines)
 
-                logger.info(f"Read uploaded attachment: {metadata['original_name']} (ID: {path})")
+                logger.info("Read uploaded attachment", event="file.read.uploaded_attachment")
                 return full_content
 
-            logger.info(f"Reading query result file: {file_path} ({file_type})")
+            logger.info("Reading query result file", event="file.read.query_result")
         else:
             # Regular file path
-            file_path = _resolve_workspace_path(path)
+            try:
+                file_path = _resolve_workspace_path(path)
+            except FileNotFoundError:
+                raise _not_found_error(
+                    tool_name="read_file",
+                    message=_WORKSPACE_FILE_NOT_FOUND_MESSAGE,
+                ) from None
+            except ValueError:
+                raise ToolError(
+                    tool_name="read_file",
+                    message="File path is invalid; use a relative workspace path",
+                    error_type="VALIDATION_ERROR",
+                    is_retryable=False,
+                ) from None
             file_type = "regular file"
 
         if not file_path.exists():
-            raise ToolError(tool_name="read_file", message=f"File not found at {path}")
+            raise _not_found_error(
+                tool_name="read_file",
+                message=_WORKSPACE_FILE_NOT_FOUND_MESSAGE,
+            )
         if not file_path.is_file():
-            raise ToolError(tool_name="read_file", message=f"{path} is not a file")
+            raise ToolError(tool_name="read_file", message="Workspace path is not a file")
 
         def read_sync():
             with open(file_path, encoding="utf-8", errors="replace") as f:
@@ -555,17 +738,20 @@ async def read_file(path: FileToolPath, max_lines: FileToolMaxLines = 0) -> str:
             header += "**Content:**\n"
             content = header + content
 
-        logger.info(f"Read file: Successfully read {len(content)} characters from {file_path}")
+        logger.info(
+            "Read file",
+            event="file.read.completed",
+            data={"character_count": len(content), "file_type": file_type},
+        )
         return content
     except ToolError:
         raise
-    except Exception as e:
-        logger.error(f"Error reading file {path}: {e}")
-        raise ToolError(tool_name="read_file", message=f"Error reading {path}: {e}") from e
+    except Exception as exc:
+        logger.error("Error reading file", event="file.read.failed", exc_info=True)
+        raise ToolError(tool_name="read_file", message="Unable to read file") from exc
 
 
 @tool(
-    agent=["MainAgent"],
     name="list_directory",
     label="List Directory",
     description=(
@@ -631,7 +817,7 @@ async def list_directory(
             raise ToolError(tool_name="list_directory", message=f"{directory} is not a directory")
 
         def list_sync():
-            search_pattern = os.path.join(str(dir_path), pattern)
+            search_pattern = str(dir_path / pattern)
             files = list(itertools.islice(glob.iglob(search_pattern), MAX_DIRECTORY_ENTRIES + 1))
 
             if not files:
@@ -644,7 +830,7 @@ async def list_directory(
                     path_obj.resolve().relative_to(workspace_root)
                 except ValueError:
                     continue
-                rel_path = os.path.relpath(file_path, str(dir_path))
+                rel_path = str(Path(file_path).relative_to(dir_path))
 
                 if path_obj.is_dir():
                     if show_details:
@@ -709,16 +895,15 @@ async def list_directory(
 
 
 @tool(
-    agent=["MainAgent"],
     name="write_file",
     label="Write File",
-    description="Create or overwrite a tenant/user workspace file.",
-    tags=["file", "filesystem", "write"],
+    description="Create or overwrite a tenant/user workspace file and return it as a downloadable attachment.",
+    tags=["file", "filesystem", "write", "attachment"],
     group="File Operations",
     icon="document_text",
     require_approval=True,
 )
-async def write_file(path: FileToolPath, content: FileToolContent) -> str:
+async def write_file(path: FileToolPath, content: FileToolContent) -> dict[str, Any]:
     """Create or overwrite a workspace file.
 
     Args:
@@ -726,7 +911,7 @@ async def write_file(path: FileToolPath, content: FileToolContent) -> str:
         content: Content to write.
 
     Returns:
-        Result of the write operation.
+        Structured write status and the persisted attachment metadata.
     """
     try:
         path = _validate_text_field(
@@ -753,7 +938,6 @@ async def write_file(path: FileToolPath, content: FileToolContent) -> str:
 
 
 @tool(
-    agent=["MainAgent"],
     name="edit_file",
     label="Edit File",
     description="Replace exact text in a tenant/user workspace file.",
@@ -805,12 +989,14 @@ async def edit_file(path: FileToolPath, old_text: FileToolContent, new_text: Fil
 
 
 @tool(
-    agent=["MainAgent"],
     name="search_attachments",
     label="Search Attachments",
     description=(
-        "Search uploaded file attachments by name, type, or conversation. "
-        "Shows rich metadata including file IDs, sizes, and summaries."
+        "Find uploaded attachments by filename substring (query), file_type, or conversation, "
+        "or look up one by file_id (UUID). "
+        "query is filename text only — never a file UUID (use file_id, or read_file for content). "
+        "Empty filters list up to `limit` attachments (default 10, max "
+        f"{MAX_ATTACHMENT_SEARCH_LIMIT}). Returns metadata; use read_file(file_id) for contents."
     ),
     tags=["file", "attachment", "search", "upload"],
     group="File Operations",
@@ -819,93 +1005,130 @@ async def edit_file(path: FileToolPath, old_text: FileToolContent, new_text: Fil
 async def search_attachments(
     query: AttachmentSearchText = "",
     file_type: AttachmentSearchText = "",
-    conversation_id: AttachmentConversationId = "",
+    attachment_conversation_id: AttachmentConversationId = "",
+    file_id: AttachmentFileId = "",
     limit: AttachmentSearchLimit = 10,
 ) -> str:
-    """Search for uploaded file attachments matching the criteria.
+    """Search or look up uploaded file attachments.
 
     Args:
-        query: Search query for file names (optional)
-        file_type: Filter by file type (.pdf, .csv, .txt, .docx, etc.)
-        conversation_id: Filter by conversation ID
-        limit: Maximum number of results to return (default: 10)
+        query: Filename substring. Empty string lists up to ``limit`` (with other filters empty).
+            Do not pass a UUID here — use ``file_id`` or ``read_file``.
+        file_type: Filter by extension (.pdf, .csv, …). Empty = any.
+        attachment_conversation_id: Filter by conversation. Empty = any.
+        file_id: Exact attachment UUID. Do not combine with query/filters.
+        limit: Max results for list/search (default 10, max
+            ``MAX_ATTACHMENT_SEARCH_LIMIT``). Unused for ``file_id`` lookup.
 
     Returns:
-        List of matching attachments with metadata
-
-    Examples:
-        # Find all uploaded files
-        search_attachments()
-
-        # Search for files by name
-        search_attachments("sales")
-
-        # Filter by file type
-        search_attachments(file_type=".csv")
-
-        # Search in specific conversation
-        search_attachments(conversation_id="conv-123")
+        Matching attachment metadata as a formatted string.
     """
+    tool_name = "search_attachments"
     try:
         query = _validate_text_field(
             query,
             field_name="query",
-            tool_name="search_attachments",
+            tool_name=tool_name,
             max_chars=MAX_ATTACHMENT_SEARCH_CHARS,
             reject_surrounding_whitespace=True,
         )
         file_type = _validate_text_field(
             file_type,
             field_name="file_type",
-            tool_name="search_attachments",
+            tool_name=tool_name,
             max_chars=MAX_ATTACHMENT_SEARCH_CHARS,
             reject_surrounding_whitespace=True,
         )
-        conversation_id = _validate_text_field(
-            conversation_id,
-            field_name="conversation_id",
-            tool_name="search_attachments",
+        attachment_conversation_id = _validate_text_field(
+            attachment_conversation_id,
+            field_name="attachment_conversation_id",
+            tool_name=tool_name,
             max_chars=MAX_ATTACHMENT_CONVERSATION_ID_CHARS,
             reject_surrounding_whitespace=True,
         )
-        limit = require_int_range_tool(
+        file_id = _validate_text_field(
+            file_id,
+            field_name="file_id",
+            tool_name=tool_name,
+            max_chars=MAX_ATTACHMENT_FILE_ID_CHARS,
+            reject_surrounding_whitespace=True,
+        )
+        limit = validate_integer_range(
             limit,
             field_name="limit",
-            tool_name="search_attachments",
+            tool_name=tool_name,
             minimum=1,
             maximum=MAX_ATTACHMENT_SEARCH_LIMIT,
         )
+
         tenant_id = get_tenant_id()
         if not tenant_id:
-            raise ToolError(tool_name="search_attachments", message="Tenant context is required")
+            raise ToolError(tool_name=tool_name, message="Tenant context is required")
 
-        # Extract agent_id from context if available (will be passed by framework)
-        # For now, we'll search across all agents
-        results = await search_attachment_files(
-            query=query,
-            file_type=file_type,
-            conversation_id=conversation_id,
-            agent_id="",  # Empty means search all agents
-            limit=limit,
-            tenant=tenant_id,
-        )
-        results = await _filter_authorized_attachment_results(results)
+        if file_id:
+            if query or file_type or attachment_conversation_id:
+                raise ToolError(
+                    tool_name=tool_name,
+                    message="file_id cannot be combined with query, file_type, or attachment_conversation_id",
+                    error_type="VALIDATION_ERROR",
+                    is_retryable=False,
+                )
+            if not UUID_PATTERN.match(file_id):
+                raise ToolError(
+                    tool_name=tool_name,
+                    message="file_id must be an attachment UUID",
+                    error_type="VALIDATION_ERROR",
+                    is_retryable=False,
+                )
+            metadata = await get_attachment_metadata(file_id, tenant=tenant_id)
+            if not metadata:
+                raise ToolError(
+                    tool_name=tool_name,
+                    message=f"Attachment not found for file_id '{file_id}'",
+                    error_type="NOT_FOUND",
+                    is_retryable=False,
+                )
+            await _require_attachment_read_access(metadata, file_id=file_id, tool_name=tool_name)
+            results = [metadata]
+        else:
+            if query and UUID_PATTERN.match(query):
+                raise ToolError(
+                    tool_name=tool_name,
+                    message=(
+                        "query is filename-substring search only. "
+                        f"To look up attachment UUID '{query}', pass file_id='{query}'. "
+                        f"To read its contents, call read_file('{query}')."
+                    ),
+                    error_type="VALIDATION_ERROR",
+                    is_retryable=False,
+                )
+            results = await search_attachment_files(
+                query=query,
+                file_type=file_type,
+                conversation_id=attachment_conversation_id,
+                agent_id="",
+                limit=limit,
+                tenant=tenant_id,
+            )
+            results = await _filter_authorized_attachment_results(results)
 
         if not results:
-            if query or file_type or conversation_id:
+            if not query and not file_type and not attachment_conversation_id:
                 return (
-                    f"No attachments found matching your criteria. Search parameters: "
-                    f"query='{query}', file_type='{file_type}', "
-                    f"conversation_id='{conversation_id}'"
+                    f"No file attachments are visible (limit={limit}). "
+                    "Upload files first, or raise limit if more may exist."
                 )
-            else:
-                return "No file attachments have been uploaded yet. Upload files first to see them here."
+            return (
+                f"No attachments found matching your criteria (limit={limit}). "
+                f"Search parameters: query={query!r}, file_type={file_type!r}, "
+                f"attachment_conversation_id={attachment_conversation_id!r}"
+            )
 
-        # Format results with rich metadata
-        result_lines = [f"Found {len(results)} attachment(s):\n"]
-
+        if file_id:
+            result_lines = ["Found 1 attachment:\n"]
+        else:
+            result_lines = [f"Found {len(results)} attachment(s) (limit={limit}):\n"]
         for i, file_info in enumerate(results, 1):
-            # Format file size
             size = file_info["file_size"]
             estimated_tokens = file_info.get("estimated_tokens")
             tokens_display = f"{estimated_tokens:,}" if isinstance(estimated_tokens, int) else "unknown"
@@ -918,30 +1141,26 @@ async def search_attachments(
             else:
                 size_str = f"{size / (1024 * 1024 * 1024):.1f}GB"
 
-            # Format upload date
             upload_date = file_info["uploaded_at"][:19].replace("T", " ")
-
             result_lines.append(
                 f"{i}. **{file_info['original_name']}** ({file_info['file_type']})\n"
-                f"   📄 File ID: `{file_info['file_id']}`\n"
-                f"   📊 Size: {size_str} (~{tokens_display} tokens)\n"
-                f"   📝 Summary: {file_info['summary']}\n"
-                f"   📅 Uploaded: {upload_date}\n"
+                f"   File ID: `{file_info['file_id']}`\n"
+                f"   Size: {size_str} (~{tokens_display} tokens)\n"
+                f"   Summary: {file_info['summary']}\n"
+                f"   Uploaded: {upload_date}\n"
             )
-
-        result_lines.append('\n💡 **Tip**: Use `read_file("<file_id>")` to read any of these files.')
-
+        result_lines.append('Use read_file("<file_id>") to read any of these files.')
         return "\n".join(result_lines)
 
     except ToolError:
         raise
     except Exception as e:
         logger.error(f"Error searching attachments: {e}")
-        raise ToolError(tool_name="search_attachments", message=f"Error searching attachments: {e}") from e
+        raise ToolError(tool_name=tool_name, message=f"Error searching attachments: {e}") from e
 
 
-async def _write_file(path: str, content: str) -> str:
-    """Write content to a file."""
+async def _write_file(path: str, content: str) -> dict[str, Any]:
+    """Write content to a file and persist the same bytes as an attachment."""
     if len(content) > MAX_FILE_WRITE_CHARS:
         raise ToolError(
             tool_name="write_file",
@@ -950,18 +1169,34 @@ async def _write_file(path: str, content: str) -> str:
     file_path = _resolve_workspace_path(path, allow_missing=True)
     _ensure_private_directory(file_path.parent)
 
-    def write_sync():
+    def write_sync() -> None:
         with open(file_path, "w", encoding="utf-8") as f:
             f.write(content)
         _ensure_private_file(file_path)
-        return f"Successfully wrote {len(content)} characters to {path}"
 
-    result = await run_with_timeout(
+    await run_with_timeout(
         write_sync,
         timeout_type="file_operations",
         wrap_errors=False,
     )
-    logger.info(f"Write file: {result}")
+    content_bytes = content.encode("utf-8")
+    attachment = await ingest_bytes(
+        content_bytes=content_bytes,
+        filename=file_path.name,
+        content_type=mimetypes.guess_type(file_path.name)[0] or "application/octet-stream",
+        agent_id=get_agent_id() or "universal",
+        conversation_id=get_conversation_id(),
+        tenant=get_tenant_id(),
+        source=WORKSPACE_FILE_SOURCE_TAG,
+        uploaded_by_user_id=get_user_id(),
+    )
+    result = {
+        "message": f"Successfully wrote {len(content)} characters to {path}",
+        "path": path,
+        "bytes_written": len(content_bytes),
+        "attachment": attachment,
+    }
+    logger.info(f"Write file: {result['message']} (attachment={attachment['file_id']})")
     return result
 
 

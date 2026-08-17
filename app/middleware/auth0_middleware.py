@@ -1,10 +1,9 @@
 """
 Auth0 JWT authentication middleware for FastAPI.
 
-This middleware verifies Auth0 JWTs and resolves request principals without
-sharing Syncly Core API's user cache. User and machine principals are fully
-resolved from verified JWT claims; machine principals also require explicit
-tenant/user headers.
+This middleware verifies Auth0 JWTs and resolves request principals from
+verified JWT claims. Machine principals also require explicit tenant/user
+headers.
 """
 
 from __future__ import annotations
@@ -15,19 +14,15 @@ import threading
 from typing import Any, Literal
 
 from fastapi import Depends, HTTPException, Request, status
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer, SecurityScopes
 import jwt
-from pydantic import BaseModel, Field
 
 from config.settings import AUTH0_CLAIM_KEY, AUTH0_CLAIM_NAMESPACE, local_development_features_enabled, settings
-from framework.context.tool_context import set_tenant_context
+from framework.context.tool_context import set_auth_principal, set_tenant_context
 from framework.database.connection import set_current_tenant, validate_tenant_name
+from framework.execution.scoped_runtime import validate_runtime_effective_config
+from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor, PrincipalRef
 from framework.logging.enhanced_logger import get_logger
-from framework.observability.usage_context import (
-    PrincipalType,
-    request_principal_type,
-    request_user_id,
-)
 from framework.utils.timeout_utils import run_with_timeout
 
 logger = get_logger()
@@ -37,48 +32,8 @@ _jwks_clients_lock = threading.Lock()
 MACHINE_TOKEN_CLASSIFICATION_DETAIL = "Bearer token is not a client-credentials machine token."
 MACHINE_TOKEN_ON_USER_PATH_DETAIL = "Bearer token is a client-credentials machine token."
 RUNTIME_SESSION_TOKEN_USE = "runtime_session"
+AUTH_SERVICE_USER_EXCHANGE_TOKEN_USE = "user_exchange"
 RUNTIME_LOCAL_SESSION_SECRET = "agentflow-local-runtime-session-secret"
-
-
-class Auth0User(BaseModel):
-    """
-    Auth0 user information extracted from token.
-
-    Fields:
-    - auth0_user_id: Auth0 user ID (e.g., "auth0|...")
-    - tenant_name: Tenant name from Auth0 app_metadata (= database name)
-    - email: User's email address, when present in the token (optional)
-    - name: User's display name, when present in the token (optional)
-    - raw_token: The raw verified user JWT retained for request-scoped
-      downstream calls that explicitly need the caller token. ``None`` for
-      machine principals and dev-bypass users (they take other code paths).
-    - admin_tenant_name: Optional source tenant used for admin permission
-      lookup when a verified scoped request targets a different data tenant.
-    """
-
-    auth0_user_id: str  # Auth0 user ID (e.g., "auth0|...")
-    email: str | None = None
-    tenant_name: str  # Tenant name from Auth0 app_metadata (= database name)
-    name: str | None = None
-    principal_type: Literal["user", "machine"] = "user"
-    auth0_client_id: str | None = None
-    token_subject: str | None = None
-    token_scopes: list[str] = Field(default_factory=list)
-    token_use: str | None = None
-    account_id: str | None = None
-    authorized_account_id: str | None = None
-    parent_account_id: str | None = None
-    root_account_id: str | None = None
-    account_type: str | None = None
-    role: str | None = None
-    deployment_env: str | None = None
-    runtime_provider: str | None = None
-    runtime_scope_path: list[dict[str, Any]] = Field(default_factory=list)
-    runtime_effective_config: dict[str, Any] = Field(default_factory=dict)
-    runtime_context: dict[str, Any] = Field(default_factory=dict)
-    token_claims: dict = Field(default_factory=dict)
-    raw_token: str | None = None
-    admin_tenant_name: str | None = None
 
 
 security = HTTPBearer(auto_error=False)
@@ -132,14 +87,14 @@ def _claim_prefixes() -> tuple[str, ...]:
     return tuple(sorted(prefixes, key=len, reverse=True))
 
 
-def _normalize_non_empty_header(value: str | None, *, header_name: str) -> str:
-    """Normalize required header values and reject blank content."""
-    if not isinstance(value, str) or not value.strip():
+def _require_unpadded_header(value: str | None, *, header_name: str) -> str:
+    """Require a non-empty header without repairing its identity."""
+    if not isinstance(value, str) or not value or value != value.strip():
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Missing required header: {header_name}",
+            detail=f"{header_name} header must be a non-empty string without padding.",
         )
-    return value.strip()
+    return value
 
 
 def _issuer_cache_key(issuer: str) -> str:
@@ -592,9 +547,16 @@ def _extract_token_scopes(claims: dict) -> list[str]:
     raw_scope = claims.get("scope")
     if isinstance(raw_scope, str):
         scopes.extend(scope for scope in raw_scope.split() if scope)
-    raw_permissions = claims.get("permissions")
-    if isinstance(raw_permissions, list):
-        scopes.extend(str(scope).strip() for scope in raw_permissions if str(scope).strip())
+
+    permission_claims = [claims.get("permissions")]
+    permission_claims.extend(claims.get(f"{prefix}permissions") for prefix in _claim_prefixes())
+    custom_claims = claims.get(AUTH0_CLAIM_KEY)
+    if isinstance(custom_claims, dict):
+        permission_claims.append(custom_claims.get("permissions"))
+
+    for raw_permissions in permission_claims:
+        if isinstance(raw_permissions, list):
+            scopes.extend(str(scope).strip() for scope in raw_permissions if str(scope).strip())
     return list(dict.fromkeys(scopes))
 
 
@@ -640,6 +602,19 @@ def _extract_namespaced_claim(claims: dict, claim_name: str) -> str | None:
     return None
 
 
+def _extract_delegated_actor_claim(claims: dict, claim_name: str) -> object | None:
+    """Return an unmodified signed actor claim so identity validation can fail closed."""
+    for prefix in _claim_prefixes():
+        claim_key = f"{prefix}{claim_name}"
+        if claim_key in claims:
+            return claims[claim_key]
+
+    custom_claims = claims.get(AUTH0_CLAIM_KEY)
+    if isinstance(custom_claims, dict) and claim_name in custom_claims:
+        return custom_claims[claim_name]
+    return None
+
+
 def _extract_auth_service_claim(claims: dict, claim_name: str, *, syncly_name: str | None = None) -> str | None:
     claim_value = claims.get(claim_name)
     if isinstance(claim_value, str) and claim_value.strip():
@@ -652,41 +627,74 @@ def _extract_auth_service_claim(claims: dict, claim_name: str, *, syncly_name: s
     return _extract_namespaced_claim(claims, syncly_name or claim_name)
 
 
+def _auth_service_token_use(claims: dict) -> str:
+    return str(claims.get("token_use") or "").strip().lower()
+
+
 def _auth_service_principal_type(claims: dict) -> Literal["user", "machine"]:
-    token_use = str(claims.get("token_use") or "").strip().lower()
+    token_use = _auth_service_token_use(claims)
     actor_type = str(claims.get("actor_type") or "").strip().lower()
-    if token_use == "client_credentials" or actor_type == "client" or _is_machine_token_payload(claims):
+    declared_type = str(claims.get("principal_type") or "").strip().lower()
+    if token_use == "client_credentials":
+        if actor_type not in {"", "client", "service"} or declared_type not in {"", "machine", "service"}:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Auth-service token has contradictory machine principal claims.",
+            )
         return "machine"
-    return "user"
+    if token_use == AUTH_SERVICE_USER_EXCHANGE_TOKEN_USE:
+        if actor_type not in {"", "user", "human"} or declared_type not in {"", "user", "human"}:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Auth-service token has contradictory user principal claims.",
+            )
+        return "user"
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Auth-service token has unsupported token_use.",
+    )
 
 
-_AUTH0_TO_BILLING_PRINCIPAL: dict[str, PrincipalType] = {
-    "user": "human",
-    "machine": "service",
-}
+def _verified_issuer(claims: dict, *, fallback: str | None = None, detail: str) -> str:
+    issuer = claims.get("iss") or fallback
+    if not isinstance(issuer, str) or not issuer.strip():
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=detail)
+    return issuer.strip().rstrip("/")
 
 
-def _apply_usage_context(*, user_id: str, auth0_principal_type: str) -> None:
-    """Populate the usage-tracking ContextVars from a resolved principal.
-
-    Translates the auth-layer ``principal_type`` (``"user"`` / ``"machine"``)
-    into the billing-layer vocabulary (``"human"`` / ``"service"``). The
-    ``"system"`` state is reserved for unauthenticated background tasks and
-    is never set here — it's the default on the ContextVar.
-
-    Fails loud on an unknown ``auth0_principal_type`` rather than silently
-    defaulting; a new principal kind added upstream must be mapped
-    explicitly so billing attribution doesn't regress to "system" on a
-    real call.
-    """
-    billing_type = _AUTH0_TO_BILLING_PRINCIPAL.get(auth0_principal_type)
-    if billing_type is None:
-        raise ValueError(f"Unknown Auth0 principal_type for usage context: {auth0_principal_type!r}")
-    request_user_id.set(user_id)
-    request_principal_type.set(billing_type)
+def _principal_ref(*, claims: dict, provider: str, subject: str, kind: Literal["human", "service"]) -> PrincipalRef:
+    fallback_issuer = None
+    if provider == "auth0":
+        fallback_issuer = settings.AUTH0_ISSUER or (
+            f"https://{settings.AUTH0_DOMAIN.strip().rstrip('/')}" if settings.AUTH0_DOMAIN else None
+        )
+    elif provider == "agentflow-auth":
+        fallback_issuer = settings.AUTH_SERVICE_ISSUER
+    return PrincipalRef(
+        provider=provider,
+        issuer=_verified_issuer(claims, fallback=fallback_issuer, detail="Verified token is missing issuer."),
+        subject=subject,
+        kind=kind,
+    )
 
 
-def _apply_tenant_context(tenant_name: str, *, user_id: str, invalid_detail: str) -> str:
+def _require_authenticated_principal_id(value: object, *, invalid_detail: str) -> str:
+    """Validate an auth-boundary principal ID without repairing it."""
+    if not isinstance(value, str) or not value or value != value.strip():
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=invalid_detail,
+        )
+    return value
+
+
+def _bind_authenticated_principal(principal: AuthenticatedPrincipal) -> AuthenticatedPrincipal:
+    """Bind the one principal object after all verified claims are validated."""
+    set_auth_principal(principal)
+    return principal
+
+
+def _apply_tenant_context(tenant_name: str, *, invalid_detail: str) -> str:
     """Bind both tenant ContextVars for the request from a resolved principal.
 
     The framework keeps two independent tenant ContextVars: the DB-routing one
@@ -699,7 +707,7 @@ def _apply_tenant_context(tenant_name: str, *, user_id: str, invalid_detail: str
 
     Endpoints that route through ``set_request_tool_context`` bind both, but the
     ``conversations.py`` cached-result GET and DELETE handlers (and the
-    scheduled-wake worker) do not, so binding the tool-context tenant here — the
+    background workers) do not, so binding the tool-context tenant here — the
     single point every authenticated principal already passes through for DB
     tenant binding — keeps the two vars consistent on every authenticated path.
     The per-endpoint ``set_request_tool_context`` call remains valid and
@@ -712,7 +720,7 @@ def _apply_tenant_context(tenant_name: str, *, user_id: str, invalid_detail: str
 
     try:
         set_current_tenant(tenant_name)
-        set_tenant_context(tenant_name, user_id)
+        set_tenant_context(tenant_name)
     except ValueError as exc:
         logger.error(f"Failed to set tenant context for tenant {tenant_name}: {exc}")
         raise HTTPException(
@@ -737,49 +745,108 @@ async def _apply_tenant_service_tier_context() -> None:
     set_tenant_service_tier(service_tier)
 
 
-async def _get_machine_principal(request: Request, token: str, claims: dict | None = None) -> Auth0User:
+async def _get_machine_principal(request: Request, token: str, claims: dict | None = None) -> AuthenticatedPrincipal:
     claims = claims or await _verify_machine_token(token)
 
-    header_tenant_name = _normalize_non_empty_header(
-        request.headers.get(SNC_TENANT_HEADER),
-        header_name=SNC_TENANT_HEADER,
+    user_id = _require_authenticated_principal_id(
+        claims.get("sub"),
+        invalid_detail="Invalid machine token: missing authenticated service subject.",
     )
-    user_id = _normalize_non_empty_header(request.headers.get(SNC_USERID_HEADER), header_name=SNC_USERID_HEADER)
+    raw_declared_user_id = request.headers.get(SNC_USERID_HEADER)
+    if raw_declared_user_id is not None:
+        declared_user_id = _require_unpadded_header(raw_declared_user_id, header_name=SNC_USERID_HEADER)
+        # The legacy header attests the verified service identity; it never selects an on-behalf-of user.
+        if declared_user_id != user_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"{SNC_USERID_HEADER} header must match the authenticated machine subject.",
+            )
     token_tenant = _extract_machine_token_tenant(claims)
     if not token_tenant:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Machine token is missing required tenant claim.",
         )
-    if token_tenant != header_tenant_name:
+    raw_header_tenant = request.headers.get(SNC_TENANT_HEADER)
+    header_tenant_name = (
+        _require_unpadded_header(raw_header_tenant, header_name=SNC_TENANT_HEADER)
+        if raw_header_tenant is not None
+        else None
+    )
+    if header_tenant_name is not None and token_tenant != header_tenant_name:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Machine token tenant claim does not match {SNC_TENANT_HEADER} header.",
         )
+    credential_identity = _principal_ref(claims=claims, provider="auth0", subject=user_id, kind="service")
+    actor_claims = {
+        "actor_user_id": _extract_delegated_actor_claim(claims, "actor_user_id"),
+        "actor_issuer": _extract_delegated_actor_claim(claims, "actor_issuer"),
+        "actor_provider": _extract_delegated_actor_claim(claims, "actor_provider"),
+    }
+    delegated_actor: DelegatedActor | None = None
+    if any(value is not None for value in actor_claims.values()):
+        if not all(value is not None for value in actor_claims.values()):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Machine token includes incomplete delegated actor claims.",
+            )
+        required_delegation_scope = settings.AUTH0_M2M_DELEGATION_REQUIRED_SCOPE.strip()
+        if not required_delegation_scope:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Machine-token delegation is not configured.",
+            )
+        token_scopes = _extract_token_scopes(claims)
+        if required_delegation_scope not in token_scopes:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Machine token is missing required delegation scope: {required_delegation_scope}",
+            )
+        actor_subject = _require_authenticated_principal_id(
+            actor_claims["actor_user_id"],
+            invalid_detail="Invalid machine token: actor_user_id must be a non-empty string without padding.",
+        )
+        actor_issuer = _require_authenticated_principal_id(
+            actor_claims["actor_issuer"],
+            invalid_detail="Invalid machine token: delegated actors require signed actor_issuer.",
+        )
+        actor_provider = _require_authenticated_principal_id(
+            actor_claims["actor_provider"],
+            invalid_detail="Invalid machine token: delegated actors require signed actor_provider.",
+        )
+        effective_identity = PrincipalRef(
+            provider=actor_provider,
+            issuer=actor_issuer,
+            subject=actor_subject,
+            kind="human",
+        )
+        delegated_actor = DelegatedActor(identity=effective_identity)
+    else:
+        effective_identity = credential_identity
     tenant_name = _apply_tenant_context(
         token_tenant,
-        user_id=user_id,
         invalid_detail="Machine token includes an invalid tenant claim.",
     )
 
     client_id = str(claims.get("azp") or claims.get("client_id") or "").strip() or None
-    subject = str(claims.get("sub") or "").strip() or None
     display_name = client_id or user_id
 
-    _apply_usage_context(user_id=user_id, auth0_principal_type="machine")
     await _apply_tenant_service_tier_context()
 
-    return Auth0User(
-        auth0_user_id=user_id,
-        email=None,
-        tenant_name=tenant_name,
-        name=display_name,
-        principal_type="machine",
-        auth0_client_id=client_id,
-        token_subject=subject,
-        token_scopes=_extract_token_scopes(claims),
-        token_use=str(claims.get("token_use") or claims.get("gty") or "").strip() or None,
-        token_claims=dict(claims),
+    return _bind_authenticated_principal(
+        AuthenticatedPrincipal(
+            identity=effective_identity,
+            credential_identity=credential_identity,
+            delegated_actor=delegated_actor,
+            email=None,
+            tenant_name=tenant_name,
+            name=display_name,
+            auth0_client_id=client_id,
+            token_scopes=tuple(_extract_token_scopes(claims)),
+            token_use=str(claims.get("token_use") or claims.get("gty") or "").strip() or None,
+            token_claims=dict(claims),
+        )
     )
 
 
@@ -788,12 +855,11 @@ async def _build_auth_service_principal(
     *,
     raw_token: str,
     allow_machine: bool,
-) -> Auth0User:
-    subject = str(claims.get("sub") or "").strip()
-    if not subject:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid auth-service token: missing subject"
-        )
+) -> AuthenticatedPrincipal:
+    subject = _require_authenticated_principal_id(
+        claims.get("sub"),
+        invalid_detail="Invalid auth-service token: missing subject",
+    )
 
     principal_type = _auth_service_principal_type(claims)
     if principal_type == "machine" and not allow_machine:
@@ -809,11 +875,43 @@ async def _build_auth_service_principal(
             detail="Auth-service token is missing required tenant claim.",
         )
 
-    actor_user_id = _extract_auth_service_claim(claims, "actor_user_id", syncly_name="user_id")
-    user_id = actor_user_id or subject
+    actor_user_id = claims.get("actor_user_id")
+    credential_identity = _principal_ref(
+        claims=claims,
+        provider="agentflow-auth",
+        subject=subject,
+        kind="service" if principal_type == "machine" or actor_user_id is not None else "human",
+    )
+    delegated_actor: DelegatedActor | None = None
+    if actor_user_id is not None:
+        if principal_type != "user":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Auth-service machine tokens must not include actor_user_id.",
+            )
+        actor_subject = _require_authenticated_principal_id(
+            actor_user_id,
+            invalid_detail="Invalid auth-service token: actor_user_id must be a non-empty string without padding.",
+        )
+        actor_issuer = _require_authenticated_principal_id(
+            claims.get("actor_issuer"),
+            invalid_detail="Invalid auth-service token: delegated actors require signed actor_issuer.",
+        )
+        actor_provider = _require_authenticated_principal_id(
+            claims.get("actor_provider"),
+            invalid_detail="Invalid auth-service token: delegated actors require signed actor_provider.",
+        )
+        effective_identity = PrincipalRef(
+            provider=actor_provider,
+            issuer=actor_issuer,
+            subject=actor_subject,
+            kind="human",
+        )
+        delegated_actor = DelegatedActor(identity=effective_identity)
+    else:
+        effective_identity = credential_identity
     tenant_name = _apply_tenant_context(
         tenant_name,
-        user_id=user_id,
         invalid_detail="Auth-service token includes an invalid tenant claim.",
     )
 
@@ -825,30 +923,31 @@ async def _build_auth_service_principal(
         or None
     )
     email = str(claims.get("email") or "").strip() or None
-    token_use = str(claims.get("token_use") or "").strip() or None
+    token_use = _auth_service_token_use(claims) or None
 
-    _apply_usage_context(user_id=user_id, auth0_principal_type=principal_type)
     await _apply_tenant_service_tier_context()
 
-    return Auth0User(
-        auth0_user_id=user_id,
-        email=email,
-        tenant_name=tenant_name,
-        name=name,
-        principal_type=principal_type,
-        auth0_client_id=client_id,
-        token_subject=subject,
-        token_scopes=_extract_token_scopes(claims),
-        token_use=token_use,
-        account_id=_extract_auth_service_claim(claims, "account_id", syncly_name="tenant_id"),
-        authorized_account_id=_extract_auth_service_claim(claims, "authorized_account_id"),
-        parent_account_id=_extract_auth_service_claim(claims, "parent_account_id"),
-        root_account_id=_extract_auth_service_claim(claims, "root_account_id"),
-        account_type=_extract_auth_service_claim(claims, "account_type"),
-        role=_extract_auth_service_claim(claims, "role"),
-        deployment_env=_extract_auth_service_claim(claims, "deployment_env"),
-        token_claims=dict(claims),
-        raw_token=raw_token if principal_type == "user" else None,
+    return _bind_authenticated_principal(
+        AuthenticatedPrincipal(
+            identity=effective_identity,
+            credential_identity=credential_identity,
+            delegated_actor=delegated_actor,
+            email=email,
+            tenant_name=tenant_name,
+            name=name,
+            auth0_client_id=client_id,
+            token_scopes=tuple(_extract_token_scopes(claims)),
+            token_use=token_use,
+            account_id=_extract_auth_service_claim(claims, "account_id", syncly_name="tenant_id"),
+            authorized_account_id=_extract_auth_service_claim(claims, "authorized_account_id"),
+            parent_account_id=_extract_auth_service_claim(claims, "parent_account_id"),
+            root_account_id=_extract_auth_service_claim(claims, "root_account_id"),
+            account_type=_extract_auth_service_claim(claims, "account_type"),
+            role=_extract_auth_service_claim(claims, "role"),
+            deployment_env=_extract_auth_service_claim(claims, "deployment_env"),
+            token_claims=dict(claims),
+            raw_token=raw_token if principal_type == "user" else None,
+        )
     )
 
 
@@ -856,13 +955,11 @@ async def _build_runtime_session_principal(
     claims: dict,
     *,
     raw_token: str,
-) -> Auth0User:
-    subject = str(claims.get("sub") or "").strip()
-    if not subject:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid runtime session token: missing subject",
-        )
+) -> AuthenticatedPrincipal:
+    _require_authenticated_principal_id(
+        claims.get("sub"),
+        invalid_detail="Invalid runtime session token: missing subject",
+    )
 
     tenant_name = str(claims.get("tenant") or "").strip()
     if not tenant_name:
@@ -876,14 +973,45 @@ async def _build_runtime_session_principal(
     runtime_principal = runtime_context.get("principal")
     runtime_principal = runtime_principal if isinstance(runtime_principal, dict) else {}
     session_principal_type = str(claims.get("principal_type") or "").strip().lower()
-    principal_type: Literal["user", "machine"] = (
-        "machine" if session_principal_type in {"machine", "service"} else "user"
-    )
+    if session_principal_type in {"machine", "service"}:
+        principal_type: Literal["user", "machine"] = "machine"
+    elif session_principal_type in {"user", "human"}:
+        principal_type = "user"
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Runtime session token has unsupported principal_type.",
+        )
 
-    user_id = str(claims.get("user_id") or runtime_principal.get("userId") or subject).strip()
+    principal_provider = _require_authenticated_principal_id(
+        claims.get("principal_provider"),
+        invalid_detail="Invalid runtime session token: missing principal_provider.",
+    )
+    principal_issuer = _require_authenticated_principal_id(
+        claims.get("principal_issuer"),
+        invalid_detail="Invalid runtime session token: missing principal_issuer.",
+    )
+    principal_subject = _require_authenticated_principal_id(
+        claims.get("principal_subject"),
+        invalid_detail="Invalid runtime session token: missing principal_subject.",
+    )
+    identity = PrincipalRef(
+        provider=principal_provider,
+        issuer=principal_issuer,
+        subject=principal_subject,
+        kind="service" if principal_type == "machine" else "human",
+    )
+    declared_user_id = _require_authenticated_principal_id(
+        claims.get("user_id"),
+        invalid_detail="Invalid runtime session token: user_id must be a non-empty string without padding.",
+    )
+    if declared_user_id != identity.user_id:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Runtime session token user_id does not match its signed principal identity.",
+        )
     tenant_name = _apply_tenant_context(
         tenant_name,
-        user_id=user_id,
         invalid_detail="Runtime session token includes an invalid tenant claim.",
     )
 
@@ -893,36 +1021,46 @@ async def _build_runtime_session_principal(
     scope_path = runtime_context.get("scopePath")
     if not isinstance(scope_path, list):
         scope_path = []
-    effective_config = runtime_context.get("effectiveConfig")
+    effective_config = runtime_context.get("effectiveConfig", {})
     if not isinstance(effective_config, dict):
-        effective_config = {}
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid runtime session token: effectiveConfig violates the settings contract.",
+        )
+    try:
+        effective_config = validate_runtime_effective_config(effective_config)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid runtime session token: effectiveConfig violates the settings contract.",
+        ) from exc
 
-    _apply_usage_context(user_id=user_id, auth0_principal_type=principal_type)
     await _apply_tenant_service_tier_context()
 
-    return Auth0User(
-        auth0_user_id=user_id,
-        email=email,
-        tenant_name=tenant_name,
-        name=name,
-        principal_type=principal_type,
-        auth0_client_id=str(claims.get("client_id") or "").strip() or None,
-        token_subject=subject,
-        token_scopes=_extract_token_scopes(claims),
-        token_use=str(claims.get("token_use") or "").strip() or RUNTIME_SESSION_TOKEN_USE,
-        account_id=str(claims.get("account_id") or runtime_context.get("accountId") or "").strip() or None,
-        authorized_account_id=str(claims.get("authorized_account_id") or "").strip() or None,
-        parent_account_id=str(claims.get("parent_account_id") or "").strip() or None,
-        root_account_id=str(claims.get("root_account_id") or "").strip() or None,
-        account_type=str(claims.get("account_type") or "").strip() or None,
-        role=str(claims.get("role") or "").strip() or None,
-        deployment_env=str(claims.get("deployment_env") or runtime_context.get("provider") or "").strip() or None,
-        runtime_provider=runtime_provider,
-        runtime_scope_path=list(scope_path),
-        runtime_effective_config=dict(effective_config),
-        runtime_context=dict(runtime_context),
-        token_claims=dict(claims),
-        raw_token=raw_token if principal_type == "user" else None,
+    return _bind_authenticated_principal(
+        AuthenticatedPrincipal(
+            identity=identity,
+            credential_identity=identity,
+            email=email,
+            tenant_name=tenant_name,
+            name=name,
+            auth0_client_id=str(claims.get("client_id") or "").strip() or None,
+            token_scopes=tuple(_extract_token_scopes(claims)),
+            token_use=str(claims.get("token_use") or "").strip() or RUNTIME_SESSION_TOKEN_USE,
+            account_id=str(claims.get("account_id") or runtime_context.get("accountId") or "").strip() or None,
+            authorized_account_id=str(claims.get("authorized_account_id") or "").strip() or None,
+            parent_account_id=str(claims.get("parent_account_id") or "").strip() or None,
+            root_account_id=str(claims.get("root_account_id") or "").strip() or None,
+            account_type=str(claims.get("account_type") or "").strip() or None,
+            role=str(claims.get("role") or "").strip() or None,
+            deployment_env=str(claims.get("deployment_env") or runtime_context.get("provider") or "").strip() or None,
+            runtime_provider=runtime_provider,
+            runtime_scope_path=tuple(scope_path),
+            runtime_effective_config=dict(effective_config),
+            runtime_context=dict(runtime_context),
+            token_claims=dict(claims),
+            raw_token=raw_token if principal_type == "user" else None,
+        )
     )
 
 
@@ -974,7 +1112,7 @@ def _tenant_override_mapping_enabled(provider_id: str) -> bool:
 async def _resolve_verified_user_tenant_override(
     *,
     request: Request | None,
-    auth0_user_id: str,
+    subject: str,
     base_tenant_name: str,
     email: str | None,
     name: str | None,
@@ -1015,18 +1153,23 @@ async def _resolve_verified_user_tenant_override(
         )
 
     plugin_principal = AuthPrincipal(
-        provider="agentflow",
-        subject=auth0_user_id,
+        provider="auth0",
+        issuer=_verified_issuer(
+            claims,
+            fallback=settings.AUTH0_ISSUER or settings.AUTH0_DOMAIN,
+            detail="Verified token is missing issuer.",
+        ),
+        subject=subject,
         principal_type="user",
         tenant_name=base_tenant_name,
         tenant_id=base_tenant_name,
-        user_id=auth0_user_id,
+        user_id=subject,
         email=email,
         display_name=name,
         scopes=tuple(_extract_token_scopes(claims)),
         claims=dict(claims),
         metadata={
-            "auth0_user_id": auth0_user_id,
+            "auth0_user_id": subject,
             "base_tenant_name": base_tenant_name,
             "source_token": raw_token,
         },
@@ -1061,12 +1204,14 @@ async def _build_user_principal(
     *,
     raw_token: str,
     request: Request | None = None,
-) -> Auth0User:
+) -> AuthenticatedPrincipal:
     user_info = parse_special_keys(dict(claims))
 
-    auth0_user_id = str(user_info.get("sub") or "").strip()
-    if not auth0_user_id:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token: missing user ID")
+    subject = _require_authenticated_principal_id(
+        user_info.get("sub"),
+        invalid_detail="Invalid token: missing user ID",
+    )
+    identity = _principal_ref(claims=claims, provider="auth0", subject=subject, kind="human")
 
     email = user_info.get("email")
     email = email.strip() if isinstance(email, str) and email.strip() else None
@@ -1093,7 +1238,7 @@ async def _build_user_principal(
     try:
         base_tenant_name = validate_tenant_name(str(tenant_name).strip())
     except ValueError as exc:
-        logger.warning(f"Rejecting invalid tenant claim for user {auth0_user_id}")
+        logger.warning(f"Rejecting invalid tenant claim for subject {subject}")
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="User account has an invalid tenant mapping. Contact your administrator.",
@@ -1101,7 +1246,7 @@ async def _build_user_principal(
     admin_tenant_name: str | None = None
     tenant_name, admin_tenant_name = await _resolve_verified_user_tenant_override(
         request=request,
-        auth0_user_id=auth0_user_id,
+        subject=subject,
         base_tenant_name=base_tenant_name,
         email=email,
         name=name,
@@ -1111,27 +1256,27 @@ async def _build_user_principal(
     try:
         tenant_name = _apply_tenant_context(
             tenant_name,
-            user_id=auth0_user_id,
             invalid_detail="User account has an invalid tenant mapping. Contact your administrator.",
         )
     except HTTPException as exc:
         if exc.status_code == status.HTTP_403_FORBIDDEN:
-            logger.warning(f"Rejecting invalid tenant claim for user {auth0_user_id}")
+            logger.warning(f"Rejecting invalid tenant claim for subject {subject}")
         raise
 
-    _apply_usage_context(user_id=auth0_user_id, auth0_principal_type="user")
     await _apply_tenant_service_tier_context()
 
-    return Auth0User(
-        auth0_user_id=auth0_user_id,
-        email=email,
-        tenant_name=tenant_name,
-        name=name,
-        token_scopes=_extract_token_scopes(user_info),
-        token_subject=auth0_user_id,
-        token_claims=dict(claims),
-        raw_token=raw_token,
-        admin_tenant_name=admin_tenant_name,
+    return _bind_authenticated_principal(
+        AuthenticatedPrincipal(
+            identity=identity,
+            credential_identity=identity,
+            email=email,
+            tenant_name=tenant_name,
+            name=name,
+            token_scopes=tuple(_extract_token_scopes(user_info)),
+            token_claims=dict(claims),
+            raw_token=raw_token,
+            admin_tenant_name=admin_tenant_name,
+        )
     )
 
 
@@ -1174,7 +1319,7 @@ def parse_special_keys(payload: dict) -> dict:
     return payload
 
 
-def _get_dev_user(request: Request | None = None) -> Auth0User:
+def _get_dev_user(request: Request | None = None) -> AuthenticatedPrincipal:
     """
     Get a mock user for dev mode authentication bypass.
 
@@ -1185,27 +1330,56 @@ def _get_dev_user(request: Request | None = None) -> Auth0User:
     principal's display name and email.
     """
     tenant_name = os.environ.get("DEV_TENANT_NAME")
+    user_id = "dev|local-dev-user"
     if request is not None and local_development_features_enabled():
         requested_tenant = request.headers.get(SNC_TENANT_HEADER)
-        if isinstance(requested_tenant, str) and requested_tenant.strip():
-            tenant_name = requested_tenant.strip()
+        if requested_tenant is not None:
+            tenant_name = _require_unpadded_header(requested_tenant, header_name=SNC_TENANT_HEADER)
+        requested_user_id = request.headers.get(SNC_USERID_HEADER)
+        if requested_user_id is not None:
+            user_id = _require_unpadded_header(requested_user_id, header_name=SNC_USERID_HEADER)
     if not tenant_name:
         raise RuntimeError(
             "DEV_TENANT_NAME must be set when DEV_AUTH_BYPASS is enabled. "
             "Set it to the tenant database name the dev principal should target."
         )
-    return Auth0User(
-        auth0_user_id="dev|local-dev-user",
-        email=os.environ.get("DEV_USER_EMAIL", "dev@localhost"),
-        tenant_name=tenant_name,
-        name=os.environ.get("DEV_USER_NAME", "Dev User"),
+    return _bind_authenticated_principal(
+        AuthenticatedPrincipal(
+            identity=PrincipalRef(
+                provider="agentflow-dev",
+                issuer="agentflow://local-development",
+                subject=user_id,
+                kind="human",
+            ),
+            email=os.environ.get("DEV_USER_EMAIL", "dev@localhost"),
+            tenant_name=tenant_name,
+            name=os.environ.get("DEV_USER_NAME", "Dev User"),
+        )
     )
 
 
-async def get_current_user(
+def is_delegated_principal(principal: AuthenticatedPrincipal) -> bool:
+    return principal.delegated_actor is not None
+
+
+def _require_delegated_principal_scopes(
+    principal: AuthenticatedPrincipal,
+    required_scopes: tuple[str, ...],
+) -> None:
+    if not is_delegated_principal(principal):
+        return
+    if required_scopes and set(required_scopes).issubset(principal.token_scopes):
+        return
+    detail = "Delegated user token is not authorized for this endpoint."
+    if required_scopes:
+        detail = f"Delegated user token is missing required scope: {' '.join(required_scopes)}"
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+
+
+async def _get_current_user(
     request: Request,
-    credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> Auth0User:
+    credentials: HTTPAuthorizationCredentials | None,
+) -> AuthenticatedPrincipal:
     """
     FastAPI dependency to get current authenticated user.
 
@@ -1223,7 +1397,7 @@ async def get_current_user(
         credentials: HTTP Bearer token credentials
 
     Returns:
-        Auth0User with user and tenant information
+        AuthenticatedPrincipal with user and tenant information
 
     Raises:
         HTTPException: If authentication fails
@@ -1236,10 +1410,8 @@ async def get_current_user(
         dev_user = _get_dev_user(request)
         _apply_tenant_context(
             dev_user.tenant_name,
-            user_id=dev_user.auth0_user_id,
             invalid_detail="Dev bypass tenant is invalid.",
         )
-        _apply_usage_context(user_id=dev_user.auth0_user_id, auth0_principal_type="user")
         await _apply_tenant_service_tier_context()
         return dev_user
 
@@ -1304,10 +1476,19 @@ async def get_current_user(
     )
 
 
-async def get_current_principal(
+async def get_current_user(
     request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> Auth0User:
+) -> AuthenticatedPrincipal:
+    principal = await _get_current_user(request, credentials)
+    _require_delegated_principal_scopes(principal, ())
+    return principal
+
+
+async def _get_current_principal(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None,
+) -> AuthenticatedPrincipal:
     """
     FastAPI dependency that accepts either a normal user token or a verified
     client-credentials machine token.
@@ -1321,10 +1502,8 @@ async def get_current_principal(
         dev_user = _get_dev_user(request)
         _apply_tenant_context(
             dev_user.tenant_name,
-            user_id=dev_user.auth0_user_id,
             invalid_detail="Dev bypass tenant is invalid.",
         )
-        _apply_usage_context(user_id=dev_user.auth0_user_id, auth0_principal_type="user")
         await _apply_tenant_service_tier_context()
         return dev_user
 
@@ -1388,13 +1567,23 @@ async def get_current_principal(
     return await _principal_from_verified(request, token, "user", user_claims)
 
 
+async def get_current_principal(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+    security_scopes: SecurityScopes = SecurityScopes(),
+) -> AuthenticatedPrincipal:
+    principal = await _get_current_principal(request, credentials)
+    _require_delegated_principal_scopes(principal, tuple(security_scopes.scopes))
+    return principal
+
+
 async def _principal_from_verified(
     request: Request,
     token: str,
     kind: TokenKind,
     claims: dict,
-) -> Auth0User:
-    """Build a ``get_current_principal`` Auth0User from verified ``(kind, claims)``.
+) -> AuthenticatedPrincipal:
+    """Build a ``get_current_principal`` AuthenticatedPrincipal from verified ``(kind, claims)``.
 
     Single source of truth for the principal-build + post-verify checks shared by
     the fresh-verify and cached-verify paths. Runs the same per-kind checks
@@ -1409,9 +1598,6 @@ async def _principal_from_verified(
     if kind == "machine":
         return await _get_machine_principal(request, token, claims=claims)
 
-    auth0_user_id = str(claims.get("sub") or "").strip()
-    if not auth0_user_id:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token: missing user ID")
     return await _build_user_principal(claims, raw_token=token, request=request)
 
 
@@ -1453,7 +1639,7 @@ async def verified_tenant_from_token(request: Request | None, token: str) -> str
 async def get_optional_user(
     request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> Auth0User | None:
+) -> AuthenticatedPrincipal | None:
     """
     FastAPI dependency to get current user, or None if not authenticated.
 
@@ -1466,17 +1652,15 @@ async def get_optional_user(
         credentials: HTTP Bearer token credentials
 
     Returns:
-        Auth0User if authenticated, None otherwise
+        AuthenticatedPrincipal if authenticated, None otherwise
     """
     # Dev mode bypass only when no real credentials are provided
     if settings.DEV_AUTH_BYPASS and not credentials:
         dev_user = _get_dev_user(request)
         _apply_tenant_context(
             dev_user.tenant_name,
-            user_id=dev_user.auth0_user_id,
             invalid_detail="Dev bypass tenant is invalid.",
         )
-        _apply_usage_context(user_id=dev_user.auth0_user_id, auth0_principal_type="user")
         await _apply_tenant_service_tier_context()
         return dev_user
 

@@ -2,15 +2,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from framework.artifacts import ProgressPhrase, StateAction, artifact
-
-PODCAST_EPISODE_PROGRESS_UPDATES = (
-    ProgressPhrase(phase="script", status="Writing the episode script..."),
-    ProgressPhrase(phase="voiceover", status="Recording the voiceover..."),
-    ProgressPhrase(phase="stitching", status="Stitching the audio..."),
-    ProgressPhrase(phase="saving", status="Saving the MP3..."),
-    ProgressPhrase(phase="ready", status="Podcast episode ready."),
-)
+from artifacts.podcast_episode.progress import PODCAST_EPISODE_PROGRESS_UPDATES
+from framework.artifacts import ArtifactBackendActionRoute, StateAction, artifact
 
 
 class PodcastSegment(BaseModel):
@@ -56,7 +49,23 @@ class PodcastEpisodeContent(BaseModel):
     stream_result=False,
     progress_updates=PODCAST_EPISODE_PROGRESS_UPDATES,
     backend_actions=("regenerate",),
-    description="An inline generated podcast episode with authenticated audio playback and transcript.",
+    backend_action_routes={
+        "regenerate": ArtifactBackendActionRoute(
+            method="POST", path="/artifacts/{artifact_id}/podcast-episode/regenerate"
+        )
+    },
+    server_managed_content_keys=(
+        "audio_content_type",
+        "audio_file_id",
+        "audio_filename",
+        "duration_seconds",
+        "script_model",
+        "size_bytes",
+    ),
+    llm_authored=False,
+    export_formats=("mp3",),
+    default_export_format="mp3",
+    description="An inline-generated podcast episode with audio playback and a transcript. Produced by the podcast tool; the model never authors its XML.",
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """**Podcast Episode:**

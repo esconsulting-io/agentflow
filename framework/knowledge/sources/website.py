@@ -1,19 +1,16 @@
-# pyright: reportOptionalMemberAccess=false
 import asyncio
 from collections.abc import AsyncGenerator
 import ipaddress
-import logging
 from urllib.parse import urljoin, urlparse
+from urllib.robotparser import RobotFileParser
 
 import aiohttp
 from aiohttp import TCPConnector
 from bs4 import BeautifulSoup
 
 from framework.knowledge.base import BaseKnowledgeSource, Document
-from framework.knowledge.chunking import (
-    ChunkingConfig,
-    DocumentSplitter,
-)
+from framework.knowledge.chunking import ChunkingConfig
+from framework.knowledge.sources.html_text import extract_html_text
 from framework.knowledge.sources.url_safety import (
     PublicNetworkResolver,
     UnsafeUrlError,
@@ -21,8 +18,27 @@ from framework.knowledge.sources.url_safety import (
     fetch_text_with_safe_redirects,
     parse_http_url,
 )
+from framework.logging.enhanced_logger import get_logger
 
-logger = logging.getLogger(__name__)
+# The bare stdlib module logger never reaches output under the app's logging
+# config (only uvicorn.* loggers get handlers; everything else inherits the
+# root logger's WARNING level and lastResort handler), which made robots.txt
+# compliance unobservable in production. The framework logger owns its own
+# INFO-level structured handler.
+logger = get_logger()
+
+# Hard cap for request pacing. robots.txt Crawl-delay clamps to this, and the
+# KB endpoints validate user-configured crawl delays against the same value.
+MAX_CRAWL_DELAY_SECONDS = 10.0
+
+CRAWLER_USER_AGENT = "Mozilla/5.0 (compatible; AgentFlowBot/1.0)"
+# RobotFileParser matches only the lowercased token before "/", so the full UA above
+# would match a robots group named "Mozilla" and never one named "AgentFlowBot".
+ROBOTS_USER_AGENT = "AgentFlowBot"
+
+
+class WebsiteIngestionError(RuntimeError):
+    """Website crawling yielded no usable HTML documents or was refused by robots.txt."""
 
 
 class WebsiteKnowledgeSource(BaseKnowledgeSource):
@@ -33,9 +49,9 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
     def __init__(
         self,
         url: str,
+        chunking_config: ChunkingConfig,
         max_depth: int = 3,
         max_pages: int = 20,
-        chunking_config: ChunkingConfig | None = None,
         # Rate limiting
         delay_between_requests: float = 1.0,
         # Content filtering
@@ -44,7 +60,9 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
         enrichment_schema=None,
         kb_metadata: dict | None = None,
         timeout: int = 30,
-        user_agent: str = "Mozilla/5.0 (compatible; AgentFlowBot/1.0)",
+        # Cap on the robots.txt Crawl-delay contribution to request pacing. Preview
+        # crawls pass their own (tighter) interactive cap; real crawls keep the max.
+        max_robots_crawl_delay: float = MAX_CRAWL_DELAY_SECONDS,
     ):
         parsed_start_url = parse_http_url(url)
         self.start_url = parsed_start_url.geturl()
@@ -54,17 +72,14 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
         self.exclude_patterns = exclude_patterns or []
         self.include_patterns = include_patterns or []
         self.timeout = timeout
-        self.user_agent = user_agent
-        self.enrichment_schema = enrichment_schema
-        self.kb_metadata = kb_metadata or {}
-        self.chunking_config = chunking_config
-        self.chunker = DocumentSplitter.create_chunker(chunking_config)
+        self.max_robots_crawl_delay = max_robots_crawl_delay
+        self._initialize_source(chunking_config, enrichment_schema, kb_metadata)
 
         # Crawling state
         self.visited_urls: set[str] = set()
         self.urls_to_visit: list[tuple[str, int]] = []  # (url, depth)
-        self.crawled_pages: dict[str, dict] = {}  # url -> metadata
         self.crawl_errors: list[dict[str, str | int]] = []
+        self._robots_parsers: dict[str, RobotFileParser | None] = {}  # host -> parser (None = allow all)
 
         # Extract netlocs for same-origin crawl restriction. Keep this
         # port-sensitive so a crawl from example.com:8080 cannot discover
@@ -108,6 +123,56 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
     def _is_allowed_crawl_target(self, parsed) -> bool:  # noqa: ANN001
         return parsed.netloc.lower() in self.allowed_crawl_netlocs
 
+    async def _load_robots_rules(self, session: aiohttp.ClientSession) -> float:
+        """Fetch robots.txt once per allowed crawl host; return the capped crawl-delay."""
+        parsed_start = parse_http_url(self.start_url)
+        scheme = parsed_start.scheme.lower()
+        for host in sorted(self.allowed_crawl_hosts):
+            netloc = self._format_netloc(host, parsed_start.port)
+            self._robots_parsers[host] = await self._fetch_robots_parser(session, f"{scheme}://{netloc}/robots.txt")
+
+        delays = [
+            delay
+            for parser in self._robots_parsers.values()
+            if parser is not None and (delay := parser.crawl_delay(ROBOTS_USER_AGENT)) is not None
+        ]
+        return min(float(max(delays)), self.max_robots_crawl_delay) if delays else 0.0
+
+    async def _fetch_robots_parser(self, session: aiohttp.ClientSession, robots_url: str) -> RobotFileParser | None:
+        """Fetch robots.txt through the SSRF-safe stack; ``None`` means no rules (allow all).
+
+        RobotFileParser must never fetch on its own: its ``read()`` uses blocking
+        urllib with no SSRF protection, so we feed it the body via ``parse()``.
+        An unreachable robots.txt never fails the crawl: an unsafe seed host is
+        surfaced by the seed page fetch itself.
+        """
+        try:
+            response = await fetch_text_with_safe_redirects(
+                session,
+                robots_url,
+                headers={"User-Agent": CRAWLER_USER_AGENT},
+                timeout=self.timeout,
+                allowed_hosts=self.allowed_crawl_hosts,
+                allowed_netlocs=self.allowed_crawl_netlocs,
+            )
+        except Exception as e:  # noqa: BLE001 — network/unsafe-URL errors; an unsafe seed fails at the seed fetch
+            logger.warning(f"Could not fetch {robots_url} ({e}); crawling without robots.txt rules")
+            return None
+
+        if response.status == 200:
+            parser = RobotFileParser()
+            parser.parse(response.text.splitlines())
+            return parser
+        if 400 <= response.status < 500:
+            logger.info(f"No robots.txt at {robots_url} (HTTP {response.status}); crawling without robots.txt rules")
+            return None
+        logger.warning(f"Fetching {robots_url} failed (HTTP {response.status}); crawling without robots.txt rules")
+        return None
+
+    def _robots_allows(self, parsed) -> bool:  # noqa: ANN001
+        parser = self._robots_parsers.get((parsed.hostname or "").rstrip(".").lower())
+        return parser is None or parser.can_fetch(ROBOTS_USER_AGENT, parsed.geturl())
+
     def _should_crawl_url(self, url: str, depth: int) -> bool:
         """Determine if a URL should be crawled."""
         if url in self.visited_urls:
@@ -116,15 +181,15 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
         if depth > self.max_depth:
             return False
 
-        if len(self.crawled_pages) >= self.max_pages:
-            return False
-
         try:
             parsed = parse_http_url(url)
         except UnsafeUrlError:
             return False
 
         if not self._is_allowed_crawl_target(parsed):
+            return False
+
+        if not self._robots_allows(parsed):
             return False
 
         # Skip common non-content URLs
@@ -140,67 +205,6 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
 
         # Check include patterns (if specified)
         return not self.include_patterns or any(pattern.lower() in url.lower() for pattern in self.include_patterns)
-
-    def _extract_main_content(self, soup: BeautifulSoup, _url: str) -> str:
-        """Extract the main content from a webpage."""
-        # Remove unwanted elements
-        for element in soup(["script", "style", "nav", "footer", "header", "aside", "noscript"]):
-            element.decompose()
-
-        # Try to find main content areas
-        main_content = None
-
-        # Priority order for content extraction
-        content_selectors = [
-            "main",
-            "article",
-            '[role="main"]',
-            ".content",
-            ".main-content",
-            ".post-content",
-            ".entry-content",
-            "#content",
-            "#main",
-        ]
-
-        for selector in content_selectors:
-            element = soup.select_one(selector)
-            if element:
-                main_content = element
-                break
-
-        # Fallback to body if no main content found
-        if not main_content:
-            main_content = soup.body or soup
-
-        # Extract text with structure preservation
-        text_parts = []
-
-        # Add page title
-        title_tag = soup.find("title")
-        if title_tag:
-            title = title_tag.get_text().strip()
-            if title:
-                text_parts.append(f"# {title}\n\n")
-
-        # Extract structured content
-        for element in main_content.find_all(["h1", "h2", "h3", "h4", "h5", "h6", "p", "div", "section"]):
-            text = element.get_text().strip()
-            if not text or len(text) < 10:  # Skip very short text blocks
-                continue
-
-            # Format headings
-            if element.name.startswith("h"):
-                level = int(element.name[1])
-                text_parts.append(f"{'#' * level} {text}\n\n")
-            elif len(text) > 50:  # Substantial content
-                text_parts.append(f"{text}\n\n")
-
-        # If no structured content found, extract all readable text
-        if not text_parts:
-            text_parts.append(main_content.get_text(separator="\n\n"))
-
-        return "\n".join(text_parts).strip()
 
     def _extract_links(self, soup: BeautifulSoup, base_url: str) -> list[str]:
         """Extract normalized same-page links from already-fetched HTML."""
@@ -234,7 +238,7 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
         try:
             safe_url = await assert_url_fetch_allowed(url)
             headers = {
-                "User-Agent": self.user_agent,
+                "User-Agent": CRAWLER_USER_AGENT,
                 "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
                 "Accept-Language": "en-US,en;q=0.5",
                 "Accept-Encoding": "gzip, deflate, br",
@@ -284,14 +288,16 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
             if meta_description:
                 metadata["description"] = meta_description.get("content", "")
 
-            # Extract main content
-            main_content = self._extract_main_content(soup, response_url)
-
-            # Add success indicator
+            extraction = extract_html_text(soup)
             metadata["success"] = True
+            metadata["html_extraction"] = {
+                "candidate_block_count": extraction.candidate_block_count,
+                "duplicate_block_count": extraction.duplicate_block_count,
+                "duplicate_block_ratio": extraction.duplicate_block_ratio,
+            }
             metadata["_crawl_links"] = crawl_links
 
-            return main_content, metadata
+            return extraction.text, metadata
 
         except UnsafeUrlError as e:
             if raise_unsafe:
@@ -323,6 +329,15 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
 
         connector = TCPConnector(resolver=PublicNetworkResolver())
         async with aiohttp.ClientSession(connector=connector) as session:
+            robots_crawl_delay = await self._load_robots_rules(session)
+            if not self._robots_allows(parse_http_url(self.start_url)):
+                raise WebsiteIngestionError(
+                    f"robots.txt on {self.primary_domain} disallows crawling {self.start_url} "
+                    f"for user agent {ROBOTS_USER_AGENT}"
+                )
+            # Configured pacing, raised to the robots.txt crawl-delay (already capped).
+            request_delay = max(self.delay_between_requests, robots_crawl_delay)
+
             while self.urls_to_visit and len(results) < self.max_pages:
                 current_url, current_depth = self.urls_to_visit.pop(0)
 
@@ -335,16 +350,17 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
                 is_seed_url = current_depth == 0 and current_url == self.start_url
                 content, metadata = await self._fetch_page_content(session, current_url, raise_unsafe=is_seed_url)
                 metadata["depth"] = current_depth
-                fetched_url = str(metadata.get("url") or current_url)
+                fetched_url = metadata["url"]
                 if fetched_url != current_url:
                     self.visited_urls.add(fetched_url)
 
-                if metadata.get("success") is False or metadata.get("error"):
+                fetch_failed = metadata.get("success") is False or bool(metadata.get("error"))
+                if fetch_failed:
                     self.crawl_errors.append(
                         {
-                            "url": str(fetched_url),
-                            "status_code": int(metadata.get("status_code") or 0),
-                            "error": str(metadata.get("error") or "fetch failed"),
+                            "url": fetched_url,
+                            "status_code": metadata["status_code"],
+                            "error": metadata["error"],
                         }
                     )
 
@@ -353,16 +369,18 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
                 if content.strip():
                     results[fetched_url] = (content, metadata)
 
-                # Queue links from any successfully fetched HTML, even when
-                # the page has no extractable main content.
-                if metadata.get("success") and len(results) < self.max_pages and current_depth < self.max_depth:
+                # Link discovery is independent from document usability. A
+                # failed seed fetch remains terminal, but later fetched HTML
+                # may still lead the partial crawl to usable pages.
+                can_queue_links = not (is_seed_url and fetch_failed)
+                if can_queue_links and len(results) < self.max_pages and current_depth < self.max_depth:
                     for clean_url in crawl_links:
                         if self._should_crawl_url(clean_url, current_depth + 1):
                             self.urls_to_visit.append((clean_url, current_depth + 1))
 
                 # Rate limiting - add delay between requests
-                if self.urls_to_visit and self.delay_between_requests > 0:
-                    await asyncio.sleep(self.delay_between_requests)
+                if self.urls_to_visit and request_delay > 0:
+                    await asyncio.sleep(request_delay)
 
         return results
 
@@ -370,6 +388,8 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
         """
         Crawl the website and yield Documents for each page.
         """
+        self._reset_source_documents()
+
         logger.info(
             f"Starting website crawl for {self.start_url} (max_depth={self.max_depth}, max_pages={self.max_pages})"
         )
@@ -377,13 +397,27 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
         # Crawl the website
         crawled_content = await self._crawl_website()
 
+        logger.info(
+            "Website crawl completed",
+            event="knowledge.website.crawl_summary",
+            data={
+                "crawl_errors": len(self.crawl_errors),
+                "extracted_pages": len(crawled_content),
+            },
+        )
+
+        if not crawled_content:
+            error = self.crawl_errors[0].get("error") if self.crawl_errors else "no website HTML content found"
+            raise WebsiteIngestionError(str(error))
+
         logger.info(f"Crawled {len(crawled_content)} pages from {self.start_url}")
 
-        # Step 2: Batch enrich all pages if configured (following same pattern as other sources)
-        pages_to_process = []
-        for url, (content, metadata) in crawled_content.items():
-            if content.strip():
-                pages_to_process.append({"url": url, "content": content, "metadata": metadata})
+        # Step 2: Batch enrich all pages if configured (following same pattern as other sources).
+        # _crawl_website only stores pages with non-blank extracted content.
+        pages_to_process = [
+            {"url": url, "content": content, "metadata": metadata}
+            for url, (content, metadata) in crawled_content.items()
+        ]
 
         await self._apply_batch_enrichment(
             pages_to_process,
@@ -400,25 +434,27 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
             url = page_data["url"]
             content = page_data["content"]
             metadata = page_data["metadata"]
-            # Prepare metadata for chunking (now includes enriched metadata)
+            # Prepare metadata for chunking. Enrichment merged its fields into
+            # `metadata`, so pass everything through except per-fetch bookkeeping,
+            # which stays in the crawl layer. `content_length` flows through: KB
+            # document listings read it from chunk metadata for document size.
             chunking_metadata = {
                 "source_file": url,
                 "source_type": "website",
                 "url": url,
                 "website_start_url": self.start_url,
                 "crawl_depth": metadata.get("depth", 0),
-                **metadata,  # Include all extracted metadata (now including enriched fields)
+                **{k: v for k, v in metadata.items() if k not in {"success", "status_code", "html_extraction"}},
             }
 
-            # Ensure URL is preserved in the final metadata
-            # This will be accessible in the final document metadata
-
             # Merge user-supplied metadata
-            try:
-                if self.kb_metadata:
-                    chunking_metadata.update(self.kb_metadata)
-            except Exception:  # noqa: BLE001 — metadata merge; non-critical
-                pass
+            chunking_metadata.update(self.kb_metadata)
+
+            # The loader owns the normalized extraction. Publish it before
+            # chunking, and keep its identity authoritative over enrichment or
+            # caller-supplied metadata.
+            chunking_metadata["source_file"] = url
+            self._record_source_document(url, content)
 
             # Split content into chunks
             # For URLs, we don't want to extract file metadata (since URLs aren't files)
@@ -433,7 +469,7 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
 
             for enhanced_doc in enhanced_chunks:
                 # Convert to base Document format for compatibility
-                document_id = enhanced_doc.metadata.get("url") or enhanced_doc.metadata.get("source_file") or url
+                document_id = enhanced_doc.metadata.get("url") or url
 
                 yield Document(
                     id=enhanced_doc.id,

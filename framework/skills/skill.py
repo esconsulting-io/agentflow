@@ -13,11 +13,15 @@ Progressive disclosure for the LLM:
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
+import uuid
 
 from sqlalchemy import text as sa_text
+
+from framework.skills.validation import validate_skill_required_tools
 
 
 @dataclass(slots=True)
@@ -29,6 +33,7 @@ class Skill:
     description: str
     body: str
     tags: list[str] = field(default_factory=list)
+    required_tools: frozenset[str] = field(default_factory=frozenset)
     is_available_in_catalog: bool = True
     is_registered_to_agent: bool | None = None
     created_by_user_id: str | None = None
@@ -42,6 +47,10 @@ class Skill:
         if self.is_registered_to_agent is None:
             return self.is_available_in_catalog
         return self.is_available_in_catalog and self.is_registered_to_agent
+
+    def is_available_for_tools(self, available_tool_names: frozenset[str]) -> bool:
+        """Return whether this skill's required tools are callable this turn."""
+        return self.required_tools <= available_tool_names
 
     async def load_content(self, db, file_path: str | None = None) -> str:
         """Return the SKILL.md body, or the contents of a support file."""
@@ -90,7 +99,10 @@ class Skill:
         (excludes SKILL.md). The byte size is harmless when the caller only wants
         paths and lets ``_list_file_paths`` and ``list_file_entries`` share one
         query + session block."""
-        sql = "SELECT path, octet_length(content) FROM skill_files WHERE skill_id = CAST(:skill_id AS uuid)"
+        sql = (
+            "SELECT path, octet_length(content) FROM skill_files "
+            "WHERE skill_id = CAST(:skill_id AS uuid) AND path <> 'SKILL.md'"
+        )
         params: dict[str, str] = {"skill_id": self.id}
         if directory:
             sql += " AND path LIKE :prefix"
@@ -108,6 +120,32 @@ class Skill:
         return [{"path": path, "size": size} for path, size in await self._list_file_rows(db)]
 
 
+async def list_skill_file_entries(db, skill_ids: Sequence[str]) -> dict[str, list[dict]]:
+    """Return support-file metadata grouped by skill id in one tenant DB query.
+
+    Every requested skill id is present in the result, including skills without
+    support files. Entries are sorted by path and exclude the root ``SKILL.md``
+    body, which is stored on the parent ``skills`` row.
+    """
+    entries_by_skill: dict[str, list[dict]] = {skill_id: [] for skill_id in skill_ids}
+    if not entries_by_skill:
+        return entries_by_skill
+
+    async with db.async_session_factory() as session:
+        rows = await session.execute(
+            sa_text(
+                "SELECT skill_id::text, path, octet_length(content) "
+                "FROM skill_files "
+                "WHERE skill_id = ANY(:skill_ids) AND path <> 'SKILL.md' "
+                "ORDER BY skill_id, path"
+            ),
+            {"skill_ids": [uuid.UUID(skill_id) for skill_id in entries_by_skill]},
+        )
+        for skill_id, path, size in rows.all():
+            entries_by_skill[skill_id].append({"path": path, "size": int(size)})
+    return entries_by_skill
+
+
 def _row_value(row: Any, key: str, index: int, default: Any = None) -> Any:
     mapping = getattr(row, "_mapping", None)
     if mapping is not None and key in mapping:
@@ -119,20 +157,53 @@ def _row_value(row: Any, key: str, index: int, default: Any = None) -> Any:
 
 
 def _row_to_skill(row) -> Skill:
+    mapping = getattr(row, "_mapping", None)
+    if mapping is None:
+        required_tools = frozenset()
+    else:
+        required_tools = frozenset(validate_skill_required_tools(mapping.get("required_tools")))
     return Skill(
         id=str(_row_value(row, "id", 0)),
         name=_row_value(row, "name", 1),
         description=_row_value(row, "description", 2),
         body=_row_value(row, "body", 3) or "",
         tags=list(_row_value(row, "tags", 4, []) or []),
-        is_available_in_catalog=bool(_row_value(row, "is_available_in_catalog", 5, True)),
-        is_registered_to_agent=_row_value(row, "is_registered_to_agent", 6),
-        created_by_user_id=_row_value(row, "created_by_user_id", 7),
-        is_system_skill=bool(_row_value(row, "is_system_skill", 8, False)),
-        created_at=_row_value(row, "created_at", 9),
-        updated_at=_row_value(row, "updated_at", 10),
-        revision=int(_row_value(row, "revision", 11, 1) or 1),
+        required_tools=required_tools,
+        is_available_in_catalog=bool(_row_value(row, "is_available_in_catalog", 6, True)),
+        is_registered_to_agent=_row_value(row, "is_registered_to_agent", 7),
+        created_by_user_id=_row_value(row, "created_by_user_id", 8),
+        is_system_skill=bool(_row_value(row, "is_system_skill", 9, False)),
+        created_at=_row_value(row, "created_at", 10),
+        updated_at=_row_value(row, "updated_at", 11),
+        revision=int(_row_value(row, "revision", 12, 1) or 1),
     )
+
+
+def filter_skills_for_available_tools(skills: Sequence[Skill], available_tool_names: frozenset[str]) -> list[Skill]:
+    """Keep only skills whose requirements are satisfied by this turn's tools."""
+    return [skill for skill in skills if skill.is_available_for_tools(available_tool_names)]
+
+
+async def count_skills_by_agent_ids(db, agent_ids: Sequence[str]) -> dict[str, int]:
+    """Return enabled, active skill counts for every requested agent."""
+    counts = {str(agent_id): 0 for agent_id in agent_ids}
+    if not counts:
+        return counts
+
+    async with db.async_session_factory() as session:
+        rows = await session.execute(
+            sa_text(
+                "SELECT a.agent_id::text, COUNT(*) "
+                "FROM agent_skills a JOIN skills s ON s.id = a.skill_id "
+                "WHERE a.agent_id = ANY(CAST(:agent_ids AS text[])) "
+                "AND a.is_active = true AND s.is_active = true AND s.enabled = true "
+                "GROUP BY a.agent_id"
+            ),
+            {"agent_ids": list(counts)},
+        )
+        for agent_id, count in rows.all():
+            counts[str(agent_id)] = int(count)
+    return counts
 
 
 async def list_skills(
@@ -154,7 +225,7 @@ async def list_skills(
             disabled_filter = "" if include_disabled else "AND a.is_active = true AND s.enabled = true"
             result = await session.execute(
                 sa_text(
-                    "SELECT s.id, s.name, s.description, '' AS body, s.tags, "
+                    "SELECT s.id, s.name, s.description, '' AS body, s.tags, s.required_tools, "
                     "s.enabled AS is_available_in_catalog, "
                     "a.is_active AS is_registered_to_agent, s.created_by_user_id, "
                     "s.is_system_skill, s.created_at, s.updated_at, s.revision "
@@ -170,7 +241,8 @@ async def list_skills(
             disabled_filter = "" if include_disabled else "AND enabled = true"
             result = await session.execute(
                 sa_text(
-                    "SELECT id, name, description, '' AS body, tags, enabled AS is_available_in_catalog, "
+                    "SELECT id, name, description, '' AS body, tags, required_tools, "
+                    "enabled AS is_available_in_catalog, "
                     "NULL AS is_registered_to_agent, "
                     "created_by_user_id, is_system_skill, created_at, updated_at, revision "
                     "FROM skills WHERE is_active = true "
@@ -191,7 +263,8 @@ async def get_skill(db, id_or_name: str, *, include_disabled: bool = False) -> S
     async with db.async_session_factory() as session:
         disabled_filter = "" if include_disabled else "AND enabled = true"
         select_sql = (
-            "SELECT id, name, description, body, tags, enabled AS is_available_in_catalog, "
+            "SELECT id, name, description, body, tags, required_tools, "
+            "enabled AS is_available_in_catalog, "
             "NULL AS is_registered_to_agent, "
             "created_by_user_id, is_system_skill, created_at, updated_at, revision FROM skills "
             "WHERE {predicate} AND is_active = true "

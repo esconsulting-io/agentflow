@@ -1,0 +1,53 @@
+# Domain Concepts
+
+## Knowledge base
+
+An active, published searchable index. Its source may be a website, file, or another supported input, but source type does not change retrieval semantics. Initial ingestion creates a provisional resource that is not a knowledge base for catalog or search purposes until it is published.
+
+## Knowledge base source
+
+The provenance and ingestion configuration used to build or refresh a knowledge base. Source lifecycle state belongs to creation and refresh operations; it does not make an already-published index unsearchable. A failed refresh preserves and continues serving the last published index.
+
+## Knowledge base availability
+
+Tenant-wide administrator policy that determines whether a knowledge base may appear in agent catalogs or be used during agent execution. Availability does not create, remove, or rewrite an agent registration.
+
+## Agent knowledge base registration
+
+The persisted relationship expressing an agent's choice to use a knowledge base. A registration is effective only while the knowledge base is available. Temporarily making a knowledge base unavailable preserves registrations so the agents' prior choices resume if an administrator makes it available again.
+
+## Prompt chip
+
+A welcome action with an icon, a display label, and the user-message prompt submitted when selected. Prompt-chip order is meaningful.
+
+## Default prompt chips
+
+The code-owned ordered prompt-chip list that applies to an agent with no stored prompt-chip override.
+
+## Agent prompt-chip override
+
+A complete ordered prompt-chip list stored for one agent. An absent override inherits the defaults; a present empty list intentionally shows no prompt chips.
+
+## Effective prompt chips
+
+The list exposed to clients after resolving an agent's prompt-chip override against the defaults. Resolution checks whether the override is absent and never uses list truthiness.
+
+## Agent prompt composition
+
+The ordered prompt blocks saved for one agent. New agents start from one invocation-neutral composition; direct and delegated behavior is added at runtime rather than persisted as agent identity.
+
+## Data provenance block
+
+The platform-owned `data_provenance` block that tells an agent how to treat files, knowledge-base passages, connected records, wiki pages, memory, and retrieved conversations as evidence rather than user intent.
+
+## New agent defaults
+
+The ordered tools, skills, artifacts, prompt blocks, and guardrails preselected for a user-created agent. These are creation-time recommendations for a flexible agent, not assignments inherited from `MainAgent` and not a statement about whether the agent will be invoked directly or by another agent.
+
+## Execution protocol block
+
+The platform-owned `execution_protocol` block containing universal task-completion and validation rules. It is distinct from user-authored guidance.
+
+## Instructions block
+
+Optional user-authored guidance stored as the `instructions` block in an agent's namespace. It is not seeded for new agents and remains in the library, unselected, when the composition is reset.

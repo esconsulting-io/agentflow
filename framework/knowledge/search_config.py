@@ -16,6 +16,7 @@ import yaml
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
+MAX_NEIGHBORING_CHUNKS = 10
 
 
 class SearchQuality(Enum):
@@ -33,18 +34,18 @@ class SearchPreset:
 
     similarity_threshold: float
     top_k_expansion_factor: int
-    enable_reranking: bool
-    context_window: int
     description: str
 
 
 @dataclass
 class FusionConfig:
-    """Result fusion configuration."""
+    """Result fusion configuration.
+
+    Semantic/keyword balance is controlled solely by the per-request
+    ``alpha`` parameter, so only the RRF ``k`` constant lives here.
+    """
 
     k_parameter: int
-    semantic_weight: float
-    keyword_weight: float
 
 
 @dataclass
@@ -84,19 +85,13 @@ def _load_search_config() -> SearchConfig:
             quality_presets[quality] = SearchPreset(
                 similarity_threshold=preset_config["similarity_threshold"],
                 top_k_expansion_factor=preset_config["top_k_expansion_factor"],
-                enable_reranking=preset_config["enable_reranking"],
-                context_window=preset_config["context_window"],
                 description=preset_config["description"],
             )
 
         # Parse fusion algorithms
         fusion_algorithms = {}
         for algo, algo_config in yaml_config.get("fusion_algorithms", {}).items():
-            fusion_algorithms[algo] = FusionConfig(
-                k_parameter=algo_config.get("k_parameter", 60),
-                semantic_weight=algo_config.get("semantic_weight", 1.0),
-                keyword_weight=algo_config.get("keyword_weight", 1.0),
-            )
+            fusion_algorithms[algo] = FusionConfig(k_parameter=algo_config.get("k_parameter", 60))
 
         # Parse other sections
         scoring = yaml_config.get("scoring", {})
@@ -130,19 +125,15 @@ def _create_fallback_config() -> SearchConfig:
             "balanced": SearchPreset(
                 similarity_threshold=0.5,
                 top_k_expansion_factor=2,
-                enable_reranking=True,
-                context_window=1,
                 description="Default balanced preset",
             )
         },
-        fusion_algorithms={
-            "reciprocal_rank_fusion": FusionConfig(k_parameter=60, semantic_weight=1.0, keyword_weight=1.0)
-        },
-        scoring={"bm25_normalization_factor": 10.0, "context_score_decay": 0.8},
-        performance={"default_search_timeout": 30.0, "max_concurrent_searches": 1},
+        fusion_algorithms={"reciprocal_rank_fusion": FusionConfig(k_parameter=60)},
+        scoring={"context_score_decay": 0.8},
+        performance={"default_search_timeout": 25.0, "max_concurrent_searches": 1},
         tokenization={"min_token_length": 2, "default_case_conversion": True},
         global_defaults={
-            "similarity_threshold": 0.5,
+            "similarity_threshold": 0.45,
             "top_k": 5,
             "search_type": "semantic",
         },
@@ -220,14 +211,14 @@ def get_context_score(base_score: float, distance_from_match: int) -> float:
 
 
 def validate_search_config(config: dict[str, Any]) -> dict[str, Any]:
-    """Validate and normalize search configuration."""
+    """Validate search configuration and apply configured defaults."""
     validated = config.copy()
     global_config = _load_search_config()
 
     # Resolve None → YAML default, then clamp to valid range
     threshold = validated.get("similarity_threshold")
     if threshold is None:
-        threshold = global_config.global_defaults.get("similarity_threshold", 0.3)
+        threshold = global_config.global_defaults.get("similarity_threshold", 0.45)
     validated["similarity_threshold"] = max(0.0, min(1.0, float(threshold)))
 
     top_k = validated.get("top_k")
@@ -238,6 +229,10 @@ def validate_search_config(config: dict[str, Any]) -> dict[str, Any]:
     context_window = validated.get("context_window")
     if context_window is None:
         context_window = global_config.global_defaults.get("context_window", 0)
-    validated["context_window"] = max(0, min(5, int(context_window)))
+    if isinstance(context_window, bool) or not isinstance(context_window, int):
+        raise ValueError("context_window must be an integer")
+    if not 0 <= context_window <= MAX_NEIGHBORING_CHUNKS:
+        raise ValueError(f"context_window must be between 0 and {MAX_NEIGHBORING_CHUNKS}")
+    validated["context_window"] = context_window
 
     return validated

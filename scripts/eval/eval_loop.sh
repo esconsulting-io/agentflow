@@ -12,6 +12,7 @@ TAG="${1:-experiment}"
 DESC="${2:-$(git log -1 --format='%s' 2>/dev/null || echo "$TAG")}"
 DATASET="core_workflows"
 ARTIFACT_DIR="tmp/evals"
+MODEL="${EVAL_MODEL:-}"
 RESULTS="$ARTIFACT_DIR/results_${TAG}.tsv"
 SCORED="$ARTIFACT_DIR/scored_${TAG}.tsv"
 BASELINE="$ARTIFACT_DIR/scored_baseline.tsv"
@@ -34,7 +35,11 @@ echo ""
 
 # Step 1: Run eval against live server
 echo "--- Step 1: Run ---"
-python3 -m scripts.eval.run --dataset "$DATASET" --tag "$TAG" --output "$RESULTS"
+RUN_ARGS=(--dataset "$DATASET" --tag "$TAG" --output "$RESULTS")
+if [ -n "$MODEL" ]; then
+  RUN_ARGS+=(--model "$MODEL")
+fi
+python3 -m scripts.eval.run "${RUN_ARGS[@]}"
 RUN_EXIT=$?
 if [ $RUN_EXIT -ne 0 ]; then
     echo "DISCARD — run failed (exit $RUN_EXIT)"

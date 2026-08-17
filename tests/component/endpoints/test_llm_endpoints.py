@@ -8,7 +8,10 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.endpoints import llm
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from config.settings import DEFAULT_AGENT_LLM_MODEL
+from framework.llm.helper_models import AgentFlowLLMHelper
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [
     pytest.mark.core,
@@ -16,9 +19,9 @@ pytestmark = [
 ]
 
 
-def _test_user() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="auth0|user_test",
+def _test_user() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|user_test"),
         email="test@example.com",
         tenant_name="tenant-a",
         name="Test User",
@@ -39,6 +42,13 @@ def _mock_chat_result(content: str):
     )
 
 
+def _tenant_model_service(model: str = "openai/gpt-5.4-mini"):
+    return SimpleNamespace(
+        resolve_model=AsyncMock(return_value=SimpleNamespace(model=model)),
+        resolve_helper_model=AsyncMock(return_value=SimpleNamespace(model=model)),
+    )
+
+
 def test_recommend_threads_tenant_id_to_llm_service():
     app = _build_app()
     client = TestClient(app)
@@ -46,21 +56,26 @@ def test_recommend_threads_tenant_id_to_llm_service():
     llm_service = SimpleNamespace(
         create_chat_completion=AsyncMock(return_value=_mock_chat_result('{"index": 1, "reason": "best fit"}'))
     )
+    tenant_service = _tenant_model_service()
 
     with (
         patch.object(llm.ServiceRegistry, "get", return_value=llm_service),
-        patch.object(llm, "_resolve_request_model", new=AsyncMock(return_value="openai/gpt-5.4-mini")),
+        patch.object(llm, "get_tenant_llm_service", return_value=tenant_service),
     ):
         response = client.post(
             "/llm/recommend",
             json={
                 "user_input": "I need concise follow-up wording",
                 "candidates": ["Long verbose option", "Short clear option"],
-                "model": "openai/gpt-5.4-mini",
             },
         )
 
     assert response.status_code == 200
+    tenant_service.resolve_model.assert_awaited_once_with(
+        "tenant-a",
+        DEFAULT_AGENT_LLM_MODEL,
+        allow_fallback=True,
+    )
     llm_service.create_chat_completion.assert_awaited_once()
     kwargs = llm_service.create_chat_completion.await_args.kwargs
     assert kwargs["tenant_id"] == "tenant-a"
@@ -73,10 +88,11 @@ def test_recommend_sends_agent_lab_answer_quality_context_to_judge():
     llm_service = SimpleNamespace(
         create_chat_completion=AsyncMock(return_value=_mock_chat_result('{"index": 1, "reason": "actually answers"}'))
     )
+    tenant_service = _tenant_model_service()
 
     with (
         patch.object(llm.ServiceRegistry, "get", return_value=llm_service),
-        patch.object(llm, "_resolve_request_model", new=AsyncMock(return_value="openai/gpt-5.4-mini")),
+        patch.object(llm, "get_tenant_llm_service", return_value=tenant_service),
     ):
         response = client.post(
             "/llm/recommend",
@@ -90,7 +106,6 @@ def test_recommend_sends_agent_lab_answer_quality_context_to_judge():
                     "- Germany vs. Paraguay -- 4:30 PM ET in Foxborough (Yahoo Sports)\n"
                     "- Netherlands vs. Morocco -- 8:00 PM ET (ESPN)",
                 ],
-                "model": "openai/gpt-5.4-mini",
                 "system_prompt": "Custom neutral judge.",
             },
         )
@@ -119,17 +134,17 @@ def test_recommend_schema_allows_llm_to_choose_any_candidate_index():
     llm_service = SimpleNamespace(
         create_chat_completion=AsyncMock(return_value=_mock_chat_result('{"index": 2, "reason": "best"}'))
     )
+    tenant_service = _tenant_model_service()
 
     with (
         patch.object(llm.ServiceRegistry, "get", return_value=llm_service),
-        patch.object(llm, "_resolve_request_model", new=AsyncMock(return_value="openai/gpt-5.4-mini")),
+        patch.object(llm, "get_tenant_llm_service", return_value=tenant_service),
     ):
         response = client.post(
             "/llm/recommend",
             json={
                 "user_input": "Pick the best answer.",
                 "candidates": ["Candidate A", "Candidate B", "Candidate C"],
-                "model": "openai/gpt-5.4-mini",
             },
         )
 
@@ -151,17 +166,17 @@ def test_recommend_rejects_out_of_range_llm_index():
     llm_service = SimpleNamespace(
         create_chat_completion=AsyncMock(return_value=_mock_chat_result('{"index": 2, "reason": "not valid"}'))
     )
+    tenant_service = _tenant_model_service()
 
     with (
         patch.object(llm.ServiceRegistry, "get", return_value=llm_service),
-        patch.object(llm, "_resolve_request_model", new=AsyncMock(return_value="openai/gpt-5.4-mini")),
+        patch.object(llm, "get_tenant_llm_service", return_value=tenant_service),
     ):
         response = client.post(
             "/llm/recommend",
             json={
                 "user_input": "Pick the best answer.",
                 "candidates": ["Candidate A", "Candidate B"],
-                "model": "openai/gpt-5.4-mini",
             },
         )
 
@@ -177,16 +192,18 @@ def test_autocomplete_threads_tenant_id_to_llm_service():
     llm_service = SimpleNamespace(
         create_chat_completion=AsyncMock(return_value=_mock_chat_result("for your consideration"))
     )
+    tenant_service = SimpleNamespace(
+        resolve_helper_model=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-nano"))
+    )
 
     with (
         patch.object(llm.ServiceRegistry, "get", return_value=llm_service),
-        patch.object(llm, "_resolve_request_model", new=AsyncMock(return_value="openai/gpt-5.4-nano")),
+        patch.object(llm, "get_tenant_llm_service", return_value=tenant_service),
     ):
         response = client.post(
             "/llm/autocomplete",
             json={
                 "partial_prompt": "Please review the attached proposal and",
-                "model": "openai/gpt-5.4-nano",
                 "max_tokens": 20,
             },
         )
@@ -195,3 +212,7 @@ def test_autocomplete_threads_tenant_id_to_llm_service():
     llm_service.create_chat_completion.assert_awaited_once()
     kwargs = llm_service.create_chat_completion.await_args.kwargs
     assert kwargs["tenant_id"] == "tenant-a"
+    tenant_service.resolve_helper_model.assert_awaited_once_with(
+        "tenant-a",
+        AgentFlowLLMHelper.AUTOCOMPLETE,
+    )

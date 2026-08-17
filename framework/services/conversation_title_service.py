@@ -4,10 +4,12 @@ Conversation title generation service with database integration.
 
 import asyncio
 from collections import OrderedDict
+import hashlib
 import time
 
 from framework.context.tool_context import get_tenant_id
 from framework.database.connection import get_current_tenant
+from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.litellm_service import LiteLLMService
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import LLMUsageContext
@@ -17,6 +19,7 @@ logger = get_logger()
 
 _TITLE_CACHE_MAX_ENTRIES = 512
 _TITLE_CACHE_TTL_SECONDS = 300
+_DEFAULT_CONVERSATION_TITLE = "New Conversation"
 
 
 class ConversationTitleService:
@@ -49,9 +52,10 @@ class ConversationTitleService:
         return title
 
     def _cache_title(self, conversation_id: str, title: str, *, tenant: str | None = None) -> None:
-        if not title:
-            return
         key = self._title_cache_key(conversation_id, tenant=tenant)
+        if not title or title == _DEFAULT_CONVERSATION_TITLE:
+            self._conversation_titles.pop(key, None)
+            return
         self._conversation_titles[key] = (title, time.monotonic())
         self._conversation_titles.move_to_end(key)
         while len(self._conversation_titles) > _TITLE_CACHE_MAX_ENTRIES:
@@ -74,7 +78,7 @@ class ConversationTitleService:
             existing_task = self._inflight.get(inflight_key)
             if existing_task is None:
                 existing_title = await self.get_title(conversation_id)
-                if existing_title and existing_title != "New Conversation":
+                if existing_title and existing_title != _DEFAULT_CONVERSATION_TITLE:
                     return existing_title
                 task = asyncio.ensure_future(
                     self._do_generate_title(message, conversation_id, max_length, cache_tenant=tenant)
@@ -104,13 +108,28 @@ class ConversationTitleService:
         cache_tenant: str | None = None,
     ) -> str | None:
         truncated_message = message[:1000] + "...(truncated)" if len(message) > 1000 else message
+        tenant_id = cache_tenant or self._current_cache_tenant()
+        from framework.services.tenant_llm_service import get_tenant_llm_service
+
+        resolved_model = (
+            await get_tenant_llm_service().resolve_helper_model(
+                tenant_id,
+                AgentFlowLLMHelper.CONVERSATION_TITLE,
+            )
+            if tenant_id
+            else None
+        )
+        if resolved_model is None:
+            fallback_title = self.get_fallback_title(message, max_length)
+            await self._persist_title_to_database(conversation_id, fallback_title, tenant=cache_tenant)
+            return fallback_title
 
         try:
             if not self.llm_service:
                 try:
                     self.llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
                 except ValueError:
-                    self.llm_service = self._auto_initialize_llm_service()
+                    self.llm_service = self._auto_initialize_llm_service(resolved_model.model)
 
             # Create a simple prompt for the LLM to generate a title
             messages = [
@@ -138,13 +157,12 @@ class ConversationTitleService:
 
             # Use title-specific configuration for optimal cost/performance
             from config.settings import (
-                DEFAULT_TITLE_LLM_MODEL,
                 DEFAULT_TITLE_LLM_TEMPERATURE,
                 DEFAULT_TITLE_MAX_TOKENS,
             )
 
             logger.debug(
-                f"Using title service config: model={DEFAULT_TITLE_LLM_MODEL}, "
+                f"Using title service config: model={resolved_model.model}, "
                 f"temperature={DEFAULT_TITLE_LLM_TEMPERATURE}, max_tokens={DEFAULT_TITLE_MAX_TOKENS}"
             )
 
@@ -154,7 +172,7 @@ class ConversationTitleService:
 
             response = await self.llm_service.create_chat_completion(
                 messages=messages,
-                model=DEFAULT_TITLE_LLM_MODEL,
+                model=resolved_model.model,
                 temperature=DEFAULT_TITLE_LLM_TEMPERATURE,
                 max_tokens=DEFAULT_TITLE_MAX_TOKENS,
                 stream=False,
@@ -165,14 +183,23 @@ class ConversationTitleService:
                 # pinning here protects against future global-default
                 # changes bleeding into the title latency budget.
                 reasoning_effort="low",
-                tenant_id=get_tenant_id(),
+                tenant_id=tenant_id,
                 service_tier=get_background_service_tier(),
-                model_use_case="title",
-                # Title calls run outside an Agent.run turn, so the usage
-                # recorder has no agent contextvar to fall back on. The
-                # conversation is owned by an agent — attributing via
-                # conversation_id lets the by-agent cost rollup recover it.
-                context=LLMUsageContext(conversation_id=conversation_id),
+                # The conversation owns by-agent rollup; the synthetic call id
+                # gives title generation a request-snapshot join key. It must be
+                # unique per title-generation EVENT, not per conversation:
+                # conversations are re-titled repeatedly (titleRegenerationInterval),
+                # and the snapshot read path returns the most recent snapshot for a
+                # call_id, so a per-conversation key would let every re-title shadow
+                # the earlier ones on the join. Hashing the triggering message makes
+                # the key unique per distinct re-title while staying deterministic,
+                # so a retried title-gen for the same message dedups instead of
+                # spawning a spurious snapshot row.
+                context=LLMUsageContext(
+                    conversation_id=conversation_id,
+                    call_id=f"title_{conversation_id}_{hashlib.sha256(message.encode()).hexdigest()[:12]}",
+                ),
+                _resolved_model=resolved_model,
             )
 
             # Extract title from response
@@ -209,17 +236,14 @@ class ConversationTitleService:
             logger.info(f"Using fallback title for conversation {conversation_id}: {fallback_title}")
             return fallback_title
 
-    def _auto_initialize_llm_service(self) -> LiteLLMService:
+    def _auto_initialize_llm_service(self, model: str) -> LiteLLMService:
         """Auto-initialize LLM service using title-specific configuration (supports 100+ providers via LiteLLM)."""
-        # Use title-specific model configuration (lightweight model for simple title generation)
-        from config.settings import DEFAULT_TITLE_LLM_MODEL
-
         # Create LiteLLM service with title-specific defaults
-        llm_service = LiteLLMService(default_model=DEFAULT_TITLE_LLM_MODEL)
+        llm_service = LiteLLMService(default_model=model)
 
         # Register it in ServiceRegistry for future use
         ServiceRegistry.register("llm_service", llm_service)
-        logger.info(f"Auto-initialized LiteLLM service for title generation with model: {DEFAULT_TITLE_LLM_MODEL}")
+        logger.info(f"Auto-initialized LiteLLM service for title generation with model: {model}")
 
         return llm_service
 
@@ -240,7 +264,7 @@ class ConversationTitleService:
         title = message[: max_length - 3] if len(message) > max_length - 3 else message
         if len(message) > max_length - 3:
             title += "..."
-        return title or "New Conversation"
+        return title or _DEFAULT_CONVERSATION_TITLE
 
     async def get_title(self, conversation_id: str) -> str | None:
         """Get the title for a conversation from database."""

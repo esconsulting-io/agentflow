@@ -7,6 +7,7 @@ import pytest
 
 from framework.models.executable import ExecutionContext
 from framework.tools import tool as tool_module, tool_pool
+from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
 
 pytestmark = [pytest.mark.unit]
@@ -139,7 +140,11 @@ async def test_sync_tool_execution_uses_dedicated_pool_not_default_executor(monk
     monkeypatch.setattr(tool_module, "get_tool_executor", lambda: sentinel_executor)
     monkeypatch.setattr(loop, "run_in_executor", fake_run_in_executor)
     try:
-        result = await tool._execute_function_directly({}, context)
+        result = await tool._execute_function_directly(
+            {},
+            context,
+            build_tool_runtime_context(call_id="call-1"),
+        )
     finally:
         sentinel_executor.shutdown(wait=True, cancel_futures=True)
 

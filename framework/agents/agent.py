@@ -6,10 +6,11 @@ All execution follows the Executable protocol (run() → _do() → events).
 
 import asyncio
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Awaitable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable
 import contextlib
 import dataclasses
 from datetime import datetime
+import functools
 from functools import cached_property
 import hashlib
 import json
@@ -23,9 +24,9 @@ import litellm.exceptions
 from config.settings import (
     DEFAULT_AGENT_LLM_MODEL,
     DEFAULT_LLM_TIMEOUT,
-    DEFAULT_TOOL_TIMEOUT,
-    REFLECTION_TRIVIAL_DRAFT_MAX_CHARS,
+    TURN_BUDGET_WARNING_REMAINING_TURNS,
 )
+from framework.agent_request_options import validate_selected_tools
 from framework.agents._models import (
     ChatTurnPayload,
     ChatTurnResult,
@@ -50,13 +51,16 @@ from framework.agents.message_seq import SEQ_KEY, strip_seq_keys
 from framework.agents.response_chain import ResponseChainManager, _resolve_provider
 from framework.agents.tool_executor import ToolExecutor, _record_context_error
 from framework.agents.trace_phases import (
+    EnclosingTracePhase,
     TracePhase,
     TracePhaseRecorder,
     completed_phase_events,
     is_trace_phase_event,
     persist_trace_phase_completion,
+    trace_phase_events_from_exception,
 )
-from framework.artifacts import Artifact, list_artifacts
+from framework.artifacts import Artifact, is_llm_authored_artifact_type, list_artifact_names, list_artifacts
+from framework.artifacts.markers import ARTIFACT_MARKER_TAG_PATTERN
 from framework.cancellation import OperationCancelled
 from framework.context.tool_context import (
     get_agent_id,
@@ -64,23 +68,46 @@ from framework.context.tool_context import (
     get_tenant_id,
     set_agent_id,
     set_agent_name,
+    set_tools,
 )
-from framework.context_usage import record_context_usage_snapshot
-from framework.database.connection import get_database
-from framework.execution.runtime_context import RuntimeContext
-from framework.knowledge.knowledge_base import KnowledgeBase as _RuntimeKnowledgeBase
+from framework.context_usage import attach_context_usage_snapshot, build_context_usage_snapshot
+from framework.database.base import WORKFLOW_CHAT_ORIGIN_TYPE
+from framework.database.connection import get_current_tenant, get_database
+from framework.evals.live_tools import is_fixture_tool_usable
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.guardrails.execution import (
+    GuardrailEvaluation,
+    GuardrailExecutionPlan,
+    GuardrailRuntime,
+    GuardrailStage,
+    evaluate_guardrails,
+    record_guardrail_run_evaluation,
+    resolve_guardrail_execution_plan,
+)
 from framework.knowledge_bases import KnowledgeBase, list_knowledge_bases
 from framework.llm.litellm_service import (
+    _TRACE_DIAGNOSTIC_CHANNEL_KEY,
+    LLM_INTERACTIVE_RETRYABLE_EXCEPTIONS,
+    DiagnosticPhaseChannel,
     InvalidPreviousResponseIdError,
     LiteLLMService,
+    LLMProtocolError,
+    StreamIdleTimeout,
+    _chunk_has_model_payload,
     fold_thinking_delta,
     split_gemini_thought_signature,
 )
 from framework.llm.model_registry import normalize_supported_model_id
+from framework.llm.response_formats import (
+    ResponseFormatValidationError,
+    validate_response,
+    validate_response_format,
+)
 from framework.logging.enhanced_logger import get_logger
-from framework.models.agent_models import AgentConfig
-from framework.models.enums import ExecutionType, MessageRole
+from framework.models.agent_models import AgentConfig, ReflectionResult
+from framework.models.enums import USER_TURN_STARTED_AT_KEY, ExecutionType, MessageRole
 from framework.models.executable import (
+    RESULT_SEGMENT_BOUNDARY_KEY,
     Event,
     EventMetadata,
     EventType,
@@ -94,8 +121,8 @@ from framework.observability.llmobs import (
     resolve_ml_app,
     start_llmobs_span,
 )
-from framework.prompts.templates import PLANNING_DIRECTIVE, REFINEMENT_PROMPT, REFINEMENT_PROMPT_NO_CRITIQUE
-from framework.registry import tool_registry
+from framework.prompts.templates import REFINEMENT_PROMPT, REFINEMENT_PROMPT_NO_CRITIQUE
+from framework.security.redaction import redact_text
 from framework.services import ServiceRegistry
 from framework.services.artifact_service import artifact_creator_part_id
 from framework.services.conversation_service import ConversationService
@@ -104,34 +131,53 @@ from framework.services.outbox_handlers import (
     HANDLER_RECORD_AGENT_REASONING_SEGMENT,
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
 )
+from framework.services.outbox_latency import OUTBOX_ENQUEUE_TIMINGS_METRIC, record_outbox_enqueue_duration_metric
 from framework.services.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
 from framework.services.tenant_llm_service import ResolvedTenantModel, resolve_tenant_model
 from framework.skills import Skill, list_skills
 from framework.streaming.artifact_middleware import (
-    ARTIFACT_MARKER_TAG_PATTERN,
     ArtifactMiddleware,
     supersede_streamed_artifacts,
 )
-from framework.tools.discovery import import_internal_capability_modules
-from framework.tools.progress import get_live_stream_content_type
+from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE, ToolProgress, get_live_stream_content_type
+from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import TOOL_RUNTIME_VISIBILITY_GOAL_MODE, Tool
 from framework.tools.tool_manager import ToolManager
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import iso_or_none, utc_now_aware
-from framework.utils.kwargs_utils import build_call_id, build_llm_overrides_simple
+from framework.utils.kwargs_utils import build_call_id
 from framework.vision.content_parts import extract_text_from_content
+from framework.workflow_output import (
+    WORKFLOW_OUTPUT_METADATA_KEY,
+    build_workflow_output_metadata,
+)
 
 logger = get_logger()
 
 DURABLE_TEXT_CHECKPOINT_MIN_CHARS = 256
 DURABLE_TEXT_CHECKPOINT_MIN_INTERVAL_SECONDS = 0.25
+REFLECTION_TOOL_NAME = "reflection"
 PLANNING_TOOL_NAME = "planning"
 UPDATE_PLAN_TOOL_NAME = "update_plan"
-PLAN_LIFECYCLE_TOOL_NAMES = frozenset({PLANNING_TOOL_NAME, UPDATE_PLAN_TOOL_NAME})
 _LLM_TRACE_DIAGNOSTICS_KEY = "_trace_diagnostics"
-_OPEN_MODEL_STREAM_DIAGNOSTIC = "open_model_stream"
+_PREPARE_MODEL_STREAM_DIAGNOSTIC = "prepare_model_stream"
+_OPEN_PROVIDER_STREAM_DIAGNOSTIC = "open_provider_stream"
 _STREAM_MODEL_RESPONSE_DIAGNOSTIC = "stream_model_response"
-_EMPTY_RESPONSE_RETRY_LIMIT = 1
+_EMPTY_RESPONSE_MAX_RETRIES = 1
+_TURN_STREAM_MAX_RETRIES = 2
+_REFLECTION_PROGRESS_STATUS_INTERVAL_SECONDS = 5.0
+_RETRYABLE_TURN_STREAM_EXCEPTIONS = (*LLM_INTERACTIVE_RETRYABLE_EXCEPTIONS, StreamIdleTimeout)
+_NON_RETRYABLE_TURN_STREAM_EXCEPTIONS = (
+    litellm.exceptions.AuthenticationError,
+    litellm.exceptions.BadRequestError,
+    litellm.exceptions.BudgetExceededError,
+    litellm.exceptions.PermissionDeniedError,
+)
+_TURN_BUDGET_WARNING_CONTENT = (
+    f"Budget note: at most {TURN_BUDGET_WARNING_REMAINING_TURNS} tool-calling turns remain for this request. "
+    "Prioritize completing the user's core ask; batch any remaining independent "
+    "tool calls into this turn, then deliver the answer."
+)
 
 
 def _segment_part_id(context: ExecutionContext, segment: str, seq: int | None) -> str:
@@ -140,75 +186,246 @@ def _segment_part_id(context: ExecutionContext, segment: str, seq: int | None) -
     return f"seg_{segment}_{seq_value}_{digest}"
 
 
+def _trace_diagnostic_section(response_metadata: dict[str, Any], section_name: str) -> dict[str, Any]:
+    """One ``_diagnostic_span`` section, or ``{}`` when the LLM service recorded none."""
+    return response_metadata.get(_LLM_TRACE_DIAGNOSTICS_KEY, {}).get(section_name, {})
+
+
+def _trace_diagnostic_fields(response_metadata: dict[str, Any], section_name: str) -> dict[str, Any]:
+    return _trace_diagnostic_section(response_metadata, section_name).get("fields", {})
+
+
+def _stream_diagnostics_metadata(
+    context: ExecutionContext,
+    diagnostics: list[dict[str, Any]],
+) -> EventMetadata:
+    """Attach bounded LLM stream counters to a terminal error event."""
+    metadata = context.metadata or EventMetadata(content_type="json")
+    additional_data = dict(metadata.additional_data or {})
+    additional_data["llm_stream_diagnostics"] = diagnostics
+    return dataclasses.replace(metadata, additional_data=additional_data)
+
+
+def _forced_final_wrap_up_directive(
+    response_format: dict[str, Any] | None,
+    invocation_mode: AgentInvocationMode | None,
+) -> str:
+    if response_format is not None:
+        return (
+            "Return only one JSON object that satisfies the requested response_format, using the work completed so far."
+        )
+    if invocation_mode is AgentInvocationMode.DELEGATED:
+        return (
+            "Deliver your reply to the parent agent now, in plain prose, from the work completed so far: "
+            "state what was completed, what was not, any side effects already performed, and the exact next step."
+        )
+    return (
+        "Deliver your answer to the user now, in plain prose, from the work completed "
+        "so far. Be explicit about completeness: state what was finished and verified, "
+        "and if any part of the request was not completed, say so plainly and name the "
+        "concrete next step — do not present partial results as a complete answer."
+    )
+
+
+def _empty_response_retry_backoff(attempt: int) -> float:
+    return 0.25 * attempt
+
+
+def _empty_response_retry_status_content(attempt: int) -> dict[str, Any]:
+    return {
+        "status": "retrying_empty_response",
+        "empty_response_attempt": attempt,
+    }
+
+
+def _provider_call_started_at(response_metadata: dict[str, Any]) -> datetime | None:
+    """When the provider call began, or ``None`` if preparation failed before reaching it.
+
+    The open loop is sequential, so the first recorded span is the first attempt.
+    """
+    spans = _trace_diagnostic_section(response_metadata, _OPEN_PROVIDER_STREAM_DIAGNOSTIC).get("spans", [])
+    return datetime.fromisoformat(spans[0]["started_at"]) if spans else None
+
+
 def _parse_trace_diagnostic_datetime(value: Any) -> datetime | None:
     if not isinstance(value, str) or not value:
         return None
     try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return datetime.fromisoformat(value)
     except ValueError:
         return None
 
 
-def _trace_diagnostic_section(response_metadata: dict[str, Any], section_name: str) -> dict[str, Any]:
-    diagnostics = response_metadata.get(_LLM_TRACE_DIAGNOSTICS_KEY)
-    if not isinstance(diagnostics, dict):
-        return {}
-    section = diagnostics.get(section_name)
-    return section if isinstance(section, dict) else {}
+def _build_diagnostic_detail_phase(
+    context: ExecutionContext,
+    *,
+    parent_phase: TracePhase | None,
+    span: dict[str, Any],
+    names_by_span_id: dict[int, str],
+) -> TracePhase | None:
+    name = span.get("name")
+    label = span.get("label")
+    started_at = _parse_trace_diagnostic_datetime(span.get("started_at"))
+    span_id = span.get("span_id")
+    if (
+        not isinstance(name, str)
+        or not name
+        or not isinstance(label, str)
+        or not label
+        or started_at is None
+        or not isinstance(span_id, int)
+        or isinstance(span_id, bool)
+    ):
+        return None
+
+    container_call_id = context.call_id if parent_phase is None else parent_phase.call_id
+    segment = "phase" if parent_phase is None else "detail"
+
+    def _span_call_id(span_value: int, span_name: str) -> str:
+        return f"{container_call_id}:{segment}:{span_value}:{span_name.replace(' ', '_')}"
+
+    parent_span_id = span.get("parent_span_id")
+    parent_call_id = container_call_id
+    if isinstance(parent_span_id, int):
+        parent_name = names_by_span_id.get(parent_span_id)
+        if parent_name is not None:
+            parent_call_id = _span_call_id(parent_span_id, parent_name)
+    input_data = span.get("input")
+    if not isinstance(input_data, dict):
+        input_data = {}
+    return TracePhase(
+        call_id=_span_call_id(span_id, name),
+        name=name,
+        label=label,
+        parent_call_id=parent_call_id,
+        root_call_id=context.root_call_id,
+        started_at=started_at,
+        start_seq=context.next_seq(),
+        input_data=input_data,
+    )
 
 
-def _trace_diagnostic_fields(response_metadata: dict[str, Any], section_name: str) -> dict[str, Any]:
-    fields = _trace_diagnostic_section(response_metadata, section_name).get("fields")
-    return dict(fields) if isinstance(fields, dict) else {}
+def _diagnostic_detail_end_event(context: ExecutionContext, phase: TracePhase, span: dict[str, Any]) -> Event | None:
+    completed_at = _parse_trace_diagnostic_datetime(span.get("completed_at"))
+    if completed_at is None:
+        return None
+    return phase.end_event(
+        context,
+        result=span.get("result") if isinstance(span.get("result"), dict) else {},
+        success=span.get("success") is not False,
+        error_type=span.get("error_type") if isinstance(span.get("error_type"), str) else None,
+        error_message=span.get("error_message") if isinstance(span.get("error_message"), str) else None,
+        ended_at=completed_at,
+    )
 
 
 def _trace_diagnostic_phase_events(
     context: ExecutionContext,
     *,
-    parent_phase: TracePhase,
+    parent_phase: TracePhase | None,
     response_metadata: dict[str, Any],
     section_name: str,
 ) -> list[Event]:
+    """Replay LLM-service diagnostic spans as trace phases.
+
+    ``parent_phase`` nests them as detail rows under that phase; ``None`` emits
+    them as top-level phases of the agent turn, peers of the phases the agent
+    starts itself. Spans reach the list only through ``_finish_diagnostic_span``,
+    so every field read below is present by construction.
+    """
     spans = _trace_diagnostic_section(response_metadata, section_name).get("spans")
     if not isinstance(spans, list):
         return []
+
+    # Spans nest — ``credential_capacity_reservation`` wraps ``credential_lookup``
+    # — but they arrive as one flat list, and a span finishes after its children,
+    # so a child appears earlier in the list than its parent. Resolving the call
+    # id from ``span_id`` rather than from emission order is what lets a child
+    # name a parent it has not reached yet.
+    names_by_span_id = {
+        item["span_id"]: item["name"]
+        for item in spans
+        if isinstance(item, dict) and isinstance(item.get("span_id"), int) and isinstance(item.get("name"), str)
+    }
 
     events: list[Event] = []
     for item in spans:
         if not isinstance(item, dict):
             continue
-        name = item.get("name")
-        label = item.get("label")
-        started_at = _parse_trace_diagnostic_datetime(item.get("started_at"))
-        completed_at = _parse_trace_diagnostic_datetime(item.get("completed_at"))
-        if not isinstance(name, str) or not name or not isinstance(label, str) or not label:
+        if _parse_trace_diagnostic_datetime(item.get("completed_at")) is None:
             continue
-        if started_at is None or completed_at is None:
-            continue
-
-        start_seq = context.next_seq()
-        phase = TracePhase(
-            call_id=f"{parent_phase.call_id}:detail:{start_seq}:{name.replace(' ', '_')}",
-            name=name,
-            label=label,
-            parent_call_id=parent_phase.call_id,
-            root_call_id=context.root_call_id,
-            started_at=started_at,
-            start_seq=start_seq,
-            input_data=item.get("input") if isinstance(item.get("input"), dict) else {},
+        phase = _build_diagnostic_detail_phase(
+            context,
+            parent_phase=parent_phase,
+            span=item,
+            names_by_span_id=names_by_span_id,
         )
+        if phase is None:
+            continue
+        end_event = _diagnostic_detail_end_event(context, phase, item)
+        if end_event is None:
+            continue
         events.append(phase.start_event())
-        events.append(
-            phase.end_event(
-                context,
-                result=item.get("result") if isinstance(item.get("result"), dict) else {},
-                success=item.get("success") is not False,
-                error_type=item.get("error_type") if isinstance(item.get("error_type"), str) else None,
-                error_message=item.get("error_message") if isinstance(item.get("error_message"), str) else None,
-                ended_at=completed_at,
-            )
-        )
+        events.append(end_event)
     return events
+
+
+async def _stream_live_open_diagnostics(
+    *,
+    channel: DiagnosticPhaseChannel,
+    open_task: "asyncio.Task[Any]",
+) -> AsyncIterator[tuple[str, dict[str, Any]]]:
+    """Yield open-window diagnostic phase events as the LLM client records them.
+
+    Selects between the diagnostic channel and the pending open task and returns
+    transitions as they arrive. The caller turns them into trace events so it can
+    assign sequence numbers after any phase that precedes the live span.
+    """
+    transition_task: asyncio.Task[tuple[str, dict[str, Any]]] | None = None
+    try:
+        while not open_task.done():
+            transition_task = asyncio.ensure_future(channel.next_transition())
+            try:
+                done, _pending = await asyncio.wait(
+                    {transition_task, open_task},
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if transition_task not in done:
+                    continue
+                transition = transition_task.result()
+            finally:
+                if transition_task is not None:
+                    if not transition_task.done():
+                        transition_task.cancel()
+                    with contextlib.suppress(BaseException):
+                        await transition_task
+                    transition_task = None
+            yield transition
+        for transition in channel.drain_pending():
+            yield transition
+    finally:
+        if transition_task is not None:
+            if not transition_task.done():
+                transition_task.cancel()
+            with contextlib.suppress(BaseException):
+                await transition_task
+
+
+async def _discard_orphaned_open_stream(open_task: "asyncio.Task[Any]") -> None:
+    """Cancel a still-pending open task and close any stream it already produced.
+
+    If the agent generator is torn down while diagnostics are draining, the open
+    may have already handed back a stream that owns an LLM concurrency slot; close
+    it so the slot is released (``aclose`` is idempotent).
+    """
+    if not open_task.done():
+        open_task.cancel()
+    with contextlib.suppress(BaseException):
+        await open_task
+    if open_task.cancelled() or open_task.exception() is not None:
+        return
+    with contextlib.suppress(BaseException):
+        await open_task.result().aclose()
 
 
 class AgentStreamEventError(RuntimeError):
@@ -220,6 +437,133 @@ class AgentStreamEventError(RuntimeError):
         super().__init__(f"{error_type}: {error_message}")
 
 
+class _PromptGuardrailError(RuntimeError):
+    def __init__(self, error_type: str, message: str) -> None:
+        self.error_type = error_type
+        super().__init__(message)
+
+
+def _group_prompt_guardrails_by_input(
+    guardrails: tuple[GuardrailRuntime, ...],
+    *,
+    agent_input: str,
+    user_prompt: str | None,
+    is_delegated: bool,
+) -> tuple[tuple[str, tuple[GuardrailRuntime, ...]], ...]:
+    groups: list[tuple[str, tuple[GuardrailRuntime, ...]]] = [
+        (agent_input, tuple(item for item in guardrails if not item.user_prompt_only))
+    ]
+    if user_prompt is not None and not is_delegated:
+        groups.append((user_prompt, tuple(item for item in guardrails if item.user_prompt_only)))
+    return tuple(group for group in groups if group[1])
+
+
+class _ResponseGuardrailEvaluationError(RuntimeError):
+    """A blocking response guardrail could not produce a verdict."""
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class _FinalCandidateAssessment:
+    terminal_event: Event | None = None
+    feedback: str | None = None
+    response_guardrail_attempts: int = 0
+    reflection_rejected: bool = False
+
+
+def _is_client_visible_content_delta(event: Event) -> bool:
+    if event.type != EventType.DELTA:
+        return False
+    content_type = getattr(event.metadata, "content_type", None)
+    if is_reasoning_content_type(content_type):
+        return False
+    if isinstance(event.content, str):
+        return bool(event.content)
+    if isinstance(event.content, dict):
+        live_content_type = get_live_stream_content_type(event.content)
+        if live_content_type == TOOL_PROGRESS_CONTENT_TYPE:
+            return False
+        return bool(live_content_type)
+    # Unknown non-null delta payloads may still have reached a client through the
+    # generic DELTA stream. Treat them as visible so a retry never replays over a
+    # possibly rendered partial answer.
+    return event.content is not None
+
+
+def _response_format_validation_error_event(
+    context: ExecutionContext,
+    error: ResponseFormatValidationError,
+) -> Event:
+    return Event.error(
+        call_id=context.call_id,
+        error_message=f"The final response did not satisfy response_format: {error}",
+        error_type="ResponseFormatValidationError",
+        parent_call_id=context.parent_call_id,
+        root_call_id=context.root_call_id,
+        seq=context.next_seq(),
+        metadata=context.metadata,
+    )
+
+
+def _response_guardrail_evaluation_error_event(context: ExecutionContext) -> Event:
+    return Event.error(
+        call_id=context.call_id,
+        error_message="The response could not be checked against its assigned guardrails.",
+        error_type="ResponseGuardrailEvaluationError",
+        parent_call_id=context.parent_call_id,
+        root_call_id=context.root_call_id,
+        seq=context.next_seq(),
+        metadata=context.metadata,
+    )
+
+
+def _response_guardrail_validation_error_event(
+    context: ExecutionContext,
+    evaluation: GuardrailEvaluation,
+) -> Event:
+    return Event.error(
+        call_id=context.call_id,
+        error_message=evaluation.replacement_message or "The response did not satisfy its assigned guardrails.",
+        error_type="ResponseGuardrailValidationError",
+        parent_call_id=context.parent_call_id,
+        root_call_id=context.root_call_id,
+        seq=context.next_seq(),
+        metadata=context.metadata,
+    )
+
+
+def _response_guardrail_feedback(
+    evaluation: GuardrailEvaluation,
+    *,
+    attempt: int,
+    max_attempts: int,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    message = {
+        "role": MessageRole.SYSTEM,
+        "content": "Guardrail feedback:\n" + "\n".join(evaluation.feedback),
+    }
+    status = {
+        "guardrail_refinement": True,
+        "guardrail_attempt": attempt,
+        "guardrail_max_attempts": max_attempts,
+        "guardrail_triggered_ids": list(evaluation.triggered_guardrail_ids),
+    }
+    return message, status
+
+
+def _build_final_response_delta(context: ExecutionContext, turn_result: ChatTurnResult) -> Event:
+    """Give the final delta and persisted turn one sequence identity."""
+    published_seq = context.next_seq()
+    turn_result.content_start_seq = published_seq
+    return Event.delta(
+        call_id=context.call_id,
+        content=turn_result.content,
+        parent_call_id=context.parent_call_id,
+        root_call_id=context.root_call_id,
+        metadata=context.metadata,
+        seq=published_seq,
+    )
+
+
 async def _persist_trace_phase_completion_safe(context: ExecutionContext, event: Event) -> None:
     try:
         await persist_trace_phase_completion(context, event)
@@ -227,25 +571,163 @@ async def _persist_trace_phase_completion_safe(context: ExecutionContext, event:
         _record_context_error(context, "Agent.persist trace phase", exc)
 
 
+def _record_trace_phase_duration_metric(context: ExecutionContext, event: Event) -> None:
+    if event.type != EventType.END or not is_trace_phase_event(event) or not isinstance(event.content, dict):
+        return
+    phase_name = event.metadata.additional_data.get("phase_name") if event.metadata else None
+    duration_seconds = event.content.get("duration")
+    if not isinstance(phase_name, str) or not phase_name or not isinstance(duration_seconds, int | float):
+        return
+    durations = context.get_custom_metrics().get("agent_trace_phase_timings_ms", {})
+    if not isinstance(durations, dict):
+        durations = {}
+    durations[phase_name] = round(max(0.0, float(duration_seconds)) * 1000.0, 1)
+    context.add_custom_metric("agent_trace_phase_timings_ms", durations)
+
+
 def _dispatch_trace_phase_completion(context: ExecutionContext, event: Event) -> None:
     """Persist a completed trace phase off the event-stream critical path.
 
-    The pre-first-token phases (``build_model_request``, ``open_model_stream``)
-    end before any content delta is yielded, so awaiting their DB write inline
-    gates the first token on a sequential round-trip. Trace-phase rows carry
-    explicit ``seq``/``response_seq``, so timeline rehydration does not depend
-    on write order — backgrounding changes no correctness semantics. Failures
-    are still recorded on the context inside
+    The pre-first-token phases (``prepare_model_stream``,
+    ``open_provider_stream``) end before any content delta is yielded, so
+    awaiting their DB write inline gates the first token on a sequential
+    round-trip. Trace-phase rows carry explicit ``seq``/``response_seq``, so
+    timeline rehydration does not depend on write order — backgrounding changes
+    no correctness semantics. Failures are still recorded on the context inside
     ``_persist_trace_phase_completion_safe``. Only END trace-phase events ever
     reach a DB write in ``persist_trace_phase_completion``; gating here keeps
     the per-delta hot path from spawning no-op tasks.
     """
     if event.type != EventType.END or not is_trace_phase_event(event):
         return
+    _record_trace_phase_duration_metric(context, event)
+    if not context.persist_trace_phases:
+        return
     fire_and_forget(
         _persist_trace_phase_completion_safe(context, event),
         description="trace phase persistence",
     )
+
+
+def _latency_stage_value_ms(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return round(max(0.0, float(value)), 1)
+
+
+def _build_latency_stage_summary_ms(custom_metrics: dict[str, Any]) -> dict[str, float]:
+    stages: dict[str, float] = {}
+
+    def add_stage(*, metric_key: str, prefix: str, name: Any, value: Any) -> None:
+        if not isinstance(name, str) or not name:
+            return
+        duration_ms = _latency_stage_value_ms(value)
+        if duration_ms is None:
+            logger.warning(
+                "Skipping invalid latency stage metric",
+                event="agent.latency_stage_metric_invalid",
+                data={"metric_key": metric_key, "stage": name, "value_type": type(value).__name__},
+            )
+            return
+        stages[f"{prefix}.{name}"] = duration_ms
+
+    preparation_timings = custom_metrics.get("chat_preparation_timings_ms")
+    if isinstance(preparation_timings, dict):
+        for name, value in preparation_timings.items():
+            add_stage(
+                metric_key="chat_preparation_timings_ms",
+                prefix="chat_preparation",
+                name=name,
+                value=value,
+            )
+
+    latency_timings = custom_metrics.get("chat_latency_timings_ms")
+    if isinstance(latency_timings, dict):
+        for name, value in latency_timings.items():
+            add_stage(
+                metric_key="chat_latency_timings_ms",
+                prefix="chat_latency",
+                name=name,
+                value=value,
+            )
+
+    trace_phase_timings = custom_metrics.get("agent_trace_phase_timings_ms")
+    if isinstance(trace_phase_timings, dict):
+        for name, value in trace_phase_timings.items():
+            add_stage(
+                metric_key="agent_trace_phase_timings_ms",
+                prefix="agent_trace",
+                name=name,
+                value=value,
+            )
+
+    outbox_timings = custom_metrics.get(OUTBOX_ENQUEUE_TIMINGS_METRIC)
+    if isinstance(outbox_timings, dict):
+        for name, value in outbox_timings.items():
+            add_stage(
+                metric_key=OUTBOX_ENQUEUE_TIMINGS_METRIC,
+                prefix="outbox.enqueue",
+                name=name,
+                value=value,
+            )
+
+    # Structured latency metrics reject bools rather than treating True/False
+    # as 1/0; a boolean here means a caller violated the numeric metric
+    # contract, not a legitimate zero/one-second duration.
+    for metric_key, stage_name in (
+        ("first_llm_first_chunk_seconds", "user_perceived.first_llm_first_chunk"),
+        ("request_to_first_chunk_seconds", "user_perceived.ttft_total"),
+    ):
+        seconds = custom_metrics.get(metric_key)
+        if not isinstance(seconds, bool) and isinstance(seconds, int | float):
+            stages[stage_name] = round(max(0.0, float(seconds)) * 1000.0, 1)
+        elif seconds is not None:
+            logger.warning(
+                "Skipping invalid latency stage metric",
+                event="agent.latency_stage_metric_invalid",
+                data={
+                    "metric_key": metric_key,
+                    "stage": stage_name,
+                    "value_type": type(seconds).__name__,
+                },
+            )
+    return stages
+
+
+def _record_first_llm_chunk_latency(
+    context: ExecutionContext,
+    *,
+    first_chunk_seconds: float | None,
+    stream_phase_started: float,
+) -> float:
+    if first_chunk_seconds is not None:
+        return first_chunk_seconds
+    now = time.perf_counter()
+    first_chunk_seconds = now - stream_phase_started
+    # User-perceived TTFT is the first LLM chunk for the whole run. Later model
+    # turns keep their own trace phase durations, but must not overwrite this
+    # value.
+    if "first_llm_first_chunk_seconds" not in context.custom_metrics:
+        context.add_custom_metric("first_llm_first_chunk_seconds", round(first_chunk_seconds, 3))
+    # ``first_llm_first_chunk_seconds`` starts at the stream phase, so it omits
+    # preflight, preparation, dispatch, and every pre-stream agent phase — the
+    # span a user actually waits through. Measuring from request receipt closes
+    # that gap in one number instead of leaving callers to sum stages that were
+    # never designed to add up.
+    if context.request_started_at is not None and "request_to_first_chunk_seconds" not in context.custom_metrics:
+        context.add_custom_metric("request_to_first_chunk_seconds", round(now - context.request_started_at, 3))
+    return first_chunk_seconds
+
+
+def _record_request_context_custom_metrics(context: ExecutionContext, request_context: RuntimeContext) -> None:
+    if request_context.agent_invocation_mode is not None:
+        context.add_custom_metric("agent_invocation_mode", request_context.agent_invocation_mode.value)
+    if request_context.context_blocks_injected:
+        context.add_custom_metric("context_blocks_injected", request_context.context_blocks_injected)
+    if request_context.preparation_timings_ms:
+        context.add_custom_metric("chat_preparation_timings_ms", request_context.preparation_timings_ms)
+    if request_context.latency_timings_ms:
+        context.add_custom_metric("chat_latency_timings_ms", request_context.latency_timings_ms)
 
 
 async def _complete_trace_phase(
@@ -263,8 +745,21 @@ async def _complete_trace_phase(
         error_type=type(exc).__name__ if exc else None,
         error_message=str(exc) if exc else None,
     )
+    _record_trace_phase_duration_metric(context, end_event)
     await _persist_trace_phase_completion_safe(context, end_event)
     return end_event
+
+
+def _finish_reason_value(raw_finish_reason: Any) -> str | None:
+    """Return a provider finish_reason token, treating empty strings as absent."""
+    if raw_finish_reason is None:
+        return None
+    if isinstance(raw_finish_reason, str):
+        return raw_finish_reason or None
+    enum_value = getattr(raw_finish_reason, "value", None)
+    if isinstance(enum_value, str):
+        return enum_value or None
+    raise TypeError("finish_reason must be a non-empty string, a string-valued enum, or None")
 
 
 def _reflection_attempt_metadata(
@@ -272,25 +767,16 @@ def _reflection_attempt_metadata(
     *,
     attempt: int,
     max_attempts: int,
-    verdict_missing: bool = False,
 ) -> dict[str, Any]:
-    """Normalize a reflection tool result into durable attempt metadata."""
-    adequate = bool(reflection_result.get("adequate", True))
-    critique = reflection_result.get("critique")
-    # Strip whitespace and require non-empty content — without this a
-    # whitespace-only critique like "  " would pass the downstream
-    # ``if critique:`` truthiness check and inject a blank
-    # ``REFINEMENT_PROMPT.format(critique=...)`` instruction into the
-    # next turn, confusing the LLM with no actual feedback.
-    critique_str = critique.strip() if isinstance(critique, str) else ""
+    """Validate a reflection tool result into durable attempt metadata."""
+    result = ReflectionResult.model_validate(reflection_result)
+    critique_str = result.critique.strip()
     entry: dict[str, Any] = {
         "attempt": attempt,
         "max_attempts": max_attempts,
-        "adequate": adequate,
+        "outcome": result.outcome,
         "critique": critique_str,
     }
-    if verdict_missing:
-        entry["verdict_missing"] = True
     return entry
 
 
@@ -315,18 +801,13 @@ def _reflection_summary_metadata(
     latest = sanitized_history[-1]
     critique = latest.get("critique")
     metadata: dict[str, Any] = {
-        "reflection_adequate": bool(latest.get("adequate", True)) and not forced_final,
+        "reflection_outcome": latest["outcome"],
         "reflection_attempts": len(sanitized_history),
         "reflection_max_attempts": latest.get("max_attempts"),
         "reflection_forced_final": forced_final,
         "reflection_rejected_count": _reflection_rejected_count(sanitized_history),
         "reflection_history": sanitized_history,
     }
-    if latest.get("verdict_missing"):
-        # The draft was approved without a trustworthy judge verdict (parse
-        # failure or judge timeout/error). Surface this so ``reflection_adequate``
-        # is not read as a real adequacy judgement.
-        metadata["reflection_verdict_missing"] = True
     if isinstance(critique, str) and critique:
         metadata["reflection_reason"] = critique
     if event_persist_failed:
@@ -335,12 +816,12 @@ def _reflection_summary_metadata(
 
 
 def _reflection_rejected_count(reflection_history: list[dict[str, Any]]) -> int:
-    """Count reflection attempts that flagged the draft inadequate."""
-    return sum(1 for entry in reflection_history if not entry.get("adequate", True))
+    """Count reflection attempts that failed the draft."""
+    return sum(1 for entry in reflection_history if entry.get("outcome") == "failed")
 
 
 def _reflection_rejection_metadata(reflection_history: list[dict[str, Any]]) -> dict[str, Any]:
-    """Build the rejection stamp for a superseded (flagged-inadequate) draft row.
+    """Build the rejection stamp for a superseded failed draft row.
 
     The latest history entry is the rejection that triggered this refine turn.
     Stamping it onto the rejected row makes that row self-describing: a reader
@@ -371,6 +852,37 @@ class Agent(PromptMixin, Executable):
 
     _agent_config: ClassVar[AgentConfig | None] = None
 
+    def _turn_status_event(
+        self, context: ExecutionContext, content: dict[str, Any], *, seq: int | None = None
+    ) -> Event:
+        if context.conversation_id is not None:
+            content["conversation_id"] = context.conversation_id
+        return Event(
+            type=EventType.REFINEMENT,
+            call_id=context.call_id,
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+            content=content,
+            metadata=EventMetadata(
+                content_type="json",
+                show_in_timeline=False,
+                additional_data=content,
+            ),
+            seq=context.next_seq() if seq is None else seq,
+        )
+
+    def _reflection_verifying_content(
+        self, *, context: ExecutionContext, attempt: int, max_attempts: int
+    ) -> dict[str, Any]:
+        content: dict[str, Any] = {
+            "reflection_verifying": True,
+            "reflection_attempt": attempt,
+            "reflection_max_attempts": max_attempts,
+        }
+        if context.conversation_id is not None:
+            content["conversation_id"] = context.conversation_id
+        return content
+
     def _validate_llm_config(self, llm_config: dict[str, Any]) -> None:
         """Validate required LLM configuration."""
         if "model" not in llm_config or "temperature" not in llm_config:
@@ -387,13 +899,12 @@ class Agent(PromptMixin, Executable):
         voice: str | None = None,
         style: str | None = None,
         verbosity: str | None = None,
-        system_prompt: str | None = None,
-        enable_planning: bool | None = None,
         enable_reflection: bool | None = None,
         max_reflection_attempts: int | None = None,
         max_turns: int | None = None,
         max_conversation_messages: int | None = None,
         keep_messages: int | None = None,
+        enable_metrics: bool = True,
         **config_overrides,
     ):
         """
@@ -410,20 +921,15 @@ class Agent(PromptMixin, Executable):
             icon: Optional icon for UI
             llm_service: LLM service for conversation
             llm_config: LLM configuration (model, temperature, max_tokens, etc.)
-            reasoning_effort: Default reasoning effort for this agent (none, low, medium, high, xhigh, max)
-            top_p: Nucleus sampling parameter (0.0 to 1.0)
-            frequency_penalty: Repetition penalty (-2.0 to 2.0)
-            presence_penalty: Topic diversity penalty (-2.0 to 2.0)
             voice: Default response voice for this agent
             style: Default response structure for this agent
             verbosity: Default response length/detail level for this agent
-            system_prompt: Custom system prompt
-            enable_planning: Enable planning capabilities
             enable_reflection: Enable reflection capabilities
             max_turns: Maximum conversation turns before stopping
             max_conversation_messages: Maximum total messages before pruning
             keep_messages: Recent-tail size kept after compaction (also used by
                 the reactive ContextWindowExceededError recovery path)
+            enable_metrics: Persist execution metrics for this agent.
             **config_overrides: Additional configuration overrides
         """
         # Get class-level config from decorator (if any)
@@ -437,8 +943,6 @@ class Agent(PromptMixin, Executable):
             "voice": voice,
             "style": style,
             "verbosity": verbosity,
-            "system_prompt": system_prompt,
-            "enable_planning": enable_planning,
             "enable_reflection": enable_reflection,
             "max_reflection_attempts": max_reflection_attempts,
             "max_turns": max_turns,
@@ -464,16 +968,15 @@ class Agent(PromptMixin, Executable):
         self.config = AgentConfig.merge(class_config, config, **kwargs_config)
 
         # Initialize Executable with resolved config values
-        resolved_label = self.config.label or getattr(self.__class__, "_agent_label", None)
         super().__init__(
             name=self.config.name,
             description=self.config.description,
-            label=resolved_label,
+            label=self.config.label,
             icon=self.config.icon,
+            enable_metrics=enable_metrics,
         )
 
-        self._tool_timeout = getattr(self, "_tool_timeout", DEFAULT_TOOL_TIMEOUT)
-        self._llm_timeout = getattr(self, "_llm_timeout", DEFAULT_LLM_TIMEOUT)
+        self._llm_timeout = DEFAULT_LLM_TIMEOUT
         self._llm_service = llm_service
         self._initialized = False
         # Prompt-config driven toggle for runtime datetime injection.
@@ -483,8 +986,18 @@ class Agent(PromptMixin, Executable):
         # tools (discriminated by ``entry.role == ExecutionType.SUB_AGENT``).
         # There is no parallel ``_sub_agents`` dict — ``sub_agents`` is a
         # property view projected over the tool manager.
-        self._capability_tool_names: set[str] = set()
         self._db_agent_id: str | None = None
+        self._tool_assignment_agent_id: str | None = None
+        self._tool_assignment_policy_fingerprints: dict[str, str] | None = None
+        # Exact active DB assignment names captured when this runtime was built.
+        # Registry cache hits compare this snapshot with the live DB before reuse.
+        self._active_tool_assignment_names: frozenset[str] = frozenset()
+        self._active_tool_policy_fingerprints: dict[str, str] | None = None
+        self._active_agent_updated_at: str | None = None
+        self._active_sub_agent_fingerprints: dict[str, str] | None = None
+        self._active_available_tool_names: frozenset[str] = frozenset()
+        self._integration_dependent_tool_names: frozenset[str] = frozenset()
+        self._active_available_sub_agent_ids: frozenset[str] = frozenset()
         self._sub_agent_ids: list[str] = []
         self._sub_agents_cache: OrderedDict[str, Agent] = OrderedDict()
         self._sub_agent_load_locks: dict[str, asyncio.Lock] = {}
@@ -511,11 +1024,10 @@ class Agent(PromptMixin, Executable):
         if not self._initialized:
             # Force construction of the ``tool_manager`` cached_property.
             _ = self.tool_manager
-            self._register_capability_tools()
             self._initialized = True
 
     def _agent_context_id(self) -> str | None:
-        return getattr(self, "_db_agent_id", None) or self.config.id
+        return self._db_agent_id or self.config.id
 
     def _bind_agent_context(self) -> None:
         set_agent_id(self._agent_context_id())
@@ -539,28 +1051,6 @@ class Agent(PromptMixin, Executable):
             set_agent_id(previous_agent_id)
             set_agent_name(previous_agent_name)
 
-    def _register_capability_tools(self) -> None:
-        """Register built-in capability tools when their flags are set.
-
-        Raises on registration failure: a tool registry that can't hand us the
-        capability tools, or a ``ToolManager`` that rejects them, points at a
-        programming or import-order bug — not a runtime condition the agent can
-        recover from. Fail loud so initialization surfaces the root cause.
-        """
-        enabled: set[str] = set()
-        if self.config.enable_reflection:
-            enabled.add("reflection")
-        capability_tools = tool_registry.get_capability_tools()
-
-        if not capability_tools:
-            import_internal_capability_modules()
-            capability_tools = tool_registry.get_capability_tools()
-
-        to_register = [tool for name, tool in capability_tools.items() if name in enabled]
-        self._register_tools(to_register)
-        self._capability_tool_names = {t.name for t in to_register}
-        self._register_agent_specific_tools()
-
     def _register_tools(self, tools: list[Tool]) -> int:
         """Register tools into the agent's ToolManager; returns count of newly registered tools."""
         tools_registered = 0
@@ -569,29 +1059,6 @@ class Agent(PromptMixin, Executable):
                 self.tool_manager.register_tool(tool)
                 tools_registered += 1
         return tools_registered
-
-    def _register_agent_specific_tools(self) -> None:
-        """Register agent-specific tools from the global registry.
-
-        Raises on registration failure for the same reason as
-        ``_register_capability_tools``.
-        """
-        agent_tools = [
-            tool
-            for tool in tool_registry.get_code_tools_for_agent(self.name)
-            if not tool_registry.is_capability_tool(tool.name)
-        ]
-        tools_registered = self._register_tools(agent_tools)
-        if tools_registered > 0:
-            logger.debug(f"Registered {tools_registered} tools for '{self.name}'")
-
-    def reload_tools_from_registry(self) -> int:
-        """Reload agent-specific tools from global registry. Returns count of new tools.
-
-        Raises on registration failure rather than returning ``0`` — callers
-        cannot otherwise distinguish "no new tools" from a failed reload.
-        """
-        return self._register_tools(tool_registry.get_code_tools_for_agent(self.name))
 
     @cached_property
     def tool_manager(self) -> ToolManager:
@@ -712,15 +1179,27 @@ class Agent(PromptMixin, Executable):
         return await list_artifacts(db=await get_database(), agent_id=self._db_agent_id)
 
     async def _resolve_allowed_artifact_types(self, request_context: RuntimeContext) -> frozenset[str] | None:
-        """Return artifact type names this agent may emit for the current request scope."""
+        """Return artifact type names this agent may hand-author in prose for the current request scope.
+
+        Non-LLM-authored types are excluded: they are produced by their owning
+        tool through ``force_streaming_artifact_types`` and must never be parsed
+        out of model-authored prose, which would let the model fabricate their
+        bodies.
+
+        This runs on every turn, so ``list_artifact_names`` caches per
+        ``(tenant, agent)``. The tenant comes from the same context var
+        ``get_database()`` routes on, so the cached names always belong to the
+        database they were read from; an unbound tenant reads uncached.
+        """
         if not self._db_agent_id:
             return None
-        artifacts = await list_artifacts(
+        artifact_names = await list_artifact_names(
             db=await get_database(),
+            tenant_id=get_current_tenant(),
             agent_id=self._db_agent_id,
             scope=request_context.artifacts,
         )
-        return frozenset(artifact.name for artifact in artifacts if artifact.is_available)
+        return frozenset(name for name in artifact_names if is_llm_authored_artifact_type(name))
 
     async def list_knowledge_bases(self) -> list[KnowledgeBase]:
         """KBs assigned to this agent via the agent_knowledge_bases junction."""
@@ -831,7 +1310,6 @@ class Agent(PromptMixin, Executable):
     def get_capabilities(self) -> dict[str, bool]:
         """Get agent capabilities."""
         return {
-            "planning": self.config.enable_planning,
             "reflection": self.config.enable_reflection,
         }
 
@@ -848,9 +1326,7 @@ class Agent(PromptMixin, Executable):
             if not selected_tools:
                 tools = []
             else:
-                unresolved = self.tool_manager.unresolved_tool_filter_entries(selected_tools)
-                if unresolved:
-                    raise ValueError(f"Unknown selected_tools entries for agent '{self.name}': {', '.join(unresolved)}")
+                self._validate_selected_tool_filter_entries(selected_tools)
                 tool_filter = list(selected_tools)
                 selected_tool_names = set(self.tool_manager.get_filtered_tools(tool_filter=tool_filter, format="names"))
                 if (
@@ -864,15 +1340,25 @@ class Agent(PromptMixin, Executable):
             tools = self.tool_definitions
         return self._filter_tool_definitions_for_runtime(tools, request_context=request_context)
 
+    def _validate_selected_tool_filter_entries(self, selected_tools: list[str] | None) -> None:
+        validated_selected_tools = validate_selected_tools(selected_tools)
+        if not validated_selected_tools:
+            return
+        unresolved = self.tool_manager.unresolved_tool_filter_entries(validated_selected_tools)
+        if unresolved:
+            raise ValueError(f"Unknown selected_tools entries for agent '{self.name}': {', '.join(unresolved)}")
+
     def _filter_tool_definitions_for_runtime(
         self,
         tools: list[dict[str, Any]],
         *,
         request_context: RuntimeContext | None,
     ) -> list[dict[str, Any]]:
-        if request_context is not None and request_context.goal_mode_active:
-            return tools
+        fixture_set = request_context.eval_fixture_set if request_context is not None else None
+        is_goal_mode = request_context is not None and request_context.goal_mode_active
+
         filtered: list[dict[str, Any]] = []
+        changed = False
         for definition in tools:
             function = definition.get("function") if isinstance(definition, dict) else None
             provider_name = function.get("name") if isinstance(function, dict) else None
@@ -881,9 +1367,21 @@ class Agent(PromptMixin, Executable):
                 continue
             tool_name = self.tool_manager.resolve_tool_name(provider_name)
             tool = self.tool_manager.get_tool(tool_name)
-            if getattr(tool, "runtime_visibility", "always") == TOOL_RUNTIME_VISIBILITY_GOAL_MODE:
+            if fixture_set is not None:
+                if tool is None:
+                    changed = True
+                    continue
+                if tool.role not in (ExecutionType.AGENT, ExecutionType.SUB_AGENT) and not is_fixture_tool_usable(
+                    tool_name, fixture_set=fixture_set
+                ):
+                    changed = True
+                    continue
+            if not is_goal_mode and getattr(tool, "runtime_visibility", "always") == TOOL_RUNTIME_VISIBILITY_GOAL_MODE:
+                changed = True
                 continue
             filtered.append(definition)
+        if not changed:
+            return tools
         return filtered
 
     def _tool_names_from_definitions(self, tools: list[dict[str, Any]] | None) -> set[str]:
@@ -895,10 +1393,17 @@ class Agent(PromptMixin, Executable):
                 names.add(self.tool_manager.resolve_tool_name(name))
         return names
 
-    def resolve_selected_tool_names(self, selected_tools: list[str] | None) -> set[str]:
+    def resolve_selected_tool_names(
+        self,
+        selected_tools: list[str] | None,
+        *,
+        request_context: RuntimeContext | None = None,
+    ) -> set[str]:
         """Resolve selected tool names/IDs to registered runtime tool names."""
         self._ensure_initialized()
-        return self._tool_names_from_definitions(self._resolve_selected_tool_definitions(selected_tools))
+        return self._tool_names_from_definitions(
+            self._resolve_selected_tool_definitions(selected_tools, request_context=request_context)
+        )
 
     def _tool_choice_for_llm_request(
         self,
@@ -959,6 +1464,7 @@ class Agent(PromptMixin, Executable):
         injection_invariants: RuntimeContextInvariants | None = None,
         allowed_artifact_types: frozenset[str] | None = None,
         resolved_tenant_model: ResolvedTenantModel | None = None,
+        context_usage_snapshot_tasks: list[asyncio.Task[Any]] | None = None,
     ) -> AsyncIterator[tuple[Event | None, ChatTurnPayload | None]]:
         """Chat with LLM and stream response.
 
@@ -979,134 +1485,199 @@ class Agent(PromptMixin, Executable):
         are attached, "none" otherwise). The forced final turn passes "none"
         while keeping tools attached so prior tool-call history remains valid.
         """
-        build_phase = TracePhase.start(context, "build_model_request", "Build model request")
-        yield build_phase.start_event(), None
-        try:
-            if params is None:
-                params = LLMCallOverrides()
-            if tools is None:
-                tools = self._resolve_selected_tool_definitions(selected_tools, request_context=request_context)
-            working_messages = list(messages)  # never mutate caller-provided history
+        if request_context is None:
+            request_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
+        if params is None:
+            params = LLMCallOverrides()
+        if tools is None:
+            tools = self._resolve_selected_tool_definitions(selected_tools, request_context=request_context)
+        working_messages = list(messages)  # never mutate caller-provided history
 
-            if system_messages is None:
-                system_messages = self._build_system_messages(request_context=request_context)
+        if system_messages is None:
+            system_messages = self._build_system_messages(request_context=request_context)
 
-            def _finalize_llm_messages(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
-                """Prepend system messages (when absent) and inject runtime context.
+        def _finalize_llm_messages(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            """Prepend system messages (when absent) and inject runtime context.
 
-                Injection is copy-on-write (see ``PromptMixin`` runtime context
-                injection), so the returned list is safe to use as request messages
-                without mutating ``history``.
-                """
-                finalized = list(history)
-                if system_messages and (
-                    not finalized
-                    or (
-                        finalized[0].get("role") not in (MessageRole.SYSTEM, "system")
-                        and getattr(finalized[0].get("role"), "value", None) != "system"
-                    )
-                ):
-                    finalized[0:0] = system_messages
-                return self._inject_runtime_context_into_messages(
-                    messages=finalized,
-                    request_context=request_context,
-                    invariants=injection_invariants,
+            Injection is copy-on-write (see ``PromptMixin`` runtime context
+            injection), so the returned list is safe to use as request messages
+            without mutating ``history``.
+            """
+            finalized = list(history)
+            if system_messages and (
+                not finalized
+                or (
+                    finalized[0].get("role") not in (MessageRole.SYSTEM, "system")
+                    and getattr(finalized[0].get("role"), "value", None) != "system"
                 )
-
-            working_messages = _finalize_llm_messages(working_messages)
-
-            llm_config = self.config.llm_config.copy()
-            if params.model is not None:
-                llm_config["model"] = normalize_supported_model_id(params.model, field_name="model override")
-            if params.temperature is not None:
-                llm_config["temperature"] = params.temperature
-            if params.max_tokens is not None:
-                llm_config["max_tokens"] = params.max_tokens
-            self._validate_llm_config(llm_config)
-            target_model = llm_config.get("model")
-            if not isinstance(target_model, str) or not target_model:
-                raise ValueError("Agent LLM config must include a non-empty model")
-            requested_model = target_model
-            effective_model = resolved_tenant_model.model if resolved_tenant_model is not None else requested_model
-
-            chain = response_chain or ResponseChainManager(
-                context=context,
-                provider=_resolve_provider(effective_model),
-                scope_key=self._scoped_agent_state_key(context),
+            ):
+                finalized[0:0] = system_messages
+            return self._inject_runtime_context_into_messages(
+                messages=finalized,
+                request_context=request_context,
+                invariants=injection_invariants,
             )
-            response_metadata: dict[str, Any] = chain.prepare_metadata()
 
-            # Interactive chat uses the configured chat service tier;
-            # background/capability calls use get_background_service_tier() instead.
-            from framework.llm.service_tier import get_chat_service_tier
+        working_messages = _finalize_llm_messages(working_messages)
 
-            create_response_kwargs = {
-                # ``_seq`` is internal bookkeeping for memory compaction; strip it
-                # so it never reaches the provider request.
-                "messages": strip_seq_keys(working_messages),
-                "model": requested_model,
-                "temperature": llm_config["temperature"],
-                "stream": True,
-                "tools": tools,
-                "tool_choice": self._tool_choice_for_llm_request(params.tool_choice, tools),
-                "context": context,
-                # Per-call override > agent llm_config > None (no cap param sent).
-                "max_tokens": llm_config.get("max_tokens"),
-                "top_p": params.top_p if params.top_p is not None else llm_config.get("top_p"),
-                "frequency_penalty": (
-                    params.frequency_penalty
-                    if params.frequency_penalty is not None
-                    else llm_config.get("frequency_penalty")
-                ),
-                "presence_penalty": (
-                    params.presence_penalty
-                    if params.presence_penalty is not None
-                    else llm_config.get("presence_penalty")
-                ),
-                "verbosity": params.verbosity if params.verbosity is not None else self.config.verbosity,
-                "reasoning_effort": (
-                    params.reasoning_effort
-                    if params.reasoning_effort is not None
-                    else llm_config.get("reasoning_effort")
-                ),
-                "reasoning_summary": params.reasoning_summary,
-                "response_metadata": response_metadata,
-                "tenant_id": get_tenant_id(),
-                "service_tier": get_chat_service_tier(),
-                "model_use_case": "sub_agent" if self.role == ExecutionType.SUB_AGENT or context.depth > 0 else "agent",
-                "allow_model_policy_fallback": params.model is None,
-                "_resolved_model": resolved_tenant_model,
-            }
-        except Exception as exc:
-            yield (
-                build_phase.end_event(
-                    context,
-                    success=False,
-                    error_type=type(exc).__name__,
-                    error_message=str(exc),
-                ),
-                None,
-            )
-            raise
-        yield (
-            build_phase.end_event(
-                context,
-                result={
-                    "message_count": len(create_response_kwargs["messages"]),
-                    "tool_count": len(tools or []),
-                    "model": target_model,
-                },
-            ),
-            None,
+        llm_config = self.config.llm_config.copy()
+        if params.model is not None:
+            llm_config["model"] = normalize_supported_model_id(params.model, field_name="model override")
+        if params.temperature is not None:
+            llm_config["temperature"] = params.temperature
+        if params.max_tokens is not None:
+            llm_config["max_tokens"] = params.max_tokens
+        self._validate_llm_config(llm_config)
+        target_model = llm_config.get("model")
+        if not isinstance(target_model, str) or not target_model:
+            raise ValueError("Agent LLM config must include a non-empty model")
+        requested_model = target_model
+        effective_model = resolved_tenant_model.model if resolved_tenant_model is not None else requested_model
+
+        chain = response_chain or ResponseChainManager(
+            context=context,
+            provider=_resolve_provider(effective_model),
+            scope_key=self._scoped_agent_state_key(context),
         )
+        response_metadata: dict[str, Any] = chain.prepare_metadata()
 
-        def _record_context_usage_attempt() -> None:
-            record_context_usage_snapshot(
-                context,
-                messages=create_response_kwargs["messages"],
-                tools=create_response_kwargs.get("tools"),
-                model=target_model,
+        # Interactive chat uses the configured chat service tier;
+        # background/capability calls use get_background_service_tier() instead.
+        from framework.llm.service_tier import get_chat_service_tier
+
+        # Reasoning-effort defaults key on execution position: a sub-agent
+        # powering the chat as its root gets root-agent defaults, only
+        # delegated executions get the sub-agent defaults.
+        execution_role = context.execution_role.value
+        create_response_kwargs = {
+            # ``_seq`` is internal bookkeeping for memory compaction; strip it
+            # so it never reaches the provider request.
+            "messages": strip_seq_keys(working_messages),
+            "model": requested_model,
+            "temperature": llm_config["temperature"],
+            "stream": True,
+            "tools": tools,
+            "tool_choice": self._tool_choice_for_llm_request(params.tool_choice, tools),
+            "context": context,
+            # Per-call override > agent llm_config > None (no cap param sent).
+            "max_tokens": llm_config.get("max_tokens"),
+            "top_p": params.top_p if params.top_p is not None else llm_config.get("top_p"),
+            "frequency_penalty": (
+                params.frequency_penalty
+                if params.frequency_penalty is not None
+                else llm_config.get("frequency_penalty")
+            ),
+            "presence_penalty": (
+                params.presence_penalty if params.presence_penalty is not None else llm_config.get("presence_penalty")
+            ),
+            "verbosity": params.verbosity if params.verbosity is not None else self.config.verbosity,
+            "reasoning_effort": (
+                params.reasoning_effort if params.reasoning_effort is not None else llm_config.get("reasoning_effort")
+            ),
+            "reasoning_summary": params.reasoning_summary,
+            "response_metadata": response_metadata,
+            "tenant_id": get_tenant_id(),
+            "service_tier": get_chat_service_tier(),
+            "execution_role": execution_role,
+            "allow_model_policy_fallback": params.model is None and params.response_format is None,
+            "_resolved_model": resolved_tenant_model,
+        }
+        if params.response_format is not None:
+            create_response_kwargs["response_format"] = params.response_format
+
+        async def _build_context_usage_snapshot(
+            *,
+            messages: list[dict[str, Any]],
+            tools: list[dict[str, Any]] | None,
+            model: str,
+        ) -> dict[str, Any] | None:
+            try:
+                return await asyncio.to_thread(
+                    build_context_usage_snapshot,
+                    messages=messages,
+                    tools=tools,
+                    model=model,
+                )
+            except Exception as exc:  # noqa: BLE001 - diagnostics must never block a response
+                logger.warning(
+                    f"Failed to build context usage snapshot for call_id={getattr(context, 'call_id', None)}: {exc}",
+                    event="agent.context_usage_snapshot_failed",
+                    data={"call_id": getattr(context, "call_id", None), "model": model},
+                )
+                return None
+
+        def _schedule_context_usage_snapshot() -> None:
+            task = fire_and_forget(
+                _build_context_usage_snapshot(
+                    messages=create_response_kwargs["messages"],
+                    tools=create_response_kwargs.get("tools"),
+                    model=target_model,
+                ),
+                description="context usage snapshot",
             )
+            if context_usage_snapshot_tasks is None:
+                task.add_done_callback(lambda completed: self._attach_context_usage_snapshot_task(context, completed))
+                return
+            context_usage_snapshot_tasks.append(task)
+
+        def _clear_response_metadata_for_reopen() -> None:
+            trace_diagnostics = response_metadata.get(_LLM_TRACE_DIAGNOSTICS_KEY)
+            diagnostic_channel = response_metadata.get(_TRACE_DIAGNOSTIC_CHANNEL_KEY)
+            response_metadata.clear()
+            if isinstance(trace_diagnostics, dict):
+                response_metadata[_LLM_TRACE_DIAGNOSTICS_KEY] = trace_diagnostics
+            if diagnostic_channel is not None:
+                response_metadata[_TRACE_DIAGNOSTIC_CHANNEL_KEY] = diagnostic_channel
+
+        async def _open_stream() -> Any:
+            nonlocal working_messages
+
+            stale_id_recovered = False
+            context_window_recovered = False
+            while True:
+                # Diagnostic count of provider stream-open attempts, including terminal failed reopens.
+                open_stream_result["attempts"] += 1
+                try:
+                    stream = await asyncio.wait_for(
+                        self.llm_service.create_response(**create_response_kwargs),
+                        timeout=self._llm_timeout,
+                    )
+                    _schedule_context_usage_snapshot()
+                    return stream
+                except InvalidPreviousResponseIdError as e:
+                    _schedule_context_usage_snapshot()
+                    if stale_id_recovered:
+                        raise
+                    stale_id_recovered = True
+                    open_stream_result["recovered_stale_response_id"] = True
+                    await chain.handle_stale_id_error(e)
+                    _clear_response_metadata_for_reopen()
+                except litellm.exceptions.ContextWindowExceededError:
+                    _schedule_context_usage_snapshot()
+                    if context_window_recovered:
+                        raise
+                    context_window_recovered = True
+                    open_stream_result["reactive_context_recovery"] = True
+                    # Reactive recovery: trim history aggressively (last
+                    # ``HISTORY_KEEP_MESSAGES`` + summary at the front), retry once,
+                    # let a second context-window failure bubble out as terminal.
+                    canonical_history_for_recovery = list(context.conversation_history or messages)
+                    recovered_history = await self.memory_manager.reactive_recovery(
+                        canonical_history_for_recovery,
+                        model=target_model,
+                        conversation_id=context.conversation_id,
+                        parent_call_id=context.call_id if context.parent_call_id else None,
+                        root_call_id=context.root_call_id,
+                    )
+                    working_messages = _finalize_llm_messages(recovered_history)
+                    # Retained messages keep their ``_seq`` (same dict objects);
+                    # the synthesized summary has none. Strip it at the LLM boundary.
+                    context.conversation_history = recovered_history
+                    create_response_kwargs["messages"] = strip_seq_keys(working_messages)
+                    _clear_response_metadata_for_reopen()
+                except Exception:
+                    _schedule_context_usage_snapshot()
+                    raise
 
         # ``create_response`` returns a stream that owns an LLM concurrency
         # slot, released only when the stream is ``aclose()``d
@@ -1117,130 +1688,211 @@ class Agent(PromptMixin, Executable):
         # ``aclosing`` guarantees the stream is closed exactly once on every
         # exit (``aclose`` is idempotent), making slot ownership symmetric
         # with the service-side guard.
-        open_stream_phase = TracePhase.start(context, _OPEN_MODEL_STREAM_DIAGNOSTIC, "Prepare/open model stream")
-        yield open_stream_phase.start_event(), None
-        open_stream_result = {"attempts": 1}
-        try:
-            _record_context_usage_attempt()
-            stream_generator = await asyncio.wait_for(
-                self.llm_service.create_response(**create_response_kwargs),
-                timeout=self._llm_timeout,
-            )
-        except InvalidPreviousResponseIdError as e:
-            open_stream_result["attempts"] = 2
-            open_stream_result["recovered_stale_response_id"] = True
-            await chain.handle_stale_id_error(e)
-            trace_diagnostics = response_metadata.get(_LLM_TRACE_DIAGNOSTICS_KEY)
-            response_metadata.clear()
-            if isinstance(trace_diagnostics, dict):
-                response_metadata[_LLM_TRACE_DIAGNOSTICS_KEY] = trace_diagnostics
-            _record_context_usage_attempt()
-            stream_generator = await asyncio.wait_for(
-                self.llm_service.create_response(**create_response_kwargs),
-                timeout=self._llm_timeout,
-            )
-        except litellm.exceptions.ContextWindowExceededError:
-            open_stream_result["attempts"] = 2
-            open_stream_result["reactive_context_recovery"] = True
-            # Reactive recovery: trim history aggressively (last
-            # ``HISTORY_KEEP_MESSAGES`` + summary at the front), retry once,
-            # let the second failure bubble out as a terminal error.
-            try:
-                canonical_history_for_recovery = list(context.conversation_history or messages)
-                recovered_history = await self.memory_manager.reactive_recovery(
-                    canonical_history_for_recovery,
-                    model=target_model,
-                    conversation_id=context.conversation_id,
-                    parent_call_id=context.call_id if context.parent_call_id else None,
-                    root_call_id=context.root_call_id,
-                )
-                working_messages = _finalize_llm_messages(recovered_history)
-                # Retained messages keep their ``_seq`` (same dict objects);
-                # the synthesized summary has none. Strip it at the LLM boundary.
-                context.conversation_history = recovered_history
-                create_response_kwargs["messages"] = strip_seq_keys(working_messages)
-                trace_diagnostics = response_metadata.get(_LLM_TRACE_DIAGNOSTICS_KEY)
-                response_metadata.clear()
-                if isinstance(trace_diagnostics, dict):
-                    response_metadata[_LLM_TRACE_DIAGNOSTICS_KEY] = trace_diagnostics
-                _record_context_usage_attempt()
-                stream_generator = await asyncio.wait_for(
-                    self.llm_service.create_response(**create_response_kwargs),
-                    timeout=self._llm_timeout,
-                )
-            except HistoryBudgetExceeded as exc:
-                yield (
-                    Event.error(
-                        call_id=context.call_id,
-                        error_message=(
-                            f"Context too large to recover: most recent message is "
-                            f"{exc.message_tokens} tokens, exceeds the model's per-message "
-                            f"budget of {exc.budget_tokens}. Try a smaller query, add a row "
-                            f"limit, or use a model with a larger context window."
-                        ),
-                        error_type="HistoryBudgetExceeded",
-                        parent_call_id=context.parent_call_id,
-                        root_call_id=context.root_call_id,
-                        metadata=context.metadata,
-                        seq=context.next_seq(),
-                    ),
-                    None,
-                )
-                raise
-        except Exception as exc:
-            for diagnostic_event in _trace_diagnostic_phase_events(
+        #
+        # ``prepare_model_stream`` covers only the work the agent does before
+        # handing the request to the provider. The provider call itself is
+        # replayed as ``open_provider_stream``, a sibling phase, so model
+        # latency is never filed under a row labelled "prepare".
+        prepare_stream_phase = TracePhase.start(context, _PREPARE_MODEL_STREAM_DIAGNOSTIC, "Prepare model stream")
+        yield prepare_stream_phase.start_event(), None
+        open_stream_result = {"attempts": 0}
+        # Debug / agent-lab streams deliver open-window diagnostics live so the
+        # provider-connect window is not silent. The default path keeps the inline
+        # await (those events are filtered at the SSE boundary anyway) and never
+        # registers a channel, so it pays no extra cost.
+        live_diagnostics_channel: DiagnosticPhaseChannel | None = None
+        if context.persist_trace_phases:
+            live_diagnostics_channel = DiagnosticPhaseChannel()
+            response_metadata[_TRACE_DIAGNOSTIC_CHANNEL_KEY] = live_diagnostics_channel
+
+        live_diagnostic_events_emitted = False
+        prepare_phase_completed = False
+
+        def _prepare_stream_phase_end(
+            *,
+            success: bool = True,
+            error_type: str | None = None,
+            error_message: str | None = None,
+            ended_at: datetime | None = None,
+        ) -> Event:
+            return prepare_stream_phase.end_event(
                 context,
-                parent_phase=open_stream_phase,
+                result={
+                    **open_stream_result,
+                    **_trace_diagnostic_fields(response_metadata, _PREPARE_MODEL_STREAM_DIAGNOSTIC),
+                },
+                success=success,
+                error_type=error_type,
+                error_message=error_message,
+                ended_at=ended_at or _provider_call_started_at(response_metadata),
+            )
+
+        def _stream_open_phase_events(
+            *,
+            success: bool = True,
+            error_type: str | None = None,
+            error_message: str | None = None,
+        ) -> list[Event]:
+            events = _trace_diagnostic_phase_events(
+                context,
+                parent_phase=prepare_stream_phase,
                 response_metadata=response_metadata,
-                section_name=_OPEN_MODEL_STREAM_DIAGNOSTIC,
-            ):
-                yield diagnostic_event, None
-            yield (
-                open_stream_phase.end_event(
+                section_name=_PREPARE_MODEL_STREAM_DIAGNOSTIC,
+            )
+            events.append(
+                _prepare_stream_phase_end(
+                    success=success,
+                    error_type=error_type,
+                    error_message=error_message,
+                )
+            )
+            events.extend(
+                _trace_diagnostic_phase_events(
                     context,
-                    result={
-                        **open_stream_result,
-                        **_trace_diagnostic_fields(response_metadata, _OPEN_MODEL_STREAM_DIAGNOSTIC),
-                    },
+                    parent_phase=None,
+                    response_metadata=response_metadata,
+                    section_name=_OPEN_PROVIDER_STREAM_DIAGNOSTIC,
+                )
+            )
+            return events
+
+        live_phases: dict[int, TracePhase] = {}
+        names_by_span_id: dict[int, str] = {}
+
+        def _live_diagnostic_events(
+            transition: str,
+            span: dict[str, Any],
+        ) -> tuple[list[Event], Event | None]:
+            nonlocal prepare_phase_completed
+            if transition == "start":
+                span_id = span.get("span_id")
+                name = span.get("name")
+                label = span.get("label")
+                started_at = _parse_trace_diagnostic_datetime(span.get("started_at"))
+                if (
+                    not isinstance(span_id, int)
+                    or isinstance(span_id, bool)
+                    or not isinstance(name, str)
+                    or not name
+                    or not isinstance(label, str)
+                    or not label
+                    or started_at is None
+                ):
+                    return [], None
+                names_by_span_id[span_id] = name
+                phase_events: list[Event] = []
+                if not prepare_phase_completed:
+                    phase_events = _trace_diagnostic_phase_events(
+                        context,
+                        parent_phase=prepare_stream_phase,
+                        response_metadata=response_metadata,
+                        section_name=_PREPARE_MODEL_STREAM_DIAGNOSTIC,
+                    )
+                    phase_events.append(_prepare_stream_phase_end(ended_at=started_at))
+                    prepare_phase_completed = True
+                phase = _build_diagnostic_detail_phase(
+                    context,
+                    parent_phase=None,
+                    span=span,
+                    names_by_span_id=names_by_span_id,
+                )
+                if phase is None:
+                    raise RuntimeError("live diagnostic span violated its producer contract")
+                live_phases[span_id] = phase
+                return phase_events, phase.start_event()
+
+            if transition != "finish":
+                raise ValueError(f"unknown live diagnostic transition: {transition}")
+            span_id = span.get("span_id")
+            if not isinstance(span_id, int) or isinstance(span_id, bool):
+                return [], None
+            phase = live_phases.pop(span_id, None)
+            if phase is None:
+                return [], None
+            return [], _diagnostic_detail_end_event(context, phase, span)
+
+        try:
+            if live_diagnostics_channel is not None:
+                open_task = asyncio.ensure_future(_open_stream())
+                try:
+                    async for transition, span in _stream_live_open_diagnostics(
+                        channel=live_diagnostics_channel,
+                        open_task=open_task,
+                    ):
+                        phase_events, diagnostic_event = _live_diagnostic_events(transition, span)
+                        for phase_event in phase_events:
+                            yield phase_event, None
+                        if diagnostic_event is not None:
+                            live_diagnostic_events_emitted = True
+                            yield diagnostic_event, None
+                except BaseException:
+                    await _discard_orphaned_open_stream(open_task)
+                    raise
+                stream_generator = open_task.result()
+            else:
+                stream_generator = await _open_stream()
+        except HistoryBudgetExceeded as exc:
+            if not live_diagnostic_events_emitted:
+                for phase_event in _stream_open_phase_events(
                     success=False,
                     error_type=type(exc).__name__,
                     error_message=str(exc),
+                ):
+                    yield phase_event, None
+            yield (
+                Event.error(
+                    call_id=context.call_id,
+                    error_message=(
+                        f"Context too large to recover: most recent message is "
+                        f"{exc.message_tokens} tokens, exceeds the model's per-message "
+                        f"budget of {exc.budget_tokens}. Try a smaller query, add a row "
+                        f"limit, or use a model with a larger context window."
+                    ),
+                    error_type="HistoryBudgetExceeded",
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
+                    metadata=context.metadata,
+                    seq=context.next_seq(),
                 ),
                 None,
             )
             raise
-        for diagnostic_event in _trace_diagnostic_phase_events(
-            context,
-            parent_phase=open_stream_phase,
-            response_metadata=response_metadata,
-            section_name=_OPEN_MODEL_STREAM_DIAGNOSTIC,
-        ):
-            yield diagnostic_event, None
-        yield (
-            open_stream_phase.end_event(
-                context,
-                result={
-                    **open_stream_result,
-                    **_trace_diagnostic_fields(response_metadata, _OPEN_MODEL_STREAM_DIAGNOSTIC),
-                },
-            ),
-            None,
-        )
-
-        model_stream_phase = TracePhase.start(context, _STREAM_MODEL_RESPONSE_DIAGNOSTIC, "Stream model response")
-        yield model_stream_phase.start_event(), None
+        except Exception as exc:
+            if not live_diagnostic_events_emitted:
+                for phase_event in _stream_open_phase_events(
+                    success=False,
+                    error_type=type(exc).__name__,
+                    error_message=str(exc),
+                ):
+                    yield phase_event, None
+            raise
+        try:
+            if not live_diagnostic_events_emitted:
+                for phase_event in _stream_open_phase_events():
+                    yield phase_event, None
+            model_stream_phase = TracePhase.start(context, _STREAM_MODEL_RESPONSE_DIAGNOSTIC, "Stream model response")
+            yield model_stream_phase.start_event(), None
+        except BaseException:
+            with contextlib.suppress(BaseException):
+                await stream_generator.aclose()
+            raise
+        stream_phase_started = time.perf_counter()
+        first_chunk_seconds: float | None = None
         async with contextlib.aclosing(stream_generator):
             content_buffer = ""  # raw LLM output (logging/debugging)
             processed_buffer = ""  # visible output after artifact marker extraction
             tool_calls_buffer = {}
+            emitted_tool_call_ids: set[str] = set()
             reasoning_content_buffer = ""
             agent_artifact_processing_seconds = 0.0
+            thinking_progress_emitted = False
             # Anthropic thinking blocks: replay verbatim next turn to keep
             # extended thinking enabled. LiteLLM streams them as text-deltas
             # then a signature-only delta — accumulate text, flush on signature
             # (mirrors LiteLLM's ChunkProcessor.get_combined_thinking_content).
             thinking_blocks_buffer: list[dict[str, Any]] = []
             pending_thinking_text: list[str] = []
+            finish_reason: str | None = None
 
             # Artifact middleware rewrites artifact XML in the stream into
             # structured markers; clients see markers, not raw XML.
@@ -1250,7 +1902,7 @@ class Agent(PromptMixin, Executable):
             # to that point) must still be reachable for reflection-reject
             # cleanup once the stream ends.
             artifact_middleware_ref: ArtifactMiddleware | None = None
-            if context.conversation_id:
+            if context.conversation_id and params.response_format is None:
                 msg_id_for_artifacts = artifact_creator_part_id(context.call_id)
                 artifact_middleware = ArtifactMiddleware(
                     context.conversation_id,
@@ -1309,7 +1961,38 @@ class Agent(PromptMixin, Executable):
                     if not getattr(chunk, "choices", None):
                         continue
                     choice = chunk.choices[0]
+                    choice_finish_reason = _finish_reason_value(getattr(choice, "finish_reason", None))
+                    if choice_finish_reason is not None:
+                        # finish_reason is terminal by provider contract; if an
+                        # adapter emits more than one non-null value, the later
+                        # chunk reflects the stream's newer terminal state.
+                        finish_reason = choice_finish_reason
                     delta = getattr(choice, "delta", None) or getattr(choice, "message", None) or SimpleNamespace()
+                    has_model_payload = _chunk_has_model_payload(chunk)
+                    if has_model_payload and first_chunk_seconds is None:
+                        first_chunk_seconds = _record_first_llm_chunk_latency(
+                            context,
+                            first_chunk_seconds=first_chunk_seconds,
+                            stream_phase_started=stream_phase_started,
+                        )
+                    if has_model_payload and not thinking_progress_emitted:
+                        yield (
+                            Event.delta(
+                                call_id=context.call_id,
+                                content=ToolProgress(phase="thinking", status="Thinking...").model_dump(),
+                                parent_call_id=context.parent_call_id,
+                                root_call_id=context.root_call_id,
+                                metadata=EventMetadata(
+                                    content_type=TOOL_PROGRESS_CONTENT_TYPE,
+                                    show_in_timeline=False,
+                                    show_in_panel=False,
+                                    additional_data={"live_output": True},
+                                ),
+                                seq=context.next_seq(),
+                            ),
+                            None,
+                        )
+                        thinking_progress_emitted = True
 
                     if getattr(delta, "content", None):
                         content_buffer += delta.content
@@ -1389,7 +2072,14 @@ class Agent(PromptMixin, Executable):
                         )
 
                     if getattr(delta, "tool_calls", None):
-                        self._process_tool_call_deltas(delta.tool_calls, tool_calls_buffer)
+                        updated_buffer_keys = self._process_tool_call_deltas(delta.tool_calls, tool_calls_buffer)
+                        for preparing_event in self._preparing_tool_call_events(
+                            context=context,
+                            tool_calls_buffer=tool_calls_buffer,
+                            buffer_keys=updated_buffer_keys,
+                            emitted_tool_call_ids=emitted_tool_call_ids,
+                        ):
+                            yield preparing_event, None
 
                     fold_thinking_delta(
                         getattr(delta, "thinking_blocks", None),
@@ -1447,6 +2137,9 @@ class Agent(PromptMixin, Executable):
                             "reasoning_characters": len(reasoning_content_buffer),
                             "tool_call_count": len(tool_calls_buffer),
                             "agent_artifact_processing_ms": int(agent_artifact_processing_seconds * 1000),
+                            "first_chunk_ms": (
+                                int(first_chunk_seconds * 1000) if first_chunk_seconds is not None else None
+                            ),
                         },
                         success=False,
                         error_type=type(stream_exc).__name__,
@@ -1495,8 +2188,26 @@ class Agent(PromptMixin, Executable):
                 )
 
             reasoning_summary = completed_summary or reasoning_content_buffer or None
+            chainable_response = bool(processed_buffer or tool_calls_list)
 
             stream_diagnostic_fields = _trace_diagnostic_fields(response_metadata, _STREAM_MODEL_RESPONSE_DIAGNOSTIC)
+            stream_diagnostics = None
+            if not chainable_response:
+                stream_diagnostics = {
+                    "prepare_model_stream": _trace_diagnostic_fields(
+                        response_metadata, _PREPARE_MODEL_STREAM_DIAGNOSTIC
+                    ),
+                    "open_provider_stream": _trace_diagnostic_fields(
+                        response_metadata, _OPEN_PROVIDER_STREAM_DIAGNOSTIC
+                    ),
+                    "stream_model_response": {
+                        **stream_diagnostic_fields,
+                        "content_characters": len(processed_buffer),
+                        "reasoning_characters": len(reasoning_summary or ""),
+                        "tool_call_count": len(tool_calls_list),
+                        "finish_reason": finish_reason,
+                    },
+                }
             for diagnostic_event in _trace_diagnostic_phase_events(
                 context,
                 parent_phase=model_stream_phase,
@@ -1513,6 +2224,9 @@ class Agent(PromptMixin, Executable):
                         "reasoning_characters": len(reasoning_summary or ""),
                         "tool_call_count": len(tool_calls_list),
                         "agent_artifact_processing_ms": int(agent_artifact_processing_seconds * 1000),
+                        "first_chunk_ms": (
+                            int(first_chunk_seconds * 1000) if first_chunk_seconds is not None else None
+                        ),
                     },
                 ),
                 None,
@@ -1520,7 +2234,6 @@ class Agent(PromptMixin, Executable):
 
             record_phase = TracePhase.start(context, "record_response_chain", "Record response chain")
             yield record_phase.start_event(), None
-            chainable_response = bool(processed_buffer or tool_calls_list)
             response_metadata_to_record = response_metadata if chainable_response else {}
             try:
                 await chain.record(response_metadata_to_record)
@@ -1560,9 +2273,11 @@ class Agent(PromptMixin, Executable):
                     reasoning_summary=reasoning_summary,
                     thinking_blocks=thinking_blocks_buffer or None,
                     reasoning_items=response_metadata.get("reasoning_items") or None,
+                    finish_reason=finish_reason,
                     streamed_artifact_ids=(
                         artifact_middleware_ref.streamed_artifact_ids if artifact_middleware_ref is not None else []
                     ),
+                    stream_diagnostics=stream_diagnostics,
                 ),
             )
 
@@ -1622,10 +2337,11 @@ class Agent(PromptMixin, Executable):
 
         return events, "".join(visible_fragments), artifact_markers
 
-    def _process_tool_call_deltas(self, tool_call_deltas, tool_calls_buffer: dict[str, dict]) -> None:
+    def _process_tool_call_deltas(self, tool_call_deltas, tool_calls_buffer: dict[str, dict]) -> list[str]:
         """Accumulate OpenAI-style streaming tool-call deltas into ``tool_calls_buffer``."""
         if not tool_call_deltas:
-            return
+            return []
+        updated_buffer_keys: list[str] = []
         for delta in tool_call_deltas:
             try:
                 # Some fragments omit the call id but still carry a stable
@@ -1649,6 +2365,8 @@ class Agent(PromptMixin, Executable):
                     buffer_key = f"id:{delta_id}"
                 else:
                     continue
+                if buffer_key not in updated_buffer_keys:
+                    updated_buffer_keys.append(buffer_key)
 
                 if buffer_key not in tool_calls_buffer:
                     tool_calls_buffer[buffer_key] = {
@@ -1677,6 +2395,73 @@ class Agent(PromptMixin, Executable):
             except (ValueError, TypeError, KeyError) as e:
                 logger.warning(f"Error processing tool call delta: {e}")
                 continue
+        return updated_buffer_keys
+
+    def _preparing_tool_call_events(
+        self,
+        *,
+        context: ExecutionContext,
+        tool_calls_buffer: dict[str, dict],
+        buffer_keys: list[str],
+        emitted_tool_call_ids: set[str],
+    ) -> list[Event]:
+        events: list[Event] = []
+        for buffer_key in buffer_keys:
+            tool_call = tool_calls_buffer.get(buffer_key)
+            if not isinstance(tool_call, dict):
+                continue
+            tool_call_id = tool_call.get("id")
+            function = tool_call.get("function") if isinstance(tool_call, dict) else None
+            function_name = function.get("name") if isinstance(function, dict) else None
+            if (
+                not isinstance(tool_call_id, str)
+                or not tool_call_id
+                or not isinstance(function_name, str)
+                or not function_name
+                or function_name != function_name.strip()
+                or tool_call_id in emitted_tool_call_ids
+            ):
+                continue
+
+            emitted_tool_call_ids.add(tool_call_id)
+            events.append(self._preparing_tool_call_event(context, tool_call_id=tool_call_id, tool_name=function_name))
+        return events
+
+    def _preparing_tool_call_event(self, context: ExecutionContext, *, tool_call_id: str, tool_name: str) -> Event:
+        try:
+            resolved_tool_name = self.tool_manager.resolve_tool_name(tool_name)
+            tool_obj = self.tool_manager.get_tool(resolved_tool_name)
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            logger.warning(
+                f"Failed to resolve display metadata for streamed tool call {tool_name!r}: {exc}",
+                event="agent.tool_call_preparing_metadata_failed",
+                data={"tool_name": tool_name},
+            )
+            resolved_tool_name = tool_name
+            tool_obj = None
+        display_metadata = tool_obj.get_display_metadata() if tool_obj is not None else {}
+        display_name = display_metadata.get("display_name") or resolved_tool_name
+
+        return Event.delta(
+            call_id=tool_call_id,
+            content=ToolProgress(phase="preparing", status="Preparing...").model_dump(),
+            parent_call_id=context.call_id,
+            root_call_id=context.root_call_id,
+            metadata=EventMetadata(
+                icon=display_metadata.get("icon"),
+                icon_color=display_metadata.get("icon_color"),
+                animation_type=display_metadata.get("animation_type"),
+                display_name=display_name,
+                description=display_metadata.get("description"),
+                content_type=TOOL_PROGRESS_CONTENT_TYPE,
+                show_prompt_to_user=display_metadata.get("show_prompt_to_user", False),
+                show_in_timeline=display_metadata.get("show_in_timeline", True),
+                show_in_panel=False,
+                source_type=display_metadata.get("source_type"),
+                additional_data={"live_output": True, "synthetic_progress": True},
+            ),
+            seq=context.next_seq(),
+        )
 
     async def _process_chat_turn(
         self,
@@ -1692,7 +2477,9 @@ class Agent(PromptMixin, Executable):
         allowed_artifact_types: frozenset[str] | None = None,
         resolved_tenant_model: ResolvedTenantModel | None = None,
         durable_stream: bool = True,
-    ) -> AsyncIterator[tuple[Event | None, ChatTurnResult | None]]:
+        pending_reflection: bool = False,
+        context_usage_snapshot_tasks: list[asyncio.Task[Any]] | None = None,
+    ) -> AsyncGenerator[tuple[Event | None, ChatTurnResult | None], None]:
         """Run one LLM chat turn and yield (event, None) for streaming deltas.
 
         The final yield is (None, ChatTurnResult) containing the accumulated
@@ -1706,8 +2493,16 @@ class Agent(PromptMixin, Executable):
         content_completed_at: datetime | None = None
         reasoning_started_at: datetime | None = None
         reasoning_completed_at: datetime | None = None
+        # ``text_output`` / ``reasoning_output`` are synthesized below, after the
+        # stream has closed, from timestamps recorded while the deltas arrived.
+        # These track which phase was actually open at each of those moments so
+        # the synthesized phases nest under the work that contained them (the
+        # model stream) instead of hanging flat off the agent call.
+        content_enclosing_phase = EnclosingTracePhase()
+        reasoning_enclosing_phase = EnclosingTracePhase()
         tool_calls: list[dict[str, Any]] = []
         turn_reasoning = ""
+        turn_finish_reason: str | None = None
         # Buffer for reasoning chunks streamed as ``content_type=="reasoning"``
         # events. Used as the fallback for ``turn_reasoning`` when the final
         # dict event omits ``reasoning_summary`` (some providers don't emit
@@ -1716,6 +2511,7 @@ class Agent(PromptMixin, Executable):
         turn_thinking_blocks: list[dict[str, Any]] | None = None
         turn_reasoning_items: dict[str, Any] | None = None
         turn_streamed_artifact_ids: list[str] = []
+        turn_stream_diagnostics: dict[str, Any] | None = None
         durable_text_part_id: str | None = None
         durable_finalized = False
         normal_chat_done = False
@@ -1739,7 +2535,12 @@ class Agent(PromptMixin, Executable):
             durable_write_task = None
             await task
 
-        async def _begin_assistant_message_state_durable(part_id: str) -> None:
+        async def _begin_assistant_message_state_durable(
+            part_id: str,
+            *,
+            content: str,
+            started_at: datetime | None,
+        ) -> None:
             # Mirror ``ExecutionService.begin_assistant_message_state`` but route
             # the INSERT through the outbox so a hard kill before the apply still
             # recovers the row. ``enqueue_outbox_and_apply`` commits the durable
@@ -1748,25 +2549,33 @@ class Agent(PromptMixin, Executable):
             # without that ordering a coalesced terminal checkpoint would find no
             # row and lose the full buffered content + failure metadata. The
             # streaming metadata/status match ``begin_assistant_message_state``.
-            await enqueue_outbox_and_apply(
-                HANDLER_RECORD_AGENT_TEXT_SEGMENT,
-                {
-                    "conversation_id": context.conversation_id,
-                    "call_id": context.call_id,
-                    "parent_call_id": None,
-                    "root_call_id": context.root_call_id,
-                    "content": content_buffer,
-                    "seq": content_segment_start_seq,
-                    "part_id": part_id,
-                    "status": "streaming",
-                    "extra_metadata": {
-                        "content_type": "text",
-                        "stream_state": "streaming",
-                        "partial": True,
+            outbox_started_at = time.perf_counter()
+            try:
+                await enqueue_outbox_and_apply(
+                    HANDLER_RECORD_AGENT_TEXT_SEGMENT,
+                    {
+                        "conversation_id": context.conversation_id,
+                        "call_id": context.call_id,
+                        "parent_call_id": None,
+                        "root_call_id": context.root_call_id,
+                        "content": content,
+                        "seq": content_segment_start_seq,
+                        "part_id": part_id,
+                        "status": "pending_reflection" if pending_reflection else "streaming",
+                        "extra_metadata": {
+                            "content_type": "text",
+                            "stream_state": "pending_reflection" if pending_reflection else "streaming",
+                            "partial": True,
+                        },
+                        "started_at": iso_or_none(started_at),
                     },
-                    "started_at": iso_or_none(content_started_at),
-                },
-            )
+                )
+            finally:
+                record_outbox_enqueue_duration_metric(
+                    context,
+                    handler_name=HANDLER_RECORD_AGENT_TEXT_SEGMENT,
+                    started_at=outbox_started_at,
+                )
 
         async def _checkpoint_durable_text(
             stream_state: str = "streaming",
@@ -1781,6 +2590,11 @@ class Agent(PromptMixin, Executable):
                 return
             if not content_buffer:
                 return
+            persisted_stream_state = (
+                "pending_reflection"
+                if pending_reflection and stream_state in {"streaming", "completed"}
+                else stream_state
+            )
             try:
                 created = False
                 checkpoint_at = time.monotonic()
@@ -1789,7 +2603,7 @@ class Agent(PromptMixin, Executable):
                     new_part_id = _segment_part_id(context, "stream_text", content_segment_start_seq)
                     durable_text_part_id = new_part_id
                     context.assistant_message_state_part_id = durable_text_part_id
-                    context.assistant_message_state = "streaming"
+                    context.assistant_message_state = "pending_reflection" if pending_reflection else "streaming"
                     if terminal_checkpoint:
                         begin_coro = ExecutionService.begin_assistant_message_state(
                             conversation_id=context.conversation_id,
@@ -1800,6 +2614,7 @@ class Agent(PromptMixin, Executable):
                             part_id=new_part_id,
                             content=content_buffer,
                             started_at=content_started_at,
+                            stream_state=persisted_stream_state,
                         )
                         await _run_durable_write(begin_coro, "streaming")
                     else:
@@ -1812,7 +2627,17 @@ class Agent(PromptMixin, Executable):
                         # the PK and is absorbed — exactly one row. Trailing
                         # deltas between checkpoints are not outboxed and are
                         # acceptable to lose on a crash.
-                        await _begin_assistant_message_state_durable(new_part_id)
+                        durable_write_task = fire_and_forget(
+                            _run_durable_write(
+                                _begin_assistant_message_state_durable(
+                                    new_part_id,
+                                    content=content_buffer,
+                                    started_at=content_started_at,
+                                ),
+                                "streaming",
+                            ),
+                            description="assistant message streaming begin",
+                        )
                     created = True
                     last_durable_checkpoint_at = checkpoint_at
                     last_durable_checkpoint_len = len(content_buffer)
@@ -1829,23 +2654,22 @@ class Agent(PromptMixin, Executable):
                 if should_checkpoint:
                     if terminal_checkpoint and durable_write_task is not None:
                         await _await_durable_write_task()
-                    elif not terminal_checkpoint:
-                        if durable_write_task is not None and durable_write_task.done():
-                            await _await_durable_write_task()
-                        if durable_write_task is not None:
+                    elif not terminal_checkpoint and durable_write_task is not None:
+                        if not durable_write_task.done():
                             return
+                        await _await_durable_write_task()
                     checkpoint_coro = ExecutionService.checkpoint_assistant_message_state(
                         part_id=durable_text_part_id,
                         content=content_buffer,
-                        stream_state=stream_state,
+                        stream_state=persisted_stream_state,
                         error_info=error_info,
                         completed_at=content_completed_at,
                     )
                     if terminal_checkpoint:
-                        await _run_durable_write(checkpoint_coro, stream_state)
+                        await _run_durable_write(checkpoint_coro, persisted_stream_state)
                     else:
                         durable_write_task = fire_and_forget(
-                            _run_durable_write(checkpoint_coro, stream_state),
+                            _run_durable_write(checkpoint_coro, persisted_stream_state),
                             description="assistant message streaming checkpoint",
                             on_error=lambda _exc: None,
                         )
@@ -1857,6 +2681,12 @@ class Agent(PromptMixin, Executable):
             except Exception:  # noqa: BLE001 — streaming checkpoints stay best-effort until the terminal flush
                 if terminal_checkpoint and raise_on_failure:
                     raise
+
+        system_messages = await self._refresh_user_memory_for_model_call(
+            request_context=request_context,
+            system_messages=system_messages,
+            response_chain=response_chain,
+        )
 
         try:
             async for event, payload in self.chat(
@@ -1871,6 +2701,7 @@ class Agent(PromptMixin, Executable):
                 injection_invariants=injection_invariants,
                 allowed_artifact_types=allowed_artifact_types,
                 resolved_tenant_model=resolved_tenant_model,
+                context_usage_snapshot_tasks=context_usage_snapshot_tasks,
             ):
                 if payload is not None:
                     saw_terminal_payload = True
@@ -1900,6 +2731,7 @@ class Agent(PromptMixin, Executable):
                                 synthetic_seq = context.next_seq()
                                 content_buffer = final_response
                                 content_completed_at = utc_now_aware()
+                                content_enclosing_phase.sample()
                                 await _checkpoint_durable_text()
                                 yield (
                                     Event.delta(
@@ -1922,11 +2754,17 @@ class Agent(PromptMixin, Executable):
                     turn_reasoning = payload.reasoning_summary or reasoning_buffer
                     turn_thinking_blocks = payload.thinking_blocks
                     turn_reasoning_items = payload.reasoning_items
+                    turn_finish_reason = payload.finish_reason
                     turn_streamed_artifact_ids = list(payload.streamed_artifact_ids)
+                    turn_stream_diagnostics = payload.stream_diagnostics
                     break
+                if event is None:
+                    raise LLMProtocolError("Chat stream item must include an event or terminal payload")
                 if type(event.seq) is int and context.seq_counter <= event.seq:
                     context.seq_counter = event.seq + 1
                 _dispatch_trace_phase_completion(context, event)
+                content_enclosing_phase.observe(event)
+                reasoning_enclosing_phase.observe(event)
                 if event.type == EventType.DELTA:
                     if isinstance(event.content, str):
                         if is_reasoning_content_type(getattr(event.metadata, "content_type", None)):
@@ -1937,6 +2775,7 @@ class Agent(PromptMixin, Executable):
                                 reasoning_started_at = event.timestamp
                             reasoning_completed_at = event.timestamp
                             reasoning_buffer += event.content
+                            reasoning_enclosing_phase.sample()
                             yield event, None
                             continue
                         if not content_buffer:
@@ -1944,6 +2783,7 @@ class Agent(PromptMixin, Executable):
                             content_started_at = event.timestamp
                         content_buffer += event.content
                         content_completed_at = event.timestamp
+                        content_enclosing_phase.sample()
                         await _checkpoint_durable_text()
                         yield event, None
                     elif isinstance(event.content, dict) and get_live_stream_content_type(event.content):
@@ -2025,6 +2865,7 @@ class Agent(PromptMixin, Executable):
             ended_at=reasoning_completed_at,
             start_seq=reasoning_segment_start_seq,
             result={"characters": len(turn_reasoning or reasoning_buffer)},
+            parent_call_id=reasoning_enclosing_phase.call_id,
         ):
             await _persist_trace_phase_completion_safe(context, phase_event)
             yield phase_event, None
@@ -2037,6 +2878,13 @@ class Agent(PromptMixin, Executable):
             ended_at=content_completed_at,
             start_seq=content_segment_start_seq,
             result={"characters": len(content_buffer)},
+            # Mark this turn's text terminus so ``Executable.run`` closes the
+            # current result-text segment and joins the next turn's answer with a
+            # blank line instead of fusing it into this turn's trailing narration.
+            # The marker names the executable that owns the segment, because the
+            # phase itself nests under the model stream rather than the call.
+            end_additional_data={RESULT_SEGMENT_BOUNDARY_KEY: context.call_id},
+            parent_call_id=content_enclosing_phase.call_id,
         ):
             await _persist_trace_phase_completion_safe(context, phase_event)
             yield phase_event, None
@@ -2049,6 +2897,7 @@ class Agent(PromptMixin, Executable):
                 reasoning=turn_reasoning,
                 content_start_seq=content_segment_start_seq,
                 reasoning_start_seq=reasoning_segment_start_seq,
+                finish_reason=turn_finish_reason,
                 content_started_at=content_started_at,
                 content_completed_at=content_completed_at,
                 reasoning_started_at=reasoning_started_at,
@@ -2057,6 +2906,7 @@ class Agent(PromptMixin, Executable):
                 thinking_blocks=turn_thinking_blocks,
                 reasoning_items=turn_reasoning_items,
                 streamed_artifact_ids=turn_streamed_artifact_ids,
+                stream_diagnostics=turn_stream_diagnostics,
             ),
         )
 
@@ -2071,11 +2921,11 @@ class Agent(PromptMixin, Executable):
         top_p: float | None = None,
         frequency_penalty: float | None = None,
         presence_penalty: float | None = None,
+        response_format: dict[str, Any] | None = None,
         verbosity: str | None = None,
         reasoning_effort: str | None = None,
         reasoning_summary: str | None = None,
         tool_choice: str | dict[str, Any] | None = None,
-        enable_planning: bool | None = None,
         enable_reflection: bool | None = None,
         selected_tools: list[str] | None = None,
         mcp_use_user_credential: bool = False,
@@ -2084,8 +2934,13 @@ class Agent(PromptMixin, Executable):
         preloaded_last_response: tuple[str, str] | None = None,
         last_response_prechecked: bool = False,
         allow_background_cold_start_summary: bool = False,
+        user_turn_started_at: datetime | None = None,
         skip_initial_pending_injection_check: bool = False,
         is_blocking_sub_agent: bool = False,
+        guardrail_execution_plan: GuardrailExecutionPlan | None = None,
+        prompt_background_job_scheduled: bool = False,
+        guardrail_run_id: str | None = None,
+        guardrail_user_prompt: str | None = None,
         **kwargs,  # noqa: ARG002
     ) -> AsyncIterator[Event]:
         """Main agent orchestration: thin wrapper that wires together the
@@ -2127,6 +2982,8 @@ class Agent(PromptMixin, Executable):
             )
             return
 
+        self._validate_selected_tool_filter_entries(selected_tools)
+
         try:
             run_state = await self._prepare_run(
                 input=input,
@@ -2139,11 +2996,11 @@ class Agent(PromptMixin, Executable):
                 top_p=top_p,
                 frequency_penalty=frequency_penalty,
                 presence_penalty=presence_penalty,
+                response_format=response_format,
                 verbosity=verbosity,
                 reasoning_effort=reasoning_effort,
                 reasoning_summary=reasoning_summary,
                 tool_choice=tool_choice,
-                enable_planning=enable_planning,
                 enable_reflection=enable_reflection,
                 selected_tools=selected_tools,
                 mcp_use_user_credential=mcp_use_user_credential,
@@ -2152,10 +3009,29 @@ class Agent(PromptMixin, Executable):
                 preloaded_last_response=preloaded_last_response,
                 last_response_prechecked=last_response_prechecked,
                 allow_background_cold_start_summary=allow_background_cold_start_summary,
+                user_turn_started_at=user_turn_started_at,
                 skip_initial_pending_injection_check=skip_initial_pending_injection_check,
                 is_blocking_sub_agent=is_blocking_sub_agent,
+                guardrail_execution_plan=guardrail_execution_plan,
+                prompt_background_job_scheduled=prompt_background_job_scheduled,
+                guardrail_run_id=guardrail_run_id,
+                guardrail_user_prompt=guardrail_user_prompt,
             )
+        except _PromptGuardrailError as exc:
+            yield Event.error(
+                call_id=context.call_id,
+                error_message=str(exc),
+                error_type=exc.error_type,
+                parent_call_id=context.parent_call_id,
+                root_call_id=context.root_call_id,
+                seq=context.next_seq(),
+                metadata=context.metadata,
+            )
+            return
         except HistoryBudgetExceeded as exc:
+            for trace_event in trace_phase_events_from_exception(exc):
+                _dispatch_trace_phase_completion(context, trace_event)
+                yield trace_event
             # Turn-start compaction enforces the per-call token ceiling and can
             # raise here, before any turn loop runs. Emit the same in-stream
             # error event the mid-turn tool-executor path emits so the client
@@ -2170,65 +3046,148 @@ class Agent(PromptMixin, Executable):
                 metadata=context.metadata,
             )
             raise
+        except Exception as exc:
+            for trace_event in trace_phase_events_from_exception(exc):
+                _dispatch_trace_phase_completion(context, trace_event)
+                yield trace_event
+            raise
 
         for trace_event in run_state.trace_events:
             _dispatch_trace_phase_completion(context, trace_event)
             yield trace_event
 
-        teardown_trace_events: list[Event] = []
         try:
             if run_state.turn_budget.enabled and not run_state.turn_state.completed:
                 async for event in self._run_turn_loop(context=context, run_state=run_state):
                     yield event
         finally:
-            # Final metrics persistence is a best-effort DB write; awaiting
-            # it here would gate the async generator's completion (and thus
-            # the SSE connection close / worker release) on a DB round-trip
-            # the user is no longer waiting on. Fire-and-forget it so the
-            # generator finishes the moment the last content event is
-            # yielded. The module-level drain in the shutdown lifespan
-            # awaits this task so a rolling deploy doesn't lose the row.
-            # The LLMObs span close stays synchronous — it's a local
-            # in-process annotation/close with no I/O and must run on
-            # every exit (success, exception, generator close) so the
-            # trace tree is consistent.
+            # The metrics row cannot be written here: the terminal outcome
+            # (cancelled, failed, the error that ended the run) is only known
+            # to ``Executable.run``, one frame out. Writing here anyway is what
+            # produced two rows per failed call — this one, plus run()'s own
+            # insert carrying the error. So publish a finalizer instead and let
+            # run() invoke it exactly once from its ``finally``.
+            #
+            # run() fires it in the background: awaiting the DB round-trip
+            # would gate the async generator's completion (and thus the SSE
+            # connection close / worker release) on work the user is no longer
+            # waiting on. The module-level drain in the shutdown lifespan awaits
+            # that task so a rolling deploy doesn't lose the row.
+            #
+            # The LLMObs span close stays synchronous — it's a local in-process
+            # annotation/close with no I/O and must run on every exit (success,
+            # exception, generator close) so the trace tree is consistent.
             final_duration_seconds = time.perf_counter() - run_state.execution_start
             context.add_custom_metric(
                 "turn_budget",
                 {
                     **run_state.turn_budget.to_audit_dict(turn=run_state.turn_state.turn),
                     "empty_response_retries": run_state.turn_state.empty_response_retries,
+                    "turn_stream_retries": run_state.turn_state.turn_stream_retries,
+                    "total_turn_stream_retries": run_state.turn_state.total_turn_stream_retries,
                 },
             )
-            fire_and_forget(
-                self._log_final_metrics(
-                    context=context,
-                    run_state=run_state,
-                    duration_seconds=final_duration_seconds,
-                ),
-                description="agent final execution metrics",
+            context.finalize_execution_metrics = functools.partial(
+                self._log_final_metrics,
+                context=context,
+                run_state=run_state,
+                duration_seconds=final_duration_seconds,
             )
-            if run_state.llmobs_handle is not None:
-                close_obs_phase = TracePhase.start(
-                    context,
-                    "close_agent_observability",
-                    "Close agent observability",
-                    input_data={"completed": run_state.turn_state.completed},
+            self._close_llmobs_span(context=context, run_state=run_state)
+
+    async def _resolve_and_enforce_prompt_guardrails(
+        self,
+        *,
+        content: str,
+        user_prompt: str | None = None,
+        context: ExecutionContext,
+        execution_plan: GuardrailExecutionPlan | None,
+        prompt_background_job_scheduled: bool,
+        run_id: str | None,
+        is_first_message: bool,
+    ) -> GuardrailExecutionPlan:
+        plan = execution_plan or await resolve_guardrail_execution_plan(
+            self._db_agent_id,
+            is_first_message=is_first_message,
+        )
+        prompt_blocking_groups = _group_prompt_guardrails_by_input(
+            plan.prompt_blocking,
+            agent_input=content,
+            user_prompt=user_prompt,
+            is_delegated=context.parent_call_id is not None,
+        )
+        prompt_blocking = tuple(
+            guardrail for _evaluation_content, guardrails in prompt_blocking_groups for guardrail in guardrails
+        )
+        if prompt_blocking:
+            try:
+                evaluations = await asyncio.gather(
+                    *(
+                        evaluate_guardrails(
+                            evaluation_content,
+                            guardrails,
+                            stage="prompt",
+                            tenant=get_tenant_id(),
+                            conversation_id=context.conversation_id or context.call_id,
+                            root_call_id=context.root_call_id or context.call_id,
+                        )
+                        for evaluation_content, guardrails in prompt_blocking_groups
+                    )
                 )
-                self._close_llmobs_span(context=context, run_state=run_state)
-                teardown_trace_events.extend(
-                    [
-                        close_obs_phase.start_event(),
-                        await _complete_trace_phase(
-                            context,
-                            close_obs_phase,
-                            result={"turns": run_state.turn_state.turn},
-                        ),
-                    ]
+            except Exception as exc:  # noqa: BLE001 - blocking enforcement fails closed
+                logger.exception("Blocking prompt guardrail evaluation failed")
+                context.add_custom_metric(
+                    "prompt_blocking_guardrails",
+                    {
+                        "status": "failed_closed",
+                        "guardrail_ids": [item.slug for item in prompt_blocking],
+                    },
+                )
+                raise _PromptGuardrailError(
+                    "PromptGuardrailEvaluationError",
+                    "The prompt could not be checked against its assigned guardrails.",
+                ) from exc
+            failed = [evaluation for evaluation in evaluations if not evaluation.passed]
+            blocked = failed[0] if failed else None
+            allowed_state = next((evaluation.state for evaluation in evaluations if evaluation.state != 0), 0)
+            context.add_custom_metric(
+                "prompt_blocking_guardrails",
+                {
+                    "status": "blocked" if blocked is not None else "allowed",
+                    "state": blocked.state if blocked is not None else allowed_state,
+                    "guardrail_ids": [item.slug for item in prompt_blocking],
+                    "triggered_guardrail_ids": [
+                        guardrail_id for evaluation in failed for guardrail_id in evaluation.triggered_guardrail_ids
+                    ],
+                },
+            )
+            if blocked is not None:
+                raise _PromptGuardrailError(
+                    "PromptGuardrailBlockedError",
+                    blocked.replacement_message or "The prompt was blocked by a guardrail.",
                 )
 
-        for trace_event in teardown_trace_events:
-            yield trace_event
+        # Persisted chat schedules the cancel/replace job before dispatch. Other
+        # agent surfaces evaluate the same background rules as audit metadata.
+        if not prompt_background_job_scheduled:
+            background_groups = _group_prompt_guardrails_by_input(
+                plan.prompt_background,
+                agent_input=content,
+                user_prompt=user_prompt,
+                is_delegated=context.parent_call_id is not None,
+            )
+            for background_content, guardrails in background_groups:
+                fire_and_forget(
+                    self._evaluate_background_guardrails(
+                        content=background_content,
+                        guardrails=guardrails,
+                        stage="prompt",
+                        context=context,
+                        run_id=run_id,
+                    ),
+                    description=f"prompt-guardrails:{context.call_id}",
+                )
+        return plan
 
     async def _prepare_run(
         self,
@@ -2243,11 +3202,11 @@ class Agent(PromptMixin, Executable):
         top_p: float | None,
         frequency_penalty: float | None,
         presence_penalty: float | None,
+        response_format: dict[str, Any] | None,
         verbosity: str | None,
         reasoning_effort: str | None,
         reasoning_summary: str | None,
         tool_choice: str | dict[str, Any] | None = None,
-        enable_planning: bool | None,
         enable_reflection: bool | None,
         selected_tools: list[str] | None,
         mcp_use_user_credential: bool,
@@ -2256,31 +3215,41 @@ class Agent(PromptMixin, Executable):
         preloaded_last_response: tuple[str, str] | None,
         last_response_prechecked: bool,
         allow_background_cold_start_summary: bool,
+        user_turn_started_at: datetime | None = None,
         skip_initial_pending_injection_check: bool = False,
         is_blocking_sub_agent: bool = False,
+        guardrail_execution_plan: GuardrailExecutionPlan | None = None,
+        prompt_background_job_scheduled: bool = False,
+        guardrail_run_id: str | None = None,
+        guardrail_user_prompt: str | None = None,
     ) -> _RunState:
         """Assemble request context, history, ResponseChain, memory, and
         per-_do() caches into a single ``_RunState`` value.
 
-        Side effects: appends the user message to
-        ``context.conversation_history``, runs ``response_chain.load`` and
-        memory management in parallel, opens the per-_do() LLMObs span.
-        Pure data prep otherwise — no events emitted.
+        Enforces blocking prompt guardrails before the current prompt reaches
+        memory management or the agent model, then appends the user message,
+        loads the response chain, manages memory, and opens the LLMObs span.
+        No events are emitted here.
         """
         trace_recorder = TracePhaseRecorder(context)
+        if request_context is None:
+            request_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
+
         request_context_result: dict[str, Any] = {}
         with trace_recorder.capture(
             "prepare_request_context",
             "Prepare request context",
             result=request_context_result,
         ):
+            cached_tools = self._resolve_selected_tool_definitions(selected_tools, request_context=request_context)
+            allowed_tool_names = self._tool_names_from_definitions(cached_tools)
+            set_tools(allowed_tool_names)
             request_context = await self._prepare_request_context(request_context, context)
             request_context_result["context_blocks_injected"] = request_context.context_blocks_injected
-        injected = request_context.context_blocks_injected
-        if injected:
-            context.add_custom_metric("context_blocks_injected", injected)
-        if request_context.preparation_timings_ms:
-            context.add_custom_metric("chat_preparation_timings_ms", request_context.preparation_timings_ms)
+            cached_tools = self._resolve_selected_tool_definitions(selected_tools, request_context=request_context)
+            allowed_tool_names = self._tool_names_from_definitions(cached_tools)
+            set_tools(allowed_tool_names)
+        _record_request_context_custom_metrics(context, request_context)
 
         # Root-only DB rebuild; ToolExecutor supplies sub-agent scoped history.
         # Each rebuilt message carries its source part seq under ``_seq``.
@@ -2309,12 +3278,36 @@ class Agent(PromptMixin, Executable):
                 )
                 raise RuntimeError(f"Failed to rebuild LLM history for conversation '{context.conversation_id}'") from e
 
+        user_turn_count = sum(
+            1
+            for message in context.conversation_history
+            if message.get("role") in (MessageRole.USER, MessageRole.USER.value)
+            and not message.get(INJECTED_CONTINUATION_KEY)
+        )
+        guardrail_execution_plan = await self._resolve_and_enforce_prompt_guardrails(
+            content=input,
+            user_prompt=guardrail_user_prompt,
+            context=context,
+            execution_plan=guardrail_execution_plan,
+            prompt_background_job_scheduled=prompt_background_job_scheduled,
+            run_id=guardrail_run_id,
+            is_first_message=user_turn_count == 0,
+        )
+
         normalized_model = (
             normalize_supported_model_id(model, field_name="model override") if model is not None else None
         )
         current_model = normalized_model or self.config.llm_config.get("model")
         if not isinstance(current_model, str) or not current_model:
             raise ValueError(f"Agent '{self.name}' missing required 'model' in llm_config")
+        configured_response_format = self.config.llm_config.get("response_format")
+        effective_response_format = response_format if response_format is not None else configured_response_format
+        validated_response_format = (
+            validate_response_format(effective_response_format) if effective_response_format is not None else None
+        )
+        requires_json_schema = (
+            validated_response_format is not None and validated_response_format["type"] == "json_schema"
+        )
         # An explicit ``max_turns=0`` from the caller must reach ``_RunState``
         # unchanged — ``or self.config.max_turns`` would silently swap it for
         # the config default.
@@ -2335,7 +3328,8 @@ class Agent(PromptMixin, Executable):
                 resolved_tenant_model = await resolve_tenant_model(
                     get_tenant_id(),
                     current_model,
-                    allow_fallback=normalized_model is None,
+                    allow_fallback=normalized_model is None and validated_response_format is None,
+                    require_json_schema=requires_json_schema,
                 )
                 model_policy_result["requested_model"] = current_model
                 model_policy_result["effective_model"] = resolved_tenant_model.model
@@ -2374,10 +3368,22 @@ class Agent(PromptMixin, Executable):
         # last-message role: a trailing user-role replay (e.g. artifact
         # system_event) would silently suppress the real user input. The fresh
         # user turn has no DB part seq yet, so it carries no ``_seq``.
-        context.conversation_history.append({"role": MessageRole.USER, "content": input})
+        user_message: dict[str, Any] = {"role": MessageRole.USER, "content": input}
+        if user_turn_started_at is not None:
+            user_message[USER_TURN_STARTED_AT_KEY] = user_turn_started_at
+        context.conversation_history.append(user_message)
 
         is_sub_agent_call = bool(context.parent_call_id)
         checkpoint_scope_key = scoped_state_key if is_sub_agent_call else None
+
+        # Shrink stale hydrated tool payloads before the turn-start tail fit,
+        # matching the mid-turn path in ``ToolExecutor.execute``. This is
+        # idempotent, so a later mid-turn pass safely skips already-stubbed
+        # results.
+        evict_stale_tool_results(
+            context.conversation_history,
+            conversation_id=context.conversation_id,
+        )
 
         async def _manage_memory(*, trace_parent_call_id: str | None = None):
             if resolved_max_turns <= 0:
@@ -2435,61 +3441,34 @@ class Agent(PromptMixin, Executable):
                 managed_memory_result["message_count"] = len(managed_history)
                 return managed_history
 
-        load_task = asyncio.ensure_future(_load_response_chain())
-        memory_task = asyncio.ensure_future(_manage_memory_with_trace())
-        try:
-            memory_result: dict[str, Any] = {}
-            with trace_recorder.capture(
-                "load_memory_and_response_chain",
-                "Load memory and response chain",
-                result=memory_result,
-            ):
+        memory_result: dict[str, Any] = {}
+        # Both tasks are created inside the enclosing phase so each copies a
+        # context that already has it on the open-phase stack — that is what
+        # makes their phases record as its children rather than its peers.
+        with trace_recorder.capture(
+            "load_memory_and_response_chain",
+            "Load memory and response chain",
+            result=memory_result,
+        ):
+            load_task = asyncio.ensure_future(_load_response_chain())
+            memory_task = asyncio.ensure_future(_manage_memory_with_trace())
+            try:
                 _, context.conversation_history = await asyncio.gather(load_task, memory_task)
                 memory_result["message_count"] = len(context.conversation_history)
-        except BaseException:
-            for task in (load_task, memory_task):
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(load_task, memory_task, return_exceptions=True)
-            raise
-        # Each retained message keeps its source part seq on the dict (``_seq``),
-        # so compaction-driven pruning carries seq coverage without a parallel map.
-        evict_stale_tool_results(
-            context.conversation_history,
-            conversation_id=context.conversation_id,
-        )
+            except BaseException:
+                for task in (load_task, memory_task):
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(load_task, memory_task, return_exceptions=True)
+                raise
 
         max_reflection_attempts = self.config.max_reflection_attempts
-        effective_capabilities = {
-            "planning": (enable_planning if enable_planning is not None else self.config.enable_planning),
-            "reflection": (enable_reflection if enable_reflection is not None else self.config.enable_reflection),
-        }
+        effective_reflection = enable_reflection if enable_reflection is not None else self.config.enable_reflection
 
         prompt_result: dict[str, Any] = {}
         with trace_recorder.capture("build_prompt_and_tools", "Build prompt and tools", result=prompt_result):
-            # System messages and tools are stable across turns; cache once.
-            selected_tools_result: dict[str, Any] = {
-                "selected_tool_filter_count": len(selected_tools or []),
-            }
-            with trace_recorder.capture(
-                "resolve_selected_tools",
-                "Resolve selected tools",
-                result=selected_tools_result,
-            ):
-                cached_tools = self._resolve_selected_tool_definitions(selected_tools, request_context=request_context)
-                allowed_tool_names = self._tool_names_from_definitions(cached_tools)
-                selected_tools_result["tool_count"] = len(cached_tools)
-
-            # ``enable_planning`` is instruction-only: the planning tool is a normal
-            # decorator-targeted tool. When enabled — and only when the LLM actually
-            # has the plan lifecycle pair available for this run — bias the model
-            # toward it with a per-turn system reminder. It rides on the user message
-            # (after the prompt cache breakpoints, see
-            # ``_inject_runtime_context_into_messages``), so it honors the
-            # per-request toggle without invalidating the cached system/tools prefix.
-            if effective_capabilities["planning"] and PLAN_LIFECYCLE_TOOL_NAMES.issubset(allowed_tool_names):
-                request_context.add_user_prompt_blocks(reminders=[PLANNING_DIRECTIVE])
-
+            # Build the baseline system messages once. The live user-memory
+            # suffix is refreshed immediately before each model call.
             system_messages_result: dict[str, Any] = {}
             with trace_recorder.capture(
                 "build_system_messages",
@@ -2499,10 +3478,9 @@ class Agent(PromptMixin, Executable):
                 cached_system_messages = self._build_system_messages(request_context=request_context)
                 system_messages_result["system_message_count"] = len(cached_system_messages)
 
-            # The runtime-context prefixes/reminders/non-datetime blocks derive
-            # purely from request_context, which is fixed for the whole run;
-            # resolved once here so each turn only re-derives the cheap per-turn
-            # pieces (datetime block + latest-user target).
+            # Runtime context derives from request_context plus one datetime
+            # snapshot. Both are fixed for the whole run and resolved once here;
+            # each turn only re-derives the latest-user injection target.
             # See _inject_runtime_context_into_messages.
             invariant_result: dict[str, Any] = {}
             with trace_recorder.capture(
@@ -2512,6 +3490,10 @@ class Agent(PromptMixin, Executable):
             ):
                 injection_invariants = self._resolve_runtime_context_invariants(request_context)
                 invariant_result["context_block_count"] = len(injection_invariants.context_blocks_without_datetime)
+                invariant_result["persisted_context_block_count"] = len(injection_invariants.persisted_context_blocks)
+                invariant_result["request_scoped_context_block_count"] = len(
+                    injection_invariants.request_scoped_context_blocks
+                )
                 invariant_result["reminder_count"] = len(injection_invariants.reminders)
                 invariant_result["prefix_count"] = len(injection_invariants.prefixes)
                 invariant_result["includes_datetime"] = injection_invariants.should_include_datetime
@@ -2534,7 +3516,14 @@ class Agent(PromptMixin, Executable):
             tool_manager=self.tool_manager,
             memory_manager=self.memory_manager,
             agent_name=self.name,
-            agent_id=self._db_agent_id,
+            agent_id=self._tool_assignment_agent_id or self._db_agent_id,
+            sub_agent_parent_id=self._db_agent_id,
+            expected_tool_fingerprints=(
+                self._tool_assignment_policy_fingerprints
+                if self._tool_assignment_policy_fingerprints is not None
+                else self._active_tool_policy_fingerprints
+            ),
+            expected_sub_agent_fingerprints=self._active_sub_agent_fingerprints,
             agent_state_scope_key=scoped_state_key,
             allowed_tool_names=allowed_tool_names,
         )
@@ -2550,21 +3539,21 @@ class Agent(PromptMixin, Executable):
             reasoning_effort=reasoning_effort,
             reasoning_summary=reasoning_summary,
             tool_choice=tool_choice,
+            response_format=validated_response_format,
         )
 
-        with trace_recorder.capture("start_agent_observability", "Start agent observability"):
-            llmobs_handle = start_llmobs_span(
-                "agent",
-                name=f"agent.conversation:{self.name}",
-                ml_app=resolve_ml_app(self.name),
-                session_id=context.conversation_id or context.root_call_id or context.call_id,
-                input_data=input,
-                tags={
-                    "agent.name": self.name,
-                    "agent.max_turns": str(resolved_max_turns),
-                    "conversation_id": context.conversation_id or "",
-                },
-            )
+        llmobs_handle = start_llmobs_span(
+            "agent",
+            name=f"agent.conversation:{self.name}",
+            ml_app=resolve_ml_app(self.name),
+            session_id=context.conversation_id or context.root_call_id or context.call_id,
+            input_data=input,
+            tags={
+                "agent.name": self.name,
+                "agent.max_turns": str(resolved_max_turns),
+                "conversation_id": context.conversation_id or "",
+            },
+        )
 
         # Close the span on any exception between here and the return —
         # ``_do``'s ``try/finally`` only runs after this method returns
@@ -2582,11 +3571,13 @@ class Agent(PromptMixin, Executable):
                 injection_invariants=injection_invariants,
                 max_turns=resolved_max_turns,
                 max_reflection_attempts=max_reflection_attempts,
-                effective_capabilities=effective_capabilities,
+                effective_reflection=effective_reflection,
                 resolved_tenant_model=resolved_tenant_model,
                 mcp_use_user_credential=mcp_use_user_credential,
                 original_user_content=original_user_content,
                 reflection_history=[],
+                guardrail_execution_plan=guardrail_execution_plan,
+                guardrail_run_id=guardrail_run_id,
                 turn_state=TurnState(),
                 llmobs_handle=llmobs_handle,
                 execution_start=execution_start,
@@ -2597,6 +3588,14 @@ class Agent(PromptMixin, Executable):
                 ),
                 skip_initial_pending_injection_check=bool(skip_initial_pending_injection_check),
                 is_blocking_sub_agent=bool(is_blocking_sub_agent),
+                # ``initial_seq`` is one past the persisted root user-message
+                # part that started this run. Artifact-action parts with a
+                # greater seq are external input that landed mid-turn.
+                root_user_message_seq=(
+                    context.initial_seq - 1
+                    if context.parent_call_id is None and context.initial_seq is not None
+                    else None
+                ),
             )
         except Exception:
             llmobs_handle.close()
@@ -2610,14 +3609,14 @@ class Agent(PromptMixin, Executable):
     ) -> AsyncIterator[Event]:
         """Drive the turn loop: per-turn dispatch + forced final turn when max_turns hit."""
         ts = run_state.turn_state
-        seen_injection_ids: set[str] = set()
+        conversation_part_ids_appended_as_continuations: set[str] = set()
 
         while not ts.completed and run_state.turn_budget.has_turn_available(ts.turn):
             outcome = TurnOutcome.CONTINUE
             async for event, turn_outcome in self._run_turn(
                 context=context,
                 run_state=run_state,
-                seen_injection_ids=seen_injection_ids,
+                conversation_part_ids_appended_as_continuations=conversation_part_ids_appended_as_continuations,
             ):
                 if event is not None:
                     yield event
@@ -2625,19 +3624,20 @@ class Agent(PromptMixin, Executable):
                     outcome = turn_outcome
 
             if outcome == TurnOutcome.COMPLETED:
-                # A parent message can land via ``message_sub_agent`` during the
-                # just-finished turn — after its top-of-turn injection check but
-                # while the background job is still ``processing`` — so it is
-                # persisted as a pending injection that the broken loop would
-                # never read. Re-check once before exiting and take one more turn
-                # to consume it. Bounded so a parent messaging on every
-                # completion boundary cannot uncap the run.
-                if run_state.turn_budget.can_recheck_completion_injection() and await self._has_unconsumed_injections(
-                    context=context,
-                    run_state=run_state,
-                    seen_injection_ids=seen_injection_ids,
+                # External input can land during the just-finished turn — after
+                # its top-of-turn input check but while the run is still
+                # processing — so it would otherwise be stranded. Re-check once
+                # before exiting and take one more turn to append it. Bounded so
+                # repeated external input cannot uncap the run.
+                if (
+                    run_state.turn_budget.can_recheck_completion_continuation()
+                    and await self._has_pending_continuation_parts(
+                        context=context,
+                        run_state=run_state,
+                        conversation_part_ids_appended_as_continuations=conversation_part_ids_appended_as_continuations,
+                    )
                 ):
-                    run_state.turn_budget.record_completion_injection_recheck(ts.turn)
+                    run_state.turn_budget.record_completion_continuation_recheck(ts.turn)
                     continue
                 ts.completed = True
                 break
@@ -2649,48 +3649,118 @@ class Agent(PromptMixin, Executable):
                 raise OperationCancelled(context.call_id)
             async for event in self._run_forced_final_turn(context=context, run_state=run_state):
                 yield event
+            if ts.completed:
+                content = {
+                    "status": "max_turns_exhausted",
+                    "stop_reason": "max_turns",
+                    "truncated": True,
+                    "max_turns": run_state.turn_budget.effective_max_turns,
+                    "turns": ts.turn,
+                }
+                yield Event(
+                    type=EventType.REFINEMENT,
+                    call_id=context.call_id,
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
+                    content=content,
+                    metadata=EventMetadata(
+                        content_type="json",
+                        show_in_timeline=False,
+                        additional_data=content,
+                    ),
+                    seq=context.next_seq(),
+                )
 
-    async def _has_unconsumed_injections(
+    async def _has_pending_continuation_parts(
         self,
         *,
         context: ExecutionContext,
         run_state: _RunState,
-        seen_injection_ids: set[str],
+        conversation_part_ids_appended_as_continuations: set[str],
     ) -> bool:
-        """Whether a not-yet-consumed parent injection is pending in this scope.
+        """Whether external input not yet appended as a continuation is pending.
 
-        Mirrors the turn-top gate in ``_run_turn``: only a non-blocking sub-agent
-        with a scoped conversation can be a ``message_sub_agent`` target. Used on
-        the completion seam to avoid stranding a message that arrived during the
-        final turn. Best-effort: a query failure reports "none pending" so it can
-        never wedge the loop.
+        Mirrors the turn-top gates in ``_run_turn``. Used on the completion seam
+        so input that arrived during the final turn is not stranded:
+
+        - Root scope: a user artifact action (``artifact_action`` event) appended
+          after the root user-message sequence.
+        - Sub-agent scope: a non-blocking sub-agent with a scoped conversation
+          can be a ``message_sub_agent`` target.
+
+        Best-effort: a query failure reports "none pending" so it can never wedge
+        the loop.
         """
-        if not (context.parent_call_id and context.conversation_id):
+        if context.conversation_id is None:
             return False
+        if context.parent_call_id is None:
+            if run_state.root_user_message_seq is None:
+                return False
+            try:
+                pending_artifact_action_parts = await ConversationService.get_root_artifact_action_parts_after_seq(
+                    conversation_id=context.conversation_id,
+                    after_seq=run_state.root_user_message_seq,
+                    exclude_part_ids=conversation_part_ids_appended_as_continuations,
+                )
+            except Exception as exc:  # noqa: BLE001 — completion recheck must not crash the loop
+                logger.warning(
+                    "Completion-seam artifact-action recheck failed",
+                    event="agent.completion_artifact_action_recheck.failed",
+                    data={"conversation_id": context.conversation_id, "call_id": context.call_id, "error": str(exc)},
+                )
+                return False
+            return bool(pending_artifact_action_parts)
         if run_state.is_blocking_sub_agent:
             return False
         assert context.conversation_id is not None
         try:
-            pending = await ConversationService.get_pending_injections(
+            pending_injection_parts = await ConversationService.get_pending_injections(
                 conversation_id=context.conversation_id,
                 parent_call_id=context.call_id,
-                exclude_part_ids=seen_injection_ids,
+                exclude_part_ids=conversation_part_ids_appended_as_continuations,
             )
         except Exception as exc:  # noqa: BLE001 — completion recheck must not crash the loop
             logger.warning(
-                "Completion-seam injection recheck failed",
-                event="agent.completion_injection_recheck.failed",
+                "Completion-seam external-input recheck failed",
+                event="agent.completion_continuation_recheck.failed",
                 data={"conversation_id": context.conversation_id, "call_id": context.call_id, "error": str(exc)},
             )
             return False
-        return bool(pending)
+        return bool(pending_injection_parts)
+
+    async def _emit_turn_retry_backoff(
+        self,
+        *,
+        context: ExecutionContext,
+        phase_name: str,
+        phase_label: str,
+        status_content: dict[str, Any],
+        attempt: int,
+        backoff_seconds: float,
+        error_type: str | None = None,
+    ) -> AsyncIterator[Event]:
+        input_data = {
+            "attempt": attempt,
+            "backoff_seconds": backoff_seconds,
+        }
+        if error_type is not None:
+            input_data["error_type"] = error_type
+        retry_phase = TracePhase.start(context, phase_name, phase_label, input_data=input_data)
+        yield retry_phase.start_event()
+        yield self._turn_status_event(context, dict(status_content))
+        try:
+            await asyncio.sleep(backoff_seconds)
+        except Exception as exc:
+            yield await _complete_trace_phase(context, retry_phase, success=False, exc=exc)
+            raise
+        yield await _complete_trace_phase(context, retry_phase, result={"attempt": attempt})
 
     async def _run_turn(
         self,
         *,
         context: ExecutionContext,
         run_state: _RunState,
-        seen_injection_ids: set[str],
+        conversation_part_ids_appended_as_continuations: set[str],
     ) -> AsyncIterator[tuple[Event | None, TurnOutcome | None]]:
         """Run one turn: cancellation/injection check → chat → tools-or-reflect-or-done.
 
@@ -2732,7 +3802,7 @@ class Agent(PromptMixin, Executable):
                 injected_parts = await ConversationService.get_pending_injections(
                     conversation_id=context.conversation_id,
                     parent_call_id=context.call_id,
-                    exclude_part_ids=seen_injection_ids,
+                    exclude_part_ids=conversation_part_ids_appended_as_continuations,
                 )
                 continuation_seq_start = None
                 if injected_parts:
@@ -2754,7 +3824,7 @@ class Agent(PromptMixin, Executable):
                     if isinstance(part.seq, int):
                         injected_message[SEQ_KEY] = part.seq
                     context.conversation_history.append(injected_message)
-                    seen_injection_ids.add(part.id)
+                    conversation_part_ids_appended_as_continuations.add(part.id)
                     extra_metadata = part.extra_metadata if isinstance(part.extra_metadata, dict) else {}
                     if extra_metadata.get("continue_after_reply", False):
                         ts.continue_after_parent_message_reply = True
@@ -2769,18 +3839,61 @@ class Agent(PromptMixin, Executable):
                     f"Injection check failed (conversation={context.conversation_id}, call={context.call_id}): {exc}"
                 )
 
-        # If reflection might reject this turn, buffer client deltas so the
-        # user never sees text that gets discarded. This is the *buffering*
-        # gate; the draft length is not known until after the LLM call, so the
-        # trivial-turn skip (below, once ``turn_result.content`` exists) is a
-        # later refinement of this decision. Buffering when the judge ends up
-        # skipped is harmless — the buffered events are flushed on the approve
-        # path.
+        # Root scope: deliver user-authored artifact actions that landed mid-turn.
+        # The root history is rebuilt once at setup, so without this rail a
+        # sidebar plan/table action made while the agent is working is invisible
+        # until the next user message — and the agent can semantically revert it
+        # ("the plan state drifted again … so I'm closing it"). We read the
+        # ``artifact_action`` system events appended past the root user-message seq
+        # and append them as user-role continuations, exactly as sub-agent
+        # injections are appended above, so hydration/compaction handle them.
+        if context.parent_call_id is None and context.conversation_id and run_state.root_user_message_seq is not None:
+            try:
+                artifact_action_parts = await ConversationService.get_root_artifact_action_parts_after_seq(
+                    conversation_id=context.conversation_id,
+                    after_seq=run_state.root_user_message_seq,
+                    exclude_part_ids=conversation_part_ids_appended_as_continuations,
+                )
+                for part in artifact_action_parts:
+                    # ``INJECTED_CONTINUATION_KEY`` keeps the hydration sweep from
+                    # treating this as a fresh user turn; ``_seq`` rides on the
+                    # dict so compaction/checkpoint coverage tracks it. The
+                    # content is already a ``<system_events>`` envelope — deliver
+                    # verbatim.
+                    artifact_action_continuation_message: dict[str, Any] = {
+                        "role": "user",
+                        "content": part.content,
+                        INJECTED_CONTINUATION_KEY: True,
+                    }
+                    if isinstance(part.seq, int):
+                        artifact_action_continuation_message[SEQ_KEY] = part.seq
+                    context.conversation_history.append(artifact_action_continuation_message)
+                    conversation_part_ids_appended_as_continuations.add(part.id)
+            except Exception as exc:  # noqa: BLE001 — must not crash the loop
+                logger.warning(
+                    "Mid-turn artifact-action delivery failed",
+                    event="agent.artifact_action_delivery.failed",
+                    data={"conversation_id": context.conversation_id, "call_id": context.call_id, "error": str(exc)},
+                )
+
+        # A candidate stays private until every blocking final-response check
+        # approves it. Tool-call preambles are released once the turn is known
+        # to be intermediate; native structured output is never released before
+        # final local schema validation.
+        is_parent_message_reply = self.role == ExecutionType.SUB_AGENT and ts.continue_after_parent_message_reply
         will_reflect = (
-            run_state.effective_capabilities["reflection"]
+            not is_parent_message_reply
+            and run_state.effective_reflection
             and ts.reflection_attempts < run_state.max_reflection_attempts
         )
+        response_format = None if is_parent_message_reply else run_state.params.response_format
+        has_response_format = response_format is not None
+        response_guardrails = () if is_parent_message_reply else run_state.guardrail_execution_plan.response_blocking
+        has_private_final_candidate = has_response_format or bool(response_guardrails)
+        will_gate_response = will_reflect or bool(response_guardrails)
         buffered_events: list[Event] = []
+        streamed_visible_content_to_client = False
+        attempt_start_assistant_part_id = context.assistant_message_state_part_id
 
         turn_result: ChatTurnResult | None = None
         with _agent_start_span(
@@ -2788,45 +3901,187 @@ class Agent(PromptMixin, Executable):
             resource=self.name,
             tags={"turn": ts.turn, "agent.name": self.name},
         ):
-            turn_params = run_state.params
+            turn_params = (
+                dataclasses.replace(run_state.params, response_format=None)
+                if is_parent_message_reply and run_state.params.response_format is not None
+                else run_state.params
+            )
             if turn_params.tool_choice not in (None, "auto"):
                 # Forced tool_choice applies only to the first LLM call in a run;
                 # later tool/result iterations must be free to finish with text.
                 run_state.params = dataclasses.replace(run_state.params, tool_choice=None)
-            # Durable checkpointing stays on even while reflection may reject,
-            # so a crash mid-draft recovers the partial answer instead of
-            # losing it. A reject (``_run_reflection`` -> CONTINUE) supersedes
-            # that draft's durable row (``replaced_at``) at the shared cleanup
-            # seam below, so the rejected text never resurfaces in the active
-            # view, stats, or timeline join. The approved path finalizes the
-            # row in ``_persist_final_assistant_turn``.
-            async for event, result in self._process_chat_turn(
-                context,
-                durable_stream=True,
-                params=turn_params,
-                request_context=run_state.request_context,
-                response_chain=run_state.response_chain,
-                system_messages=run_state.system_messages,
-                tools=run_state.tools,
-                injection_invariants=run_state.injection_invariants,
-                allowed_artifact_types=run_state.allowed_artifact_types,
-                resolved_tenant_model=run_state.resolved_tenant_model,
-            ):
-                if event is not None:
-                    if will_reflect:
-                        buffered_events.append(event)
+            # Rejected final candidates must not survive a crash as visible
+            # checkpoints. Persist only after response-format and blocking
+            # guardrail checks approve the candidate.
+            turn_budget_warning_message = self._append_turn_budget_warning_message(
+                context=context,
+                run_state=run_state,
+            )
+            try:
+                try:
+                    turn_stream = self._process_chat_turn(
+                        context,
+                        durable_stream=not has_private_final_candidate,
+                        pending_reflection=will_reflect and not has_private_final_candidate,
+                        params=turn_params,
+                        request_context=run_state.request_context,
+                        response_chain=run_state.response_chain,
+                        system_messages=run_state.system_messages,
+                        tools=run_state.tools,
+                        injection_invariants=run_state.injection_invariants,
+                        allowed_artifact_types=run_state.allowed_artifact_types,
+                        resolved_tenant_model=run_state.resolved_tenant_model,
+                        context_usage_snapshot_tasks=run_state.context_usage_snapshot_tasks,
+                    )
+                    if will_reflect and context.stream:
+                        turn_iter = turn_stream
+                        next_turn_item: asyncio.Task[tuple[Event | None, ChatTurnResult | None]] | None = (
+                            asyncio.ensure_future(anext(turn_iter))
+                        )
+                        draft_status_started = False
+                        next_draft_status_at = time.monotonic() + _REFLECTION_PROGRESS_STATUS_INTERVAL_SECONDS
+                        try:
+                            while True:
+                                timeout = max(0.0, next_draft_status_at - time.monotonic())
+                                if next_turn_item is None:
+                                    next_turn_item = asyncio.ensure_future(anext(turn_iter))
+                                done, _ = await asyncio.wait({next_turn_item}, timeout=timeout)
+                                if not done:
+                                    draft_status_content: dict[str, Any] = {
+                                        "reflection_drafting": True,
+                                        "reflection_attempt": ts.reflection_attempts + 1,
+                                        "reflection_max_attempts": run_state.max_reflection_attempts,
+                                    }
+                                    yield self._turn_status_event(context, draft_status_content), None
+                                    next_draft_status_at = (
+                                        time.monotonic() + _REFLECTION_PROGRESS_STATUS_INTERVAL_SECONDS
+                                    )
+                                    continue
+                                try:
+                                    event, result = next_turn_item.result()
+                                except StopAsyncIteration:
+                                    break
+                                next_turn_item = None
+                                if event is not None and event.type == EventType.DELTA and not draft_status_started:
+                                    draft_status_started = True
+                                    next_draft_status_at = (
+                                        time.monotonic() + _REFLECTION_PROGRESS_STATUS_INTERVAL_SECONDS
+                                    )
+                                    draft_status_content = {
+                                        "reflection_drafting": True,
+                                        "reflection_attempt": ts.reflection_attempts + 1,
+                                        "reflection_max_attempts": run_state.max_reflection_attempts,
+                                    }
+                                    yield self._turn_status_event(context, draft_status_content), None
+                                if event is not None and not (
+                                    has_response_format and _is_client_visible_content_delta(event)
+                                ):
+                                    buffered_events.append(event)
+                                if result is not None:
+                                    turn_result = result
+                        finally:
+                            if next_turn_item is not None and not next_turn_item.done():
+                                next_turn_item.cancel()
+                                with contextlib.suppress(asyncio.CancelledError):
+                                    await next_turn_item
+                            try:
+                                await turn_iter.aclose()
+                            except Exception as exc:  # noqa: BLE001
+                                logger.warning(
+                                    f"Failed to close reflection-buffered turn stream: {exc}",
+                                    event="agent.reflection_progress_turn_stream_close_failed",
+                                    data={"agent": self.name, "error_type": type(exc).__name__},
+                                )
                     else:
-                        yield event, None
-                if result is not None:
-                    turn_result = result
+                        async for event, result in turn_stream:
+                            if event is not None:
+                                if has_response_format and _is_client_visible_content_delta(event):
+                                    pass
+                                elif will_gate_response:
+                                    buffered_events.append(event)
+                                else:
+                                    if _is_client_visible_content_delta(event):
+                                        streamed_visible_content_to_client = True
+                                    yield event, None
+                            if result is not None:
+                                turn_result = result
+                finally:
+                    self._remove_turn_budget_warning_message(
+                        context=context,
+                        warning_message=turn_budget_warning_message,
+                    )
+            except _RETRYABLE_TURN_STREAM_EXCEPTIONS as exc:
+                if isinstance(exc, _NON_RETRYABLE_TURN_STREAM_EXCEPTIONS):
+                    raise
+                if streamed_visible_content_to_client or ts.turn_stream_retries >= _TURN_STREAM_MAX_RETRIES:
+                    raise
+                ts.turn_stream_retries += 1
+                ts.total_turn_stream_retries += 1
+                logger.warning(
+                    f"LLM stream failed before visible content on turn {ts.turn}, "
+                    f"retrying (attempt {ts.turn_stream_retries})",
+                    event="agent.turn_stream_retry",
+                    data={
+                        "agent": self.name,
+                        "attempt": ts.turn_stream_retries,
+                        "error_type": type(exc).__name__,
+                        "turn": ts.turn,
+                    },
+                )
+                failed_part_id = context.assistant_message_state_part_id
+                if failed_part_id == attempt_start_assistant_part_id:
+                    failed_part_id = None
+                if failed_part_id:
+                    try:
+                        await ExecutionService.supersede_assistant_message_state(failed_part_id)
+                    except Exception as cleanup_exc:  # noqa: BLE001 — retry cleanup must not mask the stream error
+                        _record_context_error(context, "Agent.supersede retried stream failure row", cleanup_exc)
+                    context.assistant_message_state_part_id = None
+                    context.assistant_message_state = None
+
+                # ``ts.turn`` was incremented before the LLM call. A retried
+                # stream made no client-visible progress, so reuse the same
+                # budget slot on the next loop iteration.
+                ts.refund_empty_response_turn()
+                backoff_seconds = 0.5 * ts.turn_stream_retries
+                async for retry_event in self._emit_turn_retry_backoff(
+                    context=context,
+                    phase_name="stream_failure_retry",
+                    phase_label="Retry failed model stream",
+                    status_content={
+                        "status": "retrying_stream_failure",
+                        "stream_failure_attempt": ts.turn_stream_retries,
+                        "error_type": type(exc).__name__,
+                    },
+                    attempt=ts.turn_stream_retries,
+                    backoff_seconds=backoff_seconds,
+                    error_type=type(exc).__name__,
+                ):
+                    yield retry_event, None
+                yield None, TurnOutcome.CONTINUE
+                return
         if turn_result is None:
             raise RuntimeError("_process_chat_turn ended without yielding a ChatTurnResult")
+        if turn_result.stream_diagnostics:
+            diagnostic_history = context.get_custom_metrics().setdefault("llm_stream_diagnostics", [])
+            diagnostic_history.append(
+                {
+                    "turn": ts.turn,
+                    "content_characters": len(turn_result.content),
+                    "reasoning_characters": len(turn_result.reasoning or ""),
+                    "tool_call_count": len(turn_result.tool_calls),
+                    "finish_reason": turn_result.finish_reason,
+                    **turn_result.stream_diagnostics,
+                }
+            )
+        self._record_turn_finish_reason(context, turn_result.finish_reason)
 
         # The turn produced output (tool calls or content), so any earlier empty
         # blips were transient. Reset the counter; otherwise the lifetime cap
         # accumulates across a healthy long run and kills it on the ~3rd blip.
         if turn_result.tool_calls or turn_result.content:
             ts.empty_response_retries = 0
+            ts.turn_stream_retries = 0
 
         if turn_result.tool_calls:
             async for event in self._dispatch_tool_calls(
@@ -2840,117 +4095,38 @@ class Agent(PromptMixin, Executable):
             return
 
         if turn_result.content:
-            # Trivial-turn skip: a very short final draft on a turn that used no
-            # tools (``ts.turn == 1`` — any tool dispatch loops and re-increments
-            # ``turn``, so the first turn is the only one that can finish with
-            # zero tools) is treated as trivial (greeting, one-liner) and skips
-            # the judge round-trip. Conservative on purpose — only clearly-trivial
-            # answers qualify, so the judge still runs on substantive replies.
-            if will_reflect and ts.turn == 1 and len(turn_result.content.strip()) <= REFLECTION_TRIVIAL_DRAFT_MAX_CHARS:
-                will_reflect = False
-            reflection_request = None
-            if will_reflect:
-                # The final no-tool-call draft was buffered, so the client has
-                # seen no deltas for the whole of ``T(answer) + T(reflection)``.
-                # Emit a transient "verifying" marker now — only on this path
-                # (a turn that buffered a final draft and is about to reflect),
-                # never on tool-call turns or empty-response retries — so the UI
-                # renders a "verifying" hint instead of dead air. This is a
-                # UX-only signal: it is not persisted and does not influence what
-                # reflection decides; the reject/approve events remain the source
-                # of truth.
-                if context.stream:
-                    verifying_content: dict[str, Any] = {
-                        "reflection_verifying": True,
-                        "reflection_attempt": ts.reflection_attempts + 1,
-                        "reflection_max_attempts": run_state.max_reflection_attempts,
-                    }
-                    if context.conversation_id is not None:
-                        verifying_content["conversation_id"] = context.conversation_id
-                    yield (
-                        Event(
-                            type=EventType.REFINEMENT,
-                            call_id=context.call_id,
-                            parent_call_id=context.parent_call_id,
-                            root_call_id=context.root_call_id,
-                            content=verifying_content,
-                            metadata=EventMetadata(
-                                content_type="json",
-                                show_in_timeline=False,
-                                additional_data=verifying_content,
-                            ),
-                            seq=context.next_seq(),
-                        ),
-                        None,
-                    )
-                reflection_phase = TracePhase.start(
-                    context,
-                    "run_reflection",
-                    "Run reflection",
-                    input_data={
-                        "attempt": ts.reflection_attempts + 1,
-                        "max_attempts": run_state.max_reflection_attempts,
-                    },
-                )
-                yield reflection_phase.start_event(), None
-                try:
-                    async for event, refinement in self._run_reflection(
-                        context=context,
-                        run_state=run_state,
-                        turn_result=turn_result,
-                    ):
-                        if event is not None:
-                            yield event, None
-                        if refinement is not None:
-                            reflection_request = refinement
-                except Exception as exc:
-                    yield await _complete_trace_phase(context, reflection_phase, success=False, exc=exc), None
-                    raise
-                yield (
-                    await _complete_trace_phase(
-                        context,
-                        reflection_phase,
-                        result={"request": reflection_request or "approve"},
-                    ),
-                    None,
-                )
-            if reflection_request == "refine":
-                # The buffered draft is discarded below and the turn loops.
-                # Nothing it persisted was delivered to the user, so clean up
-                # both rows it left behind before retrying:
-                #   * artifact rows the stream wrote -> driven terminal so the
-                #     review gate never surfaces them as actionable drafts;
-                #   * the durable assistant-message row (durable streaming is
-                #     on so a crash recovers a partial answer) -> soft-replaced
-                #     so the rejected text never reaches the active view, stats,
-                #     or the unfiltered timeline join.
-                # Both are best-effort: a cleanup failure must not abort the
-                # refine turn, only surface as a recorded context error.
-                if turn_result.streamed_artifact_ids:
-                    try:
-                        await supersede_streamed_artifacts(turn_result.streamed_artifact_ids)
-                    except Exception as exc:  # noqa: BLE001 — rejected draft cleanup must not abort the refine turn
-                        _record_context_error(context, "Agent.supersede rejected draft artifacts", exc)
-                if turn_result.durable_text_part_id:
-                    try:
-                        await ExecutionService.supersede_assistant_message_state(
-                            turn_result.durable_text_part_id,
-                            reflection_rejection=_reflection_rejection_metadata(run_state.reflection_history),
-                        )
-                    except Exception as exc:  # noqa: BLE001 — rejected draft cleanup must not abort the refine turn
-                        _record_context_error(context, "Agent.supersede rejected draft row", exc)
-                # The refine turn re-enters ``_run_turn`` and increments
-                # ``ts.turn``. Grant that retry through the named turn-budget
-                # extension so the base ``max_turns`` contract stays constant
-                # and the effective cap remains auditable in one place.
-                run_state.turn_budget.grant_reflection_extension()
+            assessment = None
+            async for assessment_event, assessment_result in self._assess_final_candidate(
+                context=context,
+                run_state=run_state,
+                turn_result=turn_result,
+                response_format=response_format,
+                response_guardrails=response_guardrails,
+                will_reflect=will_reflect,
+                response_guardrail_attempts=ts.response_guardrail_attempts,
+            ):
+                if assessment_event is not None:
+                    yield assessment_event, None
+                if assessment_result is not None:
+                    assessment = assessment_result
+            if assessment is None:
+                raise RuntimeError("Final candidate assessment did not return a result")
+            ts.response_guardrail_attempts = assessment.response_guardrail_attempts
+            if assessment.terminal_event is not None:
+                yield assessment.terminal_event, TurnOutcome.FAIL
+                return
+            if assessment.feedback is not None:
+                context.conversation_history.append({"role": MessageRole.SYSTEM, "content": assessment.feedback})
+                if assessment.reflection_rejected:
+                    run_state.turn_budget.grant_reflection_extension()
+                else:
+                    run_state.turn_budget.grant_response_guardrail_extension()
                 yield None, TurnOutcome.CONTINUE
                 return
 
             # Reflection approved (or not active) — flush buffered events and persist final.
             for buffered in buffered_events:
                 yield buffered, None
-            is_parent_message_reply = self.role == ExecutionType.SUB_AGENT and ts.continue_after_parent_message_reply
             persist_phase = TracePhase.start(
                 context,
                 "persist_final_response",
@@ -2961,6 +4137,7 @@ class Agent(PromptMixin, Executable):
                 },
             )
             yield persist_phase.start_event(), None
+            final_response_event = _build_final_response_delta(context, turn_result) if has_response_format else None
             try:
                 await self._persist_final_assistant_turn(
                     context=context,
@@ -2974,6 +4151,12 @@ class Agent(PromptMixin, Executable):
             except Exception as exc:
                 yield await _complete_trace_phase(context, persist_phase, success=False, exc=exc), None
                 raise
+            if final_response_event is not None:
+                yield final_response_event, None
+            if not is_parent_message_reply:
+                self._record_final_finish_reason(context, turn_result.finish_reason)
+                if turn_result.finish_reason == "length":
+                    yield self._response_length_limit_event(context), None
             yield (
                 await _complete_trace_phase(
                     context,
@@ -2984,6 +4167,11 @@ class Agent(PromptMixin, Executable):
                     },
                 ),
                 None,
+            )
+            self._schedule_background_response_guardrails(
+                content=turn_result.content,
+                context=context,
+                run_state=run_state,
             )
             if is_parent_message_reply:
                 ts.continue_after_parent_message_reply = False
@@ -3008,7 +4196,7 @@ class Agent(PromptMixin, Executable):
             return
 
         # No content, no tool calls — empty response.
-        if ts.empty_response_retries < _EMPTY_RESPONSE_RETRY_LIMIT:
+        if ts.empty_response_retries < _EMPTY_RESPONSE_MAX_RETRIES:
             ts.empty_response_retries += 1
             logger.warning(
                 f"LLM returned empty response on turn {ts.turn}, retrying (attempt {ts.empty_response_retries})"
@@ -3019,55 +4207,16 @@ class Agent(PromptMixin, Executable):
             # same number and the retry reuses this budget slot instead of
             # silently consuming one of the user's ``max_turns``.
             ts.refund_empty_response_turn()
-            backoff_seconds = 0.25 * ts.empty_response_retries
-            # Surface a status event before the backoff sleep so the client
-            # isn't staring at a frozen UI with nothing streamed. Mirrors the
-            # reflection REFINEMENT event shape (json, hidden from timeline).
-            status_content: dict[str, Any] = {
-                "status": "retrying_empty_response",
-                "empty_response_attempt": ts.empty_response_retries,
-            }
-            if context.conversation_id is not None:
-                status_content["conversation_id"] = context.conversation_id
-            retry_phase = TracePhase.start(
-                context,
-                "empty_response_retry",
-                "Retry empty model response",
-                input_data={
-                    "attempt": ts.empty_response_retries,
-                    "backoff_seconds": backoff_seconds,
-                },
-            )
-            yield retry_phase.start_event(), None
-            yield (
-                Event(
-                    type=EventType.REFINEMENT,
-                    call_id=context.call_id,
-                    parent_call_id=context.parent_call_id,
-                    root_call_id=context.root_call_id,
-                    content=status_content,
-                    metadata=EventMetadata(
-                        content_type="json",
-                        show_in_timeline=False,
-                        additional_data=status_content,
-                    ),
-                    seq=context.next_seq(),
-                ),
-                None,
-            )
-            try:
-                await asyncio.sleep(backoff_seconds)
-            except Exception as exc:
-                yield await _complete_trace_phase(context, retry_phase, success=False, exc=exc), None
-                raise
-            yield (
-                await _complete_trace_phase(
-                    context,
-                    retry_phase,
-                    result={"attempt": ts.empty_response_retries},
-                ),
-                None,
-            )
+            backoff_seconds = _empty_response_retry_backoff(ts.empty_response_retries)
+            async for retry_event in self._emit_turn_retry_backoff(
+                context=context,
+                phase_name="empty_response_retry",
+                phase_label="Retry empty model response",
+                status_content=_empty_response_retry_status_content(ts.empty_response_retries),
+                attempt=ts.empty_response_retries,
+                backoff_seconds=backoff_seconds,
+            ):
+                yield retry_event, None
             yield None, TurnOutcome.CONTINUE
             return
 
@@ -3084,10 +4233,64 @@ class Agent(PromptMixin, Executable):
                 parent_call_id=context.parent_call_id,
                 root_call_id=context.root_call_id,
                 seq=context.next_seq(),
-                metadata=context.metadata,
+                metadata=_stream_diagnostics_metadata(
+                    context,
+                    context.get_custom_metrics().get("llm_stream_diagnostics", []),
+                ),
             ),
             TurnOutcome.FAIL,
         )
+
+    def _append_turn_budget_warning_message(
+        self,
+        *,
+        context: ExecutionContext,
+        run_state: _RunState,
+    ) -> dict[str, Any] | None:
+        ts = run_state.turn_state
+        if not run_state.turn_budget.enabled or ts.turn_budget_warning_injected:
+            return None
+        # ``_run_turn`` increments ``ts.turn`` before reaching this helper. Use
+        # the pre-increment value so the count includes the current LLM request;
+        # with ``max_turns=3``, this warns on turn 2, the penultimate turn.
+        turns_available_at_start = run_state.turn_budget.remaining_turns(max(ts.turn - 1, 0))
+        if turns_available_at_start > TURN_BUDGET_WARNING_REMAINING_TURNS:
+            return None
+
+        ts.turn_budget_warning_injected = True
+        warning_message = {
+            "role": MessageRole.SYSTEM,
+            "content": _TURN_BUDGET_WARNING_CONTENT,
+        }
+        context.conversation_history.append(warning_message)
+        return warning_message
+
+    @staticmethod
+    def _remove_turn_budget_warning_message(
+        *,
+        context: ExecutionContext,
+        warning_message: dict[str, Any] | None,
+    ) -> None:
+        if warning_message is None:
+            return
+        history = context.conversation_history
+
+        def _matches_warning_message(message: dict[str, Any]) -> bool:
+            role = message.get("role")
+            is_system = role == MessageRole.SYSTEM or role == "system" or getattr(role, "value", None) == "system"
+            return message is warning_message or (
+                is_system and message.get("content") == _TURN_BUDGET_WARNING_CONTENT and SEQ_KEY not in message
+            )
+
+        warning_index = next((i for i, message in enumerate(history) if _matches_warning_message(message)), None)
+        if warning_index is None:
+            logger.warning(
+                "Skipped turn-budget warning cleanup because the temporary message was not found",
+                event="agent.turn_budget.warning_cleanup_skipped",
+                data={"history_length": len(history)},
+            )
+            return
+        history.pop(warning_index)
 
     async def _dispatch_tool_calls(
         self,
@@ -3106,6 +4309,8 @@ class Agent(PromptMixin, Executable):
         for buffered in buffered_events:
             yield buffered
 
+        persist_pre_tool_content = run_state.params.response_format is None
+
         text_parent = context.call_id if context.parent_call_id else None
         # Outbox both segment writes so they survive a process kill
         # between stream completion and DB commit. ``part_id`` is the
@@ -3118,32 +4323,40 @@ class Agent(PromptMixin, Executable):
 
             async def _persist_pre_tool_reasoning() -> None:
                 try:
-                    await enqueue_outbox(
-                        HANDLER_RECORD_AGENT_REASONING_SEGMENT,
-                        {
-                            "conversation_id": context.conversation_id,
-                            "call_id": context.call_id,
-                            "parent_call_id": text_parent,
-                            "root_call_id": context.root_call_id,
-                            "content": turn_result.reasoning,
-                            "seq": turn_result.reasoning_start_seq,
-                            "fallback_content_seq": turn_result.content_start_seq,
-                            "started_at": iso_or_none(turn_result.reasoning_started_at),
-                            "completed_at": iso_or_none(turn_result.reasoning_completed_at),
-                            "part_id": _segment_part_id(
-                                context,
-                                "pre_tool_reasoning",
-                                turn_result.reasoning_start_seq
-                                if turn_result.reasoning_start_seq is not None
-                                else turn_result.content_start_seq,
-                            ),
-                        },
-                    )
+                    outbox_started_at = time.perf_counter()
+                    try:
+                        await enqueue_outbox(
+                            HANDLER_RECORD_AGENT_REASONING_SEGMENT,
+                            {
+                                "conversation_id": context.conversation_id,
+                                "call_id": context.call_id,
+                                "parent_call_id": text_parent,
+                                "root_call_id": context.root_call_id,
+                                "content": turn_result.reasoning,
+                                "seq": turn_result.reasoning_start_seq,
+                                "fallback_content_seq": turn_result.content_start_seq,
+                                "started_at": iso_or_none(turn_result.reasoning_started_at),
+                                "completed_at": iso_or_none(turn_result.reasoning_completed_at),
+                                "part_id": _segment_part_id(
+                                    context,
+                                    "pre_tool_reasoning",
+                                    turn_result.reasoning_start_seq
+                                    if turn_result.reasoning_start_seq is not None
+                                    else turn_result.content_start_seq,
+                                ),
+                            },
+                        )
+                    finally:
+                        record_outbox_enqueue_duration_metric(
+                            context,
+                            handler_name=HANDLER_RECORD_AGENT_REASONING_SEGMENT,
+                            started_at=outbox_started_at,
+                        )
                 except Exception as exc:  # noqa: BLE001 — enqueue failure must not crash the turn
                     _record_context_error(context, "Agent.enqueue pre-tool reasoning", exc)
 
             persistence_tasks.append(_persist_pre_tool_reasoning())
-        if turn_result.content:
+        if turn_result.content and persist_pre_tool_content:
             # Remember the last substantive text the agent streamed to the
             # user (pre-tool preamble). If the run later exhausts max_turns
             # and the forced no-tools wrap-up still comes back empty, this is
@@ -3157,6 +4370,7 @@ class Agent(PromptMixin, Executable):
             outbox_part_id = _segment_part_id(context, "outbox_text", turn_result.content_start_seq)
             run_state.turn_state.last_assistant_content = turn_result.content
             run_state.turn_state.last_assistant_part_id = turn_result.durable_text_part_id or outbox_part_id
+            run_state.turn_state.last_assistant_finish_reason = turn_result.finish_reason
             run_state.turn_state.last_assistant_content_streamed = True
             if context.conversation_id:
                 persistence_tasks.append(
@@ -3193,6 +4407,11 @@ class Agent(PromptMixin, Executable):
         )
         yield dispatch_phase.start_event()
         forwarded_event_count = 0
+        runtime_context_messages = self._inject_runtime_context_into_messages(
+            messages=[{"role": MessageRole.USER, "content": ""}],
+            request_context=run_state.request_context,
+            invariants=run_state.injection_invariants,
+        )
         try:
             try:
                 batch_tool_call_ids = {call["id"] for call in turn_result.tool_calls if call.get("id")}
@@ -3206,6 +4425,18 @@ class Agent(PromptMixin, Executable):
                     params=run_state.params,
                     mcp_use_user_credential=run_state.mcp_use_user_credential,
                     request_context=run_state.request_context,
+                    system_messages=run_state.system_messages,
+                    runtime_context_messages=runtime_context_messages,
+                    tools=run_state.tools,
+                    response_reserve_tokens=(
+                        run_state.params.max_tokens
+                        if run_state.params.max_tokens is not None
+                        else self.config.llm_config.get("max_tokens")
+                    ),
+                    # The executor records its internal phases as children of
+                    # this phase, so the largest span in a turn stops being a
+                    # single opaque bar.
+                    trace_parent_call_id=dispatch_phase.call_id,
                 ):
                     if context.cancellation_token and context.cancellation_token.is_set():
                         # The executor drains the in-flight batch on cancel so every
@@ -3264,7 +4495,7 @@ class Agent(PromptMixin, Executable):
         context: ExecutionContext,
         run_state: _RunState,
         turn_result: ChatTurnResult,
-    ) -> AsyncIterator[tuple[Event | None, str | None]]:
+    ) -> AsyncGenerator[tuple[Event | None, str | None], None]:
         """Run reflection and (on rejection) emit the refinement event.
 
         Yields ``(event, refinement_signal)`` tuples. Mid-stream yields
@@ -3278,60 +4509,60 @@ class Agent(PromptMixin, Executable):
 
         reflection_call_id = build_call_id("reflection")
         reflection_result = None
-        judge_failed = False
-        async for event in self.reflect(
-            turn_result.content,
-            run_state.original_user_content,
-            context.conversation_history,
-            call_id=reflection_call_id,
-            verbose=context.verbose,
-            parent_call_id=context.call_id,
-            root_call_id=context.root_call_id,
-            conversation_id=context.conversation_id,
-            message_id=context.message_id,
-        ):
-            if event.type == EventType.ERROR and event.call_id == reflection_call_id:
-                # A judge LLM failure (timeout/5xx) surfaces as a terminal ERROR
-                # on the reflection call instead of an END result. The draft is
-                # approved-as-unverified below, so suppress this event rather than
-                # leaking an infra error to the client for an answer we keep.
-                judge_failed = True
-                continue
-            yield event, None
-            if (
-                event.type == EventType.END
-                and event.call_id == reflection_call_id
-                and event.content
-                and isinstance(event.content.get("result"), dict)
+        judge_errored = False
+        try:
+            async for event in self.reflect(
+                turn_result.content,
+                run_state.original_user_content,
+                context.conversation_history,
+                call_id=reflection_call_id,
+                verbose=context.verbose,
+                parent_call_id=context.call_id,
+                root_call_id=context.root_call_id,
+                conversation_id=context.conversation_id,
+                message_id=context.message_id,
+                request_context=run_state.request_context,
+                cancellation_token=context.cancellation_token,
             ):
-                reflection_result = event.content["result"]
+                if event.type == EventType.ERROR and event.call_id == reflection_call_id:
+                    # A judge LLM failure (timeout/5xx) surfaces as a terminal ERROR
+                    # on the reflection call instead of an END result. The draft is
+                    # published under the fail-open ``errored`` outcome below, so
+                    # suppress this internal event for the answer we keep.
+                    judge_errored = True
+                    continue
+                yield event, None
+                if (
+                    event.type == EventType.END
+                    and event.call_id == reflection_call_id
+                    and event.content
+                    and isinstance(event.content.get("result"), dict)
+                ):
+                    reflection_result = event.content["result"]
+        except ValueError as exc:
+            if str(exc) != "Reflection tool not found":
+                raise
+            judge_errored = True
 
-        verdict_missing = judge_failed or not isinstance(reflection_result, dict)
-        if not verdict_missing and reflection_result.get("verdict_missing"):
-            # The judge ran but could not produce a trustworthy verdict (it
-            # approved the draft and flagged it unverified). Treat it the same as
-            # an infra failure: keep the draft, mark it unverified, don't loop.
-            verdict_missing = True
-
-        if verdict_missing:
-            # No trustworthy adequacy verdict. Approve the draft so an infra/parse
-            # failure never punishes the user, but stamp a durable marker and a
-            # synthetic history entry so the turn is not recorded as a clean pass.
+        if judge_errored or not isinstance(reflection_result, dict):
+            # Reflection availability and response publication are separate
+            # policies. Record the judge error exactly and keep the draft under
+            # the current fail-open publication policy.
             logger.warning(
-                "Reflection produced no trustworthy verdict; approving draft as unverified",
-                event="reflection.verdict_missing",
-                data={"agent": self.name, "attempt": ts.reflection_attempts, "judge_failed": judge_failed},
+                "Reflection judge errored; approving draft under the fail-open policy",
+                event="reflection.errored",
+                data={"agent": self.name, "attempt": ts.reflection_attempts},
             )
             run_state.reflection_history.append(
                 _reflection_attempt_metadata(
-                    {"adequate": True, "critique": ""},
+                    {"outcome": "errored", "critique": ""},
                     attempt=ts.reflection_attempts,
                     max_attempts=run_state.max_reflection_attempts,
-                    verdict_missing=True,
                 )
             )
             return
 
+        assert isinstance(reflection_result, dict)
         reflection_entry = _reflection_attempt_metadata(
             reflection_result,
             attempt=ts.reflection_attempts,
@@ -3339,7 +4570,7 @@ class Agent(PromptMixin, Executable):
         )
         run_state.reflection_history.append(reflection_entry)
 
-        if reflection_entry.get("adequate", True):
+        if reflection_entry["outcome"] != "failed":
             return
 
         # Notify client before discarding the preamble so the UI can render a "Refining…" hint.
@@ -3350,27 +4581,13 @@ class Agent(PromptMixin, Executable):
         refinement_content: dict[str, Any] = {
             "reflection_attempt": reflection_entry["attempt"],
             "reflection_max_attempts": reflection_entry["max_attempts"],
-            "reflection_adequate": False,
+            "reflection_outcome": "failed",
         }
         if critique:
             refinement_content["reflection_reason"] = critique
-        if context.conversation_id is not None:
-            refinement_content["conversation_id"] = context.conversation_id
         refinement_seq = context.next_seq()
         yield (
-            Event(
-                type=EventType.REFINEMENT,
-                call_id=context.call_id,
-                parent_call_id=context.parent_call_id,
-                root_call_id=context.root_call_id,
-                content=refinement_content,
-                metadata=EventMetadata(
-                    content_type="json",
-                    show_in_timeline=False,
-                    additional_data=refinement_content,
-                ),
-                seq=refinement_seq,
-            ),
+            self._turn_status_event(context, refinement_content, seq=refinement_seq),
             None,
         )
         await self._record_refinement_event_safe(
@@ -3380,13 +4597,430 @@ class Agent(PromptMixin, Executable):
             reflection_entry=reflection_entry,
             seq=refinement_seq,
         )
-        # The rubric requires a non-empty critique on a reject, but if the judge
-        # still emits none, inject a generic steer rather than a no-op refine turn
-        # (an empty ``REFINEMENT_PROMPT`` would just regenerate the same answer).
-        refinement_message = REFINEMENT_PROMPT.format(critique=critique) if critique else REFINEMENT_PROMPT_NO_CRITIQUE
-        context.conversation_history.append({"role": MessageRole.SYSTEM, "content": refinement_message})
         # Terminating yield carries the refine signal; no event of its own.
         yield None, "refine"
+
+    async def _discard_candidate_response(
+        self,
+        *,
+        context: ExecutionContext,
+        run_state: _RunState,
+        turn_result: ChatTurnResult,
+        reflection_rejected: bool,
+    ) -> None:
+        """Retire every durable artifact produced by a rejected private draft."""
+        if turn_result.streamed_artifact_ids:
+            try:
+                await supersede_streamed_artifacts(turn_result.streamed_artifact_ids)
+            except Exception as exc:  # noqa: BLE001 - cleanup must not hide the rejection
+                _record_context_error(context, "Agent.supersede rejected draft artifacts", exc)
+        if turn_result.durable_text_part_id:
+            try:
+                await ExecutionService.supersede_assistant_message_state(
+                    turn_result.durable_text_part_id,
+                    reflection_rejection=(
+                        _reflection_rejection_metadata(run_state.reflection_history) if reflection_rejected else None
+                    ),
+                )
+            except Exception as exc:  # noqa: BLE001 - cleanup must not hide the rejection
+                _record_context_error(context, "Agent.supersede rejected draft row", exc)
+
+    async def _assess_final_candidate(
+        self,
+        *,
+        context: ExecutionContext,
+        run_state: _RunState,
+        turn_result: ChatTurnResult,
+        response_format: dict[str, Any] | None,
+        response_guardrails: tuple[GuardrailRuntime, ...],
+        will_reflect: bool,
+        response_guardrail_attempts: int,
+    ) -> AsyncIterator[tuple[Event | None, _FinalCandidateAssessment | None]]:
+        """Run every blocking final-response check before a draft is published."""
+        if response_format is not None:
+            try:
+                validate_response(turn_result.content, response_format)
+            except ResponseFormatValidationError as exc:
+                await self._discard_candidate_response(
+                    context=context,
+                    run_state=run_state,
+                    turn_result=turn_result,
+                    reflection_rejected=False,
+                )
+                yield (
+                    None,
+                    _FinalCandidateAssessment(
+                        terminal_event=_response_format_validation_error_event(context, exc),
+                        response_guardrail_attempts=response_guardrail_attempts,
+                    ),
+                )
+                return
+
+        response_guardrail_started_at = time.perf_counter()
+        response_guardrail_task = (
+            asyncio.create_task(
+                evaluate_guardrails(
+                    turn_result.content,
+                    response_guardrails,
+                    stage="response",
+                    tenant=get_tenant_id(),
+                    conversation_id=context.conversation_id or context.call_id,
+                    root_call_id=context.root_call_id or context.call_id,
+                )
+            )
+            if response_guardrails
+            else None
+        )
+
+        reflection_request = None
+        if will_reflect:
+            if context.stream:
+                yield (
+                    self._turn_status_event(
+                        context,
+                        self._reflection_verifying_content(
+                            context=context,
+                            attempt=run_state.turn_state.reflection_attempts + 1,
+                            max_attempts=run_state.max_reflection_attempts,
+                        ),
+                    ),
+                    None,
+                )
+            reflection_phase = TracePhase.start(
+                context,
+                "run_reflection",
+                "Run reflection",
+                input_data={
+                    "attempt": run_state.turn_state.reflection_attempts + 1,
+                    "max_attempts": run_state.max_reflection_attempts,
+                },
+            )
+            yield reflection_phase.start_event(), None
+            try:
+                reflection_stream = self._run_reflection(
+                    context=context,
+                    run_state=run_state,
+                    turn_result=turn_result,
+                )
+                if context.stream:
+                    reflection_iter = reflection_stream
+                    next_item: asyncio.Task[tuple[Event | None, str | None]] | None = asyncio.ensure_future(
+                        anext(reflection_iter)
+                    )
+                    next_status_at = time.monotonic() + _REFLECTION_PROGRESS_STATUS_INTERVAL_SECONDS
+                    try:
+                        while True:
+                            done, _ = await asyncio.wait(
+                                {next_item},
+                                timeout=max(0.0, next_status_at - time.monotonic()),
+                            )
+                            if not done:
+                                yield (
+                                    self._turn_status_event(
+                                        context,
+                                        self._reflection_verifying_content(
+                                            context=context,
+                                            attempt=max(1, run_state.turn_state.reflection_attempts),
+                                            max_attempts=run_state.max_reflection_attempts,
+                                        ),
+                                    ),
+                                    None,
+                                )
+                                next_status_at = time.monotonic() + _REFLECTION_PROGRESS_STATUS_INTERVAL_SECONDS
+                                continue
+                            try:
+                                event, refinement = next_item.result()
+                            except StopAsyncIteration:
+                                break
+                            next_item = asyncio.ensure_future(anext(reflection_iter))
+                            next_status_at = time.monotonic() + _REFLECTION_PROGRESS_STATUS_INTERVAL_SECONDS
+                            if event is not None:
+                                yield event, None
+                            if refinement is not None:
+                                reflection_request = refinement
+                    finally:
+                        if not next_item.done():
+                            next_item.cancel()
+                            with contextlib.suppress(asyncio.CancelledError):
+                                await next_item
+                        try:
+                            await reflection_iter.aclose()
+                        except Exception as exc:  # noqa: BLE001
+                            logger.warning(
+                                f"Failed to close reflection progress stream: {exc}",
+                                event="agent.reflection_progress_stream_close_failed",
+                                data={"agent": self.name, "error_type": type(exc).__name__},
+                            )
+                else:
+                    async for event, refinement in reflection_stream:
+                        if event is not None:
+                            yield event, None
+                        if refinement is not None:
+                            reflection_request = refinement
+            except asyncio.CancelledError:
+                if response_guardrail_task is not None:
+                    if not response_guardrail_task.done():
+                        response_guardrail_task.cancel()
+                    await asyncio.gather(response_guardrail_task, return_exceptions=True)
+                raise
+            except Exception as exc:
+                if response_guardrail_task is not None:
+                    if not response_guardrail_task.done():
+                        response_guardrail_task.cancel()
+                    await asyncio.gather(response_guardrail_task, return_exceptions=True)
+                yield await _complete_trace_phase(context, reflection_phase, success=False, exc=exc), None
+                raise
+            yield (
+                await _complete_trace_phase(
+                    context,
+                    reflection_phase,
+                    result={"request": reflection_request or "approve"},
+                ),
+                None,
+            )
+
+        reflection_rejected = reflection_request == "refine"
+        try:
+            evaluation = await self._evaluate_blocking_response_guardrails(
+                content=turn_result.content,
+                guardrails=response_guardrails,
+                context=context,
+                run_id=run_state.guardrail_run_id,
+                attempt=response_guardrail_attempts + 1,
+                started_at=response_guardrail_started_at,
+                task=response_guardrail_task,
+            )
+        except _ResponseGuardrailEvaluationError:
+            await self._discard_candidate_response(
+                context=context,
+                run_state=run_state,
+                turn_result=turn_result,
+                reflection_rejected=reflection_rejected,
+            )
+            yield (
+                None,
+                _FinalCandidateAssessment(
+                    terminal_event=_response_guardrail_evaluation_error_event(context),
+                    response_guardrail_attempts=response_guardrail_attempts,
+                    reflection_rejected=reflection_rejected,
+                ),
+            )
+            return
+
+        guardrail_rejected = not evaluation.passed
+        if not reflection_rejected and not guardrail_rejected:
+            yield None, _FinalCandidateAssessment(response_guardrail_attempts=response_guardrail_attempts)
+            return
+
+        await self._discard_candidate_response(
+            context=context,
+            run_state=run_state,
+            turn_result=turn_result,
+            reflection_rejected=reflection_rejected,
+        )
+        if guardrail_rejected and response_guardrail_attempts >= run_state.max_response_guardrail_retries:
+            yield (
+                None,
+                _FinalCandidateAssessment(
+                    terminal_event=_response_guardrail_validation_error_event(context, evaluation),
+                    response_guardrail_attempts=response_guardrail_attempts,
+                    reflection_rejected=reflection_rejected,
+                ),
+            )
+            return
+
+        feedback: list[str] = []
+        if reflection_rejected:
+            critique = run_state.reflection_history[-1].get("critique", "") if run_state.reflection_history else ""
+            feedback.append(REFINEMENT_PROMPT.format(critique=critique) if critique else REFINEMENT_PROMPT_NO_CRITIQUE)
+        if guardrail_rejected:
+            response_guardrail_attempts += 1
+            guardrail_feedback, guardrail_status = _response_guardrail_feedback(
+                evaluation,
+                attempt=response_guardrail_attempts,
+                max_attempts=run_state.max_response_guardrail_retries,
+            )
+            feedback.append(guardrail_feedback["content"])
+            yield self._turn_status_event(context, guardrail_status), None
+        yield (
+            None,
+            _FinalCandidateAssessment(
+                feedback="\n\n".join(feedback),
+                response_guardrail_attempts=response_guardrail_attempts,
+                reflection_rejected=reflection_rejected,
+            ),
+        )
+
+    async def _evaluate_blocking_response_guardrails(
+        self,
+        *,
+        content: str,
+        guardrails: tuple[GuardrailRuntime, ...],
+        context: ExecutionContext,
+        run_id: str | None,
+        attempt: int,
+        started_at: float,
+        task: asyncio.Task[GuardrailEvaluation] | None = None,
+    ) -> GuardrailEvaluation:
+        if not guardrails:
+            return GuardrailEvaluation(passed=True)
+        try:
+            evaluation = (
+                await task
+                if task is not None
+                else await evaluate_guardrails(
+                    content,
+                    guardrails,
+                    stage="response",
+                    tenant=get_tenant_id(),
+                    conversation_id=context.conversation_id or context.call_id,
+                    root_call_id=context.root_call_id or context.call_id,
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 - blocking enforcement fails closed
+            logger.exception("Blocking response guardrail evaluation failed")
+            try:
+                await record_guardrail_run_evaluation(
+                    run_id,
+                    guardrails,
+                    stage="response",
+                    execution_mode="blocking",
+                    started_at=started_at,
+                    status="failed_closed",
+                    attempt=attempt,
+                    error_type=type(exc).__name__,
+                    error_message=redact_text(str(exc), max_chars=512),
+                )
+            except Exception as metadata_exc:  # noqa: BLE001 - metadata must not weaken enforcement
+                logger.warning(
+                    "Blocking response guardrail metadata failed",
+                    event="guardrail.blocking_metadata_failed",
+                    data={"error_type": type(metadata_exc).__name__},
+                )
+            context.add_custom_metric(
+                "response_blocking_guardrails",
+                {
+                    "status": "failed_closed",
+                    "guardrail_ids": [item.slug for item in guardrails],
+                    "attempt": attempt,
+                },
+            )
+            raise _ResponseGuardrailEvaluationError from exc
+        context.add_custom_metric(
+            "response_blocking_guardrails",
+            {
+                "status": "allowed" if evaluation.passed else "blocked",
+                "state": evaluation.state,
+                "guardrail_ids": [item.slug for item in guardrails],
+                "triggered_guardrail_ids": list(evaluation.triggered_guardrail_ids),
+                "attempt": attempt,
+            },
+        )
+        try:
+            await record_guardrail_run_evaluation(
+                run_id,
+                guardrails,
+                stage="response",
+                execution_mode="blocking",
+                started_at=started_at,
+                evaluation=evaluation,
+                attempt=attempt,
+            )
+        except Exception as exc:  # noqa: BLE001 - metadata must not weaken enforcement
+            logger.warning(
+                "Blocking response guardrail metadata failed",
+                event="guardrail.blocking_metadata_failed",
+                data={"error_type": type(exc).__name__},
+            )
+        return evaluation
+
+    async def _evaluate_background_guardrails(
+        self,
+        *,
+        content: str,
+        guardrails: tuple[GuardrailRuntime, ...],
+        stage: GuardrailStage,
+        context: ExecutionContext,
+        run_id: str | None,
+    ) -> None:
+        """Run non-blocking guardrails as audit checks without changing output."""
+        started = time.perf_counter()
+        try:
+            evaluation = await evaluate_guardrails(
+                content,
+                guardrails,
+                stage=stage,
+                tenant=get_tenant_id(),
+                conversation_id=context.conversation_id or context.call_id,
+                root_call_id=context.root_call_id or context.call_id,
+            )
+        except Exception as exc:  # noqa: BLE001 - background checks fail open by contract
+            try:
+                await record_guardrail_run_evaluation(
+                    run_id,
+                    guardrails,
+                    stage=stage,
+                    execution_mode="background",
+                    started_at=started,
+                    status="failed_open",
+                    error_type=type(exc).__name__,
+                    error_message=redact_text(str(exc), max_chars=512),
+                )
+            except Exception as metadata_exc:  # noqa: BLE001 - audit persistence is best effort
+                logger.warning(
+                    "Background guardrail audit metadata failed",
+                    event="guardrail.background_metadata_failed",
+                    data={"stage": stage, "error_type": type(metadata_exc).__name__},
+                )
+            logger.warning(
+                "Background guardrail evaluation failed",
+                event="guardrail.background_evaluation_failed",
+                data={"stage": stage, "error_type": type(exc).__name__},
+            )
+            return
+
+        metric = {
+            "passed": evaluation.passed,
+            "state": evaluation.state,
+            "triggered_guardrail_ids": list(evaluation.triggered_guardrail_ids),
+        }
+        context.add_custom_metric(f"{stage}_background_guardrails", metric)
+        try:
+            await record_guardrail_run_evaluation(
+                run_id,
+                guardrails,
+                stage=stage,
+                execution_mode="background",
+                started_at=started,
+                evaluation=evaluation,
+            )
+        except Exception as exc:  # noqa: BLE001 - audit persistence is best effort
+            logger.warning(
+                "Background guardrail audit metadata failed",
+                event="guardrail.background_metadata_failed",
+                data={"stage": stage, "error_type": type(exc).__name__},
+            )
+
+    def _schedule_background_response_guardrails(
+        self,
+        *,
+        content: str,
+        context: ExecutionContext,
+        run_state: _RunState,
+    ) -> None:
+        guardrails = run_state.guardrail_execution_plan.response_background
+        if not guardrails:
+            return
+        fire_and_forget(
+            self._evaluate_background_guardrails(
+                content=content,
+                guardrails=guardrails,
+                stage="response",
+                context=context,
+                run_id=run_state.guardrail_run_id,
+            ),
+            description=f"response-guardrails:{context.call_id}",
+        )
 
     async def _persist_final_assistant_turn(
         self,
@@ -3419,7 +5053,7 @@ class Agent(PromptMixin, Executable):
                 run_state.reflection_history,
                 forced_final=bool(
                     run_state.reflection_history
-                    and not run_state.reflection_history[-1].get("adequate", True)
+                    and run_state.reflection_history[-1].get("outcome") == "failed"
                     and not will_reflect
                 ),
                 event_persist_failed=run_state.reflection_event_persist_failed,
@@ -3429,6 +5063,12 @@ class Agent(PromptMixin, Executable):
                 if extra_metadata is None:
                     extra_metadata = {}
                 extra_metadata["final_response"] = True
+                if run_state.request_context.origin_type == WORKFLOW_CHAT_ORIGIN_TYPE:
+                    extra_metadata[WORKFLOW_OUTPUT_METADATA_KEY] = build_workflow_output_metadata(
+                        run_state.params.response_format
+                    )
+                if turn_result.finish_reason == "length":
+                    extra_metadata["truncated"] = True
             persistence_tasks.append(
                 self._complete_or_record_turn_text(
                     context=context,
@@ -3442,6 +5082,7 @@ class Agent(PromptMixin, Executable):
                     reflection_rejected_count=(
                         int(reflection_metadata["reflection_rejected_count"]) if reflection_metadata else None
                     ),
+                    persistence_required=run_state.params.response_format is not None,
                 )
             )
         await asyncio.gather(*persistence_tasks)
@@ -3479,100 +5120,176 @@ class Agent(PromptMixin, Executable):
         The model has spent its tool budget; this turn asks it to wrap up
         with the work it already has. Tools stay attached so prior tool-call
         history remains valid, while ``tool_choice="none"`` forbids new calls.
-        Empty wrap-up responses are retried, then the run falls back to the
-        last substantive answer already streamed.
+        Empty wrap-up responses are retried, then ordinary chat falls back to
+        the last substantive answer already streamed. Structured runs fail
+        closed rather than falling back to unconstrained prose.
         """
+        response_format = run_state.params.response_format
+        response_guardrails = run_state.guardrail_execution_plan.response_blocking
+        remaining_reflection_attempts = max(
+            0,
+            run_state.max_reflection_attempts - run_state.turn_state.reflection_attempts,
+        )
+        has_non_reflection_private_gate = bool(response_format is not None or response_guardrails)
+        has_private_final_candidate = bool(
+            has_non_reflection_private_gate or (run_state.effective_reflection and remaining_reflection_attempts)
+        )
         # Steer the wrap-up as a temporary trailing message so Responses API
         # continuations deliver it after any pending tool outputs.
         forced_final_message = {
             "role": MessageRole.SYSTEM,
             "content": (
                 "Your tool-calling budget is exhausted. Do not attempt further tool calls. "
-                "Produce your final answer to the user now, in plain prose, based on the "
-                "work completed so far."
+                + _forced_final_wrap_up_directive(
+                    response_format,
+                    run_state.request_context.agent_invocation_mode,
+                )
             ),
         }
         forced_params = dataclasses.replace(run_state.params, tool_choice="none")
         # Temporary steering turn; carries no DB part seq.
         context.conversation_history.append(forced_final_message)
+        temporary_messages = [forced_final_message]
 
-        def _remove_forced_final_message() -> None:
+        def _remove_temporary_messages() -> None:
             history = context.conversation_history
-            forced_index = next((i for i, message in enumerate(history) if message is forced_final_message), None)
-            if forced_index is None:
-                logger.warning(
-                    "Skipped forced final steering cleanup because the temporary message was not found",
-                    event="agent.forced_final.cleanup_skipped",
-                    data={"history_length": len(history)},
+            for temporary_message in temporary_messages:
+                message_index = next(
+                    (i for i, message in enumerate(history) if message is temporary_message),
+                    None,
                 )
-                return
-            history.pop(forced_index)
+                if message_index is not None:
+                    history.pop(message_index)
 
-        # Mirror the in-loop empty-response retry budget: one initial wrap-up
-        # attempt plus the shared retry limit on empty.
         forced_result: ChatTurnResult | None = None
-        forced_attempt = 0
+        forced_buffered_events: list[Event] = []
+        empty_retries = 0
+        guardrail_retries = 0
         try:
-            while forced_result is None or (
-                not forced_result.content and forced_attempt < _EMPTY_RESPONSE_RETRY_LIMIT + 1
-            ):
-                if forced_attempt > 0:
-                    logger.warning(f"Forced final turn returned empty response, retrying (attempt {forced_attempt})")
-                    status_content: dict[str, Any] = {
-                        "status": "retrying_empty_response",
-                        "empty_response_attempt": forced_attempt,
-                    }
-                    if context.conversation_id is not None:
-                        status_content["conversation_id"] = context.conversation_id
-                    yield Event(
-                        type=EventType.REFINEMENT,
-                        call_id=context.call_id,
-                        parent_call_id=context.parent_call_id,
-                        root_call_id=context.root_call_id,
-                        content=status_content,
-                        metadata=EventMetadata(
-                            content_type="json",
-                            show_in_timeline=False,
-                            additional_data=status_content,
-                        ),
-                        seq=context.next_seq(),
-                    )
-                    await asyncio.sleep(0.25 * forced_attempt)
-                forced_attempt += 1
+            total_attempts = (
+                1
+                + _EMPTY_RESPONSE_MAX_RETRIES
+                + run_state.max_response_guardrail_retries
+                + remaining_reflection_attempts
+            )
+            for _forced_attempt in range(total_attempts):
+                will_reflect = (
+                    run_state.effective_reflection
+                    and run_state.turn_state.reflection_attempts < run_state.max_reflection_attempts
+                )
                 forced_result = None
+                forced_buffered_events = []
                 async for event, result in self._process_chat_turn(
                     context,
+                    durable_stream=not has_non_reflection_private_gate,
+                    pending_reflection=will_reflect and not has_non_reflection_private_gate,
                     params=forced_params,
                     request_context=run_state.request_context,
                     response_chain=run_state.response_chain,
-                    system_messages=[],
+                    system_messages=run_state.system_messages,
                     tools=run_state.tools,
                     injection_invariants=run_state.injection_invariants,
                     allowed_artifact_types=run_state.allowed_artifact_types,
                     resolved_tenant_model=run_state.resolved_tenant_model,
+                    context_usage_snapshot_tasks=run_state.context_usage_snapshot_tasks,
                 ):
                     if event is not None:
-                        yield event
+                        if has_private_final_candidate and _is_client_visible_content_delta(event):
+                            if response_format is None:
+                                forced_buffered_events.append(event)
+                        else:
+                            yield event
                     if result is not None:
                         forced_result = result
                 if forced_result is None:
                     raise RuntimeError("_process_chat_turn ended without yielding a ChatTurnResult")
+                self._record_turn_finish_reason(context, forced_result.finish_reason)
                 if forced_result.tool_calls:
                     self._record_forced_final_dropped_tool_calls(context, forced_result.tool_calls)
-        except Exception:
-            _remove_forced_final_message()
-            raise
-        _remove_forced_final_message()
+                if forced_result.content:
+                    will_reflect = (
+                        run_state.effective_reflection
+                        and run_state.turn_state.reflection_attempts < run_state.max_reflection_attempts
+                    )
+                    assessment = None
+                    async for assessment_event, assessment_result in self._assess_final_candidate(
+                        context=context,
+                        run_state=run_state,
+                        turn_result=forced_result,
+                        response_format=response_format,
+                        response_guardrails=response_guardrails,
+                        will_reflect=will_reflect,
+                        response_guardrail_attempts=guardrail_retries,
+                    ):
+                        if assessment_event is not None:
+                            yield assessment_event
+                        if assessment_result is not None:
+                            assessment = assessment_result
+                    if assessment is None:
+                        raise RuntimeError("Final candidate assessment did not return a result")
+                    guardrail_retries = assessment.response_guardrail_attempts
+                    if assessment.terminal_event is not None:
+                        yield assessment.terminal_event
+                        return
+                    if assessment.feedback is not None:
+                        feedback_message = {"role": MessageRole.SYSTEM, "content": assessment.feedback}
+                        context.conversation_history.append(feedback_message)
+                        temporary_messages.append(feedback_message)
+                        continue
+                    break
+                if empty_retries < _EMPTY_RESPONSE_MAX_RETRIES:
+                    empty_retries += 1
+                    logger.warning(f"Forced final turn returned empty response, retrying (attempt {empty_retries})")
+                    yield self._turn_status_event(context, _empty_response_retry_status_content(empty_retries))
+                    await asyncio.sleep(_empty_response_retry_backoff(empty_retries))
+                    continue
+                break
+        finally:
+            _remove_temporary_messages()
 
-        if forced_result.content:
-            await self._persist_final_assistant_turn(
+        if forced_result is not None and forced_result.content:
+            persist_phase = TracePhase.start(
+                context,
+                "persist_forced_final_response",
+                "Persist forced final response",
+                input_data={"final": True},
+            )
+            yield persist_phase.start_event()
+            final_response_event = (
+                _build_final_response_delta(context, forced_result) if response_format is not None else None
+            )
+            try:
+                await self._persist_final_assistant_turn(
+                    context=context,
+                    run_state=run_state,
+                    turn_result=forced_result,
+                    will_reflect=False,
+                    phase_text="final_no_tools",
+                    phase_reasoning="final_no_tools_reasoning",
+                    is_final=True,
+                )
+            except Exception as exc:
+                yield await _complete_trace_phase(context, persist_phase, success=False, exc=exc)
+                raise
+            for buffered_event in forced_buffered_events:
+                yield buffered_event
+            if final_response_event is not None:
+                yield final_response_event
+            self._record_final_finish_reason(context, forced_result.finish_reason)
+            if forced_result.finish_reason == "length":
+                yield self._response_length_limit_event(context)
+            yield await _complete_trace_phase(
+                context,
+                persist_phase,
+                result={
+                    "content_characters": len(forced_result.content),
+                    "reasoning_characters": len(forced_result.reasoning or ""),
+                },
+            )
+            self._schedule_background_response_guardrails(
+                content=forced_result.content,
                 context=context,
                 run_state=run_state,
-                turn_result=forced_result,
-                will_reflect=False,
-                phase_text="final_no_tools",
-                phase_reasoning="final_no_tools_reasoning",
-                is_final=True,
             )
             run_state.turn_state.completed = True
             return
@@ -3584,10 +5301,35 @@ class Agent(PromptMixin, Executable):
         # ``_complete_or_record_turn_text`` checkpoints the existing row
         # instead of writing a duplicate ``agent_text`` row, and so we do not
         # re-emit a duplicate delta.
-        fallback_content = run_state.turn_state.last_assistant_content
+        fallback_content = run_state.turn_state.last_assistant_content if response_format is None else None
         if fallback_content:
+            if response_guardrails:
+                try:
+                    evaluation = await self._evaluate_blocking_response_guardrails(
+                        content=fallback_content,
+                        guardrails=response_guardrails,
+                        context=context,
+                        run_id=run_state.guardrail_run_id,
+                        attempt=guardrail_retries + 1,
+                        started_at=time.perf_counter(),
+                    )
+                except _ResponseGuardrailEvaluationError:
+                    yield _response_guardrail_evaluation_error_event(context)
+                    return
+                if not evaluation.passed:
+                    yield _response_guardrail_validation_error_event(context, evaluation)
+                    return
             logger.warning("Forced final turn empty after retry; falling back to last streamed assistant answer.")
             fallback_seq = context.next_seq()
+            fallback_result = ChatTurnResult(
+                content=fallback_content,
+                tool_calls=[],
+                reasoning="",
+                content_start_seq=fallback_seq,
+                reasoning_start_seq=None,
+                durable_text_part_id=run_state.turn_state.last_assistant_part_id,
+                finish_reason=run_state.turn_state.last_assistant_finish_reason,
+            )
             if not run_state.turn_state.last_assistant_content_streamed:
                 yield Event.delta(
                     call_id=context.call_id,
@@ -3600,18 +5342,19 @@ class Agent(PromptMixin, Executable):
             await self._persist_final_assistant_turn(
                 context=context,
                 run_state=run_state,
-                turn_result=ChatTurnResult(
-                    content=fallback_content,
-                    tool_calls=[],
-                    reasoning="",
-                    content_start_seq=fallback_seq,
-                    reasoning_start_seq=None,
-                    durable_text_part_id=run_state.turn_state.last_assistant_part_id,
-                ),
+                turn_result=fallback_result,
                 will_reflect=False,
                 phase_text="final_no_tools",
                 phase_reasoning="final_no_tools_reasoning",
                 is_final=True,
+            )
+            self._record_final_finish_reason(context, fallback_result.finish_reason)
+            if fallback_result.finish_reason == "length":
+                yield self._response_length_limit_event(context)
+            self._schedule_background_response_guardrails(
+                content=fallback_content,
+                context=context,
+                run_state=run_state,
             )
             run_state.turn_state.completed = True
             return
@@ -3657,14 +5400,66 @@ class Agent(PromptMixin, Executable):
         existing.extend(dropped_names)
         context.add_custom_metric("forced_final_dropped_tool_calls", existing)
 
+    @staticmethod
+    def _record_turn_finish_reason(context: ExecutionContext, finish_reason: str | None) -> None:
+        """Record provider finish reasons from each LLM turn on run metrics."""
+        if finish_reason is None or finish_reason == "":
+            return
+        existing = context.get_custom_metrics().get("llm_finish_reason_counts", {})
+        finish_reason_counts = dict(existing) if isinstance(existing, dict) else {}
+        finish_reason_counts[finish_reason] = finish_reason_counts.get(finish_reason, 0) + 1
+        context.add_custom_metric("llm_finish_reason_counts", finish_reason_counts)
+        context.add_custom_metric("last_llm_finish_reason", finish_reason)
+
+    @staticmethod
+    def _record_final_finish_reason(context: ExecutionContext, finish_reason: str | None) -> None:
+        if finish_reason is None or finish_reason == "":
+            return
+        context.add_custom_metric("final_llm_finish_reason", finish_reason)
+        context.add_custom_metric("final_response_truncated", finish_reason == "length")
+
+    @staticmethod
+    def _response_length_limit_event(context: ExecutionContext) -> Event:
+        # Mirrors the existing retrying_empty_response REFINEMENT status shape.
+        content: dict[str, Any] = {
+            "status": "response_length_limit_reached",
+            "finish_reason": "length",
+            "truncated": True,
+            "call_id": context.call_id,
+        }
+        if context.conversation_id is not None:
+            content["conversation_id"] = context.conversation_id
+        return Event(
+            type=EventType.REFINEMENT,
+            call_id=context.call_id,
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+            content=content,
+            metadata=EventMetadata(
+                content_type="json",
+                show_in_timeline=False,
+                additional_data=content,
+            ),
+            seq=context.next_seq(),
+        )
+
     async def _log_final_metrics(
         self,
         *,
         context: ExecutionContext,
         run_state: _RunState,
         duration_seconds: float,
+        success: bool,
+        error_type: str | None,
+        error_message: str | None,
     ) -> None:
-        """Emit the per-call ExecutionMetrics row. Best-effort — never raises."""
+        """Emit the per-call ExecutionMetrics row. Best-effort — never raises.
+
+        The single writer for this call's row. ``Executable.run`` invokes it
+        from its ``finally`` once the terminal outcome is known, so the row
+        carries the run's real success and error without a second insert
+        racing this one.
+        """
         if not context.conversation_id:
             return
         # ``get_llm_metrics`` reads aggregator state that's been mutated
@@ -3673,15 +5468,21 @@ class Agent(PromptMixin, Executable):
         # etc.) doesn't propagate out of ``_do``'s ``finally`` block and
         # block ``_close_llmobs_span`` from running.
         try:
+            await self._drain_context_usage_snapshot_tasks(context, run_state)
             llm = context.get_llm_metrics()
             custom_metrics = dict(context.get_custom_metrics())
+            latency_stages_ms = _build_latency_stage_summary_ms(custom_metrics)
+            if latency_stages_ms:
+                custom_metrics["latency_stages_ms"] = latency_stages_ms
             await ExecutionService.log_execution_metrics(
                 call_id=context.call_id,
                 conversation_id=context.conversation_id,
                 execution_type=ExecutionType.AGENT,
                 metrics=ExecutionMetrics(
                     duration=duration_seconds,
-                    success=run_state.turn_state.completed,
+                    success=success,
+                    error_type=error_type,
+                    error_message=error_message,
                     total_tokens=llm["total_tokens"],
                     input_tokens=llm["input_tokens"],
                     output_tokens=llm["output_tokens"],
@@ -3700,6 +5501,25 @@ class Agent(PromptMixin, Executable):
                 f"call={context.call_id} conversation={context.conversation_id}",
                 exc_info=True,
             )
+
+    @staticmethod
+    async def _drain_context_usage_snapshot_tasks(context: ExecutionContext, run_state: _RunState) -> None:
+        while run_state.context_usage_snapshot_tasks:
+            task = run_state.context_usage_snapshot_tasks.pop(0)
+            snapshot = await task
+            if snapshot is not None:
+                attach_context_usage_snapshot(context, snapshot)
+
+    @staticmethod
+    def _attach_context_usage_snapshot_task(context: ExecutionContext, task: asyncio.Task[Any]) -> None:
+        if task.cancelled():
+            return
+        try:
+            snapshot = task.result()
+        except asyncio.CancelledError:
+            return
+        if snapshot is not None:
+            attach_context_usage_snapshot(context, snapshot)
 
     def _close_llmobs_span(
         self,
@@ -3743,23 +5563,26 @@ class Agent(PromptMixin, Executable):
         parent_call_id: str | None = None,
         min_seq: int | None = None,
         user_timezone: str | None = None,
+        conversation: Any | None = None,
     ) -> list[dict[str, Any]]:
         """Rebuild LLM-compatible conversation history from conversation_parts.
 
         Delegates to ``framework.agents.history_rebuilder.rebuild()`` which
         breaks the reconstruction into independently testable stages. Each
         returned message carries its source part seq under ``_seq``.
-        ``user_timezone`` localizes the per-user-turn datetime reminder so
-        historical dates render in the user's local time.
+        ``user_timezone`` is accepted for API compatibility; rebuilt-history
+        timestamp anchors are UTC-only so history cache entries do not vary by
+        viewer timezone.
         """
         return await _rebuild_conversation_history(
             conversation_id,
             parent_call_id,
             min_seq=min_seq,
             user_timezone=user_timezone,
+            conversation=conversation,
         )
 
-    async def _record_agent_text_segment_safe(
+    async def _record_agent_text_segment(
         self,
         *,
         context: ExecutionContext,
@@ -3772,16 +5595,16 @@ class Agent(PromptMixin, Executable):
         completed_at: datetime | None = None,
         reflection_forced_final: bool | None = None,
         reflection_rejected_count: int | None = None,
+        persistence_required: bool = False,
     ) -> None:
-        """Persist assistant text segment and continue on persistence failure."""
+        """Persist assistant text, raising when publication depends on the write."""
         if not context.conversation_id:
             return
         if seq is None:
-            _record_context_error(
-                context,
-                f"record_agent_text_segment ({phase})",
-                ValueError("Cannot persist agent text segment without seq"),
-            )
+            error = ValueError("Cannot persist agent text segment without seq")
+            if persistence_required:
+                raise error
+            _record_context_error(context, f"record_agent_text_segment ({phase})", error)
             return
         try:
             await ExecutionService.record_agent_text_segment(
@@ -3804,6 +5627,8 @@ class Agent(PromptMixin, Executable):
                 f"seq={seq} len={len(content)}",
                 exc_info=True,
             )
+            if persistence_required:
+                raise
 
     async def _record_refinement_event_safe(
         self,
@@ -3831,7 +5656,7 @@ class Agent(PromptMixin, Executable):
             "show_in_timeline": False,
             "reflection_attempt": reflection_entry.get("attempt"),
             "reflection_max_attempts": reflection_entry.get("max_attempts"),
-            "reflection_adequate": False,
+            "reflection_outcome": "failed",
         }
         critique = reflection_entry.get("critique")
         if isinstance(critique, str) and critique:
@@ -3862,6 +5687,7 @@ class Agent(PromptMixin, Executable):
         extra_metadata: dict[str, Any] | None = None,
         reflection_forced_final: bool | None = None,
         reflection_rejected_count: int | None = None,
+        persistence_required: bool = False,
     ) -> None:
         """Complete a durable streamed row, or persist the turn text normally."""
         if not turn_result.content or not context.conversation_id:
@@ -3924,7 +5750,15 @@ class Agent(PromptMixin, Executable):
                     **(extra_metadata or {}),
                 }
             try:
-                await enqueue_outbox(HANDLER_RECORD_AGENT_TEXT_SEGMENT, payload)
+                outbox_started_at = time.perf_counter()
+                try:
+                    await enqueue_outbox(HANDLER_RECORD_AGENT_TEXT_SEGMENT, payload)
+                finally:
+                    record_outbox_enqueue_duration_metric(
+                        context,
+                        handler_name=HANDLER_RECORD_AGENT_TEXT_SEGMENT,
+                        started_at=outbox_started_at,
+                    )
             except Exception as exc:  # noqa: BLE001
                 _record_context_error(context, f"Agent.enqueue {phase} text", exc)
 
@@ -3991,7 +5825,7 @@ class Agent(PromptMixin, Executable):
             await _enqueue_text_segment(outbox_part_id)
             return
 
-        await self._record_agent_text_segment_safe(
+        await self._record_agent_text_segment(
             context=context,
             parent_call_id=parent_call_id,
             content=turn_result.content,
@@ -4002,6 +5836,7 @@ class Agent(PromptMixin, Executable):
             completed_at=turn_result.content_completed_at,
             reflection_forced_final=reflection_forced_final,
             reflection_rejected_count=reflection_rejected_count,
+            persistence_required=persistence_required,
         )
 
     async def _record_agent_reasoning_segment_safe(
@@ -4044,20 +5879,8 @@ class Agent(PromptMixin, Executable):
                 exc_info=True,
             )
 
-    # =========================================================================
-    # Capabilities — plan / retrieve / reflect / KB registration
-    # =========================================================================
-
-    async def register_knowledge_base(self, knowledge_base) -> None:
-        """Register a knowledge base on this agent."""
-        if not isinstance(knowledge_base, _RuntimeKnowledgeBase):
-            raise ValueError(f"Expected KnowledgeBase instance, got {type(knowledge_base)}")
-        if knowledge_base.name not in self._registered_knowledge_bases:
-            self._registered_knowledge_bases.append(knowledge_base.name)
-
-    async def _run_capability(
+    async def _run_reflection_tool(
         self,
-        capability_name: str,
         arguments: dict[str, Any],
         *,
         call_id: str | None = None,
@@ -4067,127 +5890,32 @@ class Agent(PromptMixin, Executable):
         conversation_id: str | None = None,
         message_id: str | None = None,
         conversation_history: list[dict[str, Any]] | None = None,
-        model: str | None = None,
-        temperature: float | None = None,
+        request_context: RuntimeContext | None = None,
+        cancellation_token: asyncio.Event | None = None,
     ) -> AsyncIterator[Event]:
-        """Execute a capability tool by name with standard argument threading."""
-        tool = self.tool_manager.get_tool(capability_name)
-        if tool is None:
-            raise ValueError(f"{capability_name.capitalize()} tool not found")
+        """Execute the internal reflection evaluator with standard argument threading."""
+        from tools.internal.reflection import get_reflection_tool
 
-        llm_config_override = build_llm_overrides_simple(
-            model=model,
-            temperature=temperature,
-        )
+        tool = get_reflection_tool()
 
+        # Reflection uses tools/internal/reflection.py's dedicated judge config;
+        # per-call agent model overrides would make the quality gate inconsistent.
         async for event in tool.run(
             input=json.dumps(arguments),
-            call_id=call_id or build_call_id(capability_name),
-            parent_call_id=parent_call_id,
-            root_call_id=root_call_id,
             stream=True,
             verbose=verbose if verbose is not None else False,
-            conversation_id=conversation_id,
-            message_id=message_id,
-            conversation_history=conversation_history or [],
-            _context=({"llm_config_override": llm_config_override} if llm_config_override else {}),
+            runtime=build_tool_runtime_context(
+                call_id=call_id or build_call_id(REFLECTION_TOOL_NAME),
+                parent_call_id=parent_call_id,
+                root_call_id=root_call_id,
+                conversation_id=conversation_id,
+                message_id=message_id,
+                conversation_history=conversation_history,
+                cancellation_token=cancellation_token,
+                request_context=request_context,
+            ),
         ):
             yield event
-
-    async def plan(
-        self,
-        query: str,
-        conversation_history: list[dict[str, Any]] | None = None,
-        call_id: str | None = None,
-        verbose: bool | None = None,
-        parent_call_id: str | None = None,
-        root_call_id: str | None = None,
-        conversation_id: str | None = None,
-        message_id: str | None = None,
-        model: str | None = None,
-        temperature: float | None = None,
-    ) -> AsyncIterator[Event]:
-        """Execute planning capability."""
-        _plan_handle = start_llmobs_span(
-            "task",
-            name="agent.plan",
-            ml_app=resolve_ml_app(self.name),
-            session_id=conversation_id or root_call_id or call_id,
-            input_data=query,
-            tags={"capability": "planning", "agent.name": self.name},
-        )
-        try:
-            async for event in self._run_capability(
-                "planning",
-                {"query": query, "conversation_history": conversation_history or []},
-                call_id=call_id,
-                verbose=verbose,
-                parent_call_id=parent_call_id,
-                root_call_id=root_call_id,
-                conversation_id=conversation_id,
-                message_id=message_id,
-                conversation_history=conversation_history,
-                model=model,
-                temperature=temperature,
-            ):
-                yield event
-        except BaseException:
-            _plan_handle.close()
-            raise
-        else:
-            annotate_llmobs_span(span=_plan_handle.span, tags={"capability": "planning", "status": "completed"})
-            _plan_handle.close()
-
-    async def retrieve(
-        self,
-        query: str,
-        knowledge_bases: list[str] | None = None,
-        limit: int = 5,
-        search_type: str = "hybrid",
-        conversation_history: list[dict[str, Any]] | None = None,
-        call_id: str | None = None,
-        verbose: bool | None = None,
-        parent_call_id: str | None = None,
-        root_call_id: str | None = None,
-        conversation_id: str | None = None,
-        message_id: str | None = None,
-        **search_options: Any,
-    ) -> AsyncIterator[Event]:
-        """Execute retrieval capability."""
-        _retrieve_handle = start_llmobs_span(
-            "retrieval",
-            name="agent.retrieve",
-            ml_app=resolve_ml_app(self.name),
-            session_id=conversation_id or root_call_id or call_id,
-            input_data=query,
-            tags={"capability": "retrieval", "agent.name": self.name},
-        )
-        try:
-            async for event in self._run_capability(
-                "retrieval",
-                {
-                    "query": query,
-                    "knowledge_bases": knowledge_bases,
-                    "limit": limit,
-                    "search_type": search_type,
-                    "conversation_history": conversation_history or [],
-                    **search_options,
-                },
-                call_id=call_id,
-                verbose=verbose,
-                parent_call_id=parent_call_id,
-                root_call_id=root_call_id,
-                conversation_id=conversation_id,
-                message_id=message_id,
-                conversation_history=conversation_history,
-            ):
-                yield event
-        except BaseException:
-            _retrieve_handle.close()
-            raise
-        else:
-            annotate_llmobs_span(span=_retrieve_handle.span, tags={"capability": "retrieval", "status": "completed"})
-            _retrieve_handle.close()
 
     async def reflect(
         self,
@@ -4200,6 +5928,8 @@ class Agent(PromptMixin, Executable):
         root_call_id: str | None = None,
         conversation_id: str | None = None,
         message_id: str | None = None,
+        request_context: RuntimeContext | None = None,
+        cancellation_token: asyncio.Event | None = None,
     ) -> AsyncIterator[Event]:
         """Execute reflection capability.
 
@@ -4208,9 +5938,8 @@ class Agent(PromptMixin, Executable):
         The reflection tool decides whether to forward images based on the
         reflection model's vision capability.
 
-        The judge runs on its own dedicated ``DEFAULT_REFLECTION_LLM_CONFIG`` —
-        the agent's chat model/temperature are deliberately not forwarded, so a
-        cheap fixed judge evaluates every agent regardless of its chat model.
+        The judge uses the agent's persisted reflection model while retaining
+        platform-owned sampling and output settings.
         """
         _reflect_handle = start_llmobs_span(
             "task",
@@ -4221,12 +5950,13 @@ class Agent(PromptMixin, Executable):
             tags={"capability": "reflection", "agent.name": getattr(self, "name", "unknown")},
         )
         try:
-            async for event in self._run_capability(
-                "reflection",
+            async for event in self._run_reflection_tool(
                 {
                     "response": response,
                     "original_query": original_query,
                     "conversation_history": conversation_history or [],
+                    "reflection_model": self.config.reflection_model,
+                    "reflection_criteria": self.config.reflection_criteria,
                 },
                 call_id=call_id,
                 verbose=verbose,
@@ -4235,6 +5965,8 @@ class Agent(PromptMixin, Executable):
                 conversation_id=conversation_id,
                 message_id=message_id,
                 conversation_history=conversation_history,
+                request_context=request_context,
+                cancellation_token=cancellation_token,
             ):
                 yield event
         except BaseException:
@@ -4248,11 +5980,10 @@ class Agent(PromptMixin, Executable):
         """Convert agent to dictionary."""
         return {
             **super().to_dict(),
-            "tool_count": len(self.list_tools()),
             "sub_agent_count": len(self.list_sub_agents()),
             "knowledge_base_count": len(self._registered_knowledge_bases),
             "capabilities": self.get_capabilities(),
             "icon_color": self.config.icon_color,
             "llm_config": self.config.llm_config,
-            "system_prompt": self.system_prompt,
+            "memory_policy": self.config.memory_policy.model_dump(),
         }

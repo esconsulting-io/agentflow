@@ -4,11 +4,12 @@ Centralized registry of model specifications including context lengths and reaso
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Annotated, Any, Literal, Mapping, TypeAlias
+from typing import Annotated, Any, Literal, Mapping, Self, TypeAlias, get_args
 
-from pydantic import BeforeValidator, Field
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
+from framework.llm.response_formats import validate_response_format
 from framework.llm.utils import extract_provider
 
 
@@ -50,6 +51,9 @@ class ModelSpec:
     max_temperature: float = 2.0
     # Vision/image input support
     supports_vision: bool = False
+    # Native function/tool calling support. Agent execution requires this;
+    # discovered models default closed until their provider catalog declares it.
+    supports_tools: bool = False
     supports_json_schema_response_format: bool = False
     # Provider-native text verbosity options, when the API exposes them.
     supported_text_verbosity: tuple[str, ...] | None = None
@@ -68,18 +72,39 @@ class ModelSpec:
     # but never budget-clamps. None: reasoning_effort passes through
     # without request reshaping.
     thinking_mechanism: Literal["budget", "adaptive"] | None = None
-    # Whether the provider accepts sampling overrides (temperature/top_p) at
-    # all. Claude Opus 4.7+ removed sampling parameters from the API (any
+    # Whether the provider accepts sampling overrides. Claude Opus 4.7+
+    # removed temperature, top_p, and penalty parameters from the API (any
     # request carrying them is rejected; LiteLLM's model map records this as
     # supports_sampling_params=false but forwards the values verbatim), so
     # the chat path must omit them for these models even without thinking.
     supports_sampling_params: bool = True
+    # Provider support for nucleus sampling is independent from temperature
+    # and the other sampling controls. Keep this separate so one rejected
+    # parameter does not silently disable valid penalties or future controls.
+    supports_top_p: bool = True
     # ISO public release/snapshot date used for user-facing display order.
     released_at: str = field(kw_only=True)
+    # Dynamic catalog metadata. Code-owned models keep this unset. Discovered
+    # models set it so admin surfaces can keep them off by default while still
+    # exposing current provider facts for explicit BYO opt-in.
+    catalog_source: str | None = None
+    catalog_discovered_at: str | None = None
 
 
 TEXT_VERBOSITY_VALUES: tuple[str, ...] = ("low", "medium", "high")
-REASONING_EFFORT_VALUES: frozenset[str] = frozenset({"none", "low", "medium", "high", "xhigh", "max"})
+ReasoningEffortValue: TypeAlias = Literal["none", "low", "medium", "high", "xhigh", "max"]
+ModelCategory: TypeAlias = Literal["chat", "embedding", "rerank"]
+REASONING_EFFORT_VALUES: frozenset[str] = frozenset(get_args(ReasoningEffortValue))
+DEFAULT_REASONING_EFFORT = "low"
+_REASONING_EFFORT_RANK: dict[str, int] = {
+    "none": 0,
+    "low": 1,
+    "medium": 2,
+    "high": 3,
+    "xhigh": 4,
+    "max": 5,
+}
+_REASONING_BUDGET_TOKENS = {"low": 1024, "medium": 2048, "high": 4096, "xhigh": 8192, "max": 16384}
 ANTHROPIC_REASONING_EFFORTS: list[str] = ["none", "low", "medium", "high"]
 GEMINI_REASONING_EFFORTS: list[str] = ["none", "low", "medium", "high"]
 LLM_CONFIG_KEYS: frozenset[str] = frozenset(
@@ -91,7 +116,68 @@ LLM_CONFIG_KEYS: frozenset[str] = frozenset(
         "top_p",
         "frequency_penalty",
         "presence_penalty",
+        "response_format",
     }
+)
+
+# Immutable initial tenant selection. New catalog entries must be explicitly
+# enabled by an admin, including entries later added to the code-owned registry.
+DEFAULT_ENABLED_MODEL_IDS: tuple[str, ...] = (
+    "openai/gpt-5.5",
+    "openai/gpt-5.5-pro",
+    "openai/gpt-5.4",
+    "openai/gpt-5.4-mini",
+    "openai/gpt-5.4-nano",
+    "anthropic/claude-sonnet-4-20250514",
+    "anthropic/claude-opus-4-20250522",
+    "anthropic/claude-opus-4-1-20250805",
+    "anthropic/claude-opus-4-5-20251101",
+    "anthropic/claude-opus-4-6",
+    "anthropic/claude-sonnet-4-6",
+    "anthropic/claude-opus-4-7",
+    "anthropic/claude-opus-4-8",
+    "anthropic/claude-sonnet-4-5-20250929",
+    "anthropic/claude-haiku-4-5-20251001",
+    "bedrock/anthropic.claude-sonnet-4-20250514-v1:0",
+    "bedrock/anthropic.claude-3-7-sonnet-20250219-v1:0",
+    "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0",
+    "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+    "xai/grok-3",
+    "xai/grok-3-mini",
+    "xai/grok-4",
+    "xai/grok-4.3",
+    "xai/grok-4.20",
+    "xai/grok-4.20-0309-reasoning",
+    "xai/grok-4.20-non-reasoning",
+    "xai/grok-4.20-0309-non-reasoning",
+    "xai/grok-4.20-multi-agent",
+    "xai/grok-4.20-multi-agent-0309",
+    "xai/grok-4-1-fast-reasoning",
+    "xai/grok-4-1-fast-non-reasoning",
+    "gemini/gemini-3.1-pro-preview",
+    "gemini/gemini-3-flash-preview",
+    "gemini/gemini-3.5-flash",
+    "gemini/gemini-3.1-flash-lite",
+    "gemini/gemini-2.5-pro",
+    "gemini/gemini-2.5-flash",
+    "gemini/gemini-2.5-flash-lite",
+    "openrouter/cohere/north-mini-code:free",
+    "openrouter/deepseek/deepseek-v4-flash",
+    "openrouter/deepseek/deepseek-v4-pro",
+    "openrouter/google/gemma-3-27b-it",
+    "openrouter/meta-llama/llama-3.3-70b-instruct",
+    "openrouter/meta/muse-spark-1.1",
+    "openrouter/minimax/minimax-m3",
+    "openrouter/mistralai/codestral-2508",
+    "openrouter/mistralai/mistral-large-2512",
+    "openrouter/moonshotai/kimi-k3",
+    "openrouter/nvidia/nemotron-3-nano-30b-a3b:free",
+    "openrouter/openai/gpt-oss-safeguard-20b",
+    "openrouter/poolside/laguna-s-2.1",
+    "openrouter/qwen/qwen3-235b-a22b-thinking-2507",
+    "openrouter/qwen/qwen3.7-max",
+    "openrouter/thinkingmachines/inkling",
+    "openrouter/z-ai/glm-5.2",
 )
 
 
@@ -103,20 +189,6 @@ _PROVIDER_ALIASES = {"gemini": "google"}
 # Bare-name aliases (e.g. "gpt-5") are derived automatically below.
 _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
     # === OpenAI GPT-5.5 / GPT-5.4 Series ===
-    "openai/chat-latest": ModelSpec(
-        "GPT-5.5 Instant",
-        400000,
-        "openai",
-        "OpenAI's latest Instant model exposed through the chat-latest API alias",
-        cost_per_1k_tokens={"input": 0.005, "output": 0.03, "cached": 0.0005, "cache_write": 0.005},
-        max_tokens=128000,
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_json_schema_response_format=True,
-        released_at="2026-05-05",
-    ),
     "openai/gpt-5.5": ModelSpec(
         "GPT-5.5 Thinking",
         1050000,
@@ -131,6 +203,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         min_temperature=1.0,
         max_temperature=1.0,
         supports_vision=True,
+        supports_tools=True,
         supports_json_schema_response_format=True,
         supported_text_verbosity=TEXT_VERBOSITY_VALUES,
         released_at="2026-04-23",
@@ -140,7 +213,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1050000,
         "openai",
         "Higher-accuracy GPT-5.5 variant for the hardest professional and research workflows",
-        ["none", "low", "medium", "high", "xhigh"],
+        ["medium", "high", "xhigh"],
         cost_per_1k_tokens={"input": 0.03, "output": 0.18, "cached": 0.003, "cache_write": 0.03},
         long_context_token_threshold=272000,
         long_context_cost_per_1k_tokens={"input": 0.06, "output": 0.27, "cached": 0.006, "cache_write": 0.06},
@@ -149,6 +222,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         min_temperature=1.0,
         max_temperature=1.0,
         supports_vision=True,
+        supports_tools=True,
         supports_json_schema_response_format=True,
         supported_text_verbosity=TEXT_VERBOSITY_VALUES,
         released_at="2026-04-23",
@@ -167,8 +241,10 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         min_temperature=1.0,
         max_temperature=1.0,
         supports_vision=True,
+        supports_tools=True,
         supports_json_schema_response_format=True,
         supported_text_verbosity=TEXT_VERBOSITY_VALUES,
+        supports_top_p=False,
         released_at="2026-03-05",
     ),
     "openai/gpt-5.4-mini": ModelSpec(
@@ -183,8 +259,10 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         min_temperature=1.0,
         max_temperature=1.0,
         supports_vision=True,
+        supports_tools=True,
         supports_json_schema_response_format=True,
         supported_text_verbosity=TEXT_VERBOSITY_VALUES,
+        supports_top_p=False,
         released_at="2026-03-17",
     ),
     "openai/gpt-5.4-nano": ModelSpec(
@@ -199,6 +277,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         min_temperature=1.0,
         max_temperature=1.0,
         supports_vision=True,
+        supports_tools=True,
         supports_json_schema_response_format=True,
         supported_text_verbosity=TEXT_VERBOSITY_VALUES,
         released_at="2026-03-17",
@@ -230,6 +309,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_temperature=1.0,
         supports_vision=True,
         thinking_mechanism="budget",
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2025-05-22",
     ),
@@ -245,6 +325,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_temperature=1.0,
         supports_vision=True,
         thinking_mechanism="budget",
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2025-05-22",
     ),
@@ -260,6 +341,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_temperature=1.0,
         supports_vision=True,
         thinking_mechanism="budget",
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2025-08-05",
     ),
@@ -275,6 +357,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_temperature=1.0,
         supports_vision=True,
         thinking_mechanism="budget",
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2025-11-24",
     ),
@@ -290,6 +373,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_temperature=1.0,
         supports_vision=True,
         thinking_mechanism="adaptive",
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2026-02-05",
     ),
@@ -305,6 +389,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_temperature=1.0,
         supports_vision=True,
         thinking_mechanism="adaptive",
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2026-02-17",
     ),
@@ -320,6 +405,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_temperature=1.0,
         supports_vision=True,
         thinking_mechanism="adaptive",
+        supports_tools=True,
         supports_json_schema_response_format=True,
         supports_sampling_params=False,
         released_at="2026-04-16",
@@ -336,6 +422,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_temperature=1.0,
         supports_vision=True,
         thinking_mechanism="adaptive",
+        supports_tools=True,
         supports_json_schema_response_format=True,
         supports_sampling_params=False,
         released_at="2026-05-28",
@@ -352,6 +439,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_temperature=1.0,
         supports_vision=True,
         thinking_mechanism="budget",
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2025-09-29",
     ),
@@ -367,6 +455,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_temperature=1.0,
         supports_vision=True,
         thinking_mechanism="budget",
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2025-10-15",
     ),
@@ -393,6 +482,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_vision=True,
         supports_prompt_caching=True,
         thinking_mechanism="budget",
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2025-05-22",
     ),
@@ -409,6 +499,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_vision=True,
         supports_prompt_caching=True,
         thinking_mechanism="budget",
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2025-02-24",
     ),
@@ -425,6 +516,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2024-10-22",
     ),
@@ -438,6 +530,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        supports_tools=True,
         supports_json_schema_response_format=True,
         supports_prompt_caching=True,
         released_at="2024-10-22",
@@ -453,6 +546,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2025-04-03",
     ),
@@ -467,6 +561,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2025-04-03",
     ),
@@ -480,6 +575,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2025-07-09",
     ),
@@ -494,6 +590,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2026-05-15",
     ),
@@ -507,6 +604,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2026-03-10",
     ),
@@ -520,6 +618,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2026-03-09",
     ),
@@ -532,6 +631,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2026-03-10",
     ),
@@ -544,6 +644,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2026-03-09",
     ),
@@ -557,6 +658,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2026-03-10",
     ),
@@ -570,6 +672,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2026-03-09",
     ),
@@ -583,6 +686,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2025-11-19",
     ),
@@ -596,6 +700,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2025-11-19",
     ),
@@ -612,6 +717,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=65536,
         default_temperature=0.7,
         supports_vision=True,
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2026-02-19",
     ),
@@ -625,6 +731,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=65535,
         default_temperature=0.7,
         supports_vision=True,
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2025-12-17",
     ),
@@ -638,6 +745,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=65535,
         default_temperature=0.7,
         supports_vision=True,
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2026-05-19",
     ),
@@ -651,6 +759,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=65536,
         default_temperature=0.7,
         supports_vision=True,
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2026-03-03",
     ),
@@ -671,6 +780,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=65535,
         default_temperature=0.7,
         supports_vision=True,
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2025-06-17",
     ),
@@ -684,6 +794,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=65535,
         default_temperature=0.7,
         supports_vision=True,
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2025-06-17",
     ),
@@ -697,6 +808,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=65535,
         default_temperature=0.7,
         supports_vision=True,
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2025-07-22",
     ),
@@ -717,6 +829,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         min_temperature=1.0,
         max_temperature=1.0,
         supports_vision=True,
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2026-03-05",
     ),
@@ -731,6 +844,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         min_temperature=1.0,
         max_temperature=1.0,
         supports_vision=True,
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2026-03-17",
     ),
@@ -745,6 +859,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         min_temperature=1.0,
         max_temperature=1.0,
         supports_vision=True,
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2026-03-17",
     ),
@@ -758,6 +873,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        supports_tools=True,
         supports_json_schema_response_format=True,
         supports_sampling_params=False,
         released_at="2026-05-28",
@@ -772,6 +888,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2026-02-17",
     ),
@@ -785,6 +902,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2025-10-15",
     ),
@@ -797,6 +915,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=65536,
         default_temperature=0.7,
         supports_vision=True,
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2026-02-19",
     ),
@@ -814,6 +933,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=65536,
         default_temperature=0.7,
         supports_vision=True,
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2026-05-19",
     ),
@@ -826,8 +946,203 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2026-05-15",
+    ),
+    "openrouter/poolside/laguna-s-2.1": ModelSpec(
+        "Poolside Laguna S 2.1",
+        1048576,
+        OPENROUTER_PROVIDER_ID,
+        "Poolside's coding model routed through OpenRouter",
+        cost_per_1k_tokens={"input": 0.0001, "output": 0.0002, "cached": 0.00001, "cache_write": 0.0001},
+        max_tokens=131072,
+        default_temperature=0.7,
+        supports_tools=True,
+        released_at="2026-07-21",
+    ),
+    "openrouter/thinkingmachines/inkling": ModelSpec(
+        "Thinking Machines Inkling",
+        1048576,
+        OPENROUTER_PROVIDER_ID,
+        "Thinking Machines' multimodal model routed through OpenRouter",
+        cost_per_1k_tokens={"input": 0.001, "output": 0.00405, "cached": 0.00017, "cache_write": 0.001},
+        default_temperature=0.7,
+        supports_vision=True,
+        supports_tools=True,
+        released_at="2026-07-17",
+    ),
+    "openrouter/moonshotai/kimi-k3": ModelSpec(
+        "MoonshotAI Kimi K3",
+        1048576,
+        OPENROUTER_PROVIDER_ID,
+        "MoonshotAI's multimodal model routed through OpenRouter",
+        cost_per_1k_tokens={"input": 0.003, "output": 0.015, "cached": 0.0003, "cache_write": 0.003},
+        default_temperature=0.7,
+        supports_vision=True,
+        supports_tools=True,
+        supports_json_schema_response_format=True,
+        released_at="2026-07-16",
+    ),
+    "openrouter/meta/muse-spark-1.1": ModelSpec(
+        "Meta Muse Spark 1.1",
+        1048576,
+        OPENROUTER_PROVIDER_ID,
+        "Meta's multimodal model routed through OpenRouter",
+        cost_per_1k_tokens={"input": 0.00125, "output": 0.00425, "cached": 0.00015, "cache_write": 0.00125},
+        default_temperature=0.7,
+        supports_vision=True,
+        supports_tools=True,
+        supports_json_schema_response_format=True,
+        released_at="2026-07-16",
+    ),
+    "openrouter/cohere/north-mini-code:free": ModelSpec(
+        "Cohere North Mini Code (free)",
+        256000,
+        OPENROUTER_PROVIDER_ID,
+        "Cohere's code model routed through OpenRouter's free tier",
+        cost_per_1k_tokens={"input": 0.0, "output": 0.0, "cached": 0.0, "cache_write": 0.0},
+        max_tokens=64000,
+        default_temperature=0.7,
+        supports_tools=True,
+        released_at="2026-06-17",
+    ),
+    "openrouter/z-ai/glm-5.2": ModelSpec(
+        "Z.ai GLM 5.2",
+        1048576,
+        OPENROUTER_PROVIDER_ID,
+        "Z.ai's GLM 5.2 model routed through OpenRouter",
+        cost_per_1k_tokens={
+            "input": 0.0007616,
+            "output": 0.0023936,
+            "cached": 0.00014144,
+            "cache_write": 0.0007616,
+        },
+        max_tokens=131072,
+        default_temperature=0.7,
+        supports_tools=True,
+        supports_json_schema_response_format=True,
+        released_at="2026-06-16",
+    ),
+    "openrouter/minimax/minimax-m3": ModelSpec(
+        "MiniMax M3",
+        1048576,
+        OPENROUTER_PROVIDER_ID,
+        "MiniMax's multimodal model routed through OpenRouter",
+        cost_per_1k_tokens={"input": 0.0003, "output": 0.0012, "cached": 0.00006, "cache_write": 0.0003},
+        max_tokens=512000,
+        default_temperature=0.7,
+        supports_vision=True,
+        supports_tools=True,
+        supports_json_schema_response_format=True,
+        released_at="2026-05-31",
+    ),
+    "openrouter/qwen/qwen3.7-max": ModelSpec(
+        "Qwen3.7 Max",
+        1000000,
+        OPENROUTER_PROVIDER_ID,
+        "Qwen's Qwen3.7 Max model routed through OpenRouter",
+        cost_per_1k_tokens={
+            "input": 0.001475,
+            "output": 0.004425,
+            "cached": 0.000295,
+            "cache_write": 0.00184375,
+        },
+        max_tokens=65536,
+        default_temperature=0.7,
+        supports_tools=True,
+        supports_json_schema_response_format=True,
+        released_at="2026-05-21",
+    ),
+    "openrouter/deepseek/deepseek-v4-pro": ModelSpec(
+        "DeepSeek V4 Pro",
+        1048576,
+        OPENROUTER_PROVIDER_ID,
+        "DeepSeek's V4 Pro model routed through OpenRouter",
+        cost_per_1k_tokens={
+            "input": 0.000435,
+            "output": 0.00087,
+            "cached": 0.000003625,
+            "cache_write": 0.000435,
+        },
+        max_tokens=384000,
+        default_temperature=0.7,
+        supports_tools=True,
+        supports_json_schema_response_format=True,
+        released_at="2026-04-24",
+    ),
+    "openrouter/deepseek/deepseek-v4-flash": ModelSpec(
+        "DeepSeek V4 Flash",
+        1048576,
+        OPENROUTER_PROVIDER_ID,
+        "DeepSeek's V4 Flash model routed through OpenRouter",
+        cost_per_1k_tokens={
+            "input": 0.0000938,
+            "output": 0.0001876,
+            "cached": 0.00001876,
+            "cache_write": 0.0000938,
+        },
+        default_temperature=0.7,
+        supports_tools=True,
+        supports_json_schema_response_format=True,
+        released_at="2026-04-24",
+    ),
+    "openrouter/nvidia/nemotron-3-nano-30b-a3b:free": ModelSpec(
+        "NVIDIA Nemotron 3 Nano 30B A3B (free)",
+        256000,
+        OPENROUTER_PROVIDER_ID,
+        "NVIDIA's Nemotron 3 Nano model routed through OpenRouter's free tier",
+        cost_per_1k_tokens={"input": 0.0, "output": 0.0, "cached": 0.0, "cache_write": 0.0},
+        default_temperature=0.7,
+        supports_tools=True,
+        released_at="2025-12-14",
+    ),
+    "openrouter/mistralai/mistral-large-2512": ModelSpec(
+        "Mistral Large 3 2512",
+        262144,
+        OPENROUTER_PROVIDER_ID,
+        "Mistral Large 3 routed through OpenRouter",
+        cost_per_1k_tokens={"input": 0.0005, "output": 0.0015, "cached": 0.00005, "cache_write": 0.0005},
+        default_temperature=0.7,
+        supports_vision=True,
+        supports_tools=True,
+        supports_json_schema_response_format=True,
+        released_at="2025-12-01",
+    ),
+    "openrouter/mistralai/codestral-2508": ModelSpec(
+        "Mistral Codestral 2508",
+        256000,
+        OPENROUTER_PROVIDER_ID,
+        "Mistral's Codestral model routed through OpenRouter",
+        cost_per_1k_tokens={"input": 0.0003, "output": 0.0009, "cached": 0.00003, "cache_write": 0.0003},
+        default_temperature=0.7,
+        supports_tools=True,
+        supports_json_schema_response_format=True,
+        released_at="2025-08-01",
+    ),
+    "openrouter/qwen/qwen3-235b-a22b-thinking-2507": ModelSpec(
+        "Qwen3 235B A22B Thinking 2507",
+        262144,
+        OPENROUTER_PROVIDER_ID,
+        "Qwen's Qwen3 thinking model routed through OpenRouter",
+        cost_per_1k_tokens={"input": 0.0003, "output": 0.003, "cached": 0.0003, "cache_write": 0.0003},
+        max_tokens=32768,
+        default_temperature=0.7,
+        supports_tools=True,
+        released_at="2025-07-25",
+    ),
+    "openrouter/google/gemma-3-27b-it": ModelSpec(
+        "Google Gemma 3 27B",
+        262144,
+        OPENROUTER_PROVIDER_ID,
+        "Google's Gemma 3 model routed through OpenRouter",
+        cost_per_1k_tokens={"input": 0.00008, "output": 0.00045, "cached": 0.00004, "cache_write": 0.00008},
+        max_tokens=131072,
+        default_temperature=0.7,
+        supports_vision=True,
+        supports_tools=True,
+        supports_json_schema_response_format=True,
+        released_at="2025-03-12",
     ),
     "openrouter/meta-llama/llama-3.3-70b-instruct": ModelSpec(
         "Meta Llama 3.3 70B Instruct",
@@ -838,6 +1153,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=16384,
         default_temperature=0.7,
         max_temperature=1.0,
+        supports_tools=True,
         supports_json_schema_response_format=True,
         released_at="2024-12-06",
     ),
@@ -851,7 +1167,8 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.1,
         min_temperature=0.0,
         max_temperature=1.0,
-        supports_json_schema_response_format=False,
+        supports_tools=True,
+        supports_json_schema_response_format=True,
         released_at="2025-10-29",
     ),
 }
@@ -862,6 +1179,47 @@ _PROVIDER_DISPLAY_ORDER_INDEX = {provider: index for index, provider in enumerat
 _MODEL_CATEGORY_DISPLAY_ORDER = {"chat": 0, "embedding": 1, "rerank": 2}
 
 
+def _clamp_reasoning_effort_for_model(effort: str, supported: list[str]) -> str:
+    """Upgrade or downgrade effort to the nearest tier the model actually accepts."""
+    if not supported:
+        raise ValueError("reasoning-capable models must declare at least one supported reasoning effort")
+    if effort in supported:
+        return effort
+    requested_rank = _REASONING_EFFORT_RANK.get(effort, 1)
+    upgraded = [candidate for candidate in supported if _REASONING_EFFORT_RANK.get(candidate, 0) >= requested_rank]
+    if upgraded:
+        return min(upgraded, key=lambda candidate: _REASONING_EFFORT_RANK[candidate])
+    downgraded = [candidate for candidate in supported if _REASONING_EFFORT_RANK.get(candidate, 0) <= requested_rank]
+    if downgraded:
+        return max(downgraded, key=lambda candidate: _REASONING_EFFORT_RANK[candidate])
+    return supported[0]
+
+
+def _resolve_default_reasoning_effort(supported: list[str]) -> str:
+    return _clamp_reasoning_effort_for_model(DEFAULT_REASONING_EFFORT, supported)
+
+
+def _validate_default_reasoning_effort_contract(specs: Mapping[str, ModelSpec], *, source: str) -> None:
+    invalid = sorted(
+        model_id
+        for model_id, spec in specs.items()
+        if spec.supported_reasoning_efforts is not None
+        and _resolve_default_reasoning_effort(spec.supported_reasoning_efforts) not in spec.supported_reasoning_efforts
+    )
+    if invalid:
+        raise ValueError(
+            f"{source} reasoning-capable models must resolve a default reasoning effort: {', '.join(invalid)}"
+        )
+
+
+def validate_model_specs(specs: Mapping[str, ModelSpec], *, source: str) -> None:
+    """Validate model-spec invariants shared by core and extension registries."""
+    _validate_default_reasoning_effort_contract(specs, source=source)
+
+
+_validate_default_reasoning_effort_contract(_CANONICAL_REGISTRY, source="Code registry")
+
+
 def _openai_release_snapshot_aliases(model_id: str, spec: ModelSpec) -> tuple[str, ...]:
     """Return provider response aliases for OpenAI dated snapshot names."""
     provider, bare_model_id = model_id.split("/", 1)
@@ -869,6 +1227,16 @@ def _openai_release_snapshot_aliases(model_id: str, spec: ModelSpec) -> tuple[st
         return ()
     snapshot_id = f"{bare_model_id}-{spec.released_at}"
     return (snapshot_id, f"{provider}/{snapshot_id}")
+
+
+def _dated_release_alias(model_id: str) -> str | None:
+    """Return a provider-qualified alias for a dated canonical snapshot ID."""
+    provider, bare_model_id = model_id.split("/", 1)
+    base_model_id, separator, date_suffix = bare_model_id.rpartition("-")
+    alias = f"{provider}/{base_model_id}"
+    if separator and len(date_suffix) == 8 and date_suffix.isdigit() and alias not in _CANONICAL_REGISTRY:
+        return alias
+    return None
 
 
 # Build the lookup registry: both canonical "provider/model" and bare "model"
@@ -888,21 +1256,58 @@ for _key, _spec in _CANONICAL_REGISTRY.items():
     # canonical.
     for _alias in _openai_release_snapshot_aliases(_key, _spec):
         _MODEL_ID_ALIASES.setdefault(_alias, _key)
+    if _alias := _dated_release_alias(_key):
+        # LiteLLM commonly publishes both a friendly provider alias and its
+        # dated snapshot. Keep the dated code-owned identity canonical without
+        # adding another supported-model entry.
+        _MODEL_ID_ALIASES.setdefault(_alias, _key)
 
 
-# Catalog overlay installed by framework.llm.model_catalog: refreshed numeric
-# facts (pricing, long-context tiers, context limits) as full ModelSpec
-# replacements keyed by canonical id. get_model_spec consults it after alias
-# resolution, so bare and snapshot aliases see the overlaid spec too.
-# Identity/display/capability fields stay code-owned, and the allowlist
-# (get_supported_model_ids, is_supported_model, SupportedModelId) never reads
-# the overlay.
+# Catalog overlay installed by framework.llm.model_catalog:
+#
+# - _SPEC_OVERRIDES: refreshed facts for code-owned canonical ids.
+# - _CATALOG_REGISTRY: provider-qualified models discovered from trusted live
+#   catalogs. They can appear in the live AgentFlow catalog after runtime
+#   eligibility checks, but are not added to the static supported/default allowlist.
+#
+# get_model_spec consults both after alias resolution. get_supported_model_ids,
+# is_supported_model, and SupportedModelId remain the curated code-owned surface.
 _SPEC_OVERRIDES: dict[str, ModelSpec] = {}
+_CATALOG_REGISTRY: dict[str, ModelSpec] = {}
+_CATALOG_AVAILABLE_MODEL_IDS: frozenset[str] | None = None
+_CATALOG_READY = True
 _OVERRIDE_SNAPSHOT_ID: str | None = None
 
 
+def _extension_model_specs() -> dict[str, ModelSpec]:
+    from framework.extensions.contributions import extension_contribution_registry
+
+    return extension_contribution_registry.platform_model_specs()
+
+
+def _platform_model_replacements() -> dict[str, str]:
+    from framework.extensions.contributions import extension_contribution_registry
+
+    return extension_contribution_registry.platform_model_replacements()
+
+
+def _code_model_specs() -> dict[str, ModelSpec]:
+    return {**_CANONICAL_REGISTRY, **_extension_model_specs()}
+
+
+def is_provider_qualified_catalog_model_id(model_id: object) -> bool:
+    if not isinstance(model_id, str) or not model_id or model_id != model_id.strip():
+        return False
+    if any(char.isspace() for char in model_id):
+        return False
+    provider, separator, route_id = model_id.partition("/")
+    if separator != "/" or not provider or not route_id:
+        return False
+    return provider[0].isalpha() and all(char.islower() or char.isdigit() or char in {"_", "-"} for char in provider)
+
+
 def set_spec_overrides(overrides: dict[str, ModelSpec], *, snapshot_id: str) -> None:
-    """Install catalog-refreshed specs, replacing any previously installed set.
+    """Install catalog-refreshed code-owned specs, replacing any previously installed set.
 
     Args:
         overrides: Full ``ModelSpec`` replacements keyed by canonical id.
@@ -914,19 +1319,86 @@ def set_spec_overrides(overrides: dict[str, ModelSpec], *, snapshot_id: str) -> 
         ValueError: If a key is not a canonical registry id. Fail loud — an
             unknown key means the catalog normalized against a stale registry.
     """
-    unknown = sorted(set(overrides) - set(_CANONICAL_REGISTRY))
-    if unknown:
-        raise ValueError(f"Spec overrides reference unknown canonical model ids: {', '.join(unknown)}")
-    global _SPEC_OVERRIDES, _OVERRIDE_SNAPSHOT_ID
+    set_catalog_model_specs(overrides=overrides, discovered={}, snapshot_id=snapshot_id)
+
+
+def set_catalog_model_specs(
+    *,
+    overrides: dict[str, ModelSpec],
+    discovered: dict[str, ModelSpec],
+    snapshot_id: str,
+    available_model_ids: Iterable[str] | None = None,
+) -> None:
+    """Install one complete catalog view: live availability plus metadata overlays.
+
+    ``available_model_ids`` is the exact live LiteLLM set for production
+    refreshes. Static registry entries only contribute metadata for IDs in that
+    set; discovered IDs contribute their live provider metadata and do not
+    become code-owned defaults.
+    """
+    code_model_ids = set(_code_model_specs())
+    unknown_overrides = sorted(set(overrides) - code_model_ids)
+    if unknown_overrides:
+        raise ValueError(f"Spec overrides reference unknown canonical model ids: {', '.join(unknown_overrides)}")
+    duplicate_discovered = sorted(
+        model_id
+        for model_id in discovered
+        if model_id in code_model_ids or get_canonical_model_id(model_id) in code_model_ids
+    )
+    if duplicate_discovered:
+        raise ValueError(
+            f"Discovered specs duplicate code-owned canonical model ids: {', '.join(duplicate_discovered)}"
+        )
+    invalid_discovered = sorted(
+        model_id if isinstance(model_id, str) else repr(model_id)
+        for model_id in discovered
+        if not is_provider_qualified_catalog_model_id(model_id)
+    )
+    if invalid_discovered:
+        raise ValueError(f"Discovered specs must use exact provider-qualified ids: {', '.join(invalid_discovered)}")
+    if available_model_ids is None:
+        # Direct registry injection remains useful for focused tests and
+        # runtime-only callers. Production catalog refreshes always pass the
+        # explicit live LiteLLM set below.
+        available_ids: frozenset[str] | None = None
+    else:
+        available_ids = frozenset(available_model_ids)
+        invalid_available = sorted(
+            model_id if isinstance(model_id, str) else repr(model_id)
+            for model_id in available_ids
+            if not is_provider_qualified_catalog_model_id(model_id)
+            or (get_canonical_model_id(model_id) is not None and get_canonical_model_id(model_id) != model_id)
+        )
+        if invalid_available:
+            raise ValueError(
+                f"Available model ids must be exact provider-qualified ids: {', '.join(invalid_available)}"
+            )
+    _validate_default_reasoning_effort_contract(overrides, source="Catalog overrides")
+    _validate_default_reasoning_effort_contract(discovered, source="Discovered catalog")
+    global _SPEC_OVERRIDES, _CATALOG_REGISTRY, _CATALOG_AVAILABLE_MODEL_IDS
+    global _CATALOG_READY, _OVERRIDE_SNAPSHOT_ID
     _SPEC_OVERRIDES = dict(overrides)
+    _CATALOG_REGISTRY = dict(discovered)
+    _CATALOG_AVAILABLE_MODEL_IDS = available_ids
+    _CATALOG_READY = True
     _OVERRIDE_SNAPSHOT_ID = snapshot_id
 
 
 def clear_spec_overrides() -> None:
     """Remove the catalog overlay so lookups serve the code registry only."""
-    global _SPEC_OVERRIDES, _OVERRIDE_SNAPSHOT_ID
+    global _SPEC_OVERRIDES, _CATALOG_REGISTRY, _CATALOG_AVAILABLE_MODEL_IDS
+    global _CATALOG_READY, _OVERRIDE_SNAPSHOT_ID
     _SPEC_OVERRIDES = {}
+    _CATALOG_REGISTRY = {}
+    _CATALOG_AVAILABLE_MODEL_IDS = None
+    _CATALOG_READY = True
     _OVERRIDE_SNAPSHOT_ID = None
+
+
+def set_model_catalog_ready(ready: bool) -> None:
+    """Gate user-facing catalog lists until a live or persisted snapshot is applied."""
+    global _CATALOG_READY
+    _CATALOG_READY = ready
 
 
 def get_active_catalog_snapshot_id() -> str | None:
@@ -940,7 +1412,7 @@ def get_code_model_spec(canonical_id: str) -> ModelSpec:
     Raises:
         KeyError: If ``canonical_id`` is not a canonical registry key.
     """
-    return _CANONICAL_REGISTRY[canonical_id]
+    return _code_model_specs()[canonical_id]
 
 
 def get_model_provider(model: str, *, default: str | None = "openai") -> str | None:
@@ -957,18 +1429,81 @@ def get_model_provider(model: str, *, default: str | None = "openai") -> str | N
     return _PROVIDER_ALIASES.get(provider, provider) if provider else provider
 
 
+def get_default_reasoning_effort(model: str) -> str | None:
+    """Return the catalog-owned default for a reasoning-capable model."""
+    spec = get_model_spec(model)
+    if spec is None or spec.supported_reasoning_efforts is None:
+        return None
+    return _resolve_default_reasoning_effort(spec.supported_reasoning_efforts)
+
+
 def get_supported_model_ids() -> list[str]:
     """Return provider-qualified model IDs (e.g., 'openai/gpt-4o')."""
-    return list(_SUPPORTED_MODEL_ID_VALUES)
+    return [*_SUPPORTED_MODEL_ID_VALUES, *sorted(_extension_model_specs())]
 
 
-def _model_category_for_display(model: str) -> str:
+def get_catalog_model_ids() -> list[str]:
+    """Return live-catalog discovered model IDs, excluding the static allowlist."""
+    return list(_CATALOG_REGISTRY.keys())
+
+
+def get_known_model_ids() -> list[str]:
+    """Return every exact model id the process can price and describe."""
+    return [*get_supported_model_ids(), *get_catalog_model_ids()]
+
+
+def get_model_category(model: str) -> ModelCategory:
+    """Return the runtime and display category for an exact model ID."""
     normalized = model.split("/", 1)[-1].lower()
     if "embedding" in normalized:
         return "embedding"
     if "rerank" in normalized:
         return "rerank"
     return "chat"
+
+
+def get_agentflow_model_catalog_ids() -> list[str]:
+    """Return the exact chat models AgentFlow can run for interactive agents.
+
+    Provider catalogs may describe models that cannot satisfy AgentFlow's
+    runtime contract. Keep that eligibility decision here so admin clients and
+    the user-facing model picker consume the same catalog instead of
+    re-implementing capability filters. Return no models until the live catalog
+    has been applied so startup cannot expose an unverified static list.
+    """
+    if not _CATALOG_READY:
+        return []
+    eligible_ids = (model_id for model_id in get_known_model_ids() if is_agentflow_model_catalog_id(model_id))
+    replaced_ids = _apply_platform_model_replacements(eligible_ids)
+    return sort_model_ids_for_display(model_id for model_id in replaced_ids if is_agentflow_model_catalog_id(model_id))
+
+
+def _apply_platform_model_replacements(model_ids: Iterable[str]) -> tuple[str, ...]:
+    replacements = _platform_model_replacements()
+    return tuple(dict.fromkeys(replacements.get(model_id, model_id) for model_id in model_ids))
+
+
+def is_model_currently_available(model_id: str) -> bool:
+    """Return whether an exact model ID is in the applied live catalog set."""
+    canonical_model_id = get_canonical_model_id(model_id)
+    return (
+        _CATALOG_READY
+        and is_provider_qualified_catalog_model_id(model_id)
+        and (canonical_model_id is None or canonical_model_id == model_id)
+        and (_CATALOG_AVAILABLE_MODEL_IDS is None or model_id in _CATALOG_AVAILABLE_MODEL_IDS)
+    )
+
+
+def is_agentflow_model_catalog_id(model_id: str) -> bool:
+    """Return whether a model satisfies AgentFlow's interactive-agent contract."""
+    return (
+        is_model_currently_available(model_id) and get_model_category(model_id) == "chat" and supports_tools(model_id)
+    )
+
+
+def get_default_enabled_model_ids() -> tuple[str, ...]:
+    """Return the immutable initial selection used for tenant provisioning."""
+    return tuple(sort_model_ids_for_display(_apply_platform_model_replacements(DEFAULT_ENABLED_MODEL_IDS)))
 
 
 def _release_date_sort_rank(released_at: str | None) -> int:
@@ -984,7 +1519,7 @@ def model_display_sort_key(model: str) -> tuple[int, int, int, str, str]:
     """Sort models for user-facing selectors: provider groups, then newest first."""
     provider = get_model_provider(model, default="unknown") or "unknown"
     spec = get_model_spec(model)
-    category = _model_category_for_display(model)
+    category = get_model_category(model)
     release_rank = _release_date_sort_rank(spec.released_at if spec else None)
     display_name = spec.name if spec else model
 
@@ -1015,7 +1550,18 @@ def is_supported_model(model: object) -> bool:
         return False
     if "/" not in model:
         return False
-    return model in _CANONICAL_REGISTRY
+    return model in _code_model_specs()
+
+
+def is_catalog_model(model: object) -> bool:
+    """True iff model is a live-catalog discovered provider-qualified string."""
+    if not isinstance(model, str):
+        return False
+    if not _CATALOG_READY or not model or model != model.strip():
+        return False
+    if "/" not in model:
+        return False
+    return model in _CATALOG_REGISTRY
 
 
 def get_canonical_model_id(model: str) -> str | None:
@@ -1026,7 +1572,19 @@ def get_canonical_model_id(model: str) -> str | None:
     """
     if model in _CANONICAL_REGISTRY:
         return model
-    return _MODEL_ID_ALIASES.get(model)
+    if model in _extension_model_specs():
+        return model
+    alias = _MODEL_ID_ALIASES.get(model)
+    if alias is not None:
+        return alias
+    if model in _CATALOG_REGISTRY:
+        return model
+    return None
+
+
+def get_model_id_aliases(canonical_model_id: str) -> tuple[str, ...]:
+    """Return registered lookup aliases that resolve to a canonical model ID."""
+    return tuple(alias for alias, target in _MODEL_ID_ALIASES.items() if target == canonical_model_id)
 
 
 def normalize_supported_model_id(
@@ -1057,7 +1615,7 @@ def normalize_supported_model_id(
         )
     if model != model.strip():
         raise ValueError(f"{field_name} cannot include leading or trailing whitespace.")
-    if is_supported_model(model):
+    if is_supported_model(model) or is_catalog_model(model):
         return model
 
     raise ValueError(f"Unsupported {field_name} '{model}'. Supported models: {', '.join(get_supported_model_ids())}")
@@ -1070,57 +1628,113 @@ def _validate_supported_model_id_for_schema(model: object) -> str:
     return normalized
 
 
-_SUPPORTED_MODEL_ID_JSON_SCHEMA_EXTRA: dict[str, Any] = {"enum": get_supported_model_ids()}
+def _add_supported_model_id_json_schema(schema: dict[str, Any]) -> None:
+    schema["enum"] = get_supported_model_ids()
+
 
 SupportedModelId: TypeAlias = Annotated[
     str,
     BeforeValidator(_validate_supported_model_id_for_schema),
-    Field(json_schema_extra=_SUPPORTED_MODEL_ID_JSON_SCHEMA_EXTRA),
+    Field(json_schema_extra=_add_supported_model_id_json_schema),
 ]
 
 
-def normalize_llm_config(
+def _validate_llm_config_values(config: Mapping[str, Any], field_name: str) -> None:
+    if "model" in config:
+        normalize_supported_model_id(
+            config["model"],
+            field_name=f"{field_name}.model",
+            allow_none=False,
+        )
+    if "temperature" in config:
+        temperature = config["temperature"]
+        if isinstance(temperature, bool) or not isinstance(temperature, int | float):
+            raise ValueError(f"{field_name}.temperature must be a number")
+    if "max_tokens" in config:
+        max_tokens = config["max_tokens"]
+        if isinstance(max_tokens, bool) or not isinstance(max_tokens, int):
+            raise ValueError(f"{field_name}.max_tokens must be an integer")
+        if max_tokens < 1:
+            raise ValueError(f"{field_name}.max_tokens must be a positive integer")
+        model = config.get("model")
+        model_spec = get_model_spec(model) if isinstance(model, str) else None
+        if model_spec is not None and model_spec.max_tokens is not None and max_tokens > model_spec.max_tokens:
+            raise ValueError(f"{field_name}.max_tokens cannot exceed {model_spec.max_tokens} for model '{model}'")
+    if "reasoning_effort" in config:
+        effort = config["reasoning_effort"]
+        if not isinstance(effort, str) or effort not in REASONING_EFFORT_VALUES:
+            supported = ", ".join(sorted(REASONING_EFFORT_VALUES))
+            raise ValueError(f"{field_name}.reasoning_effort must be one of: {supported}")
+    _validate_optional_float_range(config, "top_p", field_name, minimum=0.0, maximum=1.0)
+    _validate_optional_float_range(config, "frequency_penalty", field_name, minimum=-2.0, maximum=2.0)
+    _validate_optional_float_range(config, "presence_penalty", field_name, minimum=-2.0, maximum=2.0)
+    response_format = config.get("response_format")
+    if response_format is not None:
+        validate_response_format(response_format)
+        model = config.get("model")
+        if (
+            response_format["type"] == "json_schema"
+            and isinstance(model, str)
+            and not supports_json_schema_response_format(model)
+        ):
+            raise ValueError(f"{field_name}.model '{model}' does not support strict JSON Schema response_format")
+
+
+def build_llm_config(
     config: object,
     *,
     field_name: str = "llm_config",
     defaults: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Normalize an LLM config object and validate any model id it contains."""
+    """Build a validated LLM config, omitting optional null values."""
     if not isinstance(config, dict):
         raise ValueError(f"{field_name} must be an object")
 
     unknown_keys = sorted((set(defaults or {}) | set(config)) - LLM_CONFIG_KEYS)
     if unknown_keys:
         raise ValueError(f"{field_name} contains unsupported keys: {', '.join(unknown_keys)}")
+    if "model" in config and config["model"] is None:
+        raise ValueError(f"{field_name}.model is required and must be one of: {', '.join(get_supported_model_ids())}")
 
-    normalized = {key: value for key, value in config.items() if value is not None}
-    if "model" in config:
-        normalized["model"] = normalize_supported_model_id(
-            config["model"],
-            field_name=f"{field_name}.model",
-            allow_none=False,
-        )
-
-    merged = {**dict(defaults or {}), **normalized}
-    if "temperature" in merged:
-        temperature = merged["temperature"]
-        if isinstance(temperature, bool) or not isinstance(temperature, int | float):
-            raise ValueError(f"{field_name}.temperature must be a number")
-    if "max_tokens" in merged:
-        max_tokens = merged["max_tokens"]
-        if isinstance(max_tokens, bool) or not isinstance(max_tokens, int):
-            raise ValueError(f"{field_name}.max_tokens must be an integer")
-        if max_tokens < 1:
-            raise ValueError(f"{field_name}.max_tokens must be a positive integer")
-    if "reasoning_effort" in merged:
-        effort = merged["reasoning_effort"]
-        if not isinstance(effort, str) or effort not in REASONING_EFFORT_VALUES:
-            supported = ", ".join(sorted(REASONING_EFFORT_VALUES))
-            raise ValueError(f"{field_name}.reasoning_effort must be one of: {supported}")
-    _validate_optional_float_range(merged, "top_p", field_name, minimum=0.0, maximum=1.0)
-    _validate_optional_float_range(merged, "frequency_penalty", field_name, minimum=-2.0, maximum=2.0)
-    _validate_optional_float_range(merged, "presence_penalty", field_name, minimum=-2.0, maximum=2.0)
+    merged = {**dict(defaults or {}), **{key: value for key, value in config.items() if value is not None}}
+    _validate_llm_config_values(merged, field_name)
     return merged
+
+
+def validate_llm_config_update(
+    update: dict[str, Any],
+    *,
+    field_name: str = "llm_config",
+) -> dict[str, Any]:
+    """Validate a partial update without rewriting its patch semantics."""
+    unknown_keys = sorted(set(update) - LLM_CONFIG_KEYS)
+    if unknown_keys:
+        raise ValueError(f"{field_name} contains unsupported keys: {', '.join(unknown_keys)}")
+    if "model" in update and update["model"] is None:
+        raise ValueError(f"{field_name}.model is required and must be one of: {', '.join(get_supported_model_ids())}")
+
+    _validate_llm_config_values(
+        {key: value for key, value in update.items() if value is not None},
+        field_name,
+    )
+    return update
+
+
+def apply_llm_config_update(
+    current: Mapping[str, Any],
+    update: Mapping[str, Any],
+    *,
+    defaults: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Apply a partial LLM-config update; null removes an optional setting."""
+    patch = validate_llm_config_update(dict(update))
+    merged = dict(current)
+    for key, value in patch.items():
+        if value is None:
+            merged.pop(key, None)
+        else:
+            merged[key] = value
+    return build_llm_config(merged, defaults=defaults)
 
 
 def _validate_optional_float_range(
@@ -1146,10 +1760,32 @@ def supports_vision(model: str) -> bool:
     return spec.supports_vision if spec else False
 
 
+def supports_tools(model: str) -> bool:
+    """Check if a model supports native function/tool calling."""
+    spec = get_model_spec(model)
+    return spec.supports_tools if spec else False
+
+
 def supports_json_schema_response_format(model: str) -> bool:
     """Check if a model supports strict JSON-schema response_format."""
     spec = get_model_spec(model)
     return spec.supports_json_schema_response_format if spec else False
+
+
+def validate_json_schema_model_id(model: str) -> str:
+    """Reject a registered model that cannot produce strict JSON Schema."""
+    if not supports_json_schema_response_format(model):
+        raise ValueError(f"Model {model!r} must support strict JSON Schema responses")
+    return model
+
+
+JsonSchemaModelId: TypeAlias = Annotated[SupportedModelId, AfterValidator(validate_json_schema_model_id)]
+
+
+def supports_top_p(model: str) -> bool:
+    """Check whether a model accepts an explicit Top P override."""
+    spec = get_model_spec(model)
+    return spec.supports_top_p if spec else False
 
 
 def get_model_context_window(model: str) -> int | None:
@@ -1179,7 +1815,10 @@ def get_model_spec(model: str) -> ModelSpec | None:
     override = _SPEC_OVERRIDES.get(canonical_model)
     if override is not None:
         return override
-    return _CANONICAL_REGISTRY[canonical_model]
+    discovered = _CATALOG_REGISTRY.get(canonical_model)
+    if discovered is not None:
+        return discovered
+    return _code_model_specs()[canonical_model]
 
 
 def normalize_temperature_for_model(model: str, temperature: float | None) -> float:
@@ -1211,8 +1850,9 @@ def map_reasoning_effort_for_model(effort: str | None, model: str) -> str | None
     """
     Validate reasoning effort against model capabilities.
 
-    Returns the effort unchanged if supported, None if the model doesn't
-    accept reasoning_effort at all, or raises ValueError on mismatch.
+    Returns the effort unchanged if supported, clamps to the nearest supported
+    tier when the requested effort is unavailable, None if the model doesn't
+    accept reasoning_effort at all, or raises ValueError on unknown efforts.
     """
     if effort is None:
         return None
@@ -1225,6 +1865,18 @@ def map_reasoning_effort_for_model(effort: str | None, model: str) -> str | None
     if spec and spec.supported_reasoning_efforts is not None:
         if effort in spec.supported_reasoning_efforts:
             return effort
+        if effort not in _REASONING_EFFORT_RANK:
+            raise ValueError(
+                f"reasoning_effort='{effort}' is not supported by model '{model}'. "
+                f"Supported values: {spec.supported_reasoning_efforts}"
+            )
+        requested_rank = _REASONING_EFFORT_RANK[effort]
+        min_supported = min(
+            spec.supported_reasoning_efforts,
+            key=lambda candidate: _REASONING_EFFORT_RANK[candidate],
+        )
+        if requested_rank < _REASONING_EFFORT_RANK[min_supported]:
+            return min_supported
         raise ValueError(
             f"reasoning_effort='{effort}' is not supported by model '{model}'. "
             f"Supported values: {spec.supported_reasoning_efforts}"
@@ -1233,6 +1885,73 @@ def map_reasoning_effort_for_model(effort: str | None, model: str) -> str | None
     # Known spec without reasoning support (e.g. Bedrock Claude 3.5), or an
     # unknown model — don't send reasoning_effort to avoid provider errors.
     return None
+
+
+class LLMGenerationConfig(BaseModel):
+    """Validated generation knobs for framework-owned LLM operations."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    model: SupportedModelId | None = None
+    temperature: float | None = None
+    max_tokens: int | None = None
+    reasoning_effort: ReasoningEffortValue | None = None
+    top_p: float | None = None
+    frequency_penalty: float | None = None
+    presence_penalty: float | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def validate_generation_config(cls, value: Any) -> Any:
+        if isinstance(value, cls):
+            return value
+        if isinstance(value, dict) and "response_format" in value:
+            raise ValueError("llm_config.response_format is owned by the operation and cannot be overridden")
+        return build_llm_config(value)
+
+    @model_validator(mode="after")
+    def validate_model_capabilities(self) -> Self:
+        if self.model is None:
+            return self
+
+        spec = get_model_spec(self.model)
+        if spec is None:
+            raise ValueError(f"llm_config.model '{self.model}' has no ModelSpec")
+        if self.reasoning_effort is not None:
+            mapped_effort = map_reasoning_effort_for_model(self.reasoning_effort, self.model)
+            if mapped_effort is None:
+                raise ValueError(f"llm_config.model '{self.model}' does not support reasoning_effort")
+        if self.max_tokens is not None and spec.max_tokens is not None and self.max_tokens > spec.max_tokens:
+            raise ValueError(f"llm_config.max_tokens exceeds {spec.max_tokens} for model '{self.model}'")
+        if self.temperature is not None and not spec.min_temperature <= self.temperature <= spec.max_temperature:
+            raise ValueError(
+                f"llm_config.temperature must be between {spec.min_temperature:g} and "
+                f"{spec.max_temperature:g} for model '{self.model}'"
+            )
+        sampling_values = {
+            "temperature": self.temperature,
+            "top_p": self.top_p,
+            "frequency_penalty": self.frequency_penalty,
+            "presence_penalty": self.presence_penalty,
+        }
+        unsupported_sampling = [name for name, value in sampling_values.items() if value is not None]
+        if unsupported_sampling and not spec.supports_sampling_params:
+            raise ValueError(
+                f"llm_config.model '{self.model}' does not support sampling parameters: "
+                f"{', '.join(unsupported_sampling)}"
+            )
+        thinking_enabled = self.reasoning_effort not in (None, "none") and spec.thinking_mechanism is not None
+        if thinking_enabled and unsupported_sampling:
+            raise ValueError(
+                f"llm_config.model '{self.model}' does not support sampling parameters with reasoning_effort"
+            )
+        if thinking_enabled and spec.thinking_mechanism == "budget" and self.max_tokens is not None:
+            budget_tokens = _REASONING_BUDGET_TOKENS[self.reasoning_effort]
+            if self.max_tokens <= budget_tokens:
+                raise ValueError(
+                    f"llm_config.max_tokens must exceed reasoning budget {budget_tokens} for model '{self.model}'"
+                )
+        return self
 
 
 def map_text_verbosity_for_model(verbosity: str | None, model: str) -> str | None:

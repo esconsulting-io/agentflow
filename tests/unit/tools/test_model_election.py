@@ -11,6 +11,7 @@ import pytest
 
 from framework.database.base import ArtifactData
 from framework.services.artifact_service import ArtifactService
+from framework.tools.runtime_context import build_tool_runtime_context
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -21,10 +22,12 @@ _TENANT = "tenant_test"
 _ART_ID = "art_election123"
 
 _KWARGS: dict[str, Any] = {
-    "conversation_id": _CONV_ID,
-    "message_id": _MSG_ID,
-    "call_id": _CALL_ID,
-    "tenant_id": _TENANT,
+    "runtime": build_tool_runtime_context(
+        call_id=_CALL_ID,
+        conversation_id=_CONV_ID,
+        message_id=_MSG_ID,
+        tenant_id=_TENANT,
+    )
 }
 
 
@@ -123,10 +126,10 @@ async def test_happy_path_single_choice_ballot_tallies_votes():
 
     from tools.internal.model_election import model_election
 
-    assert model_election.get().show_in_panel is True
+    assert model_election.get().show_in_panel is False
     final = results[-1]
     assert final["type"] == "model_election_result"
-    assert final["artifact_type"] == "model_election"
+    assert final["artifact_ids"] == [_ART_ID]
     assert final["answer"] == "Model Election result: Ship. Tally: Ship: 2, Wait: 0"
     assert final["tally"] == {
         "total_ballots": 2,
@@ -140,6 +143,10 @@ async def test_happy_path_single_choice_ballot_tallies_votes():
     assert final["turns_run"] == 2
 
     result_deltas = [r for r in results if r.get("type") == "artifact_result_delta"]
+    assert {delta["artifact_type"] for delta in result_deltas} == {"model_election"}
+    progress_deltas = [r for r in results if r.get("type") == "artifact_progress"]
+    assert progress_deltas
+    assert {delta["artifact_type"] for delta in progress_deltas} == {"model_election"}
     assert result_deltas[-1]["state"]["stream_status"] == "complete"
     assert result_deltas[-1]["content"]["tally"]["winners"] == ["Ship"]
     phases_seen = [r.get("phase") for r in results if "phase" in r]
@@ -207,7 +214,10 @@ async def test_ballot_errors_when_no_panelist_casts_valid_vote():
         )
 
     final = results[-1]
-    assert final["type"] == "model_election_error"
+    assert final["type"] == "model_election_partial"
+    assert final["status"] == "partial"
+    assert final["degraded"] is True
+    assert final["artifact_ids"] == [_ART_ID]
     assert "no panelist cast a valid vote" in final["error"]
     error_delta = [result for result in results if result.get("type") == "artifact_result_delta"][-1]
     assert error_delta["state"]["stream_status"] == "error"

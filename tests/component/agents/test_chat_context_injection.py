@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.endpoints import chat_preparation as prep_mod
-from app.middleware.auth0_middleware import Auth0User
+from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.knowledge import kb_registry
 from framework.knowledge.constants import DEFAULT_EMBEDDING_DIMENSION
 from framework.knowledge.kb_lifecycle import delete_kb_resources
@@ -14,6 +14,10 @@ from framework.knowledge.knowledge_base import (
     KnowledgeBase,
     KnowledgeBase as _RealKB,  # noqa: F401
 )
+from framework.models.enums import ExecutionType
+from framework.models.memory_policy import MemoryPolicy
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
+from tests.fixtures.settings import user_settings_fixture
 
 
 def _pg_available() -> bool:
@@ -42,6 +46,9 @@ class _DeterministicTestEmbedder:
     async def embed_query(self, text: str) -> list[float]:
         return self._embed(text)
 
+    async def embed_queries(self, queries: list[str]) -> list[list[float] | None]:
+        return [self._embed(query) if query and query.strip() else None for query in queries]
+
     def _embed(self, text: str) -> list[float]:
         slots = [0.0] * self.dimension
         for token in str(text).lower().split():
@@ -52,6 +59,24 @@ class _DeterministicTestEmbedder:
         if norm == 0:
             return [0.0] * self.dimension
         return [value / norm for value in slots]
+
+
+@pytest.fixture(autouse=True)
+def _stub_rehydrated_kb_embeddings(monkeypatch: pytest.MonkeyPatch):
+    """Keep DB-rehydrated KB searches on the same local embedding contract."""
+    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+
+    embedder = _DeterministicTestEmbedder()
+
+    async def _embed_documents(_self, texts: list[str], batch_size: int = 256):  # noqa: ARG001
+        return await embedder.embed_documents(texts)
+
+    async def _embed_query(_self, text: str):
+        return await embedder.embed_query(text)
+
+    monkeypatch.setattr(LiteLLMEmbedder, "embed_documents", _embed_documents)
+    monkeypatch.setattr(LiteLLMEmbedder, "embed_query", _embed_query)
+    monkeypatch.setattr(LiteLLMEmbedder, "get_embedding_dimension", lambda _self: embedder.dimension)
 
 
 @contextlib.asynccontextmanager
@@ -69,6 +94,7 @@ async def _managed_kb(*, name: str, source_paths: list[str], **kb_kwargs):
     embedder = kb_kwargs.pop("embedder", _DeterministicTestEmbedder())
     kb = KnowledgeBase(name=name, source_paths=source_paths, **kb_kwargs)
     kb._embedder = embedder
+    kb._upload_local_source_object = AsyncMock(return_value=f"knowledge_bases/{kb.id}/source")
     try:
         await kb_registry.register(kb, auto_initialize=True)
         yield kb
@@ -80,15 +106,11 @@ async def _managed_kb(*, name: str, source_paths: list[str], **kb_kwargs):
 # Mark all tests in this module
 pytestmark = [
     pytest.mark.core,
-    pytest.mark.flaky,
-    pytest.mark.mock_only,
-    pytest.mark.real_api,
-    pytest.mark.slow,
     pytest.mark.streaming,
 ]
 
-TEST_USER = Auth0User(
-    auth0_user_id="test-user",
+TEST_USER = authenticated_principal_fixture(
+    user_id=canonical_test_user_id("test-user"),
     email="prompt.tester@example.com",
     tenant_name="syncly",
     name="Prompt Tester",
@@ -98,11 +120,10 @@ TEST_USER = Auth0User(
 def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
     """Patch auth, conversation, and user-profile internals so chat_with_agent
     can be called directly (outside FastAPI dependency injection)."""
-    from framework.context.tool_context import set_full_context
 
     async def _fake_init_auth(*, current_user, credentials, agent_id):  # noqa: ARG001
-        set_full_context(bearer_token=None, tenant_id="syncly", user_id="test-user")
-        return {}, fake_agent
+        set_full_context_fixture(bearer_token=None, tenant_id="syncly", user_id=canonical_test_user_id("test-user"))
+        return user_settings_fixture(), fake_agent
 
     async def _fake_resolve_or_create_conversation(
         *,
@@ -117,6 +138,7 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
         access_grants=None,
         context_refs=None,
         managed_access_grant_sources=None,
+        allow_root_agent_switch=False,
     ):
         from types import SimpleNamespace
 
@@ -132,27 +154,31 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
             access_grants,
             context_refs,
             managed_access_grant_sources,
+            allow_root_agent_switch,
         )
         return exec_mod.ConversationResolveResult(
             was_created=True,
             conversation=SimpleNamespace(
-                id=requested_conversation_id or "conv_test", origin_type=origin_type, metadata={}
+                id=requested_conversation_id or "conv_test",
+                title=title,
+                origin_type=origin_type,
+                metadata={},
             ),
         )
 
     async def _fake_fetch_user_profile():
-        return {}
+        return None
 
     async def _noop_title_background(*_args, **_kwargs):
         return None
 
     def _fake_build_request_context(**_kwargs):
-        from framework.execution.runtime_context import RuntimeContext
+        from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 
-        return RuntimeContext()
+        return RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
 
     async def _fake_reserve_seq(**_kwargs):
-        return 0
+        return 0, None
 
     async def _fake_resolve_requested_agent_knowledge_base_scope(**kwargs):
         return kwargs.get("requested_kb_ids")
@@ -160,14 +186,29 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
     async def _fake_load_prompt_configs(_user_id):
         return {}
 
+    async def _fake_load_db_prompt_blocks(*_args, **_kwargs):
+        return []
+
     monkeypatch.setattr(exec_mod, "_init_authenticated_request", _fake_init_auth)
     monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _fake_resolve_or_create_conversation)
     monkeypatch.setattr(exec_mod, "_existing_chat_response_payload", AsyncMock(return_value=None))
     monkeypatch.setattr(exec_mod, "_agent_text_response_payload", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        exec_mod,
+        "prepare_prompt_guardrails",
+        AsyncMock(return_value=GuardrailExecutionPlan()),
+    )
     monkeypatch.setattr(exec_mod, "_generate_title_background", _noop_title_background)
     monkeypatch.setattr(prep_mod, "_fetch_user_profile", _fake_fetch_user_profile)
     monkeypatch.setattr(prep_mod, "_build_request_context", _fake_build_request_context)
     monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq)
+    monkeypatch.setattr(
+        exec_mod.ConversationService,
+        "reserve_conversation_part_seq_block",
+        AsyncMock(return_value=0),
+    )
+    monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
+    monkeypatch.setattr(exec_mod, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
     monkeypatch.setattr(
         exec_mod,
         "resolve_requested_agent_knowledge_base_scope",
@@ -192,7 +233,7 @@ def _stub_attachment_authz_seam(monkeypatch):
     (``build_llm_input_with_context_tags`` / ``build_user_content``) exercised:
     the returned row carries ``uploaded_by_user_id`` matching the test user and
     no ``conversation_id``, so authorization resolves through the uploader-match
-    branch without a DB round-trip or a Core-API admin lookup.
+    branch without a DB round-trip or tenant-admin lookup.
     """
     from app.endpoints import attachment_access as authz_mod
 
@@ -201,9 +242,9 @@ def _stub_attachment_authz_seam(monkeypatch):
         return {
             "file_id": file_id,
             "file_type": file_type,
-            "uploaded_by_user_id": TEST_USER.auth0_user_id,
+            "uploaded_by_user_id": TEST_USER.user_id,
             "conversation_id": None,
-            "metadata": {"uploaded_by_user_id": TEST_USER.auth0_user_id},
+            "metadata": {"uploaded_by_user_id": TEST_USER.user_id},
         }
 
     monkeypatch.setattr(authz_mod, "get_attachment_metadata", _fake_get_attachment_metadata)
@@ -213,6 +254,7 @@ def _stub_attachment_authz_seam(monkeypatch):
 class FakeAgent:
     def __init__(self, name: str = "TestAgent"):
         self.name = name
+        self.role = ExecutionType.AGENT
         self._db_agent_id = "agent-db-id"
         self._config_overrides = {
             "llm_config": {"model": "openai/gpt-5.4-mini", "temperature": 0.2},
@@ -224,11 +266,11 @@ class FakeAgent:
             def __init__(self, overrides):
                 self.llm_config = overrides["llm_config"]
                 self.max_turns = overrides["max_turns"]
-                self.enable_planning = False
                 self.enable_reflection = False
                 self.max_reflection_attempts = 0
                 self.max_conversation_messages = 50
                 self.keep_messages = 30
+                self.memory_policy = MemoryPolicy()
 
         self.config = Cfg(self._config_overrides)
         self.tool_manager = type("TM", (), {"list_tools": lambda _self, _format="openai": []})()
@@ -273,7 +315,7 @@ async def test_text_only_attachments_injected(monkeypatch):
     _stub_attachment_authz_seam(monkeypatch)
 
     # Minimal stubs
-    async def _fake_collect(gen, *, collection_error_policy="raise"):
+    async def _fake_collect(gen, *, collection_error_policy="raise", **_kwargs):
         assert collection_error_policy == "raise"
         async for _ in gen:
             pass
@@ -344,7 +386,7 @@ async def test_text_only_docx_attachments_injected(monkeypatch):
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
     _stub_attachment_authz_seam(monkeypatch)
 
-    async def _fake_collect(gen, *, collection_error_policy="raise"):
+    async def _fake_collect(gen, *, collection_error_policy="raise", **_kwargs):
         assert collection_error_policy == "raise"
         async for _ in gen:
             pass
@@ -407,7 +449,7 @@ async def test_processing_placeholder_injection(monkeypatch):
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
     _stub_attachment_authz_seam(monkeypatch)
 
-    async def _fake_collect(gen, *, collection_error_policy="raise"):
+    async def _fake_collect(gen, *, collection_error_policy="raise", **_kwargs):
         assert collection_error_policy == "raise"
         async for _ in gen:
             pass
@@ -453,13 +495,19 @@ async def test_processing_placeholder_injection(monkeypatch):
     resp = await exec_mod.chat_with_agent(req, id="AnyAgent", current_user=TEST_USER)
     assert isinstance(resp, dict) and "events" in resp
     assert fake_agent.last_input is not None
-    assert "Processing..." in fake_agent.last_input
+    # A still-processing attachment renders a status marker and a recovery
+    # sentence, never the "Processing..." placeholder as document content.
+    assert 'status="processing"' in fake_agent.last_input
+    assert "Content not yet extracted" in fake_agent.last_input
+    assert "Processing..." not in fake_agent.last_input
 
 
 @pytest.mark.skipif(
     not _pg_available(),
     reason="Real KB registration + pgvector retrieval require a live Postgres (DATABASE_URL)",
 )
+@pytest.mark.database
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_kb_only_context_injected(monkeypatch):
     import os
@@ -471,7 +519,7 @@ async def test_kb_only_context_injected(monkeypatch):
     fake_agent = FakeAgent()
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
 
-    async def _fake_collect(gen, *, collection_error_policy="raise"):
+    async def _fake_collect(gen, *, collection_error_policy="raise", **_kwargs):
         assert collection_error_policy == "raise"
         async for _ in gen:
             pass
@@ -527,7 +575,7 @@ and more widgets.
 
             assert isinstance(resp, dict) and "events" in resp
             assert fake_agent.last_input is not None
-            # Should contain the KB context block inside system_context.
+            # Should contain the KB context block inside turn_context.
             assert "<retrieved_knowledge " in fake_agent.last_input
             assert "KB fact about widgets" in fake_agent.last_input
     finally:
@@ -538,6 +586,8 @@ and more widgets.
     not _pg_available(),
     reason="Real KB registration + pgvector retrieval require a live Postgres (DATABASE_URL)",
 )
+@pytest.mark.database
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_combined_files_and_kb_injected(monkeypatch):
     import os
@@ -550,7 +600,7 @@ async def test_combined_files_and_kb_injected(monkeypatch):
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
     _stub_attachment_authz_seam(monkeypatch)
 
-    async def _fake_collect(gen, *, collection_error_policy="raise"):
+    async def _fake_collect(gen, *, collection_error_policy="raise", **_kwargs):
         assert collection_error_policy == "raise"
         async for _ in gen:
             pass
@@ -641,7 +691,7 @@ async def test_image_attachment_uses_vision_parts(monkeypatch):
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
     _stub_attachment_authz_seam(monkeypatch)
 
-    async def _fake_collect(gen, *, collection_error_policy="raise"):
+    async def _fake_collect(gen, *, collection_error_policy="raise", **_kwargs):
         assert collection_error_policy == "raise"
         async for _ in gen:
             pass
@@ -721,6 +771,8 @@ async def test_image_attachment_uses_vision_parts(monkeypatch):
     not _pg_available(),
     reason="Real KB registration + pgvector retrieval require a live Postgres (DATABASE_URL)",
 )
+@pytest.mark.database
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_llm_receives_combined_context(monkeypatch):
     # Use the unified test factory to set up a mock llm in the registry

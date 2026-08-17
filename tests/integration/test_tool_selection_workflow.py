@@ -30,7 +30,6 @@ class TestToolSelectionWorkflow:
         self.agent = Agent(
             name="TestAgent",
             description="Test agent for tool selection",
-            system_prompt="You are a test agent",
             llm_config={"model": "openai/gpt-5.4-mini", "temperature": 0.7, "max_tokens": 1000},
         )
         self.agent._llm_service = MockLLMService()
@@ -366,7 +365,6 @@ class TestRealToolSelectionScenarios:
         agent = Agent(
             name="MixedToolAgent",
             description="Agent with internal and external tools",
-            system_prompt="You have access to various tools",
             llm_config={"model": "openai/gpt-5.4-mini", "temperature": 0.5},
         )
         agent._llm_service = MockLLMService()
@@ -463,7 +461,6 @@ class TestRealToolSelectionScenarios:
             ],
             "stream": True,
             "verbose": True,
-            "enable_planning": True,
             "model": "openai/gpt-5.4-mini",
         }
 
@@ -481,5 +478,4 @@ class TestRealToolSelectionScenarios:
         assert kwargs["selected_tools"] == request.selected_tools
         assert "stream" not in kwargs
         assert "verbose" not in kwargs
-        assert kwargs["enable_planning"] is True
         assert kwargs["model"] == "openai/gpt-5.4-mini"

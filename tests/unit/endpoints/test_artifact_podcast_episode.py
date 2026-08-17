@@ -8,15 +8,17 @@ from pydantic import ValidationError
 import pytest
 
 from app.endpoints import _artifact_podcast_episode as podcast_actions
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.artifacts.progress import ArtifactProgressContractError
 from framework.database.base import ArtifactData
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 
 
-def _test_user() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="auth0|user_123",
+def _test_user() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|user_123"),
         email="user@example.com",
         tenant_name="tenant-a",
         name="Test User",
@@ -137,7 +139,9 @@ async def test_regenerate_podcast_episode_audio_updates_transcript_voices(monkey
     assert content_updates[-1]["script"][1]["voice_id"] == "leo"
     assert state_updates[0]["stream_status"] == "executing"
     assert content_state_updates == [{"stream_status": "complete", "status_label": None, "progress_phase": None}]
-    access_mock.assert_awaited_once_with("conv_123", "auth0|user_123", required_access_level="editor")
+    access_mock.assert_awaited_once_with(
+        "conv_123", canonical_test_user_id("auth0|user_123"), required_access_level="editor"
+    )
     synthesize_segments.assert_awaited_once()
     synthesized_content = synthesize_segments.await_args.args[0]
     assert synthesized_content["script"][0]["voice_id"] == "eve"
@@ -184,6 +188,24 @@ def test_regenerate_podcast_episode_audio_rejects_unknown_request_fields():
         podcast_actions.RegeneratePodcastEpisodeAudioRequest(voiceAId="eve", voiceCId="rex")
 
     assert "voiceCId" in str(exc_info.value)
+
+
+@pytest.mark.asyncio
+async def test_set_progress_maps_progress_contract_error(monkeypatch: pytest.MonkeyPatch):
+    update_state = AsyncMock()
+
+    def raise_progress_contract_error(*_args, **_kwargs):
+        raise ArtifactProgressContractError("missing podcast progress metadata", tool_name="podcast_episode")
+
+    monkeypatch.setattr(podcast_actions, "require_artifact_progress_state", raise_progress_contract_error)
+    monkeypatch.setattr(podcast_actions.ArtifactService, "update_artifact_state", update_state)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await podcast_actions._set_progress("art_podcast_1", index=1)
+
+    assert exc_info.value.status_code == 500
+    assert exc_info.value.detail == "Podcast episode artifact progress configuration is invalid."
+    update_state.assert_not_awaited()
 
 
 @pytest.mark.asyncio

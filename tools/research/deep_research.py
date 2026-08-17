@@ -16,7 +16,6 @@ from typing import Annotated, Any
 from pydantic import Field
 
 from config.settings import (
-    DEFAULT_ENABLE_PLANNING,
     DEFAULT_ENABLE_REFLECTION,
     DEFAULT_RESEARCH_MAX_ITERATIONS,
     DEFAULT_RESEARCH_PLANNING_LLM_CONFIG,
@@ -36,7 +35,7 @@ from framework.models.enums import RetryStrategy
 from framework.services import ServiceRegistry
 from framework.tools.progress import ToolProgress
 from tools.research.search_web import search_web_text
-from tools.research.validation import require_float_range, require_int_range
+from tools.research.validation import require_int_range
 
 logger = get_logger()
 
@@ -51,7 +50,9 @@ MAX_SOURCES_PER_ITERATION = 5
 _URL_PATTERN = re.compile(r'https?://[^\s<>"{}|\\^`\[\]]+')
 DeepResearchIterations = Annotated[int, Field(ge=1, le=MAX_DEEP_RESEARCH_ITERATIONS)]
 DeepResearchSourcesPerIteration = Annotated[int, Field(ge=1, le=MAX_SOURCES_PER_ITERATION)]
-DeepResearchQualityThreshold = Annotated[float, Field(ge=0.0, le=1.0)]
+# Internal fixed policy toggles, intentionally not exposed in the tool schema or runtime config.
+USE_RESEARCH_PLANNING = False
+INCLUDE_SYNTHESIS_CITATIONS = True
 
 
 # Strict JSON schemas for each research-phase LLM call. Using structured
@@ -111,12 +112,11 @@ async def _llm_structured_json(
     prompt: str,
     config: dict[str, Any],
     response_format: dict[str, Any],
-    model_use_case: str = "research_planning",
 ) -> dict[str, Any]:
     """Call the LLM with a strict json_schema response_format and return the parsed payload.
 
     The schema guarantees shape, so this is a thin wrapper — any failure is
-    surfaced to the caller which already has phase-specific fallbacks.
+    surfaced to the caller, which decides the degradation policy.
     """
     response = await llm_service.create_chat_completion(
         messages=[{"role": "user", "content": prompt}],
@@ -125,7 +125,6 @@ async def _llm_structured_json(
         stream=False,
         response_format=response_format,
         tenant_id=get_tenant_id(),
-        model_use_case=model_use_case,
     )
     content = response.choices[0].message.content
     if not content:
@@ -143,17 +142,13 @@ class ResearchState:
     query: str
     iterations_completed: int = 0
     max_iterations: int = DEFAULT_RESEARCH_MAX_ITERATIONS
-    quality_threshold: float = DEFAULT_RESEARCH_QUALITY_THRESHOLD
 
     # Research data
     all_findings: list[dict[str, Any]] = field(default_factory=list)
     search_queries_tried: list[str] = field(default_factory=list)
     knowledge_gaps: list[str] = field(default_factory=list)
-    current_quality_score: float = 0.0
-
-    # Phase flags
-    use_planning: bool = DEFAULT_ENABLE_PLANNING
-    use_reflection: bool = DEFAULT_ENABLE_REFLECTION
+    # None until an assessment phase produces a real score; never fabricated.
+    current_quality_score: float | None = None
 
     # Cognitive phase results
     research_plan: dict[str, Any] | None = None
@@ -304,13 +299,9 @@ def _extract_result_urls(content: Any, metadata: dict[str, Any] | None = None) -
     """Extract real source URLs from search_web metadata before scanning text."""
     metadata = metadata or {}
     urls: list[str] = []
-    urls.extend(_ordered_source_urls(metadata.get("source_urls")))
-    urls.extend(_ordered_source_urls(metadata.get("source_url")))
-    urls.extend(_ordered_source_urls(metadata.get("citations")))
-
-    search_result = metadata.get("search_result")
-    if isinstance(search_result, dict):
-        urls.extend(_ordered_source_urls(search_result.get("url")))
+    citation = metadata.get("citation")
+    if isinstance(citation, dict):
+        urls.extend(_ordered_source_urls(citation.get("url")))
 
     if isinstance(content, str):
         urls.extend(_ordered_source_urls(_URL_PATTERN.findall(content), strip_trailing_punctuation=True))
@@ -330,11 +321,12 @@ def _first_source_url(finding: dict[str, Any]) -> str:
 
 def _source_title_for_finding(finding: dict[str, Any]) -> str:
     metadata = finding.get("metadata") if isinstance(finding.get("metadata"), dict) else {}
-    if isinstance(metadata.get("source_title"), str):
+    citation = metadata.get("citation")
+    citation_title = citation.get("title") if isinstance(citation, dict) else None
+    if isinstance(citation_title, str) and citation_title:
+        return citation_title
+    if metadata.get("source_type") == "ai_synthesis" and isinstance(metadata.get("source_title"), str):
         return metadata["source_title"]
-    search_result = metadata.get("search_result")
-    if isinstance(search_result, dict) and isinstance(search_result.get("title"), str):
-        return search_result["title"]
     return ""
 
 
@@ -371,13 +363,8 @@ def _source_previews_from_search_results(
         if metadata.get("source_type") == "ai_synthesis":
             continue
 
-        urls = _extract_result_urls(result.get("content", ""), metadata)
-        title = ""
-        if isinstance(metadata.get("source_title"), str):
-            title = metadata["source_title"]
-        search_result = metadata.get("search_result")
-        if not title and isinstance(search_result, dict) and isinstance(search_result.get("title"), str):
-            title = search_result["title"]
+        urls = _source_urls_for_finding(result)
+        title = _source_title_for_finding(result)
         if not urls and not title:
             continue
 
@@ -401,14 +388,75 @@ def _dedupe_urls_for_result(content: Any, metadata: dict[str, Any]) -> list[str]
     return _extract_result_urls(content, metadata)
 
 
-def _format_finding_citation(index: int, finding: dict[str, Any]) -> str:
-    url = _first_source_url(finding)
+def _source_snippet_for_finding(finding: dict[str, Any]) -> str:
+    metadata = finding.get("metadata")
+    if isinstance(metadata, dict):
+        citation = metadata.get("citation")
+        if isinstance(citation, dict):
+            description = citation.get("description")
+            if isinstance(description, str) and description.strip():
+                return description.strip()
+    summary = finding.get("summary")
+    if not isinstance(summary, str):
+        return ""
+    snippet = summary.strip()
     title = _source_title_for_finding(finding)
-    label = title or url or f"Search for '{finding.get('search_query', 'query')}'"
-    rank = finding.get("result_rank", 0)
-    if url:
-        return f"Source {index + 1}: {label} - {url} (Rank: {rank})"
-    return f"Source {index + 1}: {label} (Rank: {rank})"
+    title_prefix = f"**{title}**"
+    if title and snippet.startswith(title_prefix):
+        snippet = snippet[len(title_prefix) :].strip()
+    return snippet
+
+
+def _source_date_for_finding(finding: dict[str, Any]) -> str:
+    metadata = finding.get("metadata")
+    if isinstance(metadata, dict):
+        date = metadata.get("source_date")
+        if isinstance(date, str):
+            return date
+    return ""
+
+
+def _compact_source_for_finding(finding: dict[str, Any], url: str) -> dict[str, str]:
+    return {
+        "title": _source_title_for_finding(finding),
+        "url": url,
+        "date": _source_date_for_finding(finding),
+        "snippet": _source_snippet_for_finding(finding),
+        "query": str(finding.get("search_query", "")),
+    }
+
+
+def _compact_source_rows_for_finding(finding: dict[str, Any]) -> list[dict[str, str]]:
+    urls = _source_urls_for_finding(finding)
+    if urls:
+        return [_compact_source_for_finding(finding, url) for url in urls]
+    source = _compact_source_for_finding(finding, "")
+    return [source] if source["title"] or source["snippet"] else []
+
+
+def _is_ai_synthesis_finding(finding: dict[str, Any]) -> bool:
+    metadata = finding.get("metadata")
+    return isinstance(metadata, dict) and metadata.get("source_type") == "ai_synthesis"
+
+
+def _compact_sources_for_findings(findings: list[dict[str, Any]]) -> list[dict[str, str]]:
+    sources: list[dict[str, str]] = []
+    source_keys: set[tuple[str, str, str, str, int]] = set()
+    for finding_index, finding in enumerate(findings):
+        if _is_ai_synthesis_finding(finding):
+            continue
+        for source in _compact_source_rows_for_finding(finding):
+            # URL-backed findings describe the same source; URL-less findings stay distinct.
+            key = (
+                ("url", source["url"], "", "", 0)
+                if source["url"]
+                else ("text", source["title"], source["snippet"], source["query"], finding_index)
+            )
+            if key in source_keys:
+                continue
+            source_keys.add(key)
+            sources.append(source)
+    return sources
 
 
 async def _run_search_query(search_query: str, sources_per_iteration: int) -> tuple[str, dict[str, Any] | Exception]:
@@ -416,7 +464,6 @@ async def _run_search_query(search_query: str, sources_per_iteration: int) -> tu
         result = await search_web_text(
             query=search_query,
             num_results=sources_per_iteration,
-            include_metadata=True,
         )
         return search_query, result
     except Exception as exc:  # noqa: BLE001 - stream the failed search as a per-query progress update.
@@ -424,7 +471,7 @@ async def _run_search_query(search_query: str, sources_per_iteration: int) -> tu
 
 
 @tool(
-    agent="ResearchAgent",
+    cache="threshold",
     label="Run Deep Research",
     tags=["research", "web", "analysis"],
     group="Research & Analysis",
@@ -436,52 +483,34 @@ async def _run_search_query(search_query: str, sources_per_iteration: int) -> tu
 async def deep_research(
     query: str,
     max_iterations: DeepResearchIterations = DEFAULT_RESEARCH_MAX_ITERATIONS,
-    quality_threshold: DeepResearchQualityThreshold = DEFAULT_RESEARCH_QUALITY_THRESHOLD,
     sources_per_iteration: DeepResearchSourcesPerIteration = DEFAULT_RESEARCH_SOURCES_PER_ITERATION,
-    # Optional cognitive phases
-    use_planning: bool = DEFAULT_ENABLE_PLANNING,  # Strategic research planning
-    use_reflection: bool = DEFAULT_ENABLE_REFLECTION,  # Quality evaluation and completion assessment
-    # Advanced options
-    include_citations: bool = True,  # Include source citations
 ) -> AsyncGenerator[Any, None]:
     """
-    Performs comprehensive iterative web research with AI-driven cognitive phases.
+    Perform deep, iterative web research when a single search is not enough.
 
-    Call this tool when you need to perform a deep research on a complex topic.
-    This tool is good for providing a comprehensive survey and deep analysis of a
-    topic or niche answers that are hard to find with single search. You can also
-    use this tool to gain large amount of context information.
+    Call this tool when you need to perform deep research on a complex topic,
+    build broad context across sources, or answer niche questions that are hard
+    to resolve with one web search. It runs repeated source gathering, extraction,
+    reflection, and quality assessment cycles with citations. It is heavier than
+    search_web; prefer search_web for quick lookups and straightforward factual
+    questions.
 
-    This tool implements a sophisticated 5-phase research process:
-
-    1. **Strategic Planning** (optional) - AI generates diverse search strategies tailored to the query
-    2. **Web Research Execution** - Enhanced search with quality filtering and metadata extraction
-    3. **Gap Analysis** - AI identifies missing information and contradictions
-    4. **Quality Assessment** (optional) - AI evaluates research completeness and confidence
-    5. **Synthesis & Citation** - AI combines findings into comprehensive, well-cited responses
+    The research completion quality threshold is fixed at DEFAULT_RESEARCH_QUALITY_THRESHOLD and cannot be
+    overridden per call.
 
     Args:
-        query (str): The research question or topic to investigate thoroughly
-        max_iterations (int, optional): Maximum research cycles (1-5).
-        quality_threshold (float, optional): Minimum quality score for completion (0.0-1.0).
-        sources_per_iteration (int, optional): Number of sources to gather per iteration (1-5).
-
-        use_planning (bool, optional): Enable AI-driven strategic research planning.
-        use_reflection (bool, optional): Enable AI-driven quality assessment and completion evaluation.
-
-        include_citations (bool, optional): Generate formatted citations for all sources. Defaults to True.
-
+        query (str): The research question or topic to investigate thoroughly.
+        max_iterations (int, optional): Maximum research cycles (1-5, default 3).
+        sources_per_iteration (int, optional): Number of sources to gather per iteration (1-5, default 3).
 
     Yields:
         Tool progress updates and final research outcome
 
     Returns:
-        The final research outcome contains a comprehensive ResearchOutcome with:
+        The final research outcome contains:
             - summary: AI-synthesized comprehensive response
-            - detailed_findings: List of key findings with source attribution
-            - sources: Detailed source information with confidence scores
-            - citations: Formatted citations for all sources
-            - confidence_score: Overall research quality score (0.0-1.0)
+            - sources: Citation-ready rows with title, URL, date, snippet, and query
+            - confidence_score: Overall research quality score (0.0-1.0), or null when assessment was unavailable
             - iterations_used: Number of research cycles completed
             - search_queries_tried: All search queries attempted
             - knowledge_gaps_identified: Remaining areas needing investigation
@@ -507,21 +536,12 @@ async def deep_research(
         maximum=MAX_SOURCES_PER_ITERATION,
         field_name="sources_per_iteration",
     )
-    quality_threshold = require_float_range(
-        quality_threshold,
-        minimum=0.0,
-        maximum=1.0,
-        field_name="quality_threshold",
-    )
     logger.info(f"Starting deep research: query='{query[:50]}...', max_iterations={max_iterations}")
 
     # Initialize research state
     state = ResearchState(
         query=query,
         max_iterations=max_iterations,
-        quality_threshold=quality_threshold,
-        use_planning=use_planning,
-        use_reflection=use_reflection,
     )
 
     # Initialize LLM service
@@ -537,7 +557,7 @@ async def deep_research(
         )
 
         # Phase 1: Strategic Planning (Optional)
-        if use_planning:
+        if USE_RESEARCH_PLANNING:
             logger.info("Starting planning phase...")
             yield _tool_progress(
                 phase="planning",
@@ -567,7 +587,7 @@ async def deep_research(
 
         # Phase 2: Iterative Research with Gap Analysis
         logger.info(f"Starting main research loop (max_iterations={max_iterations})")
-        is_complete = False  # Initialize completion flag
+        completion_reason = "max_iterations_reached"
         for iteration in range(max_iterations):
             state.iterations_completed = iteration + 1
             logger.info(f"Starting iteration {state.iterations_completed}/{max_iterations}")
@@ -729,9 +749,6 @@ async def deep_research(
 
                         if not is_duplicate:
                             finding_metadata = dict(metadata)
-                            if current_urls:
-                                finding_metadata["source_urls"] = current_urls
-                                finding_metadata.setdefault("source_url", current_urls[0])
                             finding = {
                                 "content": content,
                                 "summary": (
@@ -774,7 +791,9 @@ async def deep_research(
                 source_urls=iteration_source_urls[:10],
             )
 
-            # Phase 3: Gap Analysis - Analyze findings and identify gaps
+            # Phase 3: Gap Analysis - Analyze findings and identify gaps.
+            # A failure here means we cannot judge completeness: stop iterating on
+            # unknown numbers and synthesize the real findings gathered so far.
             try:
                 yield _tool_progress(
                     phase="gap_analysis",
@@ -796,20 +815,19 @@ async def deep_research(
                 )
             except (RuntimeError, ValueError, KeyError) as e:
                 logger.warning(f"Gap analysis failed: {e}")
-                # Fallback quality calculation - more conservative
-                # Base score on unique findings, iteration progress, and reasonable thresholds
-                unique_findings_score = min(0.6, len(state.all_findings) / 10.0)  # Max 60% from quantity alone
-                iteration_progress = state.iterations_completed / state.max_iterations * 0.4  # Max 40% from progress
-                state.current_quality_score = unique_findings_score + iteration_progress
                 yield _tool_progress(
                     phase="gap_analysis_fallback",
                     status="Reviewed available results",
                     state=state,
                     error=str(e),
                 )
+                completion_reason = "assessment_unavailable"
+                break
 
-            # Phase 4: Quality Assessment - Evaluate research completeness
-            if use_reflection:
+            # Phase 4: Quality Assessment - Evaluate research completeness.
+            # Same policy as gap analysis: a failed assessment cannot be papered
+            # over with a fabricated score, so stop iterating and synthesize.
+            if DEFAULT_ENABLE_REFLECTION:
                 try:
                     yield _tool_progress(
                         phase="quality_assessment",
@@ -817,7 +835,7 @@ async def deep_research(
                         state=state,
                     )
                     completion_assessment = await _quality_assessment_phase(
-                        llm_service, state, query, quality_threshold
+                        llm_service, state, query, DEFAULT_RESEARCH_QUALITY_THRESHOLD
                     )
                     state.completion_assessment = completion_assessment
 
@@ -834,18 +852,17 @@ async def deep_research(
                     )
                 except (RuntimeError, ValueError, KeyError) as e:
                     logger.warning(f"Quality assessment failed: {e}")
-                    # Fallback completion check
-                    is_complete = state.current_quality_score >= quality_threshold
                     yield _tool_progress(
                         phase="quality_assessment_fallback",
-                        status=("Research looks complete" if is_complete else "Continuing research"),
+                        status="Reviewed available results",
                         state=state,
-                        is_complete=is_complete,
                         error=str(e),
                     )
+                    completion_reason = "assessment_unavailable"
+                    break
             else:
-                # Simple completion check fallback
-                is_complete = state.current_quality_score >= quality_threshold
+                # Reflection disabled: gauge completion from the real gap-analysis score.
+                is_complete = state.current_quality_score >= DEFAULT_RESEARCH_QUALITY_THRESHOLD
 
             # Complete iteration
             logger.info(
@@ -854,6 +871,7 @@ async def deep_research(
 
             # Break if quality threshold met (use reflection result if available)
             if is_complete:
+                completion_reason = "quality_threshold_met"
                 break
 
         # Phase 5: Synthesis
@@ -865,63 +883,24 @@ async def deep_research(
             total_findings=len(state.all_findings),
         )
 
-        try:
-            # Create AI-enhanced research outcome
-            summary = await _synthesize_final_response(llm_service, state, query, include_citations)
-            logger.info(f"Synthesis completed: {len(summary.split())} words generated")
-        except (RuntimeError, ValueError, KeyError) as e:
-            logger.warning(f"Synthesis failed: {e}")
-            # Fallback synthesis
-            summary = (
-                f"Research on '{query}' completed with "
-                f"{len(state.all_findings)} findings across "
-                f"{state.iterations_completed} iterations. Quality score: "
-                f"{state.current_quality_score:.1%}. Manual analysis "
-                "required due to synthesis error."
-            )
-
-        # Ensure we have a summary
-        if not summary or summary.strip() == "":
-            summary = (
-                f"Research completed for query: '{query}'. Found "
-                f"{len(state.all_findings)} sources across "
-                f"{state.iterations_completed} iterations with "
-                f"{state.current_quality_score:.1%} confidence."
-            )
+        # Synthesis is the tool's deliverable — a failure here must surface as a
+        # real error (via the outer handler → ToolError), never a canned summary.
+        summary = await _synthesize_final_response(llm_service, state, query, INCLUDE_SYNTHESIS_CITATIONS)
+        logger.info(f"Synthesis completed: {len(summary.split())} words generated")
 
         research_outcome = DeepResearchOutcome(
             summary=summary,
-            detailed_findings=[
-                f"[Query: {f.get('search_query', 'Unknown')}] {f.get('summary', str(f)[:SUMMARY_LIMIT])}"
-                for f in state.all_findings
-            ],
-            sources=[
-                {
-                    "content": f.get("content", ""),
-                    "query_used": f.get("search_query", ""),
-                    "result_rank": f.get("result_rank", 0),
-                    "iteration": f.get("iteration", 0),
-                    "source_url": _first_source_url(f),
-                    "source_urls": _source_urls_for_finding(f),
-                    "source_title": _source_title_for_finding(f),
-                }
-                for f in state.all_findings
-            ],
-            citations=(
-                []
-                if not include_citations
-                else [_format_finding_citation(i, f) for i, f in enumerate(state.all_findings)]
-            ),
+            sources=_compact_sources_for_findings(state.all_findings),
             confidence_score=state.current_quality_score,
             iterations_used=state.iterations_completed,
             search_queries_tried=state.search_queries_tried,
             knowledge_gaps_identified=state.knowledge_gaps,
             research_metadata={
                 "total_findings": len(state.all_findings),
-                "completion_reason": ("quality_threshold_met" if is_complete else "max_iterations_reached"),
+                "completion_reason": completion_reason,
                 "cognitive_phases_used": {
-                    "planning": use_planning and state.research_plan is not None,
-                    "reflection": use_reflection,
+                    "planning": USE_RESEARCH_PLANNING and state.research_plan is not None,
+                    "reflection": state.completion_assessment is not None,
                 },
                 "average_result_rank": (
                     sum(f.get("result_rank", 0) for f in state.all_findings) / len(state.all_findings)
@@ -1059,23 +1038,14 @@ Queries Tried: {", ".join(state.search_queries_tried) if state.search_queries_tr
 Analyze what key information is missing to fully answer the query and rate \
 current research quality (0.0-1.0)."""
 
-    try:
-        result = await _llm_structured_json(
-            llm_service,
-            prompt,
-            DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG,
-            _GAP_ANALYSIS_SCHEMA,
-            model_use_case="research_reflection",
-        )
-        result["quality_score"] = _require_score(result.get("quality_score"), field_name="quality_score")
-        return result
-    except (RuntimeError, ValueError, KeyError, json.JSONDecodeError) as e:
-        logger.warning(f"Gap analysis failed: {e}")
-        return {
-            "knowledge_gaps": ["Additional research needed"],
-            "quality_score": min(0.7, len(state.all_findings) * 0.1),  # More conservative
-            "assessment_notes": f"Analysis failed: {e}",
-        }
+    result = await _llm_structured_json(
+        llm_service,
+        prompt,
+        DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG,
+        _GAP_ANALYSIS_SCHEMA,
+    )
+    result["quality_score"] = _require_score(result.get("quality_score"), field_name="quality_score")
+    return result
 
 
 async def _quality_assessment_phase(
@@ -1111,32 +1081,18 @@ Evaluate each dimension on a 0.0-1.0 scale:
 
 Set is_complete=true iff quality_score >= the threshold AND coverage_score is high."""
 
-    try:
-        result = await _llm_structured_json(
-            llm_service,
-            prompt,
-            DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG,
-            _QUALITY_ASSESSMENT_SCHEMA,
-            model_use_case="research_reflection",
-        )
-        for field in ("quality_score", "coverage_score", "depth_score", "reliability_score"):
-            result[field] = _require_score(result.get(field), field_name=field)
-        if not isinstance(result.get("is_complete"), bool):
-            raise ValueError("is_complete must be a boolean")
-        result["is_complete"] = result["is_complete"] and result["quality_score"] >= quality_threshold
-        return result
-    except (RuntimeError, ValueError, KeyError, json.JSONDecodeError) as e:
-        logger.warning(f"Quality assessment failed: {e}")
-        # More conservative fallback scoring
-        fallback_score = min(state.current_quality_score, 0.6)  # Cap at 60% if assessment fails
-        return {
-            "quality_score": fallback_score,
-            "coverage_score": fallback_score,
-            "depth_score": fallback_score,
-            "reliability_score": fallback_score,
-            "is_complete": fallback_score >= quality_threshold,
-            "assessment_reasoning": f"Assessment failed: {e}",
-        }
+    result = await _llm_structured_json(
+        llm_service,
+        prompt,
+        DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG,
+        _QUALITY_ASSESSMENT_SCHEMA,
+    )
+    for score_field in ("quality_score", "coverage_score", "depth_score", "reliability_score"):
+        result[score_field] = _require_score(result.get(score_field), field_name=score_field)
+    if not isinstance(result.get("is_complete"), bool):
+        raise ValueError("is_complete must be a boolean")
+    result["is_complete"] = result["is_complete"] and result["quality_score"] >= quality_threshold
+    return result
 
 
 async def _synthesize_final_response(
@@ -1147,12 +1103,13 @@ async def _synthesize_final_response(
         [f"Finding {i + 1}: {f.get('summary', str(f)[:SUMMARY_LIMIT])}" for i, f in enumerate(state.all_findings)]
     )
 
+    quality_line = f"{state.current_quality_score:.2f}" if state.current_quality_score is not None else "not assessed"
     prompt = f"""Synthesize comprehensive research findings into a well-structured response.
 
 Original Research Query: {query}
 Total Sources Analyzed: {len(state.all_findings)}
 Research Iterations: {state.iterations_completed}
-Final Quality Score: {state.current_quality_score:.2f}
+Final Quality Score: {quality_line}
 
 Research Findings:
 {findings_summary}
@@ -1171,51 +1128,34 @@ Structure: Start with executive summary, then key findings, then detailed analys
 
 Write in a professional, analytical tone suitable for business/research use."""
 
-    try:
-        logger.debug("Starting synthesis LLM call")
+    logger.debug("Starting synthesis LLM call")
 
-        # Use dedicated research synthesis config
-        model = DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG["model"]
-        temperature = DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG.get("temperature", 0.2)
+    # Use dedicated research synthesis config
+    model = DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG["model"]
+    temperature = DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG.get("temperature", 0.2)
 
-        logger.debug(f"Using model: {model}, temperature: {temperature}")
+    logger.debug(f"Using model: {model}, temperature: {temperature}")
 
-        content_parts: list[str] = []
-        async for chunk in await llm_service.create_chat_completion(
-            messages=[{"role": "user", "content": prompt}],
-            model=model,
-            temperature=temperature,
-            stream=True,
-            tenant_id=get_tenant_id(),
-            model_use_case="research_synthesis",
-        ):
-            if chunk and hasattr(chunk, "choices") and chunk.choices:
-                delta = getattr(chunk.choices[0], "delta", None)
-                if delta is not None:
-                    text = getattr(delta, "content", None)
-                    if isinstance(text, str):
-                        content_parts.append(text)
+    content_parts: list[str] = []
+    async for chunk in await llm_service.create_chat_completion(
+        messages=[{"role": "user", "content": prompt}],
+        model=model,
+        temperature=temperature,
+        stream=True,
+        tenant_id=get_tenant_id(),
+    ):
+        if chunk and hasattr(chunk, "choices") and chunk.choices:
+            delta = getattr(chunk.choices[0], "delta", None)
+            if delta is not None:
+                text = getattr(delta, "content", None)
+                if isinstance(text, str):
+                    content_parts.append(text)
 
-        result = "".join(content_parts)
-        logger.debug(f"Synthesis result length: {len(result) if result else 0}")
+    result = "".join(content_parts)
+    logger.debug(f"Synthesis result length: {len(result)}")
 
-        if not result or result.strip() == "":
-            logger.warning("Empty synthesis result, using fallback")
-            return (
-                f"Research on '{query}' completed with "
-                f"{len(state.all_findings)} unique findings across "
-                f"{state.iterations_completed} iterations. Quality score: "
-                f"{state.current_quality_score:.1%}."
-            )
+    # Synthesis is the deliverable — an empty response is a failure, not a summary.
+    if not result.strip():
+        raise ValueError("Synthesis produced an empty response")
 
-        return result
-
-    except (RuntimeError, ValueError, KeyError) as e:
-        logger.error(f"Final synthesis failed: {e}", exc_info=True)
-        return (
-            f"Research on '{query}' completed with "
-            f"{len(state.all_findings)} unique findings across "
-            f"{state.iterations_completed} iterations. Quality score: "
-            f"{state.current_quality_score:.1%}. Synthesis unavailable "
-            "due to technical issue."
-        )
+    return result

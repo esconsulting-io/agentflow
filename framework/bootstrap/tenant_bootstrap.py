@@ -15,7 +15,8 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
+import uuid
 
 from asyncpg.exceptions import DataError as AsyncPGDataError
 from sqlalchemy import text
@@ -26,13 +27,18 @@ from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent as SubAgentBase
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.logging.enhanced_logger import get_logger
+from framework.models.enums import ExecutionType
+from framework.services.execution_guard import acquire_locks, agent_lock_key
 
 logger = get_logger()
 
+if TYPE_CHECKING:
+    from framework.knowledge.system_kbs import SystemKBSpec
+
 # SYSTEM_KB_SPECS is a module-level global that we clear + re-populate per
 # tenant. If two tenant bootstraps interleave, one tenant's clear() can wipe
-# the other's just-registered specs before ``sync_system_kbs`` finishes
-# iterating. Serialize the clear → register → sync block behind a lock.
+# the other's just-registered specs before the caller snapshots them. Serialize
+# the clear → register → snapshot block behind a lock.
 _SYSTEM_KB_SYNC_LOCK = asyncio.Lock()
 
 
@@ -45,6 +51,7 @@ class BootstrapResult:
     kbs_synced: int = 0
     skills_synced: int = 0
     artifacts_synced: int = 0
+    guardrails_synced: int = 0
     counts_updated: int = 0
     prompt_defaults_seeded: int = 0
     scheduled_jobs_seeded: int = 0
@@ -85,20 +92,19 @@ def _build_agent_data(name: str, config: dict[str, Any]) -> dict[str, Any]:
     agent_data: dict[str, Any] = {
         "name": name,
         "description": config.get("description", f"System agent: {name}"),
-        "icon": config.get("icon") or "cog",
+        "icon": config.get("icon") or "cpu_chip",
         "icon_type": config.get("icon_type", "heroicon"),
-        "system_prompt": config.get("system_prompt"),
-        "custom_instructions": config.get("custom_instructions"),
         "is_system_agent": True,
         "is_active": True,
         "voice": config.get("voice", "default"),
         "style": config.get("style", "default"),
         "verbosity": config.get("verbosity", "medium"),
-        "enable_planning": config.get("enable_planning", False),
         "enable_reflection": config.get("enable_reflection", False),
         "llm_config": _build_llm_config(config),
         "max_turns": config.get("max_turns", 10),
         "max_reflection_attempts": config.get("max_reflection_attempts", DEFAULT_MAX_REFLECTION_ATTEMPTS),
+        "reflection_model": config.get("reflection_model"),
+        "reflection_criteria": config.get("reflection_criteria"),
     }
     if metadata:
         agent_data["metadata"] = metadata
@@ -121,10 +127,46 @@ async def _get_existing_agent_row_by_name(db: Any, name: str) -> Any | None:
     """Return raw agent fields needed by bootstrap without validating llm_config."""
     async with db.async_session_factory() as session:
         result = await session.execute(
-            text("SELECT is_system_agent, extra_metadata AS metadata FROM agents WHERE lower(name) = lower(:name)"),
+            text(
+                "SELECT is_system_agent, extra_metadata AS metadata, enable_reflection, "
+                "max_reflection_attempts, reflection_model, reflection_criteria "
+                "FROM agents WHERE lower(name) = lower(:name)"
+            ),
             {"name": name},
         )
         return result.one_or_none()
+
+
+def _system_agent_ids_by_name(rows: Any) -> dict[str, str]:
+    """Map system agent names to ids, refusing rows no grant contract covers.
+
+    Default resource grants write through these ids into uuid-typed resource
+    bindings, so a malformed id does not degrade — it crashes the seeding
+    INSERT as an untraceable asyncpg cast error and bricks the whole tenant
+    bootstrap. Every production writer mints UUID agent ids, but ``agents.id``
+    is varchar and bootstrap's upsert keys system agents by name, so a stray
+    slug-id row that claims a system agent's name (toolkit import, fixture
+    leftovers) gets adopted as that agent. Name ambiguity itself cannot occur:
+    ``uq_agents_name_ci`` makes names case-insensitively unique.
+
+    Raising ``RuntimeError`` here rides the resource-catalog sync's existing
+    error handling into ``BootstrapResult.errors`` — the same terminal outcome
+    the downstream cast error produced, but naming the row to fix.
+    """
+    ids_by_name = {row.name: row.id for row in rows}
+    malformed = {name: agent_id for name, agent_id in ids_by_name.items() if not _is_uuid(agent_id)}
+    if malformed:
+        detail = "; ".join(f"{name!r}: {agent_id!r}" for name, agent_id in sorted(malformed.items()))
+        raise RuntimeError(f"System agent rows carry non-UUID ids — refusing default resource grants: {detail}")
+    return ids_by_name
+
+
+def _is_uuid(value: str) -> bool:
+    try:
+        uuid.UUID(value)
+    except (ValueError, AttributeError, TypeError):
+        return False
+    return True
 
 
 def _configured_database_name(db: Any) -> str | None:
@@ -183,7 +225,14 @@ async def _upsert_system_agents(db: Any) -> int:
 
         if existing:
             _merge_existing_agent_metadata(agent_data, existing)
-        await db.upsert_agent(agent_data, clear_none_keys={"system_prompt"})
+            # Reflection is tenant-owned after the system agent is first
+            # materialized. Bootstrap continues converging code-owned fields,
+            # but must not undo user choices made in Agent Configuration.
+            agent_data["enable_reflection"] = existing.enable_reflection
+            agent_data["max_reflection_attempts"] = existing.max_reflection_attempts
+            agent_data["reflection_model"] = existing.reflection_model
+            agent_data["reflection_criteria"] = existing.reflection_criteria
+        await db.upsert_agent(agent_data)
         upserted += 1
 
     return upserted
@@ -223,12 +272,17 @@ async def _sync_relationships(db: Any) -> int:
     if not implementations:
         return 0
 
-    parent_children: dict[str, list[str]] = {}
+    parent_children: dict[str, set[str]] = {}
     for child_name, cls in implementations.items():
         if not issubclass(cls, SubAgentBase):
             continue
         for parent_name in getattr(cls, "_parent_agent_names", []):
-            parent_children.setdefault(parent_name, []).append(child_name)
+            parent_children.setdefault(parent_name, set()).add(child_name)
+
+    from framework.extensions.contributions import extension_contribution_registry
+
+    for parent_name, child_names in extension_contribution_registry.agent_relationship_defaults().items():
+        parent_children.setdefault(parent_name, set()).update(child_names)
 
     all_names: set[str] = set(implementations)
     for parent_name, child_names in parent_children.items():
@@ -255,6 +309,11 @@ async def _sync_relationships(db: Any) -> int:
                 child_id = name_to_id.get(child_name)
                 if child_id:
                     desired_edges.add((parent_id, child_id))
+
+        await acquire_locks(
+            session,
+            [agent_lock_key(str(agent_id)) for agent_id in name_to_id.values()],
+        )
 
         # Insert missing edges (idempotent).
         for parent_id, child_id in desired_edges:
@@ -295,16 +354,12 @@ async def _sync_relationships(db: Any) -> int:
     return synced
 
 
-async def _sync_counts(db: Any) -> int:
-    """Recompute denormalized tool_count and sub_agent_count on system agents."""
+async def _sync_sub_agent_counts(db: Any) -> int:
+    """Recompute denormalized sub-agent relationship counts on system agents."""
     async with db.async_session_factory() as session:
         result = await session.execute(
             text(
-                "UPDATE agents SET "
-                "tool_count = (SELECT COUNT(*) FROM agent_tools"
-                " WHERE agent_tools.agent_id = agents.id"
-                " AND agent_tools.is_active = true), "
-                "sub_agent_count = (SELECT COUNT(*) FROM agent_subagents"
+                "UPDATE agents SET sub_agent_count = (SELECT COUNT(*) FROM agent_subagents"
                 " WHERE agent_subagents.parent_id = agents.id"
                 " AND agent_subagents.is_active = true) "
                 "WHERE is_system_agent = true"
@@ -318,64 +373,92 @@ async def _sync_tenant_tools(db: Any) -> int:
     """Converge decorator-defined system tools before denormalized counts run."""
     from framework.registry import tool_registry
 
-    return await tool_registry.sync_decorator_targets_to_db(db)
+    return await tool_registry.sync_system_tools_to_db(db)
 
 
 async def _sync_prompt_defaults(db: Any) -> int:
-    """Seed code-defined default block lists into missing tenant prompt defaults.
+    """Backfill immutable prompt snapshots without changing existing agents."""
+    from framework.prompts.catalog import (
+        build_agent_prompt_block_catalog,
+        default_prompt_block_ids,
+        prompt_block_snapshots,
+    )
+    from framework.prompts.configuration import validate_prompt_block_ids
+    from framework.prompts.db_blocks import prompt_block_data_to_dict
+    from framework.services.prompt_config_service import (
+        invalidate_prompt_block_caches,
+        require_prompt_cache_tenant_name,
+    )
 
-    For each system agent, inserts the tenant-default prompt_config row
-    (``user_id IS NULL``) only when one does not already exist. Existing
-    tenant defaults are owned by tenant provisioning/admin flows and must not
-    be overwritten by AgentFlow bootstrap. Per-user overrides
-    (``user_id`` non-null) are untouched.
-    """
-    from framework.prompts.agent_blocks import get_agent_blocks
-    from framework.prompts.runtime_blocks import get_default_dynamic_block_ids
+    tenant_name = require_prompt_cache_tenant_name()
+    implementations = AgentFactory.list_implementations()
+    system_roles = {
+        name: ExecutionType.SUB_AGENT.value if issubclass(agent_cls, SubAgentBase) else ExecutionType.AGENT.value
+        for name, agent_cls in implementations.items()
+    }
+    prompt_rows = [prompt_block_data_to_dict(block) for block in await db.list_prompt_blocks(include_all_owned=True)]
 
-    agent_names = list(AgentFactory.list_implementations().keys())
-    if not agent_names:
-        return 0
-
-    seeded = 0
+    synced = 0
+    snapshot_block_ids: set[str] = set()
     async with db.async_session_factory() as session:
-        rows = await session.execute(
+        result = await session.execute(
             text(
-                "SELECT id, name FROM agents WHERE name = ANY(:names) AND is_system_agent = true AND is_active = true"
-            ),
-            {"names": agent_names},
-        )
-        name_to_id = {r.name: r.id for r in rows}
-
-        for agent_name in agent_names:
-            agent_id = name_to_id.get(agent_name)
-            if not agent_id:
-                continue
-            result = await session.execute(
-                text(
-                    "INSERT INTO prompt_configs "
-                    "(id, agent_id, user_id, static_block_ids, dynamic_block_ids, created_at, updated_at) "
-                    "VALUES (gen_random_uuid(), :agent_id, NULL, "
-                    "CAST(:static_block_ids AS jsonb), CAST(:dynamic_block_ids AS jsonb), "
-                    "CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) "
-                    "ON CONFLICT (agent_id) WHERE user_id IS NULL DO NOTHING"
-                ),
-                {
-                    "agent_id": agent_id,
-                    "static_block_ids": json.dumps(get_agent_blocks(agent_name)),
-                    "dynamic_block_ids": json.dumps(get_default_dynamic_block_ids(agent_name)),
-                },
+                "SELECT agents.id, agents.name, agents.is_system_agent, prompt_configs.block_ids, "
+                "prompt_configs.configuration_source "
+                "FROM agents LEFT JOIN prompt_configs ON prompt_configs.agent_id = agents.id "
+                "AND prompt_configs.user_id IS NULL WHERE agents.is_active = true ORDER BY agents.id"
             )
-            seeded += result.rowcount or 0
-
+        )
+        for row in result:
+            if row.is_system_agent and row.name not in system_roles:
+                raise ValueError(f"Active system agent {row.name!r} has no registered implementation")
+            role = system_roles[row.name] if row.is_system_agent else ExecutionType.SUB_AGENT.value
+            catalog_rows = (
+                [block for block in prompt_rows if block["owner_agent_id"] != row.id]
+                if row.configuration_source == "system_default"
+                else prompt_rows
+            )
+            catalog = build_agent_prompt_block_catalog(
+                agent_name=row.name,
+                owner_agent_id=row.id,
+                role=role,
+                db_prompt_blocks=catalog_rows,
+            )
+            if row.configuration_source == "system_default":
+                if row.block_ids is None:
+                    raise ValueError(f"Agent {row.name!r} has a prompt configuration without block_ids")
+                validate_prompt_block_ids(row.block_ids, field_name="prompt_configs.block_ids")
+                block_ids = default_prompt_block_ids(catalog)
+                configuration_source = "system_default"
+            elif row.block_ids is None:
+                if row.configuration_source is not None:
+                    raise ValueError(f"Agent {row.name!r} has a prompt configuration without block_ids")
+                block_ids = default_prompt_block_ids(catalog)
+                configuration_source = "system_default"
+            else:
+                if row.configuration_source is None:
+                    raise ValueError(f"Agent {row.name!r} has block_ids without a configuration source")
+                block_ids = validate_prompt_block_ids(row.block_ids, field_name="prompt_configs.block_ids")
+                configuration_source = row.configuration_source
+            snapshot_blocks = prompt_block_snapshots(catalog, block_ids)
+            snapshot_block_ids.update(block["block_id"] for block in snapshot_blocks)
+            synced += await db.seed_agent_prompt_snapshot_in_session(
+                session,
+                agent_id=row.id,
+                block_ids=block_ids,
+                snapshot_blocks=snapshot_blocks,
+                actor_user_id=None,
+                configuration_source=configuration_source,
+            )
         await session.commit()
-    return seeded
+    await invalidate_prompt_block_caches(snapshot_block_ids, tenant_name=tenant_name)
+    return synced
 
 
 async def _seed_scheduled_jobs(db: Any) -> int:
     """Seed the canonical per-tenant scheduled jobs when they do not yet exist.
 
-    Inserts one row per code-defined job type (``DEFAULT_SCHEDULED_JOBS``),
+    Inserts one row per composed code-defined job type,
     relying on the ``(tenant_id, job_type)`` unique constraint with
     ``ON CONFLICT DO NOTHING`` for race-safe idempotency under concurrent
     bootstraps. Existing rows — including operator edits to schedule/active/config
@@ -384,34 +467,38 @@ async def _seed_scheduled_jobs(db: Any) -> int:
     every job at once on deploy.
     """
     from framework.database.connection import get_current_tenant
-    from framework.workers.scheduled_job_handlers import DEFAULT_SCHEDULED_JOBS
-    from framework.workers.scheduled_job_worker import _calculate_next_run
+    from framework.utils.scheduled_job_time import calculate_next_run
+    from framework.workers.scheduled_job_handlers import get_scheduled_job_specs
 
     tenant_id = get_current_tenant()
     if not tenant_id:
         raise RuntimeError("Cannot seed scheduled jobs without a current tenant")
 
-    seeded = 0
+    specs = get_scheduled_job_specs()
+    rows = [
+        {
+            "job_type": spec["job_type"],
+            "schedule": spec["schedule"],
+            "timezone": spec["timezone"],
+            "next_run_at": calculate_next_run(spec["schedule"], spec["timezone"]).isoformat(),
+        }
+        for spec in specs
+    ]
     async with db.async_session_factory() as session:
-        for spec in DEFAULT_SCHEDULED_JOBS:
-            next_run_at = _calculate_next_run(spec["schedule"], spec["timezone"])
-            result = await session.execute(
-                text(
-                    "INSERT INTO scheduled_jobs "
-                    "(id, tenant_id, job_type, schedule, timezone, active, next_run_at, created_at, updated_at) "
-                    "VALUES (gen_random_uuid(), :tenant_id, :job_type, :schedule, :timezone, true, :next_run_at, "
-                    "now(), now()) "
-                    "ON CONFLICT (tenant_id, job_type) DO NOTHING"
-                ),
-                {
-                    "tenant_id": tenant_id,
-                    "job_type": spec["job_type"],
-                    "schedule": spec["schedule"],
-                    "timezone": spec["timezone"],
-                    "next_run_at": next_run_at,
-                },
-            )
-            seeded += result.rowcount or 0
+        result = await session.execute(
+            text(
+                "INSERT INTO scheduled_jobs "
+                "(id, tenant_id, job_type, schedule, timezone, active, next_run_at, created_at, updated_at) "
+                "SELECT gen_random_uuid(), :tenant_id, spec.job_type, spec.schedule, spec.timezone, true, "
+                "spec.next_run_at, now(), now() "
+                "FROM jsonb_to_recordset(CAST(:job_specs AS jsonb)) AS spec("
+                "job_type text, schedule text, timezone text, next_run_at timestamptz) "
+                "ON CONFLICT (tenant_id, job_type) DO NOTHING "
+                "RETURNING id"
+            ),
+            {"tenant_id": tenant_id, "job_specs": json.dumps(rows, separators=(",", ":"))},
+        )
+        seeded = len(result.all())
         await session.commit()
     return seeded
 
@@ -425,7 +512,10 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
     _assert_tenant_scoped_database(db)
 
     from config.settings import AGENTFLOW_STRICT_DISCOVERY
+    from framework.artifacts import invalidate_agent_artifact_names
     from framework.artifacts.defaults import load_artifact_defaults
+    from framework.database.connection import get_current_tenant
+    from framework.extensions.contributions import extension_contribution_registry
     from framework.skills.defaults import load_skill_defaults
 
     skill_defaults = load_skill_defaults(strict=AGENTFLOW_STRICT_DISCOVERY)
@@ -452,11 +542,11 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
 
     needed = {n for d in skill_defaults for n in d.default_agents}
     needed |= {n for d in artifact_defaults for n in d.default_agents}
+    extension_artifact_defaults = extension_contribution_registry.agent_artifact_defaults()
+    needed |= set(extension_artifact_defaults)
     name_to_agent_id: dict[str, str] = {}
     if needed:
         async with db.async_session_factory() as session:
-            from framework.database.connection import get_current_tenant
-
             tenant_database = get_current_tenant() or _configured_database_name(db)
             lookup_sql = (
                 "SELECT name, id FROM agents WHERE name = ANY(:names) AND is_system_agent = true AND is_active = true"
@@ -474,7 +564,7 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
                 text(lookup_sql),
                 lookup_params,
             )
-            name_to_agent_id = {r.name: r.id for r in rows}
+            name_to_agent_id = _system_agent_ids_by_name(rows)
 
     synced_skill_defaults = []
     for default in skill_defaults:
@@ -485,6 +575,7 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
                 description=default.description,
                 body=rendered_overrides.get(default.id, (default.body, default.files))[0],
                 tags=default.tags,
+                required_tools=default.required_tools,
                 files=rendered_overrides.get(default.id, (default.body, default.files))[1],
                 is_system_skill=True,
             )
@@ -532,29 +623,102 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
             continue
         synced_artifact_defaults.append(default)
 
-    grants: list = []
+    skill_grants: list[tuple[str, str]] = []
     for default in synced_skill_defaults:
         for agent_name in default.default_agents:
             agent_id = name_to_agent_id.get(agent_name)
             if agent_id:
-                grants.append(db.assign_skill_if_absent(agent_id, default.id))
+                skill_grants.append((agent_id, default.id))
             else:
                 logger.warning(
                     f"Skipping default skill grant for '{default.name}': system agent '{agent_name}' not found"
                 )
-    for default in synced_artifact_defaults:
-        for agent_name in default.default_agents:
-            agent_id = name_to_agent_id.get(agent_name)
-            if agent_id:
-                grants.append(db.assign_artifact_if_absent(agent_id, default.id))
-            else:
-                logger.warning(
-                    f"Skipping default artifact grant for '{default.name}': system agent '{agent_name}' not found"
-                )
-    if grants:
-        await asyncio.gather(*grants)
+    artifact_grants = {
+        (agent_name, default.id) for default in synced_artifact_defaults for agent_name in default.default_agents
+    }
+    artifacts_by_name = {default.name: default for default in synced_artifact_defaults}
+    artifacts_by_id = {default.id: default for default in synced_artifact_defaults}
+    for agent_name, artifact_names in extension_artifact_defaults.items():
+        for artifact_name in artifact_names:
+            default = artifacts_by_name.get(artifact_name)
+            if default is not None:
+                artifact_grants.add((agent_name, default.id))
+
+    resolved_artifact_grants: list[tuple[str, str]] = []
+    for agent_name, artifact_id in sorted(artifact_grants):
+        default = artifacts_by_id[artifact_id]
+        agent_id = name_to_agent_id.get(agent_name)
+        if agent_id:
+            resolved_artifact_grants.append((agent_id, artifact_id))
+        else:
+            logger.warning(
+                f"Skipping default artifact grant for '{default.name}': system agent '{agent_name}' not found"
+            )
+    await db.assign_default_resources_if_absent(
+        skill_assignments=skill_grants,
+        artifact_assignments=resolved_artifact_grants,
+    )
+
+    # Convergence upserts ``artifacts`` rows and grants ``agent_artifacts`` rows,
+    # so any entry this process already holds for the tenant is now stale. A
+    # re-run against an already-warm process is the case that matters.
+    invalidate_agent_artifact_names(get_current_tenant())
 
     return len(synced_skill_defaults), len(synced_artifact_defaults)
+
+
+async def _sync_guardrail_catalog(db: Any) -> int:
+    """Upsert code-declared guardrails into the tenant catalog + seed bindings.
+
+    Registry analog of ``_sync_resource_catalog``: each guardrail definition is
+    upserted into the ``guardrails`` table (code-owned metadata refreshed,
+    tenant edits preserved) and seeded into ``agent_guardrails`` for every active
+    agent. Prompt guardrails run for a conversation regardless of its root agent,
+    so binding to all agents is the faithful behavior-preserving default. The
+    Each binding is an agent-owned snapshot used by runtime enforcement.
+    """
+    _assert_tenant_scoped_database(db)
+
+    from framework.guardrails.definitions import load_guardrail_definitions
+    from framework.guardrails.seeding import seed_default_guardrails_for_agent
+
+    definitions = load_guardrail_definitions()
+    if not definitions:
+        return 0
+
+    async with db.async_session_factory() as session:
+        rows = await session.execute(text("SELECT id FROM agents WHERE is_active = true"))
+        agent_ids = [r.id for r in rows.fetchall()]
+
+    # Upsert every catalog row before seeding any binding — assignments
+    # reference guardrails.id, so the catalog must exist first.
+    for definition in definitions:
+        await db.upsert_db_guardrail(
+            id=definition.id,
+            slug=definition.slug,
+            label=definition.label,
+            description=definition.description,
+            stage=definition.stage,
+            execution_mode=definition.execution_mode,
+            evaluator_type=definition.evaluator_type,
+            default_policy=definition.default_policy,
+            default_model=definition.default_model,
+            allowed_models=definition.allowed_models,
+            default_config=definition.default_config,
+            default_replacement_message=definition.default_replacement_message,
+            cadence=definition.cadence,
+        )
+
+    # Seed all agents in one transaction and commit at this boundary; the
+    # helper participates in the session without committing. Catalog upserts
+    # above already committed, so the guardrails.id FK targets exist.
+    if agent_ids:
+        async with db.async_session_factory() as session:
+            for agent_id in agent_ids:
+                await seed_default_guardrails_for_agent(db, agent_id, session=session)
+            await session.commit()
+
+    return len(definitions)
 
 
 async def _retire_removed_system_skills(db: Any, *, active_skill_ids: list[str]) -> int:
@@ -598,6 +762,29 @@ async def _retire_removed_system_skills(db: Any, *, active_skill_ids: list[str])
         return retired_count
 
 
+async def load_tenant_system_kb_specs(tenant_name: str) -> list[SystemKBSpec]:
+    """Load a tenant-scoped snapshot of system KB specs.
+
+    Dynamic KB templates may depend on tenant DB state, but the global registry
+    they populate is process-wide. Keep DB reads outside the lock and hold the
+    lock only around the in-memory apply/snapshot step.
+    """
+    from inspect import iscoroutinefunction
+
+    from framework.bootstrap.seed_kbs import apply_seed_kbs, load_seed_kb_kwargs
+    from framework.knowledge.system_kbs import SYSTEM_KB_SPECS
+
+    seed_kwargs = await load_seed_kb_kwargs(tenant_name)
+    if iscoroutinefunction(apply_seed_kbs):
+        raise RuntimeError("apply_seed_kbs must remain synchronous and in-memory; load tenant DB state before the lock")
+
+    async with _SYSTEM_KB_SYNC_LOCK:
+        # apply_seed_kbs is synchronous and in-memory; load_seed_kb_kwargs above
+        # resolves tenant DB reads before the process-wide registry lock is held.
+        apply_seed_kbs(seed_kwargs)
+        return list(SYSTEM_KB_SPECS.values())
+
+
 async def bootstrap_tenant(db: Any) -> BootstrapResult:
     """Ensure a tenant DB contains current system agents, tools, KBs, and relationships.
 
@@ -633,28 +820,11 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
         logger.warning(f"Tenant bootstrap: tool sync failed: {e}")
 
     try:
-        from framework.bootstrap.seed_kbs import apply_seed_kbs, load_seed_kb_kwargs
         from framework.database.connection import get_current_tenant
-        from framework.knowledge.system_kbs import SYSTEM_KB_SPECS, sync_system_kbs
+        from framework.knowledge.system_kbs import sync_system_kb_catalog
 
-        # Resolve any dynamic-template DB reads BEFORE taking the lock so
-        # the lock only covers the in-memory register → snapshot sequence.
-        # Otherwise concurrent bootstraps would serialize on a tenant_config
-        # SELECT — which doesn't need to be in the critical section.
-        seed_kwargs = await load_seed_kb_kwargs(get_current_tenant() or "")
-
-        # Hold the lock only for the register → snapshot sequence
-        # (fast, in-memory). Release it before sync_system_kbs, which can run
-        # slow auto-ingestion (file read + chunk + embed) for KBs with a
-        # ``source_path`` — that shouldn't block other tenants' bootstraps.
-        async with _SYSTEM_KB_SYNC_LOCK:
-            # apply_seed_kbs internally removes the PREVIOUS tenant's
-            # seeded entries (scoped to names this module owns) so framework-
-            # level system_kb() calls registered at module import time are
-            # preserved across tenant bootstraps.
-            apply_seed_kbs(seed_kwargs)
-            tenant_specs = list(SYSTEM_KB_SPECS.values())
-        kb_stats = await sync_system_kbs(db, specs=tenant_specs)
+        tenant_specs = await load_tenant_system_kb_specs(get_current_tenant() or "")
+        kb_stats = await sync_system_kb_catalog(db, specs=tenant_specs)
         result.kbs_synced = kb_stats.get("kbs_upserted", 0)
     except (RuntimeError, ValueError, OSError, SQLAlchemyError, AsyncPGDataError) as e:
         result.errors.append(f"KB sync failed: {e}")
@@ -667,15 +837,21 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
         logger.warning(f"Tenant bootstrap: resource catalog sync failed: {e}")
 
     try:
-        result.counts_updated = await _sync_counts(db)
+        result.guardrails_synced = await _sync_guardrail_catalog(db)
+    except (RuntimeError, ValueError, OSError, SQLAlchemyError, AsyncPGDataError) as e:
+        result.errors.append(f"Guardrail catalog sync failed: {e}")
+        logger.warning(f"Tenant bootstrap: guardrail catalog sync failed: {e}")
+
+    try:
+        result.counts_updated = await _sync_sub_agent_counts(db)
     except (RuntimeError, ValueError, OSError) as e:
-        result.warnings.append(f"Count sync failed: {e}")
-        logger.warning(f"Tenant bootstrap: count sync failed: {e}")
+        result.warnings.append(f"Sub-agent count sync failed: {e}")
+        logger.warning(f"Tenant bootstrap: sub-agent count sync failed: {e}")
 
     try:
         result.prompt_defaults_seeded = await _sync_prompt_defaults(db)
     except (RuntimeError, ValueError, OSError, SQLAlchemyError, AsyncPGDataError) as e:
-        result.warnings.append(f"Prompt default sync failed: {e}")
+        result.errors.append(f"Prompt snapshot sync failed: {e}")
         logger.warning(f"Tenant bootstrap: prompt default sync failed: {e}")
 
     try:
@@ -696,6 +872,7 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
         f"{result.relationships_synced} relationships, {result.tools_synced} tool sync changes, "
         f"{result.kbs_synced} KBs, "
         f"{result.skills_synced} skills, {result.artifacts_synced} artifacts, "
+        f"{result.guardrails_synced} guardrails, "
         f"{result.prompt_defaults_seeded} prompt defaults, "
         f"{result.scheduled_jobs_seeded} scheduled jobs"
     )

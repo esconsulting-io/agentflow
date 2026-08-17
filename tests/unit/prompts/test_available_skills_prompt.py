@@ -1,0 +1,158 @@
+from __future__ import annotations
+
+from unittest.mock import ANY, AsyncMock, patch
+from xml.etree import ElementTree
+
+import pytest
+
+from framework.context.tool_context import clear_context, set_agent_id, set_tools
+from framework.prompts import catalog_block
+from framework.prompts.block_registry import SkipPromptBlockCache
+from framework.skills import Skill
+from prompts.dynamic.available_skills import PROMPT as available_skills_prompt
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+
+pytestmark = [pytest.mark.unit]
+
+
+@pytest.fixture(autouse=True)
+def _clean_context():
+    clear_context()
+    set_full_context_fixture(
+        bearer_token=None,
+        tenant_id="t1",
+        user_id=canonical_test_user_id("u1"),
+        agent_id="agent-main",
+    )
+    yield
+    clear_context()
+
+
+def test_load_skill_gate_reads_bound_tool_contextvar() -> None:
+    assert available_skills_prompt._load_skill_scope_key() == "load_skill:enabled"  # unbound catalog
+    set_tools(["load_skill"])
+    assert available_skills_prompt._load_skill_scope_key() == "load_skill:enabled"
+    set_tools(["retrieval"])
+    assert available_skills_prompt._load_skill_scope_key() == "load_skill:disabled"
+    set_tools([])
+    assert available_skills_prompt._load_skill_scope_key() == "load_skill:disabled"
+
+
+@pytest.mark.asyncio
+async def test_renders_catalog_when_load_skill_bound() -> None:
+    set_tools(["load_skill"])
+
+    async def _list_skills(*, db, agent_id, scope):  # noqa: ARG001
+        return [Skill(id="s1", name="brand", description="Brand guidance.", body="Brand body.")]
+
+    with (
+        patch.object(available_skills_prompt, "list_skills", side_effect=_list_skills),
+        patch.object(catalog_block, "get_database", return_value=object()),
+    ):
+        rendered = await available_skills_prompt.render()
+
+    catalog = ElementTree.fromstring(rendered)
+    assert catalog.tag == "available_skills"
+    assert catalog.findtext("instructions") == (
+        "The following skills provide specialized instructions for specific tasks. "
+        "When a task matches a skill's description, call load_skill with that skill's exact <name> "
+        "to load its full instructions. "
+        "Use only names listed below; do not invent names from the agent title, account names, "
+        "topics, or tools. If nothing matches, skip load_skill and continue with tools or knowledge bases."
+    )
+    assert catalog.findtext("skill/name") == "brand"
+    assert catalog.findtext("skill/description") == "Brand guidance."
+    assert catalog.find(".//id") is None
+    assert "s1" not in rendered
+
+
+@pytest.mark.asyncio
+async def test_skips_cache_when_load_skill_not_bound() -> None:
+    set_tools([])
+    list_skills = AsyncMock(side_effect=AssertionError("disabled skills must not query the catalog"))
+
+    with patch.object(available_skills_prompt, "list_skills", list_skills), pytest.raises(SkipPromptBlockCache):
+        await available_skills_prompt.render()
+
+    list_skills.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_listing_failure_raises_skip_instead_of_caching_empty() -> None:
+    set_tools(["load_skill"])
+    listing_error = RuntimeError("skills catalog unavailable")
+
+    with (
+        patch.object(available_skills_prompt, "list_skills", side_effect=listing_error),
+        patch.object(catalog_block, "get_database", return_value=object()),
+        pytest.raises(SkipPromptBlockCache) as excinfo,
+    ):
+        await available_skills_prompt.render()
+
+    assert excinfo.value.__cause__ is listing_error
+
+
+@pytest.mark.asyncio
+async def test_available_skills_hides_skill_when_required_tool_is_deselected(monkeypatch: pytest.MonkeyPatch):
+    podcast = Skill(
+        id="podcast",
+        name="podcast-production",
+        description="Podcast guidance",
+        body="",
+        required_tools=frozenset({"create_podcast_episode"}),
+    )
+    general = Skill(id="general", name="general", description="General guidance", body="")
+    list_skills = AsyncMock(return_value=[general, podcast])
+    captured: dict[str, list[Skill]] = {}
+
+    async def _render_catalog_block(*, list_func, **_kwargs):
+        captured["skills"] = await list_func(db=object(), agent_id="agent-main", scope=None)
+        return "<available_skills />"
+
+    monkeypatch.setattr(available_skills_prompt, "list_skills", list_skills)
+    monkeypatch.setattr(available_skills_prompt, "render_catalog_block", _render_catalog_block)
+    set_tools({"load_skill"})
+
+    await available_skills_prompt.render()
+
+    assert [skill.name for skill in captured["skills"]] == ["general"]
+    list_skills.assert_awaited_once_with(db=ANY, agent_id="agent-main", scope=None)
+
+
+@pytest.mark.asyncio
+async def test_available_skills_keeps_skill_when_required_tool_is_selected(monkeypatch: pytest.MonkeyPatch):
+    podcast = Skill(
+        id="podcast",
+        name="podcast-production",
+        description="Podcast guidance",
+        body="",
+        required_tools=frozenset({"create_podcast_episode"}),
+    )
+    captured: dict[str, list[Skill]] = {}
+
+    async def _render_catalog_block(*, list_func, **_kwargs):
+        captured["skills"] = await list_func(db=object(), agent_id="agent-main", scope=None)
+        return "<available_skills />"
+
+    monkeypatch.setattr(available_skills_prompt, "list_skills", AsyncMock(return_value=[podcast]))
+    monkeypatch.setattr(available_skills_prompt, "render_catalog_block", _render_catalog_block)
+    set_tools({"load_skill", "create_podcast_episode"})
+
+    await available_skills_prompt.render()
+
+    assert [skill.name for skill in captured["skills"]] == ["podcast-production"]
+
+
+def test_scope_key_separates_tool_availability_states() -> None:
+    set_agent_id("agent-x")
+    set_tools(["load_skill", "create_podcast_episode"])
+    enabled_key = available_skills_prompt._skills_scope_key()
+    set_tools(["load_skill"])
+    filtered_key = available_skills_prompt._skills_scope_key()
+    set_tools([])
+    disabled_key = available_skills_prompt._skills_scope_key()
+
+    assert enabled_key != filtered_key
+    assert filtered_key.endswith("|load_skill:enabled")
+    assert disabled_key.endswith("|load_skill:disabled")
+    assert enabled_key != disabled_key

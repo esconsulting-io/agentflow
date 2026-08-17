@@ -46,6 +46,7 @@ single worker, best-effort for multi-worker deployments without Redis
 
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 
@@ -73,6 +74,7 @@ _STATE_TTL_SECONDS = int(settings.DETACHED_RUN_HARD_CEILING_SECONDS)
 # the cancel is not left ungraced for the rest of its 6h ceiling. A floor keeps
 # it positive even if the idle window is configured to zero.
 _GRACE_TTL_SECONDS = max(1, int(settings.DETACHED_RUN_IDLE_CANCEL_SECONDS))
+_REDIS_CLEAR_TIMEOUT_SECONDS = 1.0
 
 
 def _subscribers_key(root_call_id: str) -> str:
@@ -349,27 +351,30 @@ async def clear_run_state(root_call_id: str) -> None:
     is up would leak a stale progress mark and grace gate into a later run that
     reuses the same ``root_call_id``.
     """
-    redis = await _get_redis()
-    if redis is not None:
-        try:
-            await redis.delete(
-                _subscribers_key(root_call_id),
-                _progress_key(root_call_id),
-                _grace_key(root_call_id),
-            )
-        except Exception as exc:  # noqa: BLE001 — tolerate Redis hiccups; local drop still runs
-            # Orphaned keys are reclaimed by the hard-ceiling TTL, so a single
-            # failed delete is self-healing — but a sustained failure stream is a
-            # signal of Redis cluster instability that the TTL masks. Emit a
-            # counter so monitoring has an alert path rather than only a log line.
-            logger.warning(
-                f"Detached-run state clear failed for {root_call_id}: {exc}",
-                event="detached_run_state.clear_failed",
-            )
-            safe_increment("detached_run_state.clear_failed")
-    _local_subscribers.pop(root_call_id, None)
-    _local_progress.pop(root_call_id, None)
-    _local_grace_refreshed.discard(root_call_id)
+    try:
+        redis = await _get_redis()
+        if redis is not None:
+            try:
+                async with asyncio.timeout(_REDIS_CLEAR_TIMEOUT_SECONDS):
+                    await redis.delete(
+                        _subscribers_key(root_call_id),
+                        _progress_key(root_call_id),
+                        _grace_key(root_call_id),
+                    )
+            except Exception as exc:  # noqa: BLE001 — tolerate Redis hiccups; local drop still runs
+                # Orphaned keys are reclaimed by the hard-ceiling TTL, so a single
+                # failed delete is self-healing — but a sustained failure stream is a
+                # signal of Redis cluster instability that the TTL masks. Emit a
+                # counter so monitoring has an alert path rather than only a log line.
+                logger.warning(
+                    f"Detached-run state clear failed for {root_call_id}: {exc}",
+                    event="detached_run_state.clear_failed",
+                )
+                safe_increment("detached_run_state.clear_failed")
+    finally:
+        _local_subscribers.pop(root_call_id, None)
+        _local_progress.pop(root_call_id, None)
+        _local_grace_refreshed.discard(root_call_id)
 
 
 def _reset_for_testing() -> None:

@@ -298,7 +298,7 @@ def test_build_context_usage_snapshot_groups_system_blocks_and_tool_schemas(monk
             {
                 "role": "user",
                 "content": (
-                    "<system_context><datetime>Today</datetime></system_context>\n\n"
+                    "<turn_context><datetime>Today</datetime></turn_context>\n\n"
                     "<retrieved_knowledge>Account note</retrieved_knowledge>\n\n"
                     "Hello"
                 ),
@@ -416,7 +416,7 @@ def test_build_context_usage_snapshot_preserves_user_message_chunks_around_runti
                 "role": "user",
                 "content": (
                     "Question intro\n\n"
-                    "<system_context>Runtime state</system_context>\n\n"
+                    "<turn_context>Runtime state</turn_context>\n\n"
                     "Middle user text\n\n"
                     "<retrieved_knowledge>Account note</retrieved_knowledge>\n\n"
                     "Final user text"
@@ -443,7 +443,7 @@ def test_build_context_usage_snapshot_preserves_user_message_chunks_around_runti
     ]
     assert [item["content"] for item in detail["ordered_items"]] == [
         "Question intro",
-        "<system_context>Runtime state</system_context>",
+        "<turn_context>Runtime state</turn_context>",
         "Middle user text",
         "<retrieved_knowledge>Account note</retrieved_knowledge>",
         "Final user text",
@@ -462,7 +462,7 @@ def test_build_context_usage_snapshot_groups_user_routed_prompt_blocks(monkeypat
                 "content": (
                     "<turn_guidance>Prefer CRM records.</turn_guidance>\n\n"
                     "Find the renewal risks.\n\n"
-                    "<system_context>Runtime state</system_context>\n\n"
+                    "<turn_context>Runtime state</turn_context>\n\n"
                     "<system_reminders><aftercare>Check blockers.</aftercare></system_reminders>"
                 ),
             }
@@ -479,15 +479,55 @@ def test_build_context_usage_snapshot_groups_user_routed_prompt_blocks(monkeypat
 
     assert detail is not None
     categories = {category["id"]: category for category in detail["categories"]}
-    assert [item["label"] for item in categories["prompt_blocks"]["items"]] == [
-        "Turn Guidance",
-        "System Reminders",
-    ]
-    assert categories["turn_context"]["items"][0]["label"] == "System Context"
+    assert [item["label"] for item in categories["prompt_blocks"]["items"]] == ["Turn Guidance"]
+    assert categories["turn_context"]["items"][0]["label"] == "Turn Context"
+    assert categories["system_reminders"]["items"][0]["label"] == "System Reminders"
     assert categories["conversation"]["items"][0]["content"] == "Find the renewal risks."
     assert [item["label"] for item in detail["ordered_items"]] == [
         "Turn Guidance",
         "User message 1",
-        "System Context",
+        "Turn Context",
         "System Reminders",
     ]
+
+
+def test_build_context_usage_snapshot_keeps_request_turn_reminder_and_event_surfaces_distinct(monkeypatch):
+    monkeypatch.setattr(context_usage, "_count_tokens", lambda _model, text: len(text.split()))
+    monkeypatch.setattr(context_usage, "_model_context_window", lambda _model: 200_000)
+
+    snapshot = build_context_usage_snapshot(
+        model="openai/gpt-5.4",
+        messages=[
+            {
+                "role": "system",
+                "content": "<request_context><datetime>Today</datetime></request_context>",
+            },
+            {
+                "role": "user",
+                "content": (
+                    "Answer this\n\n"
+                    "<turn_context><page_context>Home</page_context></turn_context>\n\n"
+                    "<system_context><page_context>Legacy home</page_context></system_context>\n\n"
+                    "<system_reminders><context_loading_warnings>None</context_loading_warnings></system_reminders>\n\n"
+                    "<system_events><artifact_summary>Report ready</artifact_summary></system_events>"
+                ),
+            },
+        ],
+        tools=[],
+    )
+
+    detail = context_usage_detail_from_metrics(
+        {
+            "primary_input_tokens": _snapshot_input_tokens(snapshot),
+            CONTEXT_USAGE_DETAIL_METRIC_KEY: snapshot["detail"],
+        }
+    )
+
+    assert detail is not None
+    categories = {category["id"]: category for category in detail["categories"]}
+    assert categories["request_context"]["items"][0]["label"] == "Request Context"
+    assert categories["turn_context"]["items"][0]["label"] == "Turn Context"
+    assert categories["turn_context"]["items"][1]["label"] == "System Context"
+    assert categories["system_reminders"]["items"][0]["label"] == "System Reminders"
+    assert categories["system_events"]["items"][0]["label"] == "System Events"
+    assert "Prompt Blocks" not in [item["label"] for item in categories.get("prompt_blocks", {}).get("items", [])]

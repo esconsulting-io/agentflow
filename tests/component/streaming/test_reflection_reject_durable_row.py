@@ -1,13 +1,9 @@
-"""Reflection-rejected drafts must not orphan the durable assistant-message row.
+"""Reflection-gated drafts remain private until the judge approves them.
 
-``durable_stream`` is on even while reflection may reject (so a crash
-mid-draft recovers the partial answer instead of losing it). That means the
-buffered first draft already writes a durable ``agent_text`` row before
-reflection runs. The draft's client-facing events are buffered and discarded
-on rejection — and the durable row it wrote must be soft-replaced too, or the
-unfiltered timeline join (``timeline_service`` ``"\n\n".join(p.content ...)``
-over *all* turn ``agent_text`` parts) concatenates the rejected draft with the
-accepted answer and the user sees a doubled answer.
+The first draft writes a durable ``agent_text`` row with
+``status=pending_reflection``. Active conversation reads exclude that status,
+so a process failure cannot publish an unjudged answer. Approval promotes the
+row to ``completed``; rejection soft-replaces it before the refinement runs.
 
 The fix sets ``replaced_at`` on the rejected draft's row at the shared
 reflection-reject cleanup seam, immediately adjacent to S1's artifact
@@ -52,8 +48,11 @@ import pytest
 
 from framework.agents.agent import Agent
 from framework.database.base import ConversationPartData
+from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import Event, EventType
 from framework.services import ServiceRegistry
+from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
+from framework.services.outbox_handlers import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.services.timeline_service import TimelineBuilder
 from framework.utils.datetime_utils import utc_now_naive
 from tests.utils.mock_services import MockLLMService
@@ -64,9 +63,6 @@ pytestmark = [
     pytest.mark.streaming,
 ]
 
-# Drafts are kept above ``REFLECTION_TRIVIAL_DRAFT_MAX_CHARS`` so the
-# trivial-turn skip does not fire — these tests exercise the reflect/reject
-# durable-row path, which only runs on substantive answers.
 _DRAFT_1 = (
     "Draft one: the Q3 figures are $4.1M, sent to boss@example.com for review ahead of the quarterly board meeting."
 )
@@ -105,6 +101,7 @@ class _DurableRowStore:
         content: str = "",
         extra_metadata: dict[str, Any] | None = None,  # noqa: ARG002 — not asserted
         started_at: Any = None,  # noqa: ARG002
+        stream_state: str = "streaming",
     ) -> ConversationPartData:
         assert part_id not in self.rows, f"durable row {part_id} created twice"
         row = ConversationPartData(
@@ -117,7 +114,7 @@ class _DurableRowStore:
             parent_call_id=parent_call_id,
             root_call_id=root_call_id,
             started_at=utc_now_naive(),
-            status="streaming",
+            status=stream_state,
         )
         self.rows[part_id] = row
         return row
@@ -171,7 +168,7 @@ class _DurableRowStore:
 
     def active_rows(self) -> list[ConversationPartData]:
         # The exact predicate active_parts_filter() emits.
-        return [p for p in self.all_rows() if p.replaced_at is None]
+        return [p for p in self.all_rows() if p.replaced_at is None and p.status != "pending_reflection"]
 
     def replaced_rows(self) -> list[ConversationPartData]:
         return [p for p in self.all_rows() if p.replaced_at is not None]
@@ -194,7 +191,6 @@ class _ReflectionDraftAgent(Agent):
     ) -> None:
         super().__init__(
             name="ReflectionDraftAgent",
-            enable_planning=False,
             enable_reflection=enable_reflection,
             max_turns=6,
             llm_service=llm_service,
@@ -208,6 +204,7 @@ class _ReflectionDraftAgent(Agent):
         response: str,  # noqa: ARG002
         original_query: str,  # noqa: ARG002
         conversation_history: list[dict[str, Any]] | None = None,  # noqa: ARG002
+        reflection_model: str | None = None,  # noqa: ARG002
         call_id: str | None = None,
         verbose: bool | None = None,  # noqa: ARG002
         parent_call_id: str | None = None,
@@ -216,10 +213,12 @@ class _ReflectionDraftAgent(Agent):
         message_id: str | None = None,  # noqa: ARG002
         model: str | None = None,  # noqa: ARG002
         temperature: float | None = None,  # noqa: ARG002
+        request_context: RuntimeContext | None = None,  # noqa: ARG002
+        cancellation_token: asyncio.Event | None = None,  # noqa: ARG002
     ) -> AsyncIterator[Event]:
         if not self._reflect_outcomes:
             raise AssertionError("reflect() invoked beyond configured outcomes")
-        adequate, critique = self._reflect_outcomes.pop(0)
+        passed, critique = self._reflect_outcomes.pop(0)
         reflection_call_id = call_id
         yield Event.start(
             call_id=reflection_call_id,
@@ -232,7 +231,7 @@ class _ReflectionDraftAgent(Agent):
         )
         yield Event.end(
             call_id=reflection_call_id,
-            result={"adequate": adequate, "critique": critique},
+            result={"outcome": "passed" if passed else "failed", "critique": critique},
             parent_call_id=parent_call_id,
             root_call_id=root_call_id,
             seq=1,
@@ -241,12 +240,25 @@ class _ReflectionDraftAgent(Agent):
 
 @pytest.fixture
 def store(monkeypatch) -> _DurableRowStore:
-    """Route the three durable ``ExecutionService`` entry points through one
-    stateful store. Everything else stays stubbed (see ``_persistence_patches``)
-    exactly as the sibling artifact-orphan suite, so the full agent run
-    completes without a real DB.
-    """
+    """Route durable assistant-row writes through one stateful store."""
     s = _DurableRowStore()
+
+    async def _outboxed_begin(handler_name: str, payload: dict[str, Any]) -> str:
+        assert handler_name == HANDLER_RECORD_AGENT_TEXT_SEGMENT
+        await s.begin(
+            conversation_id=payload["conversation_id"],
+            call_id=payload["call_id"],
+            parent_call_id=payload.get("parent_call_id"),
+            root_call_id=payload.get("root_call_id"),
+            seq=payload["seq"],
+            part_id=payload["part_id"],
+            content=payload["content"],
+            extra_metadata=payload.get("extra_metadata"),
+            started_at=payload.get("started_at"),
+        )
+        return "outbox_durable_begin"
+
+    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", _outboxed_begin)
     monkeypatch.setattr(
         "framework.agents.agent.ExecutionService.begin_assistant_message_state",
         s.begin,
@@ -304,6 +316,7 @@ async def _run(agent: _ReflectionDraftAgent, **extra: Any) -> list[Event]:
             call_id="root_call",
             conversation_id="conv_durable_reflect",
             conversation_history=[],
+            history_preloaded=True,
             **extra,
         ):
             events.append(event)
@@ -369,7 +382,7 @@ async def test_rejected_draft_row_is_self_describing_with_critique(store):
 
     Recovery via ``include_replaced=True`` reads this exact row; stamping
     ``reflection_rejected``/``reflection_reason``/``reflection_attempt`` on it
-    means "which message was flagged inadequate, and why" is answerable from
+    means "which message failed reflection, and why" is answerable from
     the row alone — no join to the separate refinement-event part.
     """
     critique = "Wrong recipient and figure — redo"
@@ -432,6 +445,7 @@ async def test_refinement_event_persist_failure_surfaces_on_final_metadata(store
             call_id="root_call",
             conversation_id="conv_durable_reflect",
             conversation_history=[],
+            history_preloaded=True,
         ):
             events.append(event)
 
@@ -441,8 +455,8 @@ async def test_refinement_event_persist_failure_surfaces_on_final_metadata(store
 
 
 @pytest.mark.asyncio
-async def test_forced_final_inadequate_answer_is_queryable_on_columns(store):
-    """Force-shipped-inadequate answer: the accepted/forced-final row carries
+async def test_forced_final_failed_answer_is_queryable_on_columns(store):
+    """A force-shipped failed answer carries
     the queryable ``reflection_forced_final``/``reflection_rejected_count``
     columns so the flagged-but-shipped set is a cheap column lookup, not a JSON
     scan.
@@ -465,7 +479,7 @@ async def test_forced_final_inadequate_answer_is_queryable_on_columns(store):
     active = store.active_rows()
     assert len(active) == 1, f"only the forced-final answer survives active, got {active}"
     shipped = active[0]
-    assert shipped.reflection_forced_final is True, "force-shipped-inadequate answer must be column-flagged"
+    assert shipped.reflection_forced_final is True, "force-shipped failed answer must be column-flagged"
     assert shipped.reflection_rejected_count == 2, (
         f"every rejecting attempt must be counted, got {shipped.reflection_rejected_count}"
     )
@@ -497,17 +511,8 @@ async def test_accepted_first_draft_row_finalized_not_replaced(store):
 
 
 @pytest.mark.asyncio
-async def test_crash_mid_reflection_before_supersede_degrades_to_normal_partial(store):
-    """A crash AFTER the draft row is written but BEFORE the reject supersede
-    must leave the row in the exact state a non-reflection crash leaves —
-    never worse.
-
-    ``reflect`` raises mid-reflection. The reject branch (and its supersede)
-    is therefore never reached. ``run()`` surfaces the failure and the durable
-    finalizer writes the partial row terminal exactly as it would for a crash
-    on a non-reflected turn: present, not replaced, flagged partial. This PR
-    adds no new failure mode here.
-    """
+async def test_crash_mid_reflection_keeps_unjudged_draft_private(store):
+    """A judge crash must not publish the durable unjudged draft."""
 
     class _CrashingReflectAgent(_ReflectionDraftAgent):
         async def reflect(self, *_a: Any, **_k: Any) -> AsyncIterator[Event]:
@@ -527,14 +532,11 @@ async def test_crash_mid_reflection_before_supersede_degrades_to_normal_partial(
     rows = store.all_rows()
     assert len(rows) == 1, f"the draft row must still exist after a mid-reflection crash, got {rows}"
     row = rows[0]
-    # Degrades to the SAME shape as a non-reflection crashed partial: the row
-    # survives (crash recovery can show the partial) and is NOT replaced —
-    # the supersede path was never entered, so this is not worse than today.
     assert row.replaced_at is None, "a crash before the reject branch must not soft-replace the row"
-    assert row.status in {"streaming", "cancelled_partial", "failed_partial", "completed"}, (
-        f"crashed draft must hold a normal partial/terminal status, got {row.status}"
-    )
+    assert row.status == "pending_reflection"
     assert "Draft one" in (row.content or "")
+    assert store.active_rows() == []
+    assert _timeline_assistant_texts(store) == []
 
 
 @pytest.mark.asyncio
@@ -603,11 +605,11 @@ async def test_cancel_mid_draft_under_reflection_never_enters_supersede_seam(sto
     events = await _run(agent, cancellation_token=cancel_token)
 
     assert any(
-        e.type == EventType.ERROR
+        e.type == EventType.END
         and isinstance(e.content, dict)
-        and e.content.get("error_type") == "OperationCancelled"
+        and e.content.get("result", {}).get("terminal_outcome") == TERMINAL_OUTCOME_USER_STOPPED
         for e in events
-    ), "cancellation must surface as a terminal OperationCancelled error event"
+    ), "cancellation must surface as a terminal cancelled end event"
 
     # Reflection never ran: the reject-cleanup seam (and both supersede calls)
     # was never entered, so there is no double-handling with S1's artifact

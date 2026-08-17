@@ -17,9 +17,7 @@ def test_mainagent_relationship_sync_uses_explicit_parent_agent_metadata():
         agent_data = _build_agent_data(name, cls._agent_config.model_dump())
         child_names.append(agent_data["name"])
 
-    assert "RecordsAgent" in child_names
-    assert "MeetingsAgent" in child_names
-    assert "EmailsAgent" in child_names
+    assert {"DefaultSubAgent", "ResearchAgent", "SlackAgent"} <= set(child_names)
 
 
 def test_agent_bootstrap_persists_capability_flags():
@@ -27,12 +25,10 @@ def test_agent_bootstrap_persists_capability_flags():
         "CapabilityAgent",
         {
             "description": "test",
-            "enable_planning": True,
             "enable_reflection": True,
         },
     )
 
-    assert agent_data["enable_planning"] is True
     assert agent_data["enable_reflection"] is True
     assert agent_data["voice"] == "default"
     assert agent_data["style"] == "default"
@@ -57,16 +53,28 @@ def test_agent_bootstrap_persists_response_defaults():
 
 def test_agent_bootstrap_persists_display_label_metadata():
     agent_data = _build_agent_data(
-        "AtScaleAgent",
+        "AnalyticsAgent",
         {
             "description": "test",
-            "label": "AtScale",
+            "label": "Analytics",
             "icon_color": "blue",
         },
     )
 
-    assert agent_data["metadata"]["label"] == "AtScale"
+    assert agent_data["metadata"]["label"] == "Analytics"
     assert agent_data["metadata"]["icon_color"] == "blue"
+
+
+def test_registered_system_agent_decorator_labels_flow_through_bootstrap():
+    register_agent_implementations()
+
+    for name, cls in AgentFactory.list_implementations().items():
+        config = cls._agent_config
+        assert config.label is not None, name
+
+        agent_data = _build_agent_data(name, config.model_dump())
+
+        assert agent_data["metadata"]["label"] == config.label
 
 
 def test_agent_bootstrap_merges_display_metadata_without_dropping_existing_keys():
@@ -77,10 +85,10 @@ def test_agent_bootstrap_merges_display_metadata_without_dropping_existing_keys(
         }
 
     agent_data = _build_agent_data(
-        "AtScaleAgent",
+        "AnalyticsAgent",
         {
             "description": "test",
-            "label": "AtScale",
+            "label": "Analytics",
             "icon_color": "blue",
         },
     )
@@ -89,6 +97,6 @@ def test_agent_bootstrap_merges_display_metadata_without_dropping_existing_keys(
 
     assert agent_data["metadata"] == {
         "animation_type": "pulse",
-        "label": "AtScale",
+        "label": "Analytics",
         "icon_color": "blue",
     }

@@ -26,6 +26,7 @@ import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
 from framework.models.agent_models import AgentConfig
+from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -35,12 +36,23 @@ def disable_customer_toolkit_sandbox_gate_by_default(monkeypatch):
     monkeypatch.setenv("CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER", "false")
 
 
+class _FakeSession:
+    async def __aenter__(self) -> _FakeSession:
+        return self
+
+    async def __aexit__(self, *_exc: object) -> bool:
+        return False
+
+
 class _FakeDB:
     """Minimal DB stand-in for the registry's read path."""
 
     def __init__(self, config: AgentConfig):
         self._config = config
         self.get_agent_calls = 0
+
+    def async_session_factory(self) -> _FakeSession:
+        return _FakeSession()
 
     async def health_check(self) -> bool:
         return True
@@ -75,12 +87,44 @@ async def _noop_bootstrap(_db):
 
 
 class _SentinelAgent:
-    """Stand-in for a constructed Agent — carries the config it was built from."""
+    """Stand-in for a constructed Agent — carries the config it was built from
+    plus the empty authority snapshot the registry cache-hit revalidation reads."""
 
     def __init__(self, config: AgentConfig):
         self.config = config
         self._db_agent_id = config.id
         self.name = config.name
+        self.sub_agents: dict[str, _SentinelAgent] = {}
+        self._active_tool_assignment_names = frozenset()
+        self._active_tool_policy_fingerprints: dict[str, str] = {}
+        self._active_sub_agent_fingerprints: dict[str, str] = {}
+
+
+class _AuthorityProbe:
+    """Patches the two batched authority reads so every cached agent's snapshot
+    matches the DB, and counts how many times each read fires."""
+
+    def __init__(self) -> None:
+        self.tool_reads = 0
+        self.relationship_reads = 0
+
+    def install(self, monkeypatch) -> _AuthorityProbe:
+        async def fake_tool_assignments(_db, agent_ids, *, session=None):  # noqa: ARG001
+            self.tool_reads += 1
+            return {
+                agent_id: ActiveAgentToolAssignments(agent_id=agent_id, agent_name="x", tool_fingerprints=())
+                for agent_id in agent_ids
+            }
+
+        async def fake_relationships(_db, parent_ids, *, session=None):  # noqa: ARG001
+            self.relationship_reads += 1
+            return dict.fromkeys(parent_ids, ())
+
+        monkeypatch.setattr(
+            "framework.agents.database_registry.get_active_agent_tool_assignments", fake_tool_assignments
+        )
+        monkeypatch.setattr("framework.agents.database_registry.get_active_sub_agent_relationships", fake_relationships)
+        return self
 
 
 # ===========================================================================
@@ -96,9 +140,10 @@ class TestExplicitAgentCacheInvalidation:
         return DatabaseBackedRegistry()
 
     @pytest.mark.asyncio
-    async def test_cache_hit_avoids_database_until_explicit_invalidation(self, registry, monkeypatch):
-        """A cached agent is reused without a DB freshness read; mutation
-        paths must explicitly invalidate before the graph is rebuilt."""
+    async def test_cache_hit_revalidates_authority_without_rebuild(self, registry, monkeypatch):
+        """Each cache hit revalidates tool/relationship authority against the DB
+        but never rebuilds the graph while the snapshot is unchanged; an explicit
+        invalidation still forces exactly one rebuild."""
         t0 = datetime(2026, 5, 16, 12, 0, 0)
         config = _make_config("agent-x", t0)
         db = _FakeDB(config)
@@ -119,46 +164,66 @@ class TestExplicitAgentCacheInvalidation:
             "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
             _noop_bootstrap,
         )
+        authority = _AuthorityProbe().install(monkeypatch)
 
         first = await registry.get_agent_by_id("agent-x")
         assert build_calls == ["agent-x"], "first request must construct the graph once"
-        assert db.get_agent_calls == 0
+        # Construction is faked here, so only cache-hit revalidations increment the probe.
+        assert authority.tool_reads == 0
 
-        # Many subsequent reads: no rebuild and no PK row freshness reads.
-        for _ in range(10):
+        # Each subsequent read revalidates authority but never rebuilds.
+        for expected_reads in range(1, 11):
             again = await registry.get_agent_by_id("agent-x")
             assert again is first
-        assert build_calls == ["agent-x"], "unchanged config must never trigger a rebuild"
-        assert db.get_agent_calls == 0
+            assert authority.tool_reads == expected_reads
+            assert authority.relationship_reads == expected_reads
+        assert build_calls == ["agent-x"], "unchanged authority must never trigger a rebuild"
 
-        # Simulate a config change. It becomes visible only after the write
-        # path invalidates the affected agent cache entry.
+        # A config/authority change becomes visible only after the write path
+        # invalidates the affected agent cache entry.
         db._config = _make_config("agent-x", datetime(2026, 5, 16, 12, 0, 1))
         await registry.invalidate_cache("agent-x")
 
+        # The invalidated entry is a cache miss: it rebuilds without an authority read.
         rebuilt = await registry.get_agent_by_id("agent-x")
         assert build_calls == ["agent-x", "agent-x"], "explicit invalidation must trigger exactly one rebuild"
         assert rebuilt is not first
-        assert db.get_agent_calls == 0
+        assert authority.tool_reads == 10
 
-        # And then it's hot again at the new version.
+        # And then it's hot again — the next hit revalidates without rebuilding.
         once_more = await registry.get_agent_by_id("agent-x")
         assert once_more is rebuilt
         assert build_calls == ["agent-x", "agent-x"]
-        assert db.get_agent_calls == 0
+        assert authority.tool_reads == 11
 
     @pytest.mark.asyncio
-    async def test_cache_hit_skips_tenant_initialization(self, registry, monkeypatch):
-        cached = _SentinelAgent(_make_config("agent-x", datetime(2026, 5, 16, 12, 0, 0)))
+    async def test_cache_hit_revalidates_without_tenant_initialization(self, registry, monkeypatch):
+        """A ``get_agent_by_id`` cache hit revalidates authority but still returns
+        without re-running the (expensive) tenant initialization or a rebuild."""
+        config = _make_config("agent-x", datetime(2026, 5, 16, 12, 0, 0))
+        cached = _SentinelAgent(config)
+        db = _FakeDB(config)
         registry._cache["tenant_a"] = OrderedDict({"agent-x": cached})
+
+        async def fake_get_database():
+            return db
+
+        monkeypatch.setattr("framework.agents.database_registry.get_database", fake_get_database)
         monkeypatch.setattr("framework.agents.database_registry.get_current_tenant", lambda: "tenant_a")
+        monkeypatch.setattr(
+            "framework.agents.database_registry.AgentFactory.create_from_db",
+            AsyncMock(side_effect=AssertionError("a cache hit must not rebuild the agent")),
+        )
         monkeypatch.setattr(
             registry,
             "_ensure_tenant_initialized",
             AsyncMock(side_effect=AssertionError("cache hit should not initialize the tenant")),
         )
+        authority = _AuthorityProbe().install(monkeypatch)
 
         assert await registry.get_agent_by_id("agent-x") is cached
+        assert authority.tool_reads == 1
+        assert authority.relationship_reads == 1
 
     @pytest.mark.asyncio
     async def test_get_agent_by_id_rejects_malformed_lookup_without_database(self, registry, monkeypatch):
@@ -228,18 +293,31 @@ class TestExplicitAgentCacheInvalidation:
         }
 
     @pytest.mark.asyncio
-    async def test_name_cache_hit_skips_tenant_initialization(self, registry, monkeypatch):
-        cached = _SentinelAgent(_make_config("agent-x", datetime(2026, 5, 16, 12, 0, 0)))
+    async def test_name_cache_hit_revalidates_authority_without_rebuild(self, registry, monkeypatch):
+        """A name lookup that resolves to a construction-cache hit revalidates
+        authority (via ``get_agent_by_id``) and returns without a rebuild.
+        Tenant initialization is idempotent — already-initialized tenants
+        short-circuit without a bootstrap."""
+        config = _make_config("agent-x", datetime(2026, 5, 16, 12, 0, 0))
+        cached = _SentinelAgent(config)
+        db = _FakeDB(config)
         registry._name_to_id_cache["tenant_a"] = {"DiamondAgent": "agent-x"}
         registry._cache["tenant_a"] = OrderedDict({"agent-x": cached})
+
+        async def fake_get_database():
+            return db
+
+        monkeypatch.setattr("framework.agents.database_registry.get_database", fake_get_database)
         monkeypatch.setattr("framework.agents.database_registry.get_current_tenant", lambda: "tenant_a")
         monkeypatch.setattr(
-            registry,
-            "_ensure_tenant_initialized",
-            AsyncMock(side_effect=AssertionError("name cache hit should not initialize the tenant")),
+            "framework.agents.database_registry.AgentFactory.create_from_db",
+            AsyncMock(side_effect=AssertionError("a cache hit must not rebuild the agent")),
         )
+        authority = _AuthorityProbe().install(monkeypatch)
 
         assert await registry.get_agent_by_name("DiamondAgent") is cached
+        assert authority.tool_reads == 1
+        assert authority.relationship_reads == 1
 
     @pytest.mark.asyncio
     async def test_name_cache_hit_drops_mismatched_cached_agent(self, registry, monkeypatch):
@@ -253,6 +331,7 @@ class TestExplicitAgentCacheInvalidation:
 
         monkeypatch.setattr("framework.agents.database_registry.get_database", fake_get_database)
         monkeypatch.setattr("framework.agents.database_registry.get_current_tenant", lambda: "tenant_a")
+        _AuthorityProbe().install(monkeypatch)
 
         assert await registry.get_agent_by_name("DiamondAgent") is None
         assert "DiamondAgent" not in registry._name_to_id_cache["tenant_a"]

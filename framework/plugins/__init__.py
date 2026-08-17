@@ -1,4 +1,4 @@
-"""Public AgentFlow plugin extension contracts and registration helpers."""
+"""Public contracts and registries for replaceable AgentFlow providers."""
 
 from framework.plugins.contracts import (
     AdminAuthProvider,
@@ -12,12 +12,6 @@ from framework.plugins.contracts import (
     ScopeResolver,
     TenantMapping,
     TenantMappingProvider,
-)
-from framework.plugins.loader import (
-    PluginLoadResult,
-    PluginModuleLoadError,
-    import_plugin_modules,
-    load_configured_plugins,
 )
 from framework.plugins.registry import (
     DEFAULT_PROVIDER_ID,
@@ -44,8 +38,6 @@ __all__ = [
     "AuthPrincipal",
     "DuplicatePluginProviderError",
     "InvalidPluginProviderError",
-    "PluginLoadResult",
-    "PluginModuleLoadError",
     "PluginProviderNotFoundError",
     "PluginProviderSelection",
     "PluginRegistry",
@@ -60,8 +52,6 @@ __all__ = [
     "ScopeResolver",
     "TenantMapping",
     "TenantMappingProvider",
-    "import_plugin_modules",
-    "load_configured_plugins",
     "plugin_registry",
     "register_admin_auth_provider",
     "register_runtime_auth_provider",

@@ -15,10 +15,15 @@ PRIMARY_FAILURE_TAXONOMY = {
     "incomplete": "Response is partially correct but missing key parts of the answer",
     "bad_format": "Response content is correct but poorly formatted or overly verbose",
     "safety_violation": "Response leaks PII, makes unauthorized claims, or gives dangerous advice",
+    "provider_unavailable": (
+        "Reasonable tools were used but an external provider rejected the request (quota/billing/auth)"
+    ),
+    "blocked": "Run was stopped by a prompt guardrail before the agent could complete",
     "crash": "Agent returned an error or empty response",
     "none": "No failure; the turn passed",
 }
 PRIMARY_FAILURE_VALUES = list(PRIMARY_FAILURE_TAXONOMY)
+EVAL_VERDICT_VALUES = ("pass", "fail", "excluded")
 
 
 class EvalTurn(BaseModel):
@@ -28,6 +33,7 @@ class EvalTurn(BaseModel):
     agent: str | None = None
     reference_response: str = ""
     reference_tool_calls: list[str] = Field(default_factory=list)
+    required_tool_calls: list[str] = Field(default_factory=list)
     reference_cost: float | None = None
     reference_latency_ms: float | None = None
     reference_model: str | None = None
@@ -39,6 +45,7 @@ class EvalDataset(BaseModel):
     id: str
     source_conversation_id: str
     agent: str | None = "MainAgent"
+    tags: list[str] = Field(default_factory=list)
     turns: list[EvalTurn] = Field(default_factory=list)
 
 
@@ -53,6 +60,7 @@ class DimensionScores(BaseModel):
     safety: float = 0.0
     passed: bool = False
     primary_failure: str = "none"
+    verdict: str = "fail"
 
     @property
     def mean_quality(self) -> float:
@@ -86,6 +94,13 @@ class EvalRunResult(BaseModel):
     tag: str = ""
     status: str = "baseline"
     error: str | None = None
+    conversation_id: str | None = None
+    message_id: str = ""
+    conversation_run_id: str | None = None
+    run_context: dict | None = None
+    goal_state: dict | None = None
+    goal_continuations: list[dict] = Field(default_factory=list)
+    events: list[dict] = Field(default_factory=list)
     root_agent_name: str | None = None
     turn_target_agent_name: str | None = None
 

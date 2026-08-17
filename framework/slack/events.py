@@ -3,7 +3,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 import hashlib
-import re
 from typing import Any, Literal
 import uuid
 
@@ -14,7 +13,6 @@ SlackRoute = Literal[
     "assistant_thread_context_changed",
 ]
 
-_LEADING_MENTION_RE = re.compile(r"^(?:\s*<@[A-Z0-9]+(?:\|[^>]+)?>\s*)+")
 _IGNORED_MESSAGE_SUBTYPES = frozenset(
     {
         "bot_message",
@@ -24,6 +22,25 @@ _IGNORED_MESSAGE_SUBTYPES = frozenset(
         "channel_leave",
     }
 )
+
+
+def _strip_leading_slack_mentions(text: str) -> str:
+    cursor = 0
+    length = len(text)
+    while True:
+        while cursor < length and text[cursor].isspace():
+            cursor += 1
+        if not text.startswith("<@", cursor):
+            return text[cursor:]
+
+        end = text.find(">", cursor + 2)
+        if end == -1:
+            return text[cursor:]
+        mention_body = text[cursor + 2 : end]
+        user_id = mention_body.split("|", 1)[0]
+        if not user_id or any(not (char.isupper() or char.isdigit()) for char in user_id):
+            return text[cursor:]
+        cursor = end + 1
 
 
 @dataclass(frozen=True)
@@ -338,7 +355,7 @@ def _first_string(*values: Any) -> str | None:
 def _normalize_text(route: SlackRoute, raw_text: Any) -> str:
     text = raw_text if isinstance(raw_text, str) else ""
     if route == "app_mention":
-        text = _LEADING_MENTION_RE.sub("", text)
+        text = _strip_leading_slack_mentions(text)
     return text.strip()
 
 

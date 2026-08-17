@@ -1,6 +1,6 @@
 import pytest
 
-from framework.exceptions import ToolValidationError
+from framework.exceptions import MalformedSchemaError, ToolValidationError
 from framework.models.executable import EventType
 from framework.services.tool_service import (
     ToolData,
@@ -9,6 +9,7 @@ from framework.services.tool_service import (
 )
 from framework.tools import tool as tool_module
 from framework.tools.integration_dependencies import ToolIntegrationDependency
+from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS, Tool, _bounded_tool_result_to_jsonable
 from framework.utils.encryption import get_encryption_service
 
@@ -34,6 +35,7 @@ async def test_framework_injected_tool_kwargs_are_hidden_from_public_schema_but_
     events = [
         event
         async for event in tool.run(
+            runtime=build_tool_runtime_context(call_id="tool_runtime_1", conversation_id="conv_runtime"),
             input={"query": "hello"},
             call_id="tool_runtime_1",
             conversation_id="conv_runtime",
@@ -46,16 +48,20 @@ async def test_framework_injected_tool_kwargs_are_hidden_from_public_schema_but_
     assert events[-1].content["result"] == {"call_id": "tool_runtime_1"}
 
 
-def test_business_conversation_id_remains_public_tool_parameter():
-    def filters_by_conversation(conversation_id: str, query: str = "") -> dict[str, str]:
-        return {"conversation_id": conversation_id, "query": query}
+def test_domain_specific_conversation_filter_remains_public_tool_parameter():
+    def filters_by_conversation(target_conversation_id: str, query: str = "") -> dict[str, str]:
+        return {"target_conversation_id": target_conversation_id, "query": query}
 
-    tool = Tool(name="filters_by_conversation", description="Business argument probe", func=filters_by_conversation)
+    tool = Tool(
+        name="filters_by_conversation",
+        description="Business argument probe",
+        func=filters_by_conversation,
+    )
 
     schema = tool.input_schema_openai
-    assert "conversation_id" in schema["properties"]
+    assert "target_conversation_id" in schema["properties"]
     assert "query" in schema["properties"]
-    assert schema["required"] == ["conversation_id"]
+    assert schema["required"] == ["target_conversation_id"]
 
 
 def test_persisted_tool_runtime_restores_credentials_without_exposing_secret(monkeypatch):
@@ -153,15 +159,15 @@ def test_persisted_tool_runtime_restores_sandbox_mode(monkeypatch):
             "execution_timeout": 7.0,
             "export_name": "persisted_sandbox_tool",
         },
-        tool_type="customer_toolkit",
-        metadata={"origin": "customer_toolkit", "module_name": "acme-tools", "version": 3},
+        source="toolkit",
+        metadata={"module_name": "acme-tools", "version": 3},
     )
 
     tool = tool_runtime_from_data(data)
 
     assert tool.sandbox_mode == "deno"
-    assert tool.persistent_tool_type == "customer_toolkit"
-    assert tool.persistent_metadata == {"origin": "customer_toolkit", "module_name": "acme-tools", "version": 3}
+    assert tool.source == "toolkit"
+    assert tool.persistent_metadata == {"module_name": "acme-tools", "version": 3}
     assert captured == {"timeout": 7.0}
 
 
@@ -187,6 +193,83 @@ def test_persisted_function_code_tool_validates_provided_args_schema():
 
     with pytest.raises(ToolValidationError, match="Missing required parameter 'value'"):
         tool._parse_and_validate_input({})
+
+
+def test_persisted_function_code_tool_preserves_primitive_union_validation() -> None:
+    tool = tool_runtime_from_data(
+        ToolData(
+            id="tool-runtime-union-schema",
+            name="customer_union_echo",
+            description="Customer union validation probe",
+            function_code="def customer_union_echo(value):\n    return {'value': value}\n",
+            configuration={
+                "secure_execution": False,
+                "args_schema": {
+                    "type": "object",
+                    "properties": {
+                        "value": {
+                            "anyOf": [
+                                {"type": "string"},
+                                {"type": "integer"},
+                                {"type": "null"},
+                            ]
+                        }
+                    },
+                    "required": ["value"],
+                },
+            },
+        )
+    )
+
+    assert tool._parse_and_validate_input({"value": "renewals"}) == {"value": "renewals"}
+    assert tool._parse_and_validate_input({"value": 7}) == {"value": 7}
+    assert tool._parse_and_validate_input({"value": None}) == {"value": None}
+    assert {branch.get("type") for branch in tool.input_schema_openai["properties"]["value"]["anyOf"]} == {
+        "string",
+        "integer",
+        "null",
+    }
+
+    with pytest.raises(ToolValidationError, match="valid string.*valid integer"):
+        tool._parse_and_validate_input({"value": []})
+    with pytest.raises(ToolValidationError):
+        tool._parse_and_validate_input({"value": True})
+
+
+@pytest.mark.parametrize(
+    "unsupported_branch",
+    [
+        {"type": "array", "items": {"type": "unsupported"}},
+        {"type": "object", "additionalProperties": {"type": "unsupported"}},
+    ],
+)
+def test_persisted_function_code_tool_rejects_nested_unsupported_union_schema(
+    unsupported_branch: dict[str, object],
+) -> None:
+    with pytest.raises(MalformedSchemaError, match="is not supported: 'unsupported'"):
+        tool_runtime_from_data(
+            ToolData(
+                id="tool-runtime-invalid-nested-union-schema",
+                name="customer_invalid_union_echo",
+                description="Invalid nested union validation probe",
+                function_code="def customer_invalid_union_echo(value):\n    return {'value': value}\n",
+                configuration={
+                    "secure_execution": False,
+                    "args_schema": {
+                        "type": "object",
+                        "properties": {
+                            "value": {
+                                "anyOf": [
+                                    unsupported_branch,
+                                    {"type": "string"},
+                                ]
+                            }
+                        },
+                        "required": ["value"],
+                    },
+                },
+            )
+        )
 
 
 def test_framework_agents_public_import_exports_subagent():

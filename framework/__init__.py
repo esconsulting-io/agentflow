@@ -4,18 +4,6 @@ AgentFlow Framework
 This module provides the core framework for building AI agents, tools, and workflows.
 """
 
-# Fix bs4.__spec__ issue before any imports that might trigger transformers.
-try:
-    import importlib.util
-
-    import bs4
-
-    if not hasattr(bs4, "__spec__") or bs4.__spec__ is None:
-        bs4.__spec__ = importlib.util.find_spec("bs4")
-except (ImportError, AttributeError):
-    pass
-
-
 __all__ = [
     "Agent",
     "SubAgent",
@@ -32,6 +20,8 @@ __all__ = [
     "Event",
     "EventType",
     "ExecutionContext",
+    "ToolRuntimeContext",
+    "ToolResultCacheMode",
 ]
 
 
@@ -60,6 +50,10 @@ def __getattr__(name: str):
         from framework.tools.tool import Tool
 
         return Tool
+    if name == "ToolResultCacheMode":
+        from framework.tools.tool import ToolResultCacheMode
+
+        return ToolResultCacheMode
     if name == "ToolManager":
         from framework.tools.tool_manager import ToolManager
 
@@ -96,5 +90,9 @@ def __getattr__(name: str):
         from framework.models.executable import ExecutionContext
 
         return ExecutionContext
+    if name == "ToolRuntimeContext":
+        from framework.tools.runtime_context import ToolRuntimeContext
+
+        return ToolRuntimeContext
 
     raise AttributeError(f"module 'framework' has no attribute {name!r}")

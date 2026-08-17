@@ -21,6 +21,39 @@ from framework.knowledge.exceptions import IndexingError, VectorDBError
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 
 
+class _DeterministicEmbedder:
+    dimension = 1536
+
+    async def initialize(self) -> None:
+        return None
+
+    def get_embedding_dimension(self) -> int:
+        return self.dimension
+
+    async def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return [self._embed(text) for text in texts]
+
+    @classmethod
+    def _embed(cls, text: str) -> list[float]:
+        vector = [0.0] * cls.dimension
+        for index, byte in enumerate(text.encode()):
+            vector[index % cls.dimension] += float(byte)
+        return vector
+
+
+def _knowledge_base_with_local_embedder(*, name: str, description: str):
+    from framework.knowledge.knowledge_base import KnowledgeBase
+
+    kb = KnowledgeBase(
+        name=name,
+        description=description,
+        source_paths=[],
+        vector_db_type="pgvector",
+    )
+    kb._embedder = _DeterministicEmbedder()
+    return kb
+
+
 def _pg_available() -> bool:
     return bool(os.getenv("DATABASE_URL"))
 
@@ -48,6 +81,7 @@ class TestBatchDimValidation:
                 embeddings=embeddings,
                 file_hash="hash0",
                 source_file="mixed.txt",
+                s3_key="knowledge_bases/kb-unit/source.txt",
             )
 
     @pytest.mark.asyncio
@@ -62,6 +96,7 @@ class TestBatchDimValidation:
                 embeddings=embeddings,
                 file_hash="hash0",
                 source_file=None,
+                s3_key="knowledge_bases/kb-unit/source.txt",
             )
 
     @pytest.mark.asyncio
@@ -76,6 +111,23 @@ class TestBatchDimValidation:
                 embeddings=embeddings,
                 file_hash="hash0",
                 source_file="ok.txt",
+                s3_key="knowledge_bases/kb-unit/source.txt",
+            )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("s3_key", ["", " padded", "padded "])
+    async def test_missing_or_padded_source_object_key_rejected(self, fake_db: PGVectorDB, s3_key: str):
+        chunks = [Document(id="c0", content="x", metadata={"chunk_index": 0})]
+        embeddings = [[0.0] * 384]
+
+        with pytest.raises(ValueError, match="s3_key must be a non-empty, trimmed string"):
+            await fake_db.add_document_chunks(
+                document_id="doc-invalid-source-key",
+                chunks=chunks,
+                embeddings=embeddings,
+                file_hash="hash0",
+                source_file="ok.txt",
+                s3_key=s3_key,
             )
 
 
@@ -111,6 +163,7 @@ class TestQueryDimValidation:
         await fake_db._check_query_dim([])
 
     @pytest.mark.asyncio
+    @pytest.mark.database
     @pytest.mark.integration
     @pytest.mark.skipif(not _pg_available(), reason="DATABASE_URL required for cache-refresh regression")
     async def test_add_document_chunks_refreshes_cached_dim(self):
@@ -130,13 +183,10 @@ class TestQueryDimValidation:
         without needing a second embedder.
         """
         from framework.knowledge import kb_registry
-        from framework.knowledge.knowledge_base import KnowledgeBase
 
-        kb = KnowledgeBase(
+        kb = _knowledge_base_with_local_embedder(
             name=f"test_cache_refresh_{uuid.uuid4().hex[:8]}",
             description="Cache-refresh regression",
-            source_paths=[],
-            vector_db_type="pgvector",
         )
         await kb_registry.register(kb, auto_initialize=True)
         try:
@@ -156,6 +206,7 @@ class TestQueryDimValidation:
                 embeddings=emb,
                 file_hash="h1",
                 source_file="prime.txt",
+                s3_key=f"knowledge_bases/{kb.id}/source.txt",
             )
             expected_dim = len(emb[0])
             assert expected_dim != stale_dim, "precondition: embedder dim differs from injected stale dim"
@@ -202,6 +253,7 @@ class TestQueryDimValidation:
 
 
 @pytest.mark.asyncio
+@pytest.mark.database
 @pytest.mark.integration
 @pytest.mark.skipif(
     not _pg_available(),
@@ -215,13 +267,10 @@ async def test_reingest_with_fewer_chunks_removes_stale_rows():
     chunks from the first pass must be gone.
     """
     from framework.knowledge import kb_registry
-    from framework.knowledge.knowledge_base import KnowledgeBase
 
-    kb = KnowledgeBase(
+    kb = _knowledge_base_with_local_embedder(
         name=f"test_dedup_{uuid.uuid4().hex[:8]}",
         description="Dedup regression test",
-        source_paths=[],
-        vector_db_type="pgvector",
     )
     await kb_registry.register(kb, auto_initialize=True)
     try:
@@ -238,6 +287,7 @@ async def test_reingest_with_fewer_chunks_removes_stale_rows():
             embeddings=first_embs,
             file_hash="v1",
             source_file="regression.txt",
+            s3_key=f"knowledge_bases/{kb.id}/source.txt",
         )
         first_count = await kb.vector_db.document_count()
         assert first_count >= 5
@@ -255,6 +305,7 @@ async def test_reingest_with_fewer_chunks_removes_stale_rows():
             embeddings=second_embs,
             file_hash="v2",
             source_file="regression.txt",
+            s3_key=f"knowledge_bases/{kb.id}/source.txt",
         )
 
         chunks_after = await kb.vector_db.fetch_document_chunks("regression_doc")

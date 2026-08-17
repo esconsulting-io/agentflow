@@ -1,9 +1,8 @@
 """Dump the current tool-agent mapping for meta-loop proposals.
 
-Introspects all active @tool() decorators and outputs a structured
-JSON report of which tools are assigned to which agents, with
-descriptions. Used by the meta-loop to give the autonomous agent
-context about tool-level levers.
+Introspects tool definitions and joins them to the consumer-side bundled agent
+defaults. Used by the meta-loop to give the autonomous agent context about
+tool-level levers.
 
 Usage:
     uv run python -m scripts.eval.tool_map
@@ -58,15 +57,6 @@ def _extract_tools_from_file(filepath: str) -> list[dict]:
             description = kwargs.get("description", "")
             label = kwargs.get("label", "")
 
-            # agent= can be a string or list
-            agent = kwargs.get("agent", kwargs.get("target_agents"))
-            if isinstance(agent, str):
-                agents = [agent]
-            elif isinstance(agent, list):
-                agents = agent
-            else:
-                agents = []
-
             # Extract first line of docstring as fallback description
             if not description and node.body:
                 first_stmt = node.body[0]
@@ -78,7 +68,6 @@ def _extract_tools_from_file(filepath: str) -> list[dict]:
             tools.append(
                 {
                     "name": tool_name,
-                    "agents": agents,
                     "description": description[:200] if description else "",
                     "label": label,
                     "file": filepath,
@@ -103,14 +92,17 @@ def scan_tools(tools_dir: str) -> list[dict]:
 
 
 def build_agent_map(tools: list[dict]) -> dict:
-    """Group tools by agent, including an 'unassigned' group."""
+    """Group definitions by the bundled consumer-side agent defaults."""
+    from agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
+
     agent_map: dict[str, list[dict]] = defaultdict(list)
     for tool in tools:
-        if tool["agents"]:
-            for agent in tool["agents"]:
-                agent_map[agent].append(tool)
-        else:
+        consumers = [agent for agent, names in SYSTEM_AGENT_TOOL_DEFAULTS.items() if tool["name"] in names]
+        if not consumers:
             agent_map["(unassigned)"].append(tool)
+            continue
+        for agent in consumers:
+            agent_map[agent].append(tool)
     return dict(sorted(agent_map.items()))
 
 

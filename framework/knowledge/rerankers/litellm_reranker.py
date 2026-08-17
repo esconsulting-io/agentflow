@@ -12,7 +12,6 @@ Supports multiple reranking providers:
 Replaces the no-op reranker with actual learned reranking.
 """
 
-import asyncio
 import time
 
 import litellm
@@ -21,12 +20,12 @@ from framework.context.tool_context import get_tenant_id
 from framework.knowledge.base import Document
 from framework.knowledge.exceptions import VectorDBError
 from framework.llm.litellm_service import (
+    LLMUsageAccountingError,
     ModelPricingMissingError,
+    _BudgetReservationBundle,
+    _release_budget_reservation_bundle,
     check_and_reserve_tenant_capacity,
     record_llm_usage_event,
-    release_budget_reservation,
-    resolve_usage_user_id,
-    settle_budget_reservations_after_usage,
 )
 from framework.llm.usage_helpers import rerank_input_pricing, usage_int
 from framework.logging.enhanced_logger import get_logger
@@ -98,6 +97,7 @@ class LiteLLMReranker:
         duration_ms: int,
         success: bool,
         error_type: str | None = None,
+        budget_reservations: _BudgetReservationBundle | None = None,
     ) -> None:
         usage = getattr(response, "usage", None) if response is not None else None
         input_tokens = usage_int(usage, "prompt_tokens", "input_tokens", "total_tokens") if usage else 0
@@ -117,7 +117,7 @@ class LiteLLMReranker:
         else:
             cost = 0.0
 
-        usage_recorded = await record_llm_usage_event(
+        await record_llm_usage_event(
             tenant_id=tenant_id,
             context=None,
             model=resolved_model,
@@ -151,53 +151,19 @@ class LiteLLMReranker:
                 "pricing_basis": pricing_basis,
                 "search_units": search_units,
             },
+            budget_reservations=budget_reservations,
         )
-        if usage_recorded:
-            await settle_budget_reservations_after_usage(
-                tenant_id=tenant_id,
-                user_id=resolve_usage_user_id(),
-                cost=cost,
-                model=resolved_model,
-                operation="rerank",
-            )
 
     async def _safe_record_rerank_usage(self, **kwargs) -> None:
         try:
             await self._record_rerank_usage(**kwargs)
-        except Exception as exc:  # noqa: BLE001 — usage tracking must not break optional reranking
+        except LLMUsageAccountingError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — non-budget usage tracking remains best-effort
             logger.warning(
                 f"Rerank usage recording failed (non-fatal): {exc}",
                 event="rerank.usage_recording_failed",
                 data={"model": kwargs.get("resolved_model"), "tenant": kwargs.get("tenant_id")},
-            )
-
-    async def _release_rerank_budget_reservation(
-        self,
-        *,
-        tenant_id: str | None,
-        resolved_model: str,
-    ) -> None:
-        user_id = None
-        try:
-            user_id = resolve_usage_user_id()
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # noqa: BLE001 — tenant reservation cleanup can still proceed.
-            logger.warning(
-                f"Rerank usage user resolution failed while releasing budget reservation: {exc}",
-                event="rerank.usage_user_resolution_failed",
-                data={"model": resolved_model, "tenant": tenant_id},
-            )
-
-        try:
-            await release_budget_reservation(tenant_id, user_id)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # noqa: BLE001 — usage tracking must not break optional reranking
-            logger.warning(
-                f"Rerank budget reservation release failed (non-fatal): {exc}",
-                event="rerank.budget_reservation_release_failed",
-                data={"model": resolved_model, "tenant": tenant_id},
             )
 
     async def rerank(
@@ -235,10 +201,9 @@ class LiteLLMReranker:
         # Keep every post-reservation await inside this block so API-key
         # resolution, provider calls, and best-effort usage recording all leave
         # through the reservation cleanup path.
-        budget_reserved = False
+        budget_reservations = _BudgetReservationBundle()
         try:
-            await check_and_reserve_tenant_capacity(tenant_id)
-            budget_reserved = True
+            budget_reservations = await check_and_reserve_tenant_capacity(tenant_id)
             rerank_kwargs: dict = {
                 "model": resolved_model_name,
                 "query": query,
@@ -283,6 +248,7 @@ class LiteLLMReranker:
                     duration_ms=int((time.perf_counter() - start) * 1000),
                     success=False,
                     error_type=type(exc).__name__,
+                    budget_reservations=budget_reservations,
                 )
                 raise
             await self._safe_record_rerank_usage(
@@ -292,20 +258,23 @@ class LiteLLMReranker:
                 document_count=len(documents),
                 duration_ms=int((time.perf_counter() - start) * 1000),
                 success=True,
+                budget_reservations=budget_reservations,
             )
         except BaseException:
-            if budget_reserved:
-                await self._release_rerank_budget_reservation(
-                    tenant_id=tenant_id,
-                    resolved_model=resolved_model_name,
-                )
+            await _release_budget_reservation_bundle(
+                budget_reservations,
+                model=resolved_model_name,
+                operation="rerank",
+                raise_on_exhaustion=False,
+            )
             raise
 
-        if budget_reserved:
-            await self._release_rerank_budget_reservation(
-                tenant_id=tenant_id,
-                resolved_model=resolved_model_name,
-            )
+        await _release_budget_reservation_bundle(
+            budget_reservations,
+            model=resolved_model_name,
+            operation="rerank",
+            raise_on_exhaustion=False,
+        )
 
         # Map reranked results back to original documents
         reranked_docs = []

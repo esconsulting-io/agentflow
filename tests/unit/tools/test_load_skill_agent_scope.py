@@ -3,9 +3,9 @@
 The catalog-level ``available_skills`` prompt block already shows only
 skills bound to the calling agent via ``agent_skills``. The risk is that a
 hallucinating or adversarial LLM could call ``load_skill`` with a guessed
-kebab-case name (e.g. ``"brand"``, ``"email-composition"``) and read the
+kebab-case name (e.g. ``"brand"``, ``"email-drafting"``) and read the
 body / files of a sibling agent's skill. ``load_skill`` must intersect the
-requested name/id against the agent's bound catalog before serving content.
+requested name against the agent's bound catalog before serving content.
 """
 
 from __future__ import annotations
@@ -14,9 +14,10 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_full_context, set_skills
+from framework.context.tool_context import clear_context, set_skills, set_tools
 from framework.exceptions import ToolError
 from framework.skills import Skill
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.internal import load_skill as load_skill_module
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -24,13 +25,31 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 @pytest.fixture(autouse=True)
 def _bind_agent_context():
-    set_full_context(bearer_token=None, tenant_id="t", user_id="u1", agent_id="agent-main")
+    set_full_context_fixture(
+        bearer_token=None,
+        tenant_id="t",
+        user_id=canonical_test_user_id("u1"),
+        agent_id="agent-main",
+    )
+    set_tools({"load_skill"})
     yield
     clear_context()
 
 
-def _skill(*, id: str, name: str, body: str = "playbook body") -> Skill:
-    return Skill(id=id, name=name, description=f"{name} description", body=body)
+def _skill(
+    *,
+    id: str,
+    name: str,
+    body: str = "playbook body",
+    required_tools: frozenset[str] = frozenset(),
+) -> Skill:
+    return Skill(
+        id=id,
+        name=name,
+        description=f"{name} description",
+        body=body,
+        required_tools=required_tools,
+    )
 
 
 async def test_load_skill_returns_body_for_bound_skill():
@@ -55,6 +74,87 @@ async def test_load_skill_returns_body_for_bound_skill():
     assert result == "playbook body"
 
 
+async def test_load_skill_rejects_skill_when_required_tool_is_deselected():
+    bound = _skill(
+        id="podcast-skill",
+        name="podcast-production",
+        required_tools=frozenset({"create_podcast_episode"}),
+    )
+    set_tools({"load_skill"})
+
+    async def _list_skills(*, db, agent_id, scope=None):
+        return [bound]
+
+    with (
+        patch.object(load_skill_module, "list_skills", side_effect=_list_skills),
+        patch.object(load_skill_module, "get_database", new=AsyncMock(return_value=object())),
+        pytest.raises(ToolError, match="required tools are not enabled"),
+    ):
+        await load_skill_module.load_skill("podcast-production")
+
+
+async def test_load_skill_rejects_missing_runtime_tool_catalog():
+    bound = _skill(id="skill", name="account-magazine")
+    set_tools(None)
+
+    with (
+        patch.object(load_skill_module, "list_skills", new=AsyncMock(return_value=[bound])),
+        patch.object(load_skill_module, "get_database", new=AsyncMock(return_value=object())),
+        pytest.raises(ToolError, match="requires a resolved runtime tool catalog"),
+    ):
+        await load_skill_module.load_skill("account-magazine")
+
+
+async def test_load_skill_returns_required_skill_when_tool_is_selected():
+    bound = _skill(
+        id="podcast-skill",
+        name="podcast-production",
+        body="",
+        required_tools=frozenset({"create_podcast_episode"}),
+    )
+    hydrated = _skill(
+        id=bound.id,
+        name=bound.name,
+        body="podcast playbook",
+        required_tools=bound.required_tools,
+    )
+    set_tools({"load_skill", "create_podcast_episode"})
+
+    async def _list_skills(*, db, agent_id, scope=None):
+        return [bound]
+
+    async def _load_content(self, db, file_path=None):
+        return self.body
+
+    with (
+        patch.object(load_skill_module, "list_skills", side_effect=_list_skills),
+        patch.object(load_skill_module, "get_skill", new=AsyncMock(return_value=hydrated)),
+        patch.object(load_skill_module, "get_database", new=AsyncMock(return_value=object())),
+        patch.object(Skill, "load_content", _load_content),
+    ):
+        result = await load_skill_module.load_skill("podcast-production")
+
+    assert result == "podcast playbook"
+
+
+async def test_load_skill_rechecks_requirements_after_hydrating_body():
+    bound = _skill(id="changing-skill", name="changing-skill", body="")
+    hydrated = _skill(
+        id=bound.id,
+        name=bound.name,
+        body="new body",
+        required_tools=frozenset({"newly_required_tool"}),
+    )
+
+    with (
+        patch.object(load_skill_module, "list_skills", new=AsyncMock(return_value=[bound])),
+        patch.object(load_skill_module, "get_skill", new=AsyncMock(return_value=hydrated)),
+        patch.object(load_skill_module, "get_database", new=AsyncMock(return_value=object())),
+        pytest.raises(ToolError, match="requirements changed and are not available"),
+    ):
+        await load_skill_module.load_skill("changing-skill")
+
+
 async def test_load_skill_respects_empty_run_scope():
     async def _list_skills(*, db, agent_id, scope=None):
         assert agent_id == "agent-main"
@@ -70,7 +170,9 @@ async def test_load_skill_respects_empty_run_scope():
         await load_skill_module.load_skill("account-magazine")
 
     assert exc_info.value.error_type == "SKILL_LOAD_ERROR"
-    assert "not found in this agent's catalog" in str(exc_info.value)
+    message = str(exc_info.value)
+    assert "not found in this agent's catalog" in message
+    assert "This agent has no skills in its catalog." in message
 
 
 async def test_load_skill_rejects_unbound_skill_even_when_active_in_tenant():
@@ -90,28 +192,111 @@ async def test_load_skill_rejects_unbound_skill_even_when_active_in_tenant():
         await load_skill_module.load_skill("brand")
 
     assert exc_info.value.error_type == "SKILL_LOAD_ERROR"
-    assert "not found in this agent's catalog" in str(exc_info.value)
+    message = str(exc_info.value)
+    assert "not found in this agent's catalog" in message
+    assert "Available skills: account-magazine" in message
+    assert "exact <name> from <available_skills>" in message
 
 
-async def test_load_skill_resolves_by_uuid_against_bound_catalog():
-    bound = _skill(id="11111111-2222-3333-4444-555555555555", name="account-magazine", body="")
-    hydrated = _skill(id=bound.id, name=bound.name, body="playbook body")
+async def test_load_skill_not_found_lists_bound_catalog_for_spaced_title():
+    """Spaced titles used to die at schema validation; surface the catalog instead."""
+    from jsonschema import validate
+
+    schema = load_skill_module.load_skill.get().input_schema_openai
+    # Schema must accept the spaced title so the tool body can return the catalog.
+    validate({"skill_name": "Keystone Ridge Insurance", "action": "read"}, schema)
 
     async def _list_skills(*, db, agent_id, scope=None):
-        return [bound]
-
-    async def _load_content(self, db, file_path=None):
-        return self.body
+        return [
+            _skill(id="a", name="email-drafting"),
+            _skill(id="b", name="account-magazine"),
+        ]
 
     with (
         patch.object(load_skill_module, "list_skills", side_effect=_list_skills),
-        patch.object(load_skill_module, "get_skill", new=AsyncMock(return_value=hydrated)),
         patch.object(load_skill_module, "get_database", new=AsyncMock(return_value=object())),
-        patch.object(Skill, "load_content", _load_content),
+        pytest.raises(ToolError) as exc_info,
     ):
-        result = await load_skill_module.load_skill("11111111-2222-3333-4444-555555555555")
+        await load_skill_module.load_skill("Keystone Ridge Insurance")
 
-    assert result == "playbook body"
+    message = str(exc_info.value)
+    assert "not found in this agent's catalog" in message
+    assert "Available skills: account-magazine, email-drafting" in message
+
+
+async def test_load_skill_not_found_lists_only_runtime_available_skills():
+    unavailable = _skill(
+        id="podcast-skill",
+        name="podcast-production",
+        required_tools=frozenset({"create_podcast_episode"}),
+    )
+    available = _skill(id="account-skill", name="account-magazine")
+
+    with (
+        patch.object(
+            load_skill_module,
+            "list_skills",
+            new=AsyncMock(return_value=[unavailable, available]),
+        ),
+        patch.object(load_skill_module, "get_database", new=AsyncMock(return_value=object())),
+        pytest.raises(ToolError) as exc_info,
+    ):
+        await load_skill_module.load_skill("missing-skill")
+
+    message = str(exc_info.value)
+    assert "Available skills: account-magazine" in message
+    assert "podcast-production" not in message
+
+
+async def test_load_skill_rejects_underscore_or_case_variants_with_catalog():
+    """No aliasing: Account_Magazine must fail loudly and list exact catalog names."""
+
+    async def _list_skills(*, db, agent_id, scope=None):
+        return [_skill(id="11111111-2222-3333-4444-555555555555", name="account-magazine")]
+
+    with (
+        patch.object(load_skill_module, "list_skills", side_effect=_list_skills),
+        patch.object(load_skill_module, "get_database", new=AsyncMock(return_value=object())),
+        pytest.raises(ToolError) as exc_info,
+    ):
+        await load_skill_module.load_skill("Account_Magazine")
+
+    message = str(exc_info.value)
+    assert "not found in this agent's catalog" in message
+    assert "Available skills: account-magazine" in message
+
+
+async def test_load_skill_miss_does_not_fuzzy_match_substring_catalog_names():
+    """Prod hallucination: skill_name='claims' must not soft-match a claims playbook id."""
+
+    async def _list_skills(*, db, agent_id, scope=None):
+        return [_skill(id="claims-skill", name="querying-lumon-claims-tables")]
+
+    with (
+        patch.object(load_skill_module, "list_skills", side_effect=_list_skills),
+        patch.object(load_skill_module, "get_database", new=AsyncMock(return_value=object())),
+        pytest.raises(ToolError) as exc_info,
+    ):
+        await load_skill_module.load_skill("claims")
+
+    message = str(exc_info.value)
+    assert "not found in this agent's catalog" in message
+    assert "Available skills: querying-lumon-claims-tables" in message
+
+
+async def test_load_skill_rejects_bound_skill_uuid_and_lists_exact_name():
+    bound = _skill(id="11111111-2222-3333-4444-555555555555", name="account-magazine")
+    with (
+        patch.object(load_skill_module, "list_skills", new=AsyncMock(return_value=[bound])),
+        patch.object(load_skill_module, "get_database", new=AsyncMock(return_value=object())),
+        pytest.raises(ToolError) as exc_info,
+    ):
+        await load_skill_module.load_skill(bound.id)
+
+    message = str(exc_info.value)
+    assert "not found in this agent's catalog" in message
+    assert "Available skills: account-magazine" in message
+    assert "exact <name>" in message
 
 
 async def test_load_skill_refuses_when_no_agent_in_context():
@@ -119,7 +304,11 @@ async def test_load_skill_refuses_when_no_agent_in_context():
     a caller bug we must surface as an error rather than silently leaking
     every tenant skill via an unscoped fallback."""
     clear_context()
-    set_full_context(bearer_token=None, tenant_id="t", user_id="u1")  # no agent_id
+    set_full_context_fixture(
+        bearer_token=None,
+        tenant_id="t",
+        user_id=canonical_test_user_id("u1"),
+    )  # no agent_id
 
     with pytest.raises(ToolError) as exc_info:
         await load_skill_module.load_skill("any-skill")
@@ -180,6 +369,8 @@ async def test_load_skill_rejects_padded_structured_inputs_before_catalog_lookup
             await load_skill_module.load_skill("account-magazine", file_path=" references/guide.md ")
         with pytest.raises(ToolError, match="query is only valid"):
             await load_skill_module.load_skill("account-magazine", query="guide")
+        with pytest.raises(ToolError, match="query is required"):
+            await load_skill_module.load_skill("account-magazine", action="search", query=" guide ")
 
 
 async def test_load_skill_rejects_unknown_action_before_catalog_lookup():

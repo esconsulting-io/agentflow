@@ -24,7 +24,14 @@ import types
 import pytest
 
 from config.settings import MAIN_AGENT_NAME
-from framework.context.tool_context import clear_context, get_agent_id, get_agent_name, set_agent_id, set_agent_name
+from framework.context.tool_context import (
+    clear_context,
+    get_agent_id,
+    get_agent_name,
+    set_agent_id,
+    set_agent_name,
+    set_tenant_context,
+)
 from framework.llm.litellm_service import _resolve_usage_agent_id, _resolve_usage_agent_name
 from framework.observability.usage_context import (
     SYSTEM_USAGE_AGENT_NAME,
@@ -32,6 +39,7 @@ from framework.observability.usage_context import (
     main_agent_usage_attribution,
     system_usage_attribution,
 )
+from framework.services import tenant_llm_service
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_title_service import ConversationTitleService
 
@@ -86,6 +94,29 @@ def test_agent_id_resolves_from_metadata_additional_data():
     metadata = _Metadata({"agent_id": AGENT_ID})
     resolved = _resolve_usage_agent_id(_Ctx(metadata=metadata))
     assert resolved == AGENT_ID
+
+
+def test_explicit_agent_name_suppresses_inherited_agent_id():
+    """A direct name-only attribution context is canonical for platform work.
+    It must not half-inherit the request's agent id, or System/name-only rows
+    get filed under whichever agent turn spawned the background task."""
+    set_agent_id(AGENT_ID)
+    set_agent_name("MainAgent")
+
+    ctx = LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME)
+
+    assert _resolve_usage_agent_id(ctx) is None
+    assert _resolve_usage_agent_name(ctx) == SYSTEM_USAGE_AGENT_NAME
+
+
+def test_metadata_agent_name_suppresses_inherited_agent_id():
+    """Metadata-sourced name attribution follows the same contract as direct
+    context attributes: an explicit name without an id remains name-only."""
+    set_agent_id(AGENT_ID)
+    metadata = _Metadata({"agent_name": SYSTEM_USAGE_AGENT_NAME})
+
+    assert _resolve_usage_agent_id(_Ctx(metadata=metadata)) is None
+    assert _resolve_usage_agent_name(_Ctx(metadata=metadata)) == SYSTEM_USAGE_AGENT_NAME
 
 
 def test_falls_back_to_contextvar_when_context_silent():
@@ -192,11 +223,22 @@ class _RecordingLLMService:
         )
 
 
+@pytest.fixture
+def _title_helper_enabled(monkeypatch):
+    class _TenantService:
+        async def resolve_helper_model(self, _tenant_id, _helper):
+            return types.SimpleNamespace(model="openai/gpt-5.4-mini")
+
+    set_tenant_context("tenant-a")
+    monkeypatch.setattr(tenant_llm_service, "get_tenant_llm_service", _TenantService)
+
+
 @pytest.mark.asyncio
-async def test_title_generation_carries_conversation_id_into_usage_context(monkeypatch):
-    """Title generation runs outside an Agent.run turn, so the recorder has no
-    agent contextvar to fall back on. The LLM call must carry the
-    conversation_id so the by-agent rollup can recover the owning agent."""
+async def test_title_generation_carries_conversation_id_and_call_id_into_usage_context(
+    monkeypatch,
+    _title_helper_enabled,
+):
+    """Title generation must carry both rollup and trace join keys."""
 
     async def _noop_update(conversation_id: str, **kwargs):  # noqa: ARG001
         return None
@@ -210,7 +252,8 @@ async def test_title_generation_carries_conversation_id_into_usage_context(monke
     llm = _RecordingLLMService("Quarterly Revenue Questions")
     service = ConversationTitleService(llm_service=llm)
 
-    title = await service.generate_title("What was Q3 revenue?", "conv-title-1")
+    message = "What was Q3 revenue?"
+    title = await service.generate_title(message, "conv-title-1")
 
     # The LLM path ran (not the fallback-title path).
     assert title == "Quarterly Revenue Questions"
@@ -218,84 +261,67 @@ async def test_title_generation_carries_conversation_id_into_usage_context(monke
 
     ctx = llm.calls[0]["context"]
     assert getattr(ctx, "conversation_id", None) == "conv-title-1"
+    # The call_id is per title-generation EVENT: conversation id plus a
+    # deterministic digest of the triggering message, so re-titles of the same
+    # conversation don't shadow each other on the request-snapshot join.
+    import hashlib
+
+    expected_digest = hashlib.sha256(message.encode()).hexdigest()[:12]
+    assert getattr(ctx, "call_id", None) == f"title_conv-title-1_{expected_digest}"
     # No agent attribution is claimed — recovery happens via the
     # conversations → agents join in the rollup.
     assert _resolve_usage_agent_id(ctx) is None
     assert _resolve_usage_agent_name(ctx) is None
 
 
-@pytest.mark.parametrize(
-    ("handler_name", "patched_tool", "expected_extra"),
-    [
-        (
-            "handle_account_summary_refresh",
-            "tools.research.account_research.account_summary.account_summary",
-            {},
-        ),
-        (
-            "handle_account_news_refresh",
-            "tools.research.account_research.company_news.company_news",
-            {},
-        ),
-        (
-            "handle_recommendation_generation",
-            "tools.research.account_research.account_recommendations.generate_recommendations_for_account",
-            {"failed": 0},
-        ),
-    ],
-)
 @pytest.mark.asyncio
-async def test_scheduled_account_handlers_run_in_main_agent_attribution(
-    monkeypatch, handler_name, patched_tool, expected_extra
-):
-    """The dominant former leak: the scheduled account-research refreshes run off
-    any agent turn. Each handler must execute its per-account work inside the
-    MainAgent attribution block so every LLM call those tools make resolves to
-    MainAgent instead of "Unattributed" — and the prior contextvar binding must
-    be restored after the handler returns so attribution never leaks past it.
+async def test_title_generation_call_id_is_unique_per_retitle_event(monkeypatch, _title_helper_enabled):
+    """Re-titling the same conversation must NOT reuse one call_id: the snapshot
+    read path returns the most recent snapshot for a call_id, so a
+    per-conversation key would let each re-title shadow the earlier ones on the
+    join. Two different triggering messages for the same conversation must yield
+    distinct call_ids; the same message must stay deterministic across retries."""
 
-    The three handlers differ only in which tool they invoke (and its arg shape)
-    and the result dict — pinned together so a regression that drops the
-    ``main_agent_usage_attribution()`` wrapper from any one of them is caught."""
-    from framework.workers import scheduled_job_handlers
+    async def _noop_update(conversation_id: str, **kwargs):  # noqa: ARG001
+        return None
 
-    observed: list[tuple[str | None, str | None]] = []
+    async def _no_existing_conversation(conversation_id: str):  # noqa: ARG001
+        return None
 
-    async def _fake_tool(*args, **kwargs):  # noqa: ARG001
-        # Capture the attribution contextvars exactly as the LLM recorder would
-        # read them at call time, from inside the tool the handler invokes. The
-        # handlers call these tools with differing arg shapes (positional vs
-        # keyword), so accept both.
-        observed.append((get_agent_id(), get_agent_name()))
+    monkeypatch.setattr(ConversationService, "update_conversation", staticmethod(_noop_update))
+    monkeypatch.setattr(ConversationService, "get_conversation", staticmethod(_no_existing_conversation))
 
-    monkeypatch.setattr(patched_tool, _fake_tool)
+    llm = _RecordingLLMService("A Title")
+    service = ConversationTitleService(llm_service=llm)
 
-    handler = getattr(scheduled_job_handlers, handler_name)
-    set_agent_name("LeakedFromBefore")  # must not leak into the handler's rows
-    result = await handler(
-        tenant_id="tenant-1",
-        config={"account_ids": ["acct-1", "acct-2"]},
-    )
+    # Force each call down the generation path (re-titling): otherwise the
+    # in-memory title cache populated by the first run would short-circuit the
+    # later calls, and we're pinning the per-event call_id, not the dedup cache.
+    async def _no_existing_title(conversation_id: str):  # noqa: ARG001
+        return None
 
-    assert result == {
-        "processed": 2,
-        "results": [
-            {"account_id": "acct-1", "status": "ok"},
-            {"account_id": "acct-2", "status": "ok"},
-        ],
-        **expected_extra,
-    }
-    assert observed == [(None, MAIN_AGENT_NAME), (None, MAIN_AGENT_NAME)]
-    # The pre-existing binding is restored after the handler returns.
-    assert get_agent_name() == "LeakedFromBefore"
+    monkeypatch.setattr(service, "get_title", _no_existing_title)
+
+    await service.generate_title("What was Q3 revenue?", "conv-shared")
+    await service.generate_title("How did marketing spend trend?", "conv-shared")
+    # A retry of the first triggering message reproduces its deterministic key.
+    await service.generate_title("What was Q3 revenue?", "conv-shared")
+
+    call_ids = [call["context"].call_id for call in llm.calls]
+    assert len(call_ids) == 3
+    # Distinct messages → distinct call_ids (no shadowing on the snapshot join).
+    assert call_ids[0] != call_ids[1]
+    # Same message → same deterministic call_id (retry dedups, no spurious row).
+    assert call_ids[0] == call_ids[2]
+    # Every key stays namespaced to the conversation.
+    assert all(cid.startswith("title_conv-shared_") for cid in call_ids)
 
 
 @pytest.fixture
 def _captured_usage_rows(monkeypatch):
     """Capture ``record_llm_usage_event`` calls made by the raw-probe recorders
     and resolve their attribution exactly as the writer does, without touching
-    the outbox/DB. Stubs spend settlement (Redis-backed) so the recorder runs
-    end-to-end offline."""
+    the outbox/DB."""
     from framework.llm import litellm_service
 
     rows: list[dict] = []
@@ -305,11 +331,7 @@ def _captured_usage_rows(monkeypatch):
         kwargs["resolved_agent_id"] = _resolve_usage_agent_id(kwargs.get("context"))
         rows.append(kwargs)
 
-    async def _noop_spend(**kwargs):  # noqa: ARG001
-        return None
-
     monkeypatch.setattr(litellm_service, "record_llm_usage_event", _capture)
-    monkeypatch.setattr(litellm_service, "settle_budget_reservations_after_usage", _noop_spend)
     return rows
 
 

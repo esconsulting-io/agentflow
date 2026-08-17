@@ -7,7 +7,7 @@ import httpx
 from pydantic import BaseModel
 
 from app.endpoints._artifact_podcast_episode import _tool_error_message, _tool_error_status
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
@@ -52,7 +52,7 @@ def list_podcast_voices() -> PodcastVoiceCatalogResponse:
     )
 
 
-async def preview_podcast_voice(*, voice_id: str, current_user: Auth0User) -> Response:
+async def preview_podcast_voice(*, voice_id: str, current_user: AuthenticatedPrincipal) -> Response:
     """Synthesize and stream a short audio preview for a built-in podcast voice."""
     voice = _builtin_voice(voice_id)
     language = podcast_tool._DEFAULT_LANGUAGE

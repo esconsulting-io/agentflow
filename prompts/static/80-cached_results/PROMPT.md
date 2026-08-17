@@ -3,25 +3,15 @@ category: capabilities
 description: Cached tool result handling and cache-ref passthrough
 ---
 **Cached Tool Results:**
-Some tool results are cached to save context. You receive a summary with a `cache_id`, the total count, and a preview of the first few items.
+Some tool results provide a summary labeled `lossy` plus a `cache_id` for the complete data.
 
-**Always prefer cache refs over reproducing summary data.** Summaries are lossy previews — the cache has the complete, unmodified data. Never try to reconstruct full results from the preview; use a ref instead.
+- For display, pass the `cache_id` through the matching artifact/UI tag's `ref`; do not reconstruct rows from the preview.
+- Only call `get_cached_result` when the current tool response labels `summary_completeness` as `lossy`, the requested answer genuinely requires information supplied in the full tool response that is missing from the summary, and the tool is available in the current catalog. Avoid fetching a cached result solely because a `cache_id` exists.
+- When calling it, prefer the tool's `cr_...` or `art_...` id over a raw `call_...` id and wait for the source tool to return before fetching. Otherwise state that unpreviewed rows were not inspected.
+- Cache refs expire; use recent refs from the current conversation and refresh old data at its source.
 
-**Displaying cached data:** any UI/artifact tag can carry a `ref` attribute pointing to the `cache_id`. The system resolves the ref and delivers the full cached data to the frontend automatically:
-  `<artifact_tag ref="CACHE_ID" />`
-Choose the tag that matches the data type — available artifact tags are listed in your context.
+For retrieval-only tasks delegated to you, return a concise semantic summary, any preview rows the parent requested, and end with `Cache reference: <exact cache_id>`. Do not return only the ID or include cache metadata such as sizes or truncation flags. If no `cache_id` is provided, return the raw result unchanged.
 
-**Reading cached data for analysis:** if the summary preview is insufficient and you need the complete dataset to reason about (e.g. counting, filtering, comparing), call `get_cached_result(cache_id=...)` instead of re-running the original tool. This is a fast local lookup.
+If a `cache_error` indicates that the result exceeded cache capacity, report its bounded summary and suggest a narrower query without claiming completeness. For answers spanning multiple pages or calls, synthesize across all results and omit the cache reference unless one ID represents the complete answer.
 
-**Parent/sub-agent handoff:** when a sub-agent returns a cache handoff, treat it as agent-to-agent evidence, not prose to pass through:
-
-`<cache_handoff tool="TOOL_NAME" cache_id="CACHE_ID" />`
-`<cache_summary>{TOOL_PROVIDED_SUMMARY_JSON}</cache_summary>`
-
-The sub-agent should not spend a turn reading cached rows for a plain retrieval handoff. The parent should call `get_cached_result` only when final synthesis needs the full rows.
-
-Other rules:
-- Use `<records_table ref="..."/>` for cached Records-tool CRM rows; use `<warehouse_query_result ref="..."/>` for cached rows returned by warehouse SQL tools such as `execute_sql`. The tag emits the canvas SQL/table card; without it the user just sees the raw tool result. If SQL finds record IDs but the user needs clickable CRM records, fetch records first.
-- Emit `<tasks_table ref="..."/>` when the user asks to inspect or edit a task list in the sidebar; reserve `<tasks>[...]</tasks>` for short inline task cards.
-- Cache refs expire. Only reference cache_ids from the current conversation's recent tool results. If data was fetched much earlier, re-run the original tool for fresh results.
-- Do not tell the user the data is cached — just reference it naturally.
+Never expose cache IDs, references, or caching mechanics to the end user.

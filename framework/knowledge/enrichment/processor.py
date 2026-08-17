@@ -94,7 +94,6 @@ class EnrichmentProcessor:
             schema: EnrichmentSchema defining what metadata to extract
         """
         self.schema = schema
-        self.max_concurrent = 10
 
     async def enrich_batch(
         self,
@@ -135,7 +134,7 @@ class EnrichmentProcessor:
             retry_config,
             config,
             tenant_id=get_tenant_id(),
-            max_concurrent=self.max_concurrent,
+            max_concurrent=10,
         )
 
         formatted_results = []
@@ -210,6 +209,10 @@ class EnrichmentProcessor:
         """
         Build OperationConfig from schema and items.
 
+        Each item's content is truncated to ``schema.max_content_length``
+        characters before it enters the prompt, with a trailing
+        ``[content truncated]`` marker so the LLM knows the text is cut off.
+
         Args:
             items: List of (content, context) tuples
             runtime_categories: Optional category overrides
@@ -242,6 +245,8 @@ class EnrichmentProcessor:
 
         operation_items = []
         for idx, (content, context) in enumerate(items):
+            if len(content) > self.schema.max_content_length:
+                content = content[: self.schema.max_content_length] + "\n[content truncated]"
             payload = {"content": content}
             if context:
                 payload.update(context)

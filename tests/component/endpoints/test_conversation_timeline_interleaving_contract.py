@@ -195,11 +195,60 @@ def test_timeline_uses_visible_assistant_part_for_message_identity_when_reasonin
 
     assistant_message = next(m for m in messages if m["role"] == "assistant")
     assert assistant_message["id"] == "a_visible"
+    assert assistant_message["request_user_part_id"] == "u1"
     assert assistant_message["feedback_part_id"] == "a_visible"
     assert assistant_message["feedback_enabled"] is True
     assert assistant_message["seq"] == 10
     assert assistant_message["content"] == "Here is the gallery."
     assert assistant_message["reasoningSummary"] == "I found two usable images."
+
+
+def test_timeline_hides_reasoning_for_system_generated_turns():
+    base_ts = datetime.now(timezone.utc).replace(tzinfo=None)
+    root_call_id = "agent_root_goal_follow_up"
+    parts = [
+        _part(
+            part_type="user",
+            seq=0,
+            part_id="u_goal_follow_up",
+            content="Continue the goal.",
+            started_at=base_ts,
+            extra_metadata={
+                "ui_hidden": True,
+                "trigger_type": "goal_started",
+                "trigger_display": "Goal started",
+            },
+        ),
+        _part(
+            part_type=AGENT_REASONING_PART_TYPE,
+            seq=10,
+            part_id="a_reasoning",
+            content="I should inspect the goal contract before choosing a tool.",
+            call_id=root_call_id,
+            started_at=base_ts + timedelta(milliseconds=10),
+            extra_metadata={"show_in_timeline": False},
+        ),
+        _part(
+            part_type=AGENT_TEXT_PART_TYPE,
+            seq=20,
+            part_id="a_visible",
+            content="I started working on the goal.",
+            call_id=root_call_id,
+            started_at=base_ts + timedelta(milliseconds=20),
+        ),
+    ]
+
+    messages = _build_timeline_from_parts(
+        parts=parts,
+        metrics=[_metric(root_call_id)],
+        attachments=[],
+        conversation_metadata={},
+    )
+
+    assert any(message["role"] == "event" and message["content"] == "Goal started" for message in messages)
+    assistant_message = next(message for message in messages if message["role"] == "assistant")
+    assert assistant_message["content"] == "I started working on the goal."
+    assert "reasoningSummary" not in assistant_message
 
 
 def test_timeline_emits_live_tool_output_for_pending_panel_tool():

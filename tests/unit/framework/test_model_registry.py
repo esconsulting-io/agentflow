@@ -6,9 +6,16 @@ from pydantic import BaseModel, ValidationError
 import pytest
 
 from config.settings import DEFAULT_AGENT_LLM_MODEL, DEFAULT_TOOL_LLM_MODEL
+import framework.llm.model_registry as model_registry
 from framework.llm.model_registry import (
+    ModelSpec,
     SupportedModelId,
+    apply_llm_config_update,
+    build_llm_config,
+    clear_spec_overrides,
+    get_agentflow_model_catalog_ids,
     get_canonical_model_id,
+    get_default_reasoning_effort,
     get_model_provider,
     get_model_spec,
     get_supported_model_ids,
@@ -16,12 +23,19 @@ from framework.llm.model_registry import (
     is_supported_model,
     map_reasoning_effort_for_model,
     map_text_verbosity_for_model,
-    normalize_llm_config,
     normalize_supported_model_id,
+    set_catalog_model_specs,
+    set_model_catalog_ready,
     supports_json_schema_response_format,
+    supports_tools,
 )
+from framework.llm.response_formats import strict_json_schema
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+def test_default_reasoning_effort_stays_latency_conservative() -> None:
+    assert model_registry.DEFAULT_REASONING_EFFORT == "low"
 
 
 def test_gpt_55_is_registered_with_current_limits_and_pricing() -> None:
@@ -50,18 +64,18 @@ def test_gpt_55_is_registered_with_current_limits_and_pricing() -> None:
 def test_gpt_55_current_api_variants_are_registered_with_exact_ids() -> None:
     supported = get_supported_model_ids()
 
-    assert "openai/chat-latest" in supported
     assert "openai/gpt-5.5" in supported
     assert "openai/gpt-5.5-pro" in supported
+    assert "openai/chat-latest" not in supported
+    assert "chat-latest" not in supported
     assert "openai/gpt-5.5-instant" not in supported
     assert "openai/gpt-5.5-thinking" not in supported
-
-    instant = get_model_spec("openai/chat-latest")
-    assert instant is not None
-    assert instant.name == "GPT-5.5 Instant"
-    assert instant.context_window == 400_000
-    assert instant.max_tokens == 128_000
-    assert instant.released_at == "2026-05-05"
+    assert get_model_spec("openai/chat-latest") is None
+    assert get_model_spec("chat-latest") is None
+    assert get_canonical_model_id("openai/chat-latest") is None
+    assert get_canonical_model_id("chat-latest") is None
+    with pytest.raises(ValueError, match="Unsupported model"):
+        normalize_supported_model_id("openai/chat-latest")
 
     pro = get_model_spec("openai/gpt-5.5-pro")
     assert pro is not None
@@ -91,6 +105,20 @@ def test_gpt_54_mini_aligned_to_litellm_catalog_272k_for_tool_defaults() -> None
     assert spec.supported_reasoning_efforts == ["none", "low", "medium", "high", "xhigh"]
 
 
+@pytest.mark.parametrize("model", ["openai/gpt-5.4", "openai/gpt-5.4-mini"])
+def test_build_llm_config_preserves_legacy_top_p_for_provider_boundary_compatibility(model: str) -> None:
+    config = build_llm_config({"model": model, "top_p": 0.8})
+
+    assert config == {"model": model, "top_p": 0.8}
+
+
+def test_build_llm_config_preserves_top_p_for_fixed_temperature_model_that_supports_it() -> None:
+    config = build_llm_config({"model": "openai/gpt-5.5", "temperature": 1.0, "top_p": 0.8})
+
+    assert config["temperature"] == 1.0
+    assert config["top_p"] == 0.8
+
+
 def test_openai_release_snapshot_aliases_are_lookup_only() -> None:
     canonical = get_model_spec("openai/gpt-5.4-mini")
 
@@ -111,6 +139,71 @@ def test_default_agent_model_is_supported() -> None:
     assert is_supported_model(DEFAULT_AGENT_LLM_MODEL)
 
 
+def test_agentflow_catalog_fails_closed_until_live_catalog_is_ready() -> None:
+    set_model_catalog_ready(False)
+    try:
+        assert get_agentflow_model_catalog_ids() == []
+    finally:
+        set_model_catalog_ready(True)
+
+
+def test_agentflow_catalog_drops_replacement_targets_missing_from_live_catalog(monkeypatch) -> None:
+    source_id = "openai/gpt-5.5"
+    replacement_id = "openai/gpt-5.5-pro"
+    monkeypatch.setattr(model_registry, "_platform_model_replacements", lambda: {source_id: replacement_id})
+    set_catalog_model_specs(
+        overrides={},
+        discovered={},
+        available_model_ids={source_id},
+        snapshot_id="catalog:test",
+    )
+    try:
+        assert get_agentflow_model_catalog_ids() == []
+    finally:
+        clear_spec_overrides()
+
+
+def test_reasoning_capable_models_support_the_declared_default_effort() -> None:
+    for model_id in get_supported_model_ids():
+        spec = get_model_spec(model_id)
+        assert spec is not None
+        if spec.supported_reasoning_efforts is not None:
+            default_effort = get_default_reasoning_effort(model_id)
+            assert default_effort in spec.supported_reasoning_efforts, model_id
+        else:
+            assert get_default_reasoning_effort(model_id) is None
+
+
+def test_gpt_55_pro_clamps_low_reasoning_effort_to_medium() -> None:
+    assert get_default_reasoning_effort("openai/gpt-5.5-pro") == "medium"
+    assert map_reasoning_effort_for_model("low", "openai/gpt-5.5-pro") == "medium"
+    assert map_reasoning_effort_for_model("none", "openai/gpt-5.5-pro") == "medium"
+
+
+def test_discovered_reasoning_model_rejects_missing_default_effort() -> None:
+    try:
+        set_catalog_model_specs(
+            overrides={},
+            discovered={
+                "openrouter/reasoning-without-default": ModelSpec(
+                    provider="openrouter",
+                    name="Invalid reasoning model",
+                    context_window=128000,
+                    supported_reasoning_efforts=[],
+                    supports_tools=True,
+                    released_at="2026-07-16",
+                    catalog_source="test",
+                )
+            },
+            snapshot_id="test:missing-default-reasoning-effort",
+        )
+        pytest.fail("expected empty supported_reasoning_efforts to fail validation")
+    except ValueError as exc:
+        assert "must declare at least one supported reasoning effort" in str(exc)
+    finally:
+        clear_spec_overrides()
+
+
 def test_supported_models_have_iso_release_dates() -> None:
     invalid_model_ids: list[str] = []
 
@@ -125,6 +218,11 @@ def test_supported_models_have_iso_release_dates() -> None:
             invalid_model_ids.append(model_id)
 
     assert invalid_model_ids == []
+
+
+def test_every_curated_agent_model_declares_tool_support() -> None:
+    assert [model_id for model_id in get_supported_model_ids() if not supports_tools(model_id)] == []
+    assert supports_tools("openai/not-a-model") is False
 
 
 def test_text_verbosity_maps_only_for_supported_models() -> None:
@@ -250,25 +348,15 @@ def test_model_registry_declares_strict_json_schema_support() -> None:
     assert supports_json_schema_response_format("xai/grok-4.3") is True
     assert supports_json_schema_response_format("gemini/gemini-3.5-flash") is True
     assert supports_json_schema_response_format("anthropic/claude-opus-4-8") is True
+    assert supports_json_schema_response_format("openrouter/openai/gpt-oss-safeguard-20b") is True
     assert supports_json_schema_response_format("deepseek/deepseek-chat") is False
 
 
 def test_openrouter_curated_models_are_owned_by_openrouter() -> None:
     openrouter_models = [model_id for model_id in get_supported_model_ids() if model_id.startswith("openrouter/")]
 
-    assert openrouter_models == [
-        "openrouter/openai/gpt-5.4",
-        "openrouter/openai/gpt-5.4-mini",
-        "openrouter/openai/gpt-5.4-nano",
-        "openrouter/anthropic/claude-opus-4.8",
-        "openrouter/anthropic/claude-sonnet-4.6",
-        "openrouter/anthropic/claude-haiku-4.5",
-        "openrouter/google/gemini-3.1-pro-preview",
-        "openrouter/google/gemini-3.5-flash",
-        "openrouter/x-ai/grok-4.3",
-        "openrouter/meta-llama/llama-3.3-70b-instruct",
-        "openrouter/openai/gpt-oss-safeguard-20b",
-    ]
+    assert openrouter_models
+    assert all(get_model_provider(model_id) == "openrouter" for model_id in openrouter_models)
     spec = get_model_spec("openrouter/openai/gpt-5.4-nano")
     assert spec is not None
     assert spec.provider == "openrouter"
@@ -331,36 +419,74 @@ def test_normalize_supported_model_id_rejects_stringified_null() -> None:
         normalize_supported_model_id("null", field_name="model override")
 
 
-def test_normalize_llm_config_validates_model_ids() -> None:
-    assert normalize_llm_config({"model": "openai/gpt-5.4-mini", "temperature": 0.7, "max_tokens": None}) == {
+def test_discovered_catalog_models_reject_internal_whitespace() -> None:
+    with pytest.raises(ValueError, match="exact provider-qualified ids"):
+        set_catalog_model_specs(
+            overrides={},
+            discovered={
+                "openrouter/not curated/model": ModelSpec(
+                    provider="openrouter",
+                    name="Bad catalog model",
+                    context_window=128000,
+                    max_tokens=4096,
+                    cost_per_1k_tokens={"input": 0.001, "output": 0.001},
+                    released_at="2026-07-04",
+                    catalog_source="openrouter",
+                )
+            },
+            snapshot_id="catalog:test",
+        )
+
+
+def test_build_llm_config_validates_model_ids() -> None:
+    assert build_llm_config({"model": "openai/gpt-5.4-mini", "temperature": 0.7, "max_tokens": None}) == {
         "model": "openai/gpt-5.4-mini",
         "temperature": 0.7,
     }
 
     with pytest.raises(ValueError, match="leading or trailing whitespace"):
-        normalize_llm_config({"model": " openai/gpt-5.4-mini "})
+        build_llm_config({"model": " openai/gpt-5.4-mini "})
 
     with pytest.raises(ValueError, match="Unsupported llm_config.model 'null'"):
-        normalize_llm_config({"model": "null"})
+        build_llm_config({"model": "null"})
 
     with pytest.raises(ValueError, match="llm_config.model is required"):
-        normalize_llm_config({"model": None})
+        build_llm_config({"model": None})
 
 
-def test_normalize_llm_config_validates_max_tokens() -> None:
-    assert normalize_llm_config({"max_tokens": 2048}) == {"max_tokens": 2048}
+def test_build_llm_config_validates_max_tokens() -> None:
+    assert build_llm_config({"max_tokens": 2048}) == {"max_tokens": 2048}
+    assert (
+        build_llm_config(
+            {
+                "model": "openai/gpt-5.4-mini",
+                "temperature": 1,
+                "max_tokens": 128_000,
+            }
+        )["max_tokens"]
+        == 128_000
+    )
 
     for invalid in (0, -1, True, False, 2.5, "2048"):
         with pytest.raises(ValueError, match="llm_config.max_tokens must be"):
-            normalize_llm_config({"max_tokens": invalid})
+            build_llm_config({"max_tokens": invalid})
+
+    with pytest.raises(ValueError, match="cannot exceed 128000"):
+        build_llm_config(
+            {
+                "model": "openai/gpt-5.4-mini",
+                "temperature": 1,
+                "max_tokens": 128_001,
+            }
+        )
 
     # max_tokens supplied via defaults is validated too.
     with pytest.raises(ValueError, match="llm_config.max_tokens must be"):
-        normalize_llm_config({}, defaults={"max_tokens": 0})
+        build_llm_config({}, defaults={"max_tokens": 0})
 
 
-def test_normalize_llm_config_validates_generation_knobs() -> None:
-    assert normalize_llm_config(
+def test_build_llm_config_validates_generation_knobs() -> None:
+    assert build_llm_config(
         {
             "reasoning_effort": "high",
             "top_p": 0.9,
@@ -383,7 +509,75 @@ def test_normalize_llm_config_validates_generation_knobs() -> None:
     ]
     for config, match in invalid_configs:
         with pytest.raises(ValueError, match=match):
-            normalize_llm_config(config)
+            build_llm_config(config)
+
+
+def test_build_llm_config_validates_agent_response_format(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    response_format = strict_json_schema(
+        "agent_response",
+        properties={"answer": {"type": "string"}},
+    )
+
+    assert build_llm_config(
+        {
+            "model": "openai/gpt-5.4-mini",
+            "response_format": response_format,
+        }
+    ) == {
+        "model": "openai/gpt-5.4-mini",
+        "response_format": response_format,
+    }
+    assert build_llm_config({"response_format": None}) == {}
+
+    monkeypatch.setattr(
+        "framework.llm.model_registry.supports_json_schema_response_format",
+        lambda _model: False,
+    )
+    with pytest.raises(ValueError, match="does not support strict JSON Schema"):
+        build_llm_config(
+            {
+                "model": "openai/gpt-5.4-mini",
+                "response_format": response_format,
+            }
+        )
+
+    assert build_llm_config(
+        {
+            "model": "openai/gpt-5.4-mini",
+            "response_format": {"type": "json_object"},
+        }
+    ) == {
+        "model": "openai/gpt-5.4-mini",
+        "response_format": {"type": "json_object"},
+    }
+
+
+def test_apply_llm_config_update_enforces_partial_patch_contract() -> None:
+    response_format = strict_json_schema(
+        "agent_response",
+        properties={"answer": {"type": "string"}},
+    )
+    existing = {
+        "model": "openai/gpt-5.4-mini",
+        "temperature": 0.2,
+        "max_tokens": 9000,
+        "response_format": response_format,
+    }
+
+    assert apply_llm_config_update(
+        existing,
+        {"response_format": None, "max_tokens": None},
+    ) == {
+        "model": "openai/gpt-5.4-mini",
+        "temperature": 0.2,
+    }
+
+    with pytest.raises(ValueError, match="unsupported keys"):
+        apply_llm_config_update(existing, {"unknown": None})
+    with pytest.raises(ValueError, match="llm_config.model is required"):
+        apply_llm_config_update(existing, {"model": None})
 
 
 def test_supported_model_id_type_alias_validates_and_advertises_enum() -> None:
@@ -401,3 +595,24 @@ def test_supported_model_id_type_alias_validates_and_advertises_enum() -> None:
 
     with pytest.raises(ValidationError, match="leading or trailing whitespace"):
         Request(model=" openai/gpt-5.4 ")
+
+
+def test_catalog_model_specs_reject_malformed_provider_prefix() -> None:
+    try:
+        with pytest.raises(ValueError, match="provider-qualified ids"):
+            set_catalog_model_specs(
+                overrides={},
+                discovered={
+                    "/model": ModelSpec(
+                        "Bad Model",
+                        1024,
+                        "openrouter",
+                        cost_per_1k_tokens={"input": 0.001, "output": 0.001, "cached": 0.001, "cache_write": 0.001},
+                        released_at="2026-07-04",
+                        catalog_source="test",
+                    )
+                },
+                snapshot_id="test:bad",
+            )
+    finally:
+        clear_spec_overrides()

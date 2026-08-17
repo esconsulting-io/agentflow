@@ -78,7 +78,11 @@ artifacts/schedule_followup/ARTIFACT.py
 ```
 
 ```python
-from framework.artifacts import ProgressPhrase, StateAction, artifact
+from framework.artifacts import ArtifactBackendActionRoute, ProgressPhrase, StateAction, artifact
+
+
+def normalize_cached_result(result):
+    return {"items": result["items"]}
 
 
 @artifact(
@@ -87,6 +91,16 @@ from framework.artifacts import ProgressPhrase, StateAction, artifact
     icon="clock",
     agent=["MainAgent"],
     actions={"scheduled": StateAction(timestamp_key="scheduled_at")},
+    backend_actions=("send",),
+    backend_action_routes={
+        "send": ArtifactBackendActionRoute(
+            method="POST",
+            path="/artifacts/{artifact_id}/schedule-followup/send",
+        ),
+    },
+    server_managed_state_keys=("delivery_id",),
+    new_agent_order=200,
+    cache_ref_normalizer=normalize_cached_result,
     auto_open="on_complete",
     stream_progress=True,
     progress_updates=(
@@ -103,14 +117,19 @@ def summarize(content):
 
 Three facets, one declaration:
 - **Decorator kwargs** — type metadata (label, icon, actions, status labels, display mode)
-- **Streaming hints** — `stream_progress` emits declared `ProgressPhrase` statuses while generation runs, `stream_result` controls partial result persistence, and `auto_open` controls when the frontend may open the artifact surface.
+- **Streaming hints** — `stream_progress` emits declared `ProgressPhrase` statuses while generation runs, and `stream_result` controls partial result persistence.
+- **Runtime policy** — backend action route metadata, server-managed fields, declared `content_attributes`, LLM authorship, export formats, and ordered new-agent defaults live beside the artifact they govern. Only declared XML attributes become artifact content; other tag attributes remain transport metadata. Invalid or duplicate declarations fail discovery.
+- **Cached-result shape** — `cache_ref_normalizer` is an optional synchronous, no-I/O transform from cached tool output to canonical artifact content before `<artifact_type ref="cr_..." />` expansion.
 - **Teaching prompt** — use a sibling `PROMPT.md` for longer instructions, or the summarizer docstring for short guidance. The `available_artifacts` catalog block renders these for the selected artifact types.
 - **Function body** — the summarizer. Called by the streaming middleware and context writer to produce compact dict previews.
 
 The framework wires the rest: the streaming middleware auto-parses the new XML tag, the `/api/v1/artifacts/types` endpoint reflects the new type, the agent's system prompt gets the artifact catalog, and `inspect_agent MainAgent` lists the artifact.
 
+Presentation is agent-owned. `display_mode` selects inline versus panel rendering only after an agent emits an artifact reference, while `auto_open` controls when that presented surface may open. Neither setting presents tool output. A tool that creates or updates durable artifacts returns ordinary JSON with every exact ID it wants the receiving agent to consider, for example `{"artifact_ids": ["art_xxx"]}`; the agent may inspect those artifacts and chooses which references to include in its response.
+
 What stays manual (by design — domain business logic):
-- HTTP handlers for user-initiated actions (e.g. `POST /api/v1/artifacts/{id}/action`) live in `app/endpoints/artifacts.py`.
+- HTTP handler implementation for user-initiated actions remains code-owned; `backend_action_routes` only publishes the route metadata clients use.
+- Export formats may be declared only when the core attachment tool already has a materializer for that artifact shape; the declaration is policy, not an arbitrary file-conversion hook.
 - Frontend UI rendering.
 
 ## Adding a skill
@@ -141,20 +160,63 @@ Decorate a function under `tools/<domain>/`:
 from framework import tool
 
 
-@tool(agent="MainAgent", auth="service", supports_async=True)
+@tool(auth="service", supports_async=True)
 async def enrich_account(account_id: str) -> dict:
     ...
 ```
 
 `auth` is the developer-facing execution contract: `user` requires the active request bearer token, `service` uses service/client/provider credentials, and `internal` uses tenant/user context plus `INTERNAL_API_TOKEN`. Omit it when a tool has no declared auth policy. Set `supports_async=True` only for tools that can safely run through the background worker; only those tools expose the framework-owned `blocking` control to the LLM.
 
+## Adding a mention type
+
+A mention type pairs a definition (under `mentions/`) with a provider that knows
+how to search and resolve its entities:
+
+```python
+class SupportTicketMentionProvider(MentionSearchProvider):
+    key = "support_ticket"
+
+    async def search(self, definition, *, query, limit=10, context=None):
+        ...  # options for the picker
+
+    async def hydrate(self, definition, *, ref_id, ref=None):
+        ...  # MentionHydrationResult(id=..., name=...) or None if it is gone
+
+    async def hover(self, definition, *, ref_id):
+        ...  # optional MentionOptionHover, fetched only when someone hovers
+```
+
+`search` alone is not enough. Badges render from `POST /mentions/resolve`, which
+calls `hydrate` — a provider without one resolves to `unavailable`, so every
+badge of that type renders greyed and unclickable no matter how well search
+works. The base implementation raises rather than echoing the caller's label,
+because a provider that silently returned the id would reintroduce exactly the
+stale-name bug this contract exists to prevent.
+
+Three rules the contract enforces:
+
+- **`name` is an output.** `hydrate` resolves it from the source; it never
+  returns a name it was handed. An entity that no longer exists returns `None`,
+  not a stub carrying the ref's label.
+- **Identity and content are separate tiers.** `hydrate` is called for every
+  badge in a transcript, so keep it to identity. `hover` is called for one badge
+  when someone points at it, and is where record content belongs. Folding hover
+  data into `hydrate` makes rendering a transcript fetch content nobody asked
+  for.
+- **Appearance and click behaviour belong to the definition**, not the persisted
+  tag, so a tenant recolouring a badge or retargeting its drawer applies to
+  transcripts already written.
+
+`tests/unit/framework/test_mentions.py` asserts every bundled definition has a
+provider that can hydrate. External providers are not covered by that test —
+the same rule applies to them.
+
 ## Customer-owned toolkits
 
 Customers do not write into this repo. A tenant admin imports a JavaScript
 toolkit module through the API; AgentFlow parses JSDoc `@tool` metadata from the
 source, archives the module to that tenant's S3 bucket under `toolkits/`, and
-creates tenant-local DB-backed tools with `is_system_tool=false` and
-`tool_type="customer_toolkit"`.
+creates tenant-local DB-backed tools with `source="toolkit"`.
 
 The validate/import request body is `source`, `module_name`, and optional
 `filename` (default `module.ts`). The legacy `manifest` JSON shape is rejected
@@ -183,7 +245,7 @@ export async function customer_echo(value) {
 Flow:
 
 1. `POST /api/v1/toolkits/validate` with `{ "source": "...", "module_name": "acme-tools" }` to preview discovered tools.
-2. `POST /api/v1/toolkits/import` with the same body plus optional `target_agent_ids: ["MainAgent"]`.
+2. `POST /api/v1/toolkits/import` with the same body. Import adds tools to the tenant catalog; agents choose them separately.
 3. `GET /api/v1/toolkits` to list imported customer toolkit modules.
 4. `GET /api/v1/toolkits/{module_name}/export` to round-trip the archived source.
 5. `DELETE /api/v1/toolkits/{module_name}` to uninstall every tool in the module.
@@ -203,18 +265,32 @@ naming rules, and args schemas are derived from the TypeScript signature plus
 Operational checks:
 
 - Production should leave `CUSTOMER_TOOLKITS_ENABLED` enabled and set
-  `CUSTOMER_TOOLKITS_REQUIRE_WASM=true` or `ENVIRONMENT=production`; either
-  makes startup/readiness fail closed when the WASM sandbox is unavailable.
-- Do not set `AGENTFLOW_DISABLE_WASM=true` in production. RestrictedPython
-  fallback is intentionally disabled outside development/test unless explicitly
-  overridden.
+  `CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER=true` or `ENVIRONMENT=production`;
+  either makes startup/readiness fail closed when the Deno sandbox runner is
+  unavailable.
+- Customer toolkit JavaScript/TypeScript always uses the Deno sandbox runner.
+- `AGENTFLOW_DENO_PATH` selects the Deno binary when it is not on `PATH`, and
+  `AGENTFLOW_SANDBOX_RUNNER_ENTRY` overrides the bundled runner entrypoint.
+  `SANDBOX_MAX_WORKERS`, `SANDBOX_WORKER_IDLE_TTL_SECONDS`, and
+  `SANDBOX_WORKER_EVICT_INTERVAL_SECONDS` control the warm worker pool per API
+  replica; their defaults are `20`, `300`, and `60` seconds.
+- Inline Path A tools do not require S3. Imported Path B modules do: configure
+  `S3_ENDPOINT_URL` (or `AWS_ENDPOINT_URL_S3`) for S3rver, LocalStack, or MinIO
+  during local development, then provision the tenant bucket with
+  `make s3-create-bucket TENANT=<tenant> S3_ENDPOINT_URL=<endpoint>`.
+- The legacy RestrictedPython path is used by Python `function_code` tools and
+  `python_analysis` only in development/test environments. The explicit
+  `AGENTFLOW_ALLOW_RESTRICTEDPYTHON_TOOL_FALLBACK=true` override can enable it in
+  another environment, but it is a compatibility/testing escape hatch and must
+  not be treated as a production isolation boundary.
 - Validate the release image, not only a developer shell:
 
 ```bash
 uv run python scripts/check_deno_sandbox.py
 ```
 
-`scripts/check_wasm_sandbox.py` is a legacy alias for the same check.
+`scripts/check_wasm_sandbox.py` is a backward-compatible wrapper for the same
+Deno readiness check.
 
 Every tenant-owned sandboxed tool execution emits redacted telemetry with the
 tenant, tool name, toolkit id/version, sandbox mode, success/failure, duration,
@@ -223,14 +299,14 @@ logged.
 
 ## Adding a code-managed KB template
 
-Tenant-created KBs are DB/API owned. Use a KB template when you want a repeatable product seed, demo KB, or customer onboarding recipe:
+Tenant-created KBs are DB/API owned. Use a KB template when you want a repeatable product seed or onboarding recipe:
 
 ```yaml
 schema_version: 1
 kind: knowledge_base_template
 template_only: true
-name: Customer Website
-description: Public website content for a customer tenant.
+name: Public Documentation
+description: Public documentation content for a tenant.
 agents: [MainAgent]
 source:
   type: website
@@ -240,7 +316,7 @@ source:
     max_pages: 20
     delay_seconds: 1.0
 defaults:
-  group: Customer
+  group: Knowledge Bases
   icon: web-crawl
   chunking:
     strategy: html
@@ -254,7 +330,397 @@ defaults:
 
 ## Customer / external extension
 
-A tenant or external package ships its own content without editing framework source. Put content at any filesystem path with the same shape:
+A customer application composes AgentFlow from explicitly configured
+`AgentFlowExtension` descriptors. One descriptor owns both the code registration
+callback and the additive content root, so a deployment cannot accidentally load
+only half of an extension.
+
+There is no package scanning or entry-point discovery. An installed package does
+nothing unless its module is named in `AGENTFLOW_EXTENSION_MODULES`. Each module
+must export exactly one `extension` descriptor with a stable lowercase kebab-case
+id, semantic version, and supported extension API version. Duplicate ids fail
+startup.
+
+### Code module
+
+Use one small composition module in the customer-owned package:
+
+```python
+from pathlib import Path
+
+from fastapi import APIRouter
+
+from framework.agents.agent_factory import AgentFactory
+from framework.extensions import (
+    AgentFlowExtension,
+    ExtensionApiRouterMount,
+    ExtensionMigrationSet,
+    IntegrationField,
+    IntegrationManifest,
+    IntegrationProbeBinding,
+    ProbeResult,
+    RequestUserProfile,
+    register_agent_artifact_defaults,
+    register_agent_relationship_defaults,
+    register_agent_tool_defaults,
+    register_extension_api_router,
+    register_extension_readiness_check,
+    register_extension_scheduled_job,
+    register_extension_shutdown_hook,
+    register_new_agent_skill_defaults,
+    register_new_agent_tool_recommendations,
+    register_integration_manifest,
+    register_integration_manifest_bindings,
+    register_integration_probe,
+    register_request_user_profile_provider,
+    register_shared_integration_provider,
+    register_workflow_event_provider,
+)
+from framework.plugins import register_runtime_auth_provider
+
+api_router = APIRouter(prefix="/customer", tags=["customer"])
+
+
+@api_router.get("/accounts/{account_id}")
+async def get_customer_account(account_id: str) -> dict[str, str]:
+    ...
+
+
+async def probe_customer_system(credentials: dict[str, str]) -> ProbeResult:
+    ...
+
+
+async def refresh_customer_accounts(tenant_id: str, config: dict[str, object]) -> dict[str, object]:
+    ...
+
+
+async def close_customer_connections() -> None:
+    ...
+
+
+async def load_request_user_profile() -> RequestUserProfile | None:
+    profile = await customer_current_user()
+    if profile is None:
+        return None
+    return RequestUserProfile(
+        title=profile.title,
+        department=profile.department,
+        is_manager=profile.is_manager,
+    )
+
+
+def require_configuration() -> None:
+    if not customer_configuration_is_available():
+        raise RuntimeError("Customer system configuration is unavailable")
+
+
+def register() -> None:
+    from customer_agentflow.agents import CustomerAgent
+    from customer_agentflow.auth import CustomerRuntimeAuthProvider
+    from customer_agentflow.workflow_events import CustomerWorkflowEventProvider
+    from customer_agentflow import tools as _tools  # imports @tool definitions
+
+    AgentFactory.register_implementation("CustomerAgent", CustomerAgent)
+    register_runtime_auth_provider("customer", CustomerRuntimeAuthProvider())
+    register_workflow_event_provider(CustomerWorkflowEventProvider())
+    register_agent_tool_defaults("CustomerAgent", {"customer_lookup"})
+    register_agent_relationship_defaults("CustomerAgent", {"DefaultSubAgent"})
+    register_new_agent_tool_recommendations(["customer_lookup"])
+    register_agent_artifact_defaults("CustomerAgent", {"warehouse_query_result"})
+    register_new_agent_skill_defaults(["customer-playbook"])
+    register_extension_api_router(
+        "customer.api",
+        api_router,
+        mount=ExtensionApiRouterMount.API_V1,
+    )
+    register_request_user_profile_provider(load_request_user_profile)
+    register_integration_probe("customer_system", probe_customer_system)
+    register_integration_manifest(
+        IntegrationManifest(
+            provider_id="customer_system",
+            display_name="Customer system",
+            category="records",
+            description="Customer-owned record system.",
+            auth_scheme="api_key",
+            fields=(
+                IntegrationField(
+                    field_id="api_key",
+                    key_id="customer_system_api_key",
+                    display_name="API key",
+                    env_vars=("CUSTOMER_SYSTEM_API_KEY",),
+                    description="API key for the customer system.",
+                ),
+            ),
+            docs_url="https://customer.example/docs",
+            probe=IntegrationProbeBinding(probe_id="customer_system"),
+            capabilities=("records",),
+        )
+    )
+    register_extension_readiness_check("customer_system.configuration", require_configuration)
+    register_extension_scheduled_job(
+        "customer_account_refresh",
+        schedule="0 6 * * *",
+        timezone="UTC",
+        handler=refresh_customer_accounts,
+    )
+    register_extension_shutdown_hook("customer_system.connections", close_customer_connections)
+
+
+extension = AgentFlowExtension(
+    id="customer-agentflow",
+    version="1.0.0",
+    register=register,
+    content_root=Path(__file__).resolve().parent / "content",
+    migrations=ExtensionMigrationSet(
+        versions_root=Path(__file__).resolve().parent / "migrations" / "versions",
+    ),
+)
+```
+
+Configure the exact module path:
+
+```bash
+export AGENTFLOW_EXTENSION_MODULES=customer_agentflow.extension
+```
+
+The descriptor is a composition boundary, not a second framework. Tools still
+use `@tool`; agents use `AgentFactory.register_implementation`; auth, scope, and
+tenant providers use `framework.plugins`; integration manifests and probes use
+their existing registries. The callback imports/registers those code capabilities
+explicitly. The content root supplies prompts, artifacts, skills, knowledge
+bases, mentions, and entity resolvers through the same discovery code as core.
+
+Registration callbacks are a fail-stop startup boundary. Perform fallible
+configuration validation before importing modules or mutating registries. If a
+callback raises, AgentFlow rejects startup even when loose content discovery is
+enabled; arbitrary decorator/import side effects are not transactionally rolled
+back, so the failed process must terminate and restart after the problem is fixed.
+
+Supported extension capabilities are:
+
+| Capability | Registration path |
+|---|---|
+| Agents and sub-agents | decorators plus `AgentFactory.register_implementation` in `register()` |
+| Tools | `@tool` modules imported by `register()` |
+| Admin/runtime auth, scope directory/resolution, tenant mapping | provider helpers in `framework.plugins` |
+| Integration catalog and health probes | manifest/probe helpers in `framework.extensions` |
+| Bindings for an existing core integration | `register_integration_manifest_bindings(...)` in `framework.extensions` |
+| Workflow event catalog and external goal waits | `register_workflow_event_provider(...)` in `register()` |
+| Shared integration actions and grants | `register_shared_integration_provider(...)` in `register()` |
+| Native integration provisioning | `register_native_integration_provisioner(...)` in `framework.extensions` |
+| Shared client singleton ownership | `register_extension_client(...)` in `framework.extensions` |
+| Default agent-tool and agent-relationship assignments, new-agent tool/skill selections, and readiness | contribution helpers in `framework.extensions` |
+| Trusted HTTP endpoints | `register_extension_api_router(...)` with an explicit `API_V1` or `FIXED_PATH` mount |
+| Scheduled jobs | `register_extension_scheduled_job(...)` with an exact cron, timezone, and async handler |
+| Bounded process cleanup | `register_extension_shutdown_hook(...)` with a stable id and async callback |
+| Installation platform-model policy | `register_extension_platform_model_policy(...)` with code-owned specs and exact platform replacements |
+| UI streaming tags | `register_extension_streaming_tags(...)` with each extension-owned tag declared as buffered or unbuffered |
+| Request user-profile enrichment | `register_request_user_profile_provider` in `framework.extensions` |
+| Deterministic eval fixture packs | `register_eval_fixture_set(EvalFixtureSetContribution(...))` in `register()` |
+| Prompt blocks, artifacts, skills, KBs, mentions, entity resolvers | descriptor `content_root` |
+| Extension-owned tenant schema | descriptor `migrations=ExtensionMigrationSet(versions_root=...)` |
+
+### Platform model policy
+
+An installation whose platform credentials require provider-specific routing IDs
+can contribute those exact specs and replace only the platform catalog/default
+selection. The replaced core IDs remain registered, so tenants using their own
+provider credentials can still select them explicitly:
+
+```python
+from framework.extensions import register_extension_platform_model_policy
+from framework.llm.model_registry import ModelSpec
+
+PROFILE_ID = "bedrock/us.vendor.model-profile"
+
+register_extension_platform_model_policy(
+    "customer-bedrock",
+    model_specs={
+        PROFILE_ID: ModelSpec(
+            name="Vendor model profile",
+            context_window=200_000,
+            provider="bedrock",
+            supports_tools=True,
+            released_at="2026-01-01",
+        )
+    },
+    platform_model_replacements={
+        "bedrock/vendor.direct-model-id": PROFILE_ID,
+    },
+)
+```
+
+Both sides of every replacement must be registered code-owned model IDs. Model
+IDs and replacement sources have one extension owner; duplicate ownership fails
+startup. Use this seam only for installation-level platform credentials. Do not
+remove direct IDs from the generic registry or use it to constrain tenant BYO
+credentials.
+
+### Extension eval fixture packs
+
+Extensions can package named deterministic fixture worlds without adding their
+identifiers to the internal eval endpoint or local dashboard runner. Register
+the pack from the extension's explicit callback:
+
+```python
+from pathlib import Path
+
+from framework.extensions import (
+    EvalFixtureDataset,
+    EvalFixtureSetContribution,
+    register_eval_fixture_set,
+)
+
+PACKAGE_ROOT = Path(__file__).resolve().parent
+
+
+def register() -> None:
+    register_eval_fixture_set(
+        EvalFixtureSetContribution(
+            name="customer",
+            fixture_root=PACKAGE_ROOT / "eval_fixtures" / "customer",
+            datasets=(
+                EvalFixtureDataset(
+                    id="customer_smoke",
+                    scenario_file=PACKAGE_ROOT / "eval_datasets" / "customer_smoke.json",
+                ),
+            ),
+        )
+    )
+```
+
+`fixture_root` is an absolute packaged directory containing `world.v1.json`.
+Dataset ids are optional aliases used by the local runner; a scenario file is
+optional when the dashboard remains the scenario source. Fixture-set names and
+dataset ids are globally unique, and duplicates fail deterministically.
+
+Customer-specific packs may additionally provide typed hooks for fixture-key
+resolution, reference clock/prompt guidance, live-versus-fixture tool policy,
+and provider-neutral external-operation dispatch. Hooks run in the eval process
+only, must be deterministic and bounded, and must not perform remote I/O. The
+external-operation hook returns `None` when it does not own an operation. Keep
+the descriptor module side-effect-free: migration discovery imports descriptors
+but never invokes `register()`, so it cannot install fixture packs or execute
+their hooks.
+
+Fixture-backed tool calls fail closed when a world does not define the requested
+tool; they never fall through to the concrete implementation. This matters for
+conversation tools: `read_conversation` reads an authorized production
+conversation by ID, while fixture worlds may return synthetic IDs from
+`search_past_conversations`. Do not classify `read_conversation` as an
+always-live fixture tool. A fixture pack that needs deterministic drill-down
+must add an explicit `read_conversation` interaction with synthetic content;
+otherwise the unknown-tool error is the intended contract.
+
+### Extension database migrations
+
+An extension contributes only a packaged Alembic `versions/` directory. AgentFlow
+owns the migration environment, database connection, ordering, version tables,
+deployment runner, and tenant-provisioning runner; an extension cannot provide an
+`env.py` or an arbitrary migration hook. Keep the descriptor module thin and
+side-effect-free because migration tasks discover descriptors without invoking
+their runtime `register()` callbacks.
+
+Each extension is an independent, single-head lineage. Revision ids must start
+with the descriptor id converted to snake case (for example,
+`customer_agentflow_0001`). AgentFlow applies core first, then configured
+extensions sorted by descriptor id. A failure stops the plan before later
+extensions, catalog synchronization, and readiness verification. Deployment
+and new-tenant provisioning call this same plan.
+
+AgentFlow derives a private PostgreSQL schema and version table for each
+extension. Unqualified Alembic DDL is scoped into that schema. Extension
+migrations must not alter core-owned `public` DDL; a documented data transform
+may update extension-owned rows in a generic public table. Never move, edit, or
+delete historical core migrations when extracting an extension.
+
+Removing an extension stops checking and advancing its lineage but preserves
+its schema, version row, and data so reinstalling can resume safely. Deployment
+does not automatically downgrade. Rollback code must tolerate forward schema;
+irreversible data downgrades should fail explicitly and use a backup restore.
+Run migrations in strict maintenance mode because a failure can leave core or
+an earlier extension advanced while a later lineage remains pending. Readiness
+requires the exact core head and every configured extension head.
+
+Extension routers are mounted during application lifespan startup, after every
+configured extension has registered and before the server accepts requests.
+Use `ExtensionApiRouterMount.API_V1` for customer-facing endpoints; AgentFlow
+adds the `/api/v1` prefix, so the router must not include it. Use
+`ExtensionApiRouterMount.FIXED_PATH` only when an upstream machine or webhook
+contract owns the exact path. Fixed-path routers may not smuggle routes under
+`/api/v1`. Router ids and mount order are deterministic, and startup rejects
+empty/non-HTTP routers plus duplicate or parameter-name-equivalent method/path
+contracts before mounting any extension route. The OpenAPI cache is invalidated
+after mounting so extension schemas appear in the served contract.
+
+Recommended tools affect only the preselected catalog shown by new-agent
+creation UIs. They do not assign a tool or change its source/eligibility, and
+startup rejects recommendations for tools the composed runtime did not
+register.
+
+Extensions that own a client used by `@depends_on_client(...)` contribute its
+`BaseClientSingleton` through `register_extension_client(...)`. AgentFlow
+records that ownership during extension registration and applies it only after
+all built-in tool modules have loaded, so a later import cannot silently
+reclaim the client name. Re-registering the same object is idempotent; two
+extension owners for one client name fail startup deterministically.
+
+Scheduled-job contributions are deterministic code ownership, not arbitrary
+lifecycle hooks. AgentFlow validates their exact five-field cron and IANA
+timezone, rejects duplicate or built-in job types, seeds the job through normal
+tenant bootstrap, and binds the async handler during worker startup. Existing
+tenant rows remain operator-owned and are not overwritten. Removing an extension
+leaves its job rows intact but excludes them from worker claims while no handler
+is registered; reinstalling the extension resumes them.
+
+At most one extension may register a request user-profile provider. The async
+provider returns the immutable `RequestUserProfile` model or `None`; AgentFlow
+continues with empty profile enrichment when no provider is registered or when
+the provider fails.
+
+Workflow-event and shared-integration providers are also single-owner runtime
+contracts. AgentFlow core does not install implementations for either contract;
+an installation that needs these capabilities must register providers through a
+configured extension. A second extension provider remains a startup error, so
+module ordering never silently selects an owner.
+
+This is a breaking ownership change for installations that previously relied on
+the built-in GraphQL fallbacks. Such installations must deploy an extension that
+registers both providers before invoking shared-integration or external-event
+operations; otherwise the runtime raises the corresponding explicit
+provider-unavailable error. Syncly installations satisfy this requirement through
+`syncly-agentflow` version 0.2.0 or later.
+
+A managed key-pair integration can also own its provisioning behavior. Register
+its `IntegrationManifest` first, then register exactly one
+`NativeIntegrationProvisioner` under the same exact integration id. The
+provisioner implements only `get_state(tenant_id)`, `install(tenant_id)`, and
+`test_connection(tenant_id)` and returns the corresponding typed result models
+exported by `framework.extensions`. Duplicate ownership fails registration;
+calling a known native manifest without a provisioner produces an explicit
+not-found error. Provisioners do not receive application lifecycle or arbitrary
+router hooks.
+
+At startup, AgentFlow registers built-in agents, validates all configured
+descriptors, calls each extension's registration callback once, validates the
+combined agent and provider registries, discovers tools and content, validates
+combined default assignments, tool recommendations, and integration probes,
+and then runs the existing tenant convergence. Lifespan startup mounts the
+already-validated extension routers before serving. Duplicate agent, tool,
+provider, integration, probe, router, or readiness identifiers fail startup.
+Readiness checks must be synchronous, side-effect-free configuration checks;
+failures are redacted before they reach startup diagnostics.
+
+Only one workflow-event provider may be registered, and a second provider fails
+startup deterministically. The provider owns three remote operations: fetch the
+event catalog, arm an external event wait, and cancel that wait. Timer- and
+date-backed goal waits do not require a provider; attempts to list or arm
+external event waits fail explicitly when no provider is configured. Syncly
+supplies these implementations through its configured extension.
+
+### External content
+
+Put customer content under the descriptor's `content_root` with this shape:
 
 ```
 my_app/content/
@@ -268,19 +734,26 @@ my_app/content/
   skills/
     my_playbook/SKILL.md
   knowledge_bases/
-    customer_website/KB.yaml
+    public_documentation/KB.yaml
+  mentions/
+    MENTIONS.py
   entity_resolvers/
     my_system.py
 ```
 
-Set the env vars:
+Only the installation baseline has a separate path setting:
 
 ```bash
 export AGENTFLOW_BASE_CONTENT_PATHS=/abs/path/to/defaults/content
-export AGENTFLOW_EXTENSION_CONTENT_PATHS=/abs/path/to/extensions/content
 ```
 
-(Both are comma-separated for multiple roots.) Base content loads before AgentFlow's generic built-ins for named content, so it can replace prompts, artifacts, skills, and KB templates by using the same folder name. Extension content loads after the effective base and can add content; duplicate extension names produce a WARN log and the extension entry is skipped. Entity resolver modules are imported for `@entity_resolver(...)` side effects from either `entity_resolvers/` or `context/resolvers/`; duplicate resolver systems remain invalid.
+Base content loads before AgentFlow's generic built-ins for named content, so it
+can replace prompts, artifacts, skills, and KB templates by using the same folder
+name. Descriptor-owned extension content loads after the effective base and can
+add content; duplicate extension names produce a WARN log and the later entry is
+skipped. Entity resolver modules are imported for `@entity_resolver(...)` side
+effects from either `entity_resolvers/` or `context/resolvers/`; duplicate
+resolver systems remain invalid.
 
 ---
 
@@ -306,4 +779,4 @@ Startup emits a one-line summary log:
 [startup] Content discovered — prompts: 21 (14 static, 7 dynamic), artifacts: 11, skills: 8, KB templates: 6. Validation: OK.
 ```
 
-Any `agent=[...]` target that doesn't match a registered agent surfaces as a `[validation]` WARN with a did-you-mean suggestion. Invalid `AGENTFLOW_EXTENSION_CONTENT_PATHS` entries and empty extension content roots are reported through the same startup validation summary; strict discovery mode turns these warnings into startup failures. Invalid configured `AGENTFLOW_BASE_CONTENT_PATHS` entries fail fast because base content defines the installation baseline.
+Any `agent=[...]` target that doesn't match a registered agent surfaces as a `[validation]` WARN with a did-you-mean suggestion. Invalid descriptor content roots fail extension loading before discovery. Invalid configured `AGENTFLOW_BASE_CONTENT_PATHS` entries fail fast because base content defines the installation baseline.

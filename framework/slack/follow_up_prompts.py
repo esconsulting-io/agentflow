@@ -5,12 +5,13 @@ import json
 import re
 from typing import Any, Literal, TypedDict
 
-from config.settings import DEFAULT_AGENT_LLM_MODEL
 from framework.database.base import AGENT_TEXT_PART_TYPE
+from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import LLMUsageContext
 from framework.services import ServiceRegistry
 from framework.services.conversation_service import ConversationService
+from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.slack.events import SlackTurn
 
 logger = get_logger()
@@ -136,6 +137,13 @@ async def generate_slack_follow_up_prompts(
     if not sanitized_messages:
         return []
 
+    resolved = await get_tenant_llm_service().resolve_helper_model(
+        tenant_id,
+        AgentFlowLLMHelper.FOLLOW_UP_SUGGESTIONS,
+    )
+    if resolved is None:
+        return []
+
     try:
         llm_service = ServiceRegistry.get("llm_service")
         response = await llm_service.create_chat_completion(
@@ -143,14 +151,14 @@ async def generate_slack_follow_up_prompts(
                 {"role": "system", "content": FOLLOW_UP_PROMPT},
                 {"role": "user", "content": json.dumps(sanitized_messages)},
             ],
-            model=DEFAULT_AGENT_LLM_MODEL,
+            model=resolved.model,
             temperature=_FOLLOW_UP_TEMPERATURE,
             stream=False,
             response_format={"type": "json_object"},
             max_tokens=_FOLLOW_UP_MAX_TOKENS,
             tenant_id=tenant_id,
-            model_use_case="raw_llm",
             context=LLMUsageContext(agent_id=agent_id, conversation_id=conversation_id),
+            _resolved_model=resolved,
         )
         raw_content = _extract_chat_completion_content(response)
         suggestions = parse_follow_up_suggestions(raw_content)

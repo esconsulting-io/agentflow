@@ -1,249 +1,221 @@
-#!/usr/bin/env python3
-"""
-PostgreSQL Full-Text Search Integration Tests
+"""Deterministic PostgreSQL full-text-search integration coverage.
 
-These tests validate that PostgreSQL FTS-based keyword search works correctly
-after migrating from the in-memory BM25 implementation.
-
-Tests cover:
-- Basic keyword search functionality
-- Case-insensitive search
-- Stemming (e.g., "run" matches "running")
-- Multi-word queries
-- Hybrid search (semantic + keyword)
-- Score normalization and ranking
+The previous suite initialized empty knowledge bases and treated empty result
+sets as success or availability skips. These tests seed exact rows, exercise
+real PostgreSQL FTS, and assert the behavior the adapter promises.
 """
 
-from dotenv import load_dotenv
+import math
+import os
+import uuid
+
 import pytest
 
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.search_models import SearchParams
+from framework.knowledge.base import Document
+from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 
-load_dotenv()
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.knowledge,
+    pytest.mark.database,
+    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
+]
 
-# Mark all tests in this module
-pytestmark = [pytest.mark.integration, pytest.mark.knowledge]
+_EMBEDDING_DIM = 16
+
+
+def _unit_vector(seed: int) -> list[float]:
+    vector = [math.sin(seed * 12.9898 + index * 78.233) for index in range(_EMBEDDING_DIM)]
+    norm = math.sqrt(sum(value * value for value in vector)) or 1.0
+    return [value / norm for value in vector]
+
+
+async def _fresh_database() -> PGVectorDB:
+    database_url = os.environ["DATABASE_URL"].replace("postgresql+asyncpg://", "postgresql://")
+    database = PGVectorDB(
+        dsn=database_url,
+        table_name=f"test_fts_{uuid.uuid4().hex[:12]}",
+        kb_id=str(uuid.uuid4()),
+        embedding_dim=_EMBEDDING_DIM,
+    )
+    await database._bootstrap()
+    return database
+
+
+async def _seed_documents(database: PGVectorDB, documents: list[Document]) -> None:
+    await database.add_document_chunks(
+        document_id=str(uuid.uuid4()),
+        chunks=documents,
+        embeddings=[_unit_vector(index + 1) for index in range(len(documents))],
+        file_hash=uuid.uuid4().hex,
+        source_file=f"{uuid.uuid4().hex}.txt",
+        s3_key=f"knowledge_bases/{database.kb_id}/{uuid.uuid4().hex}.txt",
+    )
+
+
+async def _drop_test_table(database: PGVectorDB) -> None:
+    await database._ensure_pool()
+    async with database._pool.acquire() as connection:
+        await connection.execute(f"DROP TABLE IF EXISTS {database.table_name}")
 
 
 @pytest.mark.asyncio
-class TestPostgreSQLFTSSearch:
-    """Integration tests for PostgreSQL FTS keyword search."""
+async def test_keyword_search_is_case_insensitive_and_uses_english_stemming() -> None:
+    database = await _fresh_database()
+    matching_content = "The operations team is running the quarterly onboarding workshop."
 
-    async def test_keyword_search_basic(self):
-        """Test basic keyword search returns results."""
-
-        # Create a simple in-memory knowledge base for testing
-        kb = KnowledgeBase(
-            name="Test KB",
-            description="Test knowledge base for FTS search",
-            vector_db_type="pgvector",
+    try:
+        await _seed_documents(
+            database,
+            [
+                Document(
+                    id=str(uuid.uuid4()),
+                    content=matching_content,
+                    metadata={"document_uuid": str(uuid.uuid4()), "chunk_index": 0},
+                ),
+                Document(
+                    id=str(uuid.uuid4()),
+                    content="The finance team published its annual budget.",
+                    metadata={"document_uuid": str(uuid.uuid4()), "chunk_index": 1},
+                ),
+            ],
         )
 
-        # Note: This requires database to be running and migration 016 to be applied
-        # Skip if database not available
-        try:
-            await kb.initialize()
-        except (RuntimeError, OSError, ValueError) as e:
-            pytest.skip(f"Database not available: {e}")
+        lowercase = await database._keyword_search("run", top_k=10)
+        uppercase = await database._keyword_search("RUN", top_k=10)
 
-        # Test keyword search with a simple query
-        results = await kb.search(query="test", params=SearchParams(search_type="keyword", top_k=5))
+        assert len(lowercase) == len(uppercase) == 1
+        assert lowercase[0][0].content == uppercase[0][0].content == matching_content
+        assert lowercase[0][0].id == uppercase[0][0].id
+        assert lowercase[0][0].metadata["source"] == "keyword"
+        assert lowercase[0][0].metadata["search_source"] == "keyword"
+        assert lowercase[0][0].metadata["ts_rank_score"] > 0
+        assert lowercase[0][0].metadata["fts_rank"] == pytest.approx(lowercase[0][0].metadata["ts_rank_score"])
+        assert lowercase[0][1] == pytest.approx(lowercase[0][0].metadata["ts_rank_score"])
+        assert lowercase[0][1] < 1.0
+    finally:
+        await _drop_test_table(database)
 
-        # Verify results structure
-        assert isinstance(results, list), "Search should return a list"
 
-        # Each result should be a Document object with proper metadata
-        for doc in results:
-            assert hasattr(doc, "content"), "Result should have content"
-            assert hasattr(doc, "metadata"), "Result should have metadata"
-            assert doc.metadata.get("source") == "keyword", "Source should be 'keyword'"
-            assert "ts_rank_score" in doc.metadata or "ts_rank_normalized_score" in doc.metadata, (
-                "Result should have ts_rank scores"
-            )
+@pytest.mark.asyncio
+async def test_keyword_search_applies_metadata_filters_before_limit() -> None:
+    database = await _fresh_database()
+    support_content = "Customer renewal playbook for the support organization."
 
-    async def test_keyword_search_case_insensitive(self):
-        """Test that keyword search is case-insensitive."""
-
-        kb = KnowledgeBase(
-            name="Test KB Case",
-            description="Test case insensitivity",
-            vector_db_type="pgvector",
+    try:
+        await _seed_documents(
+            database,
+            [
+                Document(
+                    id=str(uuid.uuid4()),
+                    content="Customer renewal playbook for the sales organization.",
+                    metadata={
+                        "document_uuid": str(uuid.uuid4()),
+                        "chunk_index": 0,
+                        "department": "sales",
+                    },
+                ),
+                Document(
+                    id=str(uuid.uuid4()),
+                    content=support_content,
+                    metadata={
+                        "document_uuid": str(uuid.uuid4()),
+                        "chunk_index": 1,
+                        "department": "support",
+                    },
+                ),
+            ],
         )
 
-        try:
-            await kb.initialize()
-        except (RuntimeError, OSError, ValueError):
-            pytest.skip("Database not available")
-
-        # Search with different cases should return same results
-        results_lower = await kb.search(query="onboarding", params=SearchParams(search_type="keyword", top_k=5))
-        results_upper = await kb.search(query="ONBOARDING", params=SearchParams(search_type="keyword", top_k=5))
-        results_mixed = await kb.search(query="Onboarding", params=SearchParams(search_type="keyword", top_k=5))
-
-        # All three searches should return results (assuming data exists)
-        # The number of results may vary slightly due to scoring, but they should all find matches
-        assert len(results_lower) == len(results_upper) == len(results_mixed) or (
-            len(results_lower) > 0 and len(results_upper) > 0 and len(results_mixed) > 0
-        ), "Case-insensitive search should return consistent results"
-
-    async def test_keyword_search_multi_word(self):
-        """Test multi-word keyword queries."""
-
-        kb = KnowledgeBase(
-            name="Test KB Multi",
-            description="Test multi-word queries",
-            vector_db_type="pgvector",
+        results = await database._keyword_search(
+            "customer renewal playbook",
+            top_k=1,
+            metadata_filters={"department": "support"},
         )
 
-        try:
-            await kb.initialize()
-        except (RuntimeError, OSError, ValueError):
-            pytest.skip("Database not available")
+        assert len(results) == 1
+        assert results[0][0].content == support_content
+        assert results[0][0].metadata["department"] == "support"
+    finally:
+        await _drop_test_table(database)
 
-        # Multi-word query: both words should be present (AND logic)
-        results = await kb.search(query="customer success", params=SearchParams(search_type="keyword", top_k=5))
 
-        assert isinstance(results, list), "Search should return a list"
+@pytest.mark.asyncio
+async def test_keyword_search_conjoins_logical_and_field_sibling_filters() -> None:
+    database = await _fresh_database()
+    internal_content = "Customer renewal policy for internal support teams."
 
-        # Verify results contain both words (case-insensitive)
-        for doc in results:
-            content_lower = doc.content.lower()
-            # With tsquery AND logic, both words should appear
-            # Note: This may not always be true if stemming changes the words
-            # So we check for reasonable behavior
-            assert len(content_lower) > 0, "Result should have content"
-
-    async def test_hybrid_search_combines_results(self):
-        """Test that hybrid search combines semantic and keyword results."""
-
-        kb = KnowledgeBase(
-            name="Test KB Hybrid",
-            description="Test hybrid search",
-            vector_db_type="pgvector",
+    try:
+        await _seed_documents(
+            database,
+            [
+                Document(
+                    id=str(uuid.uuid4()),
+                    content=internal_content,
+                    metadata={
+                        "document_uuid": str(uuid.uuid4()),
+                        "chunk_index": 0,
+                        "department": "support",
+                        "visibility": "internal",
+                    },
+                ),
+                Document(
+                    id=str(uuid.uuid4()),
+                    content="Customer renewal policy for public sales teams.",
+                    metadata={
+                        "document_uuid": str(uuid.uuid4()),
+                        "chunk_index": 1,
+                        "department": "sales",
+                        "visibility": "public",
+                    },
+                ),
+            ],
         )
 
-        try:
-            await kb.initialize()
-        except (RuntimeError, OSError, ValueError):
-            pytest.skip("Database not available")
-
-        # Hybrid search should combine both semantic and keyword
-        results = await kb.search(query="testing search", params=SearchParams(search_type="hybrid", top_k=10))
-
-        assert isinstance(results, list), "Hybrid search should return a list"
-
-        # Check if we have results from both sources
-        sources = set()
-        for doc in results:
-            source = doc.metadata.get("source", "unknown")
-            sources.add(source)
-
-        # Hybrid search should ideally have results from both semantic and keyword
-        # But this depends on the data, so we just verify the structure
-        assert len(sources) > 0, "Hybrid search should have results with source metadata"
-        assert all(s in ["semantic", "keyword", "both", "unknown"] for s in sources), (
-            f"Sources should be valid values, got: {sources}"
+        results = await database._keyword_search(
+            "customer renewal policy",
+            top_k=10,
+            metadata_filters={
+                "$or": [{"department": "support"}, {"department": "sales"}],
+                "visibility": "internal",
+            },
         )
 
-    async def test_keyword_search_empty_query(self):
-        """Test that empty query is rejected."""
+        assert [result.content for result, _score in results] == [internal_content]
+        assert results[0][0].metadata["visibility"] == "internal"
+    finally:
+        await _drop_test_table(database)
 
-        kb = KnowledgeBase(
-            name="Test KB Empty",
-            description="Test empty query handling",
-            vector_db_type="pgvector",
+
+@pytest.mark.asyncio
+async def test_keyword_search_preserves_direct_bounded_rank_and_sql_order() -> None:
+    database = await _fresh_database()
+
+    try:
+        await _seed_documents(
+            database,
+            [
+                Document(
+                    id=str(uuid.uuid4()),
+                    content="renewal renewal renewal renewal renewal policy",
+                    metadata={"document_uuid": str(uuid.uuid4()), "chunk_index": 0},
+                ),
+                Document(
+                    id=str(uuid.uuid4()),
+                    content="renewal policy",
+                    metadata={"document_uuid": str(uuid.uuid4()), "chunk_index": 1},
+                ),
+            ],
         )
 
-        try:
-            await kb.initialize()
-        except (RuntimeError, OSError, ValueError):
-            pytest.skip("Database not available")
+        results = await database._keyword_search("renewal", top_k=10)
+        scores = [score for _document, score in results]
+        raw_scores = [document.metadata["ts_rank_score"] for document, _score in results]
 
-        with pytest.raises(ValueError):
-            await kb.search(query="", params=SearchParams(search_type="keyword", top_k=5))
-
-    async def test_keyword_search_score_normalization(self):
-        """Test that ts_rank scores are properly normalized."""
-
-        kb = KnowledgeBase(
-            name="Test KB Scores",
-            description="Test score normalization",
-            vector_db_type="pgvector",
-        )
-
-        try:
-            await kb.initialize()
-        except (RuntimeError, OSError, ValueError):
-            pytest.skip("Database not available")
-
-        results = await kb.search(query="test query", params=SearchParams(search_type="keyword", top_k=10))
-
-        if not results:
-            pytest.skip("No results to test score normalization")
-
-        # Check that all normalized scores are in 0.0-1.0 range
-        for doc in results:
-            normalized_score = doc.metadata.get("ts_rank_normalized_score")
-            if normalized_score is not None:
-                assert 0.0 <= normalized_score <= 1.0, f"Normalized score should be in [0, 1], got {normalized_score}"
-
-    async def test_keyword_only_search_mode(self):
-        """Test keyword-only search mode (no semantic search)."""
-
-        kb = KnowledgeBase(
-            name="Test KB Keyword Only",
-            description="Test keyword-only mode",
-            vector_db_type="pgvector",
-        )
-
-        try:
-            await kb.initialize()
-        except (RuntimeError, OSError, ValueError):
-            pytest.skip("Database not available")
-
-        # Keyword-only search
-        results = await kb.search(query="test", params=SearchParams(search_type="keyword", top_k=5))
-
-        assert isinstance(results, list), "Keyword search should return a list"
-
-        # All results should be from keyword search
-        for doc in results:
-            source = doc.metadata.get("source", "unknown")
-            assert source == "keyword", f"Keyword-only search should return keyword results, got {source}"
-
-    async def test_keyword_search_with_metadata_filters(self):
-        """Test keyword search with metadata filters."""
-
-        kb = KnowledgeBase(
-            name="Test KB Filters",
-            description="Test metadata filtering",
-            vector_db_type="pgvector",
-        )
-
-        try:
-            await kb.initialize()
-        except (RuntimeError, OSError, ValueError):
-            pytest.skip("Database not available")
-
-        # Search with metadata filters
-        results = await kb.search(
-            query="test",
-            params=SearchParams(
-                search_type="keyword",
-                limit=5,
-                metadata_filters={"source_file": "test.txt"},  # Example filter
-            ),
-        )
-
-        assert isinstance(results, list), "Filtered search should return a list"
-
-        # If results exist, they should respect the filter
-        for doc in results:
-            doc.metadata.get("source_file")
-            # Filter may not match any documents, so we just verify structure
-            assert isinstance(doc.metadata, dict), "Metadata should be a dict"
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v", "-s"])
+        assert len(results) == 2
+        assert 0 < scores[1] < scores[0] < 1.0
+        assert raw_scores[0] > raw_scores[1] > 0
+        assert scores == pytest.approx(raw_scores)
+        assert [document.metadata["fts_rank"] for document, _score in results] == pytest.approx(scores)
+    finally:
+        await _drop_test_table(database)

@@ -1,14 +1,21 @@
-from fastapi import HTTPException
+import io
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+from fastapi import HTTPException, UploadFile
 from pydantic import ValidationError
 import pytest
 
+from app.endpoints.knowledge_bases import update as update_module
 from app.endpoints.knowledge_bases.documents import _remove_deleted_document_source_path
 from app.endpoints.knowledge_bases.update import (
     UpdateKnowledgeBaseFilesJsonRequest,
     _parse_remove_filenames_form,
+    _require_successful_content_update,
     _resolve_remove_targets,
     _validate_kb_update_file_paths,
 )
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -84,6 +91,153 @@ def test_update_kb_files_json_request_rejects_repaired_or_mismatched_shapes():
     for payload in invalid_payloads:
         with pytest.raises(ValidationError):
             UpdateKnowledgeBaseFilesJsonRequest.model_validate(payload)
+
+
+def test_append_content_result_must_report_success() -> None:
+    _require_successful_content_update({"status": "added"}, path="new.txt")
+    _require_successful_content_update({"status": "skipped"}, path="existing.txt")
+
+    with pytest.raises(HTTPException) as exc:
+        _require_successful_content_update(
+            {"status": "error", "message": "No chunks extracted from file"},
+            path="empty.txt",
+        )
+
+    assert exc.value.status_code == 422
+    assert exc.value.detail == "Failed to append 'empty.txt': No chunks extracted from file"
+
+
+class _FailingAppendKB:
+    name = "kb-a"
+    vector_db_type = "pgvector"
+
+    def __init__(self) -> None:
+        self.source_paths: list[str] = []
+        self.updated_at = None
+        self.add_content = AsyncMock(return_value={"status": "error", "message": "No chunks extracted from file"})
+        self.get_stats = AsyncMock(return_value={"total_chunks": 0})
+
+
+class _FailingReplaceKB(_FailingAppendKB):
+    def __init__(self) -> None:
+        super().__init__()
+        self.replace_files = AsyncMock(side_effect=RuntimeError("replacement indexing failed"))
+
+
+def _principal():
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|test"),
+        email="test@example.com",
+        tenant_name="test",
+    )
+
+
+@pytest.mark.asyncio
+async def test_multipart_append_endpoint_rejects_failed_content_update(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    # Exercise the real upload staging helper so this test proves the failed
+    # request does not leave its newly written file behind.
+    monkeypatch.chdir(tmp_path)
+    kb = _FailingAppendKB()
+    monkeypatch.setattr(update_module, "get_authorized_kb_from_database", AsyncMock(return_value=kb))
+
+    with pytest.raises(HTTPException) as exc:
+        await update_module.update_kb_files(
+            id="kb-a",
+            action="append",
+            files=[
+                UploadFile(file=io.BytesIO(b"too short"), filename="empty.txt"),
+                UploadFile(file=io.BytesIO(b"never processed"), filename="pending.txt"),
+            ],
+            remove_filenames=None,
+            current_user=_principal(),
+        )
+
+    assert exc.value.status_code == 422
+    assert exc.value.detail == "Failed to append 'empty.txt': No chunks extracted from file"
+    saved_path = kb.add_content.await_args.kwargs["path"]
+    assert Path(saved_path).is_relative_to(tmp_path / "uploads" / "knowledge_bases" / "kb-a")
+    assert list((tmp_path / "uploads" / "knowledge_bases" / "kb-a").iterdir()) == []
+    kb.get_stats.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_save_uploaded_files_confines_untrusted_filename_to_kb_directory(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    from framework.utils import file_utils
+
+    paths = await file_utils.save_uploaded_files(
+        [UploadFile(file=io.BytesIO(b"staged content"), filename="../../../../escaped.txt")],
+        "kb-a",
+    )
+
+    kb_directory = (tmp_path / "uploads" / "knowledge_bases" / "kb-a").resolve()
+    saved_path = Path(paths[0]).resolve()
+    assert saved_path.is_relative_to(kb_directory)
+    assert saved_path.name.endswith("_escaped.txt")
+    assert saved_path.read_bytes() == b"staged content"
+    assert not (tmp_path / "escaped.txt").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("prefix", "suffix"), [("../escape_", ".txt"), ("kb_", "/escape.txt")])
+async def test_save_temp_file_rejects_path_components(prefix: str, suffix: str) -> None:
+    from framework.utils.file_utils import save_temp_file
+
+    with pytest.raises(ValueError, match="must be a single path segment"):
+        await save_temp_file(b"content", prefix=prefix, suffix=suffix)
+
+
+@pytest.mark.asyncio
+async def test_multipart_replace_cleans_request_staging_after_indexing_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    kb = _FailingReplaceKB()
+    monkeypatch.setattr(update_module, "get_authorized_kb_from_database", AsyncMock(return_value=kb))
+
+    with pytest.raises(RuntimeError, match="replacement indexing failed"):
+        await update_module.update_kb_files(
+            id="kb-a",
+            action="replace",
+            files=[UploadFile(file=io.BytesIO(b"replacement"), filename="replacement.txt")],
+            remove_filenames=None,
+            current_user=_principal(),
+        )
+
+    assert list((tmp_path / "uploads" / "knowledge_bases" / "kb-a").iterdir()) == []
+    kb.get_stats.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_json_append_endpoint_rejects_failed_content_update(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    kb = _FailingAppendKB()
+    relative_path = "uploads/knowledge_bases/kb-a/empty.txt"
+    expected_path = str((tmp_path / relative_path).resolve())
+    monkeypatch.setattr(update_module, "get_authorized_kb_from_database", AsyncMock(return_value=kb))
+
+    with pytest.raises(HTTPException) as exc:
+        await update_module.update_kb_files_json(
+            request=UpdateKnowledgeBaseFilesJsonRequest(action="append", file_paths=[relative_path]),
+            id="kb-a",
+            current_user=_principal(),
+        )
+
+    assert exc.value.status_code == 422
+    assert exc.value.detail == "Failed to append 'empty.txt': No chunks extracted from file"
+    kb.add_content.assert_awaited_once_with(path=expected_path, skip_if_exists=True)
+    kb.get_stats.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -230,6 +384,7 @@ async def test_resolve_remove_targets_round_trip_actually_removes_doc(monkeypatc
     kb._vector_db = vector_db
     kb.source_paths = ["/uploads/keep.pdf", "/uploads/drop.pdf"]
     kb._source = None
+    kb._source_loaded = False
     kb._db_backed = False  # round-trip test focuses on resolver+vector path; persist is exercised separately.
 
     async def _fake_build_or_load(*, force_rebuild: bool = False) -> set[str]:  # noqa: ARG001

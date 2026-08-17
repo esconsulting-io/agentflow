@@ -90,7 +90,7 @@ def test_fully_hidden_interim_wake_seed_produces_no_timeline_row():
     assert all(m.get("id") != "msg_childmsg_sub_agent_sub_call_1_3" for m in messages)
 
 
-def test_completion_followup_seed_keeps_its_event_chip():
+def test_completion_follow_up_seed_keeps_its_event_chip():
     """The completion follow-up seed does NOT set fully_hidden, so its chip is
     preserved — finding F must not regress completion-follow-up behavior."""
     parts = [
@@ -102,8 +102,9 @@ def test_completion_followup_seed_keeps_its_event_chip():
             content="The background task completed ...",
             extra_metadata={
                 "ui_hidden": True,
-                "trigger_type": "background_followup",
+                "trigger_type": "background_follow_up",
                 "trigger_display": "Background task completed",
+                "trigger_link": {"url": "https://example.com/source", "label": "Open source"},
             },
         ),
         _part(
@@ -121,3 +122,10 @@ def test_completion_followup_seed_keeps_its_event_chip():
     event_rows = [m for m in messages if m.get("role") == "event"]
     assert len(event_rows) == 1
     assert event_rows[0]["content"] == "Background task completed"
+    assert event_rows[0]["metadata"] == {
+        "ui_hidden": True,
+        "trigger_type": "background_follow_up",
+        "trigger_link": {"url": "https://example.com/source", "label": "Open source"},
+    }
+    assistant = next(message for message in messages if message.get("role") == "assistant")
+    assert "request_user_part_id" not in assistant

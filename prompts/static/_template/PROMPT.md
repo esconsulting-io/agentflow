@@ -8,10 +8,15 @@
 # The folder name is the block's canonical identifier. Prefix it with a
 # number (like `15-my_block`) to pin its render order — stripped from the
 # name but used as `order` automatically.
-agents: [MainAgent]            # YAML list of agent names; omit for "all agents"
+#
+# Omit `agents`/`roles` for all-agent blocks. `roles: [sub_agent]` /
+# `roles: [agent]` matches the agent's class kind (@agent vs @sub_agent) and
+# is valid only for static blocks; use `agents: [MainAgent]` when a block is
+# intentionally scoped to exact agent names.
 category: context              # core | capabilities | context
 description: One-line summary for the /capabilities endpoint and inspect CLI
 ---
 Replace this body with the prompt content. Plain markdown; no placeholder
-substitution. Use XML tags (`<my_block>…</my_block>`) when the content is
-meant to be consumed by the LLM as structured context rather than prose.
+substitution. Prefer short `**Bold Section:**` labels for instruction blocks.
+Use XML tags (`<my_block>…</my_block>`) only when the content is meant to be
+consumed by the LLM as structured context rather than prose.

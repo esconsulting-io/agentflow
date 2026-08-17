@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import argparse
+import json
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import httpx
@@ -145,6 +147,8 @@ async def test_replay_turn_uses_internal_eval_endpoint_for_m2m_mode():
     assert client.last_stream["method"] == "POST"
     assert client.last_stream["url"] == "https://agent.next.syncly-dev.net/internal/evals/agent-123/chat"
     assert client.last_stream["json"]["stream"] is True
+    assert client.last_stream["json"]["client_timezone"] == "UTC"
+    assert client.last_stream["json"]["debug"] is True
     assert client.last_stream["headers"]["Authorization"] == "Bearer m2m-token"
     assert client.last_stream["headers"][run_module.SNC_TENANT_HEADER] == "syncly"
     assert client.last_stream["headers"][run_module.SNC_USERID_HEADER] == "auth0|runner"
@@ -158,6 +162,275 @@ async def test_replay_turn_uses_internal_eval_endpoint_for_m2m_mode():
     assert result.sub_agent_calls == ["RecordsAgent"]
     assert result.task_calls == ["agent.reflect"]
     assert result.tool_calls == ["RecordsAgent", "search_records", "agent.reflect"]
+
+
+@pytest.mark.asyncio
+async def test_replay_turn_preserves_duplicate_tool_calls(tmp_path: Path):
+    client = _RecordingStreamClient(
+        [
+            [
+                'data: {"type":"start","parent_call_id":"root","content":{"name":"create_task","role":"tool"}}',
+                'data: {"type":"start","parent_call_id":"root","content":{"name":"create_task","role":"tool"}}',
+                'data: {"type":"end","content":{"result":"done"}}',
+            ]
+        ]
+    )
+
+    result = await run_module._replay_turn(
+        client=client,
+        base_url="https://agent.example",
+        auth_context=run_module.AuthContext(mode="user"),
+        agent_id="agent-1",
+        agent_name="MainAgent",
+        root_agent_name="MainAgent",
+        conversation_id=None,
+        user_message="create two tasks",
+        eval_id="scenario",
+        turn_index=0,
+        run_index=0,
+        tag="test",
+        model=None,
+        temperature=None,
+    )
+
+    assert result.direct_tool_calls == ["create_task", "create_task"]
+    assert result.tool_calls == ["create_task", "create_task"]
+
+    run_log_path = tmp_path / "run.log"
+    run_module._append_run_log(str(run_log_path), result)
+    run_log_text = run_log_path.read_text(encoding="utf-8")
+    assert "tools_called: create_task, create_task\n" in run_log_text
+    assert "direct_tool_calls: create_task, create_task\n" in run_log_text
+
+
+@pytest.mark.asyncio
+async def test_replay_turn_sends_configurable_client_timezone():
+    client = _FakeClient()
+    ctx = run_module.AuthContext(mode="user", endpoint_prefix="/api/v1/agent", headers={})
+
+    await run_module._replay_turn(
+        client=client,
+        base_url="https://agent.example",
+        auth_context=ctx,
+        agent_id="agent-123",
+        agent_name="MainAgent",
+        root_agent_name="MainAgent",
+        conversation_id=None,
+        user_message="hello",
+        eval_id="eval-1",
+        turn_index=0,
+        run_index=0,
+        tag="scheduled",
+        model=None,
+        temperature=None,
+        client_timezone="America/New_York",
+    )
+
+    assert client.last_stream is not None
+    assert client.last_stream["json"]["client_timezone"] == "America/New_York"
+
+
+class _EventStreamResponse(_FakeStreamResponse):
+    def __init__(self, lines: list[str]) -> None:
+        self.status_code = 200
+        self._lines = lines
+
+
+class _RecordingStreamClient:
+    def __init__(self, responses: list[list[str]]) -> None:
+        self.responses = responses
+        self.streams: list[dict] = []
+
+    def stream(self, method: str, url: str, json: dict, headers: dict, timeout):  # noqa: A002
+        self.streams.append({"method": method, "url": url, "json": json, "headers": headers, "timeout": timeout})
+        return _EventStreamResponse(self.responses[len(self.streams) - 1])
+
+
+@pytest.mark.asyncio
+async def test_replay_turn_captures_full_event_stream_and_server_conversation_id(tmp_path: Path):
+    nested_payload = {"phase": "llm_request", "details": {"prompt": "x" * 20_000}}
+    raw_events = [
+        {
+            "type": "stream_accepted",
+            "content": {"conversation_id": "server-conv", "message_id": "server-message"},
+        },
+        {
+            "type": "start",
+            "call_id": "child",
+            "parent_call_id": "root",
+            "content": {
+                "name": "tool",
+                "role": "tool",
+                "conversation_id": "unrelated-tool-conversation",
+            },
+        },
+        {"type": "trace", "call_id": "child", "parent_call_id": "root", "content": nested_payload},
+        {"type": "end", "call_id": "child", "parent_call_id": "root", "content": {"result": "nested"}},
+        {"type": "error", "call_id": "child", "parent_call_id": "root", "content": {"error_message": "nested error"}},
+        {
+            "type": "end",
+            "call_id": "root",
+            "content": {
+                "result": "complete",
+                "input_tokens": 12,
+                "output_tokens": 34,
+                "total_cost": 0.5,
+                "models_used": ["model-x"],
+            },
+        },
+    ]
+    client = _RecordingStreamClient([[f"data: {json.dumps(event)}" for event in raw_events]])
+
+    result = await run_module._replay_turn(
+        client=client,
+        base_url="https://agent.example",
+        auth_context=run_module.AuthContext(mode="user"),
+        agent_id="agent-1",
+        agent_name="MainAgent",
+        root_agent_name="MainAgent",
+        conversation_id=None,
+        user_message="hello",
+        eval_id="scenario",
+        turn_index=0,
+        run_index=0,
+        tag="test",
+        model=None,
+        temperature=None,
+    )
+
+    assert "conversation_id" not in client.streams[0]["json"]
+    assert client.streams[0]["json"]["debug"] is True
+    assert result.conversation_id == "server-conv"
+    assert result.message_id.startswith("eval_msg_")
+    assert result.events == raw_events
+    assert result.model == "model-x"
+    assert result.tokens_in == 12
+    assert result.tokens_out == 34
+    assert result.error is None
+
+    trace_path = tmp_path / "trace.jsonl"
+    run_module._append_trace_jsonl(str(trace_path), result)
+    persisted = json.loads(trace_path.read_text(encoding="utf-8"))
+    assert persisted["user_input"] == "hello"
+    assert persisted["final_response"] == "complete"
+    assert persisted["events"] == raw_events
+    assert persisted["events"][2]["content"]["details"]["prompt"] == "x" * 20_000
+
+
+@pytest.mark.asyncio
+async def test_replay_turn_continues_with_server_created_conversation():
+    first_events = [
+        'data: {"type":"start","call_id":"root","content":{"conversation_id":"created-conv"}}',
+        'data: {"type":"end","content":{"result":"first"}}',
+    ]
+    second_events = ['data: {"type":"end","content":{"result":"second"}}']
+    client = _RecordingStreamClient([first_events, second_events])
+    kwargs = {
+        "client": client,
+        "base_url": "https://agent.example",
+        "auth_context": run_module.AuthContext(mode="user"),
+        "agent_id": "agent-1",
+        "agent_name": "MainAgent",
+        "root_agent_name": "MainAgent",
+        "eval_id": "scenario",
+        "run_index": 0,
+        "tag": "test",
+        "model": None,
+        "temperature": None,
+    }
+
+    first = await run_module._replay_turn(
+        **kwargs,
+        conversation_id=None,
+        user_message="first",
+        turn_index=0,
+    )
+    second = await run_module._replay_turn(
+        **kwargs,
+        conversation_id=first.conversation_id,
+        user_message="second",
+        turn_index=1,
+    )
+
+    assert "conversation_id" not in client.streams[0]["json"]
+    assert client.streams[1]["json"]["conversation_id"] == "created-conv"
+    assert second.conversation_id == "created-conv"
+
+
+@pytest.mark.asyncio
+async def test_replay_turn_preserves_root_error_as_turn_failure():
+    client = _RecordingStreamClient(
+        [
+            [
+                'data: {"type":"stream_accepted","content":{"conversation_id":"created-conv"}}',
+                'data: {"type":"error","content":{"error_message":"root failed"}}',
+            ]
+        ]
+    )
+
+    result = await run_module._replay_turn(
+        client=client,
+        base_url="https://agent.example",
+        auth_context=run_module.AuthContext(mode="user"),
+        agent_id="agent-1",
+        agent_name="MainAgent",
+        root_agent_name="MainAgent",
+        conversation_id=None,
+        user_message="hello",
+        eval_id="scenario",
+        turn_index=0,
+        run_index=0,
+        tag="test",
+        model=None,
+        temperature=None,
+    )
+
+    assert result.error == "root failed"
+    assert result.status == "crash"
+
+
+def test_fixture_set_header_uses_protected_internal_eval_chat():
+    m2m = run_module.AuthContext(
+        mode="m2m",
+        endpoint_prefix="/internal/evals",
+        headers={"Authorization": "Bearer token"},
+    )
+    fixture_context = run_module._with_fixture_set(m2m, "demo")
+    assert fixture_context.headers[run_module.EVAL_FIXTURE_SET_HEADER] == "demo"
+
+    local_dev = run_module.AuthContext(
+        mode="none",
+        endpoint_prefix="/api/v1/agent",
+        headers={},
+    )
+    with pytest.raises(ValueError, match="--allow-unauthenticated-fixtures"):
+        run_module._with_fixture_set(local_dev, "demo")
+
+    local_fixture_context = run_module._with_fixture_set(local_dev, "demo", allow_unauthenticated=True)
+    assert local_fixture_context.mode == "none"
+    assert local_fixture_context.endpoint_prefix == "/internal/evals"
+    assert local_fixture_context.headers == {run_module.EVAL_FIXTURE_SET_HEADER: "demo"}
+
+    user = run_module.AuthContext(
+        mode="user",
+        endpoint_prefix="/api/v1/agent",
+        headers={"Authorization": "Bearer user"},
+    )
+    with pytest.raises(ValueError, match="requires scoped M2M auth"):
+        run_module._with_fixture_set(user, "demo")
+
+
+def test_agent_lookup_uses_rewritten_local_fixture_endpoint():
+    context = run_module.AuthContext(
+        mode="none",
+        endpoint_prefix="/internal/evals",
+        headers={run_module.EVAL_FIXTURE_SET_HEADER: "demo"},
+    )
+
+    endpoint, headers = run_module._headers_for_agent_lookup(context)
+
+    assert endpoint == "/internal/evals/agents"
+    assert headers == {run_module.EVAL_FIXTURE_SET_HEADER: "demo"}
 
 
 class _BrokenStreamResponse(_FakeStreamResponse):
@@ -239,6 +512,23 @@ async def test_list_available_agents_uses_internal_endpoint_for_m2m():
     assert [a.name for a in agents] == ["MainAgent", "RecordsAgent"]
     assert client.last_get is not None
     assert client.last_get["url"] == "https://agent.next.syncly-dev.net/internal/evals/agents"
+
+
+@pytest.mark.asyncio
+async def test_list_available_agents_uses_internal_endpoint_for_local_fixture_mode():
+    client = _FakeListAgentsClient()
+    auth_ctx = run_module.AuthContext(
+        mode="none",
+        endpoint_prefix="/internal/evals",
+        headers={run_module.EVAL_FIXTURE_SET_HEADER: "demo"},
+    )
+
+    agents = await run_module._list_available_agents(client, "http://localhost:8002", auth_ctx)
+
+    assert [a.id for a in agents] == ["a-main", "a-records"]
+    assert client.last_get is not None
+    assert client.last_get["url"] == "http://localhost:8002/internal/evals/agents"
+    assert client.last_get["headers"] == {run_module.EVAL_FIXTURE_SET_HEADER: "demo"}
 
 
 @pytest.mark.asyncio

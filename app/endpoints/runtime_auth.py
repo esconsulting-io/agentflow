@@ -12,15 +12,23 @@ from fastapi.encoders import jsonable_encoder
 import jwt
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.endpoints.principal_guards import (
+    AGENT_IDENTITY_WRITE_SCOPE,
+    BRANDING_WRITE_SCOPE,
+    MACHINE_TENANT_ADMIN_SCOPE,
+    scope_values_include_scope,
+)
 from app.middleware.auth0_middleware import (
     RUNTIME_SESSION_TOKEN_USE,
-    Auth0User,
+    AuthenticatedPrincipal,
     _runtime_session_audiences,
     _runtime_session_issuers,
     _runtime_session_secret,
 )
 import config.settings as config_settings
 from framework.database.connection import validate_tenant_name
+from framework.execution.scoped_runtime import validate_runtime_effective_config
+from framework.identity.principal import PrincipalRef
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import AuthPrincipal, ScopePath, ScopeRef, TenantMapping
 from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
@@ -72,7 +80,7 @@ async def get_scoped_config_effective_service() -> ScopedConfigEffectiveService:
     return ScopedConfigEffectiveService()
 
 
-def runtime_scoped_context_from_principal(principal: Auth0User) -> dict[str, Any]:
+def runtime_scoped_context_from_principal(principal: AuthenticatedPrincipal) -> dict[str, Any]:
     """Return runtime scope/config metadata from an authenticated principal."""
     if isinstance(principal.runtime_context, dict) and principal.runtime_context:
         return dict(principal.runtime_context)
@@ -135,6 +143,7 @@ def _principal_payload(principal: AuthPrincipal) -> dict[str, Any]:
     return jsonable_encoder(
         {
             "provider": principal.provider,
+            "issuer": principal.issuer,
             "subject": principal.subject,
             "principalType": principal.principal_type,
             "tenantName": principal.tenant_name,
@@ -190,13 +199,32 @@ def _tenant_mapping_payload(mapping: TenantMapping | None) -> dict[str, Any] | N
 def _effective_config_payload(effective_config: EffectiveScopedConfig | None) -> dict[str, Any] | None:
     if effective_config is None:
         return None
+    try:
+        validated_config = validate_runtime_effective_config(effective_config.config)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Runtime effective config violates the settings contract.",
+        ) from exc
+    has_resource_binding_policy = bool(effective_config.resource_bindings)
     return jsonable_encoder(
         {
             "provider": effective_config.provider,
             "path": [_scope_ref_payload(ref) for ref in effective_config.path],
-            "config": effective_config.config,
+            "config": validated_config,
             "sources": [asdict(source) for source in effective_config.sources],
             "resourceBindings": [asdict(binding) for binding in effective_config.resource_bindings],
+            "resourceBindingSources": [asdict(source) for source in effective_config.resource_binding_sources],
+            "effectiveResourceBindings": (
+                [asdict(binding) for binding in effective_config.effective_resource_bindings]
+                if has_resource_binding_policy
+                else None
+            ),
+            "governedResourceTypes": (
+                sorted({binding.resource_type for binding in effective_config.resource_bindings})
+                if has_resource_binding_policy
+                else None
+            ),
         }
     )
 
@@ -204,8 +232,11 @@ def _effective_config_payload(effective_config: EffectiveScopedConfig | None) ->
 def _capabilities(scopes: tuple[str, ...]) -> dict[str, bool]:
     scope_set = set(scopes)
     has_all = "agentflow:*" in scope_set
+    can_manage_tenant = has_all or MACHINE_TENANT_ADMIN_SCOPE in scope_set
     return {
-        "canManageTenant": has_all or "agentflow:admin" in scope_set,
+        "canManageTenant": can_manage_tenant,
+        "canManageBranding": can_manage_tenant or scope_values_include_scope(scopes, BRANDING_WRITE_SCOPE),
+        "canManageAgentIdentity": can_manage_tenant or scope_values_include_scope(scopes, AGENT_IDENTITY_WRITE_SCOPE),
         "canChat": has_all or "agentflow:agent:chat" in scope_set,
         "canUseConversations": has_all or "agentflow:conversations" in scope_set,
     }
@@ -385,13 +416,22 @@ def _issue_runtime_session(
     scope_text = _scope_string(scopes)
     account_id = scoped_context.get("accountId") if isinstance(scoped_context, dict) else None
     principal_type = _session_principal_type(principal)
+    principal_ref = PrincipalRef(
+        provider=principal.provider,
+        issuer=principal.issuer,
+        subject=principal.subject,
+        kind="service" if principal_type == "machine" else "human",
+    )
     claims = {
         "iss": _runtime_session_issuers()[0],
         "aud": _runtime_session_audiences()[0],
         "iat": now,
         "exp": expires_at,
         "sub": principal.subject,
-        "user_id": principal.user_id or principal.subject,
+        "user_id": principal_ref.user_id,
+        "principal_provider": principal_ref.provider,
+        "principal_issuer": principal_ref.issuer,
+        "principal_subject": principal_ref.subject,
         "email": principal.email,
         "name": principal.display_name,
         "tenant": tenant_name,

@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """
-Database migration script for AgentFlow deployments.
+Deploy-safe database migration script for AgentFlow deployments.
 
 This script runs Alembic migrations during deployment to ensure the database
-schema is up to date, then syncs code-defined agents/tools for that tenant.
+schema is up to date, then syncs deterministic code-defined catalog data for
+that tenant. Source-backed system KB indexing is deliberately excluded from this
+path; run scripts/reindex_system_kbs.py as a separate operational job.
 """
 
+import argparse
 import asyncio
 import logging
 import os
@@ -21,8 +24,7 @@ from dotenv import load_dotenv  # noqa: E402
 
 load_dotenv(dotenv_path=project_root / ".env")
 
-from alembic import command  # noqa: E402
-from alembic.config import Config  # noqa: E402
+from framework.extensions.migrations import run_migration_plan  # noqa: E402
 
 # Configure logging
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
@@ -47,8 +49,8 @@ def _database_url_or_fail(stage: str) -> str | None:
     raise RuntimeError("DATABASE_URL is required")
 
 
-def run_migrations():
-    """Run database migrations using Alembic."""
+def run_migrations() -> bool:
+    """Run the core-first migration plan for the configured composition."""
     try:
         database_url = _database_url_or_fail("migrations")
         if not database_url:
@@ -61,24 +63,12 @@ def run_migrations():
 
         logger.info("Starting database migrations...")
 
-        # Get alembic.ini path
-        alembic_ini_path = project_root / "alembic.ini"
-        if not alembic_ini_path.exists():
-            logger.error(f"alembic.ini not found at {alembic_ini_path}")
-            return False
+        plan = run_migration_plan(database_url=database_url)
 
-        # Create Alembic config. migrations/env.py reads DATABASE_URL directly
-        # from the environment, so we intentionally do NOT call
-        # set_main_option("sqlalchemy.url", ...) here: configparser would treat
-        # '%' as interpolation syntax and reject URL-encoded passwords
-        # (e.g. '%21' for '!').
-        alembic_cfg = Config(str(alembic_ini_path))
-
-        # Run migrations
-        logger.info("Running Alembic upgrade head...")
-        command.upgrade(alembic_cfg, "head")
-
-        logger.info("✅ Database migrations completed successfully")
+        logger.info(
+            "✅ Database migrations completed successfully: %s",
+            ", ".join(target.target_id for target in plan.targets),
+        )
         return True
 
     except Exception as e:
@@ -87,7 +77,7 @@ def run_migrations():
 
 
 def run_code_sync() -> bool:
-    """Sync code-defined agents/tools after migrations."""
+    """Sync code-defined catalog data after migrations without external KB effects."""
     try:
         # Allow deployments to opt out.
         if os.getenv("SKIP_SEEDING") == "true" or os.getenv("SKIP_CODE_SYNC") == "true":
@@ -110,18 +100,18 @@ def run_code_sync() -> bool:
         if tenant_name:
             seed_env["TENANT"] = tenant_name
 
-        logger.info(f"Syncing code-defined agents/tools (tenant: {tenant_name})...")
+        logger.info(f"Syncing deploy-safe system catalog (tenant: {tenant_name})...")
         subprocess.check_call(
-            [sys.executable, "scripts/seed_system_agents.py"],
+            [sys.executable, "scripts/sync_system_catalog.py"],
             cwd=str(project_root),
             env=seed_env,
         )
 
-        logger.info("✅ Code sync completed successfully")
+        logger.info("✅ Deploy-safe system catalog sync completed successfully")
         return True
 
     except Exception as e:
-        logger.error(f"❌ Post-migration code sync failed: {e}", exc_info=True)
+        logger.error(f"❌ Post-migration catalog sync failed: {e}", exc_info=True)
         return False
 
 
@@ -155,7 +145,7 @@ async def verify_database():
         return False
 
 
-def main():
+def main(*, migrations_only: bool = False) -> int:
     """Main migration runner."""
     logger.info("=" * 60)
     logger.info("AgentFlow Database Migration")
@@ -166,6 +156,10 @@ def main():
     if not migration_success:
         logger.error("Migration failed, exiting with error code 1")
         return 1
+
+    if migrations_only:
+        logger.info("Migration-only mode completed successfully")
+        return 0
 
     sync_success = run_code_sync()
     if not sync_success:
@@ -188,5 +182,12 @@ def main():
 
 
 if __name__ == "__main__":
-    exit_code = main()
+    parser = argparse.ArgumentParser(description="Migrate one AgentFlow tenant database")
+    parser.add_argument(
+        "--migrations-only",
+        action="store_true",
+        help="upgrade all configured lineages without catalog sync or readiness verification",
+    )
+    args = parser.parse_args()
+    exit_code = main(migrations_only=args.migrations_only)
     sys.exit(exit_code)

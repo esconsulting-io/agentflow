@@ -33,23 +33,14 @@ from collections.abc import Callable
 import functools
 import inspect
 import re
-import types
 from typing import (
     Any,
     Generic,
     Optional,
+    ParamSpec,
     TypeVar,
-    Union,
-    get_args,
-    get_origin,
-    get_type_hints,
     overload,
 )
-
-try:
-    from typing import ParamSpec
-except ImportError:
-    from typing_extensions import ParamSpec
 
 import docstring_parser
 
@@ -65,7 +56,12 @@ from framework.tools.integration_dependencies import (
     ToolIntegrationDependencyInput,
     normalize_tool_integration_dependencies,
 )
-from framework.tools.tool import TOOL_RUNTIME_VISIBILITY_ALWAYS, Tool, ToolRuntimeVisibility
+from framework.tools.tool import (
+    TOOL_RUNTIME_VISIBILITY_ALWAYS,
+    Tool,
+    ToolResultCacheMode,
+    ToolRuntimeVisibility,
+)
 
 logger = get_logger()
 
@@ -79,52 +75,9 @@ ClientDependenciesInput = str | list[str] | tuple[str, ...] | set[str] | None
 # === Enhanced Helper Functions ===
 
 
-def _map_return_annotation_to_openai_type(annotation: Any) -> str | None:
-    """
-    Map a Python return annotation to an OpenAI-friendly JSON Schema base type string.
-    Returns None if the annotation is missing or cannot be determined.
-    """
-    try:
-        if annotation in (inspect.Signature.empty, None):
-            return None
-
-        type_map = {
-            str: "string",
-            int: "integer",
-            float: "number",
-            bool: "boolean",
-            list: "array",
-            dict: "object",
-        }
-
-        if annotation in type_map:
-            return type_map[annotation]
-
-        origin = get_origin(annotation)
-        args = get_args(annotation)
-
-        # Handle Optional/Union for both typing.Union and PEP-604 (X | None) spellings
-        if origin is Union or origin is types.UnionType:
-            non_none = [a for a in args if a is not type(None)]  # noqa: E721
-            if len(non_none) == 1:
-                return _map_return_annotation_to_openai_type(non_none[0])
-            # Fallback for complex unions
-            return "string"
-
-        # Common containers
-        if origin in (list, tuple, set):
-            return "array"
-        if origin is dict:
-            return "object"
-
-        # Classes and custom types
-        if hasattr(annotation, "__name__"):
-            return annotation.__name__
-
-        # Fallback to string form
-        return str(annotation)
-    except (ValueError, TypeError, RuntimeError):
-        return None
+def _raw_docstring_description(docstring: str, func_name: str) -> str:
+    first_line = docstring.split("\n", 1)[0].strip()
+    return first_line or f"Tool: {func_name}"
 
 
 def extract_param_descriptions(docstring: str) -> dict[str, str]:
@@ -144,14 +97,9 @@ def extract_param_descriptions(docstring: str) -> dict[str, str]:
         parsed = docstring_parser.parse(docstring)
 
         # Extract parameter descriptions
-        param_descriptions = {}
-        for param in parsed.params:
-            if param.arg_name and param.description:
-                param_descriptions[param.arg_name] = param.description.strip()
-            elif param.arg_name:
-                param_descriptions[param.arg_name] = f"Parameter {param.arg_name}"
-
-        return param_descriptions
+        return {
+            param.arg_name: param.description.strip() for param in parsed.params if param.arg_name and param.description
+        }
 
     except (ValueError, TypeError, RuntimeError) as e:
         logger.debug(f"Failed to parse docstring with docstring_parser: {e}")
@@ -196,7 +144,6 @@ class DecoratedToolFunction(Generic[P, R]):
         {
             "func",
             "tool_instance",
-            "target_agent",
             "retry_config",
             "_tool",
         }
@@ -206,12 +153,10 @@ class DecoratedToolFunction(Generic[P, R]):
         self,
         func: Callable[P, R],
         tool_instance: Tool,
-        target_agent: str | list[str] | None = None,
         retry_config: Any | None = None,
     ):
         self.func = func
         self.tool_instance = tool_instance
-        self.target_agent = target_agent
         self.retry_config = retry_config
 
         # `updated=()` skips the default `self.__dict__.update(func.__dict__)`
@@ -252,7 +197,6 @@ class DecoratedToolFunction(Generic[P, R]):
             return DecoratedToolFunction(
                 bound_func,
                 self.tool_instance,
-                self.target_agent,
                 self.retry_config,
             )
         return self
@@ -285,7 +229,6 @@ def tool(
     name: str | None = None,
     label: str | None = None,
     description: str | None = None,
-    agent: str | list[str] | None = None,
     tags: list[str] | None = None,
     group: str | None = None,
     icon: str | None = None,
@@ -300,11 +243,12 @@ def tool(
     require_approval: ApprovalConfigInput = False,
     client_dependencies: ClientDependenciesInput = None,
     integration_dependencies: tuple[ToolIntegrationDependencyInput, ...] | list[ToolIntegrationDependencyInput] = (),
-    source_type: str | None = None,
+    timeline_source: str | None = None,
     show_prompt_to_user: bool | None = None,
     show_in_timeline: bool | None = None,
     show_in_panel: bool | None = None,
     evictable: bool | None = None,
+    cache: ToolResultCacheMode = "never",
     progress_updates: tuple[Any, ...] | list[Any] = (),
     progress_update_interval_seconds: float = 4.0,
     randomize_progress: bool = False,
@@ -317,7 +261,6 @@ def tool(
     name: str | None = None,
     label: str | None = None,
     description: str | None = None,
-    agent: str | list[str] | None = None,
     tags: list[str] | None = None,
     group: str | None = None,
     icon: str | None = None,
@@ -332,11 +275,12 @@ def tool(
     require_approval: ApprovalConfigInput = False,
     client_dependencies: ClientDependenciesInput = None,
     integration_dependencies: tuple[ToolIntegrationDependencyInput, ...] | list[ToolIntegrationDependencyInput] = (),
-    source_type: str | None = None,
+    timeline_source: str | None = None,
     show_prompt_to_user: bool | None = None,
     show_in_timeline: bool | None = None,
     show_in_panel: bool | None = None,
     evictable: bool | None = None,
+    cache: ToolResultCacheMode = "never",
     progress_updates: tuple[Any, ...] | list[Any] = (),
     progress_update_interval_seconds: float = 4.0,
     randomize_progress: bool = False,
@@ -353,8 +297,7 @@ def tool(
         func: Function to decorate (when used without parentheses)
         name: Tool name (defaults to function name)
         label: UI-friendly display label (defaults to tool name)
-        description: Tool description (defaults to first line of docstring)
-        agent: Target agent name(s) (optional, for targeting specific agents)
+        description: Tool description (defaults to parsed docstring description)
         tags: Tags for categorization
         group: Group for organization
         icon: Icon identifier for UI display
@@ -369,12 +312,12 @@ def tool(
         require_approval: Whether tool requires user approval before execution.
         client_dependencies: Registered client singleton names this tool depends on.
         integration_dependencies: First-party provider integrations this tool can use.
-        source_type: Type of sources this tool produces for UI (e.g., "emails", "meetings", "web").
+        timeline_source: Type of sources this tool produces for UI (e.g., "emails", "meetings", "web").
             Used by the conversation timeline builder to derive sources from tool outputs.
         show_prompt_to_user: Whether user-interaction prompt events from this tool
             are promoted to users in the timeline.
         show_in_timeline: Whether this tool's container appears in the timeline.
-
+        cache: Whether result caching is disabled, size-thresholded, or unconditional.
     Returns:
         DecoratedToolFunction
 
@@ -424,66 +367,40 @@ def tool(
         func_name = name or func.__name__
         docstring = inspect.getdoc(func) or ""
 
-        # Get description from docstring first line or parameter
+        parsed_docstring = None
+
+        # Get description from explicit metadata or the docstring's parsed
+        # narrative. ``docstring_parser`` keeps Args/Returns/etc. in structured
+        # metadata and exposes the model-facing summary plus long description
+        # through ``Docstring.description``.
         if description:
             func_description = description
         elif docstring:
-            # Use docstring_parser to get clean description
             try:
-                parsed = docstring_parser.parse(docstring)
-                if parsed.short_description:
-                    func_description = parsed.short_description
-                elif parsed.long_description:
-                    func_description = parsed.long_description.split("\n")[0].strip()
-                else:
-                    func_description = docstring.split("\n")[0].strip()
+                parsed_docstring = docstring_parser.parse(docstring)
+                func_description = (parsed_docstring.description or "").strip()
+                if not func_description:
+                    func_description = (parsed_docstring.short_description or "").strip()
+                if not func_description:
+                    func_description = _raw_docstring_description(docstring, func_name)
             except (ValueError, TypeError, RuntimeError):
-                func_description = docstring.split("\n")[0].strip()
+                func_description = _raw_docstring_description(docstring, func_name)
         else:
             func_description = f"Tool: {func_name}"
-
-        # If docstring lacks an explicit returns section, append return type to description when available
-        try:
-            parsed_for_returns = docstring_parser.parse(docstring) if docstring else None
-            has_returns_in_doc = bool(getattr(parsed_for_returns, "returns", None))
-        except (ValueError, TypeError, RuntimeError):
-            # Fallback: basic substring check
-            has_returns_in_doc = "Returns:" in docstring
-
-        if not has_returns_in_doc:
-            # Determine return annotation
-            return_annotation = None
-            try:
-                hints = get_type_hints(func)
-                return_annotation = hints.get("return", inspect.signature(func).return_annotation)
-            except (ValueError, TypeError, RuntimeError):
-                try:
-                    return_annotation = inspect.signature(func).return_annotation
-                except (ValueError, TypeError, RuntimeError):
-                    return_annotation = None
-
-            return_type_str = _map_return_annotation_to_openai_type(return_annotation)
-            if return_type_str:
-                func_description = f"{func_description}\n\nReturns:\n- type: {return_type_str}"
 
         # Extract parameter descriptions from docstring
         param_descriptions = extract_param_descriptions(docstring)
 
-        # Process approval configuration. ``@tool(agent=...)`` with None means
-        # "register globally"; normalize_agents returns [] for None, which we
-        # coerce back to None so the registry knows to skip agent-scoping.
+        # Process approval configuration
         approval_config = _process_approval_config(require_approval, func_name)
         retry_kwargs = _process_retry_config(retry_config, func_name)
+        validated_tags = _validate_tool_tags(tags, tool_name=func_name)
         tool_extra_kwargs: dict[str, Any] = {"timeout": timeout} if timeout is not None else {}
         declared_client_dependencies = set_client_dependencies(func, client_dependencies or ())
         declared_integration_dependencies = normalize_tool_integration_dependencies(
             integration_dependencies,
             owner_label=f"Tool {func_name!r}",
         )
-        from framework.content_layout import normalize_agents
-
-        target_agents = normalize_agents(agent) or None
-
         # Check if tool already exists in global registry
         existing_tool = tool_registry.get_tool(func_name)
 
@@ -491,7 +408,9 @@ def tool(
             _ensure_duplicate_tool_is_idempotent(existing_tool, func, func_name)
             # Use existing shared tool instance
             tool_instance = existing_tool
+            tool_instance.strict_runtime_contract = True
             logger.debug(f"Using existing shared tool instance '{func_name}' (ID: {tool_instance.id})")
+            # Same-identity hot reload intentionally refreshes to the latest decorator contract.
             tool_instance.refresh_function_contract(
                 func=func,
                 description=func_description,
@@ -502,9 +421,9 @@ def tool(
             if approval_config is not None:
                 tool_instance.approval_config = approval_config
                 logger.debug(f"Updated approval_config for existing tool '{func_name}'")
-            if source_type is not None:
-                tool_instance.source_type = source_type
-                logger.debug(f"Updated source_type for existing tool '{func_name}'")
+            if timeline_source is not None:
+                tool_instance.timeline_source = timeline_source
+                logger.debug(f"Updated timeline_source for existing tool '{func_name}'")
             if show_prompt_to_user is not None:
                 tool_instance.show_prompt_to_user = show_prompt_to_user
             if show_in_timeline is not None:
@@ -513,6 +432,7 @@ def tool(
                 tool_instance.show_in_panel = show_in_panel
             if evictable is not None:
                 tool_instance.evictable = evictable
+            tool_instance.configure_result_cache(cache)
             if label is not None:
                 tool_instance.label = label
                 logger.debug(f"Updated label for existing tool '{func_name}'")
@@ -543,8 +463,7 @@ def tool(
                     # malformed ``progress_updates=`` must fail re-decoration just like
                     # first decoration. Attribute drift on an old instance remains harmless.
                     pass
-            # Keep global target-agent mapping in sync for re-decorated tools.
-            tool_instance = tool_registry.register_tool(tool_instance, target_agents)
+            tool_instance = tool_registry.register_tool(tool_instance)
         else:
             # Create new Tool instance and register it globally
             tool_instance = Tool(
@@ -552,7 +471,7 @@ def tool(
                 label=label,
                 description=func_description,
                 func=func,
-                tags=tags or [],
+                tags=validated_tags,
                 group=group,
                 icon=icon,
                 icon_type=icon_type,
@@ -560,11 +479,12 @@ def tool(
                 icon_variant=icon_variant,
                 param_descriptions=param_descriptions,
                 approval_config=approval_config,
-                source_type=source_type,
+                timeline_source=timeline_source,
                 show_prompt_to_user=bool(show_prompt_to_user) if show_prompt_to_user is not None else False,
                 show_in_timeline=bool(show_in_timeline) if show_in_timeline is not None else True,
                 show_in_panel=bool(show_in_panel) if show_in_panel is not None else False,
                 evictable=bool(evictable) if evictable is not None else False,
+                cache=cache,
                 client_dependencies=declared_client_dependencies,
                 integration_dependencies=declared_integration_dependencies,
                 auth=auth,
@@ -573,23 +493,20 @@ def tool(
                 progress_updates=progress_updates,
                 progress_update_interval_seconds=progress_update_interval_seconds,
                 randomize_progress=randomize_progress,
+                strict_runtime_contract=True,
                 **retry_kwargs,
                 **tool_extra_kwargs,
             )
 
             # Register with global registry
-            tool_instance = tool_registry.register_tool(tool_instance, target_agents)
+            tool_instance = tool_registry.register_tool(tool_instance)
 
-            logger.debug(
-                f"Created and registered new tool '{func_name}' "
-                f"(ID: {tool_instance.id}) for agents: {target_agents or 'all'}"
-            )
+            logger.debug(f"Created and registered new tool '{func_name}' (ID: {tool_instance.id})")
 
         # Create the enhanced decorated function with method binding support
         decorated_func = DecoratedToolFunction(
             func=func,
             tool_instance=tool_instance,
-            target_agent=agent,
             retry_config=retry_config,
         )
         if get_client_dependencies(tool_instance):
@@ -638,13 +555,28 @@ def _process_approval_config(require_approval: ApprovalConfigInput, tool_name: s
             f"got {type(require_approval).__name__}"
         )
 
-    # Create approval config with sensible defaults
-    return ApprovalConfig(
-        enabled=True,
-        timeout_seconds=300,  # 5 minutes default
-        auto_approve_after_success=0,  # No auto-approval by default
-        escalate_on_timeout=False,
-    )
+    return ApprovalConfig(enabled=True)
+
+
+def _validate_tool_tags(tags: list[str] | None, *, tool_name: str) -> list[str]:
+    if tags is None:
+        return []
+    if not isinstance(tags, list):
+        raise TypeError(f"Tool {tool_name!r} tags must be a list of strings")
+    validated: list[str] = []
+    seen: set[str] = set()
+    for index, tag in enumerate(tags):
+        if not isinstance(tag, str):
+            raise TypeError(f"Tool {tool_name!r} tags[{index}] must be a string")
+        if not tag:
+            raise ValueError(f"Tool {tool_name!r} tags[{index}] cannot be blank")
+        if tag != tag.strip():
+            raise ValueError(f"Tool {tool_name!r} tags[{index}] cannot contain leading or trailing whitespace")
+        if tag in seen:
+            raise ValueError(f"Tool {tool_name!r} tags contains duplicate value {tag!r}")
+        seen.add(tag)
+        validated.append(tag)
+    return validated
 
 
 def _process_retry_config(retry_config: Any | None, tool_name: str) -> dict[str, Any]:

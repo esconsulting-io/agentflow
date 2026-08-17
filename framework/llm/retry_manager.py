@@ -1,41 +1,25 @@
 """
 Framework-wide retry management for consistent retry behavior across components.
-Centralizes retry configuration, execution, and error handling for tools and agents.
 
-The RetryManager provides a unified approach to handling retries throughout the agent
-framework, addressing several key challenges:
-
-1. Configuration Consistency:
-   - Standardizes retry parameters across all components
-   - Provides sensible defaults while allowing component-specific overrides
-   - Integrates with BaseTool retry configuration attributes
-
-2. Execution Management:
-   - Abstracts tenacity integration away from component code
-   - Handles complex retry scenarios with different backoff strategies
-   - Provides unified tracking of retry attempts
-
-3. Error Handling:
-   - Preserves original error contexts and stack traces
-   - Simplifies debugging of retry-related issues
-
-4. Framework Integration:
-   - Used by BaseAgent.call_tool for direct tool execution
-   - Integrated with ToolExecutor for conversation-bound tool execution
-   - Compatible with sub-agent execution patterns
+``RetryManager`` centralizes tenacity configuration, execution, and retryable
+error checks for callers that own their retry boundary. Current integration
+points include ``Tool.run`` per-tool retry config, interactive LLM stream-open
+retry in ``LiteLLMService``, MCP runtime tool calls, and knowledge enrichment
+processing. Conversation tool orchestration delegates retries to the tool being
+run rather than retrying in ``ToolExecutor``.
 
 Usage:
-    # Configure retry settings
     retry_config = RetryManager.configure_retry(
-        strategy=RetryStrategy.EXPONENTIAL_BACKOFF,
-        max_retries=3
+        strategy=RetryStrategy.EXPONENTIAL,
+        max_retries=3,
     )
 
-    # Execute function with retry
     result = await RetryManager.execute_with_retry(
         my_async_function,
         retry_config,
-        arg1, arg2, keyword=value
+        arg1,
+        arg2,
+        keyword=value,
     )
 """
 
@@ -44,6 +28,15 @@ from collections.abc import Awaitable, Callable
 from typing import Any, TypeVar
 
 import httpx
+
+# LiteLLM is a required project dependency; fail fast if its typed exception
+# surface is unavailable instead of silently weakening retry classification.
+from litellm.exceptions import (
+    APIConnectionError as LiteLLMAPIConnectionError,
+    RateLimitError as LiteLLMRateLimitError,
+    ServiceUnavailableError as LiteLLMServiceUnavailableError,
+    Timeout as LiteLLMTimeout,
+)
 
 # Generic network and timeout exceptions (LiteLLM handles LLM-specific errors internally)
 from tenacity import (
@@ -83,7 +76,7 @@ class RetryManager:
         max_retries: int = 3,
         retry_delay: float = 0.5,
         backoff_factor: float = 2.0,
-        retry_on_exceptions: list[type[Exception]] = None,
+        retry_on_exceptions: list[type[Exception]] | None = None,
         max_retry_time: float | None = None,
         max_total_retry_time: float | None = None,
     ) -> dict[str, Any]:
@@ -161,32 +154,18 @@ class RetryManager:
                 retry_config["retry"] = _retry_if_retryable_exception_type(tuple(retry_on_exceptions))
             else:
                 # Default transient errors: network/timeout + LLM rate-limits
-                # Import litellm error types lazily to avoid hard dep at module level
-                _llm_retry_errors: tuple[type, ...] = ()
-                try:
-                    from litellm.exceptions import (
-                        APIConnectionError as LiteLLMAPIConnectionError,
-                        RateLimitError as LiteLLMRateLimitError,
-                        ServiceUnavailableError as LiteLLMServiceUnavailableError,
-                        Timeout as LiteLLMTimeout,
-                    )
-
-                    _llm_retry_errors = (
-                        LiteLLMRateLimitError,
-                        LiteLLMServiceUnavailableError,
-                        LiteLLMAPIConnectionError,
-                        LiteLLMTimeout,
-                    )
-                except ImportError:
-                    pass
                 default_retry_exceptions = (
+                    ToolError,
                     httpx.TimeoutException,
                     httpx.NetworkError,
                     httpx.ConnectError,
                     asyncio.TimeoutError,
                     ConnectionError,
                     IOError,
-                    *_llm_retry_errors,
+                    LiteLLMRateLimitError,
+                    LiteLLMServiceUnavailableError,
+                    LiteLLMAPIConnectionError,
+                    LiteLLMTimeout,
                 )
                 retry_config["retry"] = _retry_if_retryable_exception_type(default_retry_exceptions)
                 retry_config["retry_on_exceptions"] = default_retry_exceptions

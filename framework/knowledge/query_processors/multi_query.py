@@ -14,9 +14,9 @@ from framework.knowledge.query_processors.base import (
     QueryProcessorError,
     QueryProcessorResult,
 )
+from framework.knowledge.search_config import get_performance_constant
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
-from framework.utils.timeout_utils import get_timeout
 
 logger = get_logger()
 
@@ -111,9 +111,8 @@ class MultiQueryProcessor(BaseQueryProcessor):
                     stream=False,
                     response_format=_MULTI_QUERY_RESPONSE_FORMAT,
                     tenant_id=get_tenant_id(),
-                    model_use_case="query_processing",
                 ),
-                timeout=get_timeout("knowledge_embedding"),
+                timeout=float(get_performance_constant("query_processing_llm_timeout", 8.0)),
             )
         except Exception as e:  # noqa: BLE001 — degrade gracefully
             raise QueryProcessorError(f"Failed to generate query variants: {e}", self.processor_type, query) from e

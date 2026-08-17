@@ -64,6 +64,25 @@ message_id_var: ContextVar[str | None] = ContextVar("message_id", default=None)
 call_id_var: ContextVar[str | None] = ContextVar("call_id", default=None)
 
 
+def _ddtrace_correlation_fields() -> dict[str, str]:
+    try:
+        import ddtrace
+        from ddtrace.trace import tracer
+    except ImportError:
+        return {}
+
+    span = tracer.current_span()
+    if not span:
+        return {}
+    return {
+        "dd.trace_id": str(span.trace_id),
+        "dd.span_id": str(span.span_id),
+        "dd.service": ddtrace.config.service or "agentflow",
+        "dd.env": ddtrace.config.env or "",
+        "dd.version": ddtrace.config.version or "",
+    }
+
+
 def _redact_for_logging(value: Any, *, _depth: int = 0) -> Any:
     """Best-effort recursive redaction for values emitted to logs."""
     if isinstance(value, (bytes, bytearray)):
@@ -145,19 +164,7 @@ class EnhancedJSONFormatter(logging.Formatter):
             log_data["request_id"] = rid
 
         # DataDog log-trace correlation fields
-        try:
-            import ddtrace
-            from ddtrace.trace import tracer
-
-            span = tracer.current_span()
-            if span:
-                log_data["dd.trace_id"] = str(span.trace_id)
-                log_data["dd.span_id"] = str(span.span_id)
-                log_data["dd.service"] = ddtrace.config.service or "agentflow"
-                log_data["dd.env"] = ddtrace.config.env or ""
-                log_data["dd.version"] = ddtrace.config.version or ""
-        except ImportError:
-            pass
+        log_data.update(_ddtrace_correlation_fields())
 
         if record.exc_info:
             log_data["exception"] = _redact_for_logging(self.formatException(record.exc_info))
@@ -171,7 +178,7 @@ class EnhancedJSONFormatter(logging.Formatter):
         except (json.JSONDecodeError, KeyError, TypeError) as e:
             fallback_log = log_data.copy()
             fallback_log["logging_error"] = f"Failed to dump log record to JSON: {e}"
-            fallback_log["message"] = record.getMessage()
+            fallback_log["message"] = _redact_for_logging(record.getMessage())
             if "data" in fallback_log:
                 fallback_log["data"] = f"<data serialization failed: {type(fallback_log.get('data'))}>"
             return json.dumps(fallback_log, default=str, ensure_ascii=False)
@@ -376,9 +383,16 @@ class EnhancedLogger:
             "message_id": message_id or message_id_var.get(None),
             "call_id": call_id or call_id_var.get(None),
         }
-        extra_context = {k: v for k, v in extra_context.items() if v is not None}
+        extra_context = _redact_for_logging({k: v for k, v in extra_context.items() if v is not None})
+        safe_message = _redact_for_logging(msg)
 
-        self.logger.log(level, msg, exc_info=exc_info, extra=extra_context, stacklevel=2)
+        self.logger.log(
+            level,
+            safe_message,
+            exc_info=exc_info,
+            extra=extra_context,
+            stacklevel=2,
+        )
 
     def debug(
         self,

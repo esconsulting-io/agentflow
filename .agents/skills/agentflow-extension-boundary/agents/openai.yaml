@@ -1,0 +1,4 @@
+interface:
+  display_name: "AgentFlow Extension Boundary"
+  short_description: "Enforce core and extension ownership"
+  default_prompt: "Use $agentflow-extension-boundary to classify this AgentFlow capability, choose its correct owner, and verify the core-extension cutover."

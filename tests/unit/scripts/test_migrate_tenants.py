@@ -163,6 +163,17 @@ def test_discover_tenants_from_postgres_does_not_exclude_healthcheck_database() 
     assert tenants == ["syncly", "tenant_a"]
 
 
+def test_business_tenant_resolution_excludes_healthcheck_database() -> None:
+    tenants = migrate_tenants.resolve_business_tenants(
+        env={
+            "TENANT_NAMES": "syncly tenant_a tenant_b",
+            "DB_HEALTHCHECK_DATABASE": "syncly",
+        }
+    )
+
+    assert tenants == ["tenant_a", "tenant_b"]
+
+
 def test_discover_tenants_from_postgres_respects_explicit_exclusions() -> None:
     connector = _FakeAdminConnector(
         existing=True,

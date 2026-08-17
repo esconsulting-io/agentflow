@@ -8,25 +8,34 @@ This module contains endpoints for executing agents, tools, and sub-agents
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 import contextlib
-from dataclasses import dataclass
+import copy
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+import functools
+import time
 from typing import Any, NamedTuple, Protocol
 
-from fastapi import APIRouter, Depends, HTTPException, Path
+from fastapi import APIRouter, Depends, HTTPException, Path, Security
 from fastapi.security import HTTPAuthorizationCredentials
+from starlette.requests import Request as StarletteRequest
 
+from app.endpoints.chat_configuration_events import (
+    persist_applied_chat_configuration_changes_best_effort,
+    validate_applied_chat_configuration_changes,
+)
 from app.endpoints.chat_preparation import (
-    _GATHER_TIMEOUT_CONTEXT_BLOCKS,
-    _build_prompt_block_sources_for_agent,
+    ChatRunPreparation,
     _cancel_and_drain_tasks,
-    _load_child_sub_agents,
+    _prepare_active_goal_review_target,
     _prepare_agent_chat_run,
-    _with_timeout,
+    _PreparedActiveGoal,
     refresh_active_goal_runtime_prompt_block,
 )
 from app.endpoints.conversations import _generate_title_background
 from app.endpoints.detached_stream import (
+    _cancel_preflight_detached_stream,
     _consume_detached_chat_stream,
+    _detached_stream_error_payload,
     _DetachedSseRelay,
     _fail_preflight_detached_stream,
     _recover_duplicate_detached_stream,
@@ -39,7 +48,6 @@ from app.endpoints.principal_guards import (
 )
 from app.endpoints.request_context import (
     resolve_request_tool_context_admin as _resolve_request_tool_context_admin,
-    set_request_tool_context as _set_request_tool_context,
     set_resolved_request_tool_context as _set_resolved_request_tool_context,
 )
 from app.endpoints.shared import (
@@ -52,77 +60,93 @@ from app.endpoints.shared import (
     ERROR_CODE_DUPLICATE_IN_FLIGHT,
     ERROR_CODE_TURN_IN_FLIGHT,
     BaseAgentRequest,
+    ChatResponseVariant,
     _agent_text_response_payload,
     _existing_chat_response_payload,
     _existing_chat_stream_event,
     _persist_error_assistant_message,
-    _produced_artifacts_payload,
+    _presented_artifacts_payload,
+    _public_agent_text_response_payload,
     _resolve_agent_db_id,
+    _workflow_updated_context_from_events,
     conflict_error,
     conversation_access_policy_to_grants,
     get_agent_by_id,
     logger,
     require_conversation_agent_scope,
-    require_main_agent,
 )
-from app.endpoints.sse_event_shapes import stream_accepted_event, stream_run_started_event
-from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user, security
+from app.endpoints.sse_event_shapes import stream_accepted_event, stream_progress_event, stream_run_started_event
+from app.middleware.auth0_middleware import (
+    AuthenticatedPrincipal,
+    get_current_principal,
+    security,
+)
+from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
 
 # Third-party / framework imports
-from config.settings import (
-    MAIN_AGENT_NAME,
-)
+from framework.agents.agent_factory import AgentFactory
 from framework.agents.conversation_memory import (
     HistoryBudgetExceeded,
 )
-from framework.cancellation import is_call_active
+from framework.cancellation import cancel_call, deregister_call, is_call_active, register_call
 from framework.context.tool_context import (
     get_tenant_id,
     set_agent_id,
     set_agent_name,
     set_artifacts,
+    set_is_tenant_admin,
     set_knowledge_bases,
     set_memory_policy,
     set_personalization,
     set_skills,
     set_tool_approval_policies,
+    set_tools,
 )
 from framework.database.base import (
+    AGENT_LAB_ORIGIN_TYPE,
     CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
     ConversationData,
+    compare_variant_group,
     conversation_access_satisfies,
 )
-from framework.database.connection import get_database, set_current_tenant
+from framework.evals.context import fixture_eval_tool_catalog_scope
+from framework.exceptions import FrameworkError
 from framework.execution.request_preparation import (
     _extract_personalization,
     _load_prompt_configs,
     _load_user_settings,
 )
-from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.scoped_runtime import (
     apply_runtime_effective_resources_to_request,
     merge_runtime_effective_settings,
+    runtime_model_policy_overlay,
 )
-from framework.guardrails.prompt_guardrails import schedule_prompt_guardrails
-from framework.llm.model_registry import normalize_supported_model_id
+from framework.guardrails.prompt_guardrails import prepare_prompt_guardrails
 from framework.llm.utils import extract_provider
 from framework.memory.sleep_time import schedule_memory_creation
-from framework.models.enums import ExecutionType
+from framework.models.executable import Event, EventMetadata
+from framework.models.memory_policy import resolve_memory_policy
+from framework.observability.request_debug import request_debug_capture
 from framework.observability.tracing import tag_span
+from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.db_blocks import (
     load_db_prompt_blocks,
     registered_prompt_block_overrides,
 )
-from framework.security.redaction import redact_text
+from framework.security.redaction import redact_text, redact_value
 from framework.services import agent_chat_runtime
 from framework.services.access_control_service import require_conversation_access
 from framework.services.agent_chat_error_classifier import (
     enrich_error_info,
 )
+from framework.services.agent_lab_conversations import is_agent_lab_child_conversation
 from framework.services.conversation_service import (
+    COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR,
     ConversationService,
 )
-from framework.services.goal_checkpoint_controller import checkpoint_active_goal_after_run_best_effort
+from framework.services.goal_turn_review import review_goal_after_run_best_effort
+from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.services.tenant_llm_service import resolve_tenant_model
 from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
 from framework.utils.async_tasks import fire_and_forget
@@ -138,15 +162,16 @@ from framework.utils.kwargs_utils import (
 )
 from framework.utils.request_dedup import (
     RequestLockLease,
+    RequestLockUnavailable,
     get_request_lock_owner_token,
     try_acquire_request_lock,
 )
+from framework.utils.run_callback_registry import register_run_callback
 from framework.utils.sse import (
     DEFAULT_SSE_CONNECTION_TIMEOUT,
     SseSlotLease,
     acquire_sse_slot_or_503,
     create_sse_response,
-    release_sse_slot,
     try_acquire_sse_slot,
 )
 
@@ -155,6 +180,10 @@ router = APIRouter(
     prefix="/agent",
     tags=["agent-execution"],
 )
+
+_FOLLOW_UP_MUTEX_WAIT_STATUS_AFTER_SECONDS = 1.0
+_FOLLOW_UP_MUTEX_WAIT_STATUS_PHASE = "conversation_follow_up_wait"
+_FOLLOW_UP_MUTEX_WAIT_STATUS = "Waiting for a background update on this conversation to finish..."
 internal_router = APIRouter(
     prefix="/internal/evals",
     tags=["agent-execution"],
@@ -185,8 +214,9 @@ MANUAL_COMPRESSION_MAX_WAIT_SECONDS = 45.0
 #   first-message retry (no conversation_id yet) is still deduped on its
 #   message_id, instead of bypassing the lock and creating a second
 #   conversation + double-billing. It is further qualified with the requesting
-#   user's id (see ``_chat_request_lock_conversation_id``) so two different
-#   users in one tenant who reuse the same client message_id don't collide.
+#   user's id and target agent (see ``_chat_request_lock_conversation_id``) so
+#   two different users or agent targets in one tenant who reuse the same
+#   client message_id don't collide.
 # - ``_CONVERSATION_TURN_LOCK_MESSAGE`` slots into the message-id position to
 #   key a conversation-scoped (message-id-independent) lock that serializes
 #   turn submission on a single conversation.
@@ -196,126 +226,80 @@ _NEW_THREAD_LOCK_NAMESPACE = "__agentflow_new_thread__"
 _CONVERSATION_TURN_LOCK_MESSAGE = "__agentflow_conversation_turn__"
 
 
-def _chat_request_lock_conversation_id(requested_conversation_id: str | None, *, user_id: str) -> str:
+def _chat_request_lock_conversation_id(
+    requested_conversation_id: str | None,
+    *,
+    user_id: str,
+    agent_id: str,
+) -> str:
     """Conversation segment for the per-turn dedup lock.
 
-    Continuations key on their real conversation id — already globally
-    unique, so no extra user segment is needed (and continuation access is
-    authorized separately).
+    Continuations key on their real conversation id plus target agent. The
+    conversation id is globally unique, so no extra user segment is needed
+    (and continuation access is authorized separately).
 
     First messages have no conversation id yet, so they key on the
     new-thread namespace. The namespace is qualified with the requesting
-    user's id so two DIFFERENT users in the same tenant who happen to
-    submit the same client-supplied ``message_id`` get independent locks.
-    Without the user segment the lock key would be
-    ``{tenant}:__agentflow_new_thread__:{message_id}`` and user B's first
-    message would collide with user A's in-flight one and be rejected as a
-    duplicate — a cross-user denial, not a real retry.
+    user's id so two DIFFERENT users in the same tenant who happen to submit
+    the same client-supplied ``message_id`` get independent locks. The target
+    agent is included so an agent switch cannot reuse a lock acquired for a
+    different execution target.
     """
-    if requested_conversation_id is not None:
-        return requested_conversation_id
-    return f"{_NEW_THREAD_LOCK_NAMESPACE}:{user_id}"
+    conversation_key = requested_conversation_id or f"{_NEW_THREAD_LOCK_NAMESPACE}:{user_id}"
+    return f"{conversation_key}:agent:{agent_id}"
 
 
 async def _init_authenticated_request(
     *,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     credentials: HTTPAuthorizationCredentials | None,
     agent_id: str,
 ) -> tuple[dict[str, Any], Any]:
-    """Common request init: set tool context, load user settings + agent in parallel.
+    """Common request init: bind auth context, then load request dependencies.
 
     Returns (user_settings, agent).
     """
-    set_current_tenant(current_user.tenant_name)
-    user_settings, agent, is_tenant_admin = await asyncio.gather(
-        _load_user_settings(current_user.auth0_user_id),
-        get_agent_by_id(agent_id),
-        _resolve_request_tool_context_admin(current_user),
-    )
     _set_resolved_request_tool_context(
         current_user=current_user,
         credentials=credentials,
-        is_tenant_admin=is_tenant_admin,
+        is_tenant_admin=False,
     )
+    user_settings, agent, is_tenant_admin = await asyncio.gather(
+        _load_user_settings(current_user.user_id),
+        get_agent_by_id(agent_id),
+        _resolve_request_tool_context_admin(current_user),
+    )
+    set_is_tenant_admin(is_tenant_admin)
     return user_settings, agent
 
 
-def _apply_user_setting_defaults(
+def _apply_agent_defaults(
     request: Any,
     user_settings: dict[str, Any],
-    *,
-    include_model: bool,
-    include_reasoning_defaults: bool = True,
+    agent: Any,
 ) -> None:
-    """Apply persisted per-user chat defaults unless the request overrides them."""
-    if include_model and not request.model:
-        selected_model = user_settings.get("model", {}).get("selectedModel")
-        if selected_model is not None:
-            request.model = normalize_supported_model_id(selected_model, field_name="settings.model.selectedModel")
-
-    if include_reasoning_defaults:
-        general_settings = user_settings.get("general", {})
-        if request.reasoning_effort is None:
-            settings_effort = general_settings.get("reasoningEffort")
-            if settings_effort is not None:
-                request.reasoning_effort = settings_effort
-        if request.reasoning_summary is None:
-            settings_summary = general_settings.get("reasoningSummary")
-            if settings_summary is not None:
-                request.reasoning_summary = settings_summary
-
-
-def _apply_direct_sub_agent_setting_defaults(
-    request: Any,
-    user_settings: dict[str, Any],
-) -> None:
-    """Apply defaults for direct sub-agent chat without inheriting main-chat reasoning."""
-    _apply_user_setting_defaults(request, user_settings, include_model=False, include_reasoning_defaults=False)
-
-    if request.reasoning_effort is None:
-        sub_agent_reasoning_effort = user_settings.get("model", {}).get("subAgentReasoningEffort")
-        if sub_agent_reasoning_effort is not None:
-            request.reasoning_effort = sub_agent_reasoning_effort
-
-
-def _apply_main_agent_personalization(
-    request: Any,
-    personalization_data: dict[str, str] | None,
-) -> dict[str, str] | None:
-    """Keep prompt personalization and provider-native text verbosity aligned."""
-    request_voice = getattr(request, "voice", None)
-    request_style = getattr(request, "style", None)
-    request_verbosity = getattr(request, "verbosity", None)
-    if personalization_data is None and request_voice is None and request_style is None and request_verbosity is None:
-        return None
-
-    aligned = dict(personalization_data or {})
-    if request_voice is not None:
-        aligned["voice"] = request_voice
-    if request_style is not None:
-        aligned["style"] = request_style
-    if request_verbosity is None:
-        stored_verbosity = aligned.get("verbosity")
-        if stored_verbosity is not None:
-            request.verbosity = stored_verbosity
-    else:
-        aligned["verbosity"] = request_verbosity
-    return aligned
+    """Apply the executing agent's defaults, bounded by user privacy settings."""
+    request.memory_policy = resolve_memory_policy(
+        request.memory_policy,
+        agent.config.memory_policy,
+        memory_enabled=user_settings["capabilities"]["memoryEnabled"],
+    )
 
 
 def _build_runtime_kwargs(
     request: Any,
     *,
+    user_id: str,
     include_capability_overrides: bool = False,
     include_llm_overrides: bool = False,
 ) -> dict[str, Any]:
-    """Build execution kwargs with normalized per-endpoint overrides."""
+    """Build execution kwargs for one authenticated request."""
     kwargs = build_execution_kwargs(
         request,
         include_capabilities=False,
         include_llm_overrides=include_llm_overrides,
     )
+    kwargs["user_id"] = user_id
 
     if include_capability_overrides:
         kwargs.update(build_capability_overrides(request))
@@ -327,7 +311,6 @@ def _build_runtime_kwargs(
             kwargs["reasoning_summary"] = request.reasoning_summary
         if request.tool_choice is not None:
             kwargs["tool_choice"] = request.tool_choice
-
     for field in ("voice", "style", "verbosity"):
         value = getattr(request, field, None)
         if value is not None:
@@ -429,54 +412,98 @@ def _managed_access_grant_sources_for_request(request: Any) -> frozenset[str] | 
 
 
 class _ToolCatalogResolver(Protocol):
-    def resolve_selected_tool_names(self, selected_tools: list[str] | None) -> set[str]: ...
+    def resolve_selected_tool_names(
+        self,
+        selected_tools: list[str] | None,
+        *,
+        request_context: RuntimeContext | None = None,
+    ) -> set[str]: ...
 
 
-def _resolve_selected_tools_for_request(tool_catalog: _ToolCatalogResolver, request: BaseAgentRequest) -> set[str]:
+def _resolve_selected_tools_for_request(
+    tool_catalog: _ToolCatalogResolver,
+    request: BaseAgentRequest,
+    *,
+    request_context: RuntimeContext | None = None,
+) -> set[str]:
     """Resolve ``request.selected_tools`` to enabled tool names, raising 400 on unknowns.
 
-    A ``None``/empty selection resolves to the agent's full enabled catalog —
-    the same set ``tool_choice`` and ``tool_approval_policies`` validate
-    against.
+    ``None`` resolves to the full assigned catalog, an empty list resolves to
+    no tools, and a non-empty list resolves to the requested assigned subset.
+    Selecting ``planning`` also resolves its assigned ``update_plan`` lifecycle
+    companion. ``tool_choice`` and ``tool_approval_policies`` validate against
+    that same resolved set.
     """
     try:
-        return tool_catalog.resolve_selected_tool_names(request.selected_tools)
+        return tool_catalog.resolve_selected_tool_names(request.selected_tools, request_context=request_context)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-def _request_needs_tool_resolution(request: BaseAgentRequest) -> bool:
-    """Whether any tool-selection field requires resolving the catalog.
+def _request_needs_tool_validation(request: BaseAgentRequest) -> bool:
+    """Whether any tool-selection field requires catalog-aware validation.
 
-    When the request carries no ``selected_tools``, a non-auto ``tool_choice``,
-    or ``tool_approval_policies``, there is nothing to validate against the
-    catalog — skip the resolution entirely so an unconfigured turn never
-    touches the catalog.
+    Every request still resolves and binds its exact callable tool names before
+    prompt blocks render; this only skips the additional choice/policy checks.
     """
     return bool(
-        request.selected_tools
+        request.selected_tools is not None
         or (request.tool_choice is not None and request.tool_choice != "auto")
         or request.tool_approval_policies is not None
     )
 
 
+def _request_needs_conversation_turn_serialization(
+    request: BaseAgentRequest,
+    *,
+    is_new_conversation: bool,
+    origin_id: str | None,
+) -> bool:
+    """Whether this submit can race another writer for the resolved conversation."""
+    if request.regenerate_after_user_part_id:
+        return False
+    return not is_new_conversation or origin_id is not None
+
+
 def _resolve_and_validate_tools(
     tool_catalog: _ToolCatalogResolver,
     request: BaseAgentRequest,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
+    *,
+    request_context: RuntimeContext | None = None,
 ) -> str | dict[str, list[str]] | None:
-    """Resolve the selected-tool catalog once and run every tool-gate check.
+    """Resolve and bind the turn's tool catalog, then run every tool-gate check.
 
     Validates ``selected_tools``, ``tool_choice``, and binds
     ``tool_approval_policies`` against a single catalog resolution, returning
-    the resolved approval-policy context (or ``None``). Resolution is skipped
-    when the request configures none of those fields.
+    the resolved approval-policy context (or ``None``). The exact callable set
+    is always bound before prompt blocks render.
+    Prompt snapshots are built before ``Agent._prepare_run``, so the resolved
+    catalog is bound even when the request does not configure a tool filter.
+    Validation and approval-policy work still short-circuit when none of those
+    fields are present.
     """
-    if not _request_needs_tool_resolution(request):
+    selected_tool_names = _resolve_selected_tools_for_request(
+        tool_catalog,
+        request,
+        request_context=request_context,
+    )
+    set_tools(selected_tool_names)
+    if not _request_needs_tool_validation(request):
         return None
-    selected_tool_names = _resolve_selected_tools_for_request(tool_catalog, request)
-    _validate_tool_choice_for_request(tool_catalog, request, selected_tool_names)
-    return _bind_tool_approval_policies(tool_catalog, request, current_user, selected_tool_names)
+    _validate_tool_choice_for_request(
+        tool_catalog,
+        request,
+        selected_tool_names,
+        request_context=request_context,
+    )
+    return _bind_tool_approval_policies(
+        tool_catalog,
+        request,
+        current_user,
+        selected_tool_names,
+        request_context=request_context,
+    )
 
 
 def _tool_choice_function_name(tool_choice: str | dict[str, Any] | None) -> str | None:
@@ -493,6 +520,8 @@ def _validate_tool_choice_for_request(
     tool_catalog: _ToolCatalogResolver,
     request: BaseAgentRequest,
     available_tool_names: set[str],
+    *,
+    request_context: RuntimeContext | None = None,
 ) -> None:
     if request.tool_choice is None or request.tool_choice == "auto":
         return
@@ -505,7 +534,10 @@ def _validate_tool_choice_for_request(
     if function_name is None:
         raise HTTPException(status_code=422, detail="tool_choice function choice is malformed")
     try:
-        resolved_tool_names = tool_catalog.resolve_selected_tool_names([function_name])
+        resolved_tool_names = tool_catalog.resolve_selected_tool_names(
+            [function_name],
+            request_context=request_context,
+        )
     except ValueError:
         resolved_tool_names = set()
     if not resolved_tool_names:
@@ -518,13 +550,17 @@ def _validate_tool_choice_for_request(
 
 
 def _resolve_policy_tool_names(
-    tool_catalog: _ToolCatalogResolver, tool_names: list[str], *, field_name: str
+    tool_catalog: _ToolCatalogResolver,
+    tool_names: list[str],
+    *,
+    field_name: str,
+    request_context: RuntimeContext | None = None,
 ) -> set[str]:
     resolved: set[str] = set()
     unresolved: list[str] = []
     for tool_name in tool_names:
         try:
-            names = tool_catalog.resolve_selected_tool_names([tool_name])
+            names = tool_catalog.resolve_selected_tool_names([tool_name], request_context=request_context)
         except ValueError:
             names = set()
         if not names:
@@ -538,8 +574,10 @@ def _resolve_policy_tool_names(
 def _bind_tool_approval_policies(
     tool_catalog: _ToolCatalogResolver,
     request: BaseAgentRequest,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     selected_tool_names: set[str],
+    *,
+    request_context: RuntimeContext | None = None,
 ) -> str | dict[str, list[str]] | None:
     policy = request.tool_approval_policies
     if policy is None:
@@ -557,11 +595,13 @@ def _bind_tool_approval_policies(
         tool_catalog,
         policy.always.tool_names if policy.always else [],
         field_name="tool_approval_policies.always.tool_names",
+        request_context=request_context,
     )
     never_require_approval = _resolve_policy_tool_names(
         tool_catalog,
         policy.never.tool_names if policy.never else [],
         field_name="tool_approval_policies.never.tool_names",
+        request_context=request_context,
     )
     conflict = always_require_approval & never_require_approval
     if conflict:
@@ -585,14 +625,25 @@ def _bind_tool_approval_policies(
     return resolved_policy
 
 
-def _conversation_needs_auto_title(conversation: Any) -> bool:
-    title = getattr(conversation, "title", None)
+def _conversation_needs_auto_title(conversation: ConversationData) -> bool:
+    title = conversation.title
     if title is None:
         return True
-    if not isinstance(title, str):
-        return False
     normalized = title.strip()
     return not normalized or normalized == _DEFAULT_CONVERSATION_TITLE
+
+
+def _schedule_auto_title_if_needed(
+    prepared_run: ChatRunPreparation,
+    *,
+    conversation: ConversationData,
+) -> None:
+    if not prepared_run.should_auto_title or not _conversation_needs_auto_title(conversation):
+        return
+    fire_and_forget(
+        _generate_title_background(conversation.id, prepared_run.capability_query),
+        description="generate conversation title",
+    )
 
 
 class ConversationResolveResult(NamedTuple):
@@ -600,10 +651,118 @@ class ConversationResolveResult(NamedTuple):
     conversation: ConversationData
 
 
+def _conversation_allows_root_agent_switch(
+    conversation: ConversationData,
+    *,
+    allow_root_agent_switch: bool,
+) -> bool:
+    """Allow switching for the public chat surface and legacy user-chat rows.
+
+    Older user-chat conversations predate ``origin_type`` and therefore have
+    ``None`` here. Explicit non-user origins remain pinned to their stored
+    agent through the normal scope check.
+    """
+    origin_type = getattr(conversation, "origin_type", None)
+    return allow_root_agent_switch and origin_type in (None, "user_chat")
+
+
+async def _require_existing_origin_conversation_access(
+    conversation: ConversationData,
+    *,
+    current_user: AuthenticatedPrincipal,
+    agent_id: str,
+    allow_root_agent_switch: bool = False,
+) -> None:
+    await require_conversation_access(
+        conversation.id,
+        current_user.user_id,
+        required_access_level="editor",
+    )
+    if not _conversation_allows_root_agent_switch(
+        conversation,
+        allow_root_agent_switch=allow_root_agent_switch,
+    ):
+        require_conversation_agent_scope(conversation, agent_id)
+
+
+async def _sync_existing_origin_conversation(
+    conversation: ConversationData,
+    *,
+    access_grants: list[dict[str, Any]] | None,
+    context_refs: list[dict[str, Any]] | None,
+    managed_access_grant_sources: frozenset[str] | None,
+) -> None:
+    if managed_access_grant_sources:
+        await ConversationService.sync_managed_access_grants(
+            conversation_id=conversation.id,
+            access_grants=access_grants,
+            managed_sources=managed_access_grant_sources,
+        )
+    if context_refs is not None:
+        await ConversationService.sync_context_refs(
+            conversation_id=conversation.id,
+            context_refs=context_refs,
+        )
+
+
+async def _resolve_origin_conversation_before_sync(
+    *,
+    current_user: AuthenticatedPrincipal,
+    agent_id: str,
+    title: str,
+    metadata: dict[str, Any] | None,
+    origin_type: str,
+    origin_id: str,
+    origin_metadata: dict[str, Any] | None,
+    access_grants: list[dict[str, Any]] | None,
+    context_refs: list[dict[str, Any]] | None,
+    allow_root_agent_switch: bool = False,
+    before_origin_create: Callable[[], Awaitable[None]] | None = None,
+) -> ConversationResolveResult:
+    """Resolve an origin row without mutating an existing conversation before staged sync."""
+    if origin_type == AGENT_LAB_ORIGIN_TYPE:
+        raise HTTPException(status_code=400, detail="Agent Lab conversations must be created through Agent Lab")
+    existing = await ConversationService.find_conversation_by_origin(
+        owner_user_id=current_user.user_id,
+        origin_type=origin_type,
+        origin_id=origin_id,
+    )
+    if existing is not None:
+        await _require_existing_origin_conversation_access(
+            existing,
+            current_user=current_user,
+            agent_id=agent_id,
+            allow_root_agent_switch=allow_root_agent_switch,
+        )
+        return ConversationResolveResult(was_created=False, conversation=existing)
+
+    if before_origin_create is not None:
+        await before_origin_create()
+    conversation, was_created = await ConversationService.get_or_create_conversation_by_origin(
+        owner_user_id=current_user.user_id,
+        origin_type=origin_type,
+        origin_id=origin_id,
+        title=title,
+        agent_id=agent_id,
+        metadata=metadata,
+        origin_metadata=origin_metadata,
+        access_grants=access_grants,
+        context_refs=context_refs,
+    )
+    if not was_created:
+        await _require_existing_origin_conversation_access(
+            conversation,
+            current_user=current_user,
+            agent_id=agent_id,
+            allow_root_agent_switch=allow_root_agent_switch,
+        )
+    return ConversationResolveResult(was_created=was_created, conversation=conversation)
+
+
 async def _resolve_or_create_conversation(
     *,
     requested_conversation_id: str | None,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     agent_id: str,
     title: str = "New Conversation",
     metadata: dict[str, Any] | None = None,
@@ -613,6 +772,7 @@ async def _resolve_or_create_conversation(
     access_grants: list[dict[str, Any]] | None = None,
     context_refs: list[dict[str, Any]] | None = None,
     managed_access_grant_sources: frozenset[str] | None = None,
+    allow_root_agent_switch: bool = False,
 ) -> ConversationResolveResult:
     """Resolve a conversation handle for a request, creating it when absent.
 
@@ -621,19 +781,33 @@ async def _resolve_or_create_conversation(
     if requested_conversation_id is not None:
         existing = await ConversationService.get_conversation(
             requested_conversation_id,
-            user_id=current_user.auth0_user_id,
+            user_id=current_user.user_id,
         )
         if existing is None or not conversation_access_satisfies(existing.access_level, "editor"):
             raise HTTPException(
                 status_code=404,
                 detail=f"Conversation {requested_conversation_id} not found.",
             )
-        require_conversation_agent_scope(existing, agent_id)
+        if not _conversation_allows_root_agent_switch(
+            existing,
+            allow_root_agent_switch=allow_root_agent_switch,
+        ):
+            require_conversation_agent_scope(existing, agent_id)
+        requested_agent_lab_origin = origin_type == AGENT_LAB_ORIGIN_TYPE
+        existing_agent_lab_origin = getattr(existing, "origin_type", None) == AGENT_LAB_ORIGIN_TYPE
+        if (requested_agent_lab_origin or existing_agent_lab_origin) and not is_agent_lab_child_conversation(existing):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Conversation {requested_conversation_id} is not an Agent Lab lane conversation.",
+            )
         return ConversationResolveResult(was_created=False, conversation=existing)
+
+    if origin_type == AGENT_LAB_ORIGIN_TYPE:
+        raise HTTPException(status_code=400, detail="Agent Lab conversations must be created through Agent Lab")
 
     if origin_id is not None:
         conv, was_created = await ConversationService.get_or_create_conversation_by_origin(
-            owner_user_id=current_user.auth0_user_id,
+            owner_user_id=current_user.user_id,
             origin_type=origin_type,
             origin_id=origin_id,
             title=title,
@@ -644,23 +818,22 @@ async def _resolve_or_create_conversation(
             context_refs=context_refs,
         )
         if not was_created:
-            await require_conversation_access(conv.id, current_user.auth0_user_id, required_access_level="editor")
-            require_conversation_agent_scope(conv, agent_id)
-            if managed_access_grant_sources:
-                await ConversationService.sync_managed_access_grants(
-                    conversation_id=conv.id,
-                    access_grants=access_grants,
-                    managed_sources=managed_access_grant_sources,
-                )
-            if context_refs is not None:
-                await ConversationService.sync_context_refs(
-                    conversation_id=conv.id,
-                    context_refs=context_refs,
-                )
+            await _require_existing_origin_conversation_access(
+                conv,
+                current_user=current_user,
+                agent_id=agent_id,
+                allow_root_agent_switch=allow_root_agent_switch,
+            )
+            await _sync_existing_origin_conversation(
+                conv,
+                access_grants=access_grants,
+                context_refs=context_refs,
+                managed_access_grant_sources=managed_access_grant_sources,
+            )
         return ConversationResolveResult(was_created=was_created, conversation=conv)
 
     conv = await ConversationService.create_conversation(
-        owner_user_id=current_user.auth0_user_id,
+        owner_user_id=current_user.user_id,
         title=title,
         agent_id=agent_id,
         metadata=metadata,
@@ -673,121 +846,31 @@ async def _resolve_or_create_conversation(
     return ConversationResolveResult(was_created=True, conversation=conv)
 
 
-def _workflow_node_key_from_origin_metadata(origin_metadata: dict[str, Any] | None) -> str | None:
-    if not isinstance(origin_metadata, dict):
-        return None
-    node_key = origin_metadata.get("node_key")
-    if not isinstance(node_key, str) or not node_key or node_key != node_key.strip():
-        return None
-    return node_key
-
-
-def _is_exact_non_empty_str(value: Any) -> bool:
-    return isinstance(value, str) and bool(value) and value == value.strip()
-
-
-def _has_optional_exact_str(handle: dict[str, Any], key: str) -> bool:
-    return key not in handle or _is_exact_non_empty_str(handle.get(key))
-
-
-def _compact_action_handle(handle: dict[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in handle.items() if value is not None}
-
-
-def _workflow_action_handle_from_payload(payload: dict[str, Any]) -> dict[str, Any] | None:
-    action_handle = payload.get("action_handle")
-    if not isinstance(action_handle, dict):
-        return None
-
-    origin = action_handle.get("origin", "agent")
-    if origin is None:
-        origin = "agent"
-    if not _is_exact_non_empty_str(origin):
-        return None
-
-    handle = _compact_action_handle({**action_handle, "origin": origin})
-    kind = handle.get("kind")
-    if not _is_exact_non_empty_str(handle.get("provider")):
-        return None
-    if kind == "email_message":
-        if not _is_exact_non_empty_str(handle.get("message_id")) or not _is_exact_non_empty_str(
-            handle.get("thread_id")
-        ):
-            return None
-        return handle
-    if kind == "slack_message":
-        if not (
-            _has_optional_exact_str(handle, "ts")
-            and _has_optional_exact_str(handle, "thread_ts")
-            and _has_optional_exact_str(handle, "scheduled_message_id")
-        ):
-            return None
-        has_message_ts = "ts" in handle
-        has_scheduled_id = "scheduled_message_id" in handle
-        if not _is_exact_non_empty_str(handle.get("conversation_id")) or not (has_message_ts or has_scheduled_id):
-            return None
-        if has_message_ts and not isinstance(handle.get("thread_ts"), str):
-            handle["thread_ts"] = handle["ts"]
-        return handle
-
-    return None
-
-
-def _workflow_action_handles_from_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    handles: list[dict[str, Any]] = []
-    seen: set[tuple[Any, ...]] = set()
-    for event in events:
-        payload = event.get("content")
-        if event.get("type") == "end" and isinstance(payload, dict):
-            payload = payload.get("result")
-        if not isinstance(payload, dict):
-            continue
-        handle = _workflow_action_handle_from_payload(payload)
-        if not handle:
-            continue
-        signature = (
-            handle.get("kind"),
-            handle.get("provider"),
-            handle.get("message_id"),
-            handle.get("thread_id"),
-            handle.get("conversation_id"),
-            handle.get("ts"),
-            handle.get("scheduled_message_id"),
-        )
-        if signature in seen:
-            continue
-        seen.add(signature)
-        handles.append(handle)
-    return handles
-
-
-def _workflow_updated_context_from_events(
+async def _switch_conversation_agent_for_turn(
+    conversation: ConversationData,
     *,
-    events: list[dict[str, Any]],
-    origin_metadata: dict[str, Any] | None,
-    assistant_payload: dict[str, Any],
-) -> dict[str, Any]:
-    node_key = _workflow_node_key_from_origin_metadata(origin_metadata)
-    if not node_key:
-        return {}
+    agent_id: str,
+    agent_name: str,
+) -> ConversationData:
+    """Persist the root agent selected for the next user-chat turn."""
+    if AgentFactory.inherits_parent_tools(agent_name):
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error_code": "agent_not_chat_root",
+                "message": f"Agent {agent_name} cannot be selected as a chat root.",
+            },
+        )
+    if getattr(conversation, "agent_id", None) == agent_id:
+        return conversation
 
-    action_handles = _workflow_action_handles_from_events(events)
-    assistant_message = assistant_payload.get("assistant_message")
-    step_output: dict[str, Any] = {}
-
-    if action_handles:
-        step_output.update(action_handles[0])
-        step_output["action"] = action_handles[0]
-        step_output["actions"] = action_handles
-    if isinstance(assistant_message, str) and assistant_message:
-        if action_handles:
-            step_output["assistant_message"] = assistant_message
-        else:
-            step_output["output"] = assistant_message
-
-    if not step_output:
-        return {}
-    return {"steps": {node_key: step_output}}
+    updated = await ConversationService.update_conversation(
+        conversation.id,
+        agent_id=agent_id,
+    )
+    if updated is None:
+        raise HTTPException(status_code=404, detail=f"Conversation {conversation.id} not found.")
+    return updated
 
 
 async def _chat_response_payload(
@@ -800,9 +883,10 @@ async def _chat_response_payload(
     error_info: dict[str, Any] | None,
     origin_metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    assistant_payload, artifacts_payload = await asyncio.gather(
-        _agent_text_response_payload(conversation_id, root_call_id),
-        _produced_artifacts_payload(conversation_id, root_call_id),
+    assistant_payload = await _agent_text_response_payload(conversation_id, root_call_id)
+    artifacts_payload = await _presented_artifacts_payload(
+        conversation_id,
+        assistant_payload.get("assistant_message"),
     )
     response = {
         "success": True,
@@ -811,13 +895,15 @@ async def _chat_response_payload(
         "message_id": message_id,
         "run_status": run_status,
         "error": error_info or None,
-        **assistant_payload,
+        **agent_chat_runtime.terminal_error_response_flags(error_info),
+        **_public_agent_text_response_payload(assistant_payload),
         **artifacts_payload,
     }
     updated_context = _workflow_updated_context_from_events(
         events=events,
         origin_metadata=origin_metadata,
         assistant_payload=assistant_payload,
+        run_status=run_status,
     )
     if updated_context:
         response["updatedContext"] = updated_context
@@ -841,7 +927,7 @@ async def _active_conversation_run(conversation_id: str) -> Any | None:
 async def _guard_conversation_turn_serialization(
     *,
     lifecycle: "_ExecutionLifecycle",
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     conversation_id: str,
     lock_ttl_sec: int,
 ) -> None:
@@ -864,8 +950,9 @@ async def _guard_conversation_turn_serialization(
     a fast-follow legitimate turn never waits it out.
 
     This guard is skipped for regenerate, which intentionally supersedes any
-    in-flight run (it cancels them before cascading), and for brand-new
-    conversations, which cannot yet have a concurrent turn.
+    in-flight run (it cancels them before cascading), and for non-origin fresh
+    conversations. Origin-keyed creators serialize because a unique-key race
+    can resolve multiple nominally new requests onto the same conversation.
     """
     acquired = await try_acquire_request_lock(
         tenant_id=current_user.tenant_name,
@@ -928,17 +1015,39 @@ async def _existing_chat_turn_response(
     existing_response: dict[str, Any],
     stream: bool,
     lock_lease: RequestLockLease | None,
+    sse_lease: SseSlotLease | None,
 ) -> Any:
-    # The turn already ran; free the dedup slot now so a fast-follow retry
-    # replays the persisted turn instead of waiting out the TTL.
-    if lock_lease is not None:
-        await lock_lease.release()
-    if stream:
-        return create_sse_response(
-            _existing_chat_stream_events(existing_response),
-            cancel_on_disconnect=False,
-        )
-    return existing_response
+    try:
+        # The turn already ran; free the dedup slot now so a fast-follow retry
+        # replays the persisted turn instead of waiting out the TTL.
+        if lock_lease is not None:
+            await lock_lease.release()
+        if stream:
+            return create_sse_response(
+                _existing_chat_stream_events(existing_response),
+                cancel_on_disconnect=False,
+                sse_lease=sse_lease,
+            )
+        return existing_response
+    except BaseException:
+        if sse_lease is not None:
+            sse_lease.release()
+        raise
+
+
+async def _existing_chat_turn_lifecycle_response(
+    *,
+    lifecycle: "_ExecutionLifecycle",
+    existing_response: dict[str, Any],
+    stream: bool,
+) -> Any:
+    """Move the lifecycle's exact SSE lease into a persisted-turn replay response."""
+    return await _existing_chat_turn_response(
+        existing_response=existing_response,
+        stream=stream,
+        lock_lease=lifecycle.lock_lease,
+        sse_lease=lifecycle.take_sse_lease(),
+    )
 
 
 def _http_exception_message(http_exc: HTTPException) -> str:
@@ -982,6 +1091,13 @@ def _error_info(exc: Exception, request_id: str | None) -> dict[str, Any]:
             status_code=413,
             request_id=request_id,
         )
+    if isinstance(exc, FrameworkError):
+        try:
+            error_info = redact_value(exc.to_error_info().model_dump())
+        except (ValueError, TypeError, RuntimeError):
+            error_info = None
+        if isinstance(error_info, dict):
+            return enrich_error_info(error_info, exc=exc, request_id=request_id)
     return enrich_error_info(
         {
             "error_type": redact_text(type(exc).__name__, max_chars=256),
@@ -1011,14 +1127,16 @@ class _ExecutionLifecycle:
 
     def hand_off(self) -> None:
         self.handed_off = True
-        if self.sse_lease is not None:
-            self.sse_lease.handed_off = True
 
-    def release_sse_slot(self) -> None:
-        if self.sse_lease is not None:
-            self.sse_lease.release_if_unhanded()
-            if self.sse_lease.released:
-                self.sse_lease = None
+    def take_sse_lease(self) -> SseSlotLease | None:
+        lease = self.sse_lease
+        self.sse_lease = None
+        return lease
+
+    def release_sse_lease(self) -> None:
+        lease = self.take_sse_lease()
+        if lease is not None:
+            lease.release()
 
     async def release_conversation_turn_lock(self) -> None:
         """Drop the conversation-turn lock once the run row exists (or on failure).
@@ -1040,15 +1158,17 @@ class _ExecutionLifecycle:
             logger.warning(f"Failed to release conversation-turn lock for {lease.conversation_id}: {exc}")
 
     async def release_lock_if_unhanded(self) -> None:
-        await self.release_conversation_turn_lock()
-        # After handoff the detached consumer / shielded task owns the lease
-        # and releases it once execution finishes — releasing here would free
-        # the dedup slot out from under the still-running turn.
-        if self.lock_lease is not None and not self.handed_off:
-            await self.lock_lease.release()
+        try:
+            await self.release_conversation_turn_lock()
+        finally:
+            # After handoff the detached consumer / shielded task owns the lease
+            # and releases it once execution finishes — releasing here would free
+            # the dedup slot out from under the still-running turn.
+            if self.lock_lease is not None and not self.handed_off:
+                await self.lock_lease.release()
 
     async def fail(self, *, status: str, error_info: dict[str, Any] | None = None) -> None:
-        self.release_sse_slot()
+        self.release_sse_lease()
         if not self.handed_off and self.run_id and not self.run_finalized:
             await agent_chat_runtime.finish_conversation_run_best_effort(
                 run_id=self.run_id,
@@ -1059,14 +1179,115 @@ class _ExecutionLifecycle:
 
 
 @dataclass(slots=True)
-class _GoalCheckpointTarget:
+class _ToolPreflightState:
+    approval_policy_context: str | dict[str, list[str]] | None = None
+    prepared_active_goal: _PreparedActiveGoal | None = None
+
+
+async def _prepare_tool_preflight(
+    conversation: ConversationData | None,
+    *,
+    state: _ToolPreflightState,
+    tool_catalog: _ToolCatalogResolver,
+    request: BaseAgentRequest,
+    current_user: AuthenticatedPrincipal,
+    surface: str,
+) -> None:
+    """Resolve tool controls against the runtime visibility for this turn."""
+    if conversation is None:
+        state.prepared_active_goal = _PreparedActiveGoal(snapshot=None, duration_ms=None)
+    else:
+        state.prepared_active_goal = await _prepare_active_goal_review_target(
+            conversation,
+            conversation_id=conversation.id,
+            surface=surface,
+        )
+    state.approval_policy_context = _resolve_and_validate_tools(
+        tool_catalog,
+        request,
+        current_user,
+        request_context=RuntimeContext(goal_mode_active=state.prepared_active_goal.snapshot is not None),
+    )
+
+
+def _tool_preflight_before_conversation_create(
+    *,
+    state: _ToolPreflightState,
+    tool_catalog: _ToolCatalogResolver,
+    request: BaseAgentRequest,
+    current_user: AuthenticatedPrincipal,
+    surface: str,
+) -> Callable[[], Awaitable[None]] | None:
+    if not _request_needs_tool_validation(request):
+        return None
+
+    async def prepare() -> None:
+        await _prepare_tool_preflight(
+            None,
+            state=state,
+            tool_catalog=tool_catalog,
+            request=request,
+            current_user=current_user,
+            surface=surface,
+        )
+
+    return prepare
+
+
+def _stage_existing_origin_sync(
+    resolve_result: ConversationResolveResult,
+    *,
+    state: _ToolPreflightState,
+) -> bool:
+    if resolve_result.was_created:
+        return False
+    # A unique-key race may replace the fresh miss with an existing,
+    # goal-bearing row. Reload exact state after replay + serialization.
+    state.prepared_active_goal = None
+    state.approval_policy_context = None
+    return True
+
+
+async def _complete_tool_preflight_and_origin_sync(
+    conversation: ConversationData,
+    *,
+    state: _ToolPreflightState,
+    tool_catalog: _ToolCatalogResolver,
+    request: BaseAgentRequest,
+    current_user: AuthenticatedPrincipal,
+    surface: str,
+    origin_sync_pending: bool,
+    access_grants: list[dict[str, Any]] | None,
+    context_refs: list[dict[str, Any]] | None,
+    managed_access_grant_sources: frozenset[str] | None,
+) -> None:
+    if state.prepared_active_goal is None and _request_needs_tool_validation(request):
+        await _prepare_tool_preflight(
+            conversation,
+            state=state,
+            tool_catalog=tool_catalog,
+            request=request,
+            current_user=current_user,
+            surface=surface,
+        )
+    if origin_sync_pending:
+        await _sync_existing_origin_conversation(
+            conversation,
+            access_grants=access_grants,
+            context_refs=context_refs,
+            managed_access_grant_sources=managed_access_grant_sources,
+        )
+
+
+@dataclass(slots=True)
+class _GoalReviewTarget:
     goal_id: str | None = None
     goal_version: int | None = None
 
 
 async def _acquire_request_lock_and_slot(
     *,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     stream: bool,
     lock_conversation_id: str | None,
     lock_message_id: str | None,
@@ -1101,9 +1322,8 @@ async def _acquire_request_lock_and_slot(
         if stream:
             lifecycle.sse_lease = await acquire_sse_slot_or_503(
                 tenant_id=current_user.tenant_name,
-                user_id=current_user.auth0_user_id,
+                user_id=current_user.user_id,
                 acquire=try_acquire_sse_slot,
-                release=release_sse_slot,
             )
     except BaseException:
         await lifecycle.release_lock_if_unhanded()
@@ -1125,38 +1345,465 @@ async def _finish_conversation_run_from_events(
     events: list[Any],
     conversation_id: str,
     user_id: str,
+    agent_id: str | None,
     run_id: str | None,
     root_call_id: str,
     active_goal_id: str | None = None,
     active_goal_version: int | None = None,
-    goal_checkpoint_target: _GoalCheckpointTarget | None = None,
+    goal_review_target: _GoalReviewTarget | None = None,
 ) -> tuple[str, dict[str, Any] | None]:
-    for event in events:
-        await agent_chat_runtime.record_conversation_run_event_markers(
-            event=event,
-            conversation_id=conversation_id,
-            user_id=user_id,
-            run_id=run_id,
-        )
     final_status, error_info = agent_chat_runtime.derive_run_status_from_events(events, root_call_id=root_call_id)
     await agent_chat_runtime.finish_conversation_run_best_effort(
         run_id=run_id,
         status=final_status,
         error_info=error_info,
     )
-    checkpoint_goal_id = goal_checkpoint_target.goal_id if goal_checkpoint_target is not None else active_goal_id
-    checkpoint_goal_version = (
-        goal_checkpoint_target.goal_version if goal_checkpoint_target is not None else active_goal_version
-    )
-    await checkpoint_active_goal_after_run_best_effort(
+    review_goal_id = goal_review_target.goal_id if goal_review_target is not None else active_goal_id
+    review_goal_version = goal_review_target.goal_version if goal_review_target is not None else active_goal_version
+    await review_goal_after_run_best_effort(
         conversation_id=conversation_id,
         root_call_id=root_call_id,
         status=final_status,
-        goal_id=checkpoint_goal_id,
-        expected_goal_version=checkpoint_goal_version,
+        goal_id=review_goal_id,
+        expected_goal_version=review_goal_version,
         user_id=user_id,
+        agent_id=agent_id,
     )
     return final_status, error_info
+
+
+def _compare_variant_root_call_id(turn_root_call_id: str, variant_index: int) -> str:
+    """Derive a per-variant cancellation handle from the turn's root call id.
+
+    Variant 0 reuses the turn id so the ``conversation_runs`` row, the
+    cancellation handle the client already received via ``run.started``, and
+    ``derive_run_status_from_events`` all keep pointing at a real execution.
+    Later variants need distinct ids because the runtime call registry rejects
+    a second in-flight run under the same handle.
+    """
+    if variant_index == 0:
+        return turn_root_call_id
+    return f"{turn_root_call_id}{COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR}{variant_index}"
+
+
+def _compare_group_id(turn_root_call_id: str) -> str:
+    """The group key streamed live, identical to the one a reload rebuilds.
+
+    ``TimelineService`` publishes ``compare_variant_group(root_call_id)`` on the
+    rebuilt assistant message. Streaming any other key (a decorated id, say)
+    would make one turn look like two different groups depending on whether the
+    client watched it live or reloaded the conversation.
+    """
+    group_id = compare_variant_group(turn_root_call_id)
+    if group_id is None:
+        raise ValueError("turn_root_call_id must be a non-empty string")
+    return group_id
+
+
+def _variant_runtime_kwargs(base_kwargs: dict[str, Any], variant: ChatResponseVariant) -> dict[str, Any]:
+    """Layer one variant's LLM overrides over the turn's own overrides.
+
+    Only fields the variant actually set are applied, so an empty variant runs
+    with the turn's settings (and then the agent default) rather than being
+    forced onto some placeholder model or temperature.
+    """
+    variant_kwargs = dict(base_kwargs)
+    if variant.model is not None:
+        variant_kwargs["model"] = variant.model
+    if variant.temperature is not None:
+        variant_kwargs["temperature"] = variant.temperature
+    return variant_kwargs
+
+
+def _clone_runtime_context_for_variant(request_context: RuntimeContext) -> RuntimeContext:
+    """Give a variant its own RuntimeContext.
+
+    ``RuntimeContext`` is documented as per-run and is mutated during the run
+    (the resolved model is pinned onto it, response preferences and timings are
+    written). Concurrent variants sharing one instance would race, so each gets
+    a deep copy of the prepared context rather than a reference to it.
+    """
+    return copy.deepcopy(request_context)
+
+
+def _tag_compare_variant_event(
+    event: Any,
+    *,
+    variant_index: int,
+    compare_group_id: str,
+    variant_root_call_id: str,
+) -> Any:
+    """Stamp variant identity where the client actually receives it.
+
+    ``Agent.run`` yields ``Event`` dataclasses and ``event_to_base_dict`` is a
+    field whitelist, so an extra attribute (or a key set on the event object)
+    never reaches the wire. ``metadata.additional_data`` is the one channel the
+    serializer splats through verbatim, and it lands the tags under
+    ``metadata`` — the same place a reload publishes them from
+    ``TimelineService`` — so the live and rebuilt contracts agree.
+    """
+    identity = {"compare_group_id": compare_group_id, "variant_index": variant_index}
+    if isinstance(event, Event):
+        # An event without metadata still has to be demultiplexable, so
+        # synthesize the container rather than dropping the tags.
+        event_metadata = event.metadata or EventMetadata()
+        return replace(
+            event,
+            metadata=replace(event_metadata, additional_data={**event_metadata.additional_data, **identity}),
+        )
+    if isinstance(event, dict):
+        dict_metadata = event.get("metadata")
+        return {
+            **event,
+            "root_call_id": event.get("root_call_id") or variant_root_call_id,
+            "metadata": {**dict_metadata, **identity} if isinstance(dict_metadata, dict) else dict(identity),
+        }
+    return event
+
+
+def _compare_variant_error_event(variant_root_call_id: str, exc: BaseException) -> dict[str, Any]:
+    """Report a dead variant in the canonical root-error shape.
+
+    ``is_root_error_event`` matches ``call_id == root_call_id`` and reads
+    ``content.error_type``/``content.error_message``; a bespoke shape leaves
+    variant 0 — the variant that owns the turn's ``conversation_runs`` row —
+    finalizing as ``completed`` after it blew up. The exception text is
+    redacted because this payload is client-visible.
+    """
+    error_info = enrich_error_info(
+        {
+            "error_type": redact_text(type(exc).__name__, max_chars=256),
+            "error_message": redact_text(str(exc)),
+            "root_call_id": variant_root_call_id,
+        },
+        exc=exc,
+        request_id=variant_root_call_id,
+    )
+    return _detached_stream_error_payload(variant_root_call_id, error_info)
+
+
+async def _merged_compare_variant_stream(
+    *,
+    variant_streams: list[tuple[int, str, AsyncIterator[Any]]],
+    compare_group_id: str,
+) -> AsyncIterator[Any]:
+    """Interleave N compare variant runs into one tagged event stream.
+
+    Presenting the fan-out as a single generator keeps every consumer below it
+    (``consume_agent_chat_stream`` and its run/lock/watchdog/memory handling)
+    unchanged — it still sees one stream for one turn.
+
+    Each event is stamped with ``variant_index`` and ``compare_group_id`` so the
+    client can demultiplex, and carries the variant's own ``root_call_id`` so
+    persisted parts stay groupable per variant.
+
+    Variants fail independently: a variant that raises yields a variant-scoped
+    error event and the remaining variants keep streaming.
+    """
+    queue: asyncio.Queue[tuple[int, str, Any] | None] = asyncio.Queue()
+
+    async def _pump(variant_index: int, variant_root_call_id: str, events: AsyncIterator[Any]) -> None:
+        try:
+            async with contextlib.aclosing(events) as guarded:
+                async for event in guarded:
+                    await queue.put((variant_index, variant_root_call_id, event))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - one variant failing must not abort the others
+            logger.error(
+                "Compare variant run failed",
+                data={
+                    "compare_group_id": compare_group_id,
+                    "variant_index": variant_index,
+                    "root_call_id": variant_root_call_id,
+                    "error": redact_text(str(exc)),
+                },
+                exc_info=True,
+            )
+            error_event = _compare_variant_error_event(variant_root_call_id, exc)
+            await queue.put((variant_index, variant_root_call_id, error_event))
+        finally:
+            await queue.put(None)
+
+    pumps = [
+        asyncio.create_task(
+            _pump(variant_index, variant_root_call_id, events),
+            name=f"compare_variant_{compare_group_id}_{variant_index}",
+        )
+        for variant_index, variant_root_call_id, events in variant_streams
+    ]
+
+    remaining = len(pumps)
+    try:
+        while remaining > 0:
+            item = await queue.get()
+            if item is None:
+                remaining -= 1
+                continue
+            variant_index, variant_root_call_id, event = item
+            yield _tag_compare_variant_event(
+                event,
+                variant_index=variant_index,
+                compare_group_id=compare_group_id,
+                variant_root_call_id=variant_root_call_id,
+            )
+    finally:
+        for pump in pumps:
+            if not pump.done():
+                pump.cancel()
+        await asyncio.gather(*pumps, return_exceptions=True)
+
+
+def _build_chat_variant_run(
+    *,
+    agent: Any,
+    request: BaseAgentRequest,
+    prepared_run: Any,
+    conversation_id: str,
+    message_id: str,
+    persist_trace_phases: bool,
+    request_started_at: float,
+    guardrail_execution_plan: Any,
+    conversation_run_id: str | None,
+    variant_root_call_id: str,
+    variant_initial_seq: int,
+    variant_request_context: RuntimeContext,
+    variant_kwargs: dict[str, Any],
+    variant_cancellation_token: asyncio.Event | None = None,
+) -> AsyncIterator[Any]:
+    """Start one completion for a turn.
+
+    The single-completion path and every compare variant go through here, so a
+    variant differs from an ordinary answer only in its call id, seq slot,
+    context, and LLM overrides — never in how it is run.
+
+    Passing ``variant_cancellation_token`` hands the run a token somebody else
+    owns, so it neither registers nor deregisters its own handle; leaving it
+    ``None`` keeps the default self-registration.
+    """
+    return agent.run(
+        input=prepared_run.agent_input,
+        stream=True,
+        verbose=request.verbose,
+        call_id=variant_root_call_id,
+        cancellation_token=variant_cancellation_token,
+        conversation_id=conversation_id,
+        message_id=message_id,
+        conversation_history=prepared_run.conversation_history,
+        request_context=variant_request_context,
+        initial_seq=variant_initial_seq,
+        user_turn_started_at=prepared_run.user_turn_started_at,
+        persist_trace_phases=persist_trace_phases,
+        request_started_at=request_started_at,
+        history_preloaded=True,
+        preloaded_last_response=prepared_run.preloaded_last_response,
+        last_response_prechecked=True,
+        allow_background_cold_start_summary=True,
+        guardrail_execution_plan=guardrail_execution_plan,
+        prompt_background_job_scheduled=True,
+        guardrail_run_id=conversation_run_id,
+        guardrail_user_prompt=request.message,
+        **variant_kwargs,
+    )
+
+
+class _CompareVariantSlot(NamedTuple):
+    """One variant's pre-reserved execution resources."""
+
+    variant_index: int
+    root_call_id: str
+    initial_seq: int
+    request_context: RuntimeContext
+    variant: ChatResponseVariant
+
+
+async def _allocate_compare_variant_slots(
+    *,
+    response_variants: list[ChatResponseVariant],
+    turn_root_call_id: str,
+    conversation_id: str,
+    base_initial_seq: int,
+    base_request_context: RuntimeContext,
+) -> list[_CompareVariantSlot]:
+    """Reserve each variant's seq block, cancellation handle, and context.
+
+    Allocated before the run starts because prompt guardrails need every
+    variant's assistant seq up front — a verdict has to be able to reach all of
+    them, not just the one that inherits the turn's identity.
+
+    Variant 0 inherits the turn's seq slot, handle, and prepared context; the
+    rest get their own so concurrent runs cannot collide or share mutable state.
+    """
+    slots: list[_CompareVariantSlot] = []
+    for variant_index, variant in enumerate(response_variants):
+        variant_root_call_id = _compare_variant_root_call_id(turn_root_call_id, variant_index)
+        if variant_index == 0:
+            variant_initial_seq = base_initial_seq
+            variant_request_context = base_request_context
+        else:
+            await _ensure_runtime_call_id_available(variant_root_call_id)
+            variant_initial_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id)
+            variant_request_context = _clone_runtime_context_for_variant(base_request_context)
+        slots.append(
+            _CompareVariantSlot(
+                variant_index=variant_index,
+                root_call_id=variant_root_call_id,
+                initial_seq=variant_initial_seq,
+                request_context=variant_request_context,
+                variant=variant,
+            )
+        )
+    return slots
+
+
+def _compare_variant_guardrail_targets(slots: list[_CompareVariantSlot]) -> tuple[tuple[str, int], ...]:
+    """Variant targets beyond the first, for the prompt-guardrail job."""
+    return tuple((slot.root_call_id, slot.initial_seq) for slot in slots[1:])
+
+
+def _build_compare_variant_streams(
+    *,
+    slots: list[_CompareVariantSlot],
+    base_kwargs: dict[str, Any],
+    build_run: Callable[..., AsyncIterator[Any]],
+    turn_cancellation_token: asyncio.Event,
+) -> list[tuple[int, str, AsyncIterator[Any]]]:
+    """Start every variant over the shared prepared history.
+
+    Each variant replays the SAME history and the SAME persisted user part, so
+    they are true alternatives from one checkpoint rather than a sequence.
+
+    Variant 0 runs on the turn's own cancellation token (owned by
+    ``_compare_variant_fan_out``); the rest register their own handles, which is
+    what lets the prompt-guardrail block path cancel a single variant by id.
+    """
+    return [
+        (
+            slot.variant_index,
+            slot.root_call_id,
+            build_run(
+                variant_root_call_id=slot.root_call_id,
+                variant_initial_seq=slot.initial_seq,
+                variant_request_context=slot.request_context,
+                variant_kwargs=_variant_runtime_kwargs(base_kwargs, slot.variant),
+                variant_cancellation_token=turn_cancellation_token if slot.variant_index == 0 else None,
+            ),
+        )
+        for slot in slots
+    ]
+
+
+async def _cancel_compare_variants_on_turn_cancel(
+    *,
+    turn_cancellation_token: asyncio.Event,
+    sibling_root_call_ids: list[str],
+) -> None:
+    """Fan a cancel of the turn out to the variant handles nobody else knows.
+
+    A turn has exactly one ``conversation_runs`` row and its ``root_call_id`` is
+    variant 0's handle, so /cancel/run and regenerate's preflight
+    (``cancel_active_runs_for_conversation``) can only ever flip that one token.
+    Without this mirror, variants 1..N keep running tools, burning tokens, and
+    writing parts after the turn they belong to was stopped or replaced.
+
+    Cancelling here is the internal cascade of an already-authorized turn
+    cancel, so it uses the registry's admin wildcard the way the SSE-disconnect
+    path does rather than re-resolving an owner.
+    """
+    await turn_cancellation_token.wait()
+    for sibling_root_call_id in sibling_root_call_ids:
+        try:
+            await cancel_call(sibling_root_call_id)
+        except Exception as exc:  # noqa: BLE001 - one sibling failing must not strand the others
+            logger.warning(
+                "Failed to cancel compare variant alongside its turn",
+                data={"root_call_id": sibling_root_call_id, "error": redact_text(str(exc))},
+            )
+
+
+async def _compare_variant_fan_out(
+    *,
+    slots: list[_CompareVariantSlot],
+    turn_root_call_id: str,
+    base_kwargs: dict[str, Any],
+    build_run: Callable[..., AsyncIterator[Any]],
+) -> AsyncIterator[Any]:
+    """Run the compare fan-out under the turn's single cancellation handle.
+
+    The handle is registered here instead of by variant 0's own ``Agent.run``
+    for two reasons: it stays registered while ANY variant is live, so a stop
+    that lands after variant 0 already finished still finds something to
+    cancel; and variant 0 then runs on that same token, so cancelling the turn
+    stops it directly instead of through a second hop.
+    """
+    turn_cancellation_token = await register_call(turn_root_call_id)
+    cancel_mirror = asyncio.create_task(
+        _cancel_compare_variants_on_turn_cancel(
+            turn_cancellation_token=turn_cancellation_token,
+            sibling_root_call_ids=[slot.root_call_id for slot in slots if slot.variant_index != 0],
+        ),
+        name=f"compare_variant_cancel_mirror_{turn_root_call_id}",
+    )
+    try:
+        merged = _merged_compare_variant_stream(
+            variant_streams=_build_compare_variant_streams(
+                slots=slots,
+                base_kwargs=base_kwargs,
+                build_run=build_run,
+                turn_cancellation_token=turn_cancellation_token,
+            ),
+            compare_group_id=_compare_group_id(turn_root_call_id),
+        )
+        async with contextlib.aclosing(merged) as guarded:
+            async for event in guarded:
+                yield event
+    finally:
+        cancel_mirror.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await cancel_mirror
+        await deregister_call(turn_root_call_id)
+
+
+def _build_turn_event_generator(
+    *,
+    slots: list[_CompareVariantSlot] | None,
+    turn_root_call_id: str,
+    base_initial_seq: int,
+    base_request_context: RuntimeContext,
+    base_kwargs: dict[str, Any],
+    build_run: Callable[..., AsyncIterator[Any]],
+) -> AsyncIterator[Any]:
+    """Build the turn's event stream: one completion, or a merged compare fan-out."""
+    if slots is None:
+        return build_run(
+            variant_root_call_id=turn_root_call_id,
+            variant_initial_seq=base_initial_seq,
+            variant_request_context=base_request_context,
+            variant_kwargs=base_kwargs,
+        )
+    return _compare_variant_fan_out(
+        slots=slots,
+        turn_root_call_id=turn_root_call_id,
+        base_kwargs=base_kwargs,
+        build_run=build_run,
+    )
+
+
+def _reject_response_variants_without_stream(request: BaseAgentRequest) -> None:
+    """Compare variants require SSE.
+
+    The non-stream response shape carries exactly one assistant answer, so there
+    is nowhere to put variants 2..N. Reject rather than silently running (and
+    billing) every variant and returning one.
+    """
+    if request.response_variants is not None and not request.stream:
+        raise HTTPException(status_code=422, detail="response_variants requires stream=true.")
+
+
+def _completed_lock_acquire_succeeded(lock_task: asyncio.Task[Any]) -> bool:
+    if not lock_task.done() or lock_task.cancelled():
+        return False
+    return lock_task.exception() is None
 
 
 async def _serialized_chat_run(
@@ -1165,7 +1812,8 @@ async def _serialized_chat_run(
     conversation_id: str,
     event_generator: AsyncIterator[Any],
     request_context: RuntimeContext | None = None,
-    goal_checkpoint_target: _GoalCheckpointTarget | None = None,
+    goal_review_target: _GoalReviewTarget | None = None,
+    wait_status_root_call_id: str | None = None,
 ) -> AsyncIterator[Any]:
     """Hold the per-conversation root-turn mutex for the duration of a /chat run.
 
@@ -1182,20 +1830,164 @@ async def _serialized_chat_run(
     the worker process where completion/child wakes fire — so it never nests a
     follow-up under its own held lock (the serializer is re-entrant-unsafe).
     """
-    async with (
-        serialize_conversation_follow_up(tenant_id=tenant_id, conversation_id=conversation_id),
-        contextlib.aclosing(event_generator) as guarded,
-    ):
-        if request_context is not None and request_context.goal_mode_active:
-            snapshot = await refresh_active_goal_runtime_prompt_block(
-                request_context,
-                conversation_id=conversation_id,
-            )
-            if goal_checkpoint_target is not None:
-                goal_checkpoint_target.goal_id = snapshot.goal.id if snapshot is not None else None
-                goal_checkpoint_target.goal_version = snapshot.goal.version if snapshot is not None else None
-        async for event in guarded:
-            yield event
+    lock_context = serialize_conversation_follow_up(tenant_id=tenant_id, conversation_id=conversation_id)
+    lock_task = asyncio.create_task(
+        lock_context.__aenter__(),
+        name=f"conversation_follow_up_lock_{conversation_id}",
+    )
+    lock_entered = False
+    try:
+        done, _pending = await asyncio.wait(
+            {lock_task},
+            timeout=_FOLLOW_UP_MUTEX_WAIT_STATUS_AFTER_SECONDS,
+        )
+        if not done:
+            if wait_status_root_call_id is not None:
+                yield stream_progress_event(
+                    conversation_id=conversation_id,
+                    root_call_id=wait_status_root_call_id,
+                    phase=_FOLLOW_UP_MUTEX_WAIT_STATUS_PHASE,
+                    status=_FOLLOW_UP_MUTEX_WAIT_STATUS,
+                )
+            await lock_task
+        else:
+            await lock_task
+        lock_entered = True
+
+        async with contextlib.aclosing(event_generator) as guarded:
+            if request_context is not None and request_context.goal_mode_active:
+                snapshot = await refresh_active_goal_runtime_prompt_block(
+                    request_context,
+                    conversation_id=conversation_id,
+                )
+                if goal_review_target is not None:
+                    goal_review_target.goal_id = snapshot.goal.id if snapshot is not None else None
+                    goal_review_target.goal_version = snapshot.goal.version if snapshot is not None else None
+            async for event in guarded:
+                yield event
+    finally:
+        if lock_entered:
+            await lock_context.__aexit__(None, None, None)
+        else:
+            if not lock_task.done():
+                lock_task.cancel()
+                await asyncio.wait({lock_task})
+            if _completed_lock_acquire_succeeded(lock_task):
+                await lock_context.__aexit__(None, None, None)
+
+
+async def _resolve_chat_conversation(
+    *,
+    requested_conversation_id: str | None,
+    current_user: Any,
+    agent: Any,
+    agent_db_id: Any,
+    request: BaseAgentRequest,
+    conv_metadata: Any,
+    origin_type: Any,
+    origin_id: Any,
+    origin_metadata: Any,
+    access_grants: Any,
+    context_refs: Any,
+    allow_root_agent_switch: bool,
+    tool_preflight: Any,
+) -> tuple[Any, bool]:
+    """Resolve (or create) the turn's conversation, honouring the origin path.
+
+    Origin-keyed creation runs tool preflight before the row exists and may stage
+    an origin sync; every other request takes the ordinary resolve-or-create.
+    Extracted from ``_chat_with_agent_impl`` because that function sits at the
+    type checker's complexity ceiling — this branch is the largest self-contained
+    piece of it.
+
+    Returns the resolve result and whether an origin sync is pending.
+    """
+    if requested_conversation_id is None and origin_id is not None:
+        resolve_result = await _resolve_origin_conversation_before_sync(
+            current_user=current_user,
+            agent_id=agent_db_id,
+            title=request.title or "New Conversation",
+            metadata=conv_metadata,
+            origin_type=origin_type,
+            origin_id=origin_id,
+            origin_metadata=origin_metadata,
+            access_grants=access_grants,
+            context_refs=context_refs,
+            allow_root_agent_switch=allow_root_agent_switch,
+            before_origin_create=_tool_preflight_before_conversation_create(
+                state=tool_preflight,
+                tool_catalog=agent,
+                request=request,
+                current_user=current_user,
+                surface="chat",
+            ),
+        )
+        return resolve_result, _stage_existing_origin_sync(resolve_result, state=tool_preflight)
+
+    resolve_result = await _resolve_or_create_conversation(
+        requested_conversation_id=requested_conversation_id,
+        current_user=current_user,
+        agent_id=agent_db_id,
+        title=request.title or "New Conversation",
+        metadata=conv_metadata,
+        origin_type=origin_type,
+        origin_id=origin_id,
+        origin_metadata=origin_metadata,
+        access_grants=access_grants,
+        context_refs=context_refs,
+        managed_access_grant_sources=_managed_access_grant_sources_for_request(request),
+        allow_root_agent_switch=allow_root_agent_switch,
+    )
+    return resolve_result, False
+
+
+def _stamp_preflight_step(timings: dict[str, float], name: str, started_at: float) -> None:
+    """Record the duration of one preflight operation."""
+    timings[name] = round((time.perf_counter() - started_at) * 1000, 1)
+
+
+def _request_start_stamp(value: float | None) -> float:
+    """Return the trusted ingress stamp or start a local end-to-end timer."""
+    if value is None:
+        return time.perf_counter()
+    if type(value) is not float:
+        raise ValueError("request_started_at must be a float perf_counter stamp or None")
+    return value
+
+
+def _apply_chat_request_context(
+    *,
+    request: BaseAgentRequest,
+    user_settings: Any,
+    agent: Any,
+    request_agent_id: str,
+) -> Any:
+    """Install request-scoped agent settings before concurrent preparation."""
+    _apply_agent_defaults(request, user_settings, agent)
+    set_personalization(_extract_personalization(user_settings))
+    set_memory_policy(request.memory_policy.model_dump() if request.memory_policy else None)
+    set_agent_id(agent._db_agent_id)
+    set_agent_name(agent.name)
+
+    if request.skills is not None:
+        set_skills(request.skills)
+    if request.artifacts is not None:
+        set_artifacts(request.artifacts)
+    return _resolve_agent_db_id(agent, request_agent_id)
+
+
+def _record_agent_run_dispatch_latency(request_context: RuntimeContext, *, request_started_at: float) -> float:
+    request_to_agent_run_ms = round((time.perf_counter() - request_started_at) * 1000.0, 1)
+    preparation_timings = request_context.preparation_timings_ms
+    endpoint_preflight_ms = preparation_timings.get("endpoint_preflight", 0.0)
+    preparation_total_ms = preparation_timings.get("total", 0.0)
+    prep_to_agent_run_ms = max(0.0, request_to_agent_run_ms - endpoint_preflight_ms - preparation_total_ms)
+    request_context.latency_timings_ms = {
+        **request_context.latency_timings_ms,
+        "request_to_agent_run": request_to_agent_run_ms,
+        "prep_to_agent_run": round(prep_to_agent_run_ms, 1),
+    }
+    return request_to_agent_run_ms
 
 
 async def _execute_non_stream_run(
@@ -1213,9 +2005,10 @@ async def _execute_non_stream_run(
     persist_error_on_failure: bool,
     cancelled_message: str,
     build_response: Callable[[list[Any], str, dict[str, Any] | None], Awaitable[dict[str, Any]]],
+    include_trace_phases: bool = False,
     active_goal_id: str | None = None,
     active_goal_version: int | None = None,
-    goal_checkpoint_target: _GoalCheckpointTarget | None = None,
+    goal_review_target: _GoalReviewTarget | None = None,
 ) -> dict[str, Any]:
     """Consume a non-stream agent run and finalize its durable state.
 
@@ -1225,9 +2018,9 @@ async def _execute_non_stream_run(
     persists server-side, and a retry with the same ``message_id`` replays
     the terminal payload via the dedup path. Explicit cancellation is
     unaffected: the cancel endpoints flip the run's cooperative cancellation
-    token, which surfaces as a root ``OperationCancelled`` error event and
-    derives a ``cancelled`` run status here. Because the request handler may
-    be gone before the run finishes, this task owns all execution-phase
+    token, which surfaces as a root cancelled terminal outcome and derives a
+    ``cancelled`` run status here. Because the request handler may be gone
+    before the run finishes, this task owns all execution-phase
     cleanup (run finalization, dedup lock release, error persistence); the
     handler's exception clauses skip those steps once execution is handed
     off to this task.
@@ -1238,22 +2031,39 @@ async def _execute_non_stream_run(
     direct sub-agent do; direct tool surfaces failure via its execution part).
     """
     run_finalized = False
+
+    async def _project_run_markers() -> AsyncIterator[Any]:
+        async with contextlib.aclosing(event_generator) as guarded:
+            async for event in guarded:
+                await agent_chat_runtime.record_conversation_run_event_markers(
+                    event=event,
+                    conversation_id=conversation_id,
+                    user_id=user_id,
+                    run_id=run_id,
+                )
+                yield event
+
     try:
         # Heartbeat the run row while the agent executes: a shielded run can
         # outlive the staleness threshold, and without the heartbeat
         # stale-run recovery would fail it mid-flight.
         async with agent_chat_runtime.conversation_run_freshness(run_id):
             # Production non-stream responses fail closed; capture mode is only for explicit diagnostics.
-            events = await collect_events_to_json(event_generator, collection_error_policy="raise")
+            events = await collect_events_to_json(
+                _project_run_markers(),
+                collection_error_policy="raise",
+                include_trace_phases=include_trace_phases,
+            )
         final_status, error_info = await _finish_conversation_run_from_events(
             events=events,
             conversation_id=conversation_id,
             user_id=user_id,
+            agent_id=agent_id,
             run_id=run_id,
             root_call_id=root_call_id,
             active_goal_id=active_goal_id,
             active_goal_version=active_goal_version,
-            goal_checkpoint_target=goal_checkpoint_target,
+            goal_review_target=goal_review_target,
         )
         run_finalized = True
         # Mirror the detached streaming path: only schedule sleep-time
@@ -1293,25 +2103,25 @@ async def _execute_non_stream_run(
             # but leave the finalized run/conversation state untouched.
             raise
         if isinstance(exc, asyncio.CancelledError):
-            status = "cancelled"
-            cleanup_error_info: dict[str, Any] = {
-                "error_type": "CancelledError",
-                "error_message": cancelled_message,
-            }
-        else:
-            status = "failed"
-            cleanup_error_info = _error_info(exc, root_call_id)
+            await agent_chat_runtime.finish_conversation_run_best_effort(
+                run_id=run_id,
+                status="cancelled",
+                error_info=None,
+            )
+            raise
+
+        error_info = _error_info(exc, root_call_id)
         await agent_chat_runtime.finish_conversation_run_best_effort(
             run_id=run_id,
-            status=status,
-            error_info=cleanup_error_info,
+            status="failed",
+            error_info=error_info,
         )
-        if status == "failed" and persist_error_on_failure:
+        if persist_error_on_failure:
             await _persist_error_assistant_message(
                 conversation_id,
-                error_type=cleanup_error_info["error_type"],
-                error_message=cleanup_error_info["error_message"],
-                error_info=cleanup_error_info,
+                error_type=error_info["error_type"],
+                error_message=error_info["error_message"],
+                error_info=error_info,
                 root_call_id=root_call_id,
             )
         raise
@@ -1341,9 +2151,11 @@ async def _execute_prepared_run(
     cancelled_message: str,
     build_non_stream_response: Callable[[list[Any], str, dict[str, Any] | None], Awaitable[dict[str, Any]]],
     detached_description: str,
+    build_in_progress_response: Callable[[], Awaitable[dict[str, Any]]] | None = None,
+    include_trace_phases: bool = False,
     active_goal_id: str | None = None,
     active_goal_version: int | None = None,
-    goal_checkpoint_target: _GoalCheckpointTarget | None = None,
+    goal_review_target: _GoalReviewTarget | None = None,
 ) -> Any:
     """Run an already-prepared agent generator to a terminal HTTP response.
 
@@ -1352,13 +2164,14 @@ async def _execute_prepared_run(
     ``lifecycle.run_id`` from ``start_conversation_run``). The lifecycle's
     exactly-once lock/slot release is preserved across every exit:
 
-    * **Stream** — hand the generator to the detached SSE consumer, which owns
-      the lease (passed through ``lifecycle.lock_lease``) and releases it when
-      consumption finishes; ``hand_off()`` flips the lifecycle so the request's
-      own ``release_lock_if_unhanded``/``fail`` become no-ops.
+    * **Stream** — move the SSE lease into the response and hand the generator
+      to the detached consumer. Request-lock ownership remains independent;
+      ``hand_off()`` only governs that lock and run finalization.
     * **Non-stream success** — the shielded run task owns the lease release
       (eagerly, in its ``finally``) and ``hand_off()`` is flipped before the
       shield await so a client disconnect does not strand the lease.
+    * **Automated non-stream chat** — return its persisted in-progress payload
+      immediately after hand-off while the adopted execution task continues.
     * **Non-stream client disconnect** — the shielded task keeps running and
       is adopted so it completes, persists, and releases the lease; the
       handler re-raises ``CancelledError`` with the lease already handed off.
@@ -1371,6 +2184,7 @@ async def _execute_prepared_run(
             conversation_id=conversation_id,
             root_call_id=lifecycle.runtime_call_id,
             event_generator=event_generator,
+            include_trace_phases=include_trace_phases,
             run_detached=lambda relay: _consume_detached_chat_stream(
                 event_generator=event_generator,
                 relay=relay,
@@ -1384,9 +2198,10 @@ async def _execute_prepared_run(
                 schedule_memory=schedule_memory,
                 active_goal_id=active_goal_id,
                 active_goal_version=active_goal_version,
-                active_goal_target=goal_checkpoint_target,
+                active_goal_target=goal_review_target,
             ),
             description=detached_description,
+            sse_lease=lifecycle.take_sse_lease(),
         )
         lifecycle.hand_off()
         return response
@@ -1407,87 +2222,40 @@ async def _execute_prepared_run(
             schedule_memory=schedule_memory,
             active_goal_id=active_goal_id,
             active_goal_version=active_goal_version,
-            goal_checkpoint_target=goal_checkpoint_target,
+            goal_review_target=goal_review_target,
             lock_lease=lifecycle.lock_lease,
             persist_error_on_failure=persist_error_on_failure,
             cancelled_message=cancelled_message,
             build_response=build_non_stream_response,
+            include_trace_phases=include_trace_phases,
         ),
         name=f"non_stream_{surface}_{lifecycle.runtime_call_id}",
     )
     lifecycle.hand_off()
+
+    execution_adopted = False
+
+    def _adopt_execution(description: str) -> None:
+        nonlocal execution_adopted
+        if execution_adopted:
+            return
+        execution_adopted = True
+
+        async def _await_execution() -> None:
+            await execution_task
+
+        fire_and_forget(_await_execution(), description=description)
+
     try:
+        if build_in_progress_response is not None:
+            _adopt_execution(f"in-progress non-stream {surface} execution {conversation_id}")
+            return await build_in_progress_response()
         return await asyncio.shield(execution_task)
     except asyncio.CancelledError:
-        if not execution_task.done():
-            # Client disconnected mid-run. Adopt the still-running task so it
-            # completes, persists the run, and drains on shutdown.
-            async def _await_orphaned_execution() -> None:
-                await execution_task
-
-            fire_and_forget(
-                _await_orphaned_execution(),
-                description=f"client-disconnected non-stream {surface} execution {conversation_id}",
-            )
+        # Client disconnected mid-run. Adopt the still-running task so it
+        # completes, persists the run, and drains on shutdown.
+        _adopt_execution(f"client-disconnected non-stream {surface} execution {conversation_id}")
         raise
-
-
-# --- Context preload ---
-
-
-@router.post("/context/preload", summary="Preload Current User Context", operation_id="preload_current_user_context")
-async def preload_context(
-    current_user: Auth0User = Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials | None = Depends(security),
-):
-    """Preload cacheable dynamic blocks for the current user.
-
-    Frontend calls this when the chat page opens so CRM profile, tasks,
-    and knowledge-base context data are cached before the first message.
-    """
-    await _set_request_tool_context(current_user=current_user, credentials=credentials)
-    user_settings = await _load_user_settings(current_user.auth0_user_id)
-
-    personalization_data = _extract_personalization(user_settings)
-    if personalization_data is not None:
-        set_personalization(personalization_data)
-
-    # Required for available_<r>s blocks' junction-grant query — without
-    # it they short-circuit to "" and the warm cache is empty.
-    agent = await require_main_agent()
-    if agent._db_agent_id:
-        set_agent_id(agent._db_agent_id)
-    set_agent_name(agent.name)
-
-    all_db_prompt_blocks = await _with_timeout(
-        load_db_prompt_blocks(None, include_disabled=True),
-        _GATHER_TIMEOUT_CONTEXT_BLOCKS,
-        [],
-        "preload_context_prompt_block_rows",
-    )
-    root_task = asyncio.create_task(
-        _build_prompt_block_sources_for_agent(
-            agent,
-            prompt_configs={},
-            preload_only=True,
-            label="preload_context_blocks:MainAgent",
-            db_prompt_blocks=all_db_prompt_blocks,
-        )
-    )
-    sub_agent_tasks = [
-        asyncio.create_task(
-            _build_prompt_block_sources_for_agent(
-                sub_agent,
-                prompt_configs={},
-                preload_only=True,
-                label=f"preload_context_blocks:{sub_agent.name}",
-                db_prompt_blocks=all_db_prompt_blocks,
-            )
-        )
-        for sub_agent_id, sub_agent in await _load_child_sub_agents(agent)
-    ]
-    await asyncio.gather(root_task, *sub_agent_tasks)
-    return {"status": "ok"}
 
 
 # =============================================================================
@@ -1498,8 +2266,12 @@ async def preload_context(
 @router.post("/{id}/chat")
 async def chat_with_agent(
     request: BaseAgentRequest,
+    http_request: StarletteRequest = None,  # type: ignore[assignment]
     id: str = Path(..., description="The agent ID"),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Security(
+        get_current_principal,
+        scopes=[MACHINE_AGENT_CHAT_SCOPE],
+    ),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> Any:
     """Execute an agent with the given message (tenant-scoped, user or machine auth)."""
@@ -1508,6 +2280,10 @@ async def chat_with_agent(
         id=id,
         current_user=current_user,
         credentials=credentials,
+        allow_root_agent_switch=True,
+        request_started_at=(
+            http_request.scope.get(REQUEST_RECEIVED_AT_SCOPE_KEY) if http_request is not None else None
+        ),
     )
 
 
@@ -1525,13 +2301,13 @@ async def _build_prewarm_request_context(*, user_id: str) -> RuntimeContext:
     Only the inputs ``_build_system_messages`` reads to assemble the agent-static
     base prompt (layer 1) are populated: the user's effective prompt
     configuration and the tenant's registered prompt-block overrides. Per-user
-    session context (identity, personalization) and per-turn volatile blocks
+    session context (identity, personalization) and per-turn request-scoped blocks
     (datetime, page, selection) are deliberately left unset — they land *after*
     the cache breakpoint, so excluding them keeps the warmed prefix byte-identical
     to the real turn's cacheable region without fragmenting the cache per user or
     per navigation.
     """
-    request_context = RuntimeContext()
+    request_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
     prompt_configs = await _load_prompt_configs(user_id)
     if prompt_configs:
         request_context.prompt_configs = prompt_configs
@@ -1545,7 +2321,10 @@ async def _build_prewarm_request_context(*, user_id: str) -> RuntimeContext:
 @router.post("/{id}/prewarm", status_code=202)
 async def prewarm_agent_cache(
     id: str = Path(..., description="The agent ID"),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Security(
+        get_current_principal,
+        scopes=[MACHINE_AGENT_CHAT_SCOPE],
+    ),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> dict[str, Any]:
     """Pre-warm the provider prompt cache for an agent's stable prefix.
@@ -1581,39 +2360,30 @@ async def prewarm_agent_cache(
         set_agent_id(agent._db_agent_id)
     set_agent_name(agent.name)
 
-    # Resolve the model the same way a real first turn does when the request
-    # carries no override: the user's persisted default, else the agent's
-    # configured model. The SPA must warm with — and then send — the same model
+    # Resolve the model from the same validated user-settings contract used by
+    # a real first turn. The SPA must warm with — and then send — the same model
     # for the prefixes to match.
-    selected_model = user_settings.get("model", {}).get("selectedModel")
-    requested_model = (
-        normalize_supported_model_id(selected_model, field_name="settings.model.selectedModel")
-        if selected_model is not None
-        else agent.config.llm_config["model"]
-    )
+    requested_model = agent.config.llm_config["model"]
     tenant_id = get_tenant_id()
     resolved = await resolve_tenant_model(tenant_id, requested_model, allow_fallback=True)
     target_model = resolved.model
     provider = extract_provider(target_model, default=None)
 
-    request_context = await _build_prewarm_request_context(user_id=current_user.auth0_user_id)
+    request_context = await _build_prewarm_request_context(user_id=current_user.user_id)
     system_messages = agent._build_system_messages(request_context=request_context)
     tools = agent._resolve_selected_tool_definitions(None, request_context=request_context)
     # The single user message sits after the cache breakpoint; its content is
     # irrelevant to the warmed prefix. Any non-whitespace placeholder works.
     warm_messages = [*system_messages, {"role": "user", "content": "."}]
     temperature = agent.config.llm_config["temperature"]
-    real_use_case = "sub_agent" if agent.role == ExecutionType.SUB_AGENT else "agent"
 
     if provider == "anthropic":
         # max_tokens=0 prefills and writes the system+tools cache, returning
-        # empty content. Anthropic's cache is content-addressed (no
-        # prompt_cache_key), so model_use_case does not affect which prefix is
-        # cached — use "sub_agent" so the default chat reasoning effort (which
-        # maps to extended thinking, and is incompatible with max_tokens=0) is
-        # not applied. Toggling thinking does not invalidate the tools+system
-        # cache tier, so the real turn's adaptive thinking still reads this
-        # warmed prefix.
+        # empty content. Anthropic's cache is content-addressed; pass an explicit
+        # no-reasoning override so default chat thinking is not applied to the
+        # cache-write request.
+        # Toggling thinking does not invalidate the tools+system cache tier, so
+        # the real turn's adaptive thinking still reads this warmed prefix.
         warm_coro = agent.llm_service.create_chat_completion(
             messages=warm_messages,
             model=target_model,
@@ -1622,16 +2392,15 @@ async def prewarm_agent_cache(
             tools=tools,
             tool_choice="auto",
             max_tokens=0,
+            reasoning_effort="none",
             tenant_id=tenant_id,
-            model_use_case="sub_agent",
             _resolved_model=resolved,
         )
     elif provider == "openai":
         # OpenAI goes through the Responses API on the real chat path, so the
         # warm must too — the Responses-API prefix differs from the
-        # chat-completions one and writes a separate cache. Match the real turn's
-        # model_use_case so ``prompt_cache_key`` (tenant/model/agent/use_case)
-        # routes both requests to the same cache.
+        # chat-completions one and writes a separate cache. The prompt cache key
+        # is scoped by tenant/model/agent, matching the real turn's prefix.
         warm_coro = agent.llm_service.create_response(
             messages=warm_messages,
             model=target_model,
@@ -1641,7 +2410,6 @@ async def prewarm_agent_cache(
             tool_choice="auto",
             max_tokens=_OPENAI_PREWARM_MAX_OUTPUT_TOKENS,
             tenant_id=tenant_id,
-            model_use_case=real_use_case,
         )
     else:
         # Fail loud — no silent fallback. A provider we haven't validated a warm
@@ -1659,13 +2427,38 @@ async def prewarm_agent_cache(
     return {"status": "scheduled", "model": target_model}
 
 
+async def _register_completion_callback(request: BaseAgentRequest, run_id: str | None) -> None:
+    """Record where this turn's terminal outcome should be delivered.
+
+    Registered against the run id, and only once the run row exists, so the
+    record cannot outlive a turn that never started. Registration precedes
+    execution because a run can finish — and try to deliver — before the caller
+    regains control.
+
+    Extracted from ``_chat_with_agent_impl`` rather than inlined: that function
+    already sits at the analyser's complexity ceiling, and three more branches
+    tipped it over. Keeping this out of it also keeps the callback feature
+    reviewable as one unit.
+    """
+    if not request.callback_url or not run_id:
+        return
+    await register_run_callback(
+        run_id,
+        url=request.callback_url,
+        secret=request.callback_secret,
+    )
+
+
 async def _chat_with_agent_impl(
     *,
     request: BaseAgentRequest,
     id: str,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     credentials: HTTPAuthorizationCredentials | None,
     machine_scope_overrides: tuple[str, ...] | None = None,
+    eval_fixture_set: str | None = None,
+    allow_root_agent_switch: bool = False,
+    request_started_at: float | None = None,
 ) -> Any:
     """Execute an agent with the given message (tenant-scoped, user or machine auth).
 
@@ -1673,6 +2466,15 @@ async def _chat_with_agent_impl(
     with tenant/user context only and use internal proxy auth where
     supported.
     """
+    request_started_at = _request_start_stamp(request_started_at)
+    preflight_started_at = time.perf_counter()
+    # Preflight is the serial chain between request receipt and the concurrent
+    # preparation gather: lock, auth, conversation resolution, dedup replay,
+    # turn serialization. It is entirely on the TTFT path, so each serial
+    # operation gets its own duration for identifying the expensive round trip.
+    preflight_timings_ms: dict[str, float] = {}
+    stamp_preflight = functools.partial(_stamp_preflight_step, preflight_timings_ms)
+
     _persisted_conversation_id: str | None = None
     lifecycle = _ExecutionLifecycle(tenant_name=current_user.tenant_name)
     chat_setup_tasks: list[asyncio.Task[Any]] = []
@@ -1691,11 +2493,14 @@ async def _chat_with_agent_impl(
         # create a second conversation + double-bill.
         requested_conversation_id, message_id = extract_client_continuation_ids(request)
         request_lock_ttl_sec = DEFAULT_SSE_CONNECTION_TIMEOUT if request.stream else NON_STREAM_REQUEST_LOCK_TTL_SEC
+        step_at = time.perf_counter()
         lifecycle = await _acquire_request_lock_and_slot(
             current_user=current_user,
             stream=request.stream,
             lock_conversation_id=_chat_request_lock_conversation_id(
-                requested_conversation_id, user_id=current_user.auth0_user_id
+                requested_conversation_id,
+                user_id=current_user.user_id,
+                agent_id=id,
             ),
             lock_message_id=message_id,
             lock_ttl_sec=request_lock_ttl_sec,
@@ -1707,27 +2512,21 @@ async def _chat_with_agent_impl(
             ),
             duplicate_error_code=ERROR_CODE_DUPLICATE_IN_FLIGHT,
         )
-
-        user_settings, agent = await _init_authenticated_request(
-            current_user=current_user,
-            credentials=credentials,
-            agent_id=id,
-        )
+        stamp_preflight("request_lock", step_at)
+        step_at = time.perf_counter()
+        with fixture_eval_tool_catalog_scope(eval_fixture_set):
+            user_settings, agent = await _init_authenticated_request(
+                current_user=current_user,
+                credentials=credentials,
+                agent_id=id,
+            )
+        stamp_preflight("auth_and_agent", step_at)
         user_settings = merge_runtime_effective_settings(user_settings, current_user)
         apply_runtime_effective_resources_to_request(request, current_user)
 
-        # Apply DB-stored user defaults; validate model against the registry
-        # so a stale persisted value doesn't produce opaque LLM errors.
-        _apply_user_setting_defaults(request, user_settings, include_model=True)
-
-        # Personalization needs to be set before the parallel gather below
-        # — dynamic blocks read it during prompt assembly.
-        personalization_data = _extract_personalization(user_settings) if agent.name == MAIN_AGENT_NAME else None
-        personalization_data = _apply_main_agent_personalization(request, personalization_data)
-        if personalization_data is not None:
-            set_personalization(personalization_data)
-        set_memory_policy(request.memory_policy.model_dump() if request.memory_policy else None)
-
+        # User personalization must be set before the parallel gather below so
+        # request-scoped extensions can read it. The built-in profile context is
+        # carried by RuntimeContext and rendered only for direct invocations.
         # Required for the available_<r>s prompt blocks to resolve their
         # junction-grant query during the pre-LLM gather; without it the
         # LLM never sees the agent's skill/artifact/KB catalog. Pair with
@@ -1735,28 +2534,21 @@ async def _chat_with_agent_impl(
         # a prompt block that runs an LLM completion) attributes to this
         # agent — Agent.run will overwrite both at turn entry, but the
         # gather happens first.
-        if agent._db_agent_id:
-            set_agent_id(agent._db_agent_id)
-        set_agent_name(agent.name)
-        agent_db_id = _resolve_agent_db_id(agent, id)
+        agent_db_id = _apply_chat_request_context(
+            request=request,
+            user_settings=user_settings,
+            agent=agent,
+            request_agent_id=id,
+        )
 
-        # Per-call allowlist — narrows the catalog rendering.
-        if request.skills is not None:
-            set_skills(request.skills)
-        if request.artifacts is not None:
-            set_artifacts(request.artifacts)
-        tool_approval_policy_context = _resolve_and_validate_tools(agent, request, current_user)
-
-        async def _resolve_allowed_kb_ids() -> Any:
-            return await resolve_requested_agent_knowledge_base_scope(
-                db=await get_database() if request.knowledge_bases else None,
+        allowed_kb_ids_task = asyncio.create_task(
+            resolve_requested_agent_knowledge_base_scope(
                 agent_db_id=agent._db_agent_id,
                 agent_name=agent.name,
                 requested_kb_ids=request.knowledge_bases,
                 current_user=current_user,
             )
-
-        allowed_kb_ids_task = asyncio.create_task(_resolve_allowed_kb_ids())
+        )
         artifact_types_task = asyncio.create_task(prime_tenant_artifact_types_best_effort(current_user.tenant_name))
         chat_setup_tasks = [allowed_kb_ids_task, artifact_types_task]
 
@@ -1766,7 +2558,9 @@ async def _chat_with_agent_impl(
             # contract that denied KBs reject before conversation access or
             # creation. Omitted/empty selections cannot deny and continue to
             # overlap with conversation resolution below.
+            step_at = time.perf_counter()
             allowed_kb_ids = await allowed_kb_ids_task
+            stamp_preflight("kb_scope_wait", step_at)
             set_knowledge_bases(allowed_kb_ids)
 
         # Prime per-tenant artifact-type cache so streaming middleware
@@ -1786,22 +2580,52 @@ async def _chat_with_agent_impl(
             default_origin_type="user_chat",
             default_surface="playground",
         )
-        resolve_result = await _resolve_or_create_conversation(
+        tool_preflight = _ToolPreflightState()
+        # A fresh thread cannot have a goal, so reject invalid tool controls before creating it.
+        # Continuations wait for the serialized goal snapshot below.
+        if requested_conversation_id is None and origin_id is None and _request_needs_tool_validation(request):
+            step_at = time.perf_counter()
+            await _prepare_tool_preflight(
+                None,
+                state=tool_preflight,
+                tool_catalog=agent,
+                request=request,
+                current_user=current_user,
+                surface="chat",
+            )
+            stamp_preflight("tool_preflight", step_at)
+
+        step_at = time.perf_counter()
+        resolve_result, origin_sync_pending = await _resolve_chat_conversation(
             requested_conversation_id=requested_conversation_id,
             current_user=current_user,
-            agent_id=agent_db_id,
-            title=request.title or "New Conversation",
-            metadata=conv_metadata,
+            agent=agent,
+            agent_db_id=agent_db_id,
+            request=request,
+            conv_metadata=conv_metadata,
             origin_type=origin_type,
             origin_id=origin_id,
             origin_metadata=origin_metadata,
             access_grants=access_grants,
             context_refs=context_refs,
-            managed_access_grant_sources=_managed_access_grant_sources_for_request(request),
+            allow_root_agent_switch=allow_root_agent_switch,
+            tool_preflight=tool_preflight,
         )
+        stamp_preflight("resolve_conversation", step_at)
         is_new_conversation = resolve_result.was_created
         conversation = resolve_result.conversation
         conversation_id = conversation.id
+        previous_agent_id = getattr(conversation, "agent_id", None)
+        root_agent_switch_requested = (
+            not is_new_conversation and allow_root_agent_switch and previous_agent_id != agent_db_id
+        )
+        # Detailed debug capture (phase-trace rows + durable LLM request
+        # snapshots) is opt-in: only for Agent Lab child lanes or when the
+        # request explicitly asks for it. The same effective flag propagates to
+        # the snapshot recorder at the LLM choke point via the request-scoped
+        # contextvar, which the detached run + sub-agent tasks inherit.
+        persist_trace_phases = is_agent_lab_child_conversation(conversation) or request.debug
+        request_debug_capture.set(persist_trace_phases)
         tag_span("conversation_id", conversation_id)
         # A just-created conversation cannot already hold this turn's part, so
         # skip the two guaranteed-miss dedup queries (get_conversation_part +
@@ -1810,33 +2634,107 @@ async def _chat_with_agent_impl(
         # a direct replay/recovery response via _existing_chat_turn_response,
         # whose shape differs from the background _recover_duplicate_detached_stream
         # relay path — deferring it would change the duplicate-response contract.
-        if not is_new_conversation and not request.regenerate_after_user_part_id:
+        if not is_new_conversation and not request.regenerate_after_user_part_id and not root_agent_switch_requested:
+            step_at = time.perf_counter()
             existing_response = await _existing_chat_response_payload(conversation_id, message_id)
+            stamp_preflight("dedup_replay_check", step_at)
             if existing_response is not None:
                 await _cancel_and_drain_tasks(chat_setup_tasks)
-                response = await _existing_chat_turn_response(
+                response = await _existing_chat_turn_lifecycle_response(
+                    lifecycle=lifecycle,
                     existing_response=existing_response,
                     stream=request.stream,
-                    lock_lease=lifecycle.lock_lease,
                 )
                 lifecycle.hand_off()
                 return response
 
-        # Serialize turns on an existing conversation. Regenerate is exempt — it
-        # deliberately supersedes any in-flight run — and brand-new
-        # conversations cannot have a concurrent turn yet.
-        if not request.regenerate_after_user_part_id and not is_new_conversation:
+        # Existing conversations serialize normally. Origin-keyed creators also
+        # serialize because a unique-key race can resolve two fresh requests to
+        # the same row; only non-origin fresh conversations skip this guard.
+        if _request_needs_conversation_turn_serialization(
+            request,
+            is_new_conversation=is_new_conversation,
+            origin_id=origin_id,
+        ):
+            step_at = time.perf_counter()
             await _guard_conversation_turn_serialization(
                 lifecycle=lifecycle,
                 current_user=current_user,
                 conversation_id=conversation_id,
                 lock_ttl_sec=request_lock_ttl_sec,
             )
+            stamp_preflight("turn_serialization_guard", step_at)
+
+        # Only tool-control requests need goal visibility before stream acceptance.
+        # Ordinary turns keep the goal read on the detached preparation path.
+        step_at = time.perf_counter()
+        await _complete_tool_preflight_and_origin_sync(
+            conversation,
+            state=tool_preflight,
+            tool_catalog=agent,
+            request=request,
+            current_user=current_user,
+            surface="chat",
+            origin_sync_pending=origin_sync_pending,
+            access_grants=access_grants,
+            context_refs=context_refs,
+            managed_access_grant_sources=_managed_access_grant_sources_for_request(request),
+        )
+        stamp_preflight("tool_preflight_sync", step_at)
 
         if not request.knowledge_bases and not request.stream:
             allowed_kb_ids = await allowed_kb_ids_task
             if allowed_kb_ids is not None:
                 set_knowledge_bases(allowed_kb_ids)
+
+        validate_applied_chat_configuration_changes(
+            request=request,
+            previous_agent_id=previous_agent_id,
+            target_agent_id=agent_db_id,
+            root_agent_switch_requested=root_agent_switch_requested,
+        )
+
+        # A selector change made on the welcome screen is applied when this
+        # first turn creates its conversation. Persist it immediately while
+        # keeping the draft preview out of the timeline until a turn exists.
+        if is_new_conversation:
+            await persist_applied_chat_configuration_changes_best_effort(
+                request=request,
+                conversation_id=conversation_id,
+                message_id=message_id,
+                target_agent=agent,
+                persist_root_agent=True,
+                persist_model=False,
+            )
+
+        # Persist a root-agent change only after request-level validation has
+        # succeeded. A failed tool/goal/KB preflight must not retarget the
+        # conversation for a turn that never ran.
+        if not is_new_conversation and allow_root_agent_switch:
+            conversation = await _switch_conversation_agent_for_turn(
+                conversation,
+                agent_id=agent_db_id,
+                agent_name=agent.name,
+            )
+            if root_agent_switch_requested:
+                # A switch is an explicit execution-boundary change. Rebuild
+                # this worker's target-agent prompt snapshot so stale-while-
+                # revalidate entries from an earlier turn cannot hide current
+                # artifacts, skills, KBs, memory, or prompt configuration.
+                prompt_block_registry.invalidate_agent_cache(
+                    tenant_id=current_user.tenant_name,
+                    agent_name=agent.name,
+                )
+                await persist_applied_chat_configuration_changes_best_effort(
+                    request=request,
+                    conversation_id=conversation_id,
+                    message_id=message_id,
+                    target_agent=agent,
+                    persist_root_agent=True,
+                    persist_model=False,
+                )
+
+        _reject_response_variants_without_stream(request)
 
         if request.stream:
             runtime_call_id = _runtime_call_id(request, "agent")
@@ -1845,7 +2743,20 @@ async def _chat_with_agent_impl(
 
             async def _run_stream_after_accepted(relay: _DetachedSseRelay) -> None:
                 conversation_run_id: str | None = None
+                user_message_persisted = False
                 consume_started = False
+
+                async def _publish_preparation_progress(phase: str, status: str) -> None:
+                    await relay.publish(
+                        stream_progress_event(
+                            conversation_id=conversation_id,
+                            root_call_id=runtime_call_id,
+                            parent_call_id=None,
+                            phase=f"prep_{phase}",
+                            status=status,
+                        )
+                    )
+
                 try:
                     await _ensure_runtime_call_id_available(runtime_call_id)
                     background_allowed_kb_ids = allowed_kb_ids
@@ -1863,21 +2774,35 @@ async def _chat_with_agent_impl(
                         allowed_kb_ids=background_allowed_kb_ids,
                         conversation=conversation,
                         conversation_id=conversation_id,
+                        prepared_active_goal=tool_preflight.prepared_active_goal,
                         message_id=message_id,
                         is_new_conversation=is_new_conversation,
                         origin_type=origin_type,
+                        origin_metadata=origin_metadata,
                         root_call_id=runtime_call_id,
+                        preparation_progress_callback=_publish_preparation_progress,
+                        preflight_started_at=preflight_started_at,
+                        preflight_timings_ms=preflight_timings_ms,
+                        eval_fixture_set=eval_fixture_set,
+                    )
+                    user_message_persisted = True
+                    await persist_applied_chat_configuration_changes_best_effort(
+                        request=request,
+                        conversation_id=conversation_id,
+                        message_id=message_id,
+                        target_agent=agent,
+                        persist_root_agent=False,
+                        persist_model=True,
                     )
                     await artifact_types_task
-                    if tool_approval_policy_context is not None:
-                        prepared_run.request_context.tool_approval_policies = tool_approval_policy_context
-                    if prepared_run.should_auto_title and _conversation_needs_auto_title(conversation):
-                        fire_and_forget(
-                            _generate_title_background(conversation_id, prepared_run.capability_query),
-                            description="generate conversation title",
-                        )
+                    prepared_run.request_context.tool_approval_policies = tool_preflight.approval_policy_context
+                    _schedule_auto_title_if_needed(
+                        prepared_run,
+                        conversation=conversation,
+                    )
                     kwargs = _build_runtime_kwargs(
                         request,
+                        user_id=current_user.user_id,
                         include_capability_overrides=True,
                         include_llm_overrides=True,
                     )
@@ -1885,7 +2810,7 @@ async def _chat_with_agent_impl(
                         conversation_id=conversation_id,
                         message_id=message_id,
                         root_call_id=runtime_call_id,
-                        user_id=current_user.auth0_user_id,
+                        user_id=current_user.user_id,
                         agent_id=agent_db_id,
                         stream=True,
                         origin_type=origin_type,
@@ -1909,9 +2834,24 @@ async def _chat_with_agent_impl(
                             conversation_run_id=conversation_run_id,
                         )
                     )
-                    schedule_prompt_guardrails(
+                    # Reserve variant slots before guardrails so the prompt
+                    # verdict can reach every variant's assistant seq, not just
+                    # the one that inherits the turn's root_call_id.
+                    compare_slots = (
+                        None
+                        if request.response_variants is None
+                        else await _allocate_compare_variant_slots(
+                            response_variants=request.response_variants,
+                            turn_root_call_id=runtime_call_id,
+                            conversation_id=conversation_id,
+                            base_initial_seq=prepared_run.initial_seq,
+                            base_request_context=prepared_run.request_context,
+                        )
+                    )
+                    guardrail_execution_plan = await prepare_prompt_guardrails(
                         tenant=current_user.tenant_name,
-                        user_id=current_user.auth0_user_id,
+                        user_id=current_user.user_id,
+                        agent_id=agent._db_agent_id,
                         conversation_id=conversation_id,
                         message_id=message_id,
                         root_call_id=runtime_call_id,
@@ -1919,25 +2859,43 @@ async def _chat_with_agent_impl(
                         user_text=request.message,
                         target_user_seq=prepared_run.initial_seq - 1,
                         target_assistant_seq=prepared_run.initial_seq,
+                        model_policy_overlay=runtime_model_policy_overlay(current_user),
+                        variant_targets=(
+                            () if compare_slots is None else _compare_variant_guardrail_targets(compare_slots)
+                        ),
                     )
-                    event_generator = agent.run(
-                        input=prepared_run.agent_input,
-                        stream=True,
-                        verbose=request.verbose,
-                        call_id=runtime_call_id,
+                    dispatch_ms = _record_agent_run_dispatch_latency(
+                        prepared_run.request_context,
+                        request_started_at=request_started_at,
+                    )
+                    logger.info(
+                        f"[Latency] chat request_to_agent_run_ms={dispatch_ms:.1f} "
+                        f"conversation_id={conversation_id} root_call_id={runtime_call_id}"
+                    )
+
+                    _build_variant_run = functools.partial(
+                        _build_chat_variant_run,
+                        agent=agent,
+                        request=request,
+                        prepared_run=prepared_run,
                         conversation_id=conversation_id,
                         message_id=message_id,
-                        conversation_history=prepared_run.conversation_history,
-                        request_context=prepared_run.request_context,
-                        initial_seq=prepared_run.initial_seq,
-                        history_preloaded=True,
-                        preloaded_last_response=prepared_run.preloaded_last_response,
-                        last_response_prechecked=True,
-                        allow_background_cold_start_summary=True,
-                        **kwargs,
+                        persist_trace_phases=persist_trace_phases,
+                        request_started_at=request_started_at,
+                        guardrail_execution_plan=guardrail_execution_plan,
+                        conversation_run_id=conversation_run_id,
+                    )
+
+                    event_generator = _build_turn_event_generator(
+                        slots=compare_slots,
+                        turn_root_call_id=runtime_call_id,
+                        base_initial_seq=prepared_run.initial_seq,
+                        base_request_context=prepared_run.request_context,
+                        base_kwargs=kwargs,
+                        build_run=_build_variant_run,
                     )
                     consume_started = True
-                    goal_checkpoint_target = _GoalCheckpointTarget(
+                    goal_review_target = _GoalReviewTarget(
                         prepared_run.active_goal_id,
                         prepared_run.active_goal_version,
                     )
@@ -1947,11 +2905,12 @@ async def _chat_with_agent_impl(
                             conversation_id=conversation_id,
                             event_generator=event_generator,
                             request_context=prepared_run.request_context,
-                            goal_checkpoint_target=goal_checkpoint_target,
+                            goal_review_target=goal_review_target,
+                            wait_status_root_call_id=runtime_call_id,
                         ),
                         relay=relay,
                         conversation_id=conversation_id,
-                        user_id=current_user.auth0_user_id,
+                        user_id=current_user.user_id,
                         tenant_name=current_user.tenant_name,
                         agent_id=agent._db_agent_id,
                         root_call_id=runtime_call_id,
@@ -1960,7 +2919,7 @@ async def _chat_with_agent_impl(
                         schedule_memory=prepared_run.schedule_memory,
                         active_goal_id=prepared_run.active_goal_id,
                         active_goal_version=prepared_run.active_goal_version,
-                        active_goal_target=goal_checkpoint_target,
+                        active_goal_target=goal_review_target,
                     )
                 except BaseException as exc:
                     if consume_started:
@@ -1969,6 +2928,18 @@ async def _chat_with_agent_impl(
                     # free the conversation-turn lock so the retry isn't blocked.
                     await lifecycle.release_conversation_turn_lock()
                     await _cancel_and_drain_tasks(chat_setup_tasks)
+                    if isinstance(exc, asyncio.CancelledError):
+                        cleanup = asyncio.create_task(
+                            _cancel_preflight_detached_stream(
+                                relay=relay,
+                                root_call_id=runtime_call_id,
+                                lock_lease=background_lock_lease,
+                                conversation_run_id=conversation_run_id,
+                            )
+                        )
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await asyncio.shield(cleanup)
+                        raise
                     if isinstance(exc, HTTPException) and _is_duplicate_user_message_error(exc):
                         recovered = await _recover_duplicate_detached_stream(
                             relay=relay,
@@ -1985,10 +2956,9 @@ async def _chat_with_agent_impl(
                         root_call_id=runtime_call_id,
                         lock_lease=background_lock_lease,
                         conversation_run_id=conversation_run_id,
+                        user_message_persisted=user_message_persisted,
                         exc=exc,
                     )
-                    if isinstance(exc, asyncio.CancelledError):
-                        raise
 
             response = await _start_detached_sse_response(
                 conversation_id=conversation_id,
@@ -2001,6 +2971,8 @@ async def _chat_with_agent_impl(
                 ),
                 run_detached=_run_stream_after_accepted,
                 description=f"detached chat execution {conversation_id}",
+                include_trace_phases=request.debug,
+                sse_lease=lifecycle.take_sse_lease(),
             )
             lifecycle.hand_off()
             return response
@@ -2022,33 +2994,52 @@ async def _chat_with_agent_impl(
                 allowed_kb_ids=allowed_kb_ids,
                 conversation=conversation,
                 conversation_id=conversation_id,
+                prepared_active_goal=tool_preflight.prepared_active_goal,
                 message_id=message_id,
                 is_new_conversation=is_new_conversation,
                 origin_type=origin_type,
+                origin_metadata=origin_metadata,
                 root_call_id=lifecycle.runtime_call_id,
+                preflight_started_at=preflight_started_at,
+                preflight_timings_ms=preflight_timings_ms,
+                eval_fixture_set=eval_fixture_set,
+            )
+            _persisted_conversation_id = conversation_id
+            await persist_applied_chat_configuration_changes_best_effort(
+                request=request,
+                conversation_id=conversation_id,
+                message_id=message_id,
+                target_agent=agent,
+                persist_root_agent=False,
+                persist_model=True,
             )
         except HTTPException as exc:
-            if request.regenerate_after_user_part_id or not _is_duplicate_user_message_error(exc):
-                raise
-            existing_response = await _existing_chat_response_payload(conversation_id, message_id)
+            replay_duplicate = (
+                not request.regenerate_after_user_part_id
+                and not root_agent_switch_requested
+                and _is_duplicate_user_message_error(exc)
+            )
+            existing_response = (
+                await _existing_chat_response_payload(conversation_id, message_id) if replay_duplicate else None
+            )
+            await lifecycle.fail(status="failed", error_info=_error_info(exc, lifecycle.runtime_call_id))
             if existing_response is None:
                 raise
             await lifecycle.release_conversation_turn_lock()
             await _cancel_and_drain_tasks(chat_setup_tasks)
-            response = await _existing_chat_turn_response(
+            response = await _existing_chat_turn_lifecycle_response(
+                lifecycle=lifecycle,
                 existing_response=existing_response,
                 stream=request.stream,
-                lock_lease=lifecycle.lock_lease,
             )
             lifecycle.hand_off()
             return response
         await artifact_types_task
-        if tool_approval_policy_context is not None:
-            prepared_run.request_context.tool_approval_policies = tool_approval_policy_context
-        _persisted_conversation_id = conversation_id
+        prepared_run.request_context.tool_approval_policies = tool_preflight.approval_policy_context
 
         kwargs = _build_runtime_kwargs(
             request,
+            user_id=current_user.user_id,
             include_capability_overrides=True,
             include_llm_overrides=True,
         )
@@ -2056,19 +3047,21 @@ async def _chat_with_agent_impl(
             conversation_id=conversation_id,
             message_id=message_id,
             root_call_id=lifecycle.runtime_call_id,
-            user_id=current_user.auth0_user_id,
+            user_id=current_user.user_id,
             agent_id=agent_db_id,
             stream=False,
             origin_type=origin_type,
             client_call_id=request.call_id,
         )
+        await _register_completion_callback(request, lifecycle.run_id)
         # Run row exists (or run tracking is down and this turn proceeds
         # anyway); either way the check-then-create window is closed, so free
         # the conversation-turn lock for the next legitimate turn.
         await lifecycle.release_conversation_turn_lock()
-        schedule_prompt_guardrails(
+        guardrail_execution_plan = await prepare_prompt_guardrails(
             tenant=current_user.tenant_name,
-            user_id=current_user.auth0_user_id,
+            user_id=current_user.user_id,
+            agent_id=agent._db_agent_id,
             conversation_id=conversation_id,
             message_id=message_id,
             root_call_id=lifecycle.runtime_call_id,
@@ -2076,6 +3069,15 @@ async def _chat_with_agent_impl(
             user_text=request.message,
             target_user_seq=prepared_run.initial_seq - 1,
             target_assistant_seq=prepared_run.initial_seq,
+            model_policy_overlay=runtime_model_policy_overlay(current_user),
+        )
+        dispatch_ms = _record_agent_run_dispatch_latency(
+            prepared_run.request_context,
+            request_started_at=request_started_at,
+        )
+        logger.info(
+            f"[Latency] chat request_to_agent_run_ms={dispatch_ms:.1f} "
+            f"conversation_id={conversation_id} root_call_id={lifecycle.runtime_call_id}"
         )
         event_generator = agent.run(
             input=prepared_run.agent_input,
@@ -2083,26 +3085,32 @@ async def _chat_with_agent_impl(
             verbose=request.verbose,
             call_id=lifecycle.runtime_call_id,
             conversation_id=conversation_id,
+            request_started_at=request_started_at,
             # Pass the persisted user message part ID so downstream tools can
             # attribute artifact writes/updates to the originating request.
             message_id=message_id,
             conversation_history=prepared_run.conversation_history,
             request_context=prepared_run.request_context,
             initial_seq=prepared_run.initial_seq,
+            user_turn_started_at=prepared_run.user_turn_started_at,
+            persist_trace_phases=persist_trace_phases,
             history_preloaded=True,
             # Skip ResponseChainManager's DB lookup — already loaded the
             # conversation row above for checkpoint windowing.
             preloaded_last_response=prepared_run.preloaded_last_response,
             last_response_prechecked=True,
             allow_background_cold_start_summary=True,
+            guardrail_execution_plan=guardrail_execution_plan,
+            prompt_background_job_scheduled=True,
+            guardrail_run_id=lifecycle.run_id,
+            guardrail_user_prompt=request.message,
             **kwargs,
         )
 
-        if prepared_run.should_auto_title and _conversation_needs_auto_title(conversation):
-            fire_and_forget(
-                _generate_title_background(conversation_id, prepared_run.capability_query),
-                description="generate conversation title",
-            )
+        _schedule_auto_title_if_needed(
+            prepared_run,
+            conversation=conversation,
+        )
 
         async def _build_chat_response(
             events: list[Any], final_status: str, error_info: dict[str, Any] | None
@@ -2117,7 +3125,16 @@ async def _chat_with_agent_impl(
                 origin_metadata=origin_metadata,
             )
 
-        goal_checkpoint_target = _GoalCheckpointTarget(
+        async def _build_in_progress_response() -> dict[str, Any]:
+            response = await _existing_chat_response_payload(conversation_id, message_id)
+            if response is None:
+                raise RuntimeError(
+                    f"Accepted chat turn is missing its persisted response "
+                    f"(conversation_id={conversation_id}, message_id={message_id})"
+                )
+            return response
+
+        goal_review_target = _GoalReviewTarget(
             prepared_run.active_goal_id,
             prepared_run.active_goal_version,
         )
@@ -2125,7 +3142,7 @@ async def _chat_with_agent_impl(
             lifecycle=lifecycle,
             conversation_id=conversation_id,
             message_id=message_id,
-            user_id=current_user.auth0_user_id,
+            user_id=current_user.user_id,
             tenant_name=current_user.tenant_name,
             agent_id=agent._db_agent_id,
             stream=False,
@@ -2135,16 +3152,20 @@ async def _chat_with_agent_impl(
                 conversation_id=conversation_id,
                 event_generator=event_generator,
                 request_context=prepared_run.request_context,
-                goal_checkpoint_target=goal_checkpoint_target,
+                goal_review_target=goal_review_target,
             ),
             schedule_memory=prepared_run.schedule_memory,
             persist_error_on_failure=True,
             cancelled_message="Agent chat request was cancelled.",
             build_non_stream_response=_build_chat_response,
             detached_description=f"detached chat execution {conversation_id}",
+            build_in_progress_response=(
+                _build_in_progress_response if prepared_run.request_context.automated else None
+            ),
+            include_trace_phases=request.debug,
             active_goal_id=prepared_run.active_goal_id,
             active_goal_version=prepared_run.active_goal_version,
-            goal_checkpoint_target=goal_checkpoint_target,
+            goal_review_target=goal_review_target,
         )
 
     except asyncio.CancelledError:
@@ -2155,11 +3176,13 @@ async def _chat_with_agent_impl(
         # finalization, so a client disconnect must not mark it cancelled.
         await lifecycle.fail(
             status="cancelled",
-            error_info={
-                "error_type": "CancelledError",
-                "error_message": "Agent chat request was cancelled.",
-            },
+            error_info=None,
         )
+        raise
+    except (PromptConfigReadTimeout, RequestLockUnavailable):
+        lifecycle.release_sse_lease()
+        await _cancel_and_drain_tasks(chat_setup_tasks)
+        await lifecycle.release_lock_if_unhanded()
         raise
     except HTTPException as http_exc:
         await _cancel_and_drain_tasks(chat_setup_tasks)

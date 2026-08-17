@@ -44,6 +44,7 @@ def test_normalize_scenario_shapes_turn_fields():
             "user_message": "Find Acme account",
             "reference_response": "Found it.",
             "reference_tool_calls": ["RecordsAgent", "search_records"],
+            "required_tool_calls": [],
             "reference_cost": 0.0012,
             "reference_latency_ms": 312.0,
             "reference_model": "openai/gpt-5.4",

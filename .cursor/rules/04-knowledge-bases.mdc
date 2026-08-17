@@ -64,8 +64,10 @@ framework/knowledge/
 - **Freshness scoring**: time-based relevance boosting
 - **Metadata filtering**: by document type, date, source, etc.
 - **Query processing**: query enhancement and rewriting
-- **Website refresh guard**: website KBs with `source_config.website.needs_refresh` raise HTTP `409` before
-  single-KB search, multi-KB search, agent-scoped KB search, or agent runtime retrieval returns stale results.
+- **Publication is source-neutral**: an active KB is a published searchable index regardless of whether its source
+  is a website, file, or another supported input. Initial ingestion stays inactive until it has indexed searchable
+  chunks. Source refresh state (including `source_config.website.needs_refresh` and queued/processing/failed jobs)
+  never gates the last published index; failed refreshes preserve it. Stale unpublished ingestions are removed.
 
 ## API Endpoints
 

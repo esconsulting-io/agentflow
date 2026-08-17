@@ -1,0 +1,92 @@
+"""Endpoint-scope enforcement for machine callers of /llm/chat.
+
+``get_current_principal`` verifies machine tokens and captures scopes, but peer
+LLM-burning routes still call ``require_user_or_scoped_machine_principal*`` so
+narrowly scoped M2M clients cannot spend tenant LLM budget. /llm/chat must do
+the same.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
+
+from fastapi import HTTPException
+import pytest
+
+from app.endpoints import llm
+from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE, MACHINE_LLM_KEY_RESOLVE_SCOPE
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+
+pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.asyncio]
+
+
+def _request() -> llm.LLMChatRequest:
+    return llm.LLMChatRequest(messages=[{"role": "user", "content": "hello"}], stream=False)
+
+
+def _user() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|llm-chat-user"),
+        email="llm-chat@example.com",
+        tenant_name="tenant-a",
+        principal_type="user",
+    )
+
+
+def _machine(*, scopes: list[str]) -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("svc|llm-chat-machine"),
+        tenant_name="tenant-a",
+        principal_type="machine",
+        token_scopes=scopes,
+    )
+
+
+async def _invoke(principal: AuthenticatedPrincipal):
+    service = SimpleNamespace(
+        create_chat_completion=AsyncMock(
+            return_value=SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content="ok"), finish_reason="stop")],
+                usage=None,
+                model="openai/gpt-5.4-mini",
+            )
+        )
+    )
+    with (
+        patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
+        patch.object(llm, "_resolve_request_model", new=AsyncMock(return_value="openai/gpt-5.4-mini")),
+        patch.object(llm, "_emit_llm_chat_completion_observability", Mock()),
+    ):
+        return await llm.llm_chat(_request(), current_user=principal), service
+
+
+async def test_llm_chat_allows_user_principal_without_machine_scope():
+    response, service = await _invoke(_user())
+
+    assert response.status_code == 200
+    service.create_chat_completion.assert_awaited_once()
+
+
+async def test_llm_chat_allows_machine_with_agent_chat_scope():
+    response, service = await _invoke(_machine(scopes=[MACHINE_AGENT_CHAT_SCOPE]))
+
+    assert response.status_code == 200
+    service.create_chat_completion.assert_awaited_once()
+
+
+async def test_llm_chat_rejects_machine_with_unrelated_scope():
+    with pytest.raises(HTTPException) as exc_info:
+        await _invoke(_machine(scopes=[MACHINE_LLM_KEY_RESOLVE_SCOPE]))
+
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.detail == "Machine token is missing required scope for LLM chat execution."
+
+
+async def test_llm_chat_rejects_machine_without_scopes():
+    with pytest.raises(HTTPException) as exc_info:
+        await _invoke(_machine(scopes=[]))
+
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.detail == "Machine token is missing required scope for LLM chat execution."

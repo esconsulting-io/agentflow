@@ -27,21 +27,25 @@ import pytest
 import sqlalchemy as sa
 
 from framework.database.connection import get_database, set_current_tenant
+from framework.services.conversation_info_service import get_conversation_info
 from framework.services.outbox_handlers import (
     HANDLER_RECORD_LLM_USAGE,
     _record_llm_usage,
 )
-from framework.services.outbox_service import enqueue_outbox
+from framework.services.outbox_service import drain_outbox, enqueue_outbox
+from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
+TEST_TENANT = os.getenv("TENANT", "syncly")
+
 
 @pytest.fixture(autouse=True)
 def _tenant_context():
-    set_current_tenant(os.getenv("TENANT", "syncly"))
+    set_current_tenant(TEST_TENANT)
     try:
         yield
     finally:
@@ -84,7 +88,7 @@ async def _fetch_all_rows() -> list[dict]:
 def _minimal_payload(**overrides) -> dict:
     """Full payload with every column populated; callers override as needed."""
     payload = {
-        "tenant_name": "syncly",
+        "tenant_name": TEST_TENANT,
         "user_id": "auth0|user-1",
         "principal_type": "human",
         "agent_id": "agent_abc",
@@ -92,6 +96,7 @@ def _minimal_payload(**overrides) -> dict:
         "conversation_id": "conv_xyz",
         "call_id": "call_123",
         "usage_event_key": "usage_test_call_123",
+        "created_at": datetime.now(timezone.utc).isoformat(),
         "provider": "anthropic",
         "model_name": "claude-sonnet-4-5-20250929",
         "input_tokens": 1500,
@@ -124,7 +129,7 @@ class TestRecordLlmUsageHandler:
         rows = await _fetch_all_rows()
         assert len(rows) == 1
         row = rows[0]
-        assert row["tenant_name"] == "syncly"
+        assert row["tenant_name"] == TEST_TENANT
         assert row["user_id"] == "auth0|user-1"
         assert row["principal_type"] == "human"
         assert row["agent_id"] == "agent_abc"
@@ -180,6 +185,50 @@ class TestRecordLlmUsageHandler:
         rows = await _fetch_all_rows()
         assert len(rows) == 1
         assert rows[0]["call_id"] == "call_123"
+
+    @pytest.mark.asyncio
+    async def test_conversation_total_is_exact_and_idempotent(self):
+        conversation_id = "conv_usage_rolling_deploy_test"
+        payload = _minimal_payload(
+            conversation_id=conversation_id,
+            usage_event_key="usage_conversation_rolling_deploy_test",
+            total_cost_usd=0.123456789,
+        )
+        db = await get_database()
+        try:
+            async with db.async_session_factory() as session:
+                await session.execute(
+                    sa.text(
+                        "INSERT INTO conversations (id, title, owner_user_id) VALUES (:id, :title, :owner_user_id)"
+                    ),
+                    {
+                        "id": conversation_id,
+                        "title": "Rolling deploy usage total test",
+                        "owner_user_id": canonical_test_user_id("auth0|user-1"),
+                    },
+                )
+                await session.commit()
+
+            await _record_llm_usage(payload)
+            await _record_llm_usage(payload)
+            await enqueue_outbox(HANDLER_RECORD_LLM_USAGE, payload, apply_inline=False)
+
+            async with db.async_session_factory() as session:
+                total = await session.scalar(
+                    sa.text("SELECT total_cost_usd FROM conversations WHERE id = :id"),
+                    {"id": conversation_id},
+                )
+            assert total == Decimal("0.12345679")
+            info = await get_conversation_info(conversation_id)
+            assert info is not None
+            assert info.total_cost_usd == Decimal("0.12345679")
+        finally:
+            async with db.async_session_factory() as session:
+                await session.execute(
+                    sa.text("DELETE FROM conversations WHERE id = :id"),
+                    {"id": conversation_id},
+                )
+                await session.commit()
 
     @pytest.mark.asyncio
     async def test_null_optional_attribution_columns(self):
@@ -276,13 +325,44 @@ class TestRecordLlmUsageHandler:
     @pytest.mark.asyncio
     async def test_non_dict_metadata_raises(self):
         """``metadata`` must be a dict — we encode via ``json.dumps``."""
-        with pytest.raises(TypeError, match="'metadata' must be a dict"):
+        with pytest.raises(ValueError, match="'metadata' must be a dict"):
             await _record_llm_usage(_minimal_payload(metadata="not-a-dict"))
         assert await _fetch_all_rows() == []
 
     @pytest.mark.asyncio
+    async def test_malformed_queued_payload_is_retried_without_landing_usage(self):
+        payload = _minimal_payload(input_tokens=True)
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            outbox_id = await session.scalar(
+                sa.text(
+                    "INSERT INTO persistence_outbox (handler, payload) "
+                    "VALUES (:handler, CAST(:payload AS jsonb)) RETURNING id"
+                ),
+                {"handler": HANDLER_RECORD_LLM_USAGE, "payload": json.dumps(payload)},
+            )
+            await session.commit()
+
+        assert await drain_outbox(limit=1) == 0
+
+        async with db.async_session_factory() as session:
+            retry = (
+                (
+                    await session.execute(
+                        sa.text("SELECT attempts, last_error FROM persistence_outbox WHERE id = :id"),
+                        {"id": outbox_id},
+                    )
+                )
+                .mappings()
+                .one()
+            )
+        assert retry["attempts"] == 1
+        assert "input_tokens" in retry["last_error"]
+        assert await _fetch_all_rows() == []
+
+    @pytest.mark.asyncio
     async def test_recorded_monthly_spend_dedupes_landed_usage_and_pending_outbox(self):
-        from framework.llm.litellm_service import _recorded_monthly_usage_spend
+        from framework.llm import litellm_service
 
         now = datetime.now(timezone.utc)
         first_of_month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
@@ -318,4 +398,6 @@ class TestRecordLlmUsageHandler:
             )
             await session.commit()
 
-        assert await _recorded_monthly_usage_spend("syncly", "auth0|user-1") == pytest.approx(1.25)
+        tenant_spend, user_spend = await litellm_service._recorded_monthly_usage_spends(TEST_TENANT, "auth0|user-1")
+        assert tenant_spend == pytest.approx(1.25)
+        assert user_spend == pytest.approx(1.25)

@@ -26,9 +26,10 @@ progress_updates=(
 
 The framework advances through the phrases on a configurable cadence while the wrapped
 work runs. Each tick emits a live-stream `ToolProgress` (for tools / sub-agents) or
-`ArtifactProgress` (for artifacts) delta carrying the next phrase. Frontends render the
-`status` field as the inline `loadingMessage` on `StructuredLoadingVariant`; artifact
-panels also read `status_label` from the artifact's runtime state.
+`ArtifactProgress` (for artifacts) delta carrying the next phrase. Frontends render
+`ToolProgress.status` in the tool's lightweight progress area. `ArtifactProgress` updates
+the artifact's runtime state; a registered artifact renderer can read `status_label` only
+after an agent has presented that artifact with an artifact marker.
 
 ## Three surfaces
 
@@ -66,7 +67,7 @@ loose phases can opt into randomized for flavor variety.
   meaningful step.** Adding declarative rotation on top would inject filler copy between
   real signals, and the two streams race for the inline `loadingMessage` slot. Examples
   that already do this and therefore must NOT declare `progress_updates=`:
-  `tools/internal/jedi_council.py`, `tools/research/deep_research.py`,
+  `tools/internal/model_council.py`, `tools/research/deep_research.py`,
   `tools/research/search_web.py`, `tools/research/account_research/company_news.py`.
 - Async-generator tools in general — they have a natural seam to publish their own
   `ToolProgress` at meaningful boundaries. Prefer that over decorator-rotation filler.

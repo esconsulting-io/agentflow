@@ -1,0 +1,103 @@
+"""PostgreSQL prerequisites and isolated tenant fixtures for integration tests."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Iterator
+import os
+import uuid
+
+import pytest
+import pytest_asyncio
+import sqlalchemy as sa
+
+from framework.database.connection import (
+    _tenant_database_registry,
+    get_current_tenant,
+    get_database,
+    set_current_tenant,
+    tenant_context,
+)
+from framework.database.tenant_provisioning import TenantProvisioner
+
+_PROCESSING_TENANT_PREFIX = "processing-test-"
+
+
+_MISSING_DATABASE_PREREQUISITE = (
+    "Prerequisite missing: this test runs against a live PostgreSQL tenant database, so it needs "
+    "both DATABASE_URL and TENANT. Not set: {missing}. Start Postgres (CI uses pgvector/pgvector:pg16 "
+    "— see .github/workflows/ci.yml), then run "
+    "`DATABASE_URL=postgresql+asyncpg://<user>:<pass>@<host>:<port>/<db> TENANT=<tenant> "
+    "uv run alembic upgrade head` before re-running the integration gate."
+)
+
+
+@pytest.fixture
+def requires_database() -> Iterator[str]:
+    """Declare the live-Postgres prerequisite, and bind the tenant the test writes through.
+
+    Two things this makes explicit that were previously ambient. First, without
+    ``DATABASE_URL`` the first ``get_database()`` call raises a bare
+    ``RuntimeError: DATABASE_URL environment variable is required but not set.``
+    from deep inside the connection layer, which reads like a product bug rather
+    than a missing prerequisite. Second, tenant-scoped writes need a bound tenant
+    contextvar; ``tests/component/conftest.py`` supplies one autouse for every
+    component test, so tests written there inherit it invisibly and break when
+    read or moved anywhere else.
+
+    This fails and never skips: per ``.cursor/rules/05-testing-and-ops.mdc`` a
+    selected test either executes its contract or fails prerequisite setup.
+    """
+    missing = [name for name in ("DATABASE_URL", "TENANT") if not os.getenv(name)]
+    if missing:
+        pytest.fail(_MISSING_DATABASE_PREREQUISITE.format(missing=", ".join(missing)))
+
+    previous_tenant = get_current_tenant()
+    set_current_tenant(os.environ["TENANT"])
+    try:
+        yield os.environ["DATABASE_URL"]
+    finally:
+        set_current_tenant(previous_tenant)
+
+
+@pytest_asyncio.fixture(scope="session", loop_scope="session")
+async def disposable_processing_tenant() -> AsyncIterator[str]:
+    """Create a migrated database that cannot alias a configured tenant."""
+    if not os.getenv("DATABASE_URL"):
+        pytest.fail("Ownership integration tests require DATABASE_URL")
+
+    tenant = f"{_PROCESSING_TENANT_PREFIX}{uuid.uuid4().hex[:12]}"
+    provisioner = TenantProvisioner()
+    created = False
+    try:
+        created = await provisioner.create_database(tenant)
+        if not created:
+            raise RuntimeError(f"Disposable processing database already exists: {tenant}")
+        await provisioner.run_migrations(tenant)
+        yield tenant
+    finally:
+        if created:
+            entry = _tenant_database_registry.detach_for_testing(tenant)
+            if entry is not None:
+                await entry.close()
+            result = await provisioner.deprovision_tenant(tenant, force=True, deprovision_s3_bucket=False)
+            if not result.database_dropped:
+                raise RuntimeError(f"Disposable processing database was not dropped: {tenant}")
+
+
+@pytest_asyncio.fixture
+async def processing_tenant(
+    disposable_processing_tenant: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[str]:
+    """Bind a test to the generated database and verify the live connection."""
+    monkeypatch.setenv("TENANT", disposable_processing_tenant)
+    async with tenant_context(disposable_processing_tenant):
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            current_database = await session.scalar(sa.text("SELECT current_database()"))
+        if current_database != disposable_processing_tenant:
+            raise RuntimeError(
+                f"Refusing ownership test write: expected {disposable_processing_tenant!r}, "
+                f"connected to {current_database!r}"
+            )
+        yield disposable_processing_tenant

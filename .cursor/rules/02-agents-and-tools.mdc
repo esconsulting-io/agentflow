@@ -19,23 +19,25 @@ Agent names here must match the `name` column in the `agents` database table.
 | File | Registered Name | Role |
 |---|---|---|
 | `agents/main_agent.py` | MainAgent | Central orchestrator |
-| `agents/meetings_agent.py` | MeetingsAgent | Scheduling (`enable_reflection=True`) |
-| `agents/emails_agent.py` | EmailsAgent | Email workflows (`enable_reflection=True`) |
 | `agents/records_agent.py` | RecordsAgent | Record management |
 | `agents/tasks_agent.py` | TasksAgent | Task management (`enable_reflection=True`) |
 | `agents/research_agent.py` | ResearchAgent | Research tasks |
-| `agents/jedi_agent.py` | JediAgent | Jedi Council debater (tool-only invocation) |
 | `agents/snowflake_agent.py` | SnowflakeAgent | Tenant Snowflake analytics SQL (`syncly` / `raw_data`) |
+| `agents/slack_agent.py` | SlackAgent | Slack thread interpretation, response drafting, follow-up extraction |
+| `agents/model_council_agent.py` | ModelCouncilAgent | Model Council debater (tool-only invocation via the `model_council` tool) |
+| `agents/default_sub_agent.py` | DefaultSubAgent | General-purpose delegated worker (inherits parent tools) |
 
 ## Agent Class Hierarchy
 - `Executable` (`framework/models/executable.py`) — abstract base class (ABC)
-- `Agent` (`framework/agents/agent.py`) — full-featured base class (~2500 lines)
+- `Agent` (`framework/agents/agent.py`) — full-featured base class (~4300 lines)
 - `SubAgent` (`framework/agents/sub_agent.py`) — extends Agent for sub-agent behavior
 
-### Multimodal Capability Input
+### Reflection Capability Input
 - Agent turns may carry multimodal OpenAI-style content-part lists (text + image/audio parts).
-- Planning/retrieval/reflection capability tools still receive a text `query`; `Agent` normalizes via `_stringify_user_input_for_capabilities()` in `framework/agents/agent.py`.
-- Normalization extracts and joins only `type="text"` parts (non-text media parts are ignored for capability query input).
+- Planning and retrieval are normal assigned tools. Reflection is an internal capability, not a catalog tool, and
+  receives the raw `original_query` plus the candidate `response` from `Agent.reflect()`.
+- For multimodal turns, `original_query` may be a content-part list; the reflection tool decides whether to forward
+  media parts based on the reflection model's vision capability.
 
 Supporting modules (split from the original monolithic agent.py):
 - `agent_factory.py` — factory pattern for agent instantiation
@@ -70,8 +72,6 @@ from framework.decorators import sub_agent
     name="ResearchAgent",
     parents=[MAIN_AGENT_NAME],         # list[str] — parent agent(s) that can invoke me
     description="Performs research tasks",
-    system_prompt="You are a research agent...",
-    enable_planning=False,
     enable_reflection=False,
 )
 class ResearchAgent(SubAgent):         # Must inherit SubAgent, NOT Agent
@@ -90,15 +90,22 @@ class ResearchAgent(SubAgent):         # Must inherit SubAgent, NOT Agent
 @sub_agent(name="DeepDigger", parents=["ResearchAgent"], ...)
 ```
 
-Tools do **not** cascade through the parent graph — each agent sees only tools explicitly targeted at it via `@tool(agent=...)`.
+Tools do **not** cascade through the parent graph, and tool definitions never declare consuming agents.
+`agents/tool_defaults.py` declares bundled initial `system_default` assignments during tenant convergence. Runtime
+availability comes only from active `agent_tools` rows. User enable/disable and exact-selection decisions are durable
+on the individual tool row, so convergence preserves those rows while adding newly introduced defaults that have no
+user decision. `framework/tools/catalog.py` contains a much smaller recommended set that creation UIs preselect for
+new agents and sub-agents; it is product guidance, not a type or eligibility rule. Flag-only internal capabilities
+such as reflection are not catalog tools or `agent_tools` assignments; their agent config flag is the sole gate. API
+`tool_count` fields count active direct assignments only, excluding flag-only capabilities and related sub-agents.
 
-Key parameters: `name`, `label`, `description`, `parents` (parent agent names), `system_prompt`, `llm_config`, `reasoning_effort`, `max_tokens`, `icon`, `icon_type`, `enable_planning`, `enable_reflection`, `require_approval`, `custom_instructions`, `additional_context_for_prompt`, `evictable` (defaults to `True`; see *Sub-Agent Output Eviction* below), plus `voice` and `style` defaults pulled from `framework/personalization.py` (persisted on the `agents.voice` / `agents.style` columns added in `0059_agent_voice_style_defaults.py`). Parent agents can override a sub-agent invocation's `voice` / `style` per call through the sub-agent tool schema. Retrieval is not an agent capability flag: request-scoped KB context comes from the `knowledge_bases` request field, direct retrieval uses the `/capability/retrieve` endpoint, and model-callable retrieval is exposed only through normally registered or assigned tools.
+Key parameters: `name`, `label`, `description`, `parents` (parent agent names), `llm_config`, `icon`, `icon_type`, `enable_reflection`, `require_approval`, `additional_context_for_prompt`, `evictable` (defaults to `True`; see *Sub-Agent Output Eviction* below), plus `voice`, `style`, and `verbosity` defaults pulled from `framework/personalization.py`. Prompt text is blocks-only: use targeted Prompt Builder blocks instead of the retired `system_prompt` / `custom_instructions` fields. Parent agents can override a sub-agent invocation's `voice` / `style` / `verbosity` per call through the sub-agent tool schema. Planning is instruction-driven and exposed through normally registered tools. Retrieval is not an agent capability flag: request-scoped KB context comes from the `knowledge_bases` request field, and direct/model-callable retrieval is exposed through normally registered or assigned tools.
 
 ### Sub-Agent Output Eviction
 Sub-agent invocations satisfy the tool-protocol surface but bypass the `register_cached_tool` summarizer registry, so
 their full response stays inlined in the parent's `conversation_history` until bulk compaction. `@sub_agent` now
 defaults `evictable=True`; the per-class flag is recorded by `tool_registry.register_sub_agent_evictability(name,
-evictable)` in a dedicated `_sub_agent_evictability` map (kept outside `_tools_by_name` so the decorator-target DB
+evictable)` in a dedicated `_sub_agent_evictability` map (kept outside `_tools_by_name` so the system-tool DB
 sync does not insert sub-agents into the `tools` table). `framework/agents/hydration_retention.py::evict_stale_tool_results`
 calls a single `tool_registry.is_evictable(name, tenant_id)` that resolves global decorator tools, sub-agent flags,
 and the active tenant's user-created tools; payloads ≥ `EVICTION_SIZE_THRESHOLD` bytes that are separated from the
@@ -108,11 +115,16 @@ mutated, and the sub-agent context block in `prompts/static/25-sub_agent_context
 keep their final response focused.
 
 ### Response Personalization
-Per-user response personalization is delivered through `framework/personalization.py` (canonical `voice`,
-`style`, `aboutUser`, `customInstructions` shape) plus `prompts/dynamic/personalization/PROMPT.py`. The block is a
-MainAgent-only session block keyed by a stable `personalization_cache_scope_key` so cached output flips when the
-runtime `personalization` contextvar changes; per-agent `voice` / `style` defaults from the `@agent` / `@sub_agent`
-decorators set the floor when the user hasn't overridden them.
+Response shaping is agent-owned. The `agents.voice` / `agents.style` / `agents.verbosity` columns are the single
+source: every agent renders its own configuration as a
+`<response_preferences>` system block (`_build_agent_response_preferences_block`), and per-call overrides —
+chat request fields or the sub-agent tool schema — merge into `RuntimeContext.agent_response_preferences`.
+User settings carry identity context only: `settings.personalization` hydrates the direct-only
+`<current_user>` block with About You fields (`aboutUser`, `nickname`, `role`, and `location`). Delegated children
+do not inherit that personalization; parents must pass any relevant facts explicitly. The settings PATCH rejects
+`voice` / `style` / `verbosity` / `customInstructions`. Prompt text is blocks-only: agent and sub-agent mutation
+requests reject the retired `system_prompt` / `custom_instructions` fields, and custom text must be represented by
+a Prompt Builder block.
 
 ### SnowflakeAgent
 `SnowflakeAgent` is a MainAgent sub-agent for tenant Snowflake analytics. It registers unconditionally — there is no
@@ -130,52 +142,56 @@ backed by `artifacts/warehouse_query_result/ARTIFACT.py` and assigned to both Ma
 Tenant-specific schema guidance for custom fields (`cf_*`), custom metrics (`cm_*`), generated analytics views,
 scaled metrics, Hotglue source tables, and zero-copy/data-share objects lives in
 `skills/snowflake-tenant-data-model/SKILL.md`. Shared building blocks (`ValidationResult`, `ValidationIssue`,
-statement-type tuples, AST helpers) live in `framework/services/sql_validator_base.py` so per-warehouse
-validators (Snowflake plus the AtScale demo) layer scope rules on top of one base.
-
-### Demos (env-gated agents)
-Partner demo agents live under `demos/<demo_name>/` and are imported only when their env var is set. The discovery
-loop in `agents/__init__.py` ends with an explicit `if os.getenv("ATSCALE_DEMO_ENABLED") == "1": import
-demos.atscale_bmw`, and the demo package's `__init__.py` fails loud (`RuntimeError`) when
-`settings.ENVIRONMENT` is `production` / `prod` / `prod-next` so production cannot accidentally load it (staging
-is intentionally allowed for demo deploys). The side-effect import registers the demo's `@tool` functions plus
-`AtScaleAgent` via `AgentFactory.register_implementation("AtScaleAgent", AtScaleAgent)`; without the env flag the
-tool registry and agent factory never see those entries. `demos/atscale_bmw/` ships a DuckDB-backed mock AtScale
-client, a SQL validator that reuses `framework/services/sql_validator_base.py`, and an `execute_atscale_query`
-streaming tool whose results are summarised into the `warehouse_query_result` artifact (the artifact's
-`register_cached_tool` wiring lives in `artifacts/warehouse_query_result/ARTIFACT.py` and silently no-ops when
-`AtScaleAgent` is not registered).
+statement-type tuples, and AST helpers) live in `framework/services/sql_validator_base.py` so warehouse validators
+can layer provider-specific scope rules on top of one base.
 
 ## @tool Decorator
 
 Registers tool functions with agents:
 ```python
-from framework import tool
+from config.settings import MAIN_AGENT_NAME
+from framework import ToolRuntimeContext, tool
 # or: from framework.decorators import tool
 
 @tool(
     name="search_records",
     label="Search Records",
     description="Search CRM records by query",
-    agent="RecordsAgent",              # str | list[str] | None
     tags=["crm", "search"],
     group="records",
     icon="search",
     icon_type="lucide",
     auth="service",                   # "user" | "service" | "internal" | None
     supports_async=True,              # exposes blocking=false for worker dispatch
+    cache="threshold",                # "never" | "threshold" | "always"
 )
-async def search_records(query: str, limit: int = 10) -> dict:
+async def search_records(query: str, limit: int = 10, *, runtime: ToolRuntimeContext) -> dict:
     ...
 ```
 
-Supports bare usage (`@tool` with no args) for simple cases.
-Additional params: `icon_color`, `icon_variant`, `source_type`, `require_approval`, `retry_config`,
+Supports bare usage (`@tool` with no args) for simple cases. Assign bundled consumers in `agents/tool_defaults.py`.
+Additional params: `icon_color`, `icon_variant`, `timeline_source`, `require_approval`, `retry_config`,
 `timeout` (per-tool execution timeout in seconds, overrides the framework default of 300s — `create_html_canvas`
 and `create_motion_html_canvas` set `timeout=600`), `auth`, `supports_async`, `inject_context_on_error`,
 `show_prompt_to_user`, `show_in_timeline`, `show_in_panel`. `auth="user"` requires the active bearer token,
 `auth="service"` uses service/client/provider credentials, and `auth="internal"` uses tenant/user context plus
 `INTERNAL_API_TOKEN`. Only `supports_async=True` tools expose the framework-owned `blocking` control.
+
+Code-defined tools use an exact runtime contract. They may not declare `**kwargs`; a tool that needs execution,
+conversation, principal, resource-scope, client-capability, or cancellation state declares one
+required keyword-only `runtime: ToolRuntimeContext` parameter imported from `framework`. The runtime parameter is
+framework-injected and excluded from the model-facing JSON schema. Plain-tool dispatch never forwards an agent's
+`model`, `temperature`, or `request_context`; tools that call an LLM own their model configuration through their
+implementation/settings. Framework code that invokes `Tool.run(...)` directly must pass an explicit
+`runtime=ToolRuntimeContext`; there is no ambient or synthesized fallback. Sub-agents retain their separate per-call
+LLM override contract.
+
+`cache=` owns when a full tool result is moved out of conversation history: `"never"` (default), `"threshold"`
+(only at or above the framework size threshold), or `"always"`. Every `"threshold"` / `"always"` tool must have one
+domain-specific `register_cached_tool(...)` summarizer; registration owns summary shape and TTL, not cache policy.
+When a tool should remain inline below a domain-specific row count, pass a strict positive
+`minimum_items=` to `register_cached_tool`; threshold-mode size checks still apply independently.
+Retrieval and `get_cached_result` remain `cache="never"` so cache reads are never recursively cached.
 
 External-API-key-aware tools (Perplexity, NewsAPI, X bearer token, Reddit, TheirStack, TechnologyChecker,
 OpenCorporates, OpenWeather, YouTube) resolve credentials through
@@ -183,12 +199,23 @@ OpenCorporates, OpenWeather, YouTube) resolve credentials through
 `/api/v1/llm/config` (provider type `external`) takes precedence over the process-level `*_API_KEY` env vars;
 tools fall back to the platform key when no tenant override is set.
 
-For tools whose result should be cached + rendered as an artifact, declare the artifact via `@artifact` in `artifacts/<type>/ARTIFACT.py` and add a sibling `register_cached_tool(tool_name="...", summarizer=summarize)` call so the artifact summarizer doubles as the tool-result cache summarizer.
+For tools whose result should be cached + rendered as an artifact, set `cache="threshold"` or `cache="always"`,
+declare the artifact via `@artifact` in `artifacts/<type>/ARTIFACT.py`, and add a sibling
+`register_cached_tool(tool_name="...", summarizer=summarize)` call so the artifact summarizer doubles as the
+tool-result cache summarizer.
 
-Tools that need live inline progress can yield structured payloads from `framework.tools.progress`:
+Tools that need live progress or artifact cache updates can yield structured payloads from `framework.tools.progress`:
 `ToolProgress`, `ToolResultDelta`, `ArtifactProgress`, or `ArtifactResultDelta`. Async-generator tools can return an
 `AwaitableToolStream` from `framework.tools.streaming` so the runtime streams live chunks while direct callers can
 `await` the wrapper and receive the final non-live result.
+
+Tools never choose artifact presentation. A tool that creates or updates durable artifacts returns their exact IDs in
+an ordinary `artifact_ids: list[str]` result field; it may return any number of IDs alongside other compact result
+data. `ArtifactProgress` and `ArtifactResultDelta` keep persisted artifact state and frontend caches current but do not
+mount a renderer, open a panel, or make the IDs cross an agent boundary. Any agent may inspect/process those artifacts
+and chooses which ones to include in its response with `<artifact ref="art_xxx" />`. That response marker selects the
+registered inline or panel renderer. In delegated execution it also carries the exact ID to the parent; omitted IDs
+remain local to the child. The same rule applies to root agents, sub-agents, and independently visible agent threads.
 
 `tools/attachments/save_as_file.py` provides the MainAgent `save_as_file` tool. It converts self-generated artifact
 refs (`art_*` for reports, magazines, and warehouse query results) or cached query refs (`cr_*`) into attachment
@@ -205,9 +232,10 @@ async def render(ctx: PromptContext) -> str:
     ...
 ```
 - `name`: optional unique block id; during `prompts/dynamic/<name>/PROMPT.py` discovery it defaults to the folder name, and direct imports fall back to the function name
-- `agents`: `""` / `str` / `list[str]` — which agents receive this block (empty = all); the decorator
-  parameter is also the YAML frontmatter key for `PROMPT.md` blocks, the internal field name, and the
-  helper function name (the older `agent=` kwarg has been retired)
+- `agents`: `list[str] | None` — exact agent names that receive this block. Omit for all agents. On a
+  `configurable=True` block the list is the code-agent default assignment: user-created agents (no code
+  implementation) can always be assigned the block and get it by default; per-agent prompt configs own the
+  durable selection. Dynamic blocks cannot declare `roles` — that axis is static-only.
 - `tier`: `"agent"` | `"session"` — cache scope (session = per-request, agent = per-agent)
 - `ttl`: TTL seconds for cached content (1-3600 seconds when set)
 - `message`: `"system"` or `"user"` — final model-message placement
@@ -219,7 +247,7 @@ async def render(ctx: PromptContext) -> str:
 - `configurable`: surfaces the block in the prompt configuration UI
 - If the builder takes `ctx`/`context`, the registry passes `PromptContext`; if it takes `agent_name: str`, the registry passes the current agent name.
 
-`static_block(name, content, *, agent, category, order, description)` — immediate one-shot registration for fixed content (no builder function).
+`static_block(name, content, *, agents, roles, category, order, description)` — immediate one-shot registration for fixed content (no builder function). `roles` matches the agent's class kind (`@agent` vs `@sub_agent`) and is valid only for static blocks; class kind never varies with execution position.
 
 ## @entity_resolver Decorator
 
@@ -237,9 +265,11 @@ cover `crm` (`crm.py`), `slack` (`slack.py`), `emails` / `email_thread` (`emails
 XML-like attributes. The mention prompt blocks (`prompts/static/85-mentions/PROMPT.md`,
 `prompts/static/99-ui_core/PROMPT.md`) accept the corresponding mention `type` values
 `account`, `contact`, `opportunity`, `meeting`, `email`, `email_thread`, and `channel`.
-Mention type `icon` values are consumed by `snc-spa`'s `SIcon`; choose supported SPA icon keys only.
-Use `keyword-tag` as the generic/default mention icon instead of unsupported Material aliases like
-`alternate_email`, `business`, `mail`, or `forum`.
+All bundled UI `icon` values are exact wire-contract keys consumed by `snc-spa`'s `SIcon`. The approved
+producer vocabulary and source audit live in `tests/unit/framework/test_ui_icon_contract.py`. Never normalize
+icon names or add compatibility aliases; fix the producer to emit the canonical key. For a genuinely new
+bundled icon, first register the renderer key in the SPA, then update both repositories' contract tests. Use
+`keyword-tag` as the generic/default mention icon.
 
 ## KB.yaml / system_kb(...) — Knowledge Base Declaration
 
@@ -255,7 +285,7 @@ system_kb(
     description="Shared playbook content",
     agents=[MAIN_AGENT_NAME],
     source_path="data/playbook.pdf",   # optional auto-ingest on first boot
-    icon="book-open",
+    icon="book",
 )
 ```
 Tenant-specific code-managed KBs are loaded from `KB.yaml` templates by `framework/bootstrap/seed_kbs.py` (gated by tenant name). Dynamic template bindings such as `tenant.website_url` are recipes for onboarding/UI flows, not per-tenant YAML edits.
@@ -270,7 +300,16 @@ Artifact type metadata is loaded from discovered `ARTIFACT.py` files and stored 
   `agents`, runtime streaming fields (`auto_open`, `stream_progress`, `stream_result`), and catalog writes
   invalidate both artifact parser cache and the `<available_artifacts>` prompt cache.
 
-Tool-result-backed artifacts declare both concerns in one file: the `@artifact(...)` decorator in `artifacts/<type>/ARTIFACT.py` registers the artifact type + summarizer, and a sibling `register_cached_tool(tool_name="...", summarizer=summarize)` call (imported from `framework.tools.result_summarizers`) wires the same summarizer into the tool-result cache registry. No `cache_ref` / `summarizer` kwargs on `@tool`.
+Tool-result-backed artifacts declare summary concerns in one file: the `@artifact(...)` decorator in
+`artifacts/<type>/ARTIFACT.py` registers the artifact type + summarizer, and a sibling
+`register_cached_tool(tool_name="...", summarizer=summarize)` call (imported from
+`framework.tools.result_summarizers`) wires the same summarizer into the tool-result cache registry. The tool itself
+declares `cache="threshold"` or `cache="always"`; there are no registration-side cache thresholds or
+`cache_ref` / `summarizer` kwargs on `@tool`.
+
+When cached tool output differs from an artifact's canonical content shape, declare a synchronous, no-I/O
+`cache_ref_normalizer=` on that artifact. Cache lookup and memoization remain middleware-owned; the artifact owns only
+the pure shape conversion applied before its `<artifact_type ref="cr_..." />` tag is expanded.
 
 The decorator also accepts code-owned, in-memory contracts that are not persisted to the
 tenant `artifacts` table:
@@ -284,7 +323,8 @@ tenant `artifacts` table:
   conversation marker until one of the named actions is recorded.
 - `stream_progress`, `stream_result`, `progress_updates=(ProgressPhrase(...),)`,
   `progress_update_interval_bytes`, `auto_open`, and `display_mode` configure live
-  `ArtifactProgress` deltas and the inline / panel / canvas frontend hint.
+  `ArtifactProgress` deltas and how a registered artifact marker renders. They do not make a producing tool present
+  the artifact; the agent response must contain `<artifact ref="art_xxx" />`.
   The same `progress_updates=(ProgressPhrase(...),)` field also exists on `@tool`
   and `@sub_agent` (time-based cadence via `progress_update_interval_seconds`);
   see `.cursor/rules/08-status-progress.mdc`.
@@ -332,7 +372,10 @@ async def render() -> str:
     ...
 ```
 
-**Discovery + inclusion rules** — each block declares its own `agents=[...]` targeting; inclusion is computed from the registry. An empty `agents=[]` (or no `agents:` key in frontmatter) means "all agents."
+**Discovery + inclusion rules** — each block declares its own exact-name `agents=[...]` targeting or neither
+(static blocks may instead declare class-kind `roles=[...]`). Inclusion is computed from the registry; configurable
+dynamic blocks additionally target every user-created agent by default. Omit the keys for all agents; empty lists
+are rejected as ambiguous.
 
 **Pipeline scaffold for dynamic blocks** — `framework/prompts/data/` collapses the fetch → extract → skip →
 render → wrap → cache-on-degrade pattern into a single declarative call:
@@ -349,13 +392,13 @@ render → wrap → cache-on-degrade pattern into a single declarative call:
 
 **Database-backed prompt blocks** — tenant admin APIs persist prompt blocks in the `prompt_blocks` table. Static DB rows provide body content; dynamic DB rows are metadata overrides for same-named registry blocks. Fields include `message`, `type`, `mode`, `scope`, `tags`, `order`, `ttl`, `agents`, `body`, and `enabled`.
 
-**Runtime routing** — `framework/prompts/runtime_blocks.py` routes enabled blocks to system messages, user prefixes, or user reminders based on `message`, `scope`, `tags`, and `order`. `framework/prompts/system_context.py` owns generated `<system_context>`, `<system_events>`, and `<system_reminders>` wrappers.
+**Runtime routing** — `framework/prompts/runtime_blocks.py` routes enabled blocks to system messages, user prefixes, or user reminders based on `message`, `scope`, `tags`, and `order`. `framework/prompts/system_context.py` owns the canonical `request_context`, `turn_context`, `system_reminders`, and `system_events` wrappers.
 
-**Company context** — `prompts/dynamic/company_context/PROMPT.py` is a MainAgent-only session block that injects
+**Company context** — `prompts/dynamic/company_context/PROMPT.py` is a configurable session block (default-assigned to MainAgent and user-created agents) that injects
 HTML-escaped `<company_context>` with `company_name` and `overview` from `brand_profile`. Rich brand details still
 require `load_skill("brand")` so the full brand skill stays on the progressive-disclosure path.
 
-**External content**: set `AGENTFLOW_BASE_CONTENT_PATHS` for installation base content and `AGENTFLOW_EXTENSION_CONTENT_PATHS` for additive extension content (both comma-separated filesystem paths). Each content root may contain `prompts/`, `skills/`, `artifacts/`, `knowledge_bases/`, and `entity_resolvers/` subdirectories (`context/resolvers/` is also accepted for resolver modules). For named content (prompts, skills, artifacts, KB templates), base content loads before framework built-ins and can replace generic defaults by using the same names. Extension content loads last; entries whose names collide with base/framework content are skipped with a WARN log (first-wins). Entity resolvers are imported for decorator side effects and duplicate resolver systems remain invalid.
+**External content**: set `AGENTFLOW_BASE_CONTENT_PATHS` for installation base content. Each configured `AgentFlowExtension` owns its additive `content_root`; roots may contain `prompts/`, `skills/`, `artifacts/`, `knowledge_bases/`, `mentions/`, and `entity_resolvers/` subdirectories (`context/resolvers/` is also accepted for resolver modules). For named content (prompts, skills, artifacts, KB templates, mentions), base content loads before framework built-ins and can replace generic defaults by using the same names. Extension content loads last; entries whose names collide with base/framework content are skipped with a WARN log (first-wins). Entity resolvers are imported for decorator side effects and duplicate resolver systems remain invalid.
 
 **Introspection**: `GET /api/v1/agents/<name>/manifest` (HTTP) or `python scripts/inspect_agent.py <name>` (CLI) surfaces the full catalog of prompts, artifacts, and skills targeting that agent.
 
@@ -366,15 +409,9 @@ Prompt-based playbooks in `skills/` directory:
 ```
 skills/account-magazine/
 skills/brand/
-skills/customer-communications-playbook/
-skills/email-composition/
-skills/email-reply-drafting/
-skills/emails-agent-playbook/
 skills/html-canvas/
 skills/html-template-registry/
-skills/meetings-agent-playbook/
 skills/motion-html-canvas/
-skills/podcast-production/
 skills/records-agent-playbook/
 skills/report-preparation/
 skills/research-agent-guidance/
@@ -386,9 +423,9 @@ skills/_template/
 ```
 Registry: `framework/skills/`
 
-`app/endpoints/skills.py` exposes the skill catalog under `/api/v1/skills`. List/detail responses
-accept `include_files=true` to inline the support-file metadata (path + byte size) sourced from
-`skill.list_file_entries(db)`, and `GET /skills/{id_or_name}/content?file_path=...` returns the
+`app/endpoints/skills.py` exposes the skill catalog under `/api/v1/skills`. Catalog and per-agent list responses
+batch support-file metadata (path + byte size) through `list_skill_file_entries(db, skill_ids)`, while single-skill
+detail responses use `skill.list_file_entries(db)`. `GET /skills/{id_or_name}/content?file_path=...` returns the
 SKILL.md body or one named support file (404 on unknown path).
 
 Skill folders are canonical like prompts. Static skills use `SKILL.md`; templated tenant skills use `SKILL.md.j2`
@@ -398,7 +435,8 @@ stored in the `skills.tags` JSONB column for catalog filtering/grouping.
 
 `app/endpoints/skills.py` exposes the DB-backed skill catalog plus per-agent attach/detach through `agent_skills`;
 list/detail payloads include an `agents` array. The `load_skill` tool is globally registered, but at runtime it
-requires an agent execution context and only loads skills from that agent's assigned catalog, matching by name or id.
+requires an agent execution context and only loads skills from that agent's assigned catalog, matching the exact
+skill name exposed in `<available_skills>`.
 
 The built-in `skills/brand/` skill is templated per tenant from the singleton `brand_profile` row plus tenant brand
 assets (`website_url`, `favicon_url`, `logo_url`, `icon_url`). `framework/bootstrap/tenant_bootstrap.py` renders it
@@ -414,11 +452,9 @@ tools/basic/         # Common utilities
 tools/calls/         # Call management
 tools/conversations/ # Conversation recall: search_past_conversations + read_conversation (cross-agent registration, per-(agent, user) scoped at runtime)
 tools/data/          # Data analysis
-tools/emails/        # Email tools
 tools/graphql/       # GraphQL tools
 tools/internal/      # Reasoning, planning, retrieval
 tools/memory/        # User memory tools
-tools/meetings/      # Meeting tools
 tools/records/       # Record management (largest: 2543 lines)
 tools/reminders/     # Reminder tools
 tools/research/      # Research tools, including account_research public-signal sources

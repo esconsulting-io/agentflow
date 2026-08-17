@@ -8,20 +8,143 @@ The metrics write is fired-and-forgotten and drained by the shutdown
 lifespan, so it must still complete — just not on the response path.
 """
 
-import asyncio
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import Mock
 
 import pytest
 
 from framework.agents._models import LLMCallOverrides, RuntimeContextInvariants, TurnState, _RunState
-from framework.agents.agent import Agent
+from framework.agents.agent import Agent, _build_latency_stage_summary_ms, _record_request_context_custom_metrics
 from framework.execution.runtime_context import RuntimeContext
-from framework.models.executable import Event, EventType, ExecutionContext
+from framework.models.executable import Event, ExecutionContext
+from framework.services.outbox_latency import record_outbox_enqueue_duration_metric
 from framework.utils.async_tasks import drain_background_tasks
 
 pytestmark = pytest.mark.unit
+
+
+def test_build_latency_stage_summary_combines_persisted_turn_stages():
+    summary = _build_latency_stage_summary_ms(
+        {
+            "chat_preparation_timings_ms": {
+                "endpoint_preflight": 42.25,
+                "total": 100.0,
+                "bad": "12",
+            },
+            "chat_latency_timings_ms": {
+                "request_to_agent_run": 151.0,
+                "prep_to_agent_run": 8.75,
+            },
+            "agent_trace_phase_timings_ms": {
+                "prepare_request_context": 9.0,
+                "stream_model_response": 123.44,
+            },
+            "outbox_enqueue_timings_ms": {
+                "total": 3.21,
+                "record_agent_text_segment": 2.2,
+            },
+            "first_llm_first_chunk_seconds": 0.456,
+        }
+    )
+
+    assert summary == {
+        "chat_preparation.endpoint_preflight": 42.2,
+        "chat_preparation.total": 100.0,
+        "chat_latency.request_to_agent_run": 151.0,
+        "chat_latency.prep_to_agent_run": 8.8,
+        "agent_trace.prepare_request_context": 9.0,
+        "agent_trace.stream_model_response": 123.4,
+        "outbox.enqueue.total": 3.2,
+        "outbox.enqueue.record_agent_text_segment": 2.2,
+        "user_perceived.first_llm_first_chunk": 456.0,
+    }
+
+
+def test_build_latency_stage_summary_keeps_stages_when_first_chunk_is_invalid():
+    summary = _build_latency_stage_summary_ms(
+        {
+            "chat_preparation_timings_ms": {"endpoint_preflight": 42.25},
+            "first_llm_first_chunk_seconds": "missing",
+        }
+    )
+
+    assert summary == {"chat_preparation.endpoint_preflight": 42.2}
+
+
+def test_outbox_enqueue_metric_records_after_enqueue_failure_path():
+    context = ExecutionContext(call_id="call_outbox", root_call_id="call_outbox")
+
+    record_outbox_enqueue_duration_metric(
+        context,
+        handler_name="handler_failed_before_row",
+        started_at=time.perf_counter() - 0.001,
+    )
+
+    timings = context.get_custom_metrics()["outbox_enqueue_timings_ms"]
+    assert timings["total"] >= 0.0
+    assert timings["handler_failed_before_row"] >= 0.0
+
+
+@pytest.mark.asyncio
+async def test_log_final_metrics_persists_latency_stage_summary(monkeypatch):
+    agent = Agent(name="MetricsAgentLatency")
+    context = ExecutionContext(
+        call_id="call_latency",
+        root_call_id="call_latency",
+        conversation_id="conv_latency",
+        message_id="message_latency",
+    )
+    request_context = RuntimeContext(
+        preparation_timings_ms={
+            "endpoint_preflight": 40.0,
+            "total": 100.0,
+        },
+        latency_timings_ms={
+            "request_to_agent_run": 150.0,
+            "prep_to_agent_run": 10.0,
+        },
+    )
+    _record_request_context_custom_metrics(context, request_context)
+    captured_custom_metrics: list[dict[str, object]] = []
+
+    async def capture_log_execution_metrics(**kwargs):
+        captured_custom_metrics.append(dict(kwargs["metrics"].custom_metrics))
+
+    monkeypatch.setattr(
+        "framework.agents.agent.ExecutionService.log_execution_metrics",
+        capture_log_execution_metrics,
+    )
+    run_state = _minimal_run_state()
+    run_state.turn_state.completed = True
+
+    await agent._log_final_metrics(
+        context=context,
+        run_state=run_state,
+        duration_seconds=0.25,
+        success=True,
+        error_type=None,
+        error_message=None,
+    )
+
+    assert captured_custom_metrics == [
+        {
+            "chat_preparation_timings_ms": {
+                "endpoint_preflight": 40.0,
+                "total": 100.0,
+            },
+            "chat_latency_timings_ms": {
+                "request_to_agent_run": 150.0,
+                "prep_to_agent_run": 10.0,
+            },
+            "latency_stages_ms": {
+                "chat_preparation.endpoint_preflight": 40.0,
+                "chat_preparation.total": 100.0,
+                "chat_latency.request_to_agent_run": 150.0,
+                "chat_latency.prep_to_agent_run": 10.0,
+            },
+        }
+    ]
 
 
 def _minimal_run_state(*, execution_start: float = 0.0) -> _RunState:
@@ -41,7 +164,7 @@ def _minimal_run_state(*, execution_start: float = 0.0) -> _RunState:
         injection_invariants=RuntimeContextInvariants(),
         max_turns=1,
         max_reflection_attempts=0,
-        effective_capabilities={"planning": False, "reflection": False},
+        effective_reflection=False,
         original_user_content="hi",
         reflection_history=[],
         turn_state=TurnState(turn=0, completed=False),
@@ -51,7 +174,14 @@ def _minimal_run_state(*, execution_start: float = 0.0) -> _RunState:
 
 
 @pytest.mark.asyncio
-async def test_slow_final_metrics_does_not_delay_generator_completion(monkeypatch):
+async def test_do_publishes_a_finalizer_instead_of_writing_the_row(monkeypatch):
+    """``_do`` must not write the row itself.
+
+    It cannot: the terminal outcome (cancelled/failed, and the error that ended
+    the run) is only known one frame out, in ``Executable.run``. When ``_do``
+    wrote its own row anyway, every failed call persisted two rows. So ``_do``
+    publishes a finalizer and writes nothing.
+    """
     agent = Agent(name="MetricsAgent")
     context = ExecutionContext(
         call_id="call_1",
@@ -60,14 +190,10 @@ async def test_slow_final_metrics_does_not_delay_generator_completion(monkeypatc
         message_id="message_1",
     )
 
-    metrics_started = asyncio.Event()
-    metrics_finished = asyncio.Event()
-    release_metrics = asyncio.Event()
+    writes: list[dict] = []
 
-    async def slow_log_execution_metrics(**_kwargs):
-        metrics_started.set()
-        await release_metrics.wait()
-        metrics_finished.set()
+    async def capture_log_execution_metrics(**kwargs):
+        writes.append(kwargs)
 
     async def fake_prepare_run(**_kwargs):
         return _minimal_run_state(execution_start=time.perf_counter() - 0.25)
@@ -77,7 +203,7 @@ async def test_slow_final_metrics_does_not_delay_generator_completion(monkeypatc
 
     monkeypatch.setattr(
         "framework.agents.agent.ExecutionService.log_execution_metrics",
-        slow_log_execution_metrics,
+        capture_log_execution_metrics,
     )
     monkeypatch.setattr(agent, "_prepare_run", fake_prepare_run)
     monkeypatch.setattr(agent, "_run_turn_loop", fake_run_turn_loop)
@@ -87,31 +213,23 @@ async def test_slow_final_metrics_does_not_delay_generator_completion(monkeypatc
     agent._llm_service = object()
 
     events: list[Event] = []
-    gen = agent._do("hi", context)
-    async for event in gen:
+    async for event in agent._do("hi", context):
         events.append(event)
-    # Generator is fully exhausted here (StopAsyncIteration delivered),
-    # meaning ``_do``'s ``finally`` ran to completion.
 
-    # The answer was delivered...
     assert any(e.content == "final answer" for e in events)
-    # ...and the generator finished even though the metrics DB write is
-    # still blocked mid-flight. If ``finally`` had awaited it, we would
-    # have deadlocked above (release_metrics is never set before this).
-    assert not metrics_finished.is_set()
-
-    # The write was scheduled (fired-and-forgotten), not skipped.
-    await asyncio.wait_for(metrics_started.wait(), timeout=1.0)
-
-    # And the existing shutdown drain completes it — the task is tracked,
-    # not leaked.
-    release_metrics.set()
+    # Nothing written, and nothing left running that could write later.
     await drain_background_tasks(timeout=2.0)
-    assert metrics_finished.is_set()
+    assert writes == []
+    # The finalizer is published and ready for run() to invoke with the outcome.
+    assert context.finalize_execution_metrics is not None
+
+    await context.finalize_execution_metrics(success=True, error_type=None, error_message=None)
+    assert len(writes) == 1
+    assert writes[0]["metrics"].success is True
 
 
 @pytest.mark.asyncio
-async def test_final_metrics_duration_is_captured_before_background_delay(monkeypatch):
+async def test_final_metrics_duration_is_captured_before_background_write(monkeypatch):
     agent = Agent(name="MetricsAgentDelay")
     context = ExecutionContext(
         call_id="call_delay",
@@ -119,13 +237,8 @@ async def test_final_metrics_duration_is_captured_before_background_delay(monkey
         conversation_id="conv_delay",
         message_id="message_delay",
     )
-    stored_coro = None
     durations: list[float] = []
-    execution_start = time.perf_counter() - 0.1
-
-    def hold_background_task(coro, **_kwargs):
-        nonlocal stored_coro
-        stored_coro = coro
+    execution_start = 10.0
 
     async def capture_log_execution_metrics(**kwargs):
         durations.append(kwargs["metrics"].duration)
@@ -136,7 +249,6 @@ async def test_final_metrics_duration_is_captured_before_background_delay(monkey
     async def fake_run_turn_loop(*, context, run_state):  # noqa: ARG001
         yield Event.delta(call_id="call_delay", content="answer", root_call_id="call_delay", seq=1)
 
-    monkeypatch.setattr("framework.agents.agent.fire_and_forget", hold_background_task)
     monkeypatch.setattr(
         "framework.agents.agent.ExecutionService.log_execution_metrics",
         capture_log_execution_metrics,
@@ -144,18 +256,18 @@ async def test_final_metrics_duration_is_captured_before_background_delay(monkey
     monkeypatch.setattr(agent, "_prepare_run", fake_prepare_run)
     monkeypatch.setattr(agent, "_run_turn_loop", fake_run_turn_loop)
     monkeypatch.setattr(agent, "_ensure_initialized", lambda: None)
+    monkeypatch.setattr("framework.agents.agent.time.perf_counter", lambda: 10.25)
     agent._llm_service = object()
 
     async for _ in agent._do("hi", context):
         pass
-    await asyncio.sleep(0.2)
-    assert stored_coro is not None
 
-    await stored_coro
+    assert context.finalize_execution_metrics is not None
+    await context.finalize_execution_metrics(success=True, error_type=None, error_message=None)
 
-    assert durations
-    elapsed_after_delayed_background_await = time.perf_counter() - execution_start
-    assert durations[0] < elapsed_after_delayed_background_await - 0.05
+    # The row is written later, off the response path. Its duration must be
+    # the captured run duration, not a fresh clock read in the writer.
+    assert durations == [0.25]
 
 
 @pytest.mark.asyncio
@@ -189,11 +301,13 @@ async def test_final_metrics_failure_is_recorded_not_raised(monkeypatch):
     monkeypatch.setattr(agent, "_ensure_initialized", lambda: None)
     agent._llm_service = object()
 
-    # _do must not raise even though the metrics write blows up.
     async for _ in agent._do("hi", context):
         pass
 
-    await drain_background_tasks(timeout=2.0)
+    # The finalizer runs in a background task nobody awaits, so a DB failure
+    # here has no caller to surface to — it must be recorded, not raised.
+    assert context.finalize_execution_metrics is not None
+    await context.finalize_execution_metrics(success=True, error_type=None, error_message=None)
 
     errors = context.get_custom_metrics().get("persistence_errors")
     assert errors == [
@@ -206,16 +320,22 @@ async def test_final_metrics_failure_is_recorded_not_raised(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_llmobs_close_is_emitted_as_trace_phase(monkeypatch):
+async def test_llmobs_span_closes_once_after_the_last_content_event(monkeypatch):
+    """The agent-level LLMObs span is closed exactly once, in ``_do``'s
+    ``finally``, and never before the last content event has been handed to
+    the caller. It is a synchronous in-process close with no I/O, so it does
+    not get its own trace phase — this test is the only thing that proves it
+    still runs and still stays off the token path.
+    """
     agent = Agent(name="MetricsAgentTrace")
     context = ExecutionContext(
         call_id="call_trace",
         root_call_id="call_trace",
         conversation_id="conv_trace",
         message_id="message_trace",
+        persist_trace_phases=True,
     )
     close = Mock()
-    record_trace_phase = AsyncMock()
 
     async def fake_prepare_run(**_kwargs):
         run_state = _minimal_run_state(execution_start=time.perf_counter() - 0.1)
@@ -233,32 +353,134 @@ async def test_llmobs_close_is_emitted_as_trace_phase(monkeypatch):
         "framework.agents.agent.ExecutionService.log_execution_metrics",
         fast_log_execution_metrics,
     )
-    monkeypatch.setattr(
-        "framework.agents.trace_phases.ExecutionService.record_trace_phase",
-        record_trace_phase,
-    )
     monkeypatch.setattr("framework.agents.agent.annotate_llmobs_span", lambda **_kwargs: None)
     monkeypatch.setattr(agent, "_prepare_run", fake_prepare_run)
     monkeypatch.setattr(agent, "_run_turn_loop", fake_run_turn_loop)
     monkeypatch.setattr(agent, "_ensure_initialized", lambda: None)
     agent._llm_service = object()
 
-    events = [event async for event in agent._do("hi", context)]
+    close_count_at_each_event: list[tuple[object, int]] = []
+    async for event in agent._do("hi", context):
+        close_count_at_each_event.append((event.content, close.call_count))
 
-    phase_events = [
-        event
-        for event in events
-        if isinstance(event.content, dict) and event.content.get("name") == "close_agent_observability"
-    ]
-    answer_index = next(index for index, event in enumerate(events) if event.content == "answer")
-    phase_start_index = events.index(phase_events[0])
-
+    # The answer reached the caller before the span was closed: closing is a
+    # teardown step, not something the user's first/last token waits on.
+    assert ("answer", 0) in close_count_at_each_event
+    # ...and teardown actually ran, exactly once, by the time the generator
+    # exhausted.
     assert close.call_count == 1
-    assert len(phase_events) == 1
-    assert phase_events[0].type == EventType.START
-    assert phase_start_index > answer_index
-    assert any(
-        event.type == EventType.END and isinstance(event.content, dict) and event.content.get("result") == {"turns": 1}
-        for event in events
+
+
+def test_build_latency_stage_summary_surfaces_end_to_end_ttft():
+    summary = _build_latency_stage_summary_ms(
+        {
+            "first_llm_first_chunk_seconds": 0.456,
+            "request_to_first_chunk_seconds": 1.789,
+        }
     )
-    assert record_trace_phase.await_args.kwargs["phase_name"] == "close_agent_observability"
+
+    assert summary == {
+        "user_perceived.first_llm_first_chunk": 456.0,
+        "user_perceived.ttft_total": 1789.0,
+    }
+
+
+def test_build_latency_stage_summary_drops_invalid_end_to_end_ttft():
+    """A bool is a contract violation, not a 1-second turn."""
+    summary = _build_latency_stage_summary_ms(
+        {
+            "first_llm_first_chunk_seconds": 0.456,
+            "request_to_first_chunk_seconds": True,
+        }
+    )
+
+    assert summary == {"user_perceived.first_llm_first_chunk": 456.0}
+
+
+def test_first_chunk_latency_records_span_from_request_receipt(monkeypatch):
+    """TTFT must cover preflight/prep/dispatch, not just the stream window."""
+    from framework.agents.agent import _record_first_llm_chunk_latency
+
+    monkeypatch.setattr("framework.agents.agent.time.perf_counter", lambda: 2.0)
+    context = ExecutionContext(
+        call_id="call_ttft",
+        root_call_id="call_ttft",
+        request_started_at=0.0,
+    )
+
+    _record_first_llm_chunk_latency(
+        context,
+        first_chunk_seconds=None,
+        stream_phase_started=1.5,
+    )
+
+    assert context.custom_metrics["first_llm_first_chunk_seconds"] == 0.5
+    # The whole point: the end-to-end number is materially larger than the
+    # stream-window number, because it includes everything before the open.
+    assert context.custom_metrics["request_to_first_chunk_seconds"] == 2.0
+
+
+def test_first_chunk_latency_skips_end_to_end_without_a_request_stamp(monkeypatch):
+    """Sub-agents and workers have no user waiting; they must not emit TTFT."""
+    from framework.agents.agent import _record_first_llm_chunk_latency
+
+    monkeypatch.setattr("framework.agents.agent.time.perf_counter", lambda: 0.25)
+    context = ExecutionContext(call_id="call_sub", root_call_id="call_sub")
+
+    _record_first_llm_chunk_latency(
+        context,
+        first_chunk_seconds=None,
+        stream_phase_started=0.0,
+    )
+
+    assert "first_llm_first_chunk_seconds" in context.custom_metrics
+    assert "request_to_first_chunk_seconds" not in context.custom_metrics
+
+
+def test_first_chunk_latency_keeps_the_first_turns_end_to_end_value(monkeypatch):
+    """Later model turns must not overwrite the run's TTFT."""
+    from framework.agents.agent import _record_first_llm_chunk_latency
+
+    clock = iter((1.0, 2.0))
+    monkeypatch.setattr("framework.agents.agent.time.perf_counter", lambda: next(clock))
+    context = ExecutionContext(
+        call_id="call_ttft",
+        root_call_id="call_ttft",
+        request_started_at=0.0,
+    )
+
+    _record_first_llm_chunk_latency(context, first_chunk_seconds=None, stream_phase_started=0.9)
+    first_value = context.custom_metrics["request_to_first_chunk_seconds"]
+    # A second model turn must not overwrite the first value.
+    _record_first_llm_chunk_latency(context, first_chunk_seconds=None, stream_phase_started=1.9)
+
+    assert context.custom_metrics["request_to_first_chunk_seconds"] == first_value
+
+
+def test_first_chunk_seconds_is_not_overwritten_by_later_model_turns(monkeypatch):
+    """A turn with tool calls opens several model streams. TTFT is the *first*
+    one; letting a later stream overwrite it reports the last hop's latency as
+    the user's wait. This is the same last-write-wins shape that silently
+    corrupted ``agent_trace_phase_timings_ms``."""
+    from framework.agents.agent import _record_first_llm_chunk_latency
+
+    clock = iter((2.0, 0.01))
+    monkeypatch.setattr("framework.agents.agent.time.perf_counter", lambda: next(clock))
+    context = ExecutionContext(call_id="call_ttft", root_call_id="call_ttft")
+
+    _record_first_llm_chunk_latency(
+        context,
+        first_chunk_seconds=None,
+        stream_phase_started=0.0,
+    )
+    first = context.custom_metrics["first_llm_first_chunk_seconds"]
+    assert first == 2.0
+
+    # Second model turn of the same run, much faster.
+    _record_first_llm_chunk_latency(
+        context,
+        first_chunk_seconds=None,
+        stream_phase_started=1.99,
+    )
+
+    assert context.custom_metrics["first_llm_first_chunk_seconds"] == first

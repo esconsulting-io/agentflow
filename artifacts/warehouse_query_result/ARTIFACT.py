@@ -1,7 +1,8 @@
 """Artifact for `execute_sql` tool results.
 
-Tool-result driven (no LLM-emitted XML). The cache summarizer doubles as the
-artifact preview generator; the same dict drives the chip + canvas render.
+Tool-result driven: the agent emits only a cache ref tag, never hand-authored
+result XML. The cache summarizer doubles as the artifact preview generator; the
+same dict drives the chip + canvas render.
 
 Row-count-aware behaviour:
     - total <= 10 rows  → preview includes every row, agent reasons inline
@@ -16,7 +17,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from framework.artifacts import StateAction, artifact
-from framework.tools.result_summarizers import ALWAYS_CACHE, TTL_CRM, register_cached_tool
+from framework.registry import tool_registry
+from framework.tools.result_summarizers import TTL_CRM, register_cached_tool
 
 _INLINE_ROW_THRESHOLD = 10
 _SAMPLE_ROW_COUNT = 5
@@ -78,18 +80,17 @@ class WarehouseQueryResultContent(BaseModel):
     in_progress_status="Querying",
     actions={"downloaded": StateAction(timestamp_key="downloaded_at")},
     supports_streaming=False,
-    display_mode="canvas",
-    description="SQL-aware table for cached warehouse query rows.",
+    display_mode="panel",
+    export_formats=("csv", "xlsx"),
+    default_export_format="xlsx",
+    description="A SQL-aware table card for cached warehouse query rows. Surface it by emitting the ref tag after a warehouse SQL tool returns a cache_id.",
     content_schema=WarehouseQueryResultContent,
-    agent=["MainAgent", "SnowflakeAgent"],
+    agent=["MainAgent"],
 )
 def summarize(result: dict[str, Any]) -> dict[str, Any]:
-    """**Query Result:**
-    Tabular result returned by a warehouse SQL execution tool. Emit
-    `<warehouse_query_result ref="cr_xxx" />` (or `ref="art_xxx"`) so the SPA
-    renders the canvas SQL/table card; without the tag the user only sees the
-    raw tool result, not the rendered artifact.
-    To attach the query result to an outbound message, call `save_as_file(ref="<art_id or cr_id>", format="csv")` (or `"xlsx"`) and pass the returned `{file_id, name}` into the message's attachments array.
+    """
+    **Query Result:** `<warehouse_query_result ref="CACHE_ID" />` - emit after a warehouse SQL tool returns a cache_id.
+    Use only for cached warehouse query rows. Do not hand-author rows, columns, SQL metadata, or result XML.
     """
     records = result.get("records") or []
     columns = result.get("columns") or []
@@ -125,10 +126,10 @@ def summarize(result: dict[str, Any]) -> dict[str, Any]:
     return summary
 
 
-register_cached_tool(
-    tool_name="execute_sql",
-    summarizer=summarize,
-    ttl_seconds=TTL_CRM,
-    cache_threshold=ALWAYS_CACHE,
-    items_key="records",
-)
+if tool_registry.get_tool("execute_sql") is not None:
+    register_cached_tool(
+        tool_name="execute_sql",
+        summarizer=summarize,
+        ttl_seconds=TTL_CRM,
+        items_key="records",
+    )

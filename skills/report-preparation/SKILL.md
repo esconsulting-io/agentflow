@@ -10,6 +10,9 @@ tags:
 
 # Report Preparation Playbook
 
+Use only tools present in the current tool catalog. Treat every named research, data, and artifact tool below as
+conditional; omit unavailable sources or output formats and disclose material evidence gaps.
+
 Create a well-structured, data-backed report the user can review, edit, and download as PDF or DOCX. Every claim must come from tools or provided context. Follow three stages in order: Gather, Plan, Draft.
 
 > [!IMPORTANT]
@@ -35,6 +38,8 @@ Before writing anything, gather the data you need. Skip tool calls for context a
 | Meeting outcomes | `get_transcript_summary`, `get_meeting_note` |
 | Product or process context | `retrieval` (knowledge base search) |
 | Industry or company intel | `search_web`, `get_company_news`, `get_sec_filings` |
+
+Call each listed tool only when it is present in your current toolset. When a tool the report needs (for example `retrieval`, `search_web`, `get_company_news`, or `get_sec_filings`) is unavailable, state that the corresponding data could not be gathered rather than substituting prose or fabricated figures.
 
 For comprehensive reports, gather from multiple sources. Cross-reference data points across tools. Do not start writing until you have enough data to support every section.
 

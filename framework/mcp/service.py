@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import timedelta, timezone
 import json
 from typing import Any, cast
@@ -16,6 +17,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult, StreamableHttpMcpClient
 from framework.mcp.credentials import (
     McpCredentialRecord,
+    McpCredentialSummaryRecord,
     decrypt_mcp_server_secret,
     encrypt_mcp_credential_payload,
     encrypt_mcp_server_secret,
@@ -29,8 +31,10 @@ from framework.mcp.models import (
     CatalogStatus,
     CredentialScope,
     CredentialScopePolicy,
+    ImportedMcpTool,
     McpServerRecord,
     build_agentflow_tool_name,
+    index_imported_mcp_tools,
     parse_oauth_expires_at,
     validate_allowed_credential_scopes,
     validate_credential_scope_allowed,
@@ -41,6 +45,7 @@ from framework.mcp.models import (
     validate_uuid_string,
 )
 from framework.security.redaction import redact_text
+from framework.services.execution_guard import acquire_locks, tool_lock_key
 from framework.services.tool_service import TOOL_INACTIVE_REASON_DELETED, ToolService
 from framework.utils.datetime_utils import utc_now_naive
 
@@ -100,6 +105,18 @@ def _row_to_credential(row: Any) -> McpCredentialRecord:
     )
 
 
+def _row_to_credential_summary(row: Any) -> McpCredentialSummaryRecord:
+    return McpCredentialSummaryRecord(
+        server_id=str(row.server_id),
+        credential_scope=row.credential_scope,
+        user_id=row.user_id,
+        auth_type=row.auth_type,
+        status=row.status,
+        background_safe=row.background_safe,
+        refreshable=row.refreshable,
+    )
+
+
 def _oauth_token_expires_at(*, auth_type: str, payload: dict[str, Any] | None) -> Any:
     """Return a naive UTC datetime for the queryable ``token_expires_at`` column.
 
@@ -133,6 +150,37 @@ def _catalog_status_for_imported_tool(
     if latest_digest != imported_tool_digest:
         return "needs_review"
     return "active"
+
+
+def _index_imported_tools(tools: Iterable[Any]) -> dict[str, ImportedMcpTool]:
+    try:
+        return index_imported_mcp_tools(tools)
+    except (TypeError, ValueError) as exc:
+        raise McpServiceError(str(exc)) from exc
+
+
+async def _bulk_update_imported_tool_configurations(
+    session: AsyncSession,
+    updates: list[dict[str, Any]],
+) -> None:
+    if not updates:
+        return
+    await session.execute(
+        sa.text("""
+            UPDATE tools AS tool
+            SET configuration = updates.configuration,
+                updated_at = :updated_at
+            FROM jsonb_to_recordset(CAST(:updates AS jsonb)) AS updates(
+                tool_id uuid,
+                configuration jsonb
+            )
+            WHERE tool.id = updates.tool_id
+        """),
+        {
+            "updates": json.dumps(updates),
+            "updated_at": utc_now_naive(),
+        },
+    )
 
 
 def _discovered_tool_from_catalog(entry: dict[str, Any]) -> DiscoveredMcpTool:
@@ -476,13 +524,17 @@ class McpService:
                 include_deleted=True,
                 session=write_session,
             )
+            await acquire_locks(
+                write_session,
+                [tool_lock_key(tool.name) for tool in imported_tools],
+            )
             for tool in imported_tools:
                 await write_session.execute(
                     sa.text("""
                         DELETE FROM agent_tools
-                        WHERE tool_name = :tool_name
+                        WHERE tool_id = CAST(:tool_id AS uuid)
                     """),
-                    {"tool_name": tool.name},
+                    {"tool_id": tool.id},
                 )
                 await write_session.execute(
                     sa.text("""
@@ -517,27 +569,67 @@ class McpService:
         session: AsyncSession | None = None,
     ):
         server_uuid = _require_uuid(server_id, field_name="server_id")
-        deleted_filter = (
-            "" if include_deleted else "AND COALESCE(extra_metadata->>'inactive_reason', '') <> :deleted_reason"
-        )
 
         async def fetch(read_session: AsyncSession):
             params: dict[str, Any] = {"server_id": server_uuid}
-            if not include_deleted:
-                params["deleted_reason"] = TOOL_INACTIVE_REASON_DELETED
-
-            result = await read_session.execute(
-                sa.text(f"""
+            if include_deleted:
+                statement = sa.text("""
                     SELECT *
                     FROM tools
-                    WHERE tool_type = 'mcp'
+                    WHERE source = 'mcp_server'
                       AND configuration->'mcp'->>'server_id' = :server_id
-                      {deleted_filter}
                     ORDER BY created_at DESC
-                """),
-                params,
-            )
+                """)
+            else:
+                statement = sa.text("""
+                    SELECT *
+                    FROM tools
+                    WHERE source = 'mcp_server'
+                      AND configuration->'mcp'->>'server_id' = :server_id
+                      AND COALESCE(extra_metadata->>'inactive_reason', '') <> :deleted_reason
+                    ORDER BY created_at DESC
+                """)
+                params["deleted_reason"] = TOOL_INACTIVE_REASON_DELETED
+
+            result = await read_session.execute(statement, params)
             return [ToolService._row_to_tool_data(row) for row in result.fetchall()]
+
+        if session is not None:
+            return await fetch(session)
+        async with (await get_database()).async_session_factory() as raw_session:
+            return await fetch(cast(AsyncSession, raw_session))
+
+    @staticmethod
+    async def count_imported_tools_by_server(
+        server_ids: list[str],
+        *,
+        session: AsyncSession | None = None,
+    ) -> dict[str, int]:
+        server_uuids = [_require_uuid(server_id, field_name="server_ids") for server_id in server_ids]
+        counts = dict.fromkeys(server_uuids, 0)
+        if not server_uuids:
+            return counts
+
+        async def fetch(read_session: AsyncSession) -> dict[str, int]:
+            result = await read_session.execute(
+                sa.text("""
+                    SELECT configuration->'mcp'->>'server_id' AS server_id,
+                           COUNT(*) AS imported_tool_count
+                    FROM tools
+                    WHERE source = 'mcp_server'
+                      AND configuration->'mcp'->>'server_id' = ANY(CAST(:server_ids AS text[]))
+                      AND COALESCE(extra_metadata->>'inactive_reason', '') <> :deleted_reason
+                    GROUP BY configuration->'mcp'->>'server_id'
+                """),
+                {
+                    "server_ids": server_uuids,
+                    "deleted_reason": TOOL_INACTIVE_REASON_DELETED,
+                },
+            )
+            grouped = dict(counts)
+            for row in result.fetchall():
+                grouped[str(row.server_id)] = int(row.imported_tool_count)
+            return grouped
 
         if session is not None:
             return await fetch(session)
@@ -558,37 +650,28 @@ class McpService:
         async def update(write_session: AsyncSession) -> None:
             rows = await write_session.execute(
                 sa.text("""
-                    SELECT id, configuration
+                    SELECT id, name, configuration
                     FROM tools
-                    WHERE tool_type = 'mcp'
+                    WHERE source = 'mcp_server'
                       AND configuration->'mcp'->>'server_id' = :server_id
                 """),
                 {"server_id": server_uuid},
             )
-            for row in rows.fetchall():
-                configuration = row.configuration
-                if not isinstance(configuration, dict):
-                    raise McpServiceError(f"Imported MCP tool '{row.id}' has non-object configuration")
-                mcp_config = configuration.get("mcp")
-                if not isinstance(mcp_config, dict):
-                    raise McpServiceError(f"Imported MCP tool '{row.id}' is missing configuration.mcp")
-                updated_mcp_config = dict(mcp_config)
-                updated_mcp_config["catalog_status"] = catalog_status
-                updated_configuration = dict(configuration)
-                updated_configuration["mcp"] = updated_mcp_config
-                await write_session.execute(
-                    sa.text("""
-                        UPDATE tools
-                        SET configuration = CAST(:configuration AS jsonb),
-                            updated_at = :updated_at
-                        WHERE id = :tool_id
-                    """),
-                    {
-                        "configuration": json.dumps(updated_configuration),
-                        "tool_id": str(row.id),
-                        "updated_at": utc_now_naive(),
-                    },
-                )
+            catalog_rows = rows.fetchall()
+            await acquire_locks(
+                write_session,
+                [tool_lock_key(str(row.name)) for row in catalog_rows],
+            )
+            indexed_tools = _index_imported_tools(catalog_rows)
+            updates = [
+                {
+                    "tool_id": str(imported_tool.tool.id),
+                    "configuration": imported_tool.configuration_with_catalog_status(catalog_status),
+                }
+                for imported_tool in indexed_tools.values()
+                if imported_tool.mcp.catalog_status != catalog_status
+            ]
+            await _bulk_update_imported_tool_configurations(write_session, updates)
 
         if session is not None:
             await update(session)
@@ -730,6 +813,45 @@ class McpService:
                 {"server_id": server_uuid, "user_id": user_id},
             )
             return [_row_to_credential(row) for row in result.fetchall()]
+
+        if session is not None:
+            return await fetch(session)
+        async with (await get_database()).async_session_factory() as raw_session:
+            return await fetch(cast(AsyncSession, raw_session))
+
+    @staticmethod
+    async def list_visible_credential_summaries_by_server(
+        *,
+        server_ids: list[str],
+        user_id: str | None,
+        session: AsyncSession | None = None,
+    ) -> dict[str, list[McpCredentialSummaryRecord]]:
+        server_uuids = [_require_uuid(server_id, field_name="server_ids") for server_id in server_ids]
+        if user_id is not None and (not isinstance(user_id, str) or user_id != user_id.strip() or not user_id):
+            raise McpServiceError("user_id must be a non-empty unpadded string")
+        grouped: dict[str, list[McpCredentialSummaryRecord]] = {server_id: [] for server_id in server_uuids}
+        if not server_uuids:
+            return grouped
+
+        async def fetch(read_session: AsyncSession) -> dict[str, list[McpCredentialSummaryRecord]]:
+            result = await read_session.execute(
+                sa.text("""
+                    SELECT server_id, credential_scope, user_id, auth_type, status, background_safe, refreshable
+                    FROM mcp_credentials
+                    WHERE server_id = ANY(CAST(:server_ids AS uuid[]))
+                      AND (
+                        credential_scope = 'tenant'
+                        OR (credential_scope = 'user' AND user_id = CAST(:user_id AS text))
+                      )
+                    ORDER BY server_id ASC, credential_scope ASC, created_at DESC
+                """),
+                {"server_ids": server_uuids, "user_id": user_id},
+            )
+            summaries = {server_id: [] for server_id in server_uuids}
+            for row in result.fetchall():
+                summary = _row_to_credential_summary(row)
+                summaries[summary.server_id].append(summary)
+            return summaries
 
         if session is not None:
             return await fetch(session)
@@ -1064,50 +1186,35 @@ class McpService:
             )
             rows = await write_session.execute(
                 sa.text("""
-                    SELECT id, configuration
+                    SELECT id, name, configuration
                     FROM tools
-                    WHERE tool_type = 'mcp'
+                    WHERE source = 'mcp_server'
                       AND configuration->'mcp'->>'server_id' = :server_id
                 """),
                 {"server_id": server_uuid},
             )
-            for row in rows.fetchall():
-                configuration = row.configuration
-                if not isinstance(configuration, dict):
-                    raise McpServiceError(f"Imported MCP tool '{row.id}' has non-object configuration")
-                mcp_config = configuration.get("mcp")
-                if not isinstance(mcp_config, dict):
-                    raise McpServiceError(f"Imported MCP tool '{row.id}' is missing configuration.mcp")
-                remote_tool_name = mcp_config.get("remote_tool_name")
-                imported_tool_digest = mcp_config.get("tool_digest")
-                if not isinstance(remote_tool_name, str) or not isinstance(imported_tool_digest, str):
-                    raise McpServiceError(f"Imported MCP tool '{row.id}' has invalid MCP catalog metadata")
-
+            catalog_rows = rows.fetchall()
+            await acquire_locks(
+                write_session,
+                [tool_lock_key(str(row.name)) for row in catalog_rows],
+            )
+            indexed_tools = _index_imported_tools(catalog_rows)
+            updates: list[dict[str, Any]] = []
+            for remote_tool_name, imported_tool in indexed_tools.items():
                 next_status = _catalog_status_for_imported_tool(
                     latest_tool_digests=latest_tool_digests,
                     remote_tool_name=remote_tool_name,
-                    imported_tool_digest=imported_tool_digest,
+                    imported_tool_digest=imported_tool.mcp.tool_digest,
                 )
-                if mcp_config.get("catalog_status") == next_status:
+                if imported_tool.mcp.catalog_status == next_status:
                     continue
-
-                updated_mcp_config = dict(mcp_config)
-                updated_mcp_config["catalog_status"] = next_status
-                updated_configuration = dict(configuration)
-                updated_configuration["mcp"] = updated_mcp_config
-                await write_session.execute(
-                    sa.text("""
-                        UPDATE tools
-                        SET configuration = CAST(:configuration AS jsonb),
-                            updated_at = :updated_at
-                        WHERE id = :tool_id
-                    """),
+                updates.append(
                     {
-                        "configuration": json.dumps(updated_configuration),
-                        "tool_id": str(row.id),
-                        "updated_at": utc_now_naive(),
-                    },
+                        "tool_id": str(imported_tool.tool.id),
+                        "configuration": imported_tool.configuration_with_catalog_status(next_status),
+                    }
                 )
+            await _bulk_update_imported_tool_configurations(write_session, updates)
 
         if session is not None:
             await update(session)
@@ -1206,11 +1313,7 @@ class McpService:
             return []
 
         existing = await cls.list_imported_tools(server.id)
-        existing_remote_names = {
-            entry.configuration["mcp"]["remote_tool_name"]
-            for entry in existing
-            if isinstance(entry.configuration, dict) and isinstance(entry.configuration.get("mcp"), dict)
-        }
+        existing_remote_names = _index_imported_tools(existing)
 
         provisioned: list[str] = []
         for discovered in discovery.tools:
@@ -1232,7 +1335,7 @@ class McpService:
             # fails to enable/assign is logged for manual follow-up; the rest still land.
             try:
                 await ToolService.set_tool_active(tool_data.id, True)
-                await database.assign_tool_to_agent(agent.id, tool_data.name)
+                await database.assign_tool_to_agent(agent.id, tool_data.id)
             except Exception as exc:  # noqa: BLE001 - one tool must not abort provisioning the rest
                 logger.warning(
                     f"MCP auto-provision imported '{tool_data.name}' but could not enable/assign it: "

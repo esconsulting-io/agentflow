@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import asynccontextmanager
 import types
 from typing import Any
 from unittest.mock import ANY, AsyncMock, Mock
@@ -7,6 +8,7 @@ from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 import pytest
 
+from app import asgi
 from app.asgi import app
 from app.endpoints import (
     chat_preparation as chat_preparation_endpoints,
@@ -15,18 +17,31 @@ from app.endpoints import (
     execution as execution_endpoints,
 )
 from app.endpoints.shared import set_agent_registry
-from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
+from app.middleware.auth0_middleware import get_current_principal, get_current_user
+from framework.agents import _prompt_mixin as prompt_mixin_module
 from framework.agents.agent import Agent
 from framework.agents.message_seq import SEQ_KEY
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
+from framework.context.entity_resolvers import ContextRefResolution
 from framework.execution import request_preparation as request_preparation_module
-from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.guardrails.execution import GuardrailExecutionPlan
+from framework.memory.recall import ArchivalRecallMatch
 from framework.models.executable import Event, ExecutionContext, ExecutionMetrics
+from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.utils import request_dedup as request_dedup_module
+from framework.utils.request_dedup import RequestLockUnavailable
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.settings import user_settings_fixture
 
 # Mark all tests in this module as API tests
 pytestmark = [pytest.mark.api, pytest.mark.sub_agents, pytest.mark.streaming]
+
+
+@asynccontextmanager
+async def _noop_execution_guard(**_kwargs):
+    yield
 
 
 class InMemoryAgentRegistry:
@@ -52,12 +67,14 @@ def _conversation_stub(
     *,
     agent_id: str,
     origin_type: str | None = None,
+    metadata: dict[str, object] | None = None,
     access_level: str = "owner",
 ):
     return types.SimpleNamespace(
         id=conversation_id,
         agent_id=agent_id,
-        metadata={},
+        title=None,
+        metadata=metadata or {},
         replay_version=0,
         origin_type=origin_type,
         access_level=access_level,
@@ -69,8 +86,8 @@ def test_registry(monkeypatch):
     registry = InMemoryAgentRegistry()
 
     async def _mock_user():
-        return Auth0User(
-            auth0_user_id="auth0|test-user",
+        return authenticated_principal_fixture(
+            user_id=canonical_test_user_id("auth0|test-user"),
             email="test@example.com",
             tenant_name="test-tenant",
         )
@@ -81,7 +98,7 @@ def test_registry(monkeypatch):
 
     class _MockSettingsService:
         async def get_settings(self, user_id: str):  # noqa: ARG002
-            return {}
+            return user_settings_fixture()
 
     async def _mock_get_settings_service():
         return _MockSettingsService()
@@ -94,10 +111,13 @@ def test_registry(monkeypatch):
         return {}
 
     async def _mock_fetch_user_profile():
-        return {}
+        return None
 
     async def _mock_build_registered_prompt_blocks(*_args, **_kwargs):
         return {}, []
+
+    async def _mock_load_db_prompt_blocks(*_args, **_kwargs):
+        return []
 
     async def _mock_rebuild_llm_history_from_parts(
         _conversation_id: str,
@@ -133,6 +153,9 @@ def test_registry(monkeypatch):
     monkeypatch.setattr(
         chat_preparation_endpoints, "build_registered_prompt_blocks", _mock_build_registered_prompt_blocks
     )
+    monkeypatch.setattr(chat_preparation_endpoints, "load_db_prompt_blocks", _mock_load_db_prompt_blocks)
+    monkeypatch.setattr(execution_endpoints, "load_db_prompt_blocks", _mock_load_db_prompt_blocks)
+    monkeypatch.setattr(prompt_mixin_module, "load_db_prompt_blocks", _mock_load_db_prompt_blocks)
     monkeypatch.setattr(
         Agent,
         "_rebuild_llm_history_from_parts",
@@ -143,10 +166,10 @@ def test_registry(monkeypatch):
         "prime_tenant_artifact_types_best_effort",
         AsyncMock(return_value=None),
     )
-    monkeypatch.setattr(chat_preparation_endpoints, "recall_archival_for_memory_policy", AsyncMock(return_value=None))
+    monkeypatch.setattr(chat_preparation_endpoints, "auto_recall_archival_memory", AsyncMock(return_value=None))
     monkeypatch.setattr(
         chat_preparation_endpoints,
-        "recall_conversations_for_memory_policy",
+        "auto_recall_conversations",
         AsyncMock(return_value=None),
     )
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
@@ -176,6 +199,25 @@ def test_registry(monkeypatch):
     )
     monkeypatch.setattr(direct_run_endpoints.ExecutionService, "start_execution_part", AsyncMock(return_value=None))
     monkeypatch.setattr(direct_run_endpoints, "enqueue_outbox", AsyncMock(return_value="outbox_row"))
+    monkeypatch.setattr(direct_run_endpoints, "get_database", AsyncMock(return_value=object()))
+    monkeypatch.setattr(
+        direct_run_endpoints,
+        "prepare_prompt_guardrails",
+        AsyncMock(return_value=GuardrailExecutionPlan()),
+    )
+    monkeypatch.setattr(
+        execution_endpoints,
+        "prepare_prompt_guardrails",
+        AsyncMock(return_value=GuardrailExecutionPlan()),
+    )
+    monkeypatch.setattr(direct_run_endpoints, "execution_guard", _noop_execution_guard)
+    monkeypatch.setattr(direct_run_endpoints, "execution_start_guard", _noop_execution_guard)
+    monkeypatch.setattr(direct_run_endpoints, "require_active_agent_tools", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        direct_run_endpoints,
+        "require_active_sub_agent_relationships",
+        AsyncMock(return_value=None),
+    )
     try:
         yield registry
     finally:
@@ -243,6 +285,7 @@ class SeqCapturingSubAgent(SubAgent):
 
 class OverrideCapturingSubAgent(SubAgent):
     captured_kwargs: dict[str, object] = {}
+    captured_persist_trace_phases: bool | None = None
     captured_tool_overrides: dict[str, object | None] = {}
 
     def __init__(self):
@@ -259,6 +302,7 @@ class OverrideCapturingSubAgent(SubAgent):
 
     async def _do(self, _input: str, context: ExecutionContext, **kwargs):  # type: ignore[override]
         OverrideCapturingSubAgent.captured_kwargs = kwargs
+        OverrideCapturingSubAgent.captured_persist_trace_phases = context.persist_trace_phases
         yield Event.delta(
             call_id=context.call_id,
             content="ok",
@@ -338,6 +382,7 @@ async def test_subagent_run_aggregated_events(test_registry, monkeypatch):
             "message_id": "m1",
             "stream": False,
             "verbose": True,
+            "debug": True,
         }
         resp = await ac.post(
             f"/api/v1/agent/{agent_id}/subagents/Mini/run",
@@ -385,7 +430,20 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
 
     master.get_sub_agent = _get_sub_agent  # type: ignore[method-assign]
     agent_id = test_registry.register(master)
-    recall_archival_mock = AsyncMock(return_value=["Acme renewal deadline is May 12."])
+    recall_archival_mock = AsyncMock(
+        return_value=[
+            ArchivalRecallMatch(
+                id="memory-acme",
+                content="Acme renewal deadline is May 12.",
+                score=0.9,
+                scope="user",
+                agent_id=None,
+                kind="archival",
+                updated_at="2026-07-01T00:00:00",
+                source_conversation_id="conv-source",
+            )
+        ]
+    )
     user_parts: list[dict[str, object]] = []
 
     async def _mock_get_conversation(conversation_id: str, **_kwargs):
@@ -401,10 +459,10 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
     async def _mock_reserve_conversation_part_seq_block(_conversation_id: str, _block_size: int | None = None):
         return 5
 
-    monkeypatch.setattr(chat_preparation_endpoints, "recall_archival_for_memory_policy", recall_archival_mock)
+    monkeypatch.setattr(chat_preparation_endpoints, "auto_recall_archival_memory", recall_archival_mock)
     monkeypatch.setattr(
         chat_preparation_endpoints,
-        "recall_conversations_for_memory_policy",
+        "auto_recall_conversations",
         AsyncMock(return_value=None),
     )
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
@@ -443,14 +501,24 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
     # bare user message and the reminder block lands in the request context.
     assert InputCapturingSubAgent.captured_input == "What should I do about Acme?"
     assert InputCapturingSubAgent.captured_request_context is not None
+    assert InputCapturingSubAgent.captured_request_context.agent_invocation_mode is AgentInvocationMode.DIRECT
     assert InputCapturingSubAgent.captured_request_context.memory_policy["archival_auto_recall"] is True
+    assert InputCapturingSubAgent.captured_request_context.archival_recall_items == [
+        {
+            "id": "memory-acme",
+            "content": "Acme renewal deadline is May 12.",
+            "source_conversation_id": "conv-source",
+            "scope": "user",
+            "agent_id": None,
+        }
+    ]
     reminder_blocks = InputCapturingSubAgent.captured_request_context.user_prompt_reminder_blocks
     assert any(
         "<archival_memory>" in block and "Acme renewal deadline is May 12." in block for block in reminder_blocks
     )
     recall_archival_mock.assert_awaited_once()
     recall_kwargs = recall_archival_mock.await_args.kwargs
-    assert recall_kwargs["user_id"] == "auth0|test-user"
+    assert recall_kwargs["user_id"] == canonical_test_user_id("auth0|test-user")
     assert recall_kwargs["message"] == "What should I do about Acme?"
     assert recall_kwargs["agent_id"] == "db-sub-agent-memory"
     assert recall_kwargs["timeout_sec"] == chat_preparation_endpoints._GATHER_TIMEOUT_ARCHIVAL_RECALL
@@ -460,14 +528,26 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
     assert recall_kwargs["memory_policy"].min_score == 0.25
     assert len(user_parts) == 1
     assert user_parts[0]["content"] == "What should I do about Acme?"
-    assert user_parts[0]["enrichment_data"] == {"archival_recall": {"count": 1}}
-    # The persisted replay (``turn_input``) bakes the archival reminder into a
-    # ``<system_reminders>`` envelope so HistoryRebuilder sees the same
-    # current-turn context. The bare message is preserved verbatim too.
+    assert user_parts[0]["enrichment_data"] == {
+        "archival_recall": {
+            "owner_user_id": canonical_test_user_id("auth0|test-user"),
+            "count": 1,
+            "memories": [
+                {
+                    "id": "memory-acme",
+                    "content": "Acme renewal deadline is May 12.",
+                    "source_conversation_id": "conv-source",
+                }
+            ],
+        }
+    }
+    # The persisted replay keeps the bare message but does not carry the
+    # current-turn archival reminder into future history rebuilds.
     persisted_turn_input = user_parts[0]["turn_input"]["content"]
     assert "What should I do about Acme?" in persisted_turn_input
-    assert "<archival_memory>" in persisted_turn_input
-    assert "Acme renewal deadline is May 12." in persisted_turn_input
+    assert "<system_reminders>" not in persisted_turn_input
+    assert "<archival_memory>" not in persisted_turn_input
+    assert "Acme renewal deadline is May 12." not in persisted_turn_input
 
 
 @pytest.mark.asyncio
@@ -559,7 +639,12 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(t
         "gather_authorized_attachment_contents",
         AsyncMock(return_value=attachment_payload),
     )
-    monkeypatch.setattr(chat_preparation_endpoints, "resolve_entities", AsyncMock(return_value=entity_payload))
+    monkeypatch.setattr(chat_preparation_endpoints, "get_database", AsyncMock(return_value=object()))
+    monkeypatch.setattr(
+        chat_preparation_endpoints,
+        "resolve_entities",
+        AsyncMock(return_value=ContextRefResolution(entities=entity_payload, unavailable=[])),
+    )
     monkeypatch.setattr(chat_preparation_endpoints, "search_knowledge_bases_by_ids", AsyncMock(return_value=kb_payload))
 
     InputCapturingSubAgent.captured_input = None
@@ -884,10 +969,8 @@ async def test_subagent_run_direct_persists_conversation_under_sub_agent_id(test
         "reserve_conversation_part_seq_block",
         _mock_reserve_conversation_part_seq_block,
     )
-    monkeypatch.setattr(chat_preparation_endpoints, "recall_archival_for_memory_policy", _capture_archival_recall)
-    monkeypatch.setattr(
-        chat_preparation_endpoints, "recall_conversations_for_memory_policy", _capture_conversation_recall
-    )
+    monkeypatch.setattr(chat_preparation_endpoints, "auto_recall_archival_memory", _capture_archival_recall)
+    monkeypatch.setattr(chat_preparation_endpoints, "auto_recall_conversations", _capture_conversation_recall)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -1001,7 +1084,7 @@ async def test_subagent_run_direct_existing_conversation_checks_access_and_offse
     assert any(e.get("type") == "end" for e in data.get("events", []))
 
     create_conversation_mock.assert_not_called()
-    assert conversation_lookups == [("c_direct_existing", "auth0|test-user")]
+    assert conversation_lookups == [("c_direct_existing", canonical_test_user_id("auth0|test-user"))]
 
     assert len(user_parts) == 1
     assert user_parts[0]["conversation_id"] == "c_direct_existing"
@@ -1117,6 +1200,11 @@ async def test_subagent_run_direct_handles_conversation_create_race(test_registr
         "get_or_create_conversation_by_origin",
         _mock_get_or_create,
     )
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService,
+        "find_conversation_by_origin",
+        AsyncMock(return_value=None),
+    )
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
     monkeypatch.setattr(
@@ -1221,10 +1309,7 @@ async def test_subagent_run_direct_finalizes_conversation_run_on_cancellation(te
     finish_run.assert_awaited_once_with(
         run_id="run-sub-cancel",
         status="cancelled",
-        error_info={
-            "error_type": "CancelledError",
-            "error_message": "Direct sub-agent request was cancelled.",
-        },
+        error_info=None,
     )
     # Existing conversation → the turn-serialization guard acquires the
     # conversation-turn lock (released after run creation) in addition to the
@@ -1254,14 +1339,13 @@ async def test_subagent_run_stream_response_failure_does_not_schedule_detached_c
     start_run = AsyncMock(return_value="run-sub-stream-fail")
     finish_run = AsyncMock(return_value=None)
     fire_and_forget = Mock()
-    release_sse_slot = Mock()
+    sse_lease = Mock()
     persist_error = AsyncMock(return_value=None)
 
     def _raise_create_sse_response(_event_generator, **_kwargs):
         raise RuntimeError("sse construction failed")
 
-    monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=True))
-    monkeypatch.setattr(execution_endpoints, "release_sse_slot", release_sse_slot)
+    monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
     monkeypatch.setattr(
         execution_endpoints.ConversationService,
         "get_conversation",
@@ -1270,7 +1354,9 @@ async def test_subagent_run_stream_response_failure_does_not_schedule_detached_c
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "finish_conversation_run_best_effort", finish_run)
     monkeypatch.setattr(direct_run_endpoints, "_persist_error_assistant_message", persist_error)
-    monkeypatch.setattr(chat_preparation_endpoints, "_reserve_seq_and_persist_user_message", AsyncMock(return_value=10))
+    monkeypatch.setattr(
+        chat_preparation_endpoints, "_reserve_seq_and_persist_user_message", AsyncMock(return_value=(10, None))
+    )
     monkeypatch.setattr(detached_stream_endpoints, "fire_and_forget", fire_and_forget)
     monkeypatch.setattr(detached_stream_endpoints, "create_sse_response", _raise_create_sse_response)
 
@@ -1289,7 +1375,7 @@ async def test_subagent_run_stream_response_failure_does_not_schedule_detached_c
 
     assert resp.status_code == 500
     fire_and_forget.assert_not_called()
-    release_sse_slot.assert_called_once_with()
+    sse_lease.release.assert_called_once_with()
     finish_run.assert_awaited_once_with(
         run_id="run-sub-stream-fail",
         status="failed",
@@ -1334,12 +1420,11 @@ async def test_subagent_run_stream_requires_conversation_run_before_handoff(test
     agent_id = test_registry.register(master)
 
     start_run = AsyncMock(return_value=None)
-    release_sse_slot = Mock()
+    sse_lease = Mock()
     start_detached = AsyncMock(return_value=None)
     persist_error = AsyncMock(return_value=None)
     release_request_lock = AsyncMock(return_value=None)
-    monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=True))
-    monkeypatch.setattr(execution_endpoints, "release_sse_slot", release_sse_slot)
+    monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(request_dedup_module, "release_request_lock", release_request_lock)
     monkeypatch.setattr(
@@ -1350,7 +1435,9 @@ async def test_subagent_run_stream_requires_conversation_run_before_handoff(test
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
     monkeypatch.setattr(execution_endpoints, "_start_detached_sse_response", start_detached)
     monkeypatch.setattr(direct_run_endpoints, "_persist_error_assistant_message", persist_error)
-    monkeypatch.setattr(chat_preparation_endpoints, "_reserve_seq_and_persist_user_message", AsyncMock(return_value=10))
+    monkeypatch.setattr(
+        chat_preparation_endpoints, "_reserve_seq_and_persist_user_message", AsyncMock(return_value=(10, None))
+    )
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -1369,7 +1456,7 @@ async def test_subagent_run_stream_requires_conversation_run_before_handoff(test
     assert "conversation run tracking could not start" in resp.json()["detail"]
     start_run.assert_awaited_once()
     start_detached.assert_not_awaited()
-    release_sse_slot.assert_called_once_with()
+    sse_lease.release.assert_called_once_with()
     # Existing conversation → the turn-serialization guard runs and acquires the
     # conversation-turn lock, so cleanup releases BOTH it and the per-turn lock.
     release_request_lock.assert_any_await(
@@ -1402,9 +1489,9 @@ async def test_subagent_run_streaming_rejects_capacity_before_persisting(test_re
     master.get_sub_agent = _get_sub_agent  # type: ignore[method-assign]
     agent_id = test_registry.register(master)
 
-    reserve_and_persist = AsyncMock(return_value=10)
+    reserve_and_persist = AsyncMock(return_value=(10, None))
     start_run = AsyncMock(return_value="run-sub-capacity")
-    monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=False))
+    monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=None))
     monkeypatch.setattr(chat_preparation_endpoints, "_reserve_seq_and_persist_user_message", reserve_and_persist)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
 
@@ -1454,7 +1541,7 @@ async def test_subagent_run_direct_skips_main_reasoning_default_and_forwards_ove
 
     class _MockSettingsService:
         async def get_settings(self, user_id: str):  # noqa: ARG002
-            return {"general": {"reasoningEffort": "low", "reasoningSummary": "auto"}}
+            return user_settings_fixture()
 
     async def _mock_get_settings_service():
         return _MockSettingsService()
@@ -1522,6 +1609,73 @@ async def test_subagent_run_direct_skips_main_reasoning_default_and_forwards_ove
         "style": "balanced",
         "verbosity": "low",
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("request_debug", "expected_persist"),
+    [(False, False), (True, True)],
+)
+async def test_subagent_run_direct_persists_trace_phases_only_when_debug(
+    test_registry, monkeypatch, request_debug, expected_persist
+):
+    master = Agent(name="MainAgent", description="direct sub-agent trace persistence")
+    sub = OverrideCapturingSubAgent()
+    master.register_sub_agent(sub)
+
+    async def _get_sub_agent(subagent_id: str):
+        if subagent_id in {sub.id, sub.name}:
+            return sub
+        return None
+
+    master.get_sub_agent = _get_sub_agent  # type: ignore[method-assign]
+    agent_id = test_registry.register(master)
+
+    async def _mock_get_conversation(conversation_id: str, **_kwargs):
+        return _conversation_stub(
+            conversation_id,
+            agent_id="OverrideMini",
+            origin_type="direct_sub_agent_chat",
+        )
+
+    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
+        return None
+
+    async def _mock_add_user_message_part(**_kwargs):
+        return None
+
+    async def _mock_reserve_conversation_part_seq_block(_conversation_id: str, _block_size: int | None = None):
+        return 31
+
+    monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
+    monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
+    monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService,
+        "reserve_conversation_part_seq_block",
+        _mock_reserve_conversation_part_seq_block,
+    )
+
+    OverrideCapturingSubAgent.captured_kwargs = {}
+    OverrideCapturingSubAgent.captured_persist_trace_phases = None
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/subagents/OverrideMini/run",
+            json={
+                "message": "hi",
+                "conversation_id": "conv_lane_direct",
+                "message_id": "m_lane_direct",
+                "stream": False,
+                "verbose": False,
+                "debug": request_debug,
+            },
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 200
+    assert OverrideCapturingSubAgent.captured_persist_trace_phases is expected_persist
+    assert "persist_trace_phases" not in OverrideCapturingSubAgent.captured_kwargs
 
 
 @pytest.mark.asyncio
@@ -1622,6 +1776,401 @@ async def test_tool_run_aggregated_events_returns_events_key(test_registry, monk
         assert isinstance(end.get("content"), dict)
         assert "result" in end["content"]
         assert seen["agent_id"] == "db-agent-tool-test"
+
+
+@pytest.mark.asyncio
+async def test_tool_run_rejects_tool_disabled_after_cached_lookup(test_registry, monkeypatch):
+    from framework.services.agent_tool_assignment_service import AgentToolAuthorityError
+    from framework.tools.tool import Tool
+
+    ran = False
+
+    def stale_tool() -> dict:
+        nonlocal ran
+        ran = True
+        return {"ok": True}
+
+    master = Agent(name="MainAgent", description="stale direct tool")
+    master._db_agent_id = "db-agent-tool-race"
+    master.register_tool(Tool(name="stale_tool", description="stale", func=stale_tool))
+    agent_id = test_registry.register(master)
+    monkeypatch.setattr(
+        direct_run_endpoints,
+        "require_active_agent_tools",
+        AsyncMock(side_effect=AgentToolAuthorityError(["stale_tool"])),
+    )
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/tools/stale_tool/run",
+            json={
+                "arguments": {},
+                "conversation_id": "c_tool_race",
+                "message_id": "m_tool_race",
+                "stream": False,
+            },
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 409
+    assert "no longer available" in resp.json()["detail"]
+    assert ran is False
+
+
+@pytest.mark.asyncio
+async def test_tool_run_direct_fails_closed_when_tool_missing_from_fingerprint_snapshot(test_registry, monkeypatch):
+    """Fail-closed pin: a requested tool absent from the runtime's own fingerprint
+    snapshot must 409 even when the live DB row is active. Factory-built runtimes
+    always fingerprint every hydrated tool, so a missing entry means the runtime is
+    stale relative to its construction snapshot — the policy comparison must run
+    against an empty expected map (mismatch -> 409), never be skipped via None."""
+    from framework.services.agent_tool_assignment_service import (
+        ActiveAgentToolAssignments,
+        require_active_agent_tools,
+    )
+    from framework.tools.tool import Tool
+
+    ran = False
+
+    def orphan_tool() -> dict:
+        nonlocal ran
+        ran = True
+        return {"ok": True}
+
+    master = Agent(name="MainAgent", description="snapshot pin")
+    master._db_agent_id = "db-agent-snapshot-pin"
+    master.register_tool(Tool(name="orphan_tool", description="d", func=orphan_tool))
+    master._active_tool_policy_fingerprints = {}
+    agent_id = test_registry.register(master)
+
+    # Real authority check; only the DB row fetch underneath is patched. The
+    # live side reports the tool active with a fingerprint the runtime never saw.
+    monkeypatch.setattr(direct_run_endpoints, "require_active_agent_tools", require_active_agent_tools)
+    live = {
+        "db-agent-snapshot-pin": ActiveAgentToolAssignments(
+            agent_id="db-agent-snapshot-pin",
+            agent_name="MainAgent",
+            tool_fingerprints=(("orphan_tool", "fp-live"),),
+        )
+    }
+    monkeypatch.setattr(
+        "framework.services.agent_tool_assignment_service.get_active_agent_tool_assignments",
+        AsyncMock(return_value=live),
+    )
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/tools/orphan_tool/run",
+            json={
+                "arguments": {},
+                "conversation_id": "c_snapshot_pin",
+                "message_id": "m_snapshot_pin",
+                "stream": False,
+            },
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 409
+    assert "orphan_tool" in resp.json()["detail"]
+    assert ran is False
+
+
+@pytest.mark.asyncio
+async def test_subagent_run_rejects_relationship_disabled_after_cached_lookup(test_registry, monkeypatch):
+    from framework.services.agent_relationship_authority_service import InactiveSubAgentRelationshipError
+
+    master = Agent(name="MainAgent", description="stale direct sub-agent")
+    sub_agent = MinimalSubAgent()
+    master.register_sub_agent(sub_agent)
+    agent_id = test_registry.register(master)
+
+    async def _get_conversation(conversation_id: str, **_kwargs):
+        return _conversation_stub(conversation_id, agent_id=sub_agent.id)
+
+    monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _get_conversation)
+    monkeypatch.setattr(
+        direct_run_endpoints,
+        "require_active_sub_agent_relationships",
+        AsyncMock(side_effect=InactiveSubAgentRelationshipError([sub_agent.id])),
+    )
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/subagents/{sub_agent.id}/run",
+            json={
+                "message": "run",
+                "conversation_id": "c_relationship_race",
+                "message_id": "m_relationship_race",
+                "stream": False,
+                "verbose": False,
+            },
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 409
+    assert "no longer available" in resp.json()["detail"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("request_debug", "expected_persist"),
+    [(False, False), (True, True)],
+)
+async def test_tool_run_direct_persists_trace_phases_only_when_debug(
+    test_registry, monkeypatch, request_debug, expected_persist
+):
+    from framework.tools.tool import Tool
+
+    captured_run_kwargs: dict[str, Any] = {}
+
+    def simple_tool() -> dict:
+        return {"ok": True}
+
+    master = Agent(name="MainAgent", description="direct tool trace persistence")
+    master._db_agent_id = "db-agent-tool-lane"
+    tool = Tool(name="lane_tool", description="d", func=simple_tool)
+    master.register_tool(tool)
+    agent_id = test_registry.register(master)
+
+    async def _mock_get_conversation(conversation_id: str, **_kwargs):
+        return _conversation_stub(
+            conversation_id,
+            agent_id="db-agent-tool-lane",
+            origin_type="direct_tool_chat",
+        )
+
+    async def _capturing_run(**kwargs):
+        captured_run_kwargs.update(kwargs)
+        yield Event.end(
+            call_id=kwargs["call_id"],
+            result={"ok": True},
+            root_call_id=kwargs["root_call_id"],
+            seq=1,
+        )
+
+    monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
+    monkeypatch.setattr(tool, "run", _capturing_run)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/tools/lane_tool/run",
+            json={
+                "arguments": {},
+                "conversation_id": "conv_lane_tool",
+                "message_id": "m_lane_tool",
+                "stream": False,
+                "debug": request_debug,
+            },
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 200
+    assert captured_run_kwargs["persist_trace_phases"] is expected_persist
+
+
+@pytest.mark.asyncio
+async def test_chat_rejects_new_agent_lab_origin_conversation(test_registry, monkeypatch):
+    master = Agent(name="MainAgent", description="regular chat cannot mint Agent Lab conversations")
+    master._db_agent_id = "db-agent-chat-agent-lab"
+    agent_id = test_registry.register(master)
+    create_conversation = AsyncMock()
+    monkeypatch.setattr(execution_endpoints.ConversationService, "create_conversation", create_conversation)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/chat",
+            json={
+                "message": "hi",
+                "message_id": "m_agent_lab_origin",
+                "origin_type": "agent_lab",
+                "stream": False,
+            },
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 400
+    assert resp.json()["detail"] == "Agent Lab conversations must be created through Agent Lab"
+    create_conversation.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_chat_request_lock_unavailability_reaches_registered_asgi_contract(test_registry, monkeypatch):
+    master = Agent(name="MainAgent", description="request lock error contract")
+    agent_id = test_registry.register(master)
+    lock_mock = AsyncMock(side_effect=RequestLockUnavailable(retry_after_seconds=37))
+    monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", lock_mock)
+    monkeypatch.setenv("AGENTFLOW_STRUCTURED_ERRORS", "true")
+    asgi._structured_errors_enabled.cache_clear()
+
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.post(
+                f"/api/v1/agent/{agent_id}/chat",
+                json={
+                    "message": "hi",
+                    "message_id": "m_request_lock_unavailable",
+                    "stream": False,
+                },
+                headers={
+                    "Authorization": "Bearer test-token",
+                    "X-Request-ID": "req-lock-unavailable",
+                },
+            )
+    finally:
+        asgi._structured_errors_enabled.cache_clear()
+
+    assert response.status_code == 503
+    assert response.headers["retry-after"] == "37"
+    assert response.json() == {
+        "error": "request_coordination_unavailable",
+        "error_source": "agentflow",
+        "error_category": "request_coordination",
+        "retryable": True,
+        "message": "Request coordination is temporarily unavailable. Retry shortly.",
+        "code": "request_coordination_unavailable",
+        "request_id": "req-lock-unavailable",
+        "retry_after_seconds": 37,
+        "detail": "Request coordination is temporarily unavailable. Retry shortly.",
+    }
+    execution_endpoints.agent_chat_runtime.start_conversation_run_best_effort.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_chat_second_lock_unavailability_releases_stream_capacity(test_registry, monkeypatch):
+    master = Agent(name="MainAgent", description="conversation lock error contract")
+    agent_id = test_registry.register(master)
+    lock_mock = AsyncMock(side_effect=[True, RequestLockUnavailable(retry_after_seconds=29)])
+    release_request_lock = AsyncMock(return_value=None)
+    sse_lease = Mock()
+    monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", lock_mock)
+    monkeypatch.setattr(request_dedup_module, "release_request_lock", release_request_lock)
+    monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
+    monkeypatch.setenv("AGENTFLOW_STRUCTURED_ERRORS", "true")
+    asgi._structured_errors_enabled.cache_clear()
+
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.post(
+                f"/api/v1/agent/{agent_id}/chat",
+                json={
+                    "message": "hi",
+                    "conversation_id": "conv_second_lock_unavailable",
+                    "message_id": "msg_second_lock_unavailable",
+                    "stream": True,
+                },
+                headers={
+                    "Authorization": "Bearer test-token",
+                    "X-Request-ID": "req-second-lock-unavailable",
+                },
+            )
+    finally:
+        asgi._structured_errors_enabled.cache_clear()
+
+    assert response.status_code == 503
+    assert response.headers["retry-after"] == "29"
+    assert response.json()["error_category"] == "request_coordination"
+    assert response.json()["retryable"] is True
+    sse_lease.release.assert_called_once_with()
+    release_request_lock.assert_awaited_once_with(
+        "test-tenant",
+        f"conv_second_lock_unavailable:agent:{agent_id}",
+        "msg_second_lock_unavailable",
+        owner_token=None,
+    )
+    execution_endpoints.agent_chat_runtime.start_conversation_run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_direct_subagent_prompt_config_timeout_reaches_registered_asgi_contract(
+    test_registry,
+    monkeypatch,
+    stream,
+):
+    master = Agent(name="MainAgent", description="direct sub-agent prompt config contract")
+    sub = MinimalSubAgent()
+    master.register_sub_agent(sub)
+
+    async def _get_sub_agent(subagent_id: str):
+        return sub if subagent_id in {sub.id, sub.name} else None
+
+    master.get_sub_agent = _get_sub_agent  # type: ignore[method-assign]
+    agent_id = test_registry.register(master)
+
+    async def _get_conversation(conversation_id: str, **_kwargs):
+        return _conversation_stub(conversation_id, agent_id=sub.id)
+
+    monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _get_conversation)
+    monkeypatch.setattr(
+        direct_run_endpoints,
+        "_prepare_agent_chat_run",
+        AsyncMock(side_effect=PromptConfigReadTimeout),
+    )
+    release_request_lock = AsyncMock(return_value=None)
+    sse_lease = Mock()
+    monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(request_dedup_module, "release_request_lock", release_request_lock)
+    monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
+    monkeypatch.setenv("AGENTFLOW_STRUCTURED_ERRORS", "true")
+    asgi._structured_errors_enabled.cache_clear()
+
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.post(
+                f"/api/v1/agent/{agent_id}/subagents/{sub.id}/run",
+                json={
+                    "message": "hi",
+                    "conversation_id": f"conv_prompt_timeout_{stream}",
+                    "message_id": f"msg_prompt_timeout_{stream}",
+                    "stream": stream,
+                },
+                headers={
+                    "Authorization": "Bearer test-token",
+                    "X-Request-ID": f"req-prompt-timeout-{stream}",
+                },
+            )
+    finally:
+        asgi._structured_errors_enabled.cache_clear()
+
+    assert response.status_code == 503
+    assert response.headers["retry-after"] == "1"
+    assert response.json() == {
+        "error": "prompt_config_unavailable",
+        "error_source": "agentflow",
+        "error_category": "required_context",
+        "retryable": True,
+        "message": "Prompt configuration is temporarily unavailable. Retry shortly.",
+        "code": "prompt_config_unavailable",
+        "request_id": f"req-prompt-timeout-{stream}",
+        "retry_after_seconds": 1,
+        "detail": "Prompt configuration is temporarily unavailable. Retry shortly.",
+    }
+    execution_endpoints.agent_chat_runtime.start_conversation_run.assert_not_awaited()
+    execution_endpoints.agent_chat_runtime.start_conversation_run_best_effort.assert_not_awaited()
+    release_request_lock.assert_any_await(
+        "test-tenant",
+        f"conv_prompt_timeout_{stream}",
+        f"msg_prompt_timeout_{stream}",
+        owner_token=None,
+    )
+    release_request_lock.assert_any_await(
+        "test-tenant",
+        f"conv_prompt_timeout_{stream}",
+        execution_endpoints._CONVERSATION_TURN_LOCK_MESSAGE,
+        owner_token=None,
+    )
+    if stream:
+        sse_lease.release.assert_called_once_with()
+    else:
+        sse_lease.release.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -1771,7 +2320,7 @@ async def test_tool_run_streaming_rejects_capacity_before_durable_state(test_reg
     )
     start_run = AsyncMock(return_value="run-tool-capacity")
     start_execution_part = AsyncMock(return_value=None)
-    monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=False))
+    monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=None))
     monkeypatch.setattr(direct_run_endpoints, "_resolve_or_create_conversation", resolve_conversation)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
     monkeypatch.setattr(direct_run_endpoints.ExecutionService, "start_execution_part", start_execution_part)
@@ -1811,9 +2360,8 @@ async def test_tool_run_stream_requires_conversation_run_before_handoff(test_reg
     )
     start_run = AsyncMock(return_value=None)
     start_execution_part = AsyncMock(return_value=None)
-    release_sse_slot = Mock()
-    monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=True))
-    monkeypatch.setattr(execution_endpoints, "release_sse_slot", release_sse_slot)
+    sse_lease = Mock()
+    monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
     monkeypatch.setattr(direct_run_endpoints, "_resolve_or_create_conversation", resolve_conversation)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
     monkeypatch.setattr(direct_run_endpoints.ExecutionService, "start_execution_part", start_execution_part)
@@ -1836,7 +2384,7 @@ async def test_tool_run_stream_requires_conversation_run_before_handoff(test_reg
     resolve_conversation.assert_awaited_once()
     start_run.assert_awaited_once()
     start_execution_part.assert_not_awaited()
-    release_sse_slot.assert_called_once_with()
+    sse_lease.release.assert_called_once_with()
 
 
 @pytest.mark.asyncio
@@ -1846,10 +2394,11 @@ async def test_tool_run_direct_honors_agent_approval_override(test_registry, mon
     from framework.tools.tool import Tool
 
     class _FakeApprovalManager:
-        config: ApprovalConfig | None = None
+        request = None
 
-        async def register_pending_request(self, request, config):
-            self.config = config
+        async def register_pending_request(self, request, *, escalate_on_timeout):
+            _ = escalate_on_timeout
+            self.request = request
             future = asyncio.get_running_loop().create_future()
             future.set_result(
                 ApprovalResponse(
@@ -1898,9 +2447,79 @@ async def test_tool_run_direct_honors_agent_approval_override(test_registry, mon
 
     assert resp.status_code == 200
     events = resp.json()["events"]
-    assert fake_manager.config is not None and fake_manager.config.enabled is True
+    assert fake_manager.request is not None
     assert any(event.get("type") == "approval_required" for event in events)
     assert any(event.get("type") == "approval_denied" for event in events)
+    assert not executed
+
+
+@pytest.mark.asyncio
+async def test_tool_run_direct_blocks_tool_disabled_during_approval_wait(test_registry, monkeypatch):
+    """A tool disabled mid-approval-wait must not execute after approval: the
+    on_approved recheck raises the authority error through the tool-error path."""
+    from framework.models.approval_models import ApprovalConfig, ApprovalResponse, ApprovalStatus
+    from framework.services import executable_approval as approval_module
+    from framework.services.agent_tool_assignment_service import AgentToolAuthorityError
+    from framework.tools.tool import Tool
+
+    class _FakeApprovalManager:
+        async def register_pending_request(self, request, *, escalate_on_timeout):
+            _ = escalate_on_timeout
+            future = asyncio.get_running_loop().create_future()
+            future.set_result(
+                ApprovalResponse(
+                    request_id=request.id,
+                    status=ApprovalStatus.APPROVED,
+                    approver="tester",
+                )
+            )
+            return future
+
+    monkeypatch.setattr(approval_module, "get_approval_manager", lambda: _FakeApprovalManager())
+
+    executed = False
+
+    def gated_tool() -> dict:
+        nonlocal executed
+        executed = True
+        return {"ok": True}
+
+    master = Agent(name="MainAgent", description="direct approval race")
+    master.register_tool(Tool(name="gated_tool", description="d", func=gated_tool))
+    master.tool_manager.set_approval_override(
+        "gated_tool",
+        ApprovalConfig(enabled=True, timeout_seconds=30),
+    )
+    agent_id = test_registry.register(master)
+
+    # The pre-run check sees the tool active; the post-approval recheck sees it disabled.
+    authority_check = AsyncMock(side_effect=[None, AgentToolAuthorityError(["gated_tool"])])
+    monkeypatch.setattr(direct_run_endpoints, "require_active_agent_tools", authority_check)
+
+    async def _mock_create_conversation(**kwargs):
+        return _conversation_stub(
+            "conv_gated_race_test",
+            agent_id=kwargs.get("agent_id", agent_id),
+            origin_type=kwargs.get("origin_type"),
+        )
+
+    monkeypatch.setattr(execution_endpoints.ConversationService, "create_conversation", _mock_create_conversation)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/tools/gated_tool/run",
+            json={"arguments": {}, "stream": False},
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 200
+    events = resp.json()["events"]
+    assert any(event.get("type") == "approval_required" for event in events)
+    error_events = [event for event in events if event.get("type") == "error"]
+    assert error_events, "the post-approval authority failure must surface as a tool error"
+    assert any("gated_tool" in str(event.get("content")) for event in error_events)
+    assert authority_check.await_count == 2
     assert not executed
 
 
@@ -1916,17 +2535,9 @@ async def test_tool_run_stream_releases_sse_slot_once(test_registry, monkeypatch
     master.register_tool(Tool(name="streaming_tool", description="d", func=streaming_tool))
     agent_id = test_registry.register(master)
 
-    release_calls = 0
-    original_release = sse_utils.release_sse_slot
-
-    def tracked_release() -> None:
-        nonlocal release_calls
-        release_calls += 1
-        if release_calls == 1:
-            original_release()
-
-    monkeypatch.setattr(sse_utils, "release_sse_slot", tracked_release)
-    monkeypatch.setattr(execution_endpoints, "release_sse_slot", tracked_release)
+    semaphore = asyncio.Semaphore(0)
+    sse_lease = sse_utils.SseSlotLease(semaphore=semaphore)
+    monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
 
     async def _mock_create_conversation(**kwargs):
         return _conversation_stub(
@@ -1951,7 +2562,8 @@ async def test_tool_run_stream_releases_sse_slot_once(test_registry, monkeypatch
         async for _chunk in resp.aiter_text():
             pass
 
-    assert release_calls == 1
+    assert sse_lease.released is True
+    assert semaphore._value == 1
 
 
 @pytest.mark.asyncio
@@ -1968,13 +2580,12 @@ async def test_tool_run_stream_response_failure_does_not_schedule_detached_consu
     start_run = AsyncMock(return_value="run-tool-stream-fail")
     finish_run = AsyncMock(return_value=None)
     fire_and_forget = Mock()
-    release_sse_slot = Mock()
+    sse_lease = Mock()
 
     def _raise_create_sse_response(_event_generator, **_kwargs):
         raise RuntimeError("sse construction failed")
 
-    monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=True))
-    monkeypatch.setattr(execution_endpoints, "release_sse_slot", release_sse_slot)
+    monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "finish_conversation_run_best_effort", finish_run)
     monkeypatch.setattr(detached_stream_endpoints, "fire_and_forget", fire_and_forget)
@@ -1995,7 +2606,7 @@ async def test_tool_run_stream_response_failure_does_not_schedule_detached_consu
 
     assert resp.status_code == 500
     fire_and_forget.assert_not_called()
-    release_sse_slot.assert_called_once_with()
+    sse_lease.release.assert_called_once_with()
     finish_run.assert_awaited_once_with(
         run_id="run-tool-stream-fail",
         status="failed",
@@ -2182,10 +2793,11 @@ async def test_tool_run_direct_honors_sub_agent_approval_override_by_tool_id(tes
     from framework.tools.tool import Tool
 
     class _FakeApprovalManager:
-        config: ApprovalConfig | None = None
+        request = None
 
-        async def register_pending_request(self, request, config):
-            self.config = config
+        async def register_pending_request(self, request, *, escalate_on_timeout):
+            _ = escalate_on_timeout
+            self.request = request
             future = asyncio.get_running_loop().create_future()
             future.set_result(
                 ApprovalResponse(
@@ -2245,7 +2857,7 @@ async def test_tool_run_direct_honors_sub_agent_approval_override_by_tool_id(tes
 
     assert resp.status_code == 200
     events = resp.json()["events"]
-    assert fake_manager.config is not None and fake_manager.config.enabled is True
+    assert fake_manager.request is not None
     assert any(event.get("type") == "approval_required" for event in events)
     assert any(event.get("type") == "approval_denied" for event in events)
     assert not executed
@@ -2262,6 +2874,7 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
 
     get_or_create_calls = {"count": 0}
     user_parts: list[dict[str, object]] = []
+    background_tasks: list[asyncio.Task[object]] = []
 
     async def _mock_get_or_create(**kwargs):
         get_or_create_calls["count"] += 1
@@ -2279,6 +2892,25 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
     async def _mock_add_user_message_part(**kwargs):
         user_parts.append(kwargs)
         return None
+
+    async def _mock_existing_chat_response(conversation_id: str, message_id: str):
+        if not user_parts:
+            return None
+        return {
+            "success": True,
+            "events": [],
+            "conversation_id": conversation_id,
+            "message_id": message_id,
+            "already_processed": True,
+            "in_progress": True,
+            "run_status": "running",
+            "error": None,
+        }
+
+    def _run_background(coro, *, description, on_error=None):  # noqa: ANN001, ARG001
+        task = asyncio.create_task(coro)
+        background_tasks.append(task)
+        return task
 
     async def deterministic_run(self, input: str, **kwargs):
         call_id = kwargs.get("call_id") or "agent_chat_test_call"
@@ -2323,9 +2955,16 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
         "get_or_create_conversation_by_origin",
         _mock_get_or_create,
     )
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService,
+        "find_conversation_by_origin",
+        AsyncMock(return_value=None),
+    )
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints, "_generate_title_background", _mock_generate_title_background)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
+    monkeypatch.setattr(execution_endpoints, "_existing_chat_response_payload", _mock_existing_chat_response)
+    monkeypatch.setattr(execution_endpoints, "fire_and_forget", _run_background)
     monkeypatch.setattr(
         "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
         AsyncMock(return_value=[]),
@@ -2350,14 +2989,16 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
 
     assert resp.status_code == 200
     data = resp.json()
-    end_events = [e for e in data.get("events", []) if e.get("type") == "end"]
-    assert end_events, "expected at least one end event"
-    # Runtime call_id is server-generated; assert presence + shape, not value.
-    assert isinstance(end_events[0].get("call_id"), str) and end_events[0]["call_id"].startswith("agent_")
+    assert data["conversation_id"] == "conv_winner_chat"
+    assert data["message_id"] == "m_chat_race"
+    assert data["events"] == []
+    assert data["in_progress"] is True
+    assert data["run_status"] == "running"
     assert get_or_create_calls["count"] == 1
     assert len(user_parts) == 1
     assert user_parts[0]["conversation_id"] == "conv_winner_chat"
     assert user_parts[0]["part_id"] == "m_chat_race"
+    await asyncio.gather(*background_tasks)
 
 
 @pytest.mark.asyncio
@@ -2457,6 +3098,7 @@ async def test_chat_continues_when_history_rebuild_integrity_fails(test_registry
         parent_call_id=None,
         min_seq=None,
         user_timezone=None,
+        conversation=ANY,
     )
     assert captured_history == []
 
@@ -2574,6 +3216,7 @@ async def test_chat_uses_canonical_db_history_for_agent_context(test_registry, m
         parent_call_id=None,
         min_seq=None,
         user_timezone=None,
+        conversation=ANY,
     )
     assert captured_history == canonical_history
 
@@ -2695,6 +3338,7 @@ async def test_chat_uses_canonical_history_verbatim_for_structured_content(test_
         parent_call_id=None,
         min_seq=None,
         user_timezone=None,
+        conversation=ANY,
     )
     assert captured_history == canonical_history
 
@@ -2891,94 +3535,3 @@ async def test_chat_non_stream_includes_background_task_handles(test_registry, m
         assert first_task.get("mode") == "non_blocking"
         assert isinstance(first_task.get("task_id"), str) and first_task.get("task_id").startswith("sub_agent_")
         assert isinstance(first_task.get("tool_call_id"), str) and first_task.get("tool_call_id")
-
-
-@pytest.mark.asyncio
-async def test_chat_succeeds_when_produced_artifacts_fetch_fails(test_registry, monkeypatch):
-    """A failure computing the supplementary produced-artifacts payload must not fail the chat turn."""
-    master = Agent(name="MainAgent", description="chat artifact enrichment resilience test")
-    agent_id = test_registry.register(master)
-
-    async def _mock_get_conversation(conversation_id: str, **_kwargs):
-        return _conversation_stub(conversation_id, agent_id=agent_id)
-
-    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
-        return None
-
-    async def _mock_generate_title_background(_conversation_id: str, _user_message: str):
-        return None
-
-    async def _noop_add_user_message_part(*_args, **_kwargs):
-        return None
-
-    async def _raise_produced_artifacts(*_args, **_kwargs):
-        raise RuntimeError("artifact store unavailable")
-
-    async def deterministic_run(self, input: str, **kwargs):
-        call_id = kwargs.get("call_id") or "agent_artifact_resilience_call"
-        root_call_id = kwargs.get("root_call_id") or call_id
-        context = ExecutionContext(
-            call_id=call_id,
-            parent_call_id=kwargs.get("parent_call_id"),
-            root_call_id=root_call_id,
-            stream=kwargs.get("stream", False),
-            verbose=kwargs.get("verbose", False),
-            conversation_id=kwargs.get("conversation_id"),
-            message_id=kwargs.get("message_id"),
-            conversation_history=kwargs.get("conversation_history") or [],
-            initial_seq=kwargs.get("initial_seq"),
-        )
-
-        yield Event.start(
-            call_id=call_id,
-            name=self.name,
-            role=self.role,
-            input=input,
-            parent_call_id=context.parent_call_id,
-            root_call_id=context.root_call_id,
-            metadata=context.metadata,
-            seq=context.next_seq(),
-        )
-        metrics = ExecutionMetrics(duration=0.0, success=True, custom_metrics=context.get_custom_metrics())
-        yield Event.end(
-            call_id=call_id,
-            result={"ok": True},
-            metrics=metrics,
-            parent_call_id=context.parent_call_id,
-            root_call_id=context.root_call_id,
-            metadata=context.metadata,
-            seq=context.next_seq(),
-        )
-
-    master.run = types.MethodType(deterministic_run, master)
-
-    monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
-    monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _noop_add_user_message_part)
-    monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
-    monkeypatch.setattr(execution_endpoints, "_generate_title_background", _mock_generate_title_background)
-    monkeypatch.setattr(
-        "app.endpoints.shared.ArtifactService.produced_artifacts_for_run",
-        _raise_produced_artifacts,
-    )
-
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        payload = {
-            "message": "do something that produces artifacts",
-            "conversation_id": "c_artifact_resilience",
-            "message_id": "m_artifact_resilience",
-            "stream": False,
-            "verbose": False,
-        }
-        resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/chat",
-            json=payload,
-            headers={"Authorization": "Bearer test-token"},
-        )
-
-    assert resp.status_code == 200
-    data = resp.json()
-    assert data["success"] is True
-    assert any(e.get("type") == "end" for e in data.get("events", []))
-    # Supplementary artifact enrichment failed, so the key is omitted — the turn still succeeds.
-    assert "artifacts" not in data

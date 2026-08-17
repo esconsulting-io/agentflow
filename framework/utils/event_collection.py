@@ -12,7 +12,7 @@ from typing import Any, Literal
 
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event, EventType, is_reasoning_content_type
-from framework.utils.sse import event_to_public_dict, safe_json_serialize
+from framework.utils.sse import event_to_public_dict, is_trace_phase_public_event, safe_json_serialize
 
 logger = get_logger()
 
@@ -58,6 +58,7 @@ async def collect_events_to_json(
     event_generator: AsyncIterator[Any],
     *,
     collection_error_policy: CollectionErrorPolicy = "raise",
+    include_trace_phases: bool = False,
 ) -> list[dict[str, Any]]:
     """
     Collect all events from a generator and return JSON-ready dicts.
@@ -69,6 +70,7 @@ async def collect_events_to_json(
     - `collection_error_policy` defaults to `"raise"` so production callers fail closed.
       Use `"capture"` only for legacy/local utilities that intentionally want collection
       failures returned as error events.
+    - Trace-phase diagnostics are hidden unless `include_trace_phases` is true.
     """
     if collection_error_policy not in ("raise", "capture"):
         raise ValueError("collection_error_policy must be 'raise' or 'capture'")
@@ -80,6 +82,8 @@ async def collect_events_to_json(
             if isinstance(event, Event):
                 if event.seq is None:
                     raise ValueError(f"Event missing seq (call_id={event.call_id}, type={event.type.value})")
+                if not include_trace_phases and is_trace_phase_public_event(event):
+                    continue
 
                 events.append(event_to_public_dict(event))
             else:

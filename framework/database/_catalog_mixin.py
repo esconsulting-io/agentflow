@@ -14,8 +14,60 @@ from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
+_DB_ARTIFACT_COLUMNS = (
+    "id::text, name, description, body, label, icon, default_status, "
+    "in_progress_status, actions, requires_review, review_resolves_on, "
+    "supports_streaming, display_mode, summarizer_name, render_spec, example_content, mdx_source, example_data, "
+    "available, is_active, "
+    "created_by_user_id, created_at, updated_at"
+)
+
+
+def _json_object_config(value: dict[str, Any] | None, field_name: str) -> dict[str, Any]:
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f"{field_name} must be an object")
+    return value
+
 
 class _ContentCatalogMixin:
+    async def set_db_knowledge_base_available(
+        self,
+        knowledge_base_id: str,
+        available: bool,
+    ) -> dict[str, Any] | None:
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    text(
+                        "WITH target AS ("
+                        "  SELECT id, name, available "
+                        "  FROM knowledge_bases "
+                        "  WHERE id = CAST(:id AS uuid) AND is_active = true "
+                        "  FOR UPDATE"
+                        "), updated AS ("
+                        "  UPDATE knowledge_bases AS kb "
+                        "  SET available = :available, updated_at = CURRENT_TIMESTAMP "
+                        "  FROM target "
+                        "  WHERE kb.id = target.id "
+                        "    AND target.available IS DISTINCT FROM :available "
+                        "  RETURNING kb.id::text, kb.name, kb.available, true AS changed"
+                        ") "
+                        "SELECT id::text, name, available, false AS changed FROM target "
+                        "WHERE NOT EXISTS (SELECT 1 FROM updated) "
+                        "UNION ALL "
+                        "SELECT id, name, available, changed FROM updated"
+                    ),
+                    {"id": knowledge_base_id, "available": available},
+                )
+                row = result.mappings().first()
+                await session.commit()
+                return dict(row) if row else None
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to set knowledge base {knowledge_base_id!r} available={available}: {e}")
+            raise
+
     async def _delete_by_id(self, model: type, row_id: str, label: str) -> bool:
         """Delete a row by primary key. Returns True if a row was deleted."""
         try:
@@ -65,6 +117,7 @@ class _ContentCatalogMixin:
         description: str,
         body: str,
         tags: list[str] | None = None,
+        required_tools: list[str] | None = None,
         files: dict[str, str] | None = None,
         created_by_user_id: str | None = None,
         is_system_skill: bool = False,
@@ -84,13 +137,24 @@ class _ContentCatalogMixin:
                         "description": description,
                         "body": body,
                         "tags": json.dumps(list(tags or [])),
+                        "required_tools": json.dumps(list(required_tools or [])),
                         "created_by_user_id": created_by_user_id,
                         "is_system_skill": is_system_skill,
                         "enabled": True,
                         "is_active": True,
                     },
-                    jsonb_fields=frozenset({"tags"}),
-                    update_fields=frozenset({"name", "description", "body", "tags", "is_system_skill", "is_active"}),
+                    jsonb_fields=frozenset({"tags", "required_tools"}),
+                    update_fields=frozenset(
+                        {
+                            "name",
+                            "description",
+                            "body",
+                            "tags",
+                            "required_tools",
+                            "is_system_skill",
+                            "is_active",
+                        }
+                    ),
                 )
 
                 if files is not None:
@@ -128,7 +192,8 @@ class _ContentCatalogMixin:
                 if id:
                     result = await session.execute(
                         text(
-                            "SELECT id::text, name, description, body, tags, enabled, "
+                            "SELECT id::text, name, description, body, tags, required_tools, "
+                            "enabled, "
                             "created_by_user_id, is_system_skill, created_at, updated_at, revision "
                             "FROM skills WHERE id = CAST(:id AS uuid) AND is_active = true" + enabled_filter
                         ),
@@ -137,7 +202,8 @@ class _ContentCatalogMixin:
                 else:
                     result = await session.execute(
                         text(
-                            "SELECT id::text, name, description, body, tags, enabled, "
+                            "SELECT id::text, name, description, body, tags, required_tools, "
+                            "enabled, "
                             "created_by_user_id, is_system_skill, created_at, updated_at, revision "
                             "FROM skills WHERE name = :name AND is_active = true" + enabled_filter
                         ),
@@ -155,7 +221,7 @@ class _ContentCatalogMixin:
                 enabled_filter = "" if include_disabled else " AND enabled = true"
                 result = await session.execute(
                     text(
-                        "SELECT id::text, name, description, body, tags, enabled, "
+                        "SELECT id::text, name, description, body, tags, required_tools, enabled, "
                         "created_by_user_id, is_system_skill, created_at, updated_at, revision "
                         "FROM skills WHERE is_active = true" + enabled_filter + " ORDER BY name"
                     )
@@ -172,6 +238,7 @@ class _ContentCatalogMixin:
         description: str,
         body: str,
         tags: list[str] | None = None,
+        required_tools: list[str] | None = None,
         files: dict[str, str] | None = None,
         created_by_user_id: str | None,
     ) -> dict[str, Any]:
@@ -181,6 +248,7 @@ class _ContentCatalogMixin:
             description=description,
             body=body,
             tags=tags,
+            required_tools=required_tools,
             files=files,
             created_by_user_id=created_by_user_id,
             is_system_skill=False,
@@ -193,6 +261,7 @@ class _ContentCatalogMixin:
         description: str | None = None,
         body: str | None = None,
         tags: list[str] | None = None,
+        required_tools: list[str] | None = None,
         upsert_files: dict[str, str] | None = None,
         delete_file_paths: list[str] | None = None,
         expected_revision: int | None = None,
@@ -212,6 +281,9 @@ class _ContentCatalogMixin:
         if tags is not None:
             sets.append("tags = CAST(:tags AS jsonb)")
             params["tags"] = json.dumps(list(tags))
+        if required_tools is not None:
+            sets.append("required_tools = CAST(:required_tools AS jsonb)")
+            params["required_tools"] = json.dumps(list(required_tools))
 
         if not sets and upsert_files is None and delete_file_paths is None:
             return await self.get_db_skill(id=skill_id, include_disabled=True)
@@ -319,7 +391,12 @@ class _ContentCatalogMixin:
         supports_streaming: bool = True,
         display_mode: str = "panel",
         summarizer_name: str | None = None,
+        render_spec: dict[str, Any] | None = None,
+        example_content: dict[str, Any] | None = None,
+        mdx_source: str | None = None,
+        example_data: dict[str, Any] | None = None,
         created_by_user_id: str | None = None,
+        available: bool = True,
     ) -> dict[str, Any]:
         """Idempotent upsert of an artifact catalog row."""
         try:
@@ -342,11 +419,23 @@ class _ContentCatalogMixin:
                         "supports_streaming": supports_streaming,
                         "display_mode": display_mode,
                         "summarizer_name": summarizer_name,
+                        "render_spec": json.dumps(render_spec) if render_spec is not None else None,
+                        "example_content": json.dumps(example_content) if example_content is not None else None,
+                        "mdx_source": mdx_source,
+                        "example_data": json.dumps(example_data) if example_data is not None else None,
                         "created_by_user_id": created_by_user_id,
-                        "enabled": True,
+                        "available": available,
                         "is_active": True,
                     },
-                    jsonb_fields=frozenset({"actions", "review_resolves_on"}),
+                    jsonb_fields=frozenset(
+                        {
+                            "actions",
+                            "review_resolves_on",
+                            "render_spec",
+                            "example_content",
+                            "example_data",
+                        }
+                    ),
                     update_fields=frozenset(
                         {
                             "name",
@@ -362,14 +451,200 @@ class _ContentCatalogMixin:
                             "supports_streaming",
                             "display_mode",
                             "summarizer_name",
+                            "render_spec",
+                            "example_content",
+                            "mdx_source",
+                            "example_data",
                             "is_active",
                         }
                     ),
                 )
                 await session.commit()
-            return await self.get_db_artifact(id=id, include_disabled=True) or {}
+            artifact = await self.get_db_artifact(id=id, include_unavailable=True)
+            if artifact is None:
+                raise RuntimeError(f"Upserted artifact {id!r} not found")
+            return artifact
         except SQLAlchemyError as e:
             logger.error(f"Failed to upsert artifact {id!r}: {e}")
+            raise
+
+    async def upsert_db_guardrail(
+        self,
+        *,
+        id: str,
+        slug: str,
+        label: str,
+        description: str,
+        stage: str,
+        execution_mode: str,
+        evaluator_type: str,
+        default_policy: str | None,
+        default_model: str | None,
+        allowed_models: Sequence[str],
+        default_config: dict[str, object],
+        default_replacement_message: str,
+        cadence: str,
+    ) -> dict[str, Any]:
+        """Idempotent convergence of a code-declared guardrail catalog row.
+
+        New rows are created with effective values equal to the shipped
+        defaults. On conflict only code-owned metadata (label, description,
+        evaluator type, allowed models, and defaults are refreshed. Effective
+        values, including cadence, follow new defaults only until a tenant
+        customizes the guardrail. Runtime participation belongs exclusively to
+        the per-agent assignment.
+        """
+        try:
+            async with self.async_session_factory() as session:
+                await session.execute(
+                    text(
+                        """
+                        INSERT INTO guardrails (
+                            id, slug, label, description, stage, execution_mode, evaluator_type,
+                            policy, model, allowed_models, config, replacement_message, cadence,
+                            available_in_catalog, is_custom,
+                            default_policy, default_model, default_config, default_replacement_message,
+                            default_cadence,
+                            is_active
+                        )
+                        VALUES (
+                            CAST(:id AS uuid), :slug, :label, :description, :stage, :execution_mode, :evaluator_type,
+                            :default_policy, :default_model, CAST(:allowed_models AS jsonb),
+                            CAST(:default_config AS jsonb),
+                            :default_replacement_message, :cadence,
+                            true, false,
+                            :default_policy, :default_model, CAST(:default_config AS jsonb),
+                            :default_replacement_message, :cadence,
+                            true
+                        )
+                        ON CONFLICT (id) DO UPDATE SET
+                            slug = EXCLUDED.slug,
+                            label = EXCLUDED.label,
+                            description = EXCLUDED.description,
+                            stage = EXCLUDED.stage,
+                            execution_mode = EXCLUDED.execution_mode,
+                            evaluator_type = EXCLUDED.evaluator_type,
+                            allowed_models = EXCLUDED.allowed_models,
+                            default_policy = EXCLUDED.default_policy,
+                            default_model = EXCLUDED.default_model,
+                            default_config = EXCLUDED.default_config,
+                            default_replacement_message = EXCLUDED.default_replacement_message,
+                            default_cadence = EXCLUDED.default_cadence,
+                            policy = CASE WHEN guardrails.is_custom
+                                THEN guardrails.policy ELSE EXCLUDED.default_policy END,
+                            model = CASE WHEN guardrails.is_custom
+                                THEN guardrails.model ELSE EXCLUDED.default_model END,
+                            config = CASE WHEN guardrails.is_custom
+                                THEN guardrails.config ELSE EXCLUDED.default_config END,
+                            replacement_message = CASE WHEN guardrails.is_custom
+                                THEN guardrails.replacement_message ELSE EXCLUDED.default_replacement_message END,
+                            cadence = CASE WHEN guardrails.is_custom
+                                THEN guardrails.cadence ELSE EXCLUDED.default_cadence END,
+                            is_active = true,
+                            updated_at = CURRENT_TIMESTAMP
+                        """
+                    ),
+                    {
+                        "id": id,
+                        "slug": slug,
+                        "label": label,
+                        "description": description,
+                        "stage": stage,
+                        "execution_mode": execution_mode,
+                        "evaluator_type": evaluator_type,
+                        "default_policy": default_policy,
+                        "default_model": default_model,
+                        "allowed_models": json.dumps(list(allowed_models)),
+                        "default_config": json.dumps(default_config),
+                        "default_replacement_message": default_replacement_message,
+                        "cadence": cadence,
+                    },
+                )
+                await session.commit()
+            guardrail = await self.get_db_guardrail(id=id)
+            if guardrail is None:
+                raise RuntimeError(f"Upserted guardrail {id!r} not found")
+            return guardrail
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to upsert guardrail {id!r}: {e}")
+            raise
+
+    _GUARDRAIL_COLUMNS = (
+        "id::text, slug, label, description, stage, execution_mode, evaluator_type, policy, model, allowed_models, "
+        "config, replacement_message, cadence, enabled, available_in_catalog, is_custom, "
+        "default_policy, default_model, default_config, default_replacement_message, default_cadence, default_enabled, "
+        "created_by_user_id, updated_by_user_id, created_at, updated_at"
+    )
+
+    async def get_db_guardrail(
+        self,
+        *,
+        id: str | None = None,
+        slug: str | None = None,
+    ) -> dict[str, Any] | None:
+        if not (id or slug):
+            raise ValueError("get_db_guardrail requires id= or slug=")
+        try:
+            async with self.async_session_factory() as session:
+                if id:
+                    where = "id = CAST(:id AS uuid)"
+                    params = {"id": id}
+                else:
+                    where = "slug = :slug"
+                    params = {"slug": slug}
+                result = await session.execute(
+                    text(f"SELECT {self._GUARDRAIL_COLUMNS} FROM guardrails WHERE {where} AND is_active = true"),
+                    params,
+                )
+                row = result.fetchone()
+                return dict(row._mapping) if row else None
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get guardrail ({id=}, {slug=}): {e}")
+            raise
+
+    async def list_active_db_guardrails(self) -> list[dict[str, Any]]:
+        """Active guardrail rows regardless of catalog visibility (soft-deletes excluded).
+
+        The authority for enforcement/runtime and tenant settings reads:
+        ``available_in_catalog`` governs only whether a guardrail is offered in
+        the catalog UI, never whether it enforces.
+        """
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    text(f"SELECT {self._GUARDRAIL_COLUMNS} FROM guardrails WHERE is_active = true ORDER BY slug")
+                )
+                return [dict(row._mapping) for row in result.fetchall()]
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to list active guardrails: {e}")
+            raise
+
+    async def set_db_guardrail_available_in_catalog(
+        self, slug: str, available: bool, *, updated_by: str
+    ) -> dict[str, Any] | None:
+        """Flip a guardrail's catalog visibility; return the updated row or ``None``.
+
+        ``available_in_catalog`` gates only whether the guardrail is offered for
+        per-agent assignment in the catalog UI; it never gates enforcement (an
+        already-assigned guardrail keeps enforcing while unavailable). Records
+        ``updated_by_user_id`` so catalog-visibility changes carry durable actor
+        attribution, mirroring ``set_guardrail_setting``.
+        """
+        try:
+            async with self.async_session_factory() as session:
+                await session.execute(
+                    text(
+                        "UPDATE guardrails "
+                        "SET available_in_catalog = :available, updated_by_user_id = :updated_by, "
+                        "updated_at = CURRENT_TIMESTAMP "
+                        "WHERE slug = :slug AND is_active = true"
+                    ),
+                    {"slug": slug, "available": available, "updated_by": updated_by},
+                )
+                await session.commit()
+            return await self.get_db_guardrail(slug=slug)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to set guardrail {slug!r} available_in_catalog={available}: {e}")
             raise
 
     async def get_db_artifact(
@@ -377,30 +652,30 @@ class _ContentCatalogMixin:
         *,
         id: str | None = None,
         name: str | None = None,
-        include_disabled: bool = False,
+        include_unavailable: bool = False,
+        include_archived: bool = False,
     ) -> dict[str, Any] | None:
         if not (id or name):
             raise ValueError("get_db_artifact requires id= or name=")
         try:
             async with self.async_session_factory() as session:
-                enabled_filter = "" if include_disabled else " AND enabled = true"
-                cols = (
-                    "id::text, name, description, body, label, icon, default_status, "
-                    "in_progress_status, actions, requires_review, review_resolves_on, "
-                    "supports_streaming, display_mode, summarizer_name, enabled, "
-                    "created_by_user_id, created_at, updated_at"
-                )
+                availability_filter = "" if include_unavailable else " AND available = true"
+                active_filter = "" if include_archived else " AND is_active = true"
                 if id:
                     result = await session.execute(
                         text(
-                            f"SELECT {cols} FROM artifacts "
-                            "WHERE id = CAST(:id AS uuid) AND is_active = true" + enabled_filter
+                            f"SELECT {_DB_ARTIFACT_COLUMNS} FROM artifacts "
+                            "WHERE id = CAST(:id AS uuid)" + active_filter + availability_filter
                         ),
                         {"id": id},
                     )
                 else:
                     result = await session.execute(
-                        text(f"SELECT {cols} FROM artifacts WHERE name = :name AND is_active = true" + enabled_filter),
+                        text(
+                            f"SELECT {_DB_ARTIFACT_COLUMNS} FROM artifacts WHERE name = :name"
+                            + active_filter
+                            + availability_filter
+                        ),
                         {"name": name},
                     )
                 row = result.fetchone()
@@ -409,18 +684,22 @@ class _ContentCatalogMixin:
             logger.error(f"Failed to get artifact ({id=}, {name=}): {e}")
             raise
 
-    async def list_db_artifacts(self, *, include_disabled: bool = False) -> list[dict[str, Any]]:
+    async def list_db_artifacts(
+        self,
+        *,
+        include_unavailable: bool = False,
+        include_archived: bool = False,
+    ) -> list[dict[str, Any]]:
         try:
             async with self.async_session_factory() as session:
-                enabled_filter = "" if include_disabled else " AND enabled = true"
-                cols = (
-                    "id::text, name, description, body, label, icon, default_status, "
-                    "in_progress_status, actions, requires_review, review_resolves_on, "
-                    "supports_streaming, display_mode, summarizer_name, enabled, "
-                    "created_by_user_id, created_at, updated_at"
-                )
+                filters: list[str] = []
+                if not include_archived:
+                    filters.append("is_active = true")
+                if not include_unavailable:
+                    filters.append("available = true")
+                where_clause = f" WHERE {' AND '.join(filters)}" if filters else ""
                 result = await session.execute(
-                    text(f"SELECT {cols} FROM artifacts WHERE is_active = true" + enabled_filter + " ORDER BY name")
+                    text(f"SELECT {_DB_ARTIFACT_COLUMNS} FROM artifacts{where_clause} ORDER BY name")
                 )
                 return [dict(row._mapping) for row in result.fetchall()]
         except SQLAlchemyError as e:
@@ -443,7 +722,12 @@ class _ContentCatalogMixin:
         supports_streaming: bool = True,
         display_mode: str = "panel",
         summarizer_name: str | None = None,
+        render_spec: dict[str, Any] | None = None,
+        example_content: dict[str, Any] | None = None,
+        mdx_source: str | None = None,
+        example_data: dict[str, Any] | None = None,
         created_by_user_id: str | None,
+        available: bool,
     ) -> dict[str, Any]:
         return await self.upsert_db_artifact(
             id=str(uuid.uuid4()),
@@ -460,128 +744,17 @@ class _ContentCatalogMixin:
             supports_streaming=supports_streaming,
             display_mode=display_mode,
             summarizer_name=summarizer_name,
+            render_spec=render_spec,
+            example_content=example_content,
+            mdx_source=mdx_source,
+            example_data=example_data,
             created_by_user_id=created_by_user_id,
+            available=available,
         )
 
-    async def create_db_artifact_assigned_to_agent(
+    async def _update_db_artifact_in_session(
         self,
-        *,
-        agent_id: str,
-        name: str,
-        description: str,
-        body: str,
-        label: str,
-        icon: str = "sparkles",
-        default_status: str = "Draft",
-        in_progress_status: str = "",
-        actions: dict[str, str | None] | None = None,
-        requires_review: bool = False,
-        review_resolves_on: Sequence[str] | None = None,
-        supports_streaming: bool = True,
-        display_mode: str = "panel",
-        summarizer_name: str | None = None,
-        created_by_user_id: str | None,
-    ) -> dict[str, Any]:
-        artifact_id = str(uuid.uuid4())
-        try:
-            async with self.async_session_factory() as session:
-                result = await session.execute(
-                    text(
-                        """
-                        WITH inserted_artifact AS (
-                            INSERT INTO artifacts (
-                                id, name, description, body, label, icon,
-                                default_status, in_progress_status, actions,
-                                requires_review, review_resolves_on, supports_streaming,
-                                display_mode, summarizer_name, created_by_user_id, enabled, is_active
-                            )
-                            VALUES (
-                                CAST(:id AS uuid), :name, :description, :body, :label, :icon,
-                                :default_status, :in_progress_status, CAST(:actions AS jsonb),
-                                :requires_review, CAST(:review_resolves_on AS jsonb), :supports_streaming,
-                                :display_mode, :summarizer_name, :created_by, true, true
-                            )
-                            RETURNING
-                                id,
-                                id::text AS text_id,
-                                name,
-                                description,
-                                body,
-                                label,
-                                icon,
-                                default_status,
-                                in_progress_status,
-                                actions,
-                                requires_review,
-                                review_resolves_on,
-                                supports_streaming,
-                                display_mode,
-                                summarizer_name,
-                                enabled,
-                                created_by_user_id,
-                                created_at,
-                                updated_at
-                        ),
-                        assigned_artifact AS (
-                            INSERT INTO agent_artifacts (agent_id, artifact_id, is_active)
-                            SELECT CAST(:agent_id AS uuid), id, true
-                            FROM inserted_artifact
-                            ON CONFLICT (agent_id, artifact_id) DO UPDATE SET
-                                is_active = true,
-                                updated_at = CURRENT_TIMESTAMP
-                            RETURNING artifact_id
-                        )
-                        SELECT
-                            ia.text_id AS id,
-                            ia.name,
-                            ia.description,
-                            ia.body,
-                            ia.label,
-                            ia.icon,
-                            ia.default_status,
-                            ia.in_progress_status,
-                            ia.actions,
-                            ia.requires_review,
-                            ia.review_resolves_on,
-                            ia.supports_streaming,
-                            ia.display_mode,
-                            ia.summarizer_name,
-                            ia.enabled,
-                            ia.created_by_user_id,
-                            ia.created_at,
-                            ia.updated_at
-                        FROM inserted_artifact ia
-                        JOIN assigned_artifact aa ON aa.artifact_id = ia.id
-                        """
-                    ),
-                    {
-                        "id": artifact_id,
-                        "agent_id": agent_id,
-                        "name": name,
-                        "description": description,
-                        "body": body,
-                        "label": label,
-                        "icon": icon,
-                        "default_status": default_status,
-                        "in_progress_status": in_progress_status,
-                        "actions": json.dumps(actions or {}),
-                        "requires_review": requires_review,
-                        "review_resolves_on": json.dumps(list(review_resolves_on or ())),
-                        "supports_streaming": supports_streaming,
-                        "display_mode": display_mode,
-                        "summarizer_name": summarizer_name,
-                        "created_by": created_by_user_id,
-                    },
-                )
-                row = result.fetchone()
-                await session.commit()
-                return dict(row._mapping) if row else {}
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to create artifact {artifact_id!r} assigned to agent {agent_id!r}: {e}")
-            raise
-
-    async def update_db_artifact(
-        self,
+        session: AsyncSession,
         artifact_id: str,
         *,
         description: str | None = None,
@@ -596,6 +769,10 @@ class _ContentCatalogMixin:
         supports_streaming: bool | None = None,
         display_mode: str | None = None,
         summarizer_name: str | None = None,
+        render_spec: dict[str, Any] | None = None,
+        example_content: dict[str, Any] | None = None,
+        mdx_source: str | None = None,
+        example_data: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         sets: list[str] = []
         params: dict[str, Any] = {"id": artifact_id}
@@ -635,69 +812,78 @@ class _ContentCatalogMixin:
         if summarizer_name is not None:
             sets.append("summarizer_name = :summarizer_name")
             params["summarizer_name"] = summarizer_name
+        if render_spec is not None:
+            sets.append("render_spec = CAST(:render_spec AS jsonb)")
+            params["render_spec"] = json.dumps(render_spec)
+        if example_content is not None:
+            sets.append("example_content = CAST(:example_content AS jsonb)")
+            params["example_content"] = json.dumps(example_content)
+        if mdx_source is not None:
+            sets.append("mdx_source = :mdx_source")
+            params["mdx_source"] = mdx_source
+        if example_data is not None:
+            sets.append("example_data = CAST(:example_data AS jsonb)")
+            params["example_data"] = json.dumps(example_data)
         if not sets:
-            return await self.get_db_artifact(id=artifact_id, include_disabled=True)
+            result = await session.execute(
+                text(
+                    f"SELECT {_DB_ARTIFACT_COLUMNS} FROM artifacts "
+                    "WHERE id = CAST(:id AS uuid) AND is_active = true FOR UPDATE"
+                ),
+                params,
+            )
+            row = result.mappings().first()
+            return dict(row) if row else None
         sets.append("updated_at = CURRENT_TIMESTAMP")
 
-        try:
-            async with self.async_session_factory() as session:
-                await session.execute(
-                    text(f"UPDATE artifacts SET {', '.join(sets)} WHERE id = CAST(:id AS uuid) AND is_active = true"),
-                    params,
-                )
-                await session.commit()
-            return await self.get_db_artifact(id=artifact_id, include_disabled=True)
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to update artifact {artifact_id!r}: {e}")
-            raise
+        result = await session.execute(
+            text(
+                f"UPDATE artifacts SET {', '.join(sets)} "
+                "WHERE id = CAST(:id AS uuid) AND is_active = true "
+                f"RETURNING {_DB_ARTIFACT_COLUMNS}"
+            ),
+            params,
+        )
+        row = result.mappings().first()
+        return dict(row) if row else None
 
-    async def delete_db_artifact(self, artifact_id: str) -> bool:
+    @staticmethod
+    async def _archive_db_artifact_in_session(
+        session: AsyncSession,
+        artifact_id: str,
+    ) -> bool:
+        result = await session.execute(
+            text(
+                """
+                UPDATE artifacts
+                SET is_active = false,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = CAST(:id AS uuid)
+                    AND is_active = true
+                RETURNING id;
+                """
+            ),
+            {"id": artifact_id},
+        )
+        return result.first() is not None
+
+    async def restore_db_artifact(self, artifact_id: str) -> dict[str, Any] | None:
+        """Restore an archived artifact definition while retaining its assignments."""
         try:
             async with self.async_session_factory() as session:
                 result = await session.execute(
                     text(
-                        """
-                        WITH deleted_artifact AS (
-                            UPDATE artifacts
-                            SET is_active = false,
-                                updated_at = CURRENT_TIMESTAMP
-                            WHERE id = CAST(:id AS uuid)
-                                AND is_active = true
-                            RETURNING id
-                        ),
-                        deactivated_assignments AS (
-                            UPDATE agent_artifacts
-                            SET is_active = false,
-                                updated_at = CURRENT_TIMESTAMP
-                            WHERE artifact_id IN (SELECT id FROM deleted_artifact)
-                            RETURNING artifact_id
-                        )
-                        SELECT
-                            EXISTS(SELECT 1 FROM deleted_artifact) AS deleted,
-                            (SELECT COUNT(*) FROM deactivated_assignments) AS deactivated_assignments;
-                        """
+                        "UPDATE artifacts SET is_active = true, updated_at = CURRENT_TIMESTAMP "
+                        "WHERE id = CAST(:id AS uuid) AND is_active = false "
+                        f"RETURNING {_DB_ARTIFACT_COLUMNS}"
                     ),
                     {"id": artifact_id},
                 )
-                row = result.one_or_none()
-                if row is None:
-                    await session.commit()
-                    return False
-                deleted = bool(row.deleted)
-                deactivated_assignments = int(row.deactivated_assignments)
+                row = result.mappings().first()
                 await session.commit()
-                if deleted:
-                    logger.info(
-                        f"Deleted artifact {artifact_id!r} and deactivated {deactivated_assignments} agent assignments",
-                        event="artifact_deleted",
-                        data={
-                            "artifact_id": artifact_id,
-                            "deactivated_assignments": deactivated_assignments,
-                        },
-                    )
-                return deleted
+                return dict(row) if row else None
         except SQLAlchemyError as e:
-            logger.error(f"Failed to delete artifact {artifact_id!r}: {e}")
+            logger.error(f"Failed to restore artifact {artifact_id!r}: {e}")
             raise
 
     async def set_db_artifact_available(self, artifact_id: str, available: bool) -> dict[str, Any] | None:
@@ -705,21 +891,60 @@ class _ContentCatalogMixin:
             async with self.async_session_factory() as session:
                 await session.execute(
                     text(
-                        "UPDATE artifacts SET enabled = :enabled, updated_at = CURRENT_TIMESTAMP "
+                        "UPDATE artifacts SET available = :available, updated_at = CURRENT_TIMESTAMP "
                         "WHERE id = CAST(:id AS uuid) AND is_active = true"
                     ),
-                    {"id": artifact_id, "enabled": available},
+                    {"id": artifact_id, "available": available},
                 )
                 await session.commit()
-            return await self.get_db_artifact(id=artifact_id, include_disabled=True)
+            return await self.get_db_artifact(id=artifact_id, include_unavailable=True)
         except SQLAlchemyError as e:
             logger.error(f"Failed to set artifact {artifact_id!r} available={available}: {e}")
             raise
 
-    async def upsert_db_mention_type(
+    async def get_db_mention_type_availability(self, mention_type_key: str) -> bool | None:
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    text("SELECT enabled FROM mention_type_availability WHERE mention_type_key = :mention_type_key"),
+                    {"mention_type_key": mention_type_key},
+                )
+                return result.scalar_one_or_none()
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get mention type availability for {mention_type_key!r}: {e}")
+            raise
+
+    async def list_db_mention_type_availability(self) -> dict[str, bool]:
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(text("SELECT mention_type_key, enabled FROM mention_type_availability"))
+                return {row.mention_type_key: row.enabled for row in result.fetchall()}
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to list mention type availability: {e}")
+            raise
+
+    async def set_db_mention_type_enabled(self, mention_type_key: str, enabled: bool) -> None:
+        try:
+            async with self.async_session_factory() as session:
+                await session.execute(
+                    text(
+                        """
+                        INSERT INTO mention_type_availability (mention_type_key, enabled)
+                        VALUES (:mention_type_key, :enabled)
+                        ON CONFLICT (mention_type_key) DO UPDATE
+                        SET enabled = EXCLUDED.enabled
+                        """
+                    ),
+                    {"mention_type_key": mention_type_key, "enabled": enabled},
+                )
+                await session.commit()
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to set mention type {mention_type_key!r} enabled={enabled}: {e}")
+            raise
+
+    async def create_db_mention_type(
         self,
         *,
-        id: str,
         key: str,
         label: str,
         description: str = "",
@@ -730,55 +955,54 @@ class _ContentCatalogMixin:
         source_config: dict[str, Any] | None = None,
         display_config: dict[str, Any] | None = None,
         drawer_config: dict[str, Any] | None = None,
+        hover_config: dict[str, Any] | None = None,
         enrichment_config: dict[str, Any] | None = None,
-        is_enabled: bool = True,
-        created_by_user_id: str | None = None,
+        created_by_user_id: str | None,
     ) -> dict[str, Any]:
+        mention_type_id = str(uuid.uuid4())
+        params = {
+            "id": mention_type_id,
+            "key": key,
+            "label": label,
+            "description": description,
+            "trigger": trigger,
+            "icon": icon,
+            "icon_color": icon_color,
+            "provider_key": provider_key,
+            "source_config": json.dumps(_json_object_config(source_config, "source_config")),
+            "display_config": json.dumps(_json_object_config(display_config, "display_config")),
+            "drawer_config": json.dumps(_json_object_config(drawer_config, "drawer_config")),
+            "hover_config": json.dumps(_json_object_config(hover_config, "hover_config")),
+            "enrichment_config": json.dumps(_json_object_config(enrichment_config, "enrichment_config")),
+            "created_by_user_id": created_by_user_id,
+        }
         try:
             async with self.async_session_factory() as session:
-                await self._upsert_catalog_row(
-                    session,
-                    table="mention_types",
-                    row_id=id,
-                    fields={
-                        "key": key,
-                        "label": label,
-                        "description": description,
-                        "trigger": trigger,
-                        "icon": icon,
-                        "icon_color": icon_color,
-                        "provider_key": provider_key,
-                        "source_config": json.dumps(source_config or {}),
-                        "display_config": json.dumps(display_config or {}),
-                        "drawer_config": json.dumps(drawer_config or {}),
-                        "enrichment_config": json.dumps(enrichment_config or {}),
-                        "is_enabled": is_enabled,
-                        "created_by_user_id": created_by_user_id,
-                        "is_active": True,
-                    },
-                    jsonb_fields=frozenset({"source_config", "display_config", "drawer_config", "enrichment_config"}),
-                    update_fields=frozenset(
-                        {
-                            "key",
-                            "label",
-                            "description",
-                            "trigger",
-                            "icon",
-                            "icon_color",
-                            "provider_key",
-                            "source_config",
-                            "display_config",
-                            "drawer_config",
-                            "enrichment_config",
-                            "is_enabled",
-                            "is_active",
-                        }
+                result = await session.execute(
+                    text(
+                        """
+                        INSERT INTO mention_types (
+                            id, key, label, description, trigger, icon, icon_color, provider_key,
+                            source_config, display_config, drawer_config, hover_config, enrichment_config,
+                            created_by_user_id
+                        ) VALUES (
+                            CAST(:id AS uuid), :key, :label, :description, :trigger, :icon, :icon_color, :provider_key,
+                            CAST(:source_config AS jsonb), CAST(:display_config AS jsonb),
+                            CAST(:drawer_config AS jsonb),
+                            CAST(:hover_config AS jsonb), CAST(:enrichment_config AS jsonb), :created_by_user_id
+                        )
+                        RETURNING id::text, key, label, description, trigger, icon, icon_color, provider_key,
+                            source_config, display_config, drawer_config, hover_config, enrichment_config,
+                            created_by_user_id, created_at, updated_at
+                        """
                     ),
+                    params,
                 )
+                row = result.one()
                 await session.commit()
-            return await self.get_db_mention_type(id=id) or {}
+                return dict(row._mapping)
         except SQLAlchemyError as e:
-            logger.error(f"Failed to upsert mention type {id!r}: {e}")
+            logger.error(f"Failed to create mention type {mention_type_id!r}: {e}")
             raise
 
     async def get_db_mention_type(self, *, id: str | None = None, key: str | None = None) -> dict[str, Any] | None:
@@ -786,8 +1010,8 @@ class _ContentCatalogMixin:
             raise ValueError("get_db_mention_type requires id= or key=")
         cols = (
             "id::text, key, label, description, trigger, icon, icon_color, provider_key, "
-            "source_config, display_config, drawer_config, enrichment_config, "
-            "is_enabled, created_by_user_id, created_at, updated_at"
+            "source_config, display_config, drawer_config, hover_config, enrichment_config, "
+            "created_by_user_id, created_at, updated_at"
         )
         try:
             async with self.async_session_factory() as session:
@@ -810,8 +1034,8 @@ class _ContentCatalogMixin:
     async def list_db_mention_types(self) -> list[dict[str, Any]]:
         cols = (
             "id::text, key, label, description, trigger, icon, icon_color, provider_key, "
-            "source_config, display_config, drawer_config, enrichment_config, "
-            "is_enabled, created_by_user_id, created_at, updated_at"
+            "source_config, display_config, drawer_config, hover_config, enrichment_config, "
+            "created_by_user_id, created_at, updated_at"
         )
         try:
             async with self.async_session_factory() as session:
@@ -822,40 +1046,6 @@ class _ContentCatalogMixin:
         except SQLAlchemyError as e:
             logger.error(f"Failed to list mention types: {e}")
             raise
-
-    async def create_db_mention_type(
-        self,
-        *,
-        key: str,
-        label: str,
-        description: str = "",
-        trigger: str = "@",
-        icon: str = "keyword-tag",
-        icon_color: str = "gray",
-        provider_key: str = "static",
-        source_config: dict[str, Any] | None = None,
-        display_config: dict[str, Any] | None = None,
-        drawer_config: dict[str, Any] | None = None,
-        enrichment_config: dict[str, Any] | None = None,
-        is_enabled: bool = True,
-        created_by_user_id: str | None,
-    ) -> dict[str, Any]:
-        return await self.upsert_db_mention_type(
-            id=str(uuid.uuid4()),
-            key=key,
-            label=label,
-            description=description,
-            trigger=trigger,
-            icon=icon,
-            icon_color=icon_color,
-            provider_key=provider_key,
-            source_config=source_config,
-            display_config=display_config,
-            drawer_config=drawer_config,
-            enrichment_config=enrichment_config,
-            is_enabled=is_enabled,
-            created_by_user_id=created_by_user_id,
-        )
 
     async def update_db_mention_type(
         self,
@@ -870,8 +1060,8 @@ class _ContentCatalogMixin:
         source_config: dict[str, Any] | None = None,
         display_config: dict[str, Any] | None = None,
         drawer_config: dict[str, Any] | None = None,
+        hover_config: dict[str, Any] | None = None,
         enrichment_config: dict[str, Any] | None = None,
-        is_enabled: bool | None = None,
     ) -> dict[str, Any] | None:
         sets: list[str] = []
         params: dict[str, Any] = {"id": mention_type_id}
@@ -890,14 +1080,12 @@ class _ContentCatalogMixin:
             ("source_config", source_config),
             ("display_config", display_config),
             ("drawer_config", drawer_config),
+            ("hover_config", hover_config),
             ("enrichment_config", enrichment_config),
         ):
             if value is not None:
                 sets.append(f"{column} = CAST(:{column} AS jsonb)")
                 params[column] = json.dumps(value)
-        if is_enabled is not None:
-            sets.append("is_enabled = :is_enabled")
-            params["is_enabled"] = is_enabled
         if not sets:
             return await self.get_db_mention_type(id=mention_type_id)
         sets.append("updated_at = CURRENT_TIMESTAMP")
@@ -916,18 +1104,60 @@ class _ContentCatalogMixin:
             logger.error(f"Failed to update mention type {mention_type_id!r}: {e}")
             raise
 
+    async def list_agent_mention_type_references(self, mention_type_key: str) -> list[dict[str, str]]:
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    text(
+                        """
+                        SELECT id::text, name
+                        FROM agents
+                        WHERE is_active = true
+                          AND EXISTS (
+                            SELECT 1
+                            FROM jsonb_array_elements_text(
+                              CASE
+                                WHEN jsonb_typeof(extra_metadata::jsonb -> 'mention_type_keys') = 'array'
+                                THEN extra_metadata::jsonb -> 'mention_type_keys'
+                                ELSE '[]'::jsonb
+                              END
+                            ) AS mention_key(value)
+                            WHERE mention_key.value = :mention_type_key
+                          )
+                        ORDER BY lower(name), id
+                        """
+                    ),
+                    {"mention_type_key": mention_type_key},
+                )
+                return [{"id": row.id, "name": row.name} for row in result.fetchall()]
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to list agent references for mention type {mention_type_key!r}: {e}")
+            raise
+
     async def delete_db_mention_type(self, mention_type_id: str) -> bool:
         try:
             async with self.async_session_factory() as session:
                 result = await session.execute(
                     text(
-                        "UPDATE mention_types SET is_active = false, updated_at = CURRENT_TIMESTAMP "
-                        "WHERE id = CAST(:id AS uuid) AND is_active = true"
+                        """
+                        UPDATE mention_types
+                        SET is_active = false,
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE id = CAST(:id AS uuid)
+                          AND is_active = true
+                        RETURNING key
+                        """
                     ),
                     {"id": mention_type_id},
                 )
+                mention_type_key = result.scalar_one_or_none()
+                if mention_type_key is not None:
+                    await session.execute(
+                        text("DELETE FROM mention_type_availability WHERE mention_type_key = :mention_type_key"),
+                        {"mention_type_key": mention_type_key},
+                    )
                 await session.commit()
-                return result.rowcount > 0
+                return mention_type_key is not None
         except SQLAlchemyError as e:
             logger.error(f"Failed to delete mention type {mention_type_id!r}: {e}")
             raise

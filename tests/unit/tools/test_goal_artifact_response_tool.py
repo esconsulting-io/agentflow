@@ -9,10 +9,13 @@ import pytest
 
 from framework.exceptions import ToolError
 from framework.goals.models import GoalRunData, GoalSnapshot
+from framework.tools.runtime_context import build_tool_runtime_context
 from tools.goals import artifact_response
 from tools.goals.artifact_response import wait_for_artifact_response
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+_RUNTIME = build_tool_runtime_context(call_id="call_1", conversation_id="conv_1")
 
 
 def _now() -> datetime:
@@ -54,8 +57,7 @@ async def test_wait_for_artifact_response_records_goal_review_checkpoint(
     response = await wait_for_artifact_response(
         artifact_id="art_1",
         summary="Review the email draft and send it or reply with edits.",
-        conversation_id="conv_1",
-        call_id="call_1",
+        runtime=_RUNTIME,
     )
 
     record_checkpoint.assert_awaited_once()
@@ -64,6 +66,7 @@ async def test_wait_for_artifact_response_records_goal_review_checkpoint(
     assert checkpoint.expected_version == 4
     assert checkpoint.outcome == "ask_user"
     assert checkpoint.attention_marker_kind == "needs_review"
+    assert checkpoint.summary == "Review the email draft and send it or reply with edits."
     assert checkpoint.status_message == "Review the email draft and send it or reply with edits."
     assert checkpoint.source_event_id == "artifact:art_1"
     assert checkpoint.metadata == {
@@ -78,7 +81,7 @@ async def test_wait_for_artifact_response_records_goal_review_checkpoint(
         "status": "waiting",
         "goal_id": "goal_1",
         "goal_version": 5,
-        "artifact_id": "art_1",
+        "artifact_ids": ["art_1"],
         "artifact_type": "draft_email",
         "summary": "Review the email draft and send it or reply with edits.",
     }
@@ -106,8 +109,7 @@ async def test_wait_for_artifact_response_can_resolve_latest_artifact_by_type(
     response = await wait_for_artifact_response(
         artifact_type="draft_email",
         summary="Review the latest email draft.",
-        conversation_id="conv_1",
-        call_id="call_1",
+        runtime=_RUNTIME,
     )
 
     artifact_response.ArtifactService.get_artifact.assert_not_awaited()
@@ -115,7 +117,30 @@ async def test_wait_for_artifact_response_can_resolve_latest_artifact_by_type(
     _, checkpoint = record_checkpoint.await_args.args
     assert checkpoint.source_event_id == "artifact:art_2"
     assert checkpoint.metadata["waiting_on_artifact"]["artifact_id"] == "art_2"
-    assert response["artifact_id"] == "art_2"
+    assert response["artifact_ids"] == ["art_2"]
+
+
+async def test_wait_for_artifact_response_missing_type_teaches_create_then_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(artifact_response.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot()))
+    monkeypatch.setattr(
+        artifact_response.ArtifactService,
+        "get_artifacts_by_conversation",
+        AsyncMock(return_value=[]),
+    )
+
+    with pytest.raises(ToolError) as exc_info:
+        await wait_for_artifact_response(
+            artifact_type="report",
+            summary="Review the report.",
+            runtime=_RUNTIME,
+        )
+
+    message = str(exc_info.value)
+    assert "create_artifact_for_review" in message
+    assert "wait_for_artifact_response" in message
+    assert "checkpoint_goal" in message
 
 
 async def test_wait_for_artifact_response_requires_artifact_target(
@@ -128,8 +153,7 @@ async def test_wait_for_artifact_response_requires_artifact_target(
     with pytest.raises(ToolError, match="artifact_id or artifact_type is required"):
         await wait_for_artifact_response(
             summary="Review the draft.",
-            conversation_id="conv_1",
-            call_id="call_1",
+            runtime=_RUNTIME,
         )
 
     record_checkpoint.assert_not_awaited()
@@ -147,14 +171,16 @@ async def test_wait_for_artifact_response_rejects_artifact_from_other_conversati
         AsyncMock(return_value=_artifact(conversation_id="conv_other")),
     )
 
-    with pytest.raises(ToolError, match="was not found in this conversation"):
+    with pytest.raises(ToolError) as exc_info:
         await wait_for_artifact_response(
             artifact_id="art_1",
             summary="Review the draft.",
-            conversation_id="conv_1",
-            call_id="call_1",
+            runtime=_RUNTIME,
         )
 
+    message = str(exc_info.value)
+    assert "was not found in this conversation" in message
+    assert "create_artifact_for_review" in message
     record_checkpoint.assert_not_awaited()
 
 
@@ -173,8 +199,7 @@ async def test_wait_for_artifact_response_rejects_terminal_goal(
         await wait_for_artifact_response(
             artifact_id="art_1",
             summary="Review the draft.",
-            conversation_id="conv_1",
-            call_id="call_1",
+            runtime=_RUNTIME,
         )
 
     get_artifact.assert_not_awaited()

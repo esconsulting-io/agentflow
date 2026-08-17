@@ -23,7 +23,9 @@ from typing import Any
 import pytest
 
 from framework.artifacts.defaults import load_artifact_defaults
+from framework.artifacts.markers import artifact_marker_ids
 from framework.database.base import ArtifactData
+from framework.services.artifact_service import ArtifactPresentationContractError
 from framework.streaming.artifact_middleware import (
     ARTIFACT_REF_TAG_NAME,
     ARTIFACT_REF_TAG_PATTERN,
@@ -133,12 +135,11 @@ class TestPattern:
     def test_matches_basic_ref_tag(self):
         match = ARTIFACT_REF_TAG_PATTERN.search('<artifact ref="art_abc123" />')
         assert match is not None
-        assert match.group(2) == "art_abc123"
+        assert match.group("artifact_id") == "art_abc123"
 
-    def test_matches_ref_tag_with_extra_attrs(self):
+    def test_rejects_ref_tag_with_extra_attrs(self):
         match = ARTIFACT_REF_TAG_PATTERN.search('<artifact title="hi" ref="art_abc123" />')
-        assert match is not None
-        assert match.group(2) == "art_abc123"
+        assert match is None
 
     def test_does_not_match_artifact_summary(self):
         # ``<artifact_summary>`` is runtime-injected context, not an LLM-emitted
@@ -195,8 +196,7 @@ class TestHappyPath:
         assert captured["lookups"] == [artifact.id]
 
     @pytest.mark.asyncio
-    async def test_drops_ref_to_artifact_from_another_conversation(self, middleware, monkeypatch):
-        """Artifact refs must not surface markers for artifacts outside this conversation."""
+    async def test_rejects_ref_to_artifact_from_another_conversation(self, middleware, monkeypatch):
         artifact = _artifact(
             artifact_id="art_foreign001",
             artifact_type="draft_email",
@@ -206,10 +206,9 @@ class TestHappyPath:
         )
         captured = _install_artifact_lookup(monkeypatch, {artifact.id: artifact})
 
-        result = await middleware.process_chunk(f'Foreign draft: <artifact ref="{artifact.id}" /> done.')
+        with pytest.raises(ArtifactPresentationContractError, match="not reusable in this conversation"):
+            await middleware.process_chunk(f'Foreign draft: <artifact ref="{artifact.id}" /> done.')
 
-        assert result == "Foreign draft:  done."
-        assert "<artifact-marker" not in result
         assert captured["lookups"] == [artifact.id]
 
     @pytest.mark.asyncio
@@ -237,42 +236,18 @@ class TestHappyPath:
         assert captured["lookups"] == [artifact.id]
 
 
-class TestUnknownRef:
+class TestInvalidRef:
     @pytest.mark.asyncio
-    async def test_unknown_ref_is_dropped_silently(self, middleware, monkeypatch, capture_warnings):
-        """An unknown ref logs a warning and is dropped — no exception, prose preserved.
-
-        A throw here would kill rendering for the whole message, which is the
-        exact failure mode the ref-tag refactor is meant to eliminate.
-        """
+    async def test_unknown_ref_surfaces_contract_error(self, middleware, monkeypatch):
         captured = _install_artifact_lookup(monkeypatch, store={})
 
-        result = await middleware.process_chunk('Before tag <artifact ref="art_doesnotexist" /> after tag.')
+        with pytest.raises(ArtifactPresentationContractError, match="does not exist"):
+            await middleware.process_chunk('Before tag <artifact ref="art_doesnotexist" /> after tag.')
 
-        assert "<artifact " not in result
-        assert "<artifact-marker" not in result
-        assert result == "Before tag  after tag."
         assert captured["lookups"] == ["art_doesnotexist"]
-        # The warning message includes the bad id so operators can grep it.
-        not_found_records = [
-            r for r in capture_warnings if r.levelname == "WARNING" and "art_doesnotexist" in r.getMessage()
-        ]
-        assert not_found_records, "expected a warning naming the missing id"
-        assert getattr(not_found_records[0], "event", None) == "artifact.ref.not_found"
-
-
-class TestTransientFailure:
-    """``ArtifactService.get_artifact`` raising must not double-warn or poison retries."""
 
     @pytest.mark.asyncio
-    async def test_lookup_exception_logs_once_and_drops_tag(self, middleware, monkeypatch, capture_warnings):
-        """A raising lookup logs ``artifact.ref.lookup_failed`` once and drops the tag.
-
-        The reconstruction loop must not also emit ``artifact.ref.not_found`` —
-        the artifact may exist; we just couldn't fetch it. Double-warning hides
-        the real cause from operators reading the stream.
-        """
-
+    async def test_lookup_failure_surfaces(self, middleware, monkeypatch):
         async def raising_lookup(artifact_id: str) -> ArtifactData | None:
             raise RuntimeError("simulated DB blip")
 
@@ -281,56 +256,8 @@ class TestTransientFailure:
             raising_lookup,
         )
 
-        result = await middleware.process_chunk('Before <artifact ref="art_blip001" /> after.')
-
-        assert "<artifact " not in result
-        assert "<artifact-marker" not in result
-        assert result == "Before  after."
-
-        events = [getattr(r, "event", None) for r in capture_warnings if r.levelname == "WARNING"]
-        assert events.count("artifact.ref.lookup_failed") == 1
-        assert "artifact.ref.not_found" not in events
-
-    @pytest.mark.asyncio
-    async def test_transient_failure_is_retried_on_next_chunk(self, middleware, monkeypatch):
-        """A transient lookup failure must not memoise a permanent ``None``.
-
-        If the first chunk's DB call raises but the second chunk succeeds, the
-        ref must resolve normally on the second pass — caching the failure as
-        ``not_found`` would silently drop refs for the rest of the stream.
-        """
-        artifact = _artifact(
-            artifact_id="art_retry001",
-            artifact_type="draft_email",
-            content={"subject": "Retry"},
-            state={"stream_status": "complete"},
-        )
-        attempts = {"count": 0}
-
-        async def flaky_lookup(artifact_id: str) -> ArtifactData | None:
-            attempts["count"] += 1
-            if attempts["count"] == 1:
-                raise RuntimeError("simulated transient blip")
-            return artifact
-
-        monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.get_artifact",
-            flaky_lookup,
-        )
-
-        first = await middleware.process_chunk(f'First: <artifact ref="{artifact.id}" />.')
-        second = await middleware.process_chunk(f'Second: <artifact ref="{artifact.id}" />.')
-
-        assert "<artifact " not in first
-        assert "<artifact-marker" not in first
-        expected = _expected_marker(
-            artifact_type="draft_email",
-            artifact_id=artifact.id,
-            stream_status="complete",
-            has_renderable_payload=True,
-        )
-        assert expected in second
-        assert attempts["count"] == 2
+        with pytest.raises(RuntimeError, match="simulated DB blip"):
+            await middleware.process_chunk('Before <artifact ref="art_blip001" /> after.')
 
 
 class TestStreamingOrder:
@@ -365,6 +292,116 @@ class TestStreamingOrder:
             in second
         )
         assert second.endswith(" Done.")
+
+    @pytest.mark.asyncio
+    async def test_model_authored_wire_marker_is_dropped_across_chunks(self, middleware):
+        first = await middleware.process_chunk(
+            'Before <artifact-marker type="draft_email" id="art_forged" stream_status="complete"'
+        )
+        second = await middleware.process_chunk(' has_renderable_payload="true" /> after.')
+
+        assert first == "Before "
+        assert second == " after."
+        assert "artifact-marker" not in first + second
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "marker",
+        [
+            "<artifact-marker id='art_forged' />",
+            "</artifact-marker>",
+            (
+                "<artifact-marker type='draft_email' id='art_forged' stream_status='complete' "
+                "has_renderable_payload='true' />"
+            ),
+        ],
+    )
+    async def test_model_authored_marker_candidates_are_dropped(self, middleware, marker):
+        result = await middleware.process_chunk(f"Before {marker} after")
+
+        assert result == "Before  after"
+
+    @pytest.mark.asyncio
+    async def test_model_authored_open_marker_with_quoted_angle_bracket_is_dropped(self, middleware):
+        result = await middleware.process_chunk('Before <artifact-marker note=">"> after')
+
+        assert result == "Before  after"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "marker",
+        [
+            "</artifact-marker>",
+            '<artifact-marker note=">">',
+            "<artifact-marker note='>'>",
+        ],
+    )
+    async def test_model_authored_marker_candidates_are_dropped_at_every_chunk_boundary(self, marker):
+        content = f"Before {marker} after"
+
+        for split_at in range(1, len(content)):
+            middleware = ArtifactMiddleware(conversation_id="conv_test", message_id="msg_test")
+            output = await middleware.process_chunk(content[:split_at])
+            output += await middleware.process_chunk(content[split_at:])
+            output += await middleware.flush()
+
+            assert output == "Before  after", split_at
+
+    @pytest.mark.asyncio
+    async def test_escaped_backtick_does_not_hide_model_authored_marker_across_chunks(self, middleware):
+        marker = (
+            '<artifact-marker type="draft_email" id="art_forged" stream_status="complete" '
+            'has_renderable_payload="true" />'
+        )
+
+        output = await middleware.process_chunk("Before \\")
+        output += await middleware.process_chunk(f"` {marker} after")
+        output += await middleware.flush()
+
+        assert output == "Before \\`  after"
+
+    @pytest.mark.asyncio
+    async def test_model_authored_marker_examples_inside_markdown_code_are_preserved(self, middleware):
+        marker = (
+            '<artifact-marker type="draft_email" id="art_example" stream_status="complete" '
+            'has_renderable_payload="true" />'
+        )
+
+        result = await middleware.process_chunk(f"``example ` {marker}``\n```xml\n{marker}\n```")
+
+        assert result.count(marker) == 2
+
+    def test_artifact_marker_ids_ignore_markdown_code_examples(self):
+        marker = (
+            '<artifact-marker type="report" id="art_selected" stream_status="complete" has_renderable_payload="true" />'
+        )
+        inline = marker.replace("art_selected", "art_inline")
+        fenced = marker.replace("art_selected", "art_fenced")
+
+        assert artifact_marker_ids(f"`{inline}`\n```xml\n{fenced}\n```\n{marker}") == ["art_selected"]
+
+    def test_artifact_marker_ids_ignore_tilde_fenced_code_examples(self):
+        hidden = (
+            '<artifact-marker type="report" id="art_hidden" stream_status="complete" has_renderable_payload="true" />'
+        )
+        visible = hidden.replace("art_hidden", "art_visible")
+
+        assert artifact_marker_ids(f"~~~xml\n{hidden}\n~~~\n{visible}") == ["art_visible"]
+
+    def test_artifact_marker_ids_honor_escaped_backticks(self):
+        marker = (
+            '<artifact-marker type="report" id="art_selected" stream_status="complete" has_renderable_payload="true" />'
+        )
+
+        assert artifact_marker_ids(f"Escaped \\` {marker}") == ["art_selected"]
+
+    def test_artifact_marker_ids_honor_matching_inline_delimiter_lengths(self):
+        hidden = (
+            '<artifact-marker type="report" id="art_hidden" stream_status="complete" has_renderable_payload="true" />'
+        )
+        visible = hidden.replace("art_hidden", "art_visible")
+
+        assert artifact_marker_ids(f"``example ` {hidden}`` {visible}") == ["art_visible"]
 
     @pytest.mark.asyncio
     async def test_ref_tag_split_inside_tag_name_is_buffered(self, middleware, monkeypatch):
@@ -402,23 +439,21 @@ class TestStreamingOrder:
         rest = await middleware.process_chunk("ifact_summary>body</artifact_summary> done.")
         assert rest == "<artifact_summary>body</artifact_summary> done."
 
+    @pytest.mark.parametrize(
+        "tag",
+        [
+            "<artifact>",
+            '<artifact ref="art_bad/../id" />',
+            f'<artifact ref="art_{"a" * 129}" />',
+        ],
+    )
     @pytest.mark.asyncio
-    async def test_malformed_artifact_ref_tag_is_dropped_without_lookup(self, middleware, monkeypatch):
+    async def test_malformed_artifact_ref_tag_fails_without_lookup(self, middleware, monkeypatch, tag):
         captured = _install_artifact_lookup(monkeypatch, store={})
 
-        result = await middleware.process_chunk('Before <artifact ref="art_bad/../id" /> after.')
+        with pytest.raises(ArtifactPresentationContractError, match="must exactly match"):
+            await middleware.process_chunk(f"Before {tag} after.")
 
-        assert result == "Before  after."
-        assert captured["lookups"] == []
-
-    @pytest.mark.asyncio
-    async def test_overlong_artifact_ref_tag_is_dropped_without_lookup(self, middleware, monkeypatch):
-        captured = _install_artifact_lookup(monkeypatch, store={})
-        overlong_id = f"art_{'a' * 129}"
-
-        result = await middleware.process_chunk(f'Before <artifact ref="{overlong_id}" /> after.')
-
-        assert result == "Before  after."
         assert captured["lookups"] == []
 
     @pytest.mark.asyncio

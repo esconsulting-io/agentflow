@@ -6,8 +6,16 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from framework.artifacts.defaults import get_artifact_default
 from framework.exceptions import ToolError
+from framework.tools.runtime_context import build_tool_runtime_context
 from tools.internal import podcast_episode as podcast_module
+
+_RUNTIME = build_tool_runtime_context(
+    call_id="call_podcast_episode",
+    conversation_id="conv_1",
+    message_id="msg_1",
+)
 
 
 def _script_content(script_model: str = "xai/grok-4.3") -> dict[str, object]:
@@ -37,6 +45,13 @@ async def _collect(generator):
     return [item async for item in generator]
 
 
+def test_podcast_tool_progress_updates_match_artifact_contract():
+    artifact_default = get_artifact_default("podcast_episode")
+
+    assert artifact_default is not None
+    assert artifact_default.progress_updates == podcast_module._PODCAST_EPISODE_PROGRESS_UPDATES
+
+
 async def test_create_podcast_episode_streams_progress_and_saves_audio(monkeypatch):
     created_artifact = SimpleNamespace(id="art_podcast_1")
     captured_generate: dict[str, object] = {}
@@ -56,7 +71,11 @@ async def test_create_podcast_episode_streams_progress_and_saves_audio(monkeypat
             "create_artifact",
             new=AsyncMock(return_value=created_artifact),
         ) as create_artifact,
-        patch.object(podcast_module.ArtifactService, "update_artifact_state", new=AsyncMock()) as update_state,
+        patch.object(
+            podcast_module.ArtifactService,
+            "update_artifact_state",
+            new=AsyncMock(return_value=SimpleNamespace(id="art_podcast_1")),
+        ) as update_state,
         patch.object(podcast_module.ArtifactService, "update_artifact_content", new=AsyncMock()) as update_content,
         patch.object(podcast_module.ArtifactService, "merge_artifact_content", new=AsyncMock()) as merge_content,
         patch.object(podcast_module, "_generate_script", new=generate_script),
@@ -80,8 +99,7 @@ async def test_create_podcast_episode_streams_progress_and_saves_audio(monkeypat
             podcast_module.create_podcast_episode(
                 brief="Make a podcast",
                 duration_minutes=2,
-                conversation_id="conv_1",
-                message_id="msg_1",
+                runtime=_RUNTIME,
             )
         )
 
@@ -93,10 +111,16 @@ async def test_create_podcast_episode_streams_progress_and_saves_audio(monkeypat
         "saving",
         "ready",
     ]
+    assert [event["status"] for event in progress_events] == [
+        "Writing the episode script...",
+        "Recording the voiceover...",
+        "Stitching the audio...",
+        "Saving the MP3...",
+        "Podcast episode ready.",
+    ]
     assert streamed[-1] == {
         "type": "podcast_episode_result",
-        "artifact_id": "art_podcast_1",
-        "artifact_type": "podcast_episode",
+        "artifact_ids": ["art_podcast_1"],
         "title": "Renewal Briefing",
         "audio_file_id": "file-podcast",
         "duration_seconds": 143.2,
@@ -110,6 +134,7 @@ async def test_create_podcast_episode_streams_progress_and_saves_audio(monkeypat
     create_state = create_artifact.await_args.kwargs["state"]
     assert create_state["stream_status"] == "in_progress"
     assert create_state["progress_phase"] == "script"
+    assert create_state["status_label"] == "Writing the episode script..."
     assert create_artifact.await_args.kwargs["validate_content"] is False
 
     script_content = update_content.await_args_list[-1].args[1]
@@ -150,8 +175,7 @@ async def test_create_podcast_episode_rejects_out_of_range_duration(monkeypatch)
             podcast_module.create_podcast_episode(
                 brief="Make a podcast",
                 duration_minutes=1,
-                conversation_id="conv_1",
-                message_id="msg_1",
+                runtime=_RUNTIME,
             )
         )
 
@@ -176,6 +200,12 @@ def test_create_podcast_episode_exposes_model_and_voice_dropdown_enums():
     assert "xai/grok-4.3" in _schema_enum(schema, "script_model")
     assert _schema_enum(schema, "voice_a_id") == ["eve", "ara", "rex", "sal", "leo"]
     assert _schema_enum(schema, "voice_b_id") == ["eve", "ara", "rex", "sal", "leo"]
+    assert schema["properties"]["voice_a_id"]["description"] == (
+        "Host A xAI voice id; built-in enum values or an 8-character custom id."
+    )
+    assert schema["properties"]["voice_b_id"]["description"] == (
+        "Host B xAI voice id; built-in enum values or an 8-character custom id."
+    )
 
 
 async def test_create_podcast_episode_respects_explicit_script_model(monkeypatch):
@@ -218,8 +248,7 @@ async def test_create_podcast_episode_respects_explicit_script_model(monkeypatch
             podcast_module.create_podcast_episode(
                 brief="Make a podcast",
                 script_model="openai/gpt-5.4-mini",
-                conversation_id="conv_1",
-                message_id="msg_1",
+                runtime=_RUNTIME,
             )
         )
 
@@ -316,8 +345,7 @@ async def test_create_podcast_episode_respects_explicit_builtin_voices(monkeypat
                 brief="Make a podcast",
                 voice_a_id="eve",
                 voice_b_id="leo",
-                conversation_id="conv_1",
-                message_id="msg_1",
+                runtime=_RUNTIME,
             )
         )
 
@@ -334,8 +362,7 @@ async def test_create_podcast_episode_rejects_non_exact_voice_id(monkeypatch):
             podcast_module.create_podcast_episode(
                 brief="Make a podcast",
                 voice_a_id="EVE",
-                conversation_id="conv_1",
-                message_id="msg_1",
+                runtime=_RUNTIME,
             )
         )
 
@@ -349,8 +376,7 @@ async def test_create_podcast_episode_rejects_unsupported_script_model(monkeypat
             podcast_module.create_podcast_episode(
                 brief="Make a podcast",
                 script_model="grok-4.3",
-                conversation_id="conv_1",
-                message_id="msg_1",
+                runtime=_RUNTIME,
             )
         )
 
@@ -364,13 +390,12 @@ async def test_create_podcast_episode_rejects_unsupported_voice(monkeypatch):
             podcast_module.create_podcast_episode(
                 brief="Make a podcast",
                 voice_a_id="not-a-voice",
-                conversation_id="conv_1",
-                message_id="msg_1",
+                runtime=_RUNTIME,
             )
         )
 
 
-async def test_create_podcast_episode_marks_artifact_error_when_tts_key_missing(monkeypatch):
+async def test_create_podcast_episode_marks_partial_artifact_error_when_tts_key_missing(monkeypatch):
     monkeypatch.setattr(podcast_module, "get_tenant_id", lambda: "tenant-a")
     monkeypatch.setattr(podcast_module, "_resolve_ffmpeg_command", lambda: "/usr/bin/ffmpeg")
 
@@ -380,8 +405,16 @@ async def test_create_podcast_episode_marks_artifact_error_when_tts_key_missing(
             "create_artifact",
             new=AsyncMock(return_value=SimpleNamespace(id="art_podcast_1")),
         ),
-        patch.object(podcast_module.ArtifactService, "update_artifact_state", new=AsyncMock()) as update_state,
-        patch.object(podcast_module.ArtifactService, "update_artifact_content", new=AsyncMock()),
+        patch.object(
+            podcast_module.ArtifactService,
+            "update_artifact_state",
+            new=AsyncMock(return_value=SimpleNamespace(id="art_podcast_1")),
+        ) as update_state,
+        patch.object(
+            podcast_module.ArtifactService,
+            "update_artifact_content",
+            new=AsyncMock(return_value=SimpleNamespace(id="art_podcast_1")),
+        ),
         patch.object(podcast_module, "_generate_script", new=AsyncMock(return_value=_script_content())),
         patch.object(
             podcast_module,
@@ -393,12 +426,14 @@ async def test_create_podcast_episode_marks_artifact_error_when_tts_key_missing(
         await _collect(
             podcast_module.create_podcast_episode(
                 brief="Make a podcast",
-                conversation_id="conv_1",
-                message_id="msg_1",
+                runtime=_RUNTIME,
             )
         )
 
-    assert update_state.await_args_list[-1].args[1]["stream_status"] == "error"
+    assert update_state.await_args_list[-1].args == (
+        "art_podcast_1",
+        {"stream_status": "error", "status_label": "Podcast generation failed"},
+    )
 
 
 async def test_create_podcast_episode_rejects_missing_ffmpeg_before_artifact(monkeypatch):
@@ -412,8 +447,7 @@ async def test_create_podcast_episode_rejects_missing_ffmpeg_before_artifact(mon
         await _collect(
             podcast_module.create_podcast_episode(
                 brief="Make a podcast",
-                conversation_id="conv_1",
-                message_id="msg_1",
+                runtime=_RUNTIME,
             )
         )
 
@@ -435,8 +469,7 @@ async def test_create_podcast_episode_generator_close_marks_artifact_cancelled(m
     ):
         generator = podcast_module.create_podcast_episode(
             brief="Make a podcast",
-            conversation_id="conv_1",
-            message_id="msg_1",
+            runtime=_RUNTIME,
         )
         first = await generator.__anext__()
         assert first["type"] == "artifact_progress"

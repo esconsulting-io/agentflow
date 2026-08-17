@@ -18,54 +18,58 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "aiohttp>=3.13.4",
+    "aiohttp>=3.14.3",
     "alembic>=1.13.0",
     "asyncpg>=0.29.0",
+    "Babel>=2.18.0,<3",
     "beautifulsoup4>=4.0.0",
     "boto3>=1.28.0",
     "botocore",
     "brotli",
     "croniter>=1.3.0",
-    "cryptography",
+    "cryptography>=50.0.0",
     "datadog>=0.49.0",
-    "ddtrace>=3.17.0",
+    "ddtrace>=4.8.2",
     "docstring-parser>=0.15",
     "duckdb>=0.10.0",
     "extruct>=0.18.0",
     "fastapi>=0.109.0",
     "greenlet>=3.0.0",
-    "h2>=4.3.0",
+    "h2>=4.4.1",
+    "html5lib>=1.1",
     "httpx>=0.27",
+    "huggingface-hub>=1.0",
     "imageio-ffmpeg>=0.6.0",
     "jinja2>=3.1",
     "jiter>=0.14.0",
-    "langchain-experimental>=0.0.57",
+    "chonkie[semantic]==1.7.0",
     "langchain_text_splitters",
     "litellm==1.84.0",
     "markdown>=3.5",
-    "jsonschema>=4.23.0",
-    "numpy<2.0",
-    "mcp>=1.27.2,<2",
+    "model2vec==0.8.2",
+    "jsonschema[format-nongpl]>=4.23.0",
+    "numpy>=2.0,<3.0",
+    "mcp>=1.28.1,<2",
     "openai>=2.24.0",
     "openpyxl>=3.0.10",
     "pandas>=2.0.0",
-    "pillow>=9.0.0",
-    "psutil>=5.9.0",
+    "pillow>=12.3.0",
     "psycopg[binary]>=3.1",
     "pydub>=0.25.1",
     "pydantic>=2",
     "pydantic-settings>=2.0.0",
-    "pyjwt>=2.8.0",
+    "pyjwt>=2.13.0",
     "pymupdf>=1.23.0",
+    "pypdf>=6.15.0",
     "pyyaml",
     "python-docx",
     "python-dotenv>=1.2.2",
-    "python-multipart",
+    "python-multipart>=0.0.31",
     "python-pptx>=0.6.21",
     "redis[hiredis]>=5.0.0",
+    "reportlab>=4.4.0",
     "requests",
     "restrictedpython>=8.0",
-    "snowflake-connector-python>=3.12.0",
     "slack-bolt>=1.23.0",
     "sqlalchemy[asyncio]>=2.0.0",
     "sqlglot>=25.0.0",
@@ -82,7 +86,6 @@ dependencies = [
     "xlrd>=2.0.1",
     "xmltodict>=0.13.0",
     "youtube-transcript-api>=1.2.4,<2",
-    "graphql-core>=3.2.0",
 ]
 
 [project.urls]
@@ -90,9 +93,24 @@ Documentation = "https://docs.useagentflow.co"
 Source = "https://github.com/esconsulting-io/agentflow"
 
 [tool.uv]
-default-groups = ["server", "dev"]
+default-groups = ["dev"]
 required-version = "==0.11.7"
 package = true
+# Security floors for transitive dependencies. These are not direct imports;
+# they are pinned here so a re-lock cannot quietly drop back to a version with a
+# known advisory.
+constraint-dependencies = [
+    # CVE-2026-7246: click.edit() command injection. Reaches us through
+    # LiteLLM, NLTK, Safety, Typer, and Uvicorn.
+    "click>=8.3.3",
+    # CVE-2026-49825: Cleaner fails to sanitise URLs in namespaced URL
+    # attributes. Reaches us via lxml[html-clean] through extruct / html-text.
+    "lxml-html-clean>=0.4.5",
+    # CVE-2026-49476 and CVE-2026-49477: Crafted CSS selectors can cause
+    # unbounded allocation or catastrophic regex backtracking. Reaches us
+    # through Beautiful Soup.
+    "soupsieve>=2.8.4",
+]
 
 [tool.setuptools]
 include-package-data = true
@@ -106,7 +124,6 @@ include = [
     "artifacts*",
     "clients*",
     "config*",
-    "demos*",
     "framework*",
     "knowledge_bases*",
     "migrations*",
@@ -119,7 +136,6 @@ exclude = ["tests*", "scripts*"]
 
 [tool.setuptools.package-data]
 artifacts = ["**/*.md", "**/*.py"]
-demos = ["**/*.csv", "**/*.md", "**/*.txt", "**/*.yaml", "**/*.yml"]
 knowledge_bases = ["**/*.md", "**/*.txt", "**/*.yaml", "**/*.yml"]
 framework = ["mcp/catalog_manifests/*.yaml"]
 migrations = ["**/*.py"]
@@ -127,71 +143,6 @@ prompts = ["**/*.md", "**/*.py"]
 skills = ["**/*.md", "**/*.html", "**/*.json", "**/*.js", "**/*.css", "**/*.gz", "**/*.gz.b64"]
 
 [dependency-groups]
-server = [
-    "aiohttp>=3.13.4",
-    "alembic>=1.13.0",
-    "asyncpg>=0.29.0",
-    "beautifulsoup4>=4.0.0",
-    "boto3>=1.28.0",
-    "botocore",
-    "brotli",
-    "croniter>=1.3.0",
-    "cryptography",
-    "datadog>=0.49.0",
-    "ddtrace>=3.17.0",
-    "docstring-parser>=0.15",
-    "duckdb>=0.10.0",
-    "extruct>=0.18.0",
-    "fastapi>=0.109.0",
-    "greenlet>=3.0.0",
-    "h2>=4.3.0",
-    "httpx>=0.27",
-    "imageio-ffmpeg>=0.6.0",
-    "jinja2>=3.1",
-    "jiter>=0.14.0",
-    "langchain-experimental>=0.0.57",
-    "langchain_text_splitters",
-    "litellm==1.84.0",
-    "markdown>=3.5",
-    "jsonschema>=4.23.0",
-    "numpy<2.0",
-    "mcp>=1.27.2,<2",
-    "openai>=2.24.0",
-    "openpyxl>=3.0.10",
-    "pandas>=2.0.0",
-    "pillow>=9.0.0",
-    "psutil>=5.9.0",
-    "psycopg[binary]>=3.1",
-    "pydub>=0.25.1",
-    "pydantic>=2",
-    "pydantic-settings>=2.0.0",
-    "pyjwt>=2.8.0",
-    "pymupdf>=1.23.0",
-    "pyyaml",
-    "python-docx",
-    "python-dotenv>=1.2.2",
-    "python-multipart",
-    "python-pptx>=0.6.21",
-    "redis[hiredis]>=5.0.0",
-    "requests",
-    "restrictedpython>=8.0",
-    "snowflake-connector-python>=3.12.0",
-    "sqlalchemy[asyncio]>=2.0.0",
-    "sqlglot>=25.0.0",
-    "starlette>=1.0.1",
-    "tabulate>=0.9.0",
-    "tenacity>=8.2.3",
-    "tiktoken",
-    "tinycss2>=1.5.1",
-    "tldextract>=5.3.1",
-    "trafilatura>=2.0.0",
-    "typing-extensions>=4.0.0",
-    "uvicorn[standard]>=0.27.0",
-    "xhtml2pdf>=0.2.17",
-    "xlrd>=2.0.1",
-    "xmltodict>=0.13.0",
-    "youtube-transcript-api>=1.2.4,<2",
-]
 dev = [
     { include-group = "lint" },
     { include-group = "security" },
@@ -204,9 +155,11 @@ lint = [
 ]
 security = [
     "bandit>=1.7.0",
+    "nltk>=3.10.0",
     "safety>=3.0.0",
 ]
 test = [
+    "psutil>=5.9.0",
     "pytest>=7.0.0",
     "pytest-asyncio>=1.2.0",
     "pytest-cov>=4.0.0",
@@ -278,6 +231,8 @@ dummy-variable-rgx = "^(_+|(_[a-zA-Z0-9_]*[a-zA-Z0-9]+?))$"
 "framework/prompts/blocks/__init__.py" = ["E402"]
 "tests/**/*.py" = ["ARG001", "ARG002"]
 "artifacts/**/ARTIFACT.py" = ["E501"]
+"scripts/eval/generate_core_100.py" = ["E501"]
+"scripts/eval/generate_misdirection.py" = ["E501"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["framework", "app", "tools", "agents", "config"]
@@ -291,7 +246,7 @@ ban-relative-imports = "all"
 asyncio_mode = "auto"
 testpaths = ["tests"]
 python_files = ["test_*.py", "*_test.py"]
-addopts = "-v --tb=short --strict-markers --cov=framework --cov=app --cov=tools --cov-report=term-missing"
+addopts = "-v --tb=short --strict-markers"
 markers = [
     "unit: marks tests as unit tests (fast, isolated, single component)",
     "component: marks tests as component tests (single subsystem with controlled dependencies)",

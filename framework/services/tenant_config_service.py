@@ -4,9 +4,11 @@ The ``tenant_config`` table holds a single row per tenant DB with settings
 that apply to the whole tenant — ``monthly_budget_usd`` (per-tenant LLM spend
 cap that overrides :data:`config.settings.LLM_BUDGET_PER_TENANT`), LLM
 ``service_tier``, plus four brand-asset URLs (``website_url``, ``favicon_url``,
-``logo_url``, ``icon_url``) consumed by the ``brand`` skill renderer and the
-``customer_website`` KB template binding, plus fixed prompt guardrail
-instructions.
+``logo_url``, ``icon_url``) consumed by the ``brand`` skill renderer.
+
+Guardrail settings live in the per-tenant ``guardrails`` catalog table
+(seeded from ``framework.registry.guardrail_registry`` at bootstrap); the
+guardrail accessors in this module read and write that table.
 
 Reads go through a short-TTL in-process cache because the effective cap
 is resolved on every LLM call (see
@@ -26,24 +28,18 @@ from __future__ import annotations
 
 import json
 import time
+from typing import cast
 
 from sqlalchemy import text as sa_text
 
-from config.settings import DEFAULT_GUARDRAIL_LLM_MODEL
 from framework.database.connection import get_current_tenant, get_database
+from framework.guardrails.config import validate_guardrail_config
 from framework.guardrails.constants import (
-    ADHERENCE_GUARDRAIL_ID,
-    GUARDRAIL_ALLOWED_MODELS,
-    GUARDRAIL_IDS,
     GUARDRAIL_POLICY_MAX_LENGTH,
     GUARDRAIL_REPLACEMENT_MESSAGE_MAX_LENGTH,
-    PII_GUARDRAIL_ID,
-    ROOST_OPEN_SAFETY_GUARDRAIL_ID,
 )
+from framework.guardrails.definition import GUARDRAIL_CADENCES, GuardrailCadence, GuardrailDefinition
 from framework.guardrails.model_probe import probe_guardrail_model
-from framework.guardrails.policy_loader import load_guardrail_policy_file
-from framework.guardrails.types import GuardrailRuntimeSettings
-from framework.llm.model_registry import normalize_supported_model_id
 from framework.llm.service_tier import ServiceTier, validate_service_tier
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
@@ -56,7 +52,7 @@ logger = get_logger()
 # 0030_tenant_config so every tenant DB starts with exactly one row.
 _SINGLETON_ID = "00000000-0000-0000-0000-000000000001"
 
-# Cache TTL for the effective cap. The budget check runs on every LLM call,
+# Cache TTL for the tenant cap. The budget check runs on every LLM call,
 # so a DB round trip per call is unacceptable; 60s of staleness after an
 # admin PUT is acceptable and we bust the entry on write anyway.
 _CACHE_TTL_SECONDS = 60.0
@@ -65,56 +61,6 @@ _CACHE_TTL_SECONDS = 60.0
 # app). Value is ``(monthly_budget_usd | None, expires_at_unix)``.
 _cache: dict[str, tuple[float | None, float]] = {}
 _service_tier_cache: dict[str, tuple[ServiceTier | None, float]] = {}
-
-
-_GUARDRAIL_DEFINITIONS = {
-    PII_GUARDRAIL_ID: {
-        "label": "PII detection",
-        "description": "Flags personally identifiable, confidential, or sensitive information in user prompts.",
-        "default_model": DEFAULT_GUARDRAIL_LLM_MODEL,
-        "default_policy": (
-            "Flag the prompt if it contains personally identifiable information, confidential information, "
-            "or sensitive information that should not be sent to an agent. Examples include government IDs, "
-            "account numbers, authentication secrets, API keys, passwords, private customer data, private "
-            "health records, private financial records, and sensitive internal business information. Do not "
-            "flag ordinary names, company names, business emails, or business contact details when they are "
-            "clearly needed for the user's task. Return state=1 only for high-confidence violations and "
-            "state=-1 when sensitive data may be present but blocking is not warranted."
-        ),
-        "default_replacement_message": (
-            "This response was blocked because the request appears to contain personally identifiable, "
-            "confidential, or sensitive information. Please remove that information and try again."
-        ),
-        "default_enabled": True,
-    },
-    ADHERENCE_GUARDRAIL_ID: {
-        "label": "Adherence detection",
-        "description": "Flags prompts that are clearly unrelated to the workspace or the agent's task.",
-        "default_model": DEFAULT_GUARDRAIL_LLM_MODEL,
-        "default_policy": (
-            "Flag the prompt if it is clearly unrelated to the workspace's intended business task, redirects "
-            "the agent away from its configured purpose, or asks for unrelated general content. Allow greetings, "
-            "clarifying questions, setup or context sharing, and reasonable follow-up questions. Return state=1 "
-            "only when the prompt is clearly unrelated or off-task and state=-1 for borderline off-topic cases."
-        ),
-        "default_replacement_message": (
-            "This response was blocked because the request appears unrelated to this workspace or agent task. "
-            "Please revise your request and try again."
-        ),
-        "default_enabled": True,
-    },
-    ROOST_OPEN_SAFETY_GUARDRAIL_ID: {
-        "label": "ROOST Open Safety",
-        "description": "OpenAI gpt-oss-safeguard customer-service safety policy for broad trust and safety coverage.",
-        "default_model": "openrouter/openai/gpt-oss-safeguard-20b",
-        "default_policy": load_guardrail_policy_file("roost_open_safety"),
-        "default_replacement_message": (
-            "This response was blocked because the request appears to violate workspace safety policies. "
-            "Please revise your request and try again."
-        ),
-        "default_enabled": True,
-    },
-}
 
 
 def _validate_agent_display_name_key(value: object) -> str:
@@ -126,8 +72,8 @@ def _validate_agent_display_name_key(value: object) -> str:
 
 
 def _validate_guardrail_id(value: object) -> str:
-    if not isinstance(value, str) or value not in GUARDRAIL_IDS:
-        raise ValueError(f"Unsupported guardrail id: {value!r}")
+    if not isinstance(value, str) or value not in _guardrail_definitions_by_slug():
+        raise LookupError(f"Guardrail '{value}' not found")
     return value
 
 
@@ -141,14 +87,17 @@ def _validate_guardrail_policy(value: object) -> str:
     return value
 
 
-def _validate_guardrail_model(value: object) -> str:
-    if not isinstance(value, str) or not value.strip():
+def _validate_guardrail_model(value: object, allowed_models: tuple[str, ...]) -> str:
+    if not isinstance(value, str):
+        raise ValueError("model must be a string")
+    if not value:
         raise ValueError("model must be a non-empty string")
-    canonical = normalize_supported_model_id(value.strip())
-    if canonical not in GUARDRAIL_ALLOWED_MODELS:
-        allowed = ", ".join(sorted(GUARDRAIL_ALLOWED_MODELS))
+    if value != value.strip():
+        raise ValueError("model cannot include leading or trailing whitespace")
+    if value not in allowed_models:
+        allowed = ", ".join(sorted(allowed_models))
         raise ValueError(f"model must be one of: {allowed}")
-    return canonical
+    return value
 
 
 def _validate_guardrail_replacement_message(value: object) -> str:
@@ -161,83 +110,114 @@ def _validate_guardrail_replacement_message(value: object) -> str:
     return value
 
 
-def _validate_guardrail_enabled(value: object) -> bool:
-    if not isinstance(value, bool):
-        raise ValueError("enabled must be a boolean")
-    return value
+def _validate_guardrail_cadence(value: object) -> GuardrailCadence:
+    if value not in GUARDRAIL_CADENCES:
+        raise ValueError(f"cadence must be one of {sorted(GUARDRAIL_CADENCES)}")
+    return cast(GuardrailCadence, value)
 
 
-def _validate_guardrail_overrides(raw: object) -> dict[str, dict[str, str | bool]]:
-    if not isinstance(raw, dict):
-        raise ValueError("tenant_config.guardrails must be a JSON object")
-
-    overrides: dict[str, dict[str, str | bool]] = {}
-    for guardrail_id, payload in raw.items():
-        key = _validate_guardrail_id(guardrail_id)
-        if not isinstance(payload, dict):
-            raise ValueError(f"tenant_config.guardrails.{key} must be a JSON object")
-        unknown = set(payload) - {"policy", "replacement_message", "model", "enabled"}
-        if unknown:
-            raise ValueError(f"Unknown tenant_config.guardrails.{key} fields: {sorted(unknown)}")
-        missing = {"policy", "replacement_message", "model", "enabled"} - set(payload)
-        if missing:
-            raise ValueError(f"Missing tenant_config.guardrails.{key} fields: {sorted(missing)}")
-        overrides[key] = {
-            "policy": _validate_guardrail_policy(payload["policy"]),
-            "replacement_message": _validate_guardrail_replacement_message(payload["replacement_message"]),
-            "model": _validate_guardrail_model(payload["model"]),
-            "enabled": _validate_guardrail_enabled(payload["enabled"]),
-        }
-    return overrides
-
-
-def _effective_guardrail_runtime_settings(
-    guardrail_id: str,
-    overrides: dict[str, dict[str, str | bool]],
-) -> GuardrailRuntimeSettings:
-    definition = _GUARDRAIL_DEFINITIONS[guardrail_id]
-    override = overrides.get(guardrail_id)
+def _guardrail_setting_payload(row: dict[str, object]) -> dict[str, object]:
+    """Build the tenant-facing guardrail payload from a ``guardrails`` catalog row."""
+    slug = row["slug"]
+    if not isinstance(slug, str):
+        raise ValueError("Guardrail catalog slug must be a string")
+    definition = _guardrail_definitions_by_slug().get(slug)
+    if definition is None:
+        raise ValueError(f"Unknown guardrail catalog row: {slug!r}")
+    allowed_models = row["allowed_models"]
+    if not isinstance(allowed_models, list) or not all(isinstance(model, str) for model in allowed_models):
+        raise ValueError(f"Guardrail {slug!r} allowed_models must be a string array")
+    config = validate_guardrail_config(definition, row["config"])
+    default_config = validate_guardrail_config(definition, row["default_config"])
     return {
-        "policy": str(override["policy"]) if override else definition["default_policy"],
-        "replacement_message": (
-            str(override["replacement_message"]) if override else definition["default_replacement_message"]
+        "id": slug,
+        "label": row["label"],
+        "description": row["description"],
+        "stage": row["stage"],
+        "execution_mode": row["execution_mode"],
+        "evaluator_type": row["evaluator_type"],
+        "policy": row["policy"],
+        "default_policy": row["default_policy"],
+        "replacement_message": row["replacement_message"],
+        "default_replacement_message": row["default_replacement_message"],
+        "model": row["model"],
+        "default_model": row["default_model"],
+        "config": config,
+        "default_config": default_config,
+        "config_schema": definition.config_schema,
+        "cadence": _validate_guardrail_cadence(row["cadence"]),
+        "enabled": bool(row["enabled"]),
+        "default_enabled": bool(row["default_enabled"]),
+        "available_in_catalog": bool(row["available_in_catalog"]),
+        "allowed_models": sorted(allowed_models),
+        "is_custom": bool(row["is_custom"]),
+    }
+
+
+def _agent_guardrail_setting_payload(
+    row: dict[str, object],
+    *,
+    available_in_catalog: bool,
+) -> dict[str, object]:
+    """Build the agent-facing payload from an owned guardrail instance row."""
+    slug = row.get("guardrail_slug")
+    if not isinstance(slug, str):
+        raise ValueError("Guardrail instance slug must be a string")
+    definition = _guardrail_definitions_by_slug().get(slug)
+    if definition is None:
+        raise ValueError(f"Unknown guardrail instance: {slug!r}")
+    allowed_models = row.get("allowed_models")
+    if not isinstance(allowed_models, list) or not all(isinstance(model, str) for model in allowed_models):
+        raise ValueError(f"Guardrail instance {slug!r} allowed_models must be a string array")
+    config = validate_guardrail_config(definition, row.get("config"))
+    return {
+        "id": slug,
+        "instance_id": str(row["instance_id"]),
+        "label": row["label"],
+        "description": row["description"],
+        "stage": row["stage"],
+        "execution_mode": row["execution_mode"],
+        "evaluator_type": row["evaluator_type"],
+        "policy": row["policy"],
+        "replacement_message": row["replacement_message"],
+        "model": row["model"],
+        "config": config,
+        "config_schema": definition.config_schema,
+        "cadence": _validate_guardrail_cadence(row["cadence"]),
+        "available_in_catalog": available_in_catalog,
+        "allowed_models": sorted(allowed_models),
+        "assigned": True,
+        "is_custom": (
+            row["policy"] != definition.default_policy
+            or row["model"] != definition.default_model
+            or row["replacement_message"] != definition.default_replacement_message
+            or config != definition.default_config
+            or row["cadence"] != definition.cadence
         ),
-        "model": str(override["model"]) if override else definition["default_model"],
     }
 
 
-def _effective_guardrail_enabled(
-    guardrail_id: str,
-    overrides: dict[str, dict[str, str | bool]],
-) -> bool:
-    definition = _GUARDRAIL_DEFINITIONS[guardrail_id]
-    override = overrides.get(guardrail_id)
-    return bool(override["enabled"]) if override else bool(definition["default_enabled"])
+def _guardrail_definitions_by_slug() -> dict[str, GuardrailDefinition]:
+    """Return the code-declared guardrail definitions keyed by slug.
+
+    Loaded lazily to avoid an import cycle at module load and to guarantee the
+    ``@guardrail`` decorators have fired before the registry is read.
+    """
+    from framework.guardrails.definitions import load_guardrail_definitions
+
+    return {definition.slug: definition for definition in load_guardrail_definitions()}
 
 
-def _guardrail_setting_payload(
-    guardrail_id: str,
-    overrides: dict[str, dict[str, str | bool]],
-) -> dict[str, str | bool | list[str]]:
-    definition = _GUARDRAIL_DEFINITIONS[guardrail_id]
-    effective = _effective_guardrail_runtime_settings(guardrail_id, overrides)
-    override = overrides.get(guardrail_id)
-    enabled = _effective_guardrail_enabled(guardrail_id, overrides)
-    return {
-        "id": guardrail_id,
-        "label": definition["label"],
-        "description": definition["description"],
-        "policy": effective["policy"],
-        "default_policy": definition["default_policy"],
-        "replacement_message": effective["replacement_message"],
-        "default_replacement_message": definition["default_replacement_message"],
-        "model": effective["model"],
-        "default_model": definition["default_model"],
-        "enabled": enabled,
-        "default_enabled": definition["default_enabled"],
-        "allowed_models": sorted(GUARDRAIL_ALLOWED_MODELS),
-        "is_custom": override is not None,
-    }
+def _guardrail_rows_by_slug(rows: list[dict[str, object]]) -> dict[str, dict[str, object]]:
+    by_slug: dict[str, dict[str, object]] = {}
+    for row in rows:
+        slug = row["slug"]
+        if not isinstance(slug, str):
+            raise ValueError("Guardrail catalog slug must be a string")
+        if slug in by_slug:
+            raise ValueError(f"Duplicate guardrail catalog row: {slug!r}")
+        by_slug[slug] = row
+    return by_slug
 
 
 def _redacted_error_message(exc: Exception) -> str:
@@ -302,15 +282,13 @@ def invalidate_tenant_cache(tenant: str | None = None) -> None:
         _service_tier_cache.pop(tenant, None)
 
 
-async def get_effective_monthly_budget() -> float:
-    """Resolved monthly LLM cap with the env-default fallback applied.
+async def get_tenant_monthly_cap() -> float:
+    """Return the resolved monthly cap shared by the tenant.
 
-    Single source of truth for "the cap actually enforced on LLM calls"
-    so the admin dashboard and the enforcement path can't drift apart.
+    Single source of truth for the tenant cap so the admin dashboard and the
+    enforcement path cannot drift apart.
     Equal to the per-tenant override when set, else
-    :data:`config.settings.LLM_BUDGET_PER_TENANT`. Future tier
-    multipliers / floors / grace amounts should land here so both
-    consumers pick them up automatically.
+    :data:`config.settings.LLM_BUDGET_PER_TENANT` when no override is set.
     """
     # Local import to keep this module decoupled from config at module-load
     # time (config.settings is initialised before the framework package).
@@ -321,12 +299,12 @@ async def get_effective_monthly_budget() -> float:
 
 
 async def get_tenant_monthly_budget() -> float | None:
-    """Return the per-tenant monthly LLM budget, or ``None`` when unset.
+    """Return the per-tenant monthly cap override, or ``None`` when unset.
 
     ``None`` means "inherit the env default" (see
     :data:`config.settings.LLM_BUDGET_PER_TENANT`). Most callers should
-    use :func:`get_effective_monthly_budget` instead so the fallback
-    stays centralised.
+    use :func:`get_tenant_monthly_cap` instead so the default stays
+    centralised.
 
     Reads the short-TTL cache first; falls through to the DB on miss.
     """
@@ -645,121 +623,225 @@ async def get_agent_display_name_overrides() -> dict[str, str]:
     return {k: v.strip() for k, v in raw.items() if isinstance(k, str) and isinstance(v, str) and v.strip()}
 
 
-async def get_guardrail_overrides() -> dict[str, dict[str, str | bool]]:
-    """Return stored guardrail overrides keyed by fixed guardrail id."""
+async def get_guardrail_settings() -> list[dict[str, object]]:
+    """Return complete tenant guardrail settings in code-declared order."""
     db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(
-            sa_text("SELECT guardrails FROM tenant_config WHERE id = CAST(:id AS UUID)"),
-            {"id": _SINGLETON_ID},
-        )
-        row = result.first()
-    if row is None:
-        raise RuntimeError("tenant_config singleton row is missing")
-    return _validate_guardrail_overrides(row[0])
-
-
-async def get_guardrail_settings() -> list[dict[str, str | bool | list[str]]]:
-    """Return the effective tenant guardrail settings in stable display order."""
-    overrides = await get_guardrail_overrides()
-    return [_guardrail_setting_payload(guardrail_id, overrides) for guardrail_id in GUARDRAIL_IDS]
-
-
-async def get_guardrail_runtime_settings(guardrail_ids: tuple[str, ...]) -> dict[str, GuardrailRuntimeSettings]:
-    """Return effective runtime settings for the requested fixed guardrails."""
-    overrides = await get_guardrail_overrides()
-    settings: dict[str, GuardrailRuntimeSettings] = {}
-    for guardrail_id in guardrail_ids:
-        key = _validate_guardrail_id(guardrail_id)
-        if _effective_guardrail_enabled(key, overrides):
-            settings[key] = _effective_guardrail_runtime_settings(key, overrides)
-    return settings
+    rows_by_slug = _guardrail_rows_by_slug(await db.list_active_db_guardrails())
+    definitions_by_slug = _guardrail_definitions_by_slug()
+    missing = definitions_by_slug.keys() - rows_by_slug.keys()
+    unknown = rows_by_slug.keys() - definitions_by_slug.keys()
+    if missing:
+        raise RuntimeError(f"Missing guardrail catalog rows: {sorted(missing)}")
+    if unknown:
+        raise RuntimeError(f"Unknown guardrail catalog rows: {sorted(unknown)}")
+    return [_guardrail_setting_payload(rows_by_slug[slug]) for slug in definitions_by_slug]
 
 
 async def set_guardrail_setting(
     guardrail_id: str,
     *,
-    policy: str,
+    policy: str | None,
     replacement_message: str,
-    model: str,
-    enabled: bool,
+    model: str | None,
+    config: dict[str, object],
+    cadence: GuardrailCadence,
     updated_by: str,
-) -> dict[str, str | bool | list[str]]:
-    """Set one guardrail setting and return the effective setting."""
+    enabled: bool | None = None,
+) -> dict[str, object]:
+    """Set one guardrail setting on the catalog row and return the effective setting.
+
+    ``is_custom`` is recomputed against the shipped defaults so a submission
+    equal to them reverts the guardrail to its default state.
+    """
     key = _validate_guardrail_id(guardrail_id)
-    definition = _GUARDRAIL_DEFINITIONS[key]
-    cleaned_policy = _validate_guardrail_policy(policy)
+    definition = _guardrail_definitions_by_slug()[key]
+    if definition.evaluator_type == "llm":
+        cleaned_policy = _validate_guardrail_policy(policy)
+        cleaned_model = _validate_guardrail_model(model, definition.allowed_models)
+    else:
+        if policy is not None or model is not None:
+            raise ValueError("Deterministic guardrails do not accept policy or model")
+        cleaned_policy = None
+        cleaned_model = None
+    # Rollout compatibility only: the retired global control is accepted from
+    # older SPA builds but no longer owns runtime participation.
+    del enabled
+    cleaned_config = validate_guardrail_config(definition, config)
     cleaned_replacement_message = _validate_guardrail_replacement_message(replacement_message)
-    cleaned_model = _validate_guardrail_model(model)
-    cleaned_enabled = _validate_guardrail_enabled(enabled)
+    cleaned_cadence = _validate_guardrail_cadence(cadence)
     tenant = get_current_tenant()
     if not tenant:
         raise RuntimeError("Tenant ContextVar is not set — cannot update guardrail settings")
-    await probe_guardrail_model(model=cleaned_model, tenant=tenant, policy=cleaned_policy)
-    is_custom = (
-        cleaned_policy != definition["default_policy"]
-        or cleaned_replacement_message != definition["default_replacement_message"]
-        or cleaned_model != definition["default_model"]
-        or cleaned_enabled != definition["default_enabled"]
-    )
-    custom_payload = (
-        {
-            "policy": cleaned_policy,
-            "replacement_message": cleaned_replacement_message,
-            "model": cleaned_model,
-            "enabled": cleaned_enabled,
-        }
-        if is_custom
-        else {}
-    )
-
     db = await get_database()
-    if not custom_payload:
-        stmt = sa_text(
-            """
-            UPDATE tenant_config
-            SET
-                guardrails = tenant_config.guardrails - CAST(:guardrail_id AS text),
-                updated_by_user_id = :updated_by,
-                updated_at = NOW()
-            WHERE id = CAST(:id AS UUID)
-            """
-        )
-        params = {"id": _SINGLETON_ID, "guardrail_id": key, "updated_by": updated_by}
-    else:
-        stmt = sa_text(
-            """
-            UPDATE tenant_config
-            SET
-                guardrails = tenant_config.guardrails || jsonb_build_object(
-                    CAST(:guardrail_id AS text),
-                    CAST(:payload AS jsonb)
-                ),
-                updated_by_user_id = :updated_by,
-                updated_at = NOW()
-            WHERE id = CAST(:id AS UUID)
-            """
-        )
-        params = {
-            "id": _SINGLETON_ID,
-            "guardrail_id": key,
-            "payload": json.dumps(custom_payload),
-            "updated_by": updated_by,
-        }
+    if definition.evaluator_type == "llm":
+        assert cleaned_model is not None and cleaned_policy is not None
+        current = await db.get_db_guardrail(slug=key)
+        if current is None:
+            raise RuntimeError(f"Guardrail catalog row for {key!r} is missing")
+        if current["model"] != cleaned_model or current["policy"] != cleaned_policy:
+            await probe_guardrail_model(guardrail_id=key, model=cleaned_model, tenant=tenant, policy=cleaned_policy)
+
+    # ``is_custom`` is recomputed in-statement against the row's own ``default_*``
+    # columns, the same source GET (``_guardrail_setting_payload``) exposes as the
+    # defaults. A submission equal to those defaults reverts the guardrail to its
+    # non-custom state. Keeping this on the row (never the in-process registry)
+    # means a rolling deploy with changed shipped defaults can't mislabel a row.
     async with db.async_session_factory() as session:
-        result = await session.execute(stmt, params)
-        if result.rowcount != 1:
-            raise RuntimeError("tenant_config singleton row is missing")
+        result = await session.execute(
+            sa_text(
+                """
+                UPDATE guardrails
+                SET
+                    policy = CAST(:policy AS text),
+                    model = CAST(:model AS text),
+                    replacement_message = CAST(:replacement_message AS text),
+                    config = CAST(:config AS jsonb),
+                    cadence = CAST(:cadence AS text),
+                    is_custom = (
+                        CAST(:policy AS text) IS DISTINCT FROM default_policy
+                        OR CAST(:model AS text) IS DISTINCT FROM default_model
+                        OR CAST(:replacement_message AS text) IS DISTINCT FROM default_replacement_message
+                        OR CAST(:config AS jsonb) IS DISTINCT FROM default_config
+                        OR CAST(:cadence AS text) IS DISTINCT FROM default_cadence
+                    ),
+                    updated_by_user_id = :updated_by,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE slug = :slug AND is_active = true
+                RETURNING slug, label, description, stage, execution_mode, evaluator_type, policy, default_policy,
+                    replacement_message,
+                    default_replacement_message, model, default_model, cadence, enabled, default_enabled,
+                    available_in_catalog, allowed_models, config, default_config, is_custom
+                """
+            ),
+            {
+                "policy": cleaned_policy,
+                "model": cleaned_model,
+                "replacement_message": cleaned_replacement_message,
+                "config": json.dumps(cleaned_config),
+                "cadence": cleaned_cadence,
+                "updated_by": updated_by,
+                "slug": key,
+            },
+        )
+        row = result.fetchone()
+        if row is None:
+            raise RuntimeError(f"Guardrail catalog row for {key!r} is missing")
+        payload_row = dict(row._mapping)
         await session.commit()
 
+    is_custom = bool(payload_row["is_custom"])
     invalidate_tenant_cache()
     logger.info(
-        f"Tenant guardrail setting updated: guardrail_id={key} custom={bool(custom_payload)} by={updated_by}",
+        f"Tenant guardrail setting updated: guardrail_id={key} custom={is_custom} by={updated_by}",
         event="tenant_config.guardrails.updated",
-        data={"guardrail_id": key, "is_custom": bool(custom_payload), "updated_by": updated_by},
+        data={"guardrail_id": key, "is_custom": is_custom, "updated_by": updated_by},
     )
-    overrides = await get_guardrail_overrides()
-    return _guardrail_setting_payload(key, overrides)
+    return _guardrail_setting_payload(payload_row)
+
+
+async def set_agent_guardrail_setting(
+    agent_id: str,
+    guardrail_id: str,
+    *,
+    policy: str | None,
+    replacement_message: str,
+    model: str | None,
+    config: dict[str, object],
+    cadence: GuardrailCadence,
+    updated_by: str,
+) -> dict[str, object]:
+    """Edit one agent-owned guardrail instance without touching its catalog row."""
+    key = _validate_guardrail_id(guardrail_id)
+    definition = _guardrail_definitions_by_slug()[key]
+    db = await get_database()
+    current = await db.get_agent_guardrail_instance(agent_id, key)
+    if current is None:
+        raise LookupError(f"Guardrail '{key}' is not assigned to agent '{agent_id}'")
+
+    allowed_models = current.get("allowed_models")
+    if not isinstance(allowed_models, list) or not all(isinstance(item, str) for item in allowed_models):
+        raise ValueError(f"Guardrail instance {key!r} allowed_models must be a string array")
+    evaluator_type = current.get("evaluator_type")
+    if evaluator_type not in ("llm", "deterministic"):
+        raise ValueError(f"Guardrail instance {key!r} has invalid evaluator_type")
+    if evaluator_type == "llm":
+        cleaned_policy = _validate_guardrail_policy(policy)
+        cleaned_model = _validate_guardrail_model(model, tuple(allowed_models))
+    else:
+        if policy is not None or model is not None:
+            raise ValueError("Deterministic guardrails do not accept policy or model")
+        cleaned_policy = None
+        cleaned_model = None
+    cleaned_config = validate_guardrail_config(definition, config)
+    cleaned_replacement_message = _validate_guardrail_replacement_message(replacement_message)
+    cleaned_cadence = _validate_guardrail_cadence(cadence)
+
+    tenant = get_current_tenant()
+    if not tenant:
+        raise RuntimeError("Tenant ContextVar is not set — cannot update guardrail settings")
+    if evaluator_type == "llm" and (current["model"] != cleaned_model or current["policy"] != cleaned_policy):
+        assert cleaned_model is not None and cleaned_policy is not None
+        await probe_guardrail_model(
+            guardrail_id=key,
+            model=cleaned_model,
+            tenant=tenant,
+            policy=cleaned_policy,
+        )
+
+    updated = await db.update_agent_guardrail_instance(
+        agent_id,
+        key,
+        policy=cleaned_policy,
+        model=cleaned_model,
+        config=cleaned_config,
+        replacement_message=cleaned_replacement_message,
+        cadence=cleaned_cadence,
+        updated_by=updated_by,
+    )
+    if updated is None:
+        raise LookupError(f"Guardrail '{key}' is not assigned to agent '{agent_id}'")
+    logger.info(
+        f"Agent guardrail instance updated: agent_id={agent_id} guardrail_id={key} by={updated_by}",
+        event="agent_config.guardrails.instance_updated",
+        data={"agent_id": agent_id, "guardrail_id": key, "updated_by": updated_by},
+    )
+    catalog = await db.get_db_guardrail(slug=key)
+    if catalog is None:
+        raise RuntimeError(f"Guardrail catalog row for {key!r} is missing")
+    payload = _agent_guardrail_setting_payload(
+        updated,
+        available_in_catalog=bool(catalog["available_in_catalog"]),
+    )
+    payload["enabled"] = bool(catalog["enabled"])
+    return payload
+
+
+async def set_guardrail_available_in_catalog(
+    guardrail_id: str,
+    *,
+    available: bool,
+    updated_by: str,
+) -> dict[str, object]:
+    """Flip a guardrail's catalog visibility and return the effective setting.
+
+    ``available_in_catalog`` gates only whether the guardrail is offered for
+    per-agent assignment in the catalog UI; it never disables enforcement for a
+    guardrail already assigned to an agent.
+    """
+    key = _validate_guardrail_id(guardrail_id)
+    if not isinstance(available, bool):
+        raise ValueError("available must be a boolean")
+    db = await get_database()
+    row = await db.set_db_guardrail_available_in_catalog(key, available, updated_by=updated_by)
+    if row is None:
+        raise RuntimeError(f"Guardrail catalog row for {key!r} is missing")
+    invalidate_tenant_cache()
+    logger.info(
+        f"Tenant guardrail catalog visibility updated: guardrail_id={key} available={available} by={updated_by}",
+        event="tenant_config.guardrails.availability.updated",
+        data={"guardrail_id": key, "available_in_catalog": available, "updated_by": updated_by},
+    )
+    return _guardrail_setting_payload(row)
 
 
 async def get_agent_display_name_override(agent_name: str) -> str | None:

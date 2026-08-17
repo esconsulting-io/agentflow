@@ -11,7 +11,8 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.endpoints import memory
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.core, pytest.mark.unit]
 
@@ -25,9 +26,9 @@ def _build_test_app(current_user_dependency):
     return app
 
 
-def _test_user() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="auth0|user_test",
+def _test_user() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|user_test"),
         email="test@example.com",
         tenant_name="tenant-a",
         name="Test User",
@@ -40,6 +41,8 @@ def _make_memory(
     *,
     scope: str = "user",
     agent_id: str | None = None,
+    source_conversation_id: str | None = None,
+    valid_until: datetime | None = None,
 ) -> SimpleNamespace:
     now = datetime.now(timezone.utc)
     return SimpleNamespace(
@@ -48,7 +51,9 @@ def _make_memory(
         content=content,
         scope=scope,
         agent_id=agent_id,
-        owner_user_id="auth0|user_test",
+        owner_user_id=canonical_test_user_id("auth0|user_test"),
+        source_conversation_id=source_conversation_id,
+        valid_until=valid_until,
         created_at=now,
         updated_at=now,
     )
@@ -57,29 +62,87 @@ def _make_memory(
 def test_list_memories_returns_empty_list_for_new_user():
     app = _build_test_app(_test_user)
     client = TestClient(app)
-    with patch.object(memory, "list_memories_service", new=AsyncMock(return_value=[])) as mock_list:
+    with (
+        patch.object(memory, "list_memories_service", new=AsyncMock(return_value=[])) as mock_list,
+        patch.object(memory, "count_memories_service", new=AsyncMock(return_value=0)) as mock_count,
+    ):
         response = client.get("/memories")
 
     assert response.status_code == 200
-    assert response.json() == []
-    mock_list.assert_awaited_once_with("auth0|user_test", scope="user", agent_id=None, kind=None)
+    assert response.json() == {"memories": [], "total": 0, "limit": 50, "offset": 0}
+    mock_list.assert_awaited_once_with(
+        canonical_test_user_id("auth0|user_test"), scope="user", agent_id=None, kind=None, limit=50, offset=0
+    )
+    mock_count.assert_awaited_once_with(
+        canonical_test_user_id("auth0|user_test"), scope="user", agent_id=None, kind=None
+    )
 
 
 def test_list_memories_returns_core_and_archival_rows():
     app = _build_test_app(_test_user)
     client = TestClient(app)
-    with patch.object(
-        memory,
-        "list_memories_service",
-        new=AsyncMock(return_value=[_make_memory("core", "core fact"), _make_memory("archival", "archival fact")]),
+    rows = [_make_memory("core", "core fact"), _make_memory("archival", "archival fact")]
+    with (
+        patch.object(memory, "list_memories_service", new=AsyncMock(return_value=rows)) as mock_list,
+        patch.object(memory, "count_memories_service", new=AsyncMock(return_value=2)) as mock_count,
     ):
         response = client.get("/memories")
 
     assert response.status_code == 200
     payload = response.json()
-    assert len(payload) == 2
-    assert {item["kind"] for item in payload} == {"core", "archival"}
-    assert {item["scope"] for item in payload} == {"user"}
+    assert payload["total"] == 2
+    assert payload["limit"] == 50
+    assert payload["offset"] == 0
+    assert {item["kind"] for item in payload["memories"]} == {"core", "archival"}
+    assert {item["scope"] for item in payload["memories"]} == {"user"}
+    mock_list.assert_awaited_once_with(
+        canonical_test_user_id("auth0|user_test"), scope="user", agent_id=None, kind=None, limit=50, offset=0
+    )
+    mock_count.assert_awaited_once_with(
+        canonical_test_user_id("auth0|user_test"), scope="user", agent_id=None, kind=None
+    )
+
+
+def test_list_memories_applies_spa_all_scope_pagination_filters():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    rows = [_make_memory("archival", "agent fact", scope="agent", agent_id="ResearchAgent")]
+    with (
+        patch.object(memory, "list_memories_service", new=AsyncMock(return_value=rows)) as mock_list,
+        patch.object(memory, "count_memories_service", new=AsyncMock(return_value=201)) as mock_count,
+    ):
+        response = client.get("/memories?scope=all&kind=archival&limit=200&offset=200")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "memories": [
+            {
+                "id": TEST_MEMORY_ID,
+                "kind": "archival",
+                "content": "agent fact",
+                "scope": "agent",
+                "agent_id": "ResearchAgent",
+                "source_conversation_id": None,
+                "valid_until": None,
+                "created_at": rows[0].created_at.isoformat(),
+                "updated_at": rows[0].updated_at.isoformat(),
+            }
+        ],
+        "total": 201,
+        "limit": 200,
+        "offset": 200,
+    }
+    mock_list.assert_awaited_once_with(
+        canonical_test_user_id("auth0|user_test"),
+        scope="all",
+        agent_id=None,
+        kind="archival",
+        limit=200,
+        offset=200,
+    )
+    mock_count.assert_awaited_once_with(
+        canonical_test_user_id("auth0|user_test"), scope="all", agent_id=None, kind="archival"
+    )
 
 
 def test_create_memory_delegates_to_service():
@@ -92,7 +155,14 @@ def test_create_memory_delegates_to_service():
 
     assert response.status_code == 201
     assert response.json()["content"] == "new fact"
-    mock_create.assert_awaited_once_with("auth0|user_test", "new fact", "core", scope="user", agent_id=None)
+    mock_create.assert_awaited_once_with(
+        canonical_test_user_id("auth0|user_test"),
+        "new fact",
+        "core",
+        scope="user",
+        agent_id=None,
+        valid_until=None,
+    )
 
 
 def test_create_agent_memory_delegates_scope_to_service():
@@ -109,7 +179,63 @@ def test_create_agent_memory_delegates_scope_to_service():
     assert response.status_code == 201
     assert response.json()["scope"] == "agent"
     assert response.json()["agent_id"] == "agent-x"
-    mock_create.assert_awaited_once_with("auth0|user_test", "agent fact", "archival", scope="agent", agent_id="agent-x")
+    mock_create.assert_awaited_once_with(
+        canonical_test_user_id("auth0|user_test"),
+        "agent fact",
+        "archival",
+        scope="agent",
+        agent_id="agent-x",
+        valid_until=None,
+    )
+
+
+def test_create_archival_memory_preserves_instant_and_returns_utc_offset():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    new_memory = _make_memory(
+        "archival",
+        "temporary fact",
+        valid_until=datetime(2026, 8, 1, 16),
+    )
+
+    with patch.object(memory, "create_memory", new=AsyncMock(return_value=new_memory)) as mock_create:
+        response = client.post(
+            "/memories",
+            json={
+                "kind": "archival",
+                "content": "temporary fact",
+                "valid_until": "2026-08-01T12:00:00-04:00",
+            },
+        )
+
+    assert response.status_code == 201
+    assert response.json()["valid_until"] == "2026-08-01T16:00:00+00:00"
+    mock_create.assert_awaited_once_with(
+        canonical_test_user_id("auth0|user_test"),
+        "temporary fact",
+        "archival",
+        scope="user",
+        agent_id=None,
+        valid_until=datetime.fromisoformat("2026-08-01T12:00:00-04:00"),
+    )
+
+
+def test_create_archival_memory_rejects_naive_valid_until():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    with patch.object(memory, "create_memory", new=AsyncMock()) as mock_create:
+        response = client.post(
+            "/memories",
+            json={
+                "kind": "archival",
+                "content": "temporary fact",
+                "valid_until": "2026-08-01T12:00:00",
+            },
+        )
+
+    assert response.status_code == 422
+    mock_create.assert_not_awaited()
 
 
 def test_patch_memory_updates_existing_row():
@@ -123,10 +249,56 @@ def test_patch_memory_updates_existing_row():
     assert response.status_code == 200
     assert response.json()["kind"] == "archival"
     mock_update.assert_awaited_once_with(
-        "auth0|user_test",
+        canonical_test_user_id("auth0|user_test"),
         TEST_MEMORY_ID,
         content="updated fact",
         kind="archival",
+        valid_until=None,
+        set_valid_until=False,
+    )
+
+
+def test_patch_memory_sets_valid_until():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    valid_until = datetime(2026, 8, 1, 12, 0, tzinfo=timezone.utc)
+    updated = _make_memory("archival", "temporary fact", valid_until=valid_until)
+
+    with patch.object(memory, "update_memory", new=AsyncMock(return_value=updated)) as mock_update:
+        response = client.patch(
+            f"/memories/{TEST_MEMORY_ID}",
+            json={"valid_until": valid_until.isoformat()},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["valid_until"] == valid_until.isoformat()
+    mock_update.assert_awaited_once_with(
+        canonical_test_user_id("auth0|user_test"),
+        TEST_MEMORY_ID,
+        content=None,
+        kind=None,
+        valid_until=valid_until,
+        set_valid_until=True,
+    )
+
+
+def test_patch_memory_clears_valid_until():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    updated = _make_memory("archival", "temporary fact", valid_until=None)
+
+    with patch.object(memory, "update_memory", new=AsyncMock(return_value=updated)) as mock_update:
+        response = client.patch(f"/memories/{TEST_MEMORY_ID}", json={"valid_until": None})
+
+    assert response.status_code == 200
+    assert response.json()["valid_until"] is None
+    mock_update.assert_awaited_once_with(
+        canonical_test_user_id("auth0|user_test"),
+        TEST_MEMORY_ID,
+        content=None,
+        kind=None,
+        valid_until=None,
+        set_valid_until=True,
     )
 
 
@@ -150,7 +322,7 @@ def test_delete_memory_returns_deleted_status():
 
     assert response.status_code == 200
     assert response.json() == {"status": "deleted"}
-    mock_delete.assert_awaited_once_with("auth0|user_test", TEST_MEMORY_ID)
+    mock_delete.assert_awaited_once_with(canonical_test_user_id("auth0|user_test"), TEST_MEMORY_ID)
 
 
 def test_recall_memory_returns_lightweight_metadata():
@@ -160,7 +332,7 @@ def test_recall_memory_returns_lightweight_metadata():
 
     with patch.object(
         memory,
-        "recall_archival_entries",
+        "recall_archival_matches",
         new=AsyncMock(
             return_value=[
                 SimpleNamespace(
@@ -170,6 +342,8 @@ def test_recall_memory_returns_lightweight_metadata():
                     kind="archival",
                     scope="user",
                     agent_id=None,
+                    source_conversation_id="conv-source",
+                    valid_until=None,
                     updated_at=updated_at,
                 )
             ]
@@ -186,17 +360,19 @@ def test_recall_memory_returns_lightweight_metadata():
             "kind": "archival",
             "scope": "user",
             "agent_id": None,
+            "source_conversation_id": "conv-source",
+            "valid_until": None,
             "updated_at": updated_at.isoformat(),
         }
     ]
-    mock_recall.assert_awaited_once_with("auth0|user_test", "launch", agent_id=None, limit=5)
+    mock_recall.assert_awaited_once_with(canonical_test_user_id("auth0|user_test"), "launch", agent_id=None, limit=5)
 
 
 def test_recall_memory_rejects_oversized_query():
     app = _build_test_app(_test_user)
     client = TestClient(app)
 
-    with patch.object(memory, "recall_archival_entries", new=AsyncMock()) as mock_recall:
+    with patch.object(memory, "recall_archival_matches", new=AsyncMock()) as mock_recall:
         response = client.post(
             "/memories/recall",
             json={"query": "x" * (memory.MAX_MEMORY_QUERY_CHARS + 1)},

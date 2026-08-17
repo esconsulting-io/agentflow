@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent import futures
 from dataclasses import dataclass
 from typing import Any
 
@@ -24,6 +25,9 @@ class SandboxHostContext:
     tenant_id: str
 
 
+_HOST_RPC_TIMEOUT_SECONDS = 30.0
+
+
 class SandboxHostBridge:
     """Resolve host RPC requests from a running Deno sandbox worker."""
 
@@ -32,9 +36,11 @@ class SandboxHostBridge:
         context: SandboxHostContext,
         *,
         integration_dependencies: tuple[IntegrationToolDependency, ...] = (),
+        event_loop: asyncio.AbstractEventLoop | None = None,
     ) -> None:
         self._context = context
         self._dependencies = integration_dependencies
+        self._event_loop = event_loop
 
     @classmethod
     def from_tool_configuration(
@@ -43,15 +49,34 @@ class SandboxHostBridge:
         configuration: dict[str, Any],
         *,
         tenant_id: str,
+        event_loop: asyncio.AbstractEventLoop | None = None,
     ) -> SandboxHostBridge:
         """Build a bridge scoped to one tool's persisted sandbox configuration."""
         return cls(
             SandboxHostContext(tool_name=tool_name, tenant_id=_require_tenant_id(tenant_id, tool_name=tool_name)),
             integration_dependencies=integration_dependencies_from_configuration(tool_name, configuration),
+            event_loop=event_loop,
         )
 
     def handle(self, method: str, params: dict[str, Any] | None) -> Any:
-        return asyncio.run(self.handle_async(method, params or {}))
+        """Run a host RPC from a sandbox worker thread.
+
+        Sandbox tools execute on a dedicated thread pool, but integration
+        credential resolution uses the tenant asyncpg pool bound to the
+        application's event loop. When ``event_loop`` is provided and
+        running, schedule ``handle_async`` back onto that loop instead of
+        spinning up a fresh loop with ``asyncio.run``.
+        """
+        coro = self.handle_async(method, params or {})
+        loop = self._event_loop
+        if loop is not None and loop.is_running():
+            future = asyncio.run_coroutine_threadsafe(coro, loop)
+            try:
+                return future.result(timeout=_HOST_RPC_TIMEOUT_SECONDS)
+            except futures.TimeoutError as exc:
+                future.cancel()
+                raise TimeoutError(f"Sandbox host RPC {method!r} timed out after {_HOST_RPC_TIMEOUT_SECONDS}s") from exc
+        return asyncio.run(coro)
 
     async def handle_async(self, method: str, params: dict[str, Any]) -> Any:
         if method == "integration.credential":

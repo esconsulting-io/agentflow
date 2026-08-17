@@ -1,0 +1,62 @@
+"""Shared Agent Lab conversation classification helpers."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+
+from framework.database.base import AGENT_LAB_ORIGIN_TYPE
+
+AGENT_LAB_METADATA_KEY = "agent_lab"
+AGENT_LAB_METADATA_KEYS = frozenset({AGENT_LAB_METADATA_KEY})
+AGENT_LAB_RECORD_TYPE_KEY = "record_type"
+AGENT_LAB_SESSION_RECORD_TYPE = "session"
+AGENT_LAB_CHILD_RECORD_TYPE = "lane"
+
+
+def _conversation_metadata(conversation: object) -> Mapping[str, object]:
+    metadata = getattr(conversation, "metadata", None)
+    if isinstance(metadata, Mapping):
+        return metadata
+    # SQLAlchemy declarative models expose a non-conversation ``metadata`` attribute;
+    # their persisted JSON metadata is mapped as ``extra_metadata``.
+    extra_metadata = getattr(conversation, "extra_metadata", None)
+    return extra_metadata if isinstance(extra_metadata, Mapping) else {}
+
+
+def _conversation_origin_type(conversation: object) -> str | None:
+    origin_type = getattr(conversation, "origin_type", None)
+    return origin_type if isinstance(origin_type, str) else None
+
+
+def contains_agent_lab_metadata(metadata: Mapping[str, object] | None) -> bool:
+    """Whether public conversation metadata attempts to use Agent Lab-owned top-level keys."""
+    return isinstance(metadata, Mapping) and any(key in metadata for key in AGENT_LAB_METADATA_KEYS)
+
+
+def is_agent_lab_session_conversation(conversation: object) -> bool:
+    """Whether this conversation is the Agent Lab parent session record."""
+    metadata = _conversation_metadata(conversation)
+    session_metadata = metadata.get(AGENT_LAB_METADATA_KEY)
+    targets = session_metadata.get("targets") if isinstance(session_metadata, Mapping) else None
+    lanes = session_metadata.get("lanes") if isinstance(session_metadata, Mapping) else None
+    return (
+        _conversation_origin_type(conversation) == AGENT_LAB_ORIGIN_TYPE
+        and isinstance(session_metadata, Mapping)
+        and session_metadata.get(AGENT_LAB_RECORD_TYPE_KEY) == AGENT_LAB_SESSION_RECORD_TYPE
+        and isinstance(targets, list)
+        and isinstance(lanes, list)
+    )
+
+
+def is_agent_lab_child_conversation(conversation: object) -> bool:
+    """Whether this conversation stores one Agent Lab lane's chat history."""
+    metadata = _conversation_metadata(conversation)
+    lane_metadata = metadata.get(AGENT_LAB_METADATA_KEY)
+    lane_session_id = lane_metadata.get("session_id") if isinstance(lane_metadata, Mapping) else None
+    return (
+        _conversation_origin_type(conversation) == AGENT_LAB_ORIGIN_TYPE
+        and isinstance(lane_metadata, Mapping)
+        and lane_metadata.get(AGENT_LAB_RECORD_TYPE_KEY) == AGENT_LAB_CHILD_RECORD_TYPE
+        and isinstance(lane_session_id, str)
+        and bool(lane_session_id)
+    )

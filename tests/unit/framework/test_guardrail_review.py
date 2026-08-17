@@ -12,11 +12,11 @@ from framework.guardrails.constants import (
     PII_GUARDRAIL_ID,
 )
 from framework.guardrails.review import (
+    guardrail_evaluation_review,
     guardrail_review_from_assistant_extra,
     guardrail_review_from_run_metadata,
     index_runs_by_message_id,
     is_reviewable_guardrail_evaluation,
-    normalize_guardrail_evaluation_review,
 )
 from framework.services.timeline_service import TimelineBuilder
 
@@ -32,25 +32,53 @@ def test_is_reviewable_guardrail_evaluation_detects_caution_and_block():
     assert is_reviewable_guardrail_evaluation({"status": "caution", "state": GUARDRAIL_CAUTION_STATE}) is True
     assert is_reviewable_guardrail_evaluation({"status": "blocked", "state": GUARDRAIL_BLOCK_STATE}) is True
     assert is_reviewable_guardrail_evaluation({"status": "failed_open", "error_type": "TimeoutError"}) is True
+    assert is_reviewable_guardrail_evaluation({"status": "block_pending", "state": GUARDRAIL_BLOCK_STATE}) is True
+    assert is_reviewable_guardrail_evaluation({"status": "block_applying", "state": GUARDRAIL_BLOCK_STATE}) is True
 
 
-def test_guardrail_review_from_run_metadata_normalizes_review_payload():
-    metadata = {
-        "guardrails": {
-            "evaluation": {
-                "status": "blocked",
-                "state": GUARDRAIL_BLOCK_STATE,
-                "label": "PII detected",
-                "evidence": "email address",
-                "triggered_guardrail_ids": [PII_GUARDRAIL_ID],
-                "guardrail_ids": [PII_GUARDRAIL_ID, ADHERENCE_GUARDRAIL_ID],
-                "latency_ms": 42,
-                "evaluated_at": "2026-07-01T12:00:00",
+def test_guardrail_review_from_run_metadata_projects_keyed_review_payload():
+    evaluation = {
+        "status": "blocked",
+        "state": GUARDRAIL_BLOCK_STATE,
+        "label": "PII detected",
+        "evidence": "email address",
+        "triggered_guardrail_ids": [PII_GUARDRAIL_ID],
+        "guardrail_ids": [PII_GUARDRAIL_ID, ADHERENCE_GUARDRAIL_ID],
+        "latency_ms": 42,
+        "evaluated_at": "2026-07-01T12:00:00",
+    }
+    metadata = {"guardrails": {"evaluations": {"prompt:background": evaluation}}}
+    review = guardrail_review_from_run_metadata(metadata)
+    expected = guardrail_evaluation_review(evaluation)
+    expected["guardrail_ids"] = sorted(evaluation["guardrail_ids"])
+    assert review == expected
+
+
+def test_guardrail_review_prefers_worst_keyed_outcome_over_late_clear_result():
+    review = guardrail_review_from_run_metadata(
+        {
+            "guardrails": {
+                "evaluations": {
+                    "response:background": {
+                        "status": "flagged",
+                        "state": GUARDRAIL_BLOCK_STATE,
+                        "triggered_guardrail_ids": [ADHERENCE_GUARDRAIL_ID],
+                        "evaluated_at": "2026-07-01T12:00:00",
+                    },
+                    "prompt:background": {
+                        "status": "allowed",
+                        "state": 0,
+                        "triggered_guardrail_ids": [],
+                        "evaluated_at": "2026-07-01T12:00:01",
+                    },
+                }
             }
         }
-    }
-    review = guardrail_review_from_run_metadata(metadata)
-    assert review == normalize_guardrail_evaluation_review(metadata["guardrails"]["evaluation"])
+    )
+
+    assert review is not None
+    assert review["status"] == "flagged"
+    assert review["triggered_guardrail_ids"] == [ADHERENCE_GUARDRAIL_ID]
 
 
 def test_guardrail_review_from_assistant_extra_projects_replacement_part():
@@ -77,7 +105,7 @@ def test_index_runs_by_message_id_keeps_newest_run_per_message():
             message_id="msg_1",
             started_at=_NOW,
             updated_at=_NOW,
-            metadata={"guardrails": {"evaluation": {"status": "blocked", "state": 1}}},
+            metadata={"guardrails": {"evaluations": {"prompt:background": {"status": "blocked", "state": 1}}}},
         ),
         ConversationRunData(
             id="run_old",
@@ -85,7 +113,7 @@ def test_index_runs_by_message_id_keeps_newest_run_per_message():
             message_id="msg_1",
             started_at=_NOW,
             updated_at=_NOW,
-            metadata={"guardrails": {"evaluation": {"status": "allowed", "state": 0}}},
+            metadata={"guardrails": {"evaluations": {"prompt:background": {"status": "allowed", "state": 0}}}},
         ),
     ]
     indexed = index_runs_by_message_id(runs)
@@ -136,13 +164,15 @@ def test_timeline_builder_attaches_guardrail_review_to_user_and_assistant_messag
         updated_at=_NOW,
         metadata={
             "guardrails": {
-                "evaluation": {
-                    "status": "blocked",
-                    "state": GUARDRAIL_BLOCK_STATE,
-                    "label": "PII detected",
-                    "triggered_guardrail_ids": [PII_GUARDRAIL_ID],
-                    "guardrail_ids": [PII_GUARDRAIL_ID],
-                    "latency_ms": 17,
+                "evaluations": {
+                    "prompt:background": {
+                        "status": "blocked",
+                        "state": GUARDRAIL_BLOCK_STATE,
+                        "label": "PII detected",
+                        "triggered_guardrail_ids": [PII_GUARDRAIL_ID],
+                        "guardrail_ids": [PII_GUARDRAIL_ID],
+                        "latency_ms": 17,
+                    }
                 }
             }
         },
@@ -203,13 +233,15 @@ def test_timeline_builder_surfaces_caution_on_user_message_without_assistant_blo
         updated_at=_NOW,
         metadata={
             "guardrails": {
-                "evaluation": {
-                    "status": "caution",
-                    "state": GUARDRAIL_CAUTION_STATE,
-                    "label": "borderline topic",
-                    "triggered_guardrail_ids": [ADHERENCE_GUARDRAIL_ID],
-                    "guardrail_ids": [ADHERENCE_GUARDRAIL_ID],
-                    "latency_ms": 9,
+                "evaluations": {
+                    "prompt:background": {
+                        "status": "caution",
+                        "state": GUARDRAIL_CAUTION_STATE,
+                        "label": "borderline topic",
+                        "triggered_guardrail_ids": [ADHERENCE_GUARDRAIL_ID],
+                        "guardrail_ids": [ADHERENCE_GUARDRAIL_ID],
+                        "latency_ms": 9,
+                    }
                 }
             }
         },

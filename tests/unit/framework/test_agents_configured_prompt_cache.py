@@ -25,6 +25,8 @@ from unittest.mock import patch
 import pytest
 
 from framework.agents._prompt_mixin import PromptMixin
+from framework.models.enums import ExecutionType
+from framework.prompts.errors import PromptBlockContractError
 
 pytestmark = pytest.mark.unit
 
@@ -35,7 +37,8 @@ class _MixinHost(PromptMixin):
 
     def __init__(self, name: str = "TestAgent"):
         self.name = name
-        self.config = SimpleNamespace(custom_instructions=None)
+        self.role = ExecutionType.AGENT
+        self.config = SimpleNamespace()
         self._configured_prompt_cache: OrderedDict[str, tuple[str, float]] = OrderedDict()
         self._db_agent_id = None
         self._include_datetime: bool | None = None
@@ -46,21 +49,21 @@ class _StubBuilder:
 
     instances: list[_StubBuilder] = []
 
-    def __init__(self, agent_name: str):
+    def __init__(self, agent_name: str, *, role: Any = None):
         self.agent_name = agent_name
+        self.role = role
         self.enabled_blocks: list[str] | None = None
-        self.custom_instructions: str | None = None
         self.block_overrides: dict[str, str] = {}
         _StubBuilder.instances.append(self)
 
-    def set_enabled_blocks(self, blocks: list[str], *, allow_missing_known_blocks: bool = False) -> None:
+    def set_enabled_blocks(self, blocks: list[str], *, load_missing_known_blocks: bool = False) -> None:
         self.enabled_blocks = list(blocks)
-
-    def set_custom_instructions(self, text: str) -> None:
-        self.custom_instructions = text
 
     def set_block_contents(self, overrides: dict[str, str]) -> None:
         self.block_overrides = dict(overrides)
+
+    def add_db_static_blocks(self, _overrides: dict[str, dict[str, Any]]) -> None:
+        return None
 
     def build(self) -> SimpleNamespace:
         # Tag the rendered prompt with the call index so the test can tell
@@ -73,23 +76,37 @@ class _StubBuilder:
 @pytest.fixture(autouse=True)
 def _reset_stub_builder() -> Iterator[None]:
     _StubBuilder.instances = []
-    with patch("framework.agents._prompt_mixin.PromptBuilder", _StubBuilder):
+
+    def _allowed_static_blocks(
+        _agent_name: str,
+        *,
+        role: Any = None,
+        prompt_block_overrides: dict[str, Any] | None = None,
+    ) -> list[str]:
+        blocks = ["a", "b", "communication", "fresh-config", "role"]
+        if isinstance(prompt_block_overrides, dict) and prompt_block_overrides.get("role", {}).get("enabled") is False:
+            return [block for block in blocks if block != "role"]
+        return blocks
+
+    with (
+        patch("framework.agents._prompt_mixin.PromptBuilder", _StubBuilder),
+        patch("framework.agents._prompt_mixin.get_agent_blocks_with_overrides", _allowed_static_blocks),
+        # The configured prompt now projects a strict catalog. These tests pin
+        # cache behaviour, not projection, so echo the selection and skip the
+        # catalog build (static filtering still uses the real registry).
+        patch("framework.agents._prompt_mixin.build_prompt_block_catalog", lambda **_kwargs: []),
+        patch("framework.agents._prompt_mixin.project_prompt_block_ids", lambda _catalog, block_ids: list(block_ids)),
+    ):
         yield
     _StubBuilder.instances = []
 
 
-def _config(static_block_ids: list[str], **extra: Any) -> dict[str, Any]:
-    return {"static_block_ids": static_block_ids, **extra}
+def _config(block_ids: list[str], **extra: Any) -> dict[str, Any]:
+    return {"block_ids": block_ids, **extra}
 
 
-def _cache_key(static_block_ids: list[str], custom_instructions: str | None = None) -> str:
-    return json.dumps(
-        {
-            "custom_instructions": custom_instructions,
-            "static_block_ids": static_block_ids,
-        },
-        sort_keys=True,
-    )
+def _cache_key(static_block_ids: list[str]) -> str:
+    return json.dumps({"static_block_ids": static_block_ids}, sort_keys=True)
 
 
 # ---------------------------------------------------------------------------
@@ -97,16 +114,18 @@ def _cache_key(static_block_ids: list[str], custom_instructions: str | None = No
 # ---------------------------------------------------------------------------
 
 
-def test_returns_none_when_static_block_ids_missing_or_malformed():
+def test_returns_none_when_block_ids_missing_or_malformed():
     host = _MixinHost()
-    assert host._build_configured_system_prompt({}) is None
-    assert host._build_configured_system_prompt({"static_block_ids": "not-a-list"}) is None
+    with pytest.raises(PromptBlockContractError, match="block_ids"):
+        host._build_configured_system_prompt({})
+    with pytest.raises(PromptBlockContractError, match="block_ids"):
+        host._build_configured_system_prompt({"block_ids": "not-a-list"})
     assert _StubBuilder.instances == []
 
 
-def test_empty_static_block_ids_is_authoritative():
+def test_empty_block_ids_is_authoritative():
     host = _MixinHost()
-    rendered = host._build_configured_system_prompt({"static_block_ids": []})
+    rendered = host._build_configured_system_prompt({"block_ids": []})
 
     assert rendered is not None
     assert len(_StubBuilder.instances) == 1
@@ -141,11 +160,12 @@ def test_repeat_call_with_same_config_hits_cache():
 
 def test_key_ordering_does_not_affect_cache_lookup():
     """Configs that differ only in dict key ordering must map to the same
-    cache entry — ``json.dumps(..., sort_keys=True)`` canonicalises ordering.
+    cache entry — the cache key is derived from the static block selection,
+    so non-block fields and their ordering never split the entry.
     """
     host = _MixinHost()
-    cfg_ab = {"static_block_ids": ["role"], "custom_instructions": "be terse"}
-    cfg_ba = {"custom_instructions": "be terse", "static_block_ids": ["role"]}
+    cfg_ab = {"block_ids": ["role"], "last_updated": "first"}
+    cfg_ba = {"last_updated": "first", "block_ids": ["role"]}
 
     first = host._build_configured_system_prompt(cfg_ab)
     second = host._build_configured_system_prompt(cfg_ba)
@@ -157,8 +177,8 @@ def test_key_ordering_does_not_affect_cache_lookup():
 
 def test_context_config_does_not_affect_static_prompt_cache_key():
     host = _MixinHost()
-    cfg_a = _config(["role"], dynamic_block_ids=["available_skills"], last_updated="first")
-    cfg_b = _config(["role"], dynamic_block_ids=[], last_updated="second")
+    cfg_a = _config(["role"], last_updated="first")
+    cfg_b = _config(["role"], last_updated="second")
 
     first = host._build_configured_system_prompt(cfg_a)
     second = host._build_configured_system_prompt(cfg_b)
@@ -181,103 +201,71 @@ def test_distinct_configs_occupy_distinct_cache_slots():
     assert len(host._configured_prompt_cache) == 2
 
 
-def test_custom_instructions_difference_creates_separate_cache_entry():
-    """Two configs with same blocks but different custom_instructions are
-    distinct cache entries — they render different prompts.
-    """
-    host = _MixinHost()
-    cfg_a = _config(["role"], custom_instructions="be terse")
-    cfg_b = _config(["role"], custom_instructions="be verbose")
-
-    host._build_configured_system_prompt(cfg_a)
-    host._build_configured_system_prompt(cfg_b)
-
-    assert len(host._configured_prompt_cache) == 2
-    assert len(_StubBuilder.instances) == 2
-
-
 def test_static_content_override_is_part_of_cache_key():
     host = _MixinHost()
-    cfg = _config(["role"])
+    cfg = _config(["communication"])
 
     first = host._build_configured_system_prompt(
         cfg,
-        prompt_block_overrides={"role": {"type": "static", "content": "Tenant role A"}},
+        prompt_block_overrides={"communication": {"type": "static", "content": "Tenant communication A"}},
     )
     second = host._build_configured_system_prompt(
         cfg,
-        prompt_block_overrides={"role": {"type": "static", "content": "Tenant role B"}},
+        prompt_block_overrides={"communication": {"type": "static", "content": "Tenant communication B"}},
     )
 
     assert first != second
     assert len(_StubBuilder.instances) == 2
-    assert _StubBuilder.instances[0].block_overrides == {"role": "Tenant role A"}
-    assert _StubBuilder.instances[1].block_overrides == {"role": "Tenant role B"}
+    assert _StubBuilder.instances[0].block_overrides == {"communication": "Tenant communication A"}
+    assert _StubBuilder.instances[1].block_overrides == {"communication": "Tenant communication B"}
     assert len(host._configured_prompt_cache) == 2
 
 
-def test_configured_system_prompt_filters_disabled_static_override():
+def test_configured_system_prompt_rejects_disabled_static_override():
     host = _MixinHost(name="MainAgent")
 
-    rendered = host._build_configured_system_prompt(
-        _config(["soul", "role", "constitution"]),
-        prompt_block_overrides={"role": {"type": "static", "enabled": False, "content": "Tenant role"}},
-    )
-
-    assert rendered is not None
-    assert len(_StubBuilder.instances) == 1
-    assert _StubBuilder.instances[0].enabled_blocks == ["soul", "constitution"]
-    assert _StubBuilder.instances[0].block_overrides == {}
-    assert _cache_key(["soul", "constitution"]) in host._configured_prompt_cache
+    with pytest.raises(PromptBlockContractError):
+        host._build_configured_system_prompt(
+            _config(["soul", "role", "constitution"]),
+            prompt_block_overrides={"role": {"type": "static", "enabled": False, "content": "Tenant role"}},
+        )
+    assert _StubBuilder.instances == []
+    assert host._configured_prompt_cache == {}
 
 
 def test_default_system_prompt_uses_static_content_override():
     host = _MixinHost()
-    captured: dict[str, Any] = {}
 
-    def _build_prompt(**kwargs: Any) -> SimpleNamespace:
-        captured.update(kwargs)
-        return SimpleNamespace(prompt=kwargs["block_overrides"]["role"]["content"])
-
-    with (
-        patch(
-            "framework.agents._prompt_mixin.get_agent_blocks_with_overrides",
-            lambda _agent_name, _overrides: ["soul", "role", "constitution"],
-        ),
-        patch("framework.agents._prompt_mixin.build_prompt", _build_prompt),
+    with patch(
+        "framework.agents._prompt_mixin.get_agent_blocks_with_overrides",
+        lambda _agent_name, **_kwargs: ["soul", "communication", "constitution"],
     ):
         rendered = host._build_default_system_prompt_with_overrides(
-            {"role": {"type": "static", "content": "Tenant role override."}}
+            {"communication": {"type": "static", "content": "Tenant communication override."}}
         )
 
-    assert rendered == "Tenant role override."
-    assert captured["agent_name"] == "TestAgent"
-    assert captured["blocks"] == ["soul", "role", "constitution"]
-    assert captured["block_overrides"] == {"role": {"content": "Tenant role override."}}
+    (builder,) = _StubBuilder.instances
+    assert rendered == "prompt#1::TestAgent::['soul', 'communication', 'constitution']"
+    assert builder.agent_name == "TestAgent"
+    assert builder.enabled_blocks == ["soul", "communication", "constitution"]
+    assert builder.block_overrides == {"communication": "Tenant communication override."}
 
 
 def test_default_system_prompt_filters_disabled_static_override():
     host = _MixinHost()
-    captured: dict[str, Any] = {}
 
-    def _build_prompt(**kwargs: Any) -> SimpleNamespace:
-        captured.update(kwargs)
-        return SimpleNamespace(prompt="default without disabled block")
-
-    with (
-        patch(
-            "framework.agents._prompt_mixin.get_agent_blocks_with_overrides",
-            lambda _agent_name, _overrides: ["soul", "constitution"],
-        ),
-        patch("framework.agents._prompt_mixin.build_prompt", _build_prompt),
+    with patch(
+        "framework.agents._prompt_mixin.get_agent_blocks_with_overrides",
+        lambda _agent_name, **_kwargs: ["soul", "constitution"],
     ):
         rendered = host._build_default_system_prompt_with_overrides(
             {"role": {"type": "static", "enabled": False, "content": "Tenant role override."}}
         )
 
-    assert rendered == "default without disabled block"
-    assert captured["blocks"] == ["soul", "constitution"]
-    assert captured["block_overrides"] == {}
+    (builder,) = _StubBuilder.instances
+    assert rendered is not None
+    assert builder.enabled_blocks == ["soul", "constitution"]
+    assert builder.block_overrides == {}
 
 
 # ---------------------------------------------------------------------------
@@ -314,15 +302,15 @@ def test_expired_entry_is_rebuilt():
 
 def test_cache_hit_promotes_entry_to_most_recently_used():
     host = _MixinHost()
-    cfg_a = _config(["a"])
-    cfg_b = _config(["b"])
+    cfg_a = _config(["role"])
+    cfg_b = _config(["communication"])
     host._build_configured_system_prompt(cfg_a)
     host._build_configured_system_prompt(cfg_b)
     # b is most-recent. Hitting a should move it to the end (most-recent).
     host._build_configured_system_prompt(cfg_a)
 
     keys = list(host._configured_prompt_cache.keys())
-    assert keys[-1] == _cache_key(["a"])
+    assert keys[-1] == _cache_key(["role"])
 
 
 def test_cache_evicts_least_recently_used_when_full():
@@ -332,9 +320,9 @@ def test_cache_evicts_least_recently_used_when_full():
     for i in range(100):
         host._configured_prompt_cache[f"prefilled-{i}"] = (f"content-{i}", 0.0)
 
-    cfg_new = _config(["fresh-config"])
+    cfg_new = _config(["role"])
     host._build_configured_system_prompt(cfg_new)
 
     assert "prefilled-0" not in host._configured_prompt_cache
-    assert _cache_key(["fresh-config"]) in host._configured_prompt_cache
+    assert _cache_key(["role"]) in host._configured_prompt_cache
     assert len(host._configured_prompt_cache) == 100

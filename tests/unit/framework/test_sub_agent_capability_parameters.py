@@ -28,7 +28,6 @@ pytestmark = [
     description="Test sub-agent for capability parameter testing",
     parents=["MainAgent"],
     enable_reflection=False,
-    enable_planning=False,
 )
 class CapabilitySubAgentForTest(SubAgent):
     """Test sub-agent that should accept capability parameters."""
@@ -74,7 +73,6 @@ class TestSubAgentCapabilityParameters:
         """Test that sub-agents can be instantiated with capability config."""
         sub = CapabilitySubAgentForTest()
         assert sub.name == "TestCapabilitySubAgent"
-        assert sub.config.enable_planning is False
 
     def test_sub_agent_config_values(self):
         """Test that sub-agent config reflects decorator parameters."""
@@ -82,7 +80,6 @@ class TestSubAgentCapabilityParameters:
 
         # These should match the decorator parameters
         assert sub.config.enable_reflection is False
-        assert sub.config.enable_planning is False
         assert sub.config.llm_config["model"] == DEFAULT_TOOL_LLM_MODEL
 
     def test_sub_agent_partial_llm_config_preserves_tool_model_default(self):
@@ -115,7 +112,9 @@ class TestSubAgentCapabilityParameters:
         assert "reasoning_effort" in sub.args_schema.model_fields
         assert "model" not in sub.input_schema_openai["properties"]
         assert "reasoning_effort" not in sub.input_schema_openai["properties"]
-        assert sub.input_schema_openai["properties"]["voice"]["anyOf"][0]["enum"] == [
+        assert sub.input_schema_openai["properties"]["temperature"]["description"] == "Temperature override."
+        assert sub.input_schema_openai["properties"]["voice"]["type"] == ["string", "null"]
+        assert sub.input_schema_openai["properties"]["voice"]["enum"] == [
             "default",
             "professional",
             "friendly",
@@ -125,14 +124,22 @@ class TestSubAgentCapabilityParameters:
             "nerdy",
             "cynical",
         ]
-        assert sub.input_schema_openai["properties"]["style"]["anyOf"][0]["enum"] == [
+        assert sub.input_schema_openai["properties"]["voice"]["description"] == "Voice override."
+        assert sub.input_schema_openai["properties"]["style"]["type"] == ["string", "null"]
+        assert sub.input_schema_openai["properties"]["style"]["enum"] == [
             "default",
             "balanced",
             "bullet-pointed",
             "narrative",
             "step-by-step",
         ]
-        assert sub.input_schema_openai["properties"]["verbosity"]["anyOf"][0]["enum"] == ["low", "medium", "high"]
+        assert sub.input_schema_openai["properties"]["style"]["description"] == "Structure override."
+        assert sub.input_schema_openai["properties"]["verbosity"]["type"] == ["string", "null"]
+        assert sub.input_schema_openai["properties"]["verbosity"]["enum"] == ["low", "medium", "high"]
+        assert sub.input_schema_openai["properties"]["verbosity"]["description"] == "Detail level override."
+        assert sub.input_schema_openai["properties"]["blocking"]["description"] == (
+            "Wait for the result; false runs in background."
+        )
 
     @pytest.mark.asyncio
     async def test_sub_agent_default_schema_rejects_payload_kwargs(self):
@@ -330,6 +337,20 @@ class TestSubAgentCapabilityParameters:
         captured_run_kwargs = {}
         content_parts = [{"type": "text", "text": "Review this image"}]
         history = [{"role": "user", "content": "Previous turn"}]
+        response_format = {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "result",
+                "strict": True,
+                "schema": {
+                    "type": "object",
+                    "properties": {"answer": {"type": "string"}},
+                    "required": ["answer"],
+                    "additionalProperties": False,
+                },
+            },
+        }
+        guardrail_execution_plan = object()
 
         async def fake_run(**kwargs):
             captured_run_kwargs.update(kwargs)
@@ -346,9 +367,12 @@ class TestSubAgentCapabilityParameters:
                 history_preloaded=True,
                 max_turns=3,
                 selected_tools=["lookup"],
-                enable_planning=True,
                 enable_reflection=False,
                 reasoning_summary="auto",
+                response_format=response_format,
+                guardrail_execution_plan=guardrail_execution_plan,
+                prompt_background_job_scheduled=True,
+                guardrail_run_id="run_1",
             )
         ]
 
@@ -360,6 +384,9 @@ class TestSubAgentCapabilityParameters:
         assert captured_run_kwargs["history_preloaded"] is True
         assert captured_run_kwargs["max_turns"] == 3
         assert captured_run_kwargs["selected_tools"] == ["lookup"]
-        assert captured_run_kwargs["enable_planning"] is True
         assert captured_run_kwargs["enable_reflection"] is False
         assert captured_run_kwargs["reasoning_summary"] == "auto"
+        assert captured_run_kwargs["response_format"] is response_format
+        assert captured_run_kwargs["guardrail_execution_plan"] is guardrail_execution_plan
+        assert captured_run_kwargs["prompt_background_job_scheduled"] is True
+        assert captured_run_kwargs["guardrail_run_id"] == "run_1"

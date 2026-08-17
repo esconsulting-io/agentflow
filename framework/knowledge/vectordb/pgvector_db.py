@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from dataclasses import dataclass
 import datetime
 import json
 import os
@@ -26,12 +27,37 @@ from framework.database.base import asyncpg_pgbouncer_connect_args, db_pgbouncer
 from framework.database.connection import _build_tenant_database_url, get_current_tenant
 from framework.knowledge.base import Document
 from framework.knowledge.exceptions import IndexingError, VectorDBError
+from framework.knowledge.kb_source_objects import validate_kb_source_object_key
 from framework.knowledge.mixins import HybridSearchMixin
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
 MISSING_CACHE_FINGERPRINT = "__missing_kb_cache_fingerprint__"
+
+
+@dataclass(frozen=True)
+class DocumentChunkBatch:
+    """All data required to write one source document's chunks."""
+
+    document_id: str
+    chunks: list[Document]
+    embeddings: list[list[float]]
+    file_hash: str
+    source_file: str
+    s3_key: str
+    title_embeddings: list[list[float] | None] | None = None
+    additional_field_embeddings: dict[str, list[list[float] | None]] | None = None
+
+
+@dataclass(frozen=True)
+class _PreparedDocumentChunkBatch:
+    document_id: str
+    records: list[tuple]
+    title_updates: list[tuple[str, str]]
+    additional_updates: dict[str, list[tuple[str, str]]]
+    embedding_dim: int
+
 
 _shared_pools: dict[str, asyncpg.Pool] = {}
 _shared_pool_loops: dict[str, asyncio.AbstractEventLoop] = {}
@@ -40,13 +66,20 @@ _SHARED_POOL_MAX_SIZE = int(os.getenv("PGVECTOR_POOL_MAX_SIZE", "5"))
 
 # HNSW query-time candidate-list size. Higher = better recall, slower scan.
 # Applied via ``SET LOCAL hnsw.ef_search``; the effective value is raised to at
-# least ``top_k * overfetch`` so the graph traversal never silently caps the
-# inner LIMIT below the number of candidates the re-rank needs.
+# least the per-probe candidate count so the graph traversal never silently
+# caps the inner LIMIT below the number of candidates the re-rank needs.
 _HNSW_EF_SEARCH = int(os.getenv("PGVECTOR_HNSW_EF_SEARCH", "200"))
-# Candidates fetched by each index-eligible probe are ``top_k * overfetch``.
-# The blended (body/title/field) re-rank + threshold runs over this superset,
-# so overfetch must stay generous enough that re-ranking doesn't lose good hits.
-_SEMANTIC_OVERFETCH = int(os.getenv("PGVECTOR_SEMANTIC_OVERFETCH", "8"))
+# The ONE semantic candidate-amplification factor in the search stack.
+# The full arithmetic for the retrieval tool's default ``limit=5``:
+#   limit 5 -> per-KB top_k 10 (x2 multi-KB fusion headroom)
+#            -> expanded_top_k 20 (x2 balanced-preset expansion)
+#            -> per-probe LIMIT / returned pool 80 (x4 here, floor 64).
+# ``_semantic_search`` both fetches and RETURNS this pool (not just top_k):
+# the threshold gate runs upstream in ``hybrid_search`` on the returned rows,
+# so the over-fetch is what lets post-threshold survivors still fill top_k.
+_SEMANTIC_OVERFETCH = int(os.getenv("PGVECTOR_SEMANTIC_OVERFETCH", "4"))
+# Floor for the candidate pool so tiny top_k values keep threshold headroom.
+_SEMANTIC_CANDIDATE_FLOOR = int(os.getenv("PGVECTOR_SEMANTIC_CANDIDATE_FLOOR", "64"))
 _HNSW_EF_SEARCH_MAX = int(os.getenv("PGVECTOR_HNSW_EF_SEARCH_MAX", "1000"))
 # A title/field term gets its OWN index-eligible ANN probe (merged into the
 # candidate set before the blended re-rank) once its renormalized blend weight
@@ -197,7 +230,7 @@ class PGVectorDB(HybridSearchMixin):
         """Parse chunk_metadata from a DB row into a plain dict.
 
         Handles JSONB (dict or str), flattens nested 'custom' key, and merges
-        authoritative column values (document_id, chunk_index, source_file).
+        authoritative column values (document_id, chunk_index, source_file, s3_key).
         """
         md_raw = row.get("chunk_metadata") or row.get("metadata") or {}
         if isinstance(md_raw, str):
@@ -213,8 +246,10 @@ class PGVectorDB(HybridSearchMixin):
             md = {**md, **md.pop("custom")}
 
         # Authoritative columns override metadata values
-        for col in ("document_id", "chunk_index", "source_file"):
-            if col in row and row[col] is not None:
+        for col in ("document_id", "chunk_index", "source_file", "s3_key"):
+            if col == "s3_key" and col in row and row[col] is None:
+                md.pop(col, None)
+            elif col in row and row[col] is not None:
                 md[col] = row[col]
 
         if extra:
@@ -259,11 +294,16 @@ class PGVectorDB(HybridSearchMixin):
             # tenants) compatible.
             await conn.execute(f"ALTER TABLE {self.table_name} ADD COLUMN IF NOT EXISTS embedding_dim INTEGER;")
 
-            await conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_kb ON {self.table_name}(kb_id);")
-            await conn.execute(
-                f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_doc_idx "
-                f"ON {self.table_name}(kb_id, document_id, chunk_index);"
-            )
+            # Alembic owns equivalent lookup coverage for the canonical
+            # kb_documents table. Keep these bootstrap indexes for
+            # standalone/custom tables, which do not inherit that schema.
+            if self.table_name != "kb_documents":
+                await conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_kb ON {self.table_name}(kb_id);")
+                await conn.execute(
+                    f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_doc_idx "
+                    f"ON {self.table_name}(kb_id, document_id, chunk_index);"
+                )
+
             await conn.execute(
                 f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_src_idx "
                 f"ON {self.table_name}(kb_id, source_file, chunk_index);"
@@ -303,6 +343,42 @@ class PGVectorDB(HybridSearchMixin):
             WITH (m = 24, ef_construction = 200);
         """)
 
+    async def fetch_chunk_page(
+        self,
+        *,
+        page: int,
+        page_size: int,
+        source_file: str | None = None,
+    ) -> tuple[int, list[Document]]:
+        """One page of this KB's chunks ordered by (source_file, chunk_number, id).
+
+        Returns ``(total_count, documents)``. ``source_file`` is the exact
+        persisted source identity, not a basename or pattern.
+        """
+        # Cast to UUID since migration creates kb_id as UUID type but PGVectorDB passes string
+        where_sql = "kb_id = $1::uuid"
+        params: list[Any] = [self.kb_id]
+        if source_file:
+            params.append(source_file)
+            where_sql += f" AND chunk_metadata->>'source_file' = ${len(params)}"
+        order_sql = (
+            "COALESCE(chunk_metadata->>'source_file', ''), "
+            "CASE WHEN (chunk_metadata->>'chunk_number') ~ '^[0-9]+$' "
+            "THEN (chunk_metadata->>'chunk_number')::int ELSE 0 END, "
+            "id"
+        )
+        page_sql = (
+            f"SELECT id, content, chunk_metadata FROM {self.table_name} WHERE {where_sql} "
+            f"ORDER BY {order_sql} LIMIT ${len(params) + 1} OFFSET ${len(params) + 2}"
+        )
+        await self._ensure_pool()
+        async with self._pool.acquire() as conn:
+            total_count = await conn.fetchval(f"SELECT COUNT(*) FROM {self.table_name} WHERE {where_sql}", *params)
+            rows = await conn.fetch(page_sql, *params, page_size, (page - 1) * page_size)
+        return total_count, [
+            Document(id=r["id"], content=r["content"], metadata=self._parse_row_metadata(r)) for r in rows
+        ]
+
     async def fetch_document_chunks(self, document_id: str) -> list[Document]:
         """
         Fetch all chunks for a given logical document (document_id), ordered by chunk_index.
@@ -311,35 +387,13 @@ class PGVectorDB(HybridSearchMixin):
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
                 f"""
-                SELECT id, content, chunk_metadata, source_file, document_id, chunk_index
+                SELECT id, content, chunk_metadata, source_file, document_id, chunk_index, s3_key
                 FROM {self.table_name}
                 WHERE kb_id = $1 AND document_id = $2
                 ORDER BY chunk_index ASC
                 """,
                 self.kb_id,
                 document_id,
-            )
-        return [Document(id=r["id"], content=r["content"], metadata=self._parse_row_metadata(r)) for r in rows]
-
-    async def fetch_neighbor_chunks(self, doc_id: str, center_index: int, window: int) -> list[Document]:
-        """
-        Fetch a small window of neighboring chunks around a given chunk_index for a document.
-        """
-        await self._ensure_pool()
-        start = max(center_index - window, 0)
-        end = center_index + window
-        async with self._pool.acquire() as conn:
-            rows = await conn.fetch(
-                f"""
-                SELECT id, content, chunk_metadata, chunk_index
-                FROM {self.table_name}
-                WHERE kb_id = $1 AND document_id = $2 AND chunk_index BETWEEN $3 AND $4
-                ORDER BY chunk_index ASC
-                """,
-                self.kb_id,
-                doc_id,
-                start,
-                end,
             )
         return [Document(id=r["id"], content=r["content"], metadata=self._parse_row_metadata(r)) for r in rows]
 
@@ -364,7 +418,7 @@ class PGVectorDB(HybridSearchMixin):
             idx += 3
 
         sql = (
-            f"SELECT id, content, chunk_metadata, chunk_index, document_id "
+            f"SELECT id, content, chunk_metadata, source_file, chunk_index, document_id, s3_key "
             f"FROM {self.table_name} "
             f"WHERE kb_id = $1 AND ({' OR '.join(conditions)}) "
             f"ORDER BY document_id, chunk_index ASC"
@@ -413,7 +467,7 @@ class PGVectorDB(HybridSearchMixin):
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
                 f"""
-                SELECT id, content, chunk_metadata
+                SELECT id, content, chunk_metadata, s3_key
                 FROM {self.table_name}
                 WHERE kb_id = $1 AND id = ANY($2::text[])
                 """,
@@ -573,215 +627,213 @@ class PGVectorDB(HybridSearchMixin):
         self._dim_check_disabled = False
 
     # Incremental update methods for document-level operations
+    def _prepare_document_chunk_batch(self, batch: DocumentChunkBatch) -> _PreparedDocumentChunkBatch:
+        if not batch.chunks or not batch.embeddings:
+            raise ValueError("Document chunk batches must contain chunks and embeddings")
+        if len(batch.chunks) != len(batch.embeddings):
+            raise ValueError(f"Chunks ({len(batch.chunks)}) and embeddings ({len(batch.embeddings)}) count mismatch")
+        if not batch.document_id:
+            raise ValueError("document_id is required")
+        if not batch.source_file:
+            raise ValueError("source_file is required")
+        if not isinstance(batch.s3_key, str) or not batch.s3_key or batch.s3_key != batch.s3_key.strip():
+            raise ValueError("s3_key must be a non-empty, trimmed string")
+        if not self.kb_id:
+            raise ValueError("kb_id is required for document ingestion (got None)")
+        # Refuse fabricated or cross-KB keys at the write boundary so a caller
+        # cannot persist a source object outside this database's KB prefix.
+        validate_kb_source_object_key(batch.s3_key, kb_id=self.kb_id)
+
+        embedding_dim = len(batch.embeddings[0])
+        if any(len(embedding) != embedding_dim for embedding in batch.embeddings):
+            raise IndexingError(
+                message="Inconsistent embedding dimensions within a single ingestion batch",
+                document_count=len(batch.embeddings),
+                details={"first_dim": embedding_dim, "document_id": batch.document_id},
+            )
+
+        document_uuid = _document_uuid_for_source(
+            kb_id=self.kb_id,
+            source_file=batch.source_file,
+            document_id=batch.document_id,
+            chunks=batch.chunks,
+        )
+        records: list[tuple] = []
+        title_updates: list[tuple[str, str]] = []
+        additional_updates: dict[str, list[tuple[str, str]]] = {}
+
+        for index, (chunk, embedding) in enumerate(zip(batch.chunks, batch.embeddings, strict=True)):
+            md = chunk.metadata or {}
+            if hasattr(md, "model_dump"):
+                md = md.model_dump()
+            elif not isinstance(md, dict):
+                md = dict(md)
+            md["document_id"] = batch.document_id
+            md["chunk_index"] = index
+            chunk_source_file = md.get("source_file") or batch.source_file or batch.document_id
+            canonical_id = f"{self.kb_id}:{document_uuid}:{index}"
+            records.append(
+                (
+                    canonical_id,
+                    self.kb_id,
+                    batch.document_id,
+                    index,
+                    chunk.content,
+                    json.dumps(md),
+                    chunk_source_file,
+                    batch.s3_key,
+                    batch.file_hash,
+                    _vec_to_literal(embedding),
+                    embedding_dim,
+                )
+            )
+
+            if batch.title_embeddings is not None and index < len(batch.title_embeddings):
+                title_embedding = batch.title_embeddings[index]
+                if title_embedding is not None:
+                    title_updates.append((canonical_id, _vec_to_literal(title_embedding)))
+
+            if batch.additional_field_embeddings:
+                for field, embeddings in batch.additional_field_embeddings.items():
+                    if index >= len(embeddings) or embeddings[index] is None:
+                        continue
+                    additional_updates.setdefault(field, []).append((canonical_id, _vec_to_literal(embeddings[index])))
+
+        seen_ids: set[str] = set()
+        unique_records: list[tuple] = []
+        for record in records:
+            if record[0] in seen_ids:
+                continue
+            seen_ids.add(record[0])
+            unique_records.append(record)
+        if len(records) != len(unique_records):
+            logger.info(f"Deduplicated {len(records) - len(unique_records)} duplicate chunks")
+
+        return _PreparedDocumentChunkBatch(
+            document_id=batch.document_id,
+            records=unique_records,
+            title_updates=title_updates,
+            additional_updates=additional_updates,
+            embedding_dim=embedding_dim,
+        )
+
+    async def _insert_prepared_document_chunk_batch(
+        self,
+        conn: Any,
+        batch: _PreparedDocumentChunkBatch,
+        existing_created_at: dict[str, Any],
+    ) -> None:
+        records_with_timestamp = [(*record, existing_created_at.get(record[0])) for record in batch.records]
+        await conn.executemany(
+            f"""
+            INSERT INTO {self.table_name}
+            (id, kb_id, document_id, chunk_index, content, chunk_metadata,
+             source_file, s3_key, file_hash, embedding, embedding_dim, created_at)
+            VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10::vector, $11,
+                    COALESCE($12, NOW()))
+            """,
+            records_with_timestamp,
+        )
+
+        if batch.title_updates:
+            title_column = (
+                "title_embedding"
+                if "title" in self.additional_vector_fields
+                else ("section_title_embedding" if "section_title" in self.additional_vector_fields else None)
+            )
+            if title_column:
+                await conn.executemany(
+                    f"UPDATE {self.table_name} SET {title_column} = $2::vector WHERE id = $1;",
+                    batch.title_updates,
+                )
+
+        for field, updates in batch.additional_updates.items():
+            if field not in self.additional_vector_fields or not updates:
+                continue
+            await conn.executemany(
+                f"UPDATE {self.table_name} SET {field}_embedding = $2::vector WHERE id = $1;",
+                updates,
+            )
+
+    async def _write_document_chunk_batches(
+        self,
+        batches: list[_PreparedDocumentChunkBatch],
+        *,
+        replace_all: bool,
+    ) -> int:
+        if not self.kb_id:
+            raise ValueError("kb_id is required for document ingestion (got None)")
+        await self._bootstrap()
+
+        async with self._pool.acquire() as conn, conn.transaction():
+            existing_created_at: dict[str, Any] = {}
+            deleted_count = 0
+            if replace_all:
+                existing_rows = await conn.fetch(
+                    f"SELECT id, created_at FROM {self.table_name} WHERE kb_id = $1",
+                    self.kb_id,
+                )
+                existing_created_at = {row["id"]: row["created_at"] for row in existing_rows}
+                delete_result = await conn.execute(f"DELETE FROM {self.table_name} WHERE kb_id = $1", self.kb_id)
+                deleted_count = _parse_command_tag_count(delete_result, "DELETE")
+
+            for batch in batches:
+                if not replace_all:
+                    existing_rows = await conn.fetch(
+                        f"SELECT id, created_at FROM {self.table_name} WHERE kb_id = $1 AND document_id = $2",
+                        self.kb_id,
+                        batch.document_id,
+                    )
+                    existing_created_at = {row["id"]: row["created_at"] for row in existing_rows}
+                    await conn.execute(
+                        f"DELETE FROM {self.table_name} WHERE kb_id = $1 AND document_id = $2",
+                        self.kb_id,
+                        batch.document_id,
+                    )
+                await self._insert_prepared_document_chunk_batch(conn, batch, existing_created_at)
+
+        return deleted_count
+
     async def add_document_chunks(
         self,
         document_id: str,
         chunks: list[Document],
         embeddings: list[list[float]],
         file_hash: str,
-        s3_key: str | None = None,
-        source_file: str | None = None,
+        s3_key: str,
+        source_file: str,
         title_embeddings: list[list[float] | None] | None = None,
         additional_field_embeddings: dict[str, list[list[float] | None]] | None = None,
     ) -> None:
-        """
-        Add chunks for a specific document with file tracking.
-
-        Args:
-            document_id: Unique identifier for the source document
-            chunks: List of Document objects (chunks)
-            embeddings: Embeddings for each chunk
-            file_hash: SHA256 hash of source file
-            s3_key: S3 key where file is stored
-            source_file: Original filename
-            title_embeddings: Optional title/section title embeddings aligned with chunks
-            additional_field_embeddings: Optional per-field embeddings aligned with chunks
-        """
+        """Add or replace one document's chunks in a single transaction."""
         if not chunks or not embeddings:
             return
-
-        if len(chunks) != len(embeddings):
-            raise ValueError(f"Chunks ({len(chunks)}) and embeddings ({len(embeddings)}) count mismatch")
-
-        # Validate required parameters before any DB work.
-        if not document_id:
-            raise ValueError("document_id is required")
-        if not source_file:
-            raise ValueError("source_file is required")
-        # Without ``kb_id`` the snapshot SELECT + DELETE below both evaluate
-        # ``WHERE kb_id = NULL`` → no rows matched, silently no-op. Callers
-        # that reach here with ``kb_id=None`` are misusing the instance
-        # (they've constructed an admin-scoped DB and called a per-KB
-        # ingestion method); fail loudly instead of quietly leaving stale
-        # rows in place.
-        if not self.kb_id:
-            raise ValueError("kb_id is required for add_document_chunks (got None)")
-
-        # Every embedding for this batch must be the same length — pgvector
-        # will reject a mixed-dim batch, and a divergent row would silently
-        # break search. Fail early with a clear message.
-        embedding_dim = len(embeddings[0])
-        if any(len(emb) != embedding_dim for emb in embeddings):
-            raise IndexingError(
-                message="Inconsistent embedding dimensions within a single ingestion batch",
-                document_count=len(embeddings),
-                details={"first_dim": embedding_dim, "document_id": document_id},
+        batch = self._prepare_document_chunk_batch(
+            DocumentChunkBatch(
+                document_id=document_id,
+                chunks=chunks,
+                embeddings=embeddings,
+                file_hash=file_hash,
+                source_file=source_file,
+                s3_key=s3_key,
+                title_embeddings=title_embeddings,
+                additional_field_embeddings=additional_field_embeddings,
             )
-
-        await self._bootstrap()
-
-        document_uuid = _document_uuid_for_source(
-            kb_id=self.kb_id,
-            source_file=source_file,
-            document_id=document_id,
-            chunks=chunks,
         )
-        kb_id = self.kb_id  # Store for use in update loops
-
-        normalized_document_id = document_id
-        normalized_source_file = source_file
-
-        records = []
-        for i, (chunk, emb) in enumerate(zip(chunks, embeddings, strict=False)):
-            # Ensure chunk has document_id and chunk_index in metadata
-            md = chunk.metadata or {}
-            if hasattr(md, "model_dump"):
-                md = md.model_dump()
-            elif not isinstance(md, dict):
-                md = dict(md)
-
-            # Add tracking metadata
-            md["document_id"] = normalized_document_id or document_id
-            md["chunk_index"] = i
-
-            # Extract source_file from metadata (chunking process sets this correctly)
-            chunk_source_file = md.get("source_file") or normalized_source_file or normalized_document_id or document_id
-
-            emb_vec = _vec_to_literal(emb)
-            # Canonical chunk ID: {kb_id}:{document_uuid}:{chunk_index}
-            canonical_id = f"{self.kb_id}:{document_uuid}:{i}"
-
-            records.append(
-                (
-                    canonical_id,
-                    self.kb_id,
-                    normalized_document_id or document_id,
-                    i,  # chunk_index
-                    chunk.content,
-                    json.dumps(md),
-                    chunk_source_file,  # Use source_file from metadata, not parameter
-                    s3_key,
-                    file_hash,
-                    emb_vec,
-                    embedding_dim,
-                )
-            )
-
-        # Deduplicate records by ID
-        seen_ids = set()
-        unique_records = []
-        for record in records:
-            canonical_id = record[0]  # First element is the ID
-            if canonical_id not in seen_ids:
-                unique_records.append(record)
-                seen_ids.add(canonical_id)
-
-        if len(records) != len(unique_records):
-            logger.info(f"Deduplicated {len(records) - len(unique_records)} duplicate chunks")
-
-        # DELETE + INSERT + per-field UPDATEs all share one transaction so
-        # re-ingesting can't leave stale rows, and so a mid-ingest failure
-        # can't commit new chunks without their title/field embeddings.
-        # The per-field UPDATEs must run inside the same transaction as the
-        # INSERT — a dropped connection after the INSERT commits would
-        # otherwise leave chunks without their title/field embeddings.
-        async with self._pool.acquire() as conn, conn.transaction():
-            # Snapshot existing chunks' ``created_at`` by canonical id so the
-            # DELETE-then-INSERT round-trip preserves the original timestamp
-            # on chunks that survive re-ingest (same kb + document + chunk
-            # index). Preserving ``created_at`` keeps ``apply_freshness_boost``
-            # ranking and ``get_document_info`` first-seen dates correct
-            # across re-ingests.
-            existing_created_at: dict[str, Any] = {}
-            existing_rows = await conn.fetch(
-                f"SELECT id, created_at FROM {self.table_name} WHERE kb_id = $1 AND document_id = $2",
-                self.kb_id,
-                normalized_document_id or document_id,
-            )
-            for row in existing_rows:
-                existing_created_at[row["id"]] = row["created_at"]
-
-            await conn.execute(
-                f"DELETE FROM {self.table_name} WHERE kb_id = $1 AND document_id = $2",
-                self.kb_id,
-                normalized_document_id or document_id,
-            )
-            # Tack the preserved ``created_at`` (or None → DEFAULT NOW()) onto
-            # each record so INSERT can pass it through COALESCE.
-            records_with_timestamp = [(*record, existing_created_at.get(record[0])) for record in unique_records]
-            await conn.executemany(
-                f"""
-                INSERT INTO {self.table_name}
-                (id, kb_id, document_id, chunk_index, content, chunk_metadata,
-                 source_file, s3_key, file_hash, embedding, embedding_dim, created_at)
-                VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10::vector, $11,
-                        COALESCE($12, NOW()))
-                """,
-                records_with_timestamp,
-            )
-
-            # Update optional title embedding column if present/configured
-            if title_embeddings is not None and any(
-                f in self.additional_vector_fields for f in ["title", "section_title"]
-            ):
-                col = (
-                    "title_embedding"
-                    if "title" in self.additional_vector_fields
-                    else ("section_title_embedding" if "section_title" in self.additional_vector_fields else None)
-                )
-                if col:
-                    updates = []
-                    for i, (_chunk, emb) in enumerate(zip(chunks, title_embeddings, strict=False)):
-                        if emb is None:
-                            continue
-                        canonical_id = f"{kb_id}:{document_uuid}:{i}"
-                        updates.append((canonical_id, _vec_to_literal(emb)))
-                    if updates:
-                        await conn.executemany(
-                            f"UPDATE {self.table_name} SET {col} = $2::vector WHERE id = $1;",
-                            updates,
-                        )
-
-            # Update generic additional field embeddings
-            if additional_field_embeddings:
-                for field, embs in additional_field_embeddings.items():
-                    if field not in self.additional_vector_fields:
-                        continue
-                    col = f"{field}_embedding"
-                    updates = []
-                    for i, (_chunk, emb) in enumerate(zip(chunks, embs, strict=False)):
-                        if emb is None:
-                            continue
-                        canonical_id = f"{kb_id}:{document_uuid}:{i}"
-                        updates.append((canonical_id, _vec_to_literal(emb)))
-                    if updates:
-                        await conn.executemany(
-                            f"UPDATE {self.table_name} SET {col} = $2::vector WHERE id = $1;",
-                            updates,
-                        )
-
-        # Update the cached dim to match what we just wrote. If a KB swaps
-        # its embedding model between re-ingests, the DB holds the new dim
-        # per-row but ``_check_query_dim`` would otherwise keep consulting
-        # the stale value from the first search and reject legitimate
-        # queries with a spurious mismatch error. Refreshing here keeps
-        # the cache coherent with the authoritative dim in the rows.
-        # ``_bootstrap`` above just landed the ``embedding_dim`` column, so
-        # clear any sticky pre-migration skip flag set by a prior search.
-        self._cached_kb_dim = embedding_dim
+        await self._write_document_chunk_batches([batch], replace_all=False)
+        self._cached_kb_dim = batch.embedding_dim
         self._dim_check_disabled = False
-
         logger.info(f"Added {len(chunks)} chunks for document '{document_id}' to KB '{self.kb_id}'")
+
+    async def replace_all_document_chunks(self, batches: list[DocumentChunkBatch]) -> int:
+        """Atomically replace every chunk in this KB with a rebuilt index."""
+        if not batches:
+            raise ValueError("At least one document batch is required for an atomic rebuild")
+        prepared_batches = [self._prepare_document_chunk_batch(batch) for batch in batches]
+        deleted_count = await self._write_document_chunk_batches(prepared_batches, replace_all=True)
+        self._cached_kb_dim = prepared_batches[0].embedding_dim
+        self._dim_check_disabled = False
+        return deleted_count
 
     async def delete_document_chunks(self, document_id: str) -> int:
         """
@@ -1030,7 +1082,12 @@ class PGVectorDB(HybridSearchMixin):
         ef_search: int = _HNSW_EF_SEARCH,
     ) -> list[tuple[Document, float]]:
         """
-        Return up to ``top_k`` candidates by blended cosine similarity.
+        Return the blended-cosine candidate pool for ``top_k`` requested results.
+
+        The returned list holds up to ``max(top_k * _SEMANTIC_OVERFETCH,
+        _SEMANTIC_CANDIDATE_FLOOR)`` rows — the caller (``hybrid_search``)
+        applies the threshold gate to this pool and cuts to ``top_k``
+        afterwards, so post-threshold survivors can still fill ``top_k``.
 
         Score contract — one canonical relevance score, no intermediate gating:
 
@@ -1157,7 +1214,7 @@ class PGVectorDB(HybridSearchMixin):
         # ef_search is itself bounded by _HNSW_EF_SEARCH_MAX, so the per-probe
         # ``LIMIT`` is clamped to that same ceiling — asking for more candidates
         # than the graph traversal can surface would silently truncate.
-        cand = top_k * _SEMANTIC_OVERFETCH
+        cand = max(top_k * _SEMANTIC_OVERFETCH, _SEMANTIC_CANDIDATE_FLOOR)
         effective_ef = min(max(int(ef_search), cand), _HNSW_EF_SEARCH_MAX)
         cand = min(cand, effective_ef)
         bind_params.append(cand)
@@ -1179,15 +1236,16 @@ class PGVectorDB(HybridSearchMixin):
             )
         cand_union = " UNION ".join(union_branches)
 
-        bind_params.append(top_k)
-        outer_limit_ph = f"${len(bind_params)}"
+        # The outer LIMIT reuses ``cand``: the whole candidate pool is
+        # returned — the caller's threshold gate + final top_k cut run on it
+        # (see method docstring).
         blended_expr = " + ".join(blend_terms)
         sql_final = (
-            f"SELECT t.id, t.content, t.chunk_metadata, t.document_id, t.chunk_index, t.source_file, "
+            f"SELECT t.id, t.content, t.chunk_metadata, t.document_id, t.chunk_index, t.source_file, t.s3_key, "
             f"({blended_expr}) AS similarity "
             f"FROM {self.table_name} AS t "
             f"WHERE t.id = ANY(ARRAY(SELECT id FROM ({cand_union}) AS cand)) "
-            f"ORDER BY similarity DESC NULLS LAST, t.id ASC LIMIT {outer_limit_ph}"
+            f"ORDER BY similarity DESC NULLS LAST, t.id ASC LIMIT {cand_ph}"
         )
 
         results: list[tuple[Document, float]] = []
@@ -1272,13 +1330,15 @@ class PGVectorDB(HybridSearchMixin):
 
         where_clause = " AND ".join(where_parts)
 
-        # Use ts_rank_cd (cover density) for better scoring of chunked documents.
-        # Flag 32 enables length normalization so scores are comparable across chunks.
+        # Use ts_rank_cd (cover density) for lexical ordering of admitted rows.
+        # Flag 32 applies rank / (rank + 1), bounding the direct PostgreSQL rank
+        # without changing its order. The FTS predicate is the admission boundary;
+        # this rank is not compared with cosine similarity or used as a cutoff.
         # websearch_to_tsquery keeps AND semantics between terms (and supports
         # quoted phrases / OR / negation) instead of forcing every term to OR,
         # which floods RRF with single-term-only matches.
         sql = f"""
-            SELECT id, content, chunk_metadata, document_id, chunk_index, source_file,
+            SELECT id, content, chunk_metadata, document_id, chunk_index, source_file, s3_key,
                    ts_rank_cd(
                        content_tsvector,
                        websearch_to_tsquery('english', $1),
@@ -1297,58 +1357,25 @@ class PGVectorDB(HybridSearchMixin):
             try:
                 rows = await conn.fetch(sql, *params)
 
-                raw_results: list[tuple[Document, float]] = []
                 for row in rows:
                     rank = float(row["rank"]) if row["rank"] is not None else 0.0
                     md = self._parse_row_metadata(
                         row,
-                        extra={"source": "keyword", "search_source": "keyword", "ts_rank_score": rank},
+                        extra={
+                            "source": "keyword",
+                            "search_source": "keyword",
+                            "ts_rank_score": rank,
+                            "fts_rank": rank,
+                        },
                     )
                     doc = Document(id=row["id"], content=row["content"], metadata=md)
-                    raw_results.append((doc, rank))
-
-                # Apply min-max normalization across the result set
-                results = self._normalize_ts_rank_scores(raw_results)
-
-                for doc, norm_score in results:
-                    doc.metadata["bm25_normalized_score"] = norm_score
+                    results.append((doc, rank))
 
             except Exception as e:
                 logger.error(f"PostgreSQL FTS keyword search failed: {e}", exc_info=True)
                 raise
 
         return results
-
-    @staticmethod
-    def _normalize_ts_rank_scores(results: list[tuple[Document, float]]) -> list[tuple[Document, float]]:
-        """
-        Min-max normalize ts_rank_cd scores into [0.0, 1.0].
-
-        The weakest match in a result set normalizes toward a tiny epsilon so that fusion
-        and reranking discount marginal keyword hits instead of treating every
-        row that cleared the FTS predicate as comparably relevant. The raw
-        ts_rank score is preserved separately in ``ts_rank_score`` metadata for
-        cross-KB comparison, so collapsing the old 0.1 floor here does not lose
-        signal while still avoiding "0 means no match" downstream ambiguity.
-
-        Args:
-            results: List of (document, raw_score) tuples
-
-        Returns:
-            List of (document, normalized_score) tuples with scores in [0.0, 1.0]
-        """
-        if not results:
-            return results
-
-        scores = [s for _, s in results]
-        min_score = min(scores)
-        max_score = max(scores)
-        score_range = max_score - min_score
-
-        if score_range <= 0.0:
-            return [(doc, 1.0 if max_score > 0 else 0.0) for doc, _ in results]
-
-        return [(doc, max((s - min_score) / score_range, 1e-9) if s > 0 else 0.0) for doc, s in results]
 
     async def document_count(self) -> int:
         """Return number of documents for current kb_id."""
@@ -1366,6 +1393,18 @@ class PGVectorDB(HybridSearchMixin):
             except Exception as e:  # noqa: BLE001 — diagnostic; return 0 on DB failure
                 logger.warning(f"PG document_count failed: {e}")
                 return 0
+
+    async def distinct_source_files(self) -> set[str]:
+        """Return distinct ``source_file`` identities indexed for this KB."""
+        if not self.kb_id:
+            return set()
+        await self._ensure_pool()
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                f"SELECT DISTINCT source_file FROM {self.table_name} WHERE kb_id = $1",
+                self.kb_id,
+            )
+        return {row["source_file"] for row in rows if row["source_file"]}
 
     async def cache_fingerprints(self) -> set[str]:
         """Return distinct KB cache fingerprints stored on indexed chunks."""
@@ -1423,24 +1462,22 @@ class PGVectorDB(HybridSearchMixin):
         this function to silent-return-None semantics, which would hide
         connectivity issues from the existing 500 path.
         """
+        # An unscoped ``WHERE id = $1`` would let a same-tenant caller read
+        # chunks from any KB sharing the table. KB-backed instances always
+        # carry a kb_id (``KnowledgeBase._create_vector_db``); an unscoped
+        # instance calling this is a caller bug, not a lookup miss.
+        if not self.kb_id:
+            raise RuntimeError("fetch_document_by_id requires a KB-scoped PGVectorDB; kb_id is not set")
         await self._ensure_pool()
         async with self._pool.acquire() as conn:
             try:
-                if self.kb_id:
-                    row = await conn.fetchrow(
-                        f"SELECT id, content, chunk_metadata, source_file, "
-                        f"document_id, chunk_index "
-                        f"FROM {self.table_name} WHERE id = $1 AND kb_id = $2",
-                        doc_id,
-                        self.kb_id,
-                    )
-                else:
-                    row = await conn.fetchrow(
-                        f"SELECT id, content, chunk_metadata, source_file, "
-                        f"document_id, chunk_index "
-                        f"FROM {self.table_name} WHERE id = $1",
-                        doc_id,
-                    )
+                row = await conn.fetchrow(
+                    f"SELECT id, content, chunk_metadata, source_file, "
+                    f"document_id, chunk_index, s3_key "
+                    f"FROM {self.table_name} WHERE id = $1 AND kb_id = $2",
+                    doc_id,
+                    self.kb_id,
+                )
                 if not row:
                     return None
                 md = self._parse_row_metadata(row)
@@ -1534,7 +1571,6 @@ class PGVectorDB(HybridSearchMixin):
         threshold: float,
         query: str,
         search_type: Literal["semantic", "keyword", "hybrid"] = "hybrid",
-        context_window: int = 0,
         metadata_filters: dict | None = None,
         alpha: float | None = None,
         rrf_k: int | None = None,
@@ -1552,7 +1588,6 @@ class PGVectorDB(HybridSearchMixin):
             top_k=top_k,
             threshold=threshold,
             search_type=search_type,
-            context_window=context_window,
             metadata_filters=metadata_filters,
             alpha=alpha,
             rrf_k=rrf_k,
@@ -1670,17 +1705,22 @@ class PGVectorDB(HybridSearchMixin):
 
         def compile_node(node: Any) -> str:
             if not isinstance(node, dict):
-                return ""
+                return "FALSE"
+            # Top-level {} is handled as no filter above; nested {} is the
+            # true identity needed by logical composition and $not.
+            if not node:
+                return "TRUE"
+
+            local_clauses: list[str] = []
             if "$and" in node:
-                parts = [p for p in (compile_node(n) for n in node["$and"]) if p]
-                return "(" + " AND ".join(parts) + ")" if parts else ""
+                parts = [compile_node(child) for child in node["$and"]]
+                local_clauses.append("(" + " AND ".join(parts) + ")" if parts else "TRUE")
             if "$or" in node:
-                parts = [p for p in (compile_node(n) for n in node["$or"]) if p]
-                return "(" + " OR ".join(parts) + ")" if parts else ""
+                parts = [compile_node(child) for child in node["$or"]]
+                local_clauses.append("(" + " OR ".join(parts) + ")" if parts else "FALSE")
             if "$not" in node:
                 inner = compile_node(node["$not"])
-                return f"NOT ({inner})" if inner else ""
-            local_clauses: list[str] = []
+                local_clauses.append(f"NOT ({inner})")
             for field, value in node.items():
                 if field in self._LOGICAL_OPS:
                     continue

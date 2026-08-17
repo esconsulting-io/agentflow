@@ -18,7 +18,6 @@ These tests pin:
   * ``HistoryBudgetExceeded`` from that single pass emits a user-facing
     error event AND re-raises,
   * sub-agent vs main-agent checkpoint scoping is preserved,
-  * the second pass / ``_compact_history_now`` are gone from ``Agent``.
 """
 
 import asyncio
@@ -30,7 +29,6 @@ from typing import Any
 import pytest
 
 from framework.agents._models import LLMCallOverrides
-from framework.agents.agent import Agent
 from framework.agents.conversation_memory import (
     ConversationMemoryManager,
     HistoryBudgetExceeded,
@@ -130,9 +128,15 @@ class _ConfigThatFailsOnThresholdAccess:
 
 
 class _EchoTool:
+    # ``auth`` / ``supports_async`` / ``has_execution_timeout_override`` are not
+    # decoration: without them the executor raises before the tool runs, and
+    # every test here passed against the *failure* path — history management
+    # runs either way, so the assertions never noticed.
     id = "tool_echo"
     name = "echo"
     role = ExecutionType.TOOL
+    auth = None
+    supports_async = False
 
     def get_display_metadata(self):
         return {}
@@ -156,6 +160,9 @@ class _EchoToolManager:
         return name
 
     def has_approval_override(self, _name: str) -> bool:
+        return False
+
+    def has_execution_timeout_override(self, _name: str) -> bool:
         return False
 
 
@@ -212,6 +219,8 @@ async def _drain_executor(
     events: list[Event] = []
     async for ev in executor.execute(tool_calls=[_tool_call()], context=context, params=LLMCallOverrides(model=model)):
         events.append(ev)
+    errors = [ev for ev in events if ev.type == EventType.ERROR]
+    assert not errors, f"the tool failed, so these assertions cover the error path: {[e.content for e in errors]}"
     return events
 
 
@@ -435,34 +444,3 @@ def test_compaction_threshold_field_explicit_override():
     """Explicit ``compaction_threshold_pct`` argument overrides the
     env-driven class default."""
     assert MemoryConfig(compaction_threshold_pct=75.0).compaction_threshold_pct == 75.0
-
-
-def test_redundant_second_pass_removed_from_agent():
-    """The redundant second history-management pass and the
-    ``_compact_history_now`` helper are gone from ``Agent``.
-
-    Source inspection: the unified pass lives in ``ToolExecutor``; nothing
-    in ``Agent`` should re-enter ``manage_conversation_history`` with a
-    forced refresh after the executor returns.
-    """
-    assert not hasattr(Agent, "_compact_history_now")
-    dispatch_src = inspect.getsource(Agent._dispatch_tool_calls)
-    assert "_compact_history_now" not in dispatch_src
-    assert "force_refresh_summary" not in dispatch_src
-    # The old 85% force-final-turn escape hatch must also stay gone.
-    agent_src = inspect.getsource(Agent)
-    assert "usage_pct > 85" not in agent_src
-
-
-def test_single_history_management_pass_in_tool_executor():
-    """The unified pass threads the threshold signal into ToolExecutor's
-    single ``manage_conversation_history`` call (source inspection)."""
-    src = inspect.getsource(ToolExecutor.execute)
-    # Exactly one manage_conversation_history call in the executor path.
-    assert src.count("manage_conversation_history(") == 1
-    assert "context_usage_threshold" in src
-    expected_call_arg = "allow_background_cold_start=proactive_compaction"
-    assert expected_call_arg in src
-    assert "on_background_summarization_scheduled=" in src
-    assert "_mark_background_compaction_scheduled if proactive_compaction else None" in src
-    assert "Proactive compaction did not schedule a background summary" in src

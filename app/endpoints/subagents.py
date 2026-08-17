@@ -3,35 +3,79 @@
 Sub-Agent Management Endpoints
 
 Provides CRUD operations for dynamic sub-agents.
-System sub-agents (code-based) are read-only.
+System sub-agent configuration is code-managed; tenant-owned parent and
+resource assignments remain editable.
 """
 
 import asyncio
 from datetime import datetime
-from typing import Annotated, Any, cast
+from typing import Annotated, Any, Self, cast
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
-from pydantic import BaseModel, Field, StrictBool, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationInfo, field_validator, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
-from app.endpoints.principal_guards import require_tenant_admin_principal
+from app.endpoints.principal_guards import is_tenant_admin_principal, require_tenant_admin_principal
 from app.endpoints.shared import (
+    PromptBlockCreateMutation,
     ResourceAvailabilityUpdate,
     config_to_dict,
     get_agent_by_id,
     get_agent_registry,
+    invalidate_runtime_caches_after_commit,
     require_sub_agent,
+    validate_resource_uuid_ids,
 )
-from app.middleware.auth0_middleware import Auth0User, get_current_principal
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from config.settings import (
+    DEFAULT_MAX_REFLECTION_ATTEMPTS,
+)
+from framework.agent_request_options import (
+    AGENT_REQUEST_ID_LIST_MAX_ITEMS,
+    AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
+    validate_exact_non_empty_string,
+    validate_optional_id_list,
+)
+from framework.agents.agent_factory import AgentFactory
 from framework.agents.display_name import resolve_agent_display_name
+from framework.agents.identity import is_main_agent
 from framework.database.connection import get_database
-from framework.llm.model_registry import normalize_llm_config
+from framework.llm.model_registry import (
+    JsonSchemaModelId,
+    build_llm_config,
+    validate_llm_config_update,
+)
 from framework.logging.enhanced_logger import get_logger
-from framework.models.agent_models import AgentConfig
+from framework.models.agent_models import (
+    AGENT_TOOL_COUNT_DESCRIPTION,
+    AgentConfig,
+    ReflectionAttemptCount,
+    ReflectionCriteria,
+)
 from framework.models.enums import ExecutionType
+from framework.models.memory_policy import MemoryPolicy
+from framework.models.prompt_chips import (
+    DEFAULT_PROMPT_CHIPS,
+    PROMPT_CHIP_MAX_ITEMS,
+    PromptChip,
+    PromptChipSource,
+    effective_prompt_chips,
+    prompt_chip_source,
+)
 from framework.personalization import DEFAULT_SUB_AGENT_VERBOSITY, validate_style, validate_verbosity, validate_voice
+from framework.prompts.configuration import validate_prompt_block_ids
 from framework.registry import tool_registry
-from framework.services.subagent_service import SubAgentService
+from framework.services.agent_tool_assignment_service import (
+    ActiveAgentToolAssignments,
+    get_active_agent_tool_assignments,
+    require_active_agent_tool_assignments,
+)
+from framework.services.subagent_service import (
+    InvalidPromptCompositionError,
+    InvalidToolAssignmentsError,
+    SubAgentService,
+)
 from framework.services.tenant_config_service import (
     get_agent_display_name_override,
     get_agent_display_name_overrides,
@@ -63,25 +107,14 @@ def _agent_timestamp(value: datetime | None, field_name: str) -> str:
     return value.isoformat()
 
 
-async def _invalidate_agent_caches_after_committed_mutation(operation: str, *agent_ids: str) -> None:
-    registry = get_agent_registry()
-    for agent_id in dict.fromkeys(agent_ids):
-        try:
-            await registry.invalidate_cache(agent_id)
-        except Exception as exc:  # noqa: BLE001 - committed mutations should still return success.
-            logger.warning(f"Failed to invalidate agent cache for '{agent_id}' after {operation}: {exc}")
-
-
-def _tool_assignments_from_metadata(metadata: dict[str, Any], subagent_id: str) -> list[str]:
-    raw_assignments = metadata.get("tool_assignments", [])
-    if raw_assignments is None:
-        return []
-    if not isinstance(raw_assignments, list):
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"agents.metadata.tool_assignments for sub-agent '{subagent_id}' must be a list",
-        )
-    return list(raw_assignments)
+async def _invalidate_subagent_runtime_caches(*agent_ids: str) -> None:
+    await invalidate_runtime_caches_after_commit(
+        *agent_ids,
+        tools=True,
+        operation="sub-agent mutation",
+        tool_state=tool_registry,
+        registry_factory=get_agent_registry,
+    )
 
 
 def _require_approval_from_metadata(agent: AgentConfig) -> bool:
@@ -95,48 +128,155 @@ def _require_approval_from_metadata(agent: AgentConfig) -> bool:
     return value
 
 
-async def _set_subagent_tool_assignment_metadata(db, subagent_id: str, tool_name: str, *, assigned: bool) -> None:
-    sub_agent_config = await db.get_agent(subagent_id)
-    if sub_agent_config is None:
-        return
-
-    metadata = dict(sub_agent_config.metadata or {})
-    current_assignments = _tool_assignments_from_metadata(metadata, subagent_id)
-    if assigned:
-        if tool_name in current_assignments:
-            return
-        updated_assignments = [*current_assignments, tool_name]
-    else:
-        if tool_name not in current_assignments:
-            return
-        updated_assignments = [name for name in current_assignments if name != tool_name]
-
-    metadata["tool_assignments"] = updated_assignments
-    updated = await db.update_agent(subagent_id, {"metadata": metadata, "tool_count": len(updated_assignments)})
-    if not updated:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Sub-agent '{subagent_id}' not found")
+def _validate_assignment_list(
+    value: list[str] | None,
+    field_name: str,
+    *,
+    max_items: int = AGENT_REQUEST_ID_LIST_MAX_ITEMS,
+) -> list[str] | None:
+    if value is None:
+        raise ValueError(f"'{field_name}' cannot be null; omit it or send a list")
+    validated = validate_optional_id_list(value, field_name, max_items=max_items)
+    if validated is not None and len(validated) != len(set(validated)):
+        raise ValueError(f"'{field_name}' cannot contain duplicate values")
+    return validated
 
 
-class SubAgentCreateRequest(BaseModel):
+class _SubAgentAssignments(BaseModel):
+    """Exact assignment contract shared by create and update."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tool_ids: list[str] | SkipJsonSchema[None] = Field(..., description="Exact tool catalog IDs to assign")
+    kb_ids: list[str] | SkipJsonSchema[None] = Field(..., description="Exact knowledge base IDs to assign")
+    skill_ids: list[str] | SkipJsonSchema[None] = Field(..., description="List of skill IDs to assign")
+    artifact_ids: list[str] | SkipJsonSchema[None] = Field(..., description="List of artifact type IDs to assign")
+    parent_ids: list[str] | SkipJsonSchema[None] = Field(default=None, description="Exact active parent agent IDs")
+    tool_approval_overrides: dict[str, StrictBool] | SkipJsonSchema[None] = Field(
+        default=None,
+        description="Per-assignment approval overrides keyed by tool ID",
+    )
+
+    @model_validator(mode="after")
+    def reject_null_assignments(self) -> Self:
+        invalid_fields = sorted(
+            field_name
+            for field_name in self.model_fields_set
+            if field_name in _SubAgentAssignments.model_fields and getattr(self, field_name) is None
+        )
+        if invalid_fields:
+            raise ValueError(
+                f"Assignment fields cannot be null; omit them or send a value: {', '.join(invalid_fields)}"
+            )
+        return self
+
+    @field_validator("tool_ids")
+    @classmethod
+    def validate_tool_ids(cls, value: list[str] | None, info: ValidationInfo) -> list[str] | None:
+        return validate_resource_uuid_ids(
+            value,
+            info.field_name,
+            max_items=AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
+        )
+
+    @field_validator("kb_ids", "skill_ids", "artifact_ids")
+    @classmethod
+    def validate_resource_assignments(cls, value: list[str] | None, info: ValidationInfo) -> list[str] | None:
+        return validate_resource_uuid_ids(value, info.field_name)
+
+    @field_validator("parent_ids")
+    @classmethod
+    def validate_parent_ids(cls, value: list[str] | None, info: ValidationInfo) -> list[str] | None:
+        validated = _validate_assignment_list(value, info.field_name)
+        if not validated:
+            raise ValueError("'parent_ids' must contain at least one parent agent ID")
+        return validated
+
+
+class SubAgentCreateRequest(_SubAgentAssignments):
     """Request model for creating a sub-agent."""
 
     name: str = Field(..., min_length=1, max_length=255, description="Sub-agent name")
+    label: str | None = Field(default=None, max_length=255, description="Optional display label")
     description: str = Field(..., min_length=1, description="Sub-agent description")
-    system_prompt: str | None = Field(None, description="Custom system prompt")
     llm_config: dict[str, Any] | None = Field(default=None, description="LLM configuration")
-    icon: str | None = Field(default="users", description="UI icon name")
+    memory_policy: MemoryPolicy = Field(default_factory=MemoryPolicy)
+    icon: str | None = Field(default="group", description="UI icon name")
     icon_type: str | None = Field(default="heroicon", description="Icon type (heroicon, custom, provider, emoji, url)")
     icon_color: str | None = Field(default=None, description="Icon color (e.g., blue, red, green)")
     animation_type: str | None = Field(default=None, description="Icon animation type")
-    enable_planning: bool = Field(default=False, description="Enable planning capability")
-    enable_reflection: bool = Field(default=False, description="Enable reflection capability")
+    enable_reflection: StrictBool = Field(default=False, description="Enable reflection capability")
+    max_reflection_attempts: ReflectionAttemptCount = DEFAULT_MAX_REFLECTION_ATTEMPTS
+    # Omitted/null stores null (inherit the tenant/global judge); a concrete id
+    # pins this agent's judge (validated schema-capable).
+    reflection_model: JsonSchemaModelId | None = None
+    reflection_criteria: ReflectionCriteria | None = Field(
+        default=None,
+        description="Optional per-agent addendum appended to the reflection judge rubric.",
+    )
     require_approval: StrictBool = Field(default=False, description="Require approval before dispatch")
     voice: str = Field(default="default", description="Default response voice")
     style: str = Field(default="default", description="Default response structure")
     verbosity: str = Field(default=DEFAULT_SUB_AGENT_VERBOSITY, description="Default response length/detail")
-    custom_instructions: str | None = Field(None, description="Custom instructions")
-    tool_assignments: list[str] | None = Field(default=None, description="List of tool names to assign")
-    knowledge_bases: list[str] | None = Field(default=None, description="List of KB IDs for retrieval")
+    guardrail_ids: list[str] = Field(
+        ...,
+        description="Exact guardrail slugs to assign at create; send an empty list to assign none.",
+    )
+    block_ids: list[str] | None = Field(
+        default=None,
+        description=(
+            "Optional customized prompt-block composition (ordered selection) applied atomically at create. "
+            "Omit to snapshot the current tenant defaults."
+        ),
+    )
+    block_mutations: list[PromptBlockCreateMutation] | None = Field(
+        default=None,
+        description=(
+            "Optional new agent-owned prompt blocks created in the same transaction. "
+            "Only 'create' mutations are valid at create time; requires block_ids."
+        ),
+    )
+    prompt_chips: list[PromptChip] | None = Field(default=None, max_length=PROMPT_CHIP_MAX_ITEMS)
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        return cast(str, validate_exact_non_empty_string(value, "name", required=True))
+
+    @field_validator("guardrail_ids")
+    @classmethod
+    def validate_guardrail_ids_setting(cls, value: list[str]) -> list[str]:
+        validated = cast(list[str], validate_optional_id_list(value, "guardrail_ids"))
+        if len(validated) != len(set(validated)):
+            raise ValueError("'guardrail_ids' cannot contain duplicate values")
+        return validated
+
+    @field_validator("block_ids")
+    @classmethod
+    def validate_block_ids_setting(cls, value: list[str] | None) -> list[str] | None:
+        return validate_prompt_block_ids(value, field_name="block_ids") if value is not None else None
+
+    @field_validator("block_mutations")
+    @classmethod
+    def validate_block_mutations_setting(
+        cls, value: list[PromptBlockCreateMutation] | None
+    ) -> list[PromptBlockCreateMutation] | None:
+        if value is None:
+            return None
+        block_ids = [mutation.block_id for mutation in value]
+        if len(block_ids) != len(set(block_ids)):
+            raise ValueError("block_mutations contains duplicate block ids")
+        return value
+
+    @model_validator(mode="after")
+    def validate_prompt_composition(self) -> "SubAgentCreateRequest":
+        if self.block_mutations is not None and self.block_ids is None:
+            raise ValueError("block_mutations require block_ids to select the created blocks")
+        if self.block_mutations is not None:
+            unselected_ids = {mutation.block_id for mutation in self.block_mutations} - set(self.block_ids or [])
+            if unselected_ids:
+                raise ValueError(f"Created prompt blocks must be selected in block_ids: {sorted(unselected_ids)}")
+        return self
 
     @field_validator("voice")
     @classmethod
@@ -155,30 +295,79 @@ class SubAgentCreateRequest(BaseModel):
 
     @field_validator("llm_config")
     @classmethod
-    def normalize_llm_config_setting(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
-        return normalize_llm_config(value) if value is not None else None
+    def build_llm_config_setting(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        return build_llm_config(value) if value is not None else None
 
 
-class SubAgentUpdateRequest(BaseModel):
+class SubAgentUpdateRequest(_SubAgentAssignments):
     """Request model for updating a sub-agent."""
 
-    name: str | None = None
-    description: str | None = None
-    system_prompt: str | None = None
-    llm_config: dict[str, Any] | None = None
-    icon: str | None = None
-    icon_type: str | None = None
-    icon_color: str | None = None
-    animation_type: str | None = None
-    enable_planning: bool | None = None
-    enable_reflection: bool | None = None
-    require_approval: StrictBool | None = None
-    voice: str | None = None
-    style: str | None = None
-    verbosity: str | None = None
-    custom_instructions: str | None = None
-    tool_assignments: list[str] | None = None
-    knowledge_bases: list[str] | None = Field(default=None, description="List of KB IDs for retrieval")
+    tool_ids: list[str] | SkipJsonSchema[None] = Field(default=None, description="Exact tool catalog IDs to assign")
+    kb_ids: list[str] | SkipJsonSchema[None] = Field(default=None, description="Exact knowledge base IDs to assign")
+    skill_ids: list[str] | SkipJsonSchema[None] = Field(default=None, description="List of skill IDs to assign")
+    artifact_ids: list[str] | SkipJsonSchema[None] = Field(
+        default=None, description="List of artifact type IDs to assign"
+    )
+    guardrail_ids: list[str] | SkipJsonSchema[None] = Field(
+        default=None,
+        description="Exact guardrail slugs to assign",
+    )
+    name: str | SkipJsonSchema[None] = None
+    label: Annotated[str, Field(max_length=255)] | SkipJsonSchema[None] = Field(
+        default=None,
+        description="Optional display label",
+    )
+    description: str | SkipJsonSchema[None] = None
+    llm_config: dict[str, Any] | SkipJsonSchema[None] = None
+    memory_policy: MemoryPolicy | SkipJsonSchema[None] = None
+    icon: str | SkipJsonSchema[None] = None
+    icon_type: str | SkipJsonSchema[None] = None
+    icon_color: str | SkipJsonSchema[None] = None
+    animation_type: str | SkipJsonSchema[None] = None
+    enable_reflection: StrictBool | SkipJsonSchema[None] = None
+    max_reflection_attempts: ReflectionAttemptCount | SkipJsonSchema[None] = None
+    # Null is a MEANINGFUL update here: it switches the agent to inherit the
+    # tenant/global judge. Exempted from the null-guard below.
+    reflection_model: JsonSchemaModelId | None = None
+    reflection_criteria: ReflectionCriteria | SkipJsonSchema[None] = None
+    require_approval: StrictBool | SkipJsonSchema[None] = None
+    voice: str | SkipJsonSchema[None] = None
+    style: str | SkipJsonSchema[None] = None
+    verbosity: str | SkipJsonSchema[None] = None
+    prompt_chips: list[PromptChip] | None = Field(default=None, max_length=PROMPT_CHIP_MAX_ITEMS)
+
+    @model_validator(mode="after")
+    def reject_ambiguous_null_updates(self) -> Self:
+        assignment_fields = set(_SubAgentAssignments.model_fields)
+        # ``reflection_model`` is exempt: null is a real value (switch to
+        # inherit the tenant/global judge), not "leave unchanged".
+        # ``reflection_criteria`` is exempt too: null clears the rubric addendum.
+        assignment_fields |= {"guardrail_ids"}
+        invalid_fields = sorted(
+            field_name
+            for field_name in self.model_fields_set
+            - assignment_fields
+            - {"prompt_chips", "reflection_model", "reflection_criteria"}
+            if getattr(self, field_name) is None
+        )
+        if invalid_fields:
+            raise ValueError(
+                f"Fields cannot be null; omit them to preserve existing values: {', '.join(invalid_fields)}"
+            )
+        return self
+
+    @field_validator("guardrail_ids")
+    @classmethod
+    def validate_guardrail_ids_setting(cls, value: list[str] | None) -> list[str] | None:
+        validated = cast(list[str] | None, validate_optional_id_list(value, "guardrail_ids"))
+        if validated is not None and len(validated) != len(set(validated)):
+            raise ValueError("'guardrail_ids' cannot contain duplicate values")
+        return validated
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str | None) -> str | None:
+        return cast(str | None, validate_exact_non_empty_string(value, "name", required=False))
 
     @field_validator("voice")
     @classmethod
@@ -197,8 +386,8 @@ class SubAgentUpdateRequest(BaseModel):
 
     @field_validator("llm_config")
     @classmethod
-    def normalize_llm_config_setting(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
-        return normalize_llm_config(value) if value is not None else None
+    def validate_llm_config_setting(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        return validate_llm_config_update(value) if value is not None else None
 
 
 class SubAgentResponse(BaseModel):
@@ -211,6 +400,7 @@ class SubAgentResponse(BaseModel):
 
     id: str  # Sub-agent UUID (cleaner API - maps from agent_id in database)
     name: str
+    label: str | None
     display_name: str
     description: str
     icon: str | None
@@ -220,23 +410,73 @@ class SubAgentResponse(BaseModel):
     icon_color: str | None = None
     is_system_agent: bool
     created_by_user_id: str | None  # Auth0 user ID
-    tool_count: int
+    inherits_parent_tools: bool = Field(
+        description=(
+            "True when this agent carries no tools of its own and instead inherits the "
+            "dispatching parent's tool scope, making it unusable as a chat root."
+        )
+    )
+    tool_count: int = Field(description=AGENT_TOOL_COUNT_DESCRIPTION)
     enabled: bool
-    enable_planning: bool
     enable_reflection: bool
+    # Stored value: null for an inheriting agent, a concrete id when pinned.
+    reflection_model: JsonSchemaModelId | None
+    reflection_criteria: str | None
     require_approval: bool
     voice: str
     style: str
     verbosity: str
-    tool_assignments: list[str] | None
-    knowledge_bases: list[str]
+    prompt_chips: list[PromptChip]
+    prompt_chips_source: PromptChipSource
+    tool_ids: list[str]
+    kb_ids: list[str]
+    skill_ids: list[str]
+    artifact_ids: list[str]
+    guardrail_ids: list[str]
     created_at: str
     updated_at: str
+
+
+class SubAgentConfigResponse(BaseModel):
+    """Complete sub-agent configuration with derived assignment state."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    description: str | None
+    icon: str | None
+    llm_config: dict[str, Any]
+    memory_policy: MemoryPolicy
+    max_turns: int
+    voice: str
+    style: str
+    verbosity: str
+    prompt_chips: list[PromptChip]
+    prompt_chips_source: PromptChipSource
+    default_prompt_chips: list[PromptChip]
+    enable_reflection: bool
+    # Stored value: null for an inheriting agent, a concrete id when pinned.
+    reflection_model: JsonSchemaModelId | None
+    reflection_criteria: str | None
+    require_approval: bool
+    max_reflection_attempts: int
+    tool_ids: list[str]
+    kb_ids: list[str]
+    skill_ids: list[str]
+    artifact_ids: list[str]
+    guardrail_ids: list[str]
+    tool_count: int = Field(description=AGENT_TOOL_COUNT_DESCRIPTION)
+    sub_agent_count: int
+    parent_ids: list[str]
 
 
 async def _build_sub_agent_response(
     agent: AgentConfig,
     kb_ids: list[str],
+    skill_ids: list[str],
+    artifact_ids: list[str],
+    guardrail_ids: list[str],
+    tool_assignments: ActiveAgentToolAssignments,
     *,
     tenant_override: str | None | _Sentinel = _UNSET,
     enabled: bool = True,
@@ -262,6 +502,7 @@ async def _build_sub_agent_response(
     return SubAgentResponse(
         id=agent.id,
         name=agent.name,
+        label=agent.label,
         display_name=display_name,
         description=agent.description or "",
         icon=icon_metadata.get("icon"),
@@ -271,30 +512,105 @@ async def _build_sub_agent_response(
         icon_color=agent.icon_color,
         is_system_agent=agent.is_system_agent,
         created_by_user_id=agent.created_by_user_id,
-        tool_count=agent.tool_count,
+        inherits_parent_tools=AgentFactory.inherits_parent_tools(agent.name),
+        tool_count=tool_assignments.tool_count,
         enabled=enabled,
-        enable_planning=agent.enable_planning,
         enable_reflection=agent.enable_reflection,
+        reflection_model=agent.reflection_model,
+        reflection_criteria=agent.reflection_criteria,
         require_approval=_require_approval_from_metadata(agent),
         voice=agent.voice,
         style=agent.style,
         verbosity=agent.verbosity,
-        tool_assignments=(agent.metadata or {}).get("tool_assignments", []),
-        knowledge_bases=kb_ids,
+        prompt_chips=effective_prompt_chips(agent.prompt_chips),
+        prompt_chips_source=prompt_chip_source(agent.prompt_chips),
+        tool_ids=list(tool_assignments.tool_ids),
+        kb_ids=kb_ids,
+        skill_ids=skill_ids,
+        artifact_ids=artifact_ids,
+        guardrail_ids=guardrail_ids,
         created_at=_agent_timestamp(agent.created_at, "created_at"),
         updated_at=_agent_timestamp(agent.updated_at, "updated_at"),
     )
 
 
-async def _require_sub_agent_control_plane_admin(current_user: Auth0User) -> None:
+async def _load_sub_agent_assignments(
+    db: Any,
+    agent_id: str,
+) -> tuple[list[str], list[str], list[str], list[str], ActiveAgentToolAssignments]:
+    kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_snapshots = await asyncio.gather(
+        db.get_knowledge_bases(agent_id),
+        db.get_skills(agent_id),
+        db.get_artifacts(agent_id),
+        db.get_guardrails(agent_id),
+        get_active_agent_tool_assignments(db, [agent_id]),
+    )
+    return (
+        kb_ids,
+        skill_ids,
+        artifact_ids,
+        guardrail_ids,
+        require_active_agent_tool_assignments(tool_snapshots, agent_id),
+    )
+
+
+async def _load_list_sub_agent_assignments(
+    db: Any,
+    agent_ids: list[str],
+) -> dict[str, tuple[list[str], list[str], list[str], list[str], ActiveAgentToolAssignments]]:
+    """Load each resource type once and omit children no longer active."""
+    (
+        kb_ids_by_agent_id,
+        skill_ids_by_agent_id,
+        artifact_ids_by_agent_id,
+        guardrail_ids_by_agent_id,
+        tool_snapshots,
+    ) = await asyncio.gather(
+        db.get_knowledge_bases_by_agent_ids(agent_ids),
+        db.get_skills_by_agent_ids(agent_ids),
+        db.get_artifacts_by_agent_ids(agent_ids),
+        db.get_guardrails_by_agent_ids(agent_ids),
+        get_active_agent_tool_assignments(db, agent_ids),
+    )
+    return {
+        agent_id: (
+            kb_ids_by_agent_id[agent_id],
+            skill_ids_by_agent_id[agent_id],
+            artifact_ids_by_agent_id[agent_id],
+            guardrail_ids_by_agent_id[agent_id],
+            tool_snapshots[agent_id],
+        )
+        for agent_id in agent_ids
+        if agent_id in tool_snapshots
+    }
+
+
+async def _require_sub_agent_control_plane_admin(current_user: AuthenticatedPrincipal) -> None:
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for sub-agent changes.")
 
 
-async def _require_user_or_sub_agent_control_plane_admin(current_principal: Auth0User) -> None:
+async def _require_user_or_sub_agent_control_plane_admin(current_principal: AuthenticatedPrincipal) -> None:
     """Allow normal users, or M2M principals with tenant-admin scope."""
     if current_principal.principal_type == "user":
         return
     await _require_sub_agent_control_plane_admin(current_principal)
+
+
+async def _require_sub_agent_delete_permission(current_user: AuthenticatedPrincipal, agent: AgentConfig) -> None:
+    """Allow a sub-agent's creator or a tenant admin to delete it."""
+    if is_main_agent(agent):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot delete MainAgent")
+    if agent.created_by_user_id is not None and agent.created_by_user_id == current_user.user_id:
+        return
+    if await is_tenant_admin_principal(
+        current_user,
+        detail="Only a sub-agent's creator or a tenant admin may delete it.",
+    ):
+        return
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Only a sub-agent's creator or a tenant admin may delete it.",
+    )
 
 
 async def _require_related_sub_agent(
@@ -328,7 +644,7 @@ async def list_sub_agents(
         bool,
         Query(description="Include disabled sub-agent relationships for admin settings"),
     ] = False,
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ):
     """
     List all sub-agents for a parent agent.
@@ -348,25 +664,27 @@ async def list_sub_agents(
         include_disabled=include_disabled,
     )
     sub_agents = [agent for agent, _enabled in relationships]
-
-    kb_id_lists = await asyncio.gather(
-        *(db.get_knowledge_bases(a.id) for a in sub_agents),
-        return_exceptions=True,
-    )
+    resource_assignments = await _load_list_sub_agent_assignments(db, [agent.id for agent in sub_agents])
 
     # Read the full override map once so the N response builds skip
     # individual lookups.
     overrides = await get_agent_display_name_overrides()
 
     result: list[SubAgentResponse] = []
-    for (agent, enabled), kb_ids in zip(relationships, kb_id_lists, strict=True):
-        if isinstance(kb_ids, Exception):
-            logger.warning(f"Failed to load KB IDs for sub-agent '{agent.id}': {kb_ids}")
-            kb_ids = []
+    for agent, enabled in relationships:
+        assignments = resource_assignments.get(agent.id)
+        if assignments is None:
+            logger.warning(f"Skipping sub-agent '{agent.id}' that became inactive while listing relationships")
+            continue
+        kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_assignments = assignments
         result.append(
             await _build_sub_agent_response(
                 agent,
                 kb_ids,
+                skill_ids,
+                artifact_ids,
+                guardrail_ids,
+                tool_assignments,
                 tenant_override=overrides.get(agent.name),
                 enabled=enabled,
             )
@@ -378,7 +696,7 @@ async def list_sub_agents(
 async def create_sub_agent(
     request: SubAgentCreateRequest,
     id: str = Path(..., description="Parent agent ID"),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ):
     """
     Create a new user sub-agent.
@@ -387,48 +705,75 @@ async def create_sub_agent(
     """
     try:
         await _require_sub_agent_control_plane_admin(current_user)
+        if request.parent_ids is not None and id not in request.parent_ids:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="parent_ids must include the parent agent from the request path",
+            )
         created = await SubAgentService.create_sub_agent(
             parent_agent_id=id,
-            user_id=current_user.auth0_user_id,
+            user_id=current_user.user_id,
             name=request.name,
             description=request.description,
-            system_prompt=request.system_prompt,
+            label=request.label,
             llm_config=request.llm_config,
+            memory_policy=request.memory_policy,
             icon=request.icon,
             icon_type=request.icon_type,
             icon_color=request.icon_color,
             animation_type=request.animation_type,
-            enable_planning=request.enable_planning,
             enable_reflection=request.enable_reflection,
+            max_reflection_attempts=request.max_reflection_attempts,
+            reflection_model=request.reflection_model,
+            reflection_criteria=request.reflection_criteria,
             require_approval=request.require_approval,
             voice=request.voice,
             style=request.style,
             verbosity=request.verbosity,
-            custom_instructions=request.custom_instructions,
-            tool_assignments=request.tool_assignments,
-            knowledge_bases=request.knowledge_bases,
+            prompt_chips=request.prompt_chips,
+            tool_ids=request.tool_ids,
+            kb_ids=request.kb_ids,
+            skill_ids=request.skill_ids,
+            artifact_ids=request.artifact_ids,
+            guardrail_ids=request.guardrail_ids,
+            parent_ids=request.parent_ids,
+            tool_approval_overrides=request.tool_approval_overrides,
+            block_ids=request.block_ids,
+            block_mutations=(
+                [mutation.model_dump(exclude_unset=True) for mutation in request.block_mutations]
+                if request.block_mutations is not None
+                else None
+            ),
         )
     except LookupError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
+    except (InvalidToolAssignmentsError, InvalidPromptCompositionError) as e:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=str(e),
         ) from e
 
-    await _invalidate_agent_caches_after_committed_mutation("sub-agent create", id)
-    tool_registry.invalidate_tenant_state()
+    await _invalidate_subagent_runtime_caches(id, created.id, *(request.parent_ids or []))
 
     db = await get_database()
-    kb_ids = await db.get_knowledge_bases(created.id)
-    return await _build_sub_agent_response(created, kb_ids)
+    kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_assignments = await _load_sub_agent_assignments(db, created.id)
+    return await _build_sub_agent_response(
+        created,
+        kb_ids,
+        skill_ids,
+        artifact_ids,
+        guardrail_ids,
+        tool_assignments,
+    )
 
 
 @router.get("/{subagent_id}", response_model=SubAgentResponse)
 async def get_sub_agent(
     id: str = Path(..., description="Parent agent ID"),
     subagent_id: str = Path(..., description="Sub-agent ID"),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ):
     """
     Get sub-agent details.
@@ -437,8 +782,15 @@ async def get_sub_agent(
     db = await get_database()
     agent = await _require_related_sub_agent(id, subagent_id)
 
-    kb_ids = await db.get_knowledge_bases(agent.id)
-    return await _build_sub_agent_response(agent, kb_ids)
+    kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_assignments = await _load_sub_agent_assignments(db, agent.id)
+    return await _build_sub_agent_response(
+        agent,
+        kb_ids,
+        skill_ids,
+        artifact_ids,
+        guardrail_ids,
+        tool_assignments,
+    )
 
 
 class SubAgentAvailabilityUpdate(ResourceAvailabilityUpdate):
@@ -450,13 +802,13 @@ async def update_sub_agent_enabled(
     request: SubAgentAvailabilityUpdate,
     id: str = Path(..., description="Parent agent ID"),
     subagent_id: str = Path(..., description="Sub-agent ID"),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ):
     """Enable or disable a sub-agent relationship for this parent agent."""
     await _require_sub_agent_control_plane_admin(current_user)
-    await get_agent_by_id(id)
+    agent = await _require_related_sub_agent(id, subagent_id, include_disabled=True)
+    db = await get_database()
     try:
-        agent = await SubAgentService.require_sub_agent(id, subagent_id, include_disabled=True)
         updated = await SubAgentService.set_relationship_enabled(id, subagent_id, request.enabled)
     except LookupError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
@@ -465,19 +817,25 @@ async def update_sub_agent_enabled(
     if not updated:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sub-agent relationship not found")
 
-    await _invalidate_agent_caches_after_committed_mutation("sub-agent enablement update", id, subagent_id)
-    tool_registry.invalidate_tenant_state()
+    await _invalidate_subagent_runtime_caches(id, subagent_id)
 
-    db = await get_database()
-    kb_ids = await db.get_knowledge_bases(agent.id)
-    return await _build_sub_agent_response(agent, kb_ids, enabled=request.enabled)
+    kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_assignments = await _load_sub_agent_assignments(db, agent.id)
+    return await _build_sub_agent_response(
+        agent,
+        kb_ids,
+        skill_ids,
+        artifact_ids,
+        guardrail_ids,
+        tool_assignments,
+        enabled=request.enabled,
+    )
 
 
-@router.get("/{subagent_id}/config")
+@router.get("/{subagent_id}/config", response_model=SubAgentConfigResponse)
 async def get_sub_agent_config(
     id: str = Path(..., description="Parent agent ID"),
     subagent_id: str = Path(..., description="Sub-agent ID"),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ):
     """
     Get complete sub-agent configuration (tenant-aware).
@@ -490,39 +848,50 @@ async def get_sub_agent_config(
     except HTTPException as exc:
         if exc.status_code != status.HTTP_404_NOT_FOUND:
             raise
-        missing_exc = exc
         try:
             agent = await _require_related_sub_agent(id, subagent_id, include_disabled=True)
         except HTTPException as disabled_exc:
             if disabled_exc.status_code == status.HTTP_404_NOT_FOUND:
-                raise missing_exc from disabled_exc
+                raise exc from disabled_exc
             raise
         await _require_sub_agent_control_plane_admin(current_user)
 
     db = await get_database()
-    kb_ids = await db.get_knowledge_bases(subagent_id)
+    assignment_ids, parent_ids = await asyncio.gather(
+        _load_sub_agent_assignments(db, subagent_id),
+        SubAgentService.list_parent_agent_ids(subagent_id),
+    )
+    kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_assignments = assignment_ids
 
     sub_config = agent
     child_sub_agents = await SubAgentService.list_sub_agents(subagent_id)
-    return {
-        "name": agent.name,
-        "description": agent.description,
-        "icon": agent.icon,
-        "llm_config": config_to_dict(sub_config.llm_config),
-        "system_prompt": agent.system_prompt,
-        "custom_instructions": sub_config.custom_instructions,
-        "max_turns": sub_config.max_turns,
-        "voice": sub_config.voice,
-        "style": sub_config.style,
-        "verbosity": sub_config.verbosity,
-        "enable_planning": sub_config.enable_planning,
-        "enable_reflection": sub_config.enable_reflection,
-        "require_approval": _require_approval_from_metadata(agent),
-        "max_reflection_attempts": sub_config.max_reflection_attempts,
-        "knowledge_bases": kb_ids,
-        "tool_count": agent.tool_count,
-        "sub_agent_count": len(child_sub_agents),
-    }
+    return SubAgentConfigResponse(
+        name=agent.name,
+        description=agent.description,
+        icon=agent.icon,
+        llm_config=config_to_dict(sub_config.llm_config),
+        memory_policy=sub_config.memory_policy,
+        max_turns=sub_config.max_turns,
+        voice=sub_config.voice,
+        style=sub_config.style,
+        verbosity=sub_config.verbosity,
+        prompt_chips=effective_prompt_chips(sub_config.prompt_chips),
+        prompt_chips_source=prompt_chip_source(sub_config.prompt_chips),
+        default_prompt_chips=list(DEFAULT_PROMPT_CHIPS),
+        enable_reflection=sub_config.enable_reflection,
+        reflection_model=sub_config.reflection_model,
+        reflection_criteria=sub_config.reflection_criteria,
+        require_approval=_require_approval_from_metadata(agent),
+        max_reflection_attempts=sub_config.max_reflection_attempts,
+        tool_ids=list(tool_assignments.tool_ids),
+        kb_ids=kb_ids,
+        skill_ids=skill_ids,
+        artifact_ids=artifact_ids,
+        guardrail_ids=guardrail_ids,
+        tool_count=tool_assignments.tool_count,
+        sub_agent_count=len(child_sub_agents),
+        parent_ids=parent_ids,
+    )
 
 
 @router.patch("/{subagent_id}", response_model=SubAgentResponse)
@@ -530,54 +899,86 @@ async def update_sub_agent(
     request: SubAgentUpdateRequest,
     id: str = Path(..., description="Parent agent ID"),
     subagent_id: str = Path(..., description="Sub-agent ID"),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ):
     """
     Update a sub-agent.
 
-    Can only update user sub-agents (not system sub-agents).
+    System sub-agents accept tenant-owned parent and resource assignments; their
+    code-managed configuration remains immutable.
     """
     try:
         await _require_sub_agent_control_plane_admin(current_user)
+        original_parent_ids = await SubAgentService.list_parent_agent_ids(subagent_id)
+        updates = request.model_dump(exclude_none=True)
+        if "prompt_chips" in request.model_fields_set and request.prompt_chips is None:
+            updates["prompt_chips"] = None
+        # Explicit null on reflection_model means "switch to inherit" — carry it
+        # through the exclude_none dump so the column is cleared, not preserved.
+        if "reflection_model" in request.model_fields_set and request.reflection_model is None:
+            updates["reflection_model"] = None
+        # Explicit null or empty string on reflection_criteria means "clear the
+        # rubric addendum" — store NULL so the cleared state is consistent, and
+        # carry it through the exclude_none dump.
+        if "reflection_criteria" in request.model_fields_set and not request.reflection_criteria:
+            updates["reflection_criteria"] = None
         updated = await SubAgentService.update_sub_agent(
             agent_id=subagent_id,
-            updates=request.model_dump(exclude_none=True),
+            updates=updates,
             parent_agent_id=id,
         )
     except PermissionError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e)) from e
     except LookupError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
+    except InvalidToolAssignmentsError as e:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
 
     if not updated:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sub-agent not found")
 
-    await _invalidate_agent_caches_after_committed_mutation("sub-agent update", id, subagent_id)
-    tool_registry.invalidate_tenant_state()
+    await _invalidate_subagent_runtime_caches(id, subagent_id, *original_parent_ids, *(request.parent_ids or []))
 
     db = await get_database()
-    kb_ids = await db.get_knowledge_bases(updated.id)
-    relationship_enabled = await SubAgentService.get_relationship_enabled(id, updated.id)
+    assignment_ids, relationship_enabled = await asyncio.gather(
+        _load_sub_agent_assignments(db, updated.id),
+        SubAgentService.get_relationship_enabled(id, updated.id),
+    )
     if relationship_enabled is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sub-agent relationship not found")
-    return await _build_sub_agent_response(updated, kb_ids, enabled=relationship_enabled)
+    kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_assignments = assignment_ids
+    return await _build_sub_agent_response(
+        updated,
+        kb_ids,
+        skill_ids,
+        artifact_ids,
+        guardrail_ids,
+        tool_assignments,
+        enabled=relationship_enabled,
+    )
 
 
 @router.delete("/{subagent_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_sub_agent(
     id: str = Path(..., description="Parent agent ID"),
     subagent_id: str = Path(..., description="Sub-agent ID"),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ):
     """
     Delete a sub-agent.
 
-    Can only delete user sub-agents (not system sub-agents).
+    A sub-agent's creator or a tenant admin may delete it. System agents and
+    MainAgent cannot be deleted.
     """
     try:
-        await _require_sub_agent_control_plane_admin(current_user)
+        db = await get_database()
+        agent = await db.get_agent(subagent_id)
+        if agent is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sub-agent not found")
+        await _require_sub_agent_delete_permission(current_user, agent)
+        parent_ids = await SubAgentService.list_parent_agent_ids(subagent_id)
         success = await SubAgentService.delete_sub_agent(
             agent_id=subagent_id,
             parent_agent_id=id,
@@ -590,7 +991,7 @@ async def delete_sub_agent(
     if not success:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sub-agent not found")
 
-    await _invalidate_agent_caches_after_committed_mutation("sub-agent delete", id, subagent_id)
+    await _invalidate_subagent_runtime_caches(id, subagent_id, *parent_ids)
 
     return None
 
@@ -599,23 +1000,28 @@ async def delete_sub_agent(
 async def list_subagent_tools(
     id: str = Path(..., description="Parent agent ID"),
     subagent_id: str = Path(..., description="Sub-agent ID"),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ):
-    """
-    List tools assigned to a sub-agent.
-
-    Returns only the tools directly assigned to this sub-agent.
-    """
+    """List the sub-agent's direct tool assignments."""
     await _require_user_or_sub_agent_control_plane_admin(current_user)
     _, sub_agent = await _get_parent_and_runtime_sub_agent(id, subagent_id)
-
-    return sub_agent.tool_manager.list_tools(format="api")
+    db = await get_database()
+    assignments_by_agent_id = await get_active_agent_tool_assignments(db, [subagent_id])
+    assignment_names = set(require_active_agent_tool_assignments(assignments_by_agent_id, subagent_id).tool_names)
+    return [tool for tool in sub_agent.tool_manager.list_tools(format="api") if tool["name"] in assignment_names]
 
 
 class ToolAssignmentRequest(BaseModel):
     """Request to assign a tool to a sub-agent."""
 
-    tool_identifier: str = Field(..., description="Tool ID to assign")
+    model_config = ConfigDict(extra="forbid")
+
+    tool_identifier: str = Field(..., min_length=1, max_length=255, description="Tool ID to assign")
+
+    @field_validator("tool_identifier")
+    @classmethod
+    def validate_tool_identifier(cls, value: str) -> str:
+        return cast(str, validate_exact_non_empty_string(value, "tool_identifier", required=True))
 
 
 @router.post("/{subagent_id}/tools")
@@ -623,7 +1029,7 @@ async def assign_tool_to_subagent(
     request: ToolAssignmentRequest,
     id: str = Path(..., description="Parent agent ID"),
     subagent_id: str = Path(..., description="Sub-agent ID"),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ):
     """
     Assign an existing tool to a sub-agent.
@@ -660,26 +1066,16 @@ async def assign_tool_to_subagent(
         )
 
     db = await get_database()
-    assigned = await db.assign_tool_to_agent(subagent_id, tool.name)
+    try:
+        assigned = await db.assign_tool_to_agent(subagent_id, tool.id)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     if not assigned:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Sub-agent '{subagent_id}' not found")
-    try:
-        await _set_subagent_tool_assignment_metadata(db, subagent_id, tool.name, assigned=True)
-    except Exception:
-        try:
-            await db.unassign_tool_from_agent(subagent_id, tool.name)
-        except Exception as rollback_exc:  # noqa: BLE001 - preserve the original metadata failure.
-            logger.warning(
-                f"Failed to roll back tool assignment row for '{tool.name}' on sub-agent '{subagent_id}': "
-                f"{rollback_exc}"
-            )
-        raise
 
     sub_agent.register_tool(tool)
 
-    # Invalidate tenant tool state so next agent creation picks up new assignments
-    tool_registry.invalidate_tenant_state()
-    await _invalidate_agent_caches_after_committed_mutation("sub-agent tool assignment", id, subagent_id)
+    await _invalidate_subagent_runtime_caches(id, subagent_id)
 
     logger.info(f"Assigned tool '{tool.name}' to sub-agent '{subagent_id}'")
     return {"message": f"Tool '{tool.name}' assigned successfully", "tool_name": tool.name}
@@ -690,7 +1086,7 @@ async def remove_tool_from_subagent(
     id: str = Path(..., description="Parent agent ID"),
     subagent_id: str = Path(..., description="Sub-agent ID"),
     tool_identifier: str = Path(..., description="Tool ID"),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ):
     """
     Remove a tool assignment from a sub-agent.
@@ -714,30 +1110,21 @@ async def remove_tool_from_subagent(
         )
 
     db = await get_database()
-    unassigned = await db.unassign_tool_from_agent(subagent_id, tool.name)
+    try:
+        unassigned = await db.unassign_tool_from_agent(subagent_id, tool.id)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     if not unassigned:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"Tool '{tool_identifier}' not assigned to sub-agent"
         )
-    try:
-        await _set_subagent_tool_assignment_metadata(db, subagent_id, tool.name, assigned=False)
-    except Exception:
-        try:
-            await db.assign_tool_to_agent(subagent_id, tool.name)
-        except Exception as rollback_exc:  # noqa: BLE001 - preserve the original metadata failure.
-            logger.warning(
-                f"Failed to restore tool assignment row for '{tool.name}' on sub-agent '{subagent_id}': {rollback_exc}"
-            )
-        raise
 
     if not sub_agent.tool_manager.remove_tool(tool.name):
         logger.warning(
             f"Tool '{tool.name}' was removed from sub-agent '{subagent_id}' persistence but was missing from runtime"
         )
 
-    # Invalidate tenant tool state so next agent creation picks up the removal
-    tool_registry.invalidate_tenant_state()
-    await _invalidate_agent_caches_after_committed_mutation("sub-agent tool removal", id, subagent_id)
+    await _invalidate_subagent_runtime_caches(id, subagent_id)
 
     logger.info(f"Removed tool '{tool.name}' from sub-agent '{subagent_id}'")
     return None
@@ -747,30 +1134,32 @@ async def remove_tool_from_subagent(
 async def get_available_tools(
     id: str = Path(..., description="Parent agent ID"),
     subagent_id: str = Path(..., description="Sub-agent ID"),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ):
     """
     Get catalog of parent-agent tools available for assignment to sub-agent.
     """
     await _require_user_or_sub_agent_control_plane_admin(current_user)
-    parent_agent, _ = await _get_parent_and_runtime_sub_agent(id, subagent_id)
-    tools = [tool for tool in parent_agent.tool_manager.list_tools(format="api") if tool.get("role") == "tool"]
-
-    # Get current tool assignments for this sub-agent
     db = await get_database()
-    agent = await db.get_agent(subagent_id)
-
-    current_assignments = []
-    if agent and agent.metadata:
-        current_assignments = agent.metadata.get("tool_assignments", [])
+    parent_agent, _ = await _get_parent_and_runtime_sub_agent(id, subagent_id)
+    assignments_by_agent_id = await get_active_agent_tool_assignments(db, [id, subagent_id])
+    parent_assignments = require_active_agent_tool_assignments(assignments_by_agent_id, id)
+    current_assignments = require_active_agent_tool_assignments(assignments_by_agent_id, subagent_id)
+    parent_tool_ids = set(parent_assignments.tool_ids)
+    assigned_tool_ids = set(current_assignments.tool_ids)
+    tools = [
+        tool
+        for tool in parent_agent.tool_manager.list_tools(format="api")
+        if tool.get("role") == "tool" and tool.get("id") in parent_tool_ids
+    ]
 
     # Mark which tools are currently assigned
     for tool in tools:
-        tool["is_assigned"] = tool["name"] in current_assignments
+        tool["is_assigned"] = tool["id"] in assigned_tool_ids
 
     return {
         "tools": tools,
         "total": len(tools),
-        "assigned_count": len(current_assignments),
+        "assigned_count": sum(tool["is_assigned"] for tool in tools),
         "scope": "parent_agent",
     }

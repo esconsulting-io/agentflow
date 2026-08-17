@@ -122,6 +122,67 @@ async def test_prime_tenant_artifact_types_best_effort_suppresses_operational_fa
 
 
 @pytest.mark.asyncio
+async def test_prime_tenant_artifact_types_best_effort_bounds_stalled_refresh(isolated_cache, monkeypatch):
+    refresh_started = asyncio.Event()
+    refresh_cancelled = asyncio.Event()
+
+    async def _stalled_refresh(_tenant_id: str) -> None:
+        refresh_started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            refresh_cancelled.set()
+            raise
+
+    monkeypatch.setattr(artifact_parsers, "refresh_tenant_artifact_types", _stalled_refresh)
+    monkeypatch.setattr(artifact_parsers, "TENANT_ARTIFACT_TYPES_PRIME_TIMEOUT_SECONDS", 0.001)
+
+    await artifact_parsers.prime_tenant_artifact_types_best_effort("tenant-a")
+
+    assert refresh_started.is_set()
+    assert refresh_cancelled.is_set()
+
+
+@pytest.mark.asyncio
+async def test_stale_artifact_type_refreshes_all_expire_at_owner_timeout(isolated_cache, monkeypatch):
+    refresh_cancelled = asyncio.Event()
+    scheduled: list[asyncio.Task[None]] = []
+
+    async def _stalled_refresh(_tenant_id: str) -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            refresh_cancelled.set()
+            raise
+
+    def _capture_background_refresh(coro, *, description: str, on_error=None):  # noqa: ANN001, ARG001
+        task = asyncio.create_task(coro)
+        scheduled.append(task)
+        return task
+
+    _set_tenant_types(
+        "tenant-a",
+        {"custom_report": True},
+    )
+    cached_types, _ = artifact_parsers._tenant_artifact_types_cache["tenant-a"]
+    artifact_parsers._tenant_artifact_types_cache["tenant-a"] = (
+        cached_types,
+        time.monotonic() - artifact_parsers.TENANT_ARTIFACT_TYPES_REFRESH_TTL_SECONDS - 1,
+    )
+    monkeypatch.setattr(artifact_parsers, "refresh_tenant_artifact_types", _stalled_refresh)
+    monkeypatch.setattr(artifact_parsers, "TENANT_ARTIFACT_TYPES_PRIME_TIMEOUT_SECONDS", 0.001)
+    monkeypatch.setattr(artifact_parsers, "fire_and_forget", _capture_background_refresh)
+
+    for _ in range(5):
+        await artifact_parsers.prime_tenant_artifact_types_best_effort("tenant-a")
+    await asyncio.gather(*scheduled)
+
+    assert scheduled
+    assert all(task.done() for task in scheduled)
+    assert refresh_cancelled.is_set()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("exc", [TypeError("bug"), ImportError("missing symbol")])
 async def test_prime_tenant_artifact_types_best_effort_propagates_programming_errors(monkeypatch, exc: Exception):
     async def _fail_refresh(_tenant_id: str) -> None:

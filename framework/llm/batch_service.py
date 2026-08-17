@@ -10,6 +10,7 @@ from typing import Any
 
 from framework.cancellation import OperationCancelled
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.serialization import cleanup_json_response
 
 logger = get_logger()
 
@@ -19,7 +20,6 @@ def _record_batch_result_count_mismatch(
     expected: int,
     actual: int,
     model: str,
-    model_use_case: str,
 ) -> None:
     logger.error(
         "LLM batch returned mismatched provider result count",
@@ -28,7 +28,6 @@ def _record_batch_result_count_mismatch(
             "expected": expected,
             "actual": actual,
             "model": model,
-            "model_use_case": model_use_case,
         },
     )
     with contextlib.suppress(Exception):
@@ -38,7 +37,6 @@ def _record_batch_result_count_mismatch(
             "llm_batch_result_count_mismatch",
             tags=[
                 f"model:{model}",
-                f"model_use_case:{model_use_case}",
             ],
         )
 
@@ -67,9 +65,12 @@ class BatchLLMService:
         temperature: float = 0.7,
         max_tokens: int | None = None,
         response_format: dict | None = None,
+        reasoning_effort: str | None = None,
+        top_p: float | None = None,
+        frequency_penalty: float | None = None,
+        presence_penalty: float | None = None,
         max_concurrent: int = 10,
         tenant_id: str | None = None,
-        model_use_case: str = "batch",
         cancellation_token: asyncio.Event | None = None,
         usage_event_keys: list[str | None] | None = None,
     ) -> list[dict]:
@@ -131,8 +132,11 @@ class BatchLLMService:
                 stream=False,
                 response_format=response_format,
                 max_tokens=max_tokens,
+                reasoning_effort=reasoning_effort,
+                top_p=top_p,
+                frequency_penalty=frequency_penalty,
+                presence_penalty=presence_penalty,
                 tenant_id=tenant_id,
-                model_use_case=model_use_case,
                 cancellation_token=cancellation_token,
                 usage_event_keys=message_usage_event_keys,
             )
@@ -141,7 +145,6 @@ class BatchLLMService:
                 expected=len(message_index_map),
                 actual=len(llm_results),
                 model=model,
-                model_use_case=model_use_case,
             )
             raise RuntimeError(
                 f"LLM batch returned {len(llm_results)} result(s) for {len(message_index_map)} submitted item(s)"
@@ -155,11 +158,7 @@ class BatchLLMService:
                 results.append({"success": False, "result": None, "error": build_errors[index]})
                 continue
 
-            llm_result = llm_results_by_index.get(index)
-            if llm_result is None:
-                results.append({"success": False, "result": None, "error": "Missing LLM result"})
-                continue
-
+            llm_result = llm_results_by_index[index]
             if not llm_result.get("success"):
                 results.append({"success": False, "result": None, "error": llm_result.get("error", "Unknown error")})
                 continue
@@ -170,8 +169,7 @@ class BatchLLMService:
             if response_format and content:
                 try:
                     if isinstance(content, str):
-                        # Clean up potential markdown formatting
-                        content = content.strip()
+                        content = cleanup_json_response(content)
                         if content.startswith("```json"):
                             start = content.find("{")
                             end = content.rfind("}") + 1
@@ -188,7 +186,10 @@ class BatchLLMService:
                     results.append({"success": False, "result": None, "error": f"Invalid JSON response: {e}"})
                     continue
 
-            results.append({"success": True, "result": content, "error": None})
+            result = {"success": True, "result": content, "error": None}
+            if "model" in llm_result:
+                result["model"] = llm_result["model"]
+            results.append(result)
 
         return results
 

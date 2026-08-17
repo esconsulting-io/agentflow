@@ -6,7 +6,7 @@ import types
 import pytest
 
 from app.endpoints.conversations import _build_timeline_from_parts
-from framework.database.base import ConversationPartData
+from framework.database.base import ConversationPartData, ConversationRunData
 from framework.utils.datetime_utils import utc_now_naive
 
 
@@ -252,10 +252,10 @@ def test_timeline_root_agent_bounds_include_trace_phase_rows_before_text():
         _part(
             "phase_request",
             2,
-            call_id="a_trace:phase:2:build_model_request",
+            call_id="a_trace:phase:2:open_provider_stream",
             parent_call_id="a_trace",
             root_call_id="a_trace",
-            tool_name="build_model_request",
+            tool_name="open_provider_stream",
             status="completed",
             started_at=phase_started,
             completed_at=phase_completed,
@@ -270,11 +270,11 @@ def test_timeline_root_agent_bounds_include_trace_phase_rows_before_text():
         _part(
             "phase_response",
             3,
-            part_id="a_trace:phase:2:build_model_request__response",
-            call_id="a_trace:phase:2:build_model_request",
+            part_id="a_trace:phase:2:open_provider_stream__response",
+            call_id="a_trace:phase:2:open_provider_stream",
             parent_call_id="a_trace",
             root_call_id="a_trace",
-            tool_name="build_model_request",
+            tool_name="open_provider_stream",
             status="completed",
             output_data={"result": {"message_count": 4}, "duration": 4, "success": True},
             completed_at=phase_completed,
@@ -460,6 +460,67 @@ def test_timeline_keeps_cancelled_root_assistant_turn_without_content():
 
 
 @pytest.mark.core
+@pytest.mark.parametrize("status", ["queued", "running", "waiting_for_user"])
+def test_timeline_does_not_warn_for_missing_metrics_while_root_run_is_open(monkeypatch, status):
+    warnings: list[str] = []
+    started_at = utc_now_naive()
+    parts = [
+        _part("user", 0, part_id="message_open", content="Do the thing", started_at=started_at),
+        _part("agent_text", 1, content="Working on it.", call_id="agent_open", started_at=started_at),
+    ]
+    run = ConversationRunData(
+        id="run_open",
+        conversation_id="conv_test",
+        message_id="message_open",
+        root_call_id="agent_open",
+        status=status,
+        started_at=started_at,
+        updated_at=started_at,
+    )
+    monkeypatch.setattr(
+        "framework.services.timeline_service.logger.warning",
+        lambda message, **_kwargs: warnings.append(str(message)),
+    )
+
+    messages = _build_timeline_from_parts(parts=parts, metrics=[], runs=[run])
+
+    assistant_message = next(message for message in messages if message.get("role") == "assistant")
+    assert assistant_message["metadata"] == {"root_call_id": "agent_open"}
+    assert warnings == []
+
+
+@pytest.mark.core
+def test_timeline_warns_for_missing_metrics_after_root_run_is_terminal(monkeypatch):
+    warnings: list[str] = []
+    started_at = utc_now_naive()
+    parts = [
+        _part("user", 0, part_id="message_complete", content="Do the thing", started_at=started_at),
+        _part("agent_text", 1, content="Done.", call_id="agent_complete", started_at=started_at),
+    ]
+    run = ConversationRunData(
+        id="run_complete",
+        conversation_id="conv_test",
+        message_id="message_complete",
+        root_call_id="agent_complete",
+        status="completed",
+        started_at=started_at,
+        updated_at=started_at,
+        completed_at=started_at,
+    )
+    monkeypatch.setattr(
+        "framework.services.timeline_service.logger.warning",
+        lambda message, **_kwargs: warnings.append(str(message)),
+    )
+
+    _build_timeline_from_parts(parts=parts, metrics=[], runs=[run])
+
+    assert warnings == [
+        "Missing execution metric for assistant turn (call_id=agent_complete): "
+        "Missing execution metric for assistant message metadata (call_id=agent_complete)"
+    ]
+
+
+@pytest.mark.core
 def test_timeline_marks_rehydrated_root_error_assistant_message(monkeypatch):
     warnings: list[str] = []
 
@@ -506,47 +567,47 @@ def test_timeline_attaches_hidden_trace_phases_to_failed_error_message():
         _part(
             "phase_request",
             1,
-            call_id="a_failed:phase:1:open_model_stream",
+            call_id="a_failed:phase:1:prepare_model_stream",
             parent_call_id="a_failed",
             root_call_id="a_failed",
-            tool_name="open_model_stream",
+            tool_name="prepare_model_stream",
             status="completed",
             input_data={"model": "openai/gpt-5.4"},
             started_at=phase_started,
             display_metadata={
-                "display_name": "Open model stream",
+                "display_name": "Prepare model stream",
                 "content_type": "json",
                 "show_in_timeline": False,
                 "show_in_panel": False,
             },
             extra_metadata={
                 "trace_phase": True,
-                "phase_name": "open_model_stream",
+                "phase_name": "prepare_model_stream",
                 "role": "phase",
                 "call_type": "phase",
                 "executable_type": "phase",
-                "executable_name": "open_model_stream",
+                "executable_name": "prepare_model_stream",
             },
         ),
         _part(
             "phase_response",
             2,
-            part_id="a_failed:phase:1:open_model_stream__response",
-            call_id="a_failed:phase:1:open_model_stream",
+            part_id="a_failed:phase:1:prepare_model_stream__response",
+            call_id="a_failed:phase:1:prepare_model_stream",
             parent_call_id="a_failed",
             root_call_id="a_failed",
-            tool_name="open_model_stream",
+            tool_name="prepare_model_stream",
             status="completed",
             output_data={"duration": 1.5, "success": True},
             completed_at=phase_completed,
             duration_ms=1500,
             extra_metadata={
                 "trace_phase": True,
-                "phase_name": "open_model_stream",
+                "phase_name": "prepare_model_stream",
                 "role": "phase",
                 "call_type": "phase",
                 "executable_type": "phase",
-                "executable_name": "open_model_stream",
+                "executable_name": "prepare_model_stream",
             },
         ),
         _part(
@@ -567,7 +628,7 @@ def test_timeline_attaches_hidden_trace_phases_to_failed_error_message():
     assistant = next(m for m in messages if m.get("role") == "assistant")
     events = assistant.get("unifiedEvents") or []
 
-    phase_events = [event for event in events if event.get("call_id") == "a_failed:phase:1:open_model_stream"]
+    phase_events = [event for event in events if event.get("call_id") == "a_failed:phase:1:prepare_model_stream"]
     assert {event["type"] for event in phase_events} == {"start", "end"}
     assert all(event["metadata"]["trace_phase"] is True for event in phase_events)
     assert all(event["metadata"]["show_in_timeline"] is False for event in phase_events if event["type"] == "start")
@@ -583,8 +644,8 @@ def test_timeline_projects_ui_hidden_user_part_as_event():
             content="synthetic follow-up prompt",
             extra_metadata={
                 "ui_hidden": True,
-                "trigger_type": "scheduled_sleep",
-                "trigger_display": "Scheduled wake-up after 5 minutes",
+                "trigger_type": "artifact_action_follow_up",
+                "trigger_display": "Automation: create",
             },
         ),
         _part("agent_text", 1, content="Waking up now.", call_id="a_event"),
@@ -596,8 +657,8 @@ def test_timeline_projects_ui_hidden_user_part_as_event():
     event_message = messages[0]
     assert event_message.get("type") == "event"
     assert event_message.get("role") == "event"
-    assert event_message.get("content") == "Scheduled wake-up after 5 minutes"
-    assert event_message.get("metadata", {}).get("trigger_type") == "scheduled_sleep"
+    assert event_message.get("content") == "Automation: create"
+    assert event_message.get("metadata", {}).get("trigger_type") == "artifact_action_follow_up"
 
     assistant_message = messages[1]
     assert assistant_message.get("type") == "message"
@@ -661,7 +722,7 @@ def test_timeline_uses_system_event_trigger_type_default():
         _part(
             "system_event",
             0,
-            content="<system_context>Artifact viewed</system_context>",
+            content="<system_events>Artifact viewed</system_events>",
             extra_metadata={"trigger_display": "Artifact viewed"},
         ),
     ]

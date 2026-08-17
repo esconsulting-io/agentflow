@@ -8,7 +8,7 @@ from pydantic import ValidationError
 import pytest
 
 from app.endpoints import context_blocks
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.context.tool_context import (
     clear_context,
     get_agent_id,
@@ -18,9 +18,11 @@ from framework.context.tool_context import (
     get_personalization,
     get_skills,
     get_tenant_id,
+    get_tools,
     get_user_id,
 )
 from framework.prompts.block_registry import PromptBlockRegistration
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.mock_only, pytest.mark.unit, pytest.mark.asyncio]
 
@@ -37,13 +39,19 @@ async def test_context_blocks_request_rejects_malformed_runtime_scope_values():
         context_blocks.ContextBlocksBuildRequest(knowledge_bases=["kb-a", "kb-a"])
 
 
-def _agent() -> SimpleNamespace:
-    return SimpleNamespace(name="RuntimeAgent", _db_agent_id="agent-db-id")
+def _agent(tool_names: list[str] | None = None) -> SimpleNamespace:
+    catalog = frozenset(tool_names or [])
+    return SimpleNamespace(
+        name="RuntimeAgent",
+        role="agent",
+        _db_agent_id="agent-db-id",
+        resolve_selected_tool_names=lambda _selected, _catalog=catalog: set(_catalog),
+    )
 
 
-def _user() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="auth0|context-user",
+def _user() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|context-user"),
         email="context@example.com",
         tenant_name="tenant-test",
         name="Context User",
@@ -142,10 +150,10 @@ async def test_build_context_blocks_binds_runtime_scope_and_redacts_content(monk
     build_calls: list[dict[str, Any]] = []
 
     async def _get_agent_by_id(_agent_id: str):
-        return _agent()
+        return _agent(tool_names=["load_wiki", "retrieval"])
 
     async def _load_user_settings(user_id: str) -> dict[str, Any]:
-        assert user_id == "auth0|context-user"
+        assert user_id == canonical_test_user_id("auth0|context-user")
         return {
             "personalization": {
                 "voice": "friendly",
@@ -167,7 +175,6 @@ async def test_build_context_blocks_binds_runtime_scope_and_redacts_content(monk
     async def _build_blocks(
         agent_name: str,
         *,
-        block_type: str | None = None,
         names: list[str] | None = None,
         raise_on_error: bool = False,
         **_kwargs: Any,
@@ -176,7 +183,6 @@ async def test_build_context_blocks_binds_runtime_scope_and_redacts_content(monk
         build_calls.append(
             {
                 "agent_name": agent_name,
-                "block_type": block_type,
                 "names": list(names or []),
                 "raise_on_error": raise_on_error,
                 "bearer_token": get_bearer_token(),
@@ -187,6 +193,7 @@ async def test_build_context_blocks_binds_runtime_scope_and_redacts_content(monk
                 "artifacts": get_artifacts(),
                 "knowledge_bases": get_knowledge_bases(),
                 "personalization": get_personalization(),
+                "available_tool_names": get_tools(),
             }
         )
         return {block_name: f"{block_name} rendered secret"}
@@ -221,17 +228,22 @@ async def test_build_context_blocks_binds_runtime_scope_and_redacts_content(monk
     assert result["status"] == "partial"
     assert result["include_content"] is False
     assert [call["names"] for call in build_calls] == [["personalization"], ["available_artifacts"]]
-    assert all(call["block_type"] == "dynamic" for call in build_calls)
     assert all(call["raise_on_error"] is True for call in build_calls)
     assert all(call["agent_name"] == "RuntimeAgent" for call in build_calls)
     assert all(call["bearer_token"] == "token-123" for call in build_calls)
     assert all(call["tenant_id"] == "tenant-test" for call in build_calls)
-    assert all(call["user_id"] == "auth0|context-user" for call in build_calls)
+    assert all(call["user_id"] == canonical_test_user_id("auth0|context-user") for call in build_calls)
     assert all(call["agent_id"] == "agent-db-id" for call in build_calls)
     assert all(call["skills"] == ["skill-a"] for call in build_calls)
     assert all(call["artifacts"] == [] for call in build_calls)
     assert all(call["knowledge_bases"] == ["kb-a", "kb-b"] for call in build_calls)
-    assert all(call["personalization"] is None for call in build_calls)
+    # Extension prompt blocks receive the full About You payload; live prompt
+    # assembly renders it only inside direct invocation's current_user block.
+    assert all(
+        call["personalization"] == {"aboutUser": "Sales leader", "nickname": "", "role": "", "location": ""}
+        for call in build_calls
+    )
+    assert all(call["available_tool_names"] == frozenset({"load_wiki", "retrieval"}) for call in build_calls)
 
     by_name = {block["name"]: block for block in result["blocks"]}
     assert by_name["personalization"]["status"] == "ok"
@@ -293,7 +305,6 @@ async def test_preload_context_blocks_returns_per_block_status(monkeypatch):
     async def _build_blocks(
         agent_name: str,
         *,
-        block_type: str | None = None,
         names: list[str] | None = None,
         raise_on_error: bool = False,
         **_kwargs: Any,
@@ -302,7 +313,6 @@ async def test_preload_context_blocks_returns_per_block_status(monkeypatch):
         build_calls.append(
             {
                 "agent_name": agent_name,
-                "block_type": block_type,
                 "names": list(names or []),
                 "raise_on_error": raise_on_error,
                 "skills": get_skills(),
@@ -336,7 +346,6 @@ async def test_preload_context_blocks_returns_per_block_status(monkeypatch):
         "error_block": "error",
     }
     assert [call["names"] for call in build_calls] == [["ok_block"], ["empty_block"], ["error_block"]]
-    assert all(call["block_type"] == "dynamic" for call in build_calls)
     assert all(call["raise_on_error"] is True for call in build_calls)
     assert all(call["skills"] == ["skill-warm"] for call in build_calls)
     assert all(call["artifacts"] == ["artifact-warm"] for call in build_calls)
@@ -462,3 +471,42 @@ async def test_preload_context_blocks_respects_prompt_block_metadata_overrides(m
     assert result["status"] == "ok"
     assert build_calls == [["turn_context"], ["cached_context"]]
     assert [block["name"] for block in result["blocks"]] == ["turn_context", "cached_context"]
+
+
+async def test_bind_runtime_omits_wiki_block_when_agent_lacks_load_wiki(monkeypatch):
+    """The build seam binds the agent's tool catalog before rendering, so a
+    tool-gated block (available_wiki) renders exactly as the live prompt does:
+    omitted when the agent cannot call ``load_wiki``."""
+    from framework.prompts.block_registry import prompt_block_registry
+
+    async def _no_kb_scope(**_kwargs: Any):
+        return None
+
+    async def _empty_settings(_user_id: str) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(context_blocks, "_load_user_settings", _empty_settings)
+    monkeypatch.setattr(context_blocks, "resolve_requested_agent_knowledge_base_scope", _no_kb_scope)
+
+    clear_context()
+    try:
+        # Agent whose enabled catalog does NOT include load_wiki.
+        await context_blocks._bind_context_block_runtime(
+            agent=_agent(tool_names=["retrieval"]),
+            current_user=_user(),
+            credentials=_credentials(),
+            request=context_blocks.ContextBlocksBuildRequest(),
+        )
+        assert get_tools() == frozenset({"retrieval"})
+
+        wiki_reg = prompt_block_registry.get_block("available_wiki")
+        assert wiki_reg is not None
+        block = await context_blocks._build_one_block(
+            agent_name="RuntimeAgent",
+            registration=wiki_reg,
+            include_content=True,
+        )
+        assert block["status"] == "empty"
+        assert "content" not in block
+    finally:
+        clear_context()

@@ -5,6 +5,7 @@ import os
 
 from fastapi import FastAPI
 
+from config.settings import LOCAL_DEVELOPMENT_ENVIRONMENTS, REDIS_URL, settings
 from framework.knowledge import kb_registry
 from framework.logging.enhanced_logger import get_logger
 from framework.services import ServiceRegistry
@@ -12,23 +13,56 @@ from framework.utils.async_tasks import drain_background_tasks
 
 logger = get_logger()
 
+_WORKER_TENANT_DISCOVERY_INTERVAL_SECONDS = 60
+_WORKER_TENANT_DISCOVERY_TIMEOUT_SECONDS = 10
+_discovered_worker_tenant_names: frozenset[str] = frozenset()
+_removed_worker_tenant_names: frozenset[str] = frozenset()
+_worker_tenant_discovery_task: asyncio.Task[list[str]] | None = None
+
+
+def _explicit_worker_tenant_configured() -> bool:
+    return any(os.getenv(name, "").strip() for name in ("TENANT", "TENANT_NAMES", "TENANT_DATABASES"))
+
 
 def resolve_worker_mode() -> str:
     """Return the validated process role for this replica.
 
-    Default is ``both`` to preserve the historical single-replica behavior
-    (HTTP serving + background workers in one process). Multi-replica
-    deployments should explicitly set ``WORKER_MODE=web`` on the extra API
-    replicas and ``WORKER_MODE=worker`` (or ``both``) on a single dedicated
-    worker process so background tasks aren't duplicated. Silently
-    defaulting to ``web`` would disable batch processing, outbox draining,
-    and scheduled jobs for any existing deployment that hadn't explicitly
-    set the variable on upgrade — surfacing only as data staleness.
+    Local development keeps the historical ``both`` default so a single
+    process serves HTTP and drains background work. Every non-local
+    environment must choose a role explicitly: defaulting to ``both`` would
+    duplicate every worker loop across API replicas, while defaulting to
+    ``web`` would silently strand background work in single-replica installs.
     """
-    worker_mode = os.getenv("WORKER_MODE", "both").strip().lower()
+    configured_worker_mode = os.getenv("WORKER_MODE")
+    if configured_worker_mode is None or not configured_worker_mode.strip():
+        environment = settings.ENVIRONMENT.strip().lower()
+        if environment in LOCAL_DEVELOPMENT_ENVIRONMENTS:
+            return "both"
+        raise RuntimeError(
+            f"WORKER_MODE must be explicitly set to one of: web, worker, both "
+            f"when ENVIRONMENT={settings.ENVIRONMENT!r}; omission defaults to both only in local development"
+        )
+
+    worker_mode = configured_worker_mode.strip().lower()
     if worker_mode not in {"web", "worker", "both"}:
         raise RuntimeError("WORKER_MODE must be one of: web, worker, both")
     return worker_mode
+
+
+def _report_budget_enforcement_unconfigured() -> None:
+    """Surface a missing budget-enforcement Redis at boot, not mid-request.
+
+    Budget enforcement is fail-closed: without ``REDIS_URL`` every LLM and
+    embedding request is refused with a 503. During live testing this
+    misconfiguration was only discoverable one failed request at a time, so
+    name the consequence once, loudly, at startup.
+    """
+    if not REDIS_URL:
+        logger.error(
+            "REDIS_URL is not configured: budget enforcement is fail-closed, so every LLM and "
+            "embedding request on this replica will be refused with HTTP 503 until REDIS_URL is set.",
+            event="budget_enforcement.redis_unconfigured",
+        )
 
 
 def _enable_llmobs() -> None:
@@ -41,14 +75,31 @@ def _enable_llmobs() -> None:
         ml_app = os.environ.get("DD_LLMOBS_ML_APP") or os.environ.get("DD_SERVICE") or "agentflow"
         LLMObs.enable(ml_app=ml_app)
         logger.info(f"Datadog LLM Observability enabled (ml_app={ml_app})")
-    except (ImportError, RuntimeError, OSError):
-        logger.warning("Failed to enable Datadog LLM Observability", exc_info=True)
+    except (ImportError, OSError, RuntimeError, ValueError) as error:
+        logger.warning(
+            "Failed to enable Datadog LLM Observability",
+            event="llmobs.enable_failed",
+            data={"error_type": type(error).__name__},
+            exc_info=True,
+        )
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application startup and shutdown events."""
     logger.info("Starting application initialization...")
+
+    # Resolve the process role before initializing shared services or starting
+    # any asynchronous work. A deployment configuration error must fail before
+    # this replica can produce side effects.
+    worker_mode = resolve_worker_mode()
+    app.state.worker_mode = worker_mode
+    logger.info(
+        f"Application process role resolved (WORKER_MODE={worker_mode})",
+        event="application.process_role.resolved",
+        data={"worker_mode": worker_mode, "background_workers_enabled": worker_mode in {"worker", "both"}},
+    )
+    _report_budget_enforcement_unconfigured()
     _enable_llmobs()
 
     # Dedicated, app-owned threadpools for blocking sync / sandboxed tools.
@@ -64,6 +115,13 @@ async def lifespan(app: FastAPI):
     from framework.bootstrap.startup import get_application
 
     application = await get_application()
+
+    # Configured extensions register during Application.initialize(). Mount
+    # their validated HTTP surface before the lifespan yields and this replica
+    # can serve requests or OpenAPI.
+    from framework.extensions.api_routes import mount_extension_api_routers
+
+    mount_extension_api_routers(app)
 
     # Prewarm provider connections so the first real user request doesn't
     # pay the TCP+TLS handshake. Fire-and-forget with an internal timeout
@@ -85,28 +143,47 @@ async def lifespan(app: FastAPI):
     #   "web"    — HTTP only, no background workers
     #   "both"   — HTTP serving + background workers
     #   "worker" — background workers only (still serves /health for probes)
-    worker_mode = resolve_worker_mode()
+    if worker_mode in ("both", "worker"):
+        await _initialize_worker_tenant_names()
 
     app.state.worker_tasks = []
 
-    # Model catalog refresh runs in every worker mode: the applied snapshot is
-    # in-process memory, so each replica must refresh its own overlay. The
-    # first attempt runs immediately in the background — the code registry
-    # serves until the first snapshot lands, so startup never blocks on it.
+    # Model catalog refresh runs in every worker mode. Load the last good
+    # snapshot synchronously before serving traffic so the last known live
+    # catalog survives process restarts, then refresh in the background.
     from config.settings import MODEL_CATALOG_AUTO_REFRESH
+    from framework.llm.model_registry import set_model_catalog_ready
 
     if MODEL_CATALOG_AUTO_REFRESH:
+        from framework.llm.model_catalog import get_model_catalog_service
+
+        set_model_catalog_ready(False)
+        try:
+            get_model_catalog_service().load_persisted_snapshot()
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "Persisted model catalog snapshot load failed unexpectedly; catalog endpoints stay empty until refresh",
+                event="model_catalog.snapshot_load_unexpected_error",
+                exc_info=True,
+            )
         app.state.worker_tasks.append(asyncio.create_task(_run_model_catalog_refresh()))
         logger.info("Model catalog refresh task started")
     else:
-        logger.info("Model catalog auto-refresh disabled (MODEL_CATALOG_AUTO_REFRESH=false)")
+        set_model_catalog_ready(False)
+        logger.info("Model catalog auto-refresh disabled; catalog lists stay gated")
 
     if worker_mode in ("both", "worker"):
+        app.state.worker_tasks.append(asyncio.create_task(_run_worker_tenant_discovery()))
+        logger.info("Worker tenant discovery refresh started")
+
         app.state.worker_tasks.append(asyncio.create_task(_run_batch_worker()))
         logger.info("Background batch worker started")
 
         app.state.worker_tasks.append(asyncio.create_task(_run_stale_calls_cleanup()))
         logger.info("Stale calls cleanup task started")
+
+        app.state.worker_tasks.append(asyncio.create_task(_run_approval_cleanup()))
+        logger.info("Approval cleanup task started")
 
         app.state.worker_tasks.append(asyncio.create_task(_run_expired_cache_cleanup()))
         logger.info("Expired cache cleanup task started")
@@ -208,13 +285,9 @@ async def lifespan(app: FastAPI):
                 exc_info=True,
             )
 
-        try:
-            await _close_snowflake_connections()
-        except Exception as snowflake_close_error:  # noqa: BLE001 — shutdown must not raise
-            logger.error(
-                f"Error closing Snowflake connections: {snowflake_close_error}",
-                exc_info=True,
-            )
+        from framework.extensions.shutdown import run_extension_shutdown_hooks
+
+        await run_extension_shutdown_hooks(timeout_seconds=SHUTDOWN_TASK_TIMEOUT)
 
         logger.info("Application shutdown cleanup complete.")
 
@@ -291,55 +364,114 @@ async def _close_shared_http_client() -> None:
         logger.debug(f"Error closing shared Perplexity HTTP client: {e}")
 
 
-async def _close_snowflake_connections() -> None:
-    """Close cached per-tenant Snowflake connections at shutdown.
-
-    Lazily imports the service so processes that never touch Snowflake don't
-    pay the boto3 / snowflake-connector import cost on shutdown.
-    """
-    try:
-        import sys
-
-        if "framework.services.snowflake_service" not in sys.modules:
-            return
-        from framework.services.snowflake_service import SnowflakeTenantClient
-
-        await SnowflakeTenantClient.get_instance().destroy_all()
-    except Exception as e:  # noqa: BLE001 — shutdown path must not raise
-        logger.debug(f"Error closing Snowflake connections: {e}")
-
-
 def _get_all_tenant_names() -> set[str]:
-    """Discover all tenants this process should service.
+    """Return cached discovery results plus tenants initialized in this process.
 
-    Unions:
-    - TENANT_NAMES env var (comma or whitespace separated, authoritative for worker replicas)
-    - Tenants initialized from HTTP traffic in this process
-    - Default tenant from DATABASE_URL / TENANT env var
+    The cache is initialized before worker loops start and refreshed separately,
+    so hot polling loops never perform PostgreSQL discovery I/O.
     """
-    import re
-    from urllib.parse import urlparse
-
     from framework.database.connection import get_initialized_tenants
 
-    names: set[str] = set(get_initialized_tenants())
+    initialized_tenant_names = set(get_initialized_tenants()).difference(_removed_worker_tenant_names)
+    return set(_discovered_worker_tenant_names).union(initialized_tenant_names)
 
-    env_tenants = os.getenv("TENANT_NAMES", "")
-    if env_tenants:
-        for t in re.split(r"[\s,]+", env_tenants):
-            t = t.strip()
-            if t:
-                names.add(t)
 
-    default_tenant = os.getenv("TENANT")
-    if not default_tenant:
-        database_url = os.getenv("DATABASE_URL", "")
-        if database_url:
-            default_tenant = (urlparse(database_url).path or "").lstrip("/") or None
-    if default_tenant:
-        names.add(default_tenant)
+async def _discover_worker_tenant_names() -> frozenset[str]:
+    """Resolve worker tenants off the event loop using the shared precedence."""
+    global _worker_tenant_discovery_task
 
-    return names
+    from framework.bootstrap.startup import _database_configured
+
+    if not _explicit_worker_tenant_configured() and not _database_configured():
+        return frozenset()
+
+    from framework.tenant_discovery import resolve_business_tenants
+
+    if _worker_tenant_discovery_task is None:
+        _worker_tenant_discovery_task = asyncio.create_task(asyncio.to_thread(resolve_business_tenants))
+    discovery_task = _worker_tenant_discovery_task
+    try:
+        tenant_names = await asyncio.wait_for(
+            asyncio.shield(discovery_task),
+            timeout=_WORKER_TENANT_DISCOVERY_TIMEOUT_SECONDS,
+        )
+    finally:
+        if discovery_task.done():
+            _worker_tenant_discovery_task = None
+
+    return frozenset(tenant_names)
+
+
+async def _initialize_worker_tenant_names() -> None:
+    """Populate the worker cache before any tenant-scoped loop starts."""
+    global _discovered_worker_tenant_names, _removed_worker_tenant_names
+
+    from psycopg import Error as PsycopgError
+
+    _removed_worker_tenant_names = frozenset()
+
+    try:
+        _discovered_worker_tenant_names = await _discover_worker_tenant_names()
+    except ValueError:
+        if _explicit_worker_tenant_configured():
+            raise
+        _discovered_worker_tenant_names = frozenset()
+        logger.warning(
+            "Initial worker tenant discovery failed; starting with no cached tenants and retrying",
+            event="worker_tenant_discovery_initial_failed",
+            exc_info=True,
+        )
+        return
+    except (TimeoutError, OSError, PsycopgError):
+        _discovered_worker_tenant_names = frozenset()
+        logger.warning(
+            "Initial worker tenant discovery failed; starting with no cached tenants and retrying",
+            event="worker_tenant_discovery_initial_failed",
+            exc_info=True,
+        )
+        return
+
+    logger.info(
+        "Worker tenant discovery initialized",
+        event="worker_tenant_discovery_initialized",
+        data={"tenant_count": len(_discovered_worker_tenant_names)},
+    )
+
+
+async def _run_worker_tenant_discovery() -> None:
+    """Refresh the shared worker tenant cache without multiplying per-loop I/O."""
+    global _discovered_worker_tenant_names, _removed_worker_tenant_names
+
+    while True:
+        await asyncio.sleep(_WORKER_TENANT_DISCOVERY_INTERVAL_SECONDS)
+        try:
+            tenant_names = await _discover_worker_tenant_names()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — refresh must retain last-good tenants after unexpected failures
+            logger.warning(
+                "Worker tenant discovery refresh failed; retaining previous tenants",
+                event="worker_tenant_discovery_refresh_failed",
+                data={"tenant_count": len(_discovered_worker_tenant_names)},
+                exc_info=True,
+            )
+            continue
+
+        if tenant_names != _discovered_worker_tenant_names:
+            removed_tenant_names = _discovered_worker_tenant_names.difference(tenant_names)
+            logger.info(
+                "Worker tenant discovery changed",
+                event="worker_tenant_discovery_changed",
+                data={
+                    "previous_tenant_count": len(_discovered_worker_tenant_names),
+                    "removed_tenant_count": len(removed_tenant_names),
+                    "tenant_count": len(tenant_names),
+                },
+            )
+            _removed_worker_tenant_names = _removed_worker_tenant_names.union(removed_tenant_names).difference(
+                tenant_names
+            )
+            _discovered_worker_tenant_names = tenant_names
 
 
 _WORKER_CONCURRENCY = int(os.getenv("WORKER_CONCURRENCY", "5"))
@@ -348,10 +480,12 @@ _WORKER_CONCURRENCY = int(os.getenv("WORKER_CONCURRENCY", "5"))
 async def _run_batch_worker() -> None:
     """Poll queued background tasks across all known tenants concurrently."""
     from framework.database.connection import tenant_context
+    from framework.workers.batch_capacity import get_batch_job_background_capacity
     from framework.workers.batch_worker import BatchJobWorker, batch_worker_poll_interval_seconds
 
     POLL_INTERVAL = batch_worker_poll_interval_seconds()
     workers: dict[str, BatchJobWorker] = {}
+    background_capacity = get_batch_job_background_capacity()
     sem = asyncio.Semaphore(_WORKER_CONCURRENCY)
     warned_missing_tenants = False
 
@@ -359,6 +493,35 @@ async def _run_batch_worker() -> None:
         while True:
             try:
                 tenant_names = _get_all_tenant_names()
+
+                removed_workers = set(workers).difference(tenant_names)
+                if removed_workers:
+                    removed_worker_items = [
+                        (tenant_name, workers.pop(tenant_name)) for tenant_name in sorted(removed_workers)
+                    ]
+
+                    async def _shutdown_removed_worker(worker: BatchJobWorker) -> None:
+                        async with sem:
+                            await worker.shutdown_background_tasks()
+
+                    shutdown_results = await asyncio.gather(
+                        *(_shutdown_removed_worker(worker) for _, worker in removed_worker_items),
+                        return_exceptions=True,
+                    )
+                    for (tenant_name, _), result in zip(removed_worker_items, shutdown_results, strict=True):
+                        if isinstance(result, BaseException):
+                            logger.warning(
+                                "Failed to stop batch worker for removed tenant",
+                                event="worker_tenant_removal_failed",
+                                data={"tenant": tenant_name},
+                                exc_info=(type(result), result, result.__traceback__),
+                            )
+                        else:
+                            logger.info(
+                                "Stopped batch worker for removed tenant",
+                                event="worker_tenant_removed",
+                                data={"tenant": tenant_name},
+                            )
 
                 if not tenant_names:
                     if not warned_missing_tenants:
@@ -380,7 +543,7 @@ async def _run_batch_worker() -> None:
                             try:
                                 worker = workers.get(name)
                                 if worker is None:
-                                    worker = BatchJobWorker(tenant=name)
+                                    worker = BatchJobWorker(tenant=name, background_capacity=background_capacity)
                                     workers[name] = worker
                                 await worker.poll()
                             except Exception:
@@ -402,15 +565,17 @@ async def _run_batch_worker() -> None:
 
 
 async def _run_model_catalog_refresh() -> None:
-    """Periodically refresh the model-catalog overlay (pricing/context facts).
+    """Periodically refresh the model-catalog overlay and live availability.
 
-    A failed refresh keeps the previously applied snapshot (or the pure code
-    registry before the first success) and must never kill the loop. Expected
-    refresh failures are logged and metered inside ``refresh()``; anything
-    else logs with traceback and emits a metric. The next interval retries.
+    A failed refresh retains the previous snapshot for diagnostics but gates
+    catalog endpoints until LiteLLM is verified again; it must never kill the
+    loop. Expected refresh failures are logged and metered inside ``refresh()``;
+    anything else logs with traceback and emits a metric. The next interval
+    retries.
     """
     from config.settings import MODEL_CATALOG_REFRESH_INTERVAL_SECONDS
     from framework.llm.model_catalog import ModelCatalogRefreshError, get_model_catalog_service
+    from framework.llm.model_registry import set_model_catalog_ready
     from framework.observability.metrics import safe_increment
 
     service = get_model_catalog_service()
@@ -423,7 +588,8 @@ async def _run_model_catalog_refresh() -> None:
             # Already logged and metered inside refresh(); the next interval retries.
             pass
         except Exception:
-            logger.error("Model catalog refresh failed unexpectedly; previous snapshot stays active", exc_info=True)
+            set_model_catalog_ready(False)
+            logger.error("Model catalog refresh failed unexpectedly; catalog lists stay gated", exc_info=True)
             safe_increment("model_catalog.refresh_loop_error")
         await asyncio.sleep(MODEL_CATALOG_REFRESH_INTERVAL_SECONDS)
 
@@ -442,6 +608,33 @@ async def _run_stale_calls_cleanup() -> None:
             raise
         except Exception:
             logger.error("Stale calls cleanup error", exc_info=True)
+
+
+async def _run_approval_cleanup() -> None:
+    """Periodically terminalize expired approvals and safe single-worker orphans."""
+    from framework.database.connection import tenant_context
+    from framework.services.approval_manager import get_approval_manager
+
+    CLEANUP_INTERVAL = 60
+
+    while True:
+        try:
+            await asyncio.sleep(CLEANUP_INTERVAL)
+            tenant_names = _get_all_tenant_names()
+            if tenant_names:
+                for tenant_name in sorted(tenant_names):
+                    async with tenant_context(tenant_name):
+                        manager = get_approval_manager()
+                        expired = await manager.cleanup_expired_requests()
+                        orphaned = await manager.cleanup_orphaned_requests()
+                        if expired or orphaned:
+                            logger.info(
+                                f"Approval cleanup for tenant {tenant_name}: expired={expired}, orphaned={orphaned}"
+                            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.error("Approval cleanup error", exc_info=True)
 
 
 async def _run_expired_cache_cleanup() -> None:

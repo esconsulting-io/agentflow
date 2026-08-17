@@ -11,6 +11,7 @@ which silently returned False in production.
 
 from __future__ import annotations
 
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -28,13 +29,18 @@ from framework.services.outbox_handlers import (
     HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION,
     HANDLER_RECORD_AGENT_REASONING_SEGMENT,
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
+    HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP,
+    HANDLER_TRIGGER_CHILD_MESSAGE_WAKE,
     _absorb_integrity_error,
     _artifact_action_follow_up,
     _complete_execution_part,
     _goal_progress_after_artifact_action,
-    _outbox_usage_cost,
-    _outbox_usage_int,
+    _outbox_aware_datetime,
+    _outbox_naive_datetime,
     _record_agent_text_segment,
+    _record_llm_usage,
+    _trigger_background_follow_up,
+    _trigger_child_message_wake,
     _validate_artifact_action_user,
     register_default_outbox_handlers,
 )
@@ -104,19 +110,127 @@ def test_artifact_goal_handler_names_are_registered() -> None:
     assert HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION in registered
 
 
-def test_llm_usage_numeric_helpers_reject_bool_and_negative_values() -> None:
-    assert _outbox_usage_int(None, "input_tokens") == 0
-    assert _outbox_usage_cost(None, "total_cost_usd") == 0.0
-    assert _outbox_usage_int(3, "input_tokens") == 3
-    assert _outbox_usage_cost(0.25, "total_cost_usd") == 0.25
+def test_background_follow_up_handler_name_is_registered() -> None:
+    assert HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP == "trigger_background_follow_up"
 
-    for value in (True, 1.2, -1):
-        with pytest.raises(ValueError):
-            _outbox_usage_int(value, "input_tokens")
+    register_default_outbox_handlers()
+    registered = get_registered_handlers()
 
-    for value in (False, "0.25", -0.01):
-        with pytest.raises(ValueError):
-            _outbox_usage_cost(value, "total_cost_usd")
+    assert HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP in registered
+
+
+def test_child_message_wake_handler_name_is_registered() -> None:
+    register_default_outbox_handlers()
+
+    assert HANDLER_TRIGGER_CHILD_MESSAGE_WAKE in get_registered_handlers()
+
+
+@pytest.mark.asyncio
+async def test_background_follow_up_handler_delegates_to_batch_processor(monkeypatch) -> None:
+    trigger_follow_up = AsyncMock()
+    monkeypatch.setattr("framework.batch.processor._trigger_agent_background_follow_up", trigger_follow_up)
+
+    await _trigger_background_follow_up(
+        {
+            "job_id": "job_1",
+            "conversation_id": "conv_1",
+            "role": "tool",
+            "tool_name": "search_web",
+            "tool_call_id": "call_1",
+            "success": True,
+            "result": {"ok": True},
+            "trigger_type": "background_tool",
+            "trigger_display": "Background tool completed",
+        }
+    )
+
+    trigger_follow_up.assert_awaited_once_with(
+        job_id="job_1",
+        conversation_id="conv_1",
+        role="tool",
+        tool_name="search_web",
+        tool_call_id="call_1",
+        success=True,
+        result={"ok": True},
+        trigger_type="background_tool",
+        trigger_display="Background tool completed",
+    )
+
+
+@pytest.mark.asyncio
+async def test_child_message_wake_handler_enqueues_long_running_wake_job(monkeypatch) -> None:
+    enqueue_wake = AsyncMock(return_value="wake_job_1")
+    process_async_job = AsyncMock()
+    monkeypatch.setattr(
+        "framework.services.child_message_wake_jobs.enqueue_child_message_wake_job",
+        enqueue_wake,
+    )
+    monkeypatch.setattr("framework.batch.processor.process_async_job", process_async_job)
+    monkeypatch.setattr("framework.services.outbox_handlers.get_current_tenant", lambda: "tenant-1")
+    session = object()
+    payload = {
+        "user_id": "user_1",
+        "job_id": "job_1",
+        "conversation_id": "conv_1",
+        "sub_agent_name": "ResearchAgent",
+        "child_call_id": "call_1",
+        "message": "Need a decision.",
+        "wants_reply": True,
+        "seq": 42,
+    }
+
+    post_commit = await _trigger_child_message_wake(payload, session=session)
+
+    enqueue_wake.assert_awaited_once_with(
+        session=session,
+        tenant_id="tenant-1",
+        user_id="user_1",
+        child_job_id="job_1",
+        conversation_id="conv_1",
+        sub_agent_name="ResearchAgent",
+        child_call_id="call_1",
+        message="Need a decision.",
+        wants_reply=True,
+        seq=42,
+    )
+    process_async_job.assert_not_awaited()
+
+    await post_commit.callback()
+
+    process_async_job.assert_awaited_once_with(
+        "wake_job_1",
+        request_payload={
+            "background_auth_mode": "internal_proxy",
+            "operation": "child_message_wake",
+            "conversation_id": "conv_1",
+            "child_job_id": "job_1",
+            "sub_agent_name": "ResearchAgent",
+            "child_call_id": "call_1",
+            "message": "Need a decision.",
+            "wants_reply": True,
+            "seq": 42,
+        },
+        tenant_id="tenant-1",
+        user_id="user_1",
+    )
+
+
+@pytest.mark.asyncio
+async def test_background_follow_up_handler_rejects_non_bool_success() -> None:
+    with pytest.raises(ValueError, match="success"):
+        await _trigger_background_follow_up(
+            {
+                "job_id": "job_1",
+                "conversation_id": "conv_1",
+                "role": "tool",
+                "tool_name": "search_web",
+                "tool_call_id": "call_1",
+                "success": "true",
+                "result": {"ok": True},
+                "trigger_type": "background_tool",
+                "trigger_display": "Background tool completed",
+            }
+        )
 
 
 @pytest.mark.asyncio
@@ -131,7 +245,7 @@ async def test_artifact_action_follow_up_handler_rejects_missing_summary() -> No
                 "label": "Email draft",
                 "action_name": "email_sent",
                 "event_id": "evt_1",
-                "action_part_id": "ctx_action_art_1_email_sent_evt_1",
+                "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
                 "seed_part_id": "msg_art_art_1_email_sent_evt_1",
             }
         )
@@ -155,7 +269,7 @@ async def test_artifact_action_follow_up_handler_enqueues_batch_job(monkeypatch)
             "label": "Email draft",
             "action_name": "email_sent",
             "event_id": "evt_1",
-            "action_part_id": "ctx_action_art_1_email_sent_evt_1",
+            "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
             "summary": {"recipient": "sam@example.com"},
             "seed_part_id": "msg_art_art_1_email_sent_evt_1",
         }
@@ -164,7 +278,7 @@ async def test_artifact_action_follow_up_handler_enqueues_batch_job(monkeypatch)
     validate_action_user.assert_awaited_once_with(
         conversation_id="conv_1",
         user_id="auth0|user_1",
-        action_part_id="ctx_action_art_1_email_sent_evt_1",
+        artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
     )
     enqueue_follow_up.assert_awaited_once_with(
         conversation_id="conv_1",
@@ -174,7 +288,7 @@ async def test_artifact_action_follow_up_handler_enqueues_batch_job(monkeypatch)
         label="Email draft",
         action_name="email_sent",
         event_id="evt_1",
-        action_part_id="ctx_action_art_1_email_sent_evt_1",
+        artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
         summary={"recipient": "sam@example.com"},
         seed_part_id="msg_art_art_1_email_sent_evt_1",
     )
@@ -193,19 +307,19 @@ async def test_goal_progress_artifact_action_handler_enqueues_batch_job(monkeypa
         {
             "conversation_id": "conv_1",
             "user_id": "auth0|user_1",
-            "action_part_id": "ctx_action_art_1_email_sent_evt_1",
+            "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
         }
     )
 
     validate_action_user.assert_awaited_once_with(
         conversation_id="conv_1",
         user_id="auth0|user_1",
-        action_part_id="ctx_action_art_1_email_sent_evt_1",
+        artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
     )
     enqueue_goal_progress.assert_awaited_once_with(
         conversation_id="conv_1",
         user_id="auth0|user_1",
-        action_part_id="ctx_action_art_1_email_sent_evt_1",
+        artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
     )
 
 
@@ -225,7 +339,7 @@ async def test_goal_progress_artifact_action_handler_rejects_invalid_action_user
             {
                 "conversation_id": "conv_1",
                 "user_id": "auth0|user_2",
-                "action_part_id": "ctx_action_art_1_email_sent_evt_1",
+                "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
             }
         )
 
@@ -253,7 +367,7 @@ async def test_artifact_action_follow_up_handler_rejects_user_without_conversati
                 "label": "Email draft",
                 "action_name": "email_sent",
                 "event_id": "evt_1",
-                "action_part_id": "ctx_action_art_1_email_sent_evt_1",
+                "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
                 "summary": {"recipient": "sam@example.com"},
                 "seed_part_id": "msg_art_art_1_email_sent_evt_1",
             }
@@ -290,7 +404,7 @@ async def test_validate_artifact_action_user_accepts_accessible_artifact_action_
     await _validate_artifact_action_user(
         conversation_id="conv_1",
         user_id="auth0|user_1",
-        action_part_id="ctx_action_art_1_email_sent_evt_1",
+        artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
     )
 
 
@@ -318,7 +432,7 @@ async def test_validate_artifact_action_user_rejects_inaccessible_conversation(m
         await _validate_artifact_action_user(
             conversation_id="conv_1",
             user_id="auth0|user_2",
-            action_part_id="ctx_action_art_1_email_sent_evt_1",
+            artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
         )
 
 
@@ -350,7 +464,7 @@ async def test_validate_artifact_action_user_rejects_action_part_from_other_conv
         await _validate_artifact_action_user(
             conversation_id="conv_1",
             user_id="auth0|user_1",
-            action_part_id="ctx_action_art_1_email_sent_evt_1",
+            artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
         )
 
 
@@ -485,3 +599,126 @@ async def test_propagates_when_pgcode_is_unknown() -> None:
 
     exc = IntegrityError(statement="INSERT ...", params=None, orig=_UnknownDbError())
     assert await _absorb_integrity_error(exc, "record_agent_text_segment", {}) is False
+
+
+def test_outbox_aware_datetime_returns_aware_utc_for_timestamptz_columns() -> None:
+    """``timestamptz`` columns must receive an aware UTC datetime — asyncpg
+    encodes a naive bind using the client's local timezone and stores the wrong
+    instant on any non-UTC host."""
+    from datetime import datetime, timedelta, timezone
+
+    aware = _outbox_aware_datetime("2026-07-07T13:00:00+00:00", "created_at")
+    assert aware == datetime(2026, 7, 7, 13, 0, 0, tzinfo=timezone.utc)
+    assert aware.tzinfo is not None
+    assert aware.utcoffset() == timedelta(0)
+
+    # A non-UTC offset is normalized to the same UTC instant, still aware.
+    shifted = _outbox_aware_datetime("2026-07-07T09:00:00-04:00", "created_at")
+    assert shifted == datetime(2026, 7, 7, 13, 0, 0, tzinfo=timezone.utc)
+    assert shifted.tzinfo is not None
+
+    # A naive ISO string is treated as UTC and returned aware.
+    naive_input = _outbox_aware_datetime("2026-07-07T13:00:00", "created_at")
+    assert naive_input == datetime(2026, 7, 7, 13, 0, 0, tzinfo=timezone.utc)
+    assert naive_input.tzinfo is not None
+
+    assert _outbox_aware_datetime(None, "created_at") is None
+
+
+def test_outbox_naive_datetime_keeps_naive_utc_for_wall_clock_columns() -> None:
+    """``conversation_parts.started_at``/``completed_at`` are naive UTC by
+    design — the helper normalizes to naive UTC and never attaches tzinfo."""
+    from datetime import datetime
+
+    naive = _outbox_naive_datetime("2026-07-07T09:00:00-04:00", "started_at")
+    assert naive == datetime(2026, 7, 7, 13, 0, 0)
+    assert naive.tzinfo is None
+
+    already_naive = _outbox_naive_datetime("2026-07-07T13:00:00", "started_at")
+    assert already_naive == datetime(2026, 7, 7, 13, 0, 0)
+    assert already_naive.tzinfo is None
+
+    assert _outbox_naive_datetime(None, "started_at") is None
+
+
+@pytest.mark.asyncio
+async def test_record_llm_usage_binds_aware_created_at() -> None:
+    """The ``llm_usage_events.created_at`` bind must be aware UTC so asyncpg
+    stores the true instant. A naive bind lands +local-offset in the future on
+    a non-UTC host — the bug this fix closes."""
+    from datetime import datetime, timedelta, timezone
+
+    captured: dict[str, object] = {}
+
+    class _CapturingSession:
+        async def execute(self, _statement, params):
+            captured.update(params)
+
+    created_at_iso = "2026-07-07T13:00:00+00:00"
+    await _record_llm_usage(
+        {
+            "usage_event_key": "evt-1",
+            "tenant_name": "tenant",
+            "principal_type": "human",
+            "provider": "anthropic",
+            "model_name": "claude",
+            "pricing_version": "v1",
+            "success": True,
+            "created_at": created_at_iso,
+        },
+        session=_CapturingSession(),
+    )
+
+    bound = captured["created_at"]
+    assert bound.tzinfo is not None
+    assert bound.utcoffset() == timedelta(0)
+    assert bound == datetime(2026, 7, 7, 13, 0, 0, tzinfo=timezone.utc)
+
+
+@pytest.mark.asyncio
+async def test_complete_execution_part_handler_forwards_the_executor_stamped_completion(monkeypatch) -> None:
+    """A tool's ``completed_at`` is when the tool finished, not when this worker applied the row.
+
+    The write is outboxed, so the gap between the two is queue lag. Letting
+    ``complete_execution_part`` stamp its own ``utc_now_naive()`` folded that lag
+    into the row's ``duration_ms``, making the one number a reader would trust
+    for "how long did this tool take" wrong by however backed up the outbox was.
+    """
+    captured: dict[str, object] = {}
+
+    async def _complete(**kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(
+        "framework.services.outbox_handlers.ExecutionService.complete_execution_part",
+        _complete,
+    )
+
+    await _complete_execution_part(
+        {
+            "part_id": "call_1",
+            "output_data": {"ok": True},
+            "status": "completed",
+            "completed_at": "2026-08-08T12:00:00+00:00",
+        }
+    )
+
+    assert captured["completed_at"] == datetime(2026, 8, 8, 12, 0, 0)
+
+
+@pytest.mark.asyncio
+async def test_complete_execution_part_handler_tolerates_a_payload_without_a_completion_time(monkeypatch) -> None:
+    """Rows already sitting in the outbox from before this field existed still apply."""
+    captured: dict[str, object] = {}
+
+    async def _complete(**kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(
+        "framework.services.outbox_handlers.ExecutionService.complete_execution_part",
+        _complete,
+    )
+
+    await _complete_execution_part({"part_id": "call_1", "status": "completed"})
+
+    assert captured["completed_at"] is None

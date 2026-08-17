@@ -3,24 +3,63 @@
 from __future__ import annotations
 
 MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
-    "draft_email": {"to": "a@b.com", "subject": "Hi", "body": "body"},
-    "draft_meeting_invite": {
-        "name": "Kickoff",
-        "startDateTime": "2026-01-01T00:00:00Z",
-        "endDateTime": "2026-01-01T01:00:00Z",
-    },
     "draft_slack_message": {"channel": "#general", "text": "hello"},
+    "draft_linear_issue": {"version": 1, "title": "Investigate churn risk"},
+    "draft_skill": {
+        "name": "customer-communications",
+        "description": "Draft clear customer communications.",
+        "body": "Use this skill when drafting customer communications.",
+        "tags": [],
+        "files": [],
+    },
+    "draft_tool": {
+        "name": "lookup_account",
+        "description": "Return a compact account handoff.",
+        "function_code": (
+            "/**\n"
+            " * @description Return account details.\n"
+            " * @param account_name - Account name.\n"
+            " */\n"
+            "export function lookup_account(account_name) {\n"
+            "  return { account_name };\n"
+            "}\n"
+        ),
+        "args_schema": {
+            "type": "object",
+            "properties": {"account_name": {"type": "string"}},
+            "required": ["account_name"],
+        },
+        "tags": [],
+        "group": "General",
+        "require_approval": False,
+        "sandbox_mode": "deno",
+        "export_name": "lookup_account",
+    },
+    "draft_artifact_renderer": {
+        "mdx": {
+            "catalog_id": "basic",
+            "source": (
+                "@surface account-snapshot catalog=basic\n\n"
+                "@data\n"
+                '{"renewal_value":240000}\n\n'
+                "@root\n"
+                '<Column id="root">\n'
+                '  <Text id="renewal_value">{{/renewal_value}}</Text>\n'
+                "</Column>"
+            ),
+        },
+        "example_data": {"renewal_value": 240000},
+    },
     "draft_task": {"name": "Follow up"},
-    "automation": {
-        "journeyUuid": "journey-123",
-        "name": "Hourly check-in",
-        "status": "ACTIVE",
-        "metadata": {"automation": {"source": {"type": "conversation", "id": "conv_123"}}},
+    "crm_batch_result": {
+        "operation": "update",
+        "object_type": "contacts",
+        "summary": {"requested": 1, "succeeded": 1, "failed": 0},
+        "results": [{"index": 0, "ok": True, "id": "contact-123", "name": "Maria Chen"}],
     },
     "draft_plan": {
-        "plan_uuid": "plan_fixture",
         "version": 1,
-        "original_query": "My plan",
+        "title": "My plan",
         "steps": [{"id": "step_1", "content": "step 1", "status": "pending", "order": 0}],
     },
     "report": {"title": "Report title", "content": "# heading"},

@@ -15,6 +15,7 @@ import pytest
 from framework.agents.history_rebuilder import build_sub_agent_scoped_history
 from framework.agents.message_seq import SEQ_KEY, message_seq, strip_seq_keys
 from framework.database.base import ConversationPartData
+from framework.prompts.system_context import system_event_block
 
 pytestmark = pytest.mark.unit
 
@@ -34,6 +35,20 @@ def _user_part(seq: int, content: str) -> ConversationPartData:
         parent_call_id=SUB_CALL_ID,
         root_call_id=ROOT_CALL_ID,
         started_at=datetime.now(timezone.utc).replace(tzinfo=None),
+    )
+
+
+def _system_event_part(seq: int, content: str, *, show_in_timeline: bool = True) -> ConversationPartData:
+    return ConversationPartData(
+        id=f"system_event_{seq}",
+        conversation_id=CONV,
+        part_type="system_event",
+        seq=seq,
+        content=content,
+        parent_call_id=SUB_CALL_ID,
+        root_call_id=ROOT_CALL_ID,
+        started_at=datetime.now(timezone.utc).replace(tzinfo=None),
+        extra_metadata={"show_in_timeline": show_in_timeline},
     )
 
 
@@ -87,6 +102,7 @@ def _tool_request_part(
     tool_name: str,
     args: dict,
     extra_metadata: dict | None = None,
+    status: str = "completed",
 ) -> ConversationPartData:
     return ConversationPartData(
         id=call_id,
@@ -98,7 +114,7 @@ def _tool_request_part(
         root_call_id=ROOT_CALL_ID,
         tool_name=tool_name,
         input_data=args,
-        status="completed",
+        status=status,
         extra_metadata=extra_metadata or {},
         started_at=datetime.now(timezone.utc).replace(tzinfo=None),
     )
@@ -151,7 +167,7 @@ def test_rebuild_iteration_with_tool_call_includes_tool_call_and_result():
     parts = [
         _user_part(1, "search for X"),
         _agent_text_part(2, "Searching..."),
-        _tool_request_part(3, call_id="tc_1", tool_name="search", args={"query": "X"}),
+        _tool_request_part(3, call_id="tc_1", tool_name="search", args={"query": "会议👍"}),
         _tool_response_part(4, call_id="tc_1", tool_name="search", output={"hits": ["a", "b"]}),
         _agent_text_part(5, "Found 2 results.", final=True),
     ]
@@ -168,8 +184,10 @@ def test_rebuild_iteration_with_tool_call_includes_tool_call_and_result():
     assert len(iter1["tool_calls"]) == 1
     assert iter1["tool_calls"][0]["id"] == "tc_1"
     assert iter1["tool_calls"][0]["function"]["name"] == "search"
-    args = json.loads(iter1["tool_calls"][0]["function"]["arguments"])
-    assert args == {"query": "X"}
+    arguments = iter1["tool_calls"][0]["function"]["arguments"]
+    assert "\\u" not in arguments
+    args = json.loads(arguments)
+    assert args == {"query": "会议👍"}
 
     tool_msg = history[2]
     assert tool_msg["tool_call_id"] == "tc_1"
@@ -292,7 +310,7 @@ def test_rebuild_tool_request_without_matching_response_synthesizes_placeholder(
     parts = [
         _user_part(1, "do A"),
         _agent_text_part(2, "trying"),
-        _tool_request_part(3, call_id="tc_orphan", tool_name="do_a", args={}),
+        _tool_request_part(3, call_id="tc_orphan", tool_name="do_a", args={}, status="failed_partial"),
         # No matching tool_response.
         _agent_text_part(4, "gave up", final=True),
     ]
@@ -620,6 +638,7 @@ def _root_tool_request_part(
     tool_name: str,
     args: dict,
     extra_metadata: dict | None = None,
+    status: str = "completed",
 ) -> ConversationPartData:
     return ConversationPartData(
         id=call_id,
@@ -631,7 +650,7 @@ def _root_tool_request_part(
         root_call_id=_ROOT_AGENT_CALL,
         tool_name=tool_name,
         input_data=args,
-        status="completed",
+        status=status,
         extra_metadata=extra_metadata or {},
         started_at=datetime.now(timezone.utc).replace(tzinfo=None),
     )
@@ -664,6 +683,30 @@ def _rebuild_root(parts: list[ConversationPartData]) -> list[dict]:
 
     rb = _HistoryRebuilder(conversation_id=CONV, parent_call_id=None, all_parts=parts)
     return rb.run()
+
+
+def test_sub_agent_rebuilder_filters_hidden_compaction_context_marker():
+    from framework.agents.history_rebuilder import _HistoryRebuilder
+
+    parts = [
+        _user_part(1, "sub-agent question"),
+        _system_event_part(
+            2,
+            system_event_block("history_compacted", "use search_past_conversations"),
+            show_in_timeline=False,
+        ),
+        _system_event_part(
+            3,
+            system_event_block("history_compacted_visible", "Compacted 3 earlier messages into a summary"),
+        ),
+    ]
+
+    history = _HistoryRebuilder(conversation_id=CONV, parent_call_id=SUB_CALL_ID, all_parts=parts).run()
+
+    rendered = "\n".join(str(message.get("content") or "") for message in history)
+    assert "<history_compacted>" not in rendered
+    assert "search_past_conversations" not in rendered
+    assert "<history_compacted_visible>" in rendered
 
 
 def test_root_rebuilder_round_trips_all_reasoning_on_interrupted_tool_turn():
@@ -780,14 +823,14 @@ def test_interrupted_tool_placeholder_identical_across_scopes():
     root_parts = [
         _root_user_part(1, "do A"),
         _root_agent_text_part(2, "trying"),
-        _root_tool_request_part(3, call_id="tc_orphan", tool_name="do_a", args={}),
+        _root_tool_request_part(3, call_id="tc_orphan", tool_name="do_a", args={}, status="failed_partial"),
         # No matching tool_response.
         _root_agent_text_part(4, "gave up", final=True),
     ]
     sub_parts = [
         _user_part(1, "do A"),
         _agent_text_part(2, "trying"),
-        _tool_request_part(3, call_id="tc_orphan", tool_name="do_a", args={}),
+        _tool_request_part(3, call_id="tc_orphan", tool_name="do_a", args={}, status="failed_partial"),
         _agent_text_part(4, "gave up", final=True),
     ]
 
@@ -799,6 +842,35 @@ def test_interrupted_tool_placeholder_identical_across_scopes():
     assert root_tool["content"] == _INTERRUPTED_TOOL_PLACEHOLDER
     assert sub_tool["content"] == _INTERRUPTED_TOOL_PLACEHOLDER
     assert root_tool["content"] == sub_tool["content"]
+
+
+def test_completed_tool_without_response_row_uses_marker_across_scopes():
+    root_parts = [
+        _root_user_part(1, "do A"),
+        _root_agent_text_part(2, "trying"),
+        _root_tool_request_part(3, call_id="tc_empty", tool_name="do_a", args={}),
+        # No matching tool_response, but the request itself reached completed.
+        _root_agent_text_part(4, "done", final=True),
+    ]
+    sub_parts = [
+        _user_part(1, "do A"),
+        _agent_text_part(2, "trying"),
+        _tool_request_part(3, call_id="tc_empty", tool_name="do_a", args={}),
+        _agent_text_part(4, "done", final=True),
+    ]
+
+    root_history = _rebuild_root(root_parts)
+    sub_history = build_sub_agent_scoped_history(sub_parts)
+
+    root_tool = next(m for m in root_history if m["role"] == "tool")
+    sub_tool = next(m for m in sub_history if m["role"] == "tool")
+    expected = {
+        "status": "completed",
+        "result": None,
+        "note": "Tool 'do_a' completed without returning any output.",
+    }
+    assert root_tool["content"] == sub_tool["content"]
+    assert json.loads(root_tool["content"]) == expected
 
 
 # ---------------------------------------------------------------------------
@@ -993,52 +1065,9 @@ def test_sub_agent_emits_reasoning_only_final_turn():
 
 
 # ---------------------------------------------------------------------------
-# Rebuild-fidelity fixes: UI-only stripping, tool-less reasoning_items,
-# None-seq chronology, sub-agent result bounding, cross-scope pairing guard.
+# Rebuild-fidelity fixes: tool-less reasoning_items, None-seq chronology,
+# sub-agent result bounding, cross-scope pairing guard.
 # ---------------------------------------------------------------------------
-
-
-def test_root_rebuild_strips_ui_only_artifact_fields_from_planning_tool_result():
-    """The live path strips ``artifact_id``/``artifact_type`` from planning-tool
-    results before the LLM sees them, but persists the RAW result in
-    ``output_data``. A resumed conversation must feed the model the same
-    stripped shape — not the UI-only routing keys it never saw live."""
-    raw_output = {
-        "plan": ["step one", "step two"],
-        "artifact_id": "artifact_abc123",
-        "artifact_type": "plan",
-    }
-    parts = [
-        _root_user_part(1, "make a plan"),
-        _root_agent_text_part(2, ""),
-        _root_tool_request_part(3, call_id="tc_1", tool_name="planning", args={"goal": "x"}),
-        _root_tool_response_part(4, call_id="tc_1", tool_name="planning", output=raw_output),
-        _root_agent_text_part(5, "here is the plan", final=True),
-    ]
-    history = _rebuild_root(parts)
-
-    tool_msg = next(m for m in history if m["role"] == "tool")
-    parsed = json.loads(tool_msg["content"])
-    assert "artifact_id" not in parsed
-    assert "artifact_type" not in parsed
-    assert parsed["plan"] == ["step one", "step two"]
-
-
-def test_root_rebuild_keeps_artifact_fields_for_non_ui_tool():
-    """The UI-only strip is scoped to the artifact-emitting tools; an ordinary
-    tool whose result happens to contain an ``artifact_id`` key is untouched."""
-    raw_output = {"value": 1, "artifact_id": "keep_me"}
-    parts = [
-        _root_user_part(1, "compute"),
-        _root_agent_text_part(2, ""),
-        _root_tool_request_part(3, call_id="tc_1", tool_name="calculator", args={}),
-        _root_tool_response_part(4, call_id="tc_1", tool_name="calculator", output=raw_output),
-        _root_agent_text_part(5, "done", final=True),
-    ]
-    history = _rebuild_root(parts)
-    tool_msg = next(m for m in history if m["role"] == "tool")
-    parsed = json.loads(tool_msg["content"])
-    assert parsed["artifact_id"] == "keep_me"
 
 
 def test_root_rebuild_round_trips_reasoning_items_on_tool_less_final_turn():
@@ -1125,23 +1154,6 @@ def test_sub_agent_rebuild_bounds_oversized_tool_result_like_live_path():
     # Bounded well under a raw json.dumps of the 3x-oversized payload.
     assert len(tool_msg["content"]) < len(huge)
     assert "truncated" in tool_msg["content"]
-
-
-def test_sub_agent_rebuild_strips_ui_only_fields_from_artifact_tool_result():
-    raw_output = {"plan": ["a"], "artifact_id": "art_1", "artifact_type": "plan"}
-    parts = [
-        _user_part(1, "plan it"),
-        _agent_text_part(2, ""),
-        _tool_request_part(3, call_id="tc_1", tool_name="planning", args={}),
-        _tool_response_part(4, call_id="tc_1", tool_name="planning", output=raw_output),
-        _agent_text_part(5, "done", final=True),
-    ]
-    history = build_sub_agent_scoped_history(parts)
-    tool_msg = next(m for m in history if m["role"] == "tool")
-    parsed = json.loads(tool_msg["content"])
-    assert "artifact_id" not in parsed
-    assert "artifact_type" not in parsed
-    assert parsed["plan"] == ["a"]
 
 
 def test_root_rebuild_admits_tool_response_by_same_anchor_as_request():

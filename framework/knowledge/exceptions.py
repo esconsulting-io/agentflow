@@ -130,10 +130,6 @@ class ChunkingError(KnowledgeBaseError):
         """Get specific recovery suggestions for chunking errors."""
         suggestions = []
 
-        if self.chunking_strategy == "semantic":
-            suggestions.append("Try 'recursive' chunking strategy as fallback")
-            suggestions.append("Check embedding service availability")
-
         if "token" in self.message.lower():
             suggestions.append("Switch to character-based chunking")
             suggestions.append("Verify tokenizer installation (tiktoken)")

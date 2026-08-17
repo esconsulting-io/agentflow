@@ -9,6 +9,7 @@ from framework.slack.block_kit import (
     could_be_slack_block_kit_payload_prefix,
     parse_slack_block_kit_payload,
     render_slack_response,
+    should_buffer_slack_block_kit_payload_prefix,
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
@@ -108,3 +109,10 @@ def test_block_kit_prefix_detection_is_narrow() -> None:
     assert could_be_slack_block_kit_payload_prefix("```python") is False
     assert could_be_slack_block_kit_payload_prefix("{") is True
     assert could_be_slack_block_kit_payload_prefix("Here is regular prose") is False
+
+
+def test_block_kit_stream_buffering_bounds_ambiguous_json_prefixes() -> None:
+    assert should_buffer_slack_block_kit_payload_prefix("{") is True
+    assert should_buffer_slack_block_kit_payload_prefix('{"analysis":"' + ("x" * 410)) is False
+    assert should_buffer_slack_block_kit_payload_prefix("```python\nprint('hi')") is False
+    assert should_buffer_slack_block_kit_payload_prefix("```slack-block-kit\n" + (" " * 800)) is True

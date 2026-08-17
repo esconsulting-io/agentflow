@@ -11,7 +11,7 @@ from typing import Annotated, Any, Literal
 from pydantic import Field
 
 from config.settings import LLM_LONG_TOOL_REQUEST_TIMEOUT
-from framework import tool
+from framework import ToolRuntimeContext, tool
 from framework.cancellation import OperationCancelled
 from framework.exceptions import ToolError
 from framework.security.redaction import redact_text
@@ -21,6 +21,10 @@ from framework.tools.progress import ArtifactProgress
 from tools.internal._model_council_personas import DELIBERATION_STYLES
 from tools.internal._model_election_prompts import build_vote_prompt, build_vote_response_format, render_ballot_question
 from tools.internal._model_panel_artifacts import (
+    _require_panel_deliberation_style,
+    _require_panel_int_bound,
+    _require_panel_question,
+    complete_model_panel_artifact,
     mark_model_panel_state,
     model_panel_progress,
     model_panel_result_delta,
@@ -31,7 +35,6 @@ from tools.internal.model_council import (
     _build_member_fallback_chain,
     _completed_turn_count,
     _finalized_transcript,
-    _planned_turns,
     _rounds_run,
     run_panel_deliberation,
 )
@@ -117,30 +120,6 @@ def _tool_error(message: str, *, error_type: str | None = None) -> ToolError:
     return ToolError(message, tool_name=_TOOL_NAME, error_type=error_type)
 
 
-def _require_question(question: str) -> str:
-    if not isinstance(question, str) or not question.strip():
-        raise _tool_error("question is required.")
-    return question.strip()
-
-
-def _require_int_bound(value: int, *, field_name: str, lo: int, hi: int) -> int:
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise _tool_error(f"{field_name} must be an integer.")
-    if value < lo or value > hi:
-        raise _tool_error(f"{field_name} must be between {lo} and {hi}.")
-    return value
-
-
-def _require_deliberation_style(value: str) -> str:
-    if not isinstance(value, str) or value not in DELIBERATION_STYLES:
-        allowed = ", ".join(DELIBERATION_STYLES)
-        raise _tool_error(
-            f"deliberation_style must be one of: {allowed}.",
-            error_type="INVALID_DELIBERATION_STYLE",
-        )
-    return value
-
-
 def _require_orchestration_mode(value: str) -> str:
     if value not in ("round_robin", "directed"):
         raise _tool_error(
@@ -187,8 +166,13 @@ def _require_options(ballot_type: str, options: tuple[str, ...] | list[str] | No
     return clean
 
 
-def _model_election_progress(artifact_id: str, phase: str, **extra: Any) -> ArtifactProgress:
-    return model_panel_progress(_ARTIFACT_TYPE, artifact_id, phase, **extra)
+def _model_election_progress(
+    artifact_id: str,
+    phase: str,
+    *,
+    status_label: str,
+) -> ArtifactProgress:
+    return model_panel_progress(_ARTIFACT_TYPE, artifact_id, phase, status_label=status_label)
 
 
 def _model_election_result_delta(
@@ -196,8 +180,8 @@ def _model_election_result_delta(
     content: dict[str, Any],
     *,
     state: dict[str, Any],
+    conversation_id: str,
     artifact: Any | None = None,
-    **extra: Any,
 ) -> dict[str, Any]:
     return model_panel_result_delta(
         _ARTIFACT_TYPE,
@@ -205,7 +189,7 @@ def _model_election_result_delta(
         content,
         artifact=artifact,
         state=state,
-        **extra,
+        conversation_id=conversation_id,
     )
 
 
@@ -244,24 +228,11 @@ async def _create_initial_artifact(
 
 
 async def _update_artifact(artifact_id: str, content: dict[str, Any], message_id: str) -> Any:
-    return await update_model_panel_artifact(
-        artifact_id,
-        content,
-        message_id,
-        event_prefix=_EVENT_PREFIX,
-        artifact_label=_ARTIFACT_TYPE,
-    )
+    return await update_model_panel_artifact(artifact_id, content, message_id)
 
 
 async def _mark_complete(artifact_id: str, content: dict[str, Any], message_id: str) -> Any:
-    return await mark_model_panel_state(
-        artifact_id,
-        content,
-        message_id,
-        stream_status="complete",
-        event_prefix=_EVENT_PREFIX,
-        artifact_label=_ARTIFACT_TYPE,
-    )
+    return await complete_model_panel_artifact(artifact_id, content, message_id)
 
 
 async def _mark_error(artifact_id: str, message_id: str, error: str, content: dict[str, Any]) -> Any:
@@ -272,8 +243,6 @@ async def _mark_error(artifact_id: str, message_id: str, error: str, content: di
         content,
         message_id,
         stream_status="error",
-        event_prefix=_EVENT_PREFIX,
-        artifact_label=_ARTIFACT_TYPE,
     )
 
 
@@ -285,8 +254,6 @@ async def _mark_cancelled(artifact_id: str, message_id: str, content: dict[str, 
         content,
         message_id,
         stream_status="cancelled",
-        event_prefix=_EVENT_PREFIX,
-        artifact_label=_ARTIFACT_TYPE,
     )
 
 
@@ -340,7 +307,6 @@ async def _cast_vote_with_model(
         response_format=build_vote_response_format(ballot_type, options),
         max_tokens=300,
         tenant_id=tenant_id,
-        model_use_case="tool",
         request_timeout=LLM_LONG_TOOL_REQUEST_TIMEOUT,
     )
     content = response.choices[0].message.content or ""
@@ -441,19 +407,18 @@ def _format_answer(tally: dict[str, Any]) -> str:
 
 
 @tool(
-    agent=["MainAgent"],
     name=_TOOL_NAME,
     label="Run a Model Election",
     description=(
         "Convene a panel of diverse LLMs, each cast as a historical philosopher, mathematician, scientist, or "
         "polymath persona, to deliberate on a bounded ballot question and then cast explicit votes. Use for "
         "true/false calls, single-choice decisions, multi-choice selections, classifications, or referenda where "
-        "the final output should be a tallied vote rather than an essay."
+        "the final output should be a tallied vote rather than an essay. Use model_council instead when the desired "
+        "output is a synthesized judgment."
     ),
     tags=["reasoning", "multi-llm", "vote", "deliberation"],
     group="Reasoning",
     icon="check_circle",
-    show_in_panel=True,
     timeout=900,
 )
 async def model_election(
@@ -465,7 +430,8 @@ async def model_election(
     deliberation_style: DeliberationStyle = "balanced",
     orchestration_mode: OrchestrationMode = "round_robin",
     max_turns: MaxTurns = 10,
-    **kwargs: Any,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> AsyncGenerator[dict[str, Any] | ArtifactProgress, None]:
     """
     Convene a Model Election: deliberate, vote, tally.
@@ -482,31 +448,48 @@ async def model_election(
         max_turns: Maximum directed speaker turns.
 
     Returns:
-        {"artifact_id": str, "answer": str, "tally": dict, "votes": list}
+        The answer, tally, votes, and ``artifact_ids`` containing the persisted deliberation.
     """
-    question = _require_question(question)
+    question = _require_panel_question(question, tool_name=_TOOL_NAME)
     if ballot_type not in ("true_false", "single_choice", "multi_choice"):
         raise _tool_error(
             "ballot_type must be one of: true_false, single_choice, multi_choice.",
             error_type="INVALID_BALLOT_TYPE",
         )
     options_list = _require_options(ballot_type, options)
-    council_size = _require_int_bound(
+    council_size = _require_panel_int_bound(
         council_size,
         field_name="council_size",
         lo=_COUNCIL_SIZE_MIN,
         hi=_COUNCIL_SIZE_MAX,
+        tool_name=_TOOL_NAME,
     )
-    rounds = _require_int_bound(rounds, field_name="rounds", lo=_ROUNDS_MIN, hi=_ROUNDS_MAX)
-    max_turns = _require_int_bound(max_turns, field_name="max_turns", lo=_MAX_TURNS_MIN, hi=_MAX_TURNS_MAX)
-    deliberation_style = _require_deliberation_style(deliberation_style)
+    rounds = _require_panel_int_bound(
+        rounds,
+        field_name="rounds",
+        lo=_ROUNDS_MIN,
+        hi=_ROUNDS_MAX,
+        tool_name=_TOOL_NAME,
+    )
+    max_turns = _require_panel_int_bound(
+        max_turns,
+        field_name="max_turns",
+        lo=_MAX_TURNS_MIN,
+        hi=_MAX_TURNS_MAX,
+        tool_name=_TOOL_NAME,
+    )
+    deliberation_style = _require_panel_deliberation_style(
+        deliberation_style,
+        deliberation_styles=DELIBERATION_STYLES,
+        tool_name=_TOOL_NAME,
+    )
     orchestration_mode = _require_orchestration_mode(orchestration_mode)
 
-    conversation_id = kwargs.get("conversation_id")
-    message_id = kwargs.get("message_id")
-    parent_call_id = kwargs.get("call_id")
-    tenant_id = kwargs.get("tenant_id")
-    cancellation_token = kwargs.get("cancellation_token")
+    conversation_id = runtime.conversation.conversation_id
+    message_id = runtime.conversation.message_id
+    parent_call_id = runtime.execution.call_id
+    tenant_id = runtime.identity.tenant_id
+    cancellation_token = runtime.cancellation_token
 
     if not conversation_id or not message_id:
         raise ValueError("model_election requires conversation_id and message_id to persist the artifact")
@@ -579,8 +562,6 @@ async def model_election(
             yield update
 
         cast = content["cast"]
-        planned_turns = _planned_turns(orchestration_mode, len(cast), rounds, max_turns)
-
         content["phase"] = "voting"
         content["status_label"] = BALLOT_VOTING_STATUS
         artifact = await _update_artifact(artifact_id, content, message_id)
@@ -594,8 +575,6 @@ async def model_election(
         yield _model_election_progress(
             artifact_id,
             "voting",
-            completed_turns=_completed_turn_count(content["turns"]),
-            total_turns=planned_turns,
             status_label=content["status_label"],
         )
 
@@ -639,9 +618,6 @@ async def model_election(
                 yield _model_election_progress(
                     artifact_id,
                     "vote_cast",
-                    speaker=member["name"],
-                    votes_cast=len(completed_votes),
-                    total_votes=len(cast),
                     status_label=content["status_label"],
                 )
         except Exception:
@@ -676,8 +652,6 @@ async def model_election(
         yield _model_election_progress(
             artifact_id,
             "complete",
-            votes_cast=tally["cast_ballots"],
-            total_votes=tally["total_ballots"],
             status_label=content["status_label"],
         )
     except (asyncio.CancelledError, OperationCancelled, GeneratorExit):
@@ -693,21 +667,22 @@ async def model_election(
             artifact=artifact,
             state={"stream_status": "error"},
             conversation_id=conversation_id,
-            error=safe_error,
         )
         yield {
-            "type": "model_election_error",
-            "artifact_id": artifact_id,
-            "artifact_type": _ARTIFACT_TYPE,
+            "type": "model_election_partial",
+            "status": "partial",
+            "degraded": True,
+            "artifact_ids": [artifact_id],
             "error": safe_error,
-            "answer": f"The Model Election could not complete. Partial deliberation is available. Error: {safe_error}",
+            "answer": (
+                f"The Model Election could not complete. Partial deliberation is available. Error: {safe_error}"
+            ),
         }
         return
 
     yield {
         "type": "model_election_result",
-        "artifact_id": artifact_id,
-        "artifact_type": _ARTIFACT_TYPE,
+        "artifact_ids": [artifact_id],
         "answer": answer,
         "ballot_type": ballot_type,
         "options": options_list,

@@ -38,11 +38,6 @@ _TOOL_DEPENDENCIES: tuple[IntegrationToolDependency, ...] = (
         tool_name="deep_research",
         mode=IntegrationDependencyMode.REQUIRED,
     ),
-    IntegrationToolDependency(
-        integration_id="perplexity",
-        tool_name="company_news",
-        mode=IntegrationDependencyMode.OPTIONAL,
-    ),
 )
 
 _CUSTOMER_TOOL_DEPENDENCIES: dict[str, tuple[IntegrationToolDependency, ...]] = {}

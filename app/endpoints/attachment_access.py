@@ -9,9 +9,10 @@ from typing import Any
 from fastapi import HTTPException, status
 
 from app.endpoints.principal_guards import is_tenant_admin_principal
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.attachments import collect_file_ids_from_artifact_content, get_attachment_metadata
+from framework.attachments.metadata import metadata_conversation_id
 from framework.execution.attachments import gather_attachment_contents
 from framework.services.access_control_service import require_conversation_access
 from framework.services.artifact_service import ArtifactService
@@ -52,16 +53,7 @@ def _require_unpadded_id(value: str, *, field_name: str) -> str:
     return value
 
 
-def _metadata_conversation_id(metadata: dict[str, Any]) -> str | None:
-    value = metadata.get("conversation_id")
-    if value in (None, ""):
-        return None
-    if not isinstance(value, str):
-        return None
-    return value if value == value.strip() else None
-
-
-async def require_attachment_access(metadata: dict[str, Any], current_user: Auth0User) -> None:
+async def require_attachment_access(metadata: dict[str, Any], current_user: AuthenticatedPrincipal) -> None:
     """Require caller access to an attachment.
 
     Attachments can be linked to conversations after upload, so the durable
@@ -73,18 +65,18 @@ async def require_attachment_access(metadata: dict[str, Any], current_user: Auth
     if await is_tenant_admin_principal(current_user, detail="Tenant admin required."):
         return
 
-    normalized_conversation_id = _metadata_conversation_id(metadata)
+    normalized_conversation_id = metadata_conversation_id(metadata)
     if normalized_conversation_id:
-        await require_conversation_access(normalized_conversation_id, current_user.auth0_user_id)
+        await require_conversation_access(normalized_conversation_id, current_user.user_id)
         return
 
-    if attachment_uploader_id(metadata) == current_user.auth0_user_id:
+    if attachment_uploader_id(metadata) == current_user.user_id:
         return
 
     raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Attachment not found")
 
 
-async def get_authorized_attachment_metadata(file_id: str, current_user: Auth0User) -> dict[str, Any]:
+async def get_authorized_attachment_metadata(file_id: str, current_user: AuthenticatedPrincipal) -> dict[str, Any]:
     """Fetch attachment metadata and verify the caller can see it before content reads."""
     file_id = _require_unpadded_id(file_id, field_name="file_id")
     metadata = await get_attachment_metadata(file_id, tenant=current_user.tenant_name)
@@ -96,7 +88,7 @@ async def get_authorized_attachment_metadata(file_id: str, current_user: Auth0Us
 
 async def gather_authorized_attachment_metadata_by_file_id(
     attachment_ids: list[str] | None,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
 ) -> dict[str, dict[str, Any]]:
     """Fetch authorized attachment metadata keyed by requested file ID."""
     if not attachment_ids:
@@ -116,7 +108,7 @@ async def require_attachment_access_via_artifact(
     *,
     file_id: str,
     artifact_id: str,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
 ) -> dict[str, Any]:
     """Authorize an attachment download via its owning artifact.
 
@@ -170,7 +162,7 @@ async def require_attachment_access_via_artifact(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
     try:
-        await require_conversation_access(conversation_id, current_user.auth0_user_id)
+        await require_conversation_access(conversation_id, current_user.user_id)
     except HTTPException as exc:
         if exc.status_code in {
             status.HTTP_401_UNAUTHORIZED,
@@ -185,7 +177,7 @@ async def require_attachment_access_via_artifact(
 
 async def gather_authorized_attachment_contents(
     attachment_ids: list[str] | None,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     *,
     include_vision_image: bool | Callable[[list[dict[str, Any]]], bool] = False,
 ) -> list[dict[str, Any]]:
@@ -209,7 +201,7 @@ async def gather_authorized_attachment_contents(
 
 async def filter_authorized_attachments(
     attachments: list[dict[str, Any]],
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
 ) -> list[dict[str, Any]]:
     """Filter attachment metadata to rows visible to the caller."""
     if await is_tenant_admin_principal(current_user, detail="Tenant admin required."):

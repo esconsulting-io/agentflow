@@ -4,7 +4,7 @@ import pytest
 
 from framework.registry import tool_registry
 from framework.toolkits.discovery import import_toolkit_modules
-from framework.tools.discovery import ToolDiscoveryError, import_internal_capability_modules, import_tool_modules
+from framework.tools.discovery import ToolDiscoveryError, import_internal_tool_modules, import_tool_modules
 
 pytestmark = pytest.mark.unit
 
@@ -20,10 +20,6 @@ def _snapshot_tool_registry(tool_registry):
         global_state = {
             "tools_by_name": dict(tool_registry._tools_by_name),
             "tools_by_id": dict(tool_registry._tools_by_id),
-            "decorator_declared_targets": {
-                tool_name: set(agent_names)
-                for tool_name, agent_names in tool_registry._decorator_declared_targets.items()
-            },
             "sub_agent_evictability": dict(tool_registry._sub_agent_evictability),
         }
     with tool_registry._tenant_lock:
@@ -40,8 +36,6 @@ def _restore_tool_registry(tool_registry, snapshot) -> None:
         tool_registry._tools_by_name.update(global_state["tools_by_name"])
         tool_registry._tools_by_id.clear()
         tool_registry._tools_by_id.update(global_state["tools_by_id"])
-        tool_registry._decorator_declared_targets.clear()
-        tool_registry._decorator_declared_targets.update(global_state["decorator_declared_targets"])
         tool_registry._sub_agent_evictability.clear()
         tool_registry._sub_agent_evictability.update(global_state["sub_agent_evictability"])
 
@@ -56,7 +50,6 @@ def _assert_tool_registry_matches_snapshot(tool_registry, snapshot) -> None:
     with tool_registry._lock:
         assert tool_registry._tools_by_name == global_state["tools_by_name"]
         assert tool_registry._tools_by_id == global_state["tools_by_id"]
-        assert tool_registry._decorator_declared_targets == global_state["decorator_declared_targets"]
         assert tool_registry._sub_agent_evictability == global_state["sub_agent_evictability"]
 
     with tool_registry._tenant_lock:
@@ -119,12 +112,7 @@ def test_import_toolkit_modules_recurses_into_toolkit_packages(tmp_path, monkeyp
     _remove_modules("sample_toolkits")
 
 
-@pytest.mark.asyncio
-async def test_syncly_toolkit_registers_main_agent_tool(isolated_service_registry):  # noqa: ARG001
-    from framework.agents.agent import Agent
-    from framework.models.executable import EventType
-    from framework.registry import tool_registry
-
+def test_production_toolkits_do_not_register_syncly_ping(isolated_service_registry):  # noqa: ARG001
     registry_snapshot = _snapshot_tool_registry(tool_registry)
 
     _remove_modules("toolkits")
@@ -133,51 +121,18 @@ async def test_syncly_toolkit_registers_main_agent_tool(isolated_service_registr
     try:
         result = import_toolkit_modules()
 
-        assert "toolkits.syncly.TOOLKIT" in result.loaded_modules
-        assert tool_registry.get_tool("syncly_toolkit_ping") is not None
-
-        assert "toolkits.syncly.TOOLKIT" in sys.modules
-        toolkit_module = sys.modules["toolkits.syncly.TOOLKIT"]
-        assert hasattr(toolkit_module, "TOOLKIT_MANIFEST")
-        manifest = toolkit_module.TOOLKIT_MANIFEST
-        assert manifest["mode"] == "local"
-        assert "endpoint" not in manifest
-        assert manifest["tools"][0]["name"] == "syncly_toolkit_ping"
-        assert manifest["tools"][0]["auth_mode"] == "current"
-        assert manifest["tools"][0]["visible_to"] == {"agents": ["MainAgent"]}
-        assert manifest["tools"][0]["input_schema"]["properties"]["message"]["type"] == "string"
-
-        main_agent = Agent(name="MainAgent")
-        assert "syncly_toolkit_ping" in main_agent.list_tools()
-
-        other_agent = Agent(name="OtherAgent")
-        assert "syncly_toolkit_ping" not in other_agent.list_tools()
-
-        toolkit_tool = main_agent.tool_manager.get_tool("syncly_toolkit_ping")
-        events = [
-            event
-            async for event in toolkit_tool.run(
-                input={"message": "hello from syncly toolkit", "uppercase": True},
-                stream=False,
-                verbose=False,
-            )
-        ]
-        assert not any(event.type == EventType.ERROR for event in events)
-        assert any(
-            event.type == EventType.END
-            and isinstance(event.content, dict)
-            and event.content.get("result", {}).get("message") == "HELLO FROM SYNCLY TOOLKIT"
-            for event in events
-        )
+        assert "toolkits.syncly.TOOLKIT" not in result.loaded_modules
+        assert tool_registry.get_tool("syncly_toolkit_ping") is None
     finally:
         _restore_tool_registry(tool_registry, registry_snapshot)
         _assert_tool_registry_matches_snapshot(tool_registry, registry_snapshot)
         _remove_modules("toolkits")
 
 
-def test_import_internal_capability_modules_does_not_register_goal_progress_tool():
-    result = import_internal_capability_modules()
+def test_import_internal_tool_modules_does_not_register_internal_capabilities():
+    result = import_internal_tool_modules()
 
     assert "tools.internal.plan_update" in result.loaded_modules
     assert "tools.internal.goal_progress" not in result.loaded_modules
     assert tool_registry.get_tool("update_goal_progress") is None
+    assert tool_registry.get_tool("reflection") is None

@@ -1,0 +1,135 @@
+"""Best-effort automatic recall shared by direct and delegated agent runs."""
+
+import asyncio
+from collections.abc import Awaitable
+from typing import TypeVar
+
+from framework.cancellation import OperationCancelled
+from framework.database.base import ConversationRecallMatch
+from framework.logging.enhanced_logger import get_logger
+from framework.memory.recall import ArchivalRecallMatch
+from framework.models.memory_policy import MemoryPolicy
+from framework.security.redaction import redact_text
+
+logger = get_logger()
+
+CONVERSATION_RECALL_OVERFETCH_BUFFER = 3
+RecallMatch = TypeVar("RecallMatch")
+
+
+async def _run_optional_recall(
+    recall: Awaitable[list[RecallMatch] | None],
+    *,
+    timeout_sec: float | None,
+    user_id: str,
+    agent_id: str | None,
+    scope: str,
+    query_len: int,
+    label: str,
+) -> list[RecallMatch] | None:
+    try:
+        if timeout_sec is None:
+            return await recall
+        return await asyncio.wait_for(recall, timeout=timeout_sec)
+    except (asyncio.CancelledError, OperationCancelled):
+        raise
+    except TimeoutError:
+        timeout_label = f"{timeout_sec:.1f}" if timeout_sec is not None else "unknown"
+        logger.warning(f"{scope.title()} memory recall timed out after {timeout_label}s (non-fatal): {label}")
+    except Exception as exc:  # noqa: BLE001 - optional recall must not fail the run
+        logger.warning(
+            "memory recall failed (non-fatal)",
+            event="memory_recall_failure",
+            data={
+                "user_id": user_id,
+                "agent_id": agent_id,
+                "scope": scope,
+                "query_len": query_len,
+                "error_type": type(exc).__name__,
+                "error": redact_text(str(exc)),
+                "label": label,
+            },
+        )
+    return None
+
+
+async def auto_recall_archival_memory(
+    *,
+    memory_policy: MemoryPolicy | None,
+    user_id: str,
+    message: str | None,
+    agent_id: str | None = None,
+    timeout_sec: float | None = None,
+    label: str = "archival_recall",
+) -> list[ArchivalRecallMatch] | None:
+    if not memory_policy or not memory_policy.archival_auto_recall:
+        return None
+
+    if not message or not message.strip():
+        return None
+
+    async def _recall() -> list[ArchivalRecallMatch] | None:
+        from framework.memory.memory_service import recall_archival_matches
+
+        matches = await recall_archival_matches(
+            user_id,
+            message,
+            agent_id=agent_id,
+            limit=memory_policy.archival_limit,
+            min_score=memory_policy.min_score,
+        )
+        return matches if matches else None
+
+    return await _run_optional_recall(
+        _recall(),
+        timeout_sec=timeout_sec,
+        user_id=user_id,
+        agent_id=agent_id,
+        scope="archival",
+        query_len=len(message),
+        label=label,
+    )
+
+
+async def auto_recall_conversations(
+    *,
+    memory_policy: MemoryPolicy | None,
+    user_id: str,
+    agent_id: str,
+    query: str,
+    exclude_conversation_id: str | None = None,
+    timeout_sec: float | None = None,
+    label: str = "conversation_recall",
+) -> list[ConversationRecallMatch] | None:
+    if not memory_policy or not memory_policy.conversation_auto_recall:
+        return None
+
+    if not query.strip():
+        return None
+
+    async def _recall() -> list[ConversationRecallMatch] | None:
+        from framework.services.conversation_service import (
+            SYSTEM_CHAT_ORIGIN_TYPE,
+            ConversationService,
+        )
+
+        matches = await ConversationService.search_conversations_for_recall(
+            query,
+            user_id=user_id,
+            agent_id=agent_id,
+            limit=memory_policy.conversation_limit + CONVERSATION_RECALL_OVERFETCH_BUFFER,
+            min_score=memory_policy.min_score,
+            exclude_origin_type=SYSTEM_CHAT_ORIGIN_TYPE,
+            exclude_conversation_id=exclude_conversation_id,
+        )
+        return matches if matches else None
+
+    return await _run_optional_recall(
+        _recall(),
+        timeout_sec=timeout_sec,
+        user_id=user_id,
+        agent_id=agent_id,
+        scope="conversation",
+        query_len=len(query),
+        label=label,
+    )

@@ -8,7 +8,7 @@ from fastapi import Depends, File, HTTPException, Path, UploadFile
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentUploadResponse
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.services.s3_service import get_s3_service
 
 
@@ -41,7 +41,7 @@ def _remove_deleted_document_source_path(
 @router.get("/{id}/documents")
 async def list_kb_documents(
     id: str = Path(..., description="Knowledge base ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """List all documents in a knowledge base with their metadata."""
     kb = await get_authorized_kb_from_database(id, current_user)
@@ -56,7 +56,7 @@ async def list_kb_documents(
         }
 
     if not kb._initialized:
-        await kb.initialize()
+        await kb.initialize(load_source=False)
 
     documents = await kb.vector_db.list_documents()
 
@@ -73,7 +73,7 @@ async def list_kb_documents(
 async def delete_kb_document(
     id: str = Path(..., description="Knowledge base ID"),
     document_id: str = Path(..., description="Document ID to delete"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """
     Delete a specific document from a knowledge base.
@@ -125,7 +125,7 @@ async def delete_kb_document(
 async def upload_kb_documents(
     id: str = Path(..., description="Knowledge base ID"),
     files: list[UploadFile] = File(...),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Upload documents to an existing knowledge base.
 
@@ -142,9 +142,7 @@ async def upload_kb_documents(
     s3_service = get_s3_service(current_user.tenant_name)
     s3_keys: list[str] = []
     for file_path in saved_files:
-        s3_key, _etag = await s3_service.upload_kb_file(
-            kb_id=kb.id, local_file_path=file_path, original_filename=PathLib(file_path).name
-        )
+        s3_key = await s3_service.upload_kb_file(kb_id=kb.id, local_file_path=file_path)
         s3_keys.append(s3_key)
 
     job_id = f"kb_ingest_{_uuid.uuid4().hex[:12]}"
@@ -154,7 +152,7 @@ async def upload_kb_documents(
 
     await create_job(
         job_id=job_id,
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
         items=[{"s3_key": key} for key in s3_keys],
         metadata=JobMetadata(
             operation="kb_ingest",

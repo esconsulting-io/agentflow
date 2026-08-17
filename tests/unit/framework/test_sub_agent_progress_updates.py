@@ -34,6 +34,24 @@ async def test_sub_agent_decorator_stores_progress_phrases() -> None:
     assert TestProgressSubAgent._sub_agent_progress_randomize is True
 
 
+async def test_builtin_sub_agents_declare_progress_phrases() -> None:
+    """Every built-in sub-agent keeps non-verbose delegations visibly alive."""
+    from agents.default_sub_agent import DefaultSubAgent
+    from agents.research_agent import ResearchAgent
+    from agents.slack_agent import SlackAgent
+
+    sub_agent_classes = (
+        DefaultSubAgent,
+        ResearchAgent,
+        SlackAgent,
+    )
+
+    for sub_agent_class in sub_agent_classes:
+        phrases = getattr(sub_agent_class, "_sub_agent_progress_phrases", ())
+        assert len(phrases) >= 2, f"{sub_agent_class.__name__} must declare progress_updates"
+        assert all(phrase.phase and phrase.status for phrase in phrases)
+
+
 async def test_sub_agent_decorator_normalizes_tuple_form() -> None:
     """Decorator accepts ``(phase, status)`` tuples and normalizes them."""
     from framework.agents.sub_agent import SubAgent

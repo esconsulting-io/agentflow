@@ -1,11 +1,11 @@
-"""Regression: SearchExecutor's per-query timeout reads from YAML config.
+"""Search timeout ladder: the per-query budget is its own, reachable layer.
 
-A previous revision hardcoded ``timeout=30.0`` in
-``SearchExecutor._execute_single_search``. That capped the inner per-query
-budget below the outer ``kb_search_timeout`` (default 120s) used by
-``multi_kb_search``, so raising the YAML value did nothing for slow per-KB
-searches. The fix wires both timeouts to the same
-``get_performance_constant("kb_search_timeout")`` lookup.
+A previous revision reused the outer multi-KB ``kb_search_timeout`` (120s)
+for the inner per-query wait, so the inner timeout could never fire before
+its parents and every slow query surfaced as the parents' generic timeout.
+The per-query wait now reads ``per_query_search_timeout`` (15s), strictly
+below ``default_search_timeout`` (25s) and ``kb_search_timeout`` (28s), and
+raises a per-query-specific ``SearchError`` when it fires.
 """
 
 from __future__ import annotations
@@ -42,8 +42,8 @@ def _build_executor() -> tuple[Any, _StubVectorDB]:
 
 
 @pytest.mark.asyncio
-async def test_execute_single_search_uses_yaml_kb_search_timeout(monkeypatch):
-    """The per-query timeout is pulled from ``kb_search_timeout`` (not hardcoded 30s)."""
+async def test_execute_single_search_uses_per_query_search_timeout(monkeypatch):
+    """The per-query timeout comes from ``per_query_search_timeout`` — not the outer kb_search_timeout."""
     executor, _ = _build_executor()
 
     captured_timeouts: list[float] = []
@@ -59,11 +59,11 @@ async def test_execute_single_search_uses_yaml_kb_search_timeout(monkeypatch):
         _capturing_wait_for,
     )
 
-    # Override only the kb_search_timeout key so we know the value flowed
-    # from the YAML helper into asyncio.wait_for.
+    # Override only the per_query_search_timeout key so we know the value
+    # flowed from the YAML helper into asyncio.wait_for.
     def _fake_get_performance_constant(key: str, default: float = 30.0) -> float:
-        if key == "kb_search_timeout":
-            return 47.0
+        if key == "per_query_search_timeout":
+            return 4.0
         return float(default)
 
     monkeypatch.setattr(
@@ -81,32 +81,34 @@ async def test_execute_single_search_uses_yaml_kb_search_timeout(monkeypatch):
     )
 
     assert captured_timeouts, "wait_for was never called"
-    assert captured_timeouts[0] == 47.0, (
-        f"Inner per-query timeout should come from YAML kb_search_timeout, "
-        f"got {captured_timeouts[0]} (would have been 30.0 with the old hardcoded value)"
+    assert captured_timeouts[0] == 4.0, (
+        f"Inner per-query timeout should come from YAML per_query_search_timeout, got {captured_timeouts[0]}"
     )
 
 
 @pytest.mark.asyncio
-async def test_execute_single_search_falls_back_to_120_when_yaml_missing(monkeypatch):
-    """If the YAML key is missing, the documented default of 120s is used (not 30s)."""
-    executor, _ = _build_executor()
+async def test_slow_per_query_search_fails_with_per_query_error(monkeypatch):
+    """A slow vector-DB query times out at the per-query layer with its specific error.
 
-    captured_timeouts: list[float] = []
+    Fail-on-baseline: before the ladder fix the per-query wait reused
+    ``kb_search_timeout`` (120s), so a query slower than the intended
+    per-query budget sailed past it and only died later at an outer layer
+    with a generic timeout message.
+    """
+    from framework.knowledge.exceptions import SearchError
 
-    real_wait_for = __import__("asyncio").wait_for
+    executor, vector_db = _build_executor()
 
-    async def _capturing_wait_for(coro, timeout):
-        captured_timeouts.append(timeout)
-        return await real_wait_for(coro, timeout)
+    async def _slow_search(**_kwargs):
+        await __import__("asyncio").sleep(0.3)
+        return []
 
-    monkeypatch.setattr(
-        "framework.knowledge.search_orchestrator.asyncio.wait_for",
-        _capturing_wait_for,
-    )
+    vector_db.search = AsyncMock(side_effect=_slow_search)
+    executor.kb.embedder.embed_queries = AsyncMock(return_value=[[0.1, 0.2, 0.3]])
 
-    # Simulate "no override in YAML" by returning the caller-provided default.
     def _fake_get_performance_constant(key: str, default: float = 30.0) -> float:
+        if key == "per_query_search_timeout":
+            return 0.05
         return float(default)
 
     monkeypatch.setattr(
@@ -114,16 +116,52 @@ async def test_execute_single_search_falls_back_to_120_when_yaml_missing(monkeyp
         _fake_get_performance_constant,
     )
 
-    request = SearchParams(query="hello", top_k=5)
-    await executor._execute_single_search(
-        query="hello",
-        query_embedding=[0.1, 0.2, 0.3],
-        search_type=SearchType.HYBRID,
-        top_k=5,
-        request=request,
-    )
+    with pytest.raises(SearchError, match="Per-query vector search timed out"):
+        await executor.execute_searches(["hello"], SearchParams(query="hello", top_k=5))
 
-    assert captured_timeouts == [120.0], "Fallback should be the multi-KB-aligned default 120s, not 30s"
+
+def test_search_timeout_ladder_is_coherent():
+    """Every inner budget in the YAML ladder is strictly below its parent.
+
+    Fail-on-baseline: the old config had per-KB/per-query budgets of 120s
+    inside a 30s ``KnowledgeBase.search`` ceiling — unreachable layers whose
+    failures always surfaced as the generic outer timeout.
+    """
+    from framework.knowledge.search_config import get_search_defaults
+
+    performance = get_search_defaults()["performance"]
+
+    query_processing = float(performance["query_processing_llm_timeout"])
+    per_query = float(performance["per_query_search_timeout"])
+    reranking = float(performance["default_reranking_timeout"])
+    kb_search = float(performance["default_search_timeout"])
+    per_kb_fanout = float(performance["kb_search_timeout"])
+    tool_outer = float(performance["retrieval_tool_timeout"])
+
+    assert query_processing < kb_search
+    assert per_query < kb_search
+    assert reranking < kb_search
+    assert kb_search < per_kb_fanout
+    assert per_kb_fanout < tool_outer
+
+
+def test_retrieval_tool_outer_timeout_resolves_from_the_ladder():
+    """The tool's outer bound derives from the YAML above the per-KB budget.
+
+    Fail-on-baseline: the old outer timeout was a hardcoded 20.0 dataclass
+    default sitting BELOW the ladder's 25s/28s inner budgets, so a KB search
+    in the 20-28s band always surfaced as the generic tool timeout instead of
+    the layer-specific error the ladder documents.
+    """
+    from framework.knowledge.internals.timeout_utils import TimeoutConfig
+    from framework.knowledge.search_config import get_search_defaults
+
+    performance = get_search_defaults()["performance"]
+    resolved = TimeoutConfig().get_timeout()
+
+    assert resolved == float(performance["retrieval_tool_timeout"])
+    assert resolved > float(performance["kb_search_timeout"])
+    assert TimeoutConfig(search_timeout=5.0).get_timeout() == 5.0
 
 
 @pytest.mark.asyncio
@@ -153,30 +191,6 @@ async def test_keyword_execute_searches_skips_embeddings(monkeypatch):
     kb.embedder.embed_query.assert_not_awaited()
     kb.vector_db.search.assert_awaited_once()
     assert kb.vector_db.search.await_args.kwargs["query_embedding"] == []
-
-
-def test_inner_and_outer_layers_share_kb_search_timeout_yaml_key():
-    """The inner SearchExecutor and the outer multi_kb_search must read the same YAML key.
-
-    This pins the regression: the bug was the inner layer ignoring YAML config
-    entirely (hardcoded 30s). The outer layer (``multi_kb_search``) already
-    used ``kb_search_timeout``. The fix is wiring both to the same key.
-    """
-    import inspect
-
-    from framework.knowledge import multi_kb_search, search_orchestrator
-
-    inner_src = inspect.getsource(search_orchestrator.SearchExecutor._execute_single_search)
-    outer_src = inspect.getsource(multi_kb_search._get_kb_search_timeout)
-
-    assert 'get_performance_constant("kb_search_timeout"' in inner_src, (
-        "SearchExecutor._execute_single_search must read kb_search_timeout from "
-        "the YAML helper (regression: hardcoded 30.0 timeout)"
-    )
-    assert 'get_performance_constant("kb_search_timeout"' in outer_src, (
-        "multi_kb_search._get_kb_search_timeout must read kb_search_timeout from the YAML helper"
-    )
-    assert "30.0" not in inner_src or "120" in inner_src, "_execute_single_search must not hardcode 30.0 anymore"
 
 
 async def _run_single_search(executor, request: SearchParams) -> dict[str, Any]:

@@ -9,12 +9,25 @@ This module provides simple, robust validation:
 4. No silent fallbacks (fail fast and clear)
 """
 
+import ast
 import inspect
 import json
-from typing import Any, Literal, get_origin, get_type_hints
+import re
+from types import UnionType
+from typing import Annotated, Any, Literal, Union, get_args, get_origin, get_type_hints
 import warnings
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
+    ValidationError,
+    create_model,
+)
 from pydantic.fields import FieldInfo
 
 from framework.exceptions import MalformedSchemaError, ToolValidationError
@@ -27,9 +40,92 @@ _JSON_SCHEMA_TYPE_TO_PYTHON: dict[str, Any] = {
     "integer": int,
     "number": float,
     "boolean": bool,
+    "null": type(None),
     "object": dict[str, Any],
     "array": list[Any],
 }
+
+_STRICT_JSON_SCHEMA_TYPE_TO_PYTHON: dict[str, Any] = {
+    "string": StrictStr,
+    "integer": StrictInt,
+    "number": StrictFloat,
+    "boolean": StrictBool,
+    "null": type(None),
+}
+
+_NAME_ERROR_PATTERN = re.compile(r"name '([^']+)' is not defined")
+
+
+def _annotation_source(annotation: Any) -> str | None:
+    if annotation is inspect.Parameter.empty:
+        return None
+    forward_arg = getattr(annotation, "__forward_arg__", None)
+    if isinstance(forward_arg, str) and forward_arg:
+        return forward_arg
+    if isinstance(annotation, str):
+        return annotation
+    return None
+
+
+def _annotation_display(annotation: Any) -> str | None:
+    source = _annotation_source(annotation)
+    if source:
+        return source
+    return getattr(annotation, "__name__", repr(annotation))
+
+
+def _annotation_references_name(annotation: Any, missing_name: str) -> bool:
+    source = _annotation_source(annotation)
+    if not source:
+        return False
+    if source == missing_name:
+        return True
+
+    try:
+        parsed = ast.parse(source, mode="eval")
+    except SyntaxError:
+        return False
+
+    return any(isinstance(node, ast.Name) and node.id == missing_name for node in ast.walk(parsed))
+
+
+def _type_hint_resolution_error(func_name: str, sig: inspect.Signature, error: Exception) -> MalformedSchemaError:
+    missing_name_match = _NAME_ERROR_PATTERN.search(str(error))
+    missing_name = missing_name_match.group(1) if missing_name_match else None
+
+    matching_parameters: list[str] = []
+    if missing_name:
+        for param_name, param in sig.parameters.items():
+            if _annotation_references_name(param.annotation, missing_name):
+                matching_parameters.append(param_name)
+
+    details: dict[str, Any] = {
+        "function": func_name,
+        "error_type": type(error).__name__,
+        "error_message": str(error),
+    }
+    if missing_name:
+        details["unresolved_name"] = missing_name
+    if matching_parameters:
+        details["parameters"] = matching_parameters
+
+    if matching_parameters:
+        return MalformedSchemaError(
+            (
+                f"Failed to resolve type hints for {func_name}: unresolved annotation "
+                f"{missing_name!r} on parameter(s): {', '.join(matching_parameters)}"
+            ),
+            details=details,
+        )
+    if missing_name:
+        return MalformedSchemaError(
+            f"Failed to resolve type hints for {func_name}: unresolved annotation {missing_name!r}: {error}",
+            details=details,
+        )
+    return MalformedSchemaError(
+        f"Failed to resolve type hints for {func_name}: {type(error).__name__}: {error}",
+        details=details,
+    )
 
 
 def _inline_local_refs(node: Any, defs: dict[str, Any], ref_stack: tuple[str, ...] = ()) -> Any:
@@ -75,15 +171,45 @@ def _inline_local_refs(node: Any, defs: dict[str, Any], ref_stack: tuple[str, ..
     return {key: _inline_local_refs(value, defs, ref_stack) for key, value in node.items()}
 
 
-def _json_schema_to_python_type(prop_name: str, prop_schema: dict[str, Any]) -> Any:
+def _json_schema_to_python_type(
+    prop_name: str,
+    prop_schema: dict[str, Any],
+    *,
+    strict_primitives: bool = False,
+) -> Any:
     """
     Map a limited JSON-schema property definition to a Python type.
 
     Supports:
     - primitive `type`
+    - `anyOf` unions composed of supported JSON types
     - `enum` for constrained values (mapped to Literal)
     - array item typing for simple primitives/enums
+    - object value typing through `additionalProperties`
     """
+    any_of = prop_schema.get("anyOf")
+    if any_of is not None:
+        if not isinstance(any_of, list) or not any_of:
+            raise MalformedSchemaError(f"OpenAI tool schema anyOf for '{prop_name}' must be a non-empty list")
+        union_types: list[Any] = []
+        for index, branch in enumerate(any_of):
+            if not isinstance(branch, dict):
+                raise MalformedSchemaError(
+                    f"OpenAI tool schema anyOf branch {index} for '{prop_name}' must be an object"
+                )
+            branch_type = _json_schema_to_python_type(
+                f"{prop_name}.anyOf[{index}]",
+                branch,
+                strict_primitives=True,
+            )
+            # Strict recursion raises for unsupported types at any nesting depth
+            # before a permissive ``Any`` can enter the union.
+            if branch_type not in union_types:
+                union_types.append(branch_type)
+        if len(union_types) == 1:
+            return union_types[0]
+        return Union.__getitem__(tuple(union_types))
+
     enum_values = prop_schema.get("enum")
     if isinstance(enum_values, list) and enum_values:
         try:
@@ -96,13 +222,33 @@ def _json_schema_to_python_type(prop_name: str, prop_schema: dict[str, Any]) -> 
     if json_type == "array":
         item_schema = prop_schema.get("items")
         if isinstance(item_schema, dict):
-            item_type = _json_schema_to_python_type(f"{prop_name}[]", item_schema)
+            item_type = _json_schema_to_python_type(
+                f"{prop_name}[]",
+                item_schema,
+                strict_primitives=strict_primitives,
+            )
             try:
                 return list[item_type]
             except (json.JSONDecodeError, KeyError, TypeError):
                 return list[Any]
         return list[Any]
 
+    if json_type == "object":
+        additional_properties = prop_schema.get("additionalProperties")
+        if isinstance(additional_properties, dict):
+            value_type = _json_schema_to_python_type(
+                f"{prop_name}.*",
+                additional_properties,
+                strict_primitives=strict_primitives,
+            )
+            return dict[str, value_type]
+        return dict[str, Any]
+
+    if strict_primitives:
+        strict_type = _STRICT_JSON_SCHEMA_TYPE_TO_PYTHON.get(json_type, Any)
+        if strict_type is Any:
+            raise MalformedSchemaError(f"OpenAI tool schema type for '{prop_name}' is not supported: {json_type!r}")
+        return strict_type
     return _JSON_SCHEMA_TYPE_TO_PYTHON.get(json_type, Any)
 
 
@@ -113,6 +259,33 @@ def _optional_container_default_factory(py_type: Any) -> type[list] | type[dict]
         return list
     if py_type is dict or origin is dict:
         return dict
+    return None
+
+
+def _field_description_from_annotation(annotation: Any) -> str | None:
+    """Return an unambiguous Field(description=...) carried by an annotation."""
+    origin = get_origin(annotation)
+    if origin is Annotated:
+        args = get_args(annotation)
+        for metadata in reversed(args[1:]):
+            if isinstance(metadata, FieldInfo) and metadata.description:
+                return metadata.description
+        return None
+
+    if origin in {Union, UnionType}:
+        descriptions = {
+            description
+            for arg in get_args(annotation)
+            if arg is not type(None) and (description := _field_description_from_annotation(arg))
+        }
+        if len(descriptions) == 1:
+            return next(iter(descriptions))
+        if len(descriptions) == 0:
+            return None
+        if len(descriptions) > 1:
+            joined = ", ".join(repr(description) for description in sorted(descriptions))
+            raise ValueError(f"Conflicting Field descriptions in union annotation: {joined}")
+
     return None
 
 
@@ -156,23 +329,25 @@ def create_model_from_openai_schema(schema: dict[str, Any] | None, *, model_name
             prop_schema = {}
 
         py_type = _json_schema_to_python_type(prop_name, prop_schema)
-        description = prop_schema.get("description") or f"Parameter {prop_name}"
+        # Keep missing descriptions absent so schema audits can see gaps instead of placeholder text.
+        description = prop_schema.get("description")
 
+        field_kwargs = {"description": description} if description else {}
         if prop_name in required:
-            fields[prop_name] = (py_type, Field(description=description))
+            fields[prop_name] = (py_type, Field(**field_kwargs))
         elif "default" in prop_schema:
-            fields[prop_name] = (py_type, Field(default=prop_schema["default"], description=description))
+            fields[prop_name] = (py_type, Field(default=prop_schema["default"], **field_kwargs))
         else:
             default_factory = _optional_container_default_factory(py_type)
             if default_factory is not None:
-                fields[prop_name] = (py_type, Field(default_factory=default_factory, description=description))
+                fields[prop_name] = (py_type, Field(default_factory=default_factory, **field_kwargs))
             else:
-                fields[prop_name] = (py_type, Field(default=None, description=description))
+                fields[prop_name] = (py_type, Field(default=None, **field_kwargs))
 
     if not fields:
         return None
 
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="forbid")
     return create_model(model_name, __config__=model_config, **fields)
 
 
@@ -255,14 +430,12 @@ def create_model_from_signature(
     try:
         sig = inspect.signature(func)
     except (TypeError, ValueError) as e:
-        logger.warning(f"Failed to read signature for {func_name}: {e}")
-        return None
+        raise MalformedSchemaError(f"Failed to read signature for {func_name}: {e}") from e
 
     try:
         type_hints = get_type_hints(func, include_extras=True)
-    except (ValueError, TypeError, RuntimeError):
-        # Be resilient to forward-ref / import issues; fall back to Any.
-        type_hints = {}
+    except (NameError, ValueError, TypeError, RuntimeError) as e:
+        raise _type_hint_resolution_error(func_name, sig, e) from e
 
     param_descriptions = param_descriptions or {}
     excluded = exclude_parameters or set()
@@ -279,21 +452,25 @@ def create_model_from_signature(
             continue
 
         param_type = type_hints.get(param_name, Any)
-        description = param_descriptions.get(param_name, f"Parameter {param_name}")
+        if param_name in param_descriptions:
+            description = param_descriptions[param_name]
+        else:
+            description = _field_description_from_annotation(param_type)
+        field_kwargs = {"description": description} if description else {}
 
         if param.default is param.empty:
-            fields[param_name] = (param_type, Field(description=description))
+            fields[param_name] = (param_type, Field(**field_kwargs))
         else:
-            fields[param_name] = (param_type, Field(default=param.default, description=description))
+            fields[param_name] = (param_type, Field(default=param.default, **field_kwargs))
 
     if not fields:
         return None
 
-    # `extra="ignore"` drops unknown args silently. Pydantic emits a UserWarning
-    # at class creation when a field shadows a parent attribute (e.g. `schema`
-    # shadows `BaseModel.schema()`); that's cosmetic — instance access resolves
-    # to the field, not the deprecated method — so suppress it to keep tool
-    # discovery quiet for tools whose natural parameter names collide.
+    # Pydantic emits a UserWarning at class creation when a field shadows a
+    # parent attribute (e.g. `schema` shadows `BaseModel.schema()`); that's
+    # cosmetic — instance access resolves to the field, not the deprecated
+    # method — so suppress it to keep tool discovery quiet for tools whose
+    # natural parameter names collide.
     try:
         with warnings.catch_warnings():
             warnings.filterwarnings(
@@ -301,10 +478,9 @@ def create_model_from_signature(
                 message=r'Field name ".*" in ".*" shadows an attribute in parent "BaseModel"',
                 category=UserWarning,
             )
-            return create_model(f"{func_name}Parameters", __config__=ConfigDict(extra="ignore"), **fields)
+            return create_model(f"{func_name}Parameters", __config__=ConfigDict(extra="forbid"), **fields)
     except (ValueError, TypeError, RuntimeError) as e:
-        logger.warning(f"Failed to create model for {func_name}: {e}")
-        return None
+        raise MalformedSchemaError(f"Failed to create parameter model for {func_name}: {e}") from e
 
 
 def validate_parameters_clean(args: dict[str, Any], param_model: type[BaseModel], tool_name: str) -> dict[str, Any]:
@@ -349,12 +525,16 @@ def validate_parameters_clean(args: dict[str, Any], param_model: type[BaseModel]
             )
 
         # Create detailed error context
+        required_fields = [name for name, field in param_model.model_fields.items() if field.is_required()]
+        optional_fields = [name for name, field in param_model.model_fields.items() if not field.is_required()]
+        valid_fields = required_fields + optional_fields
         error_context = {
             "tool_name": tool_name,
             "validation_errors": error_details,
             "provided_args": args,
-            "required_fields": [name for name, field in param_model.model_fields.items() if field.is_required()],
-            "optional_fields": [name for name, field in param_model.model_fields.items() if not field.is_required()],
+            "required_fields": required_fields,
+            "optional_fields": optional_fields,
+            "valid_fields": valid_fields,
         }
 
         # Create human-readable error message
@@ -362,6 +542,8 @@ def validate_parameters_clean(args: dict[str, Any], param_model: type[BaseModel]
         for detail in error_details:
             if detail["error_type"] == "missing":
                 error_messages.append(f"Missing required parameter '{detail['field']}'")
+            elif detail["error_type"] == "extra_forbidden":
+                error_messages.append(f"Unknown parameter '{detail['field']}'. Valid parameters: {valid_fields}")
             elif detail["error_type"] == "type_error":
                 error_messages.append(f"Parameter '{detail['field']}' has wrong type: {detail['message']}")
             else:
@@ -398,7 +580,7 @@ Please check the parameter names, types, and ensure all required parameters are 
         ) from e
 
 
-def get_parameter_schema_clean(param_model: type[BaseModel]) -> dict[str, Any]:
+def get_parameter_schema_clean(param_model: type[BaseModel], *, tool_name: str | None = None) -> dict[str, Any]:
     """
     Get OpenAI-compatible schema from Pydantic model.
 
@@ -406,10 +588,13 @@ def get_parameter_schema_clean(param_model: type[BaseModel]) -> dict[str, Any]:
 
     Args:
         param_model: Pydantic model
+        tool_name: Optional registered tool name to include in schema errors
 
     Returns:
         OpenAI-compatible schema dict
     """
+    schema_owner = f"tool '{tool_name}'" if tool_name else param_model.__name__
+
     try:
         schema = param_model.model_json_schema(by_alias=True)
         defs = schema.get("$defs") or {}
@@ -444,13 +629,102 @@ def get_parameter_schema_clean(param_model: type[BaseModel]) -> dict[str, Any]:
             return cleaned
 
         properties = _strip_pydantic_metadata(properties, in_properties_map=True)
+        if not isinstance(properties, dict):
+            raise MalformedSchemaError(
+                f"Generated parameter schema for {schema_owner} has non-object properties",
+                details={"tool_name": tool_name, "model": param_model.__name__},
+            )
+        if not isinstance(required, list) or any(not isinstance(name, str) for name in required):
+            raise MalformedSchemaError(
+                f"Generated parameter schema for {schema_owner} has malformed required metadata",
+                details={"tool_name": tool_name, "model": param_model.__name__, "required": required},
+            )
+        if param_model.model_fields and not properties:
+            field_names = ", ".join(sorted(param_model.model_fields))
+            raise MalformedSchemaError(
+                f"Generated empty parameter schema for {schema_owner} despite field(s): {field_names}",
+                details={
+                    "tool_name": tool_name,
+                    "model": param_model.__name__,
+                    "fields": sorted(param_model.model_fields),
+                },
+            )
+        required_without_properties = sorted(set(required) - set(properties))
+        if required_without_properties:
+            field_names = ", ".join(required_without_properties)
+            raise MalformedSchemaError(
+                (
+                    f"Generated parameter schema for {schema_owner} requires field(s) "
+                    f"missing from properties: {field_names}"
+                ),
+                details={
+                    "tool_name": tool_name,
+                    "model": param_model.__name__,
+                    "required_missing_properties": required_without_properties,
+                    "properties": sorted(properties),
+                },
+            )
 
         return {"type": "object", "properties": properties, "required": required}
 
     except (ValueError, TypeError, RuntimeError) as e:
-        # Pydantic internals occasionally raise these for genuinely-loose
-        # cases (forward refs that never resolve, custom __get_pydantic_core_schema__
-        # blowing up). Schema malformation surfaces as MalformedSchemaError
-        # (a FrameworkError, not one of these) and intentionally propagates.
-        logger.warning(f"Failed to generate schema: {e}")
-        return {"type": "object", "properties": {}, "required": []}
+        raise MalformedSchemaError(
+            f"Failed to generate parameter schema for {schema_owner}: {e}",
+            details={
+                "tool_name": tool_name,
+                "model": param_model.__name__,
+                "error_type": type(e).__name__,
+                "error_message": str(e),
+            },
+        ) from e
+
+
+def _collapse_nullable_any_of(branches: list[Any]) -> dict[str, Any] | None:
+    """``anyOf: [<schema>, {"type": "null"}]`` -> that schema, made nullable.
+
+    Pydantic spells ``X | None`` as a two-branch ``anyOf``. ``type: [X, "null"]``
+    is the identical JSON Schema at roughly half the tokens. Only fires when
+    exactly one non-null branch remains and it carries a plain string ``type``;
+    a union of two real types keeps its ``anyOf`` untouched.
+    """
+    nulls = [b for b in branches if isinstance(b, dict) and b.get("type") == "null" and len(b) == 1]
+    others = [b for b in branches if not (isinstance(b, dict) and b.get("type") == "null" and len(b) == 1)]
+    if len(nulls) != 1 or len(others) != 1:
+        return None
+    only = others[0]
+    if not isinstance(only, dict) or not isinstance(only.get("type"), str):
+        return None
+    return {**only, "type": [only["type"], "null"]}
+
+
+_NULLABLE_SCHEMA_ANNOTATIONS = frozenset(
+    {"$comment", "default", "deprecated", "description", "examples", "readOnly", "title", "writeOnly"}
+)
+
+
+def compact_tool_schema(node: Any) -> Any:
+    """Compact redundant nullable-union wrappers without changing annotations.
+
+    Tool schemas are re-sent on every LLM call, and measured against the
+    Responses API their size moves TTFT directly. Pydantic's nullable-union
+    wrapper is redundant: the same accepted values can be expressed by one
+    schema with a two-item ``type`` array.
+
+    Semantics-preserving only: no description, constraint, enum, or required
+    entry is touched.
+    """
+    if isinstance(node, list):
+        return [compact_tool_schema(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+
+    compacted: dict[str, Any] = {}
+    for key, value in node.items():
+        if key == "anyOf" and isinstance(value, list) and set(node) - {"anyOf"} <= _NULLABLE_SCHEMA_ANNOTATIONS:
+            collapsed = _collapse_nullable_any_of(value)
+            if collapsed is not None:
+                for merged_key, merged_value in collapsed.items():
+                    compacted[merged_key] = compact_tool_schema(merged_value)
+                continue
+        compacted[key] = compact_tool_schema(value)
+    return compacted

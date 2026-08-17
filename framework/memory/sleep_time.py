@@ -21,10 +21,11 @@ from framework.database.base import (
 )
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
-from framework.memory.memory_service import MemoryOperation, Scope
+from framework.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation, Scope
 from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import LLMUsageContext, main_agent_usage_attribution
 from framework.utils.async_tasks import fire_and_forget
+from framework.utils.datetime_utils import iso_or_none
 
 logger = get_logger()
 
@@ -45,17 +46,26 @@ _MAX_TRACKED_CONVERSATIONS = 5000
 
 # Monotonic counter per conversation to debounce rapid scheduling (LRU-bounded).
 _schedule_counter: OrderedDict[str, int] = OrderedDict()
-# Substantive part count at last creation, per conversation (LRU-bounded).
-_last_creation_count: OrderedDict[str, int] = OrderedDict()
-# Conversations where the agent explicitly wrote Core/Archival memory via the update_memory tool.
+# Highest conversation-part sequence included in the last completed review,
+# per conversation (LRU-bounded).
+_last_creation_seq: OrderedDict[str, int] = OrderedDict()
+# Conversations where the agent explicitly wrote Core/Archival memory via the save_memory tool.
 _suppressed_conversations: OrderedDict[str, bool] = OrderedDict()
 
 _REDIS_GEN_KEY_PREFIX = "agentflow_sleep_gen:"
 _REDIS_GEN_TTL_SEC = 300
-_REDIS_LAST_COUNT_PREFIX = "agentflow_sleep_lastcount:"
-_REDIS_LAST_COUNT_TTL_SEC = 3600
+_REDIS_LAST_SEQ_PREFIX = "agentflow_sleep_lastseq:"
+_REDIS_LAST_SEQ_TTL_SEC = 3600
 _REDIS_SUPPRESSION_PREFIX = "agentflow_sleep_suppressed:"
 _REDIS_SUPPRESSION_TTL_SEC = 3600
+_REDIS_MAX_SEQ_SCRIPT = """
+local current = redis.call('GET', KEYS[1])
+if not current or tonumber(ARGV[1]) > tonumber(current) then
+    redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
+    return 1
+end
+return 0
+"""
 
 # Transient Redis failures degrade to the local LRU fallback. ValueError /
 # TypeError from int() / str() conversions indicate corrupted Redis values
@@ -80,17 +90,47 @@ def _lru_touch(od: OrderedDict, key: str, value: Any) -> None:
 
 CREATION_DELAY_SECONDS = 30
 # One completed user/assistant turn should be enough to review. The debounce,
-# supersession check, and last-substantive-count checkpoint still keep this
-# from firing repeatedly on the same transcript slice.
+# supersession check, and sequence checkpoint still keep this from firing
+# repeatedly on the same transcript slice.
 MIN_NEW_PARTS = 2
 
 # Per-scope cap on archival rows shown to the consolidation LLM. Core rows are
-# sparse and always shown in full; archival rows are not, so we surface only the
-# N nearest (by embedding) to the conversation under review. This bounds prompt
-# size and preserves LLM precision regardless of how large archival memory grows.
+# bounded by the write-time core budget and shown in full to this maintainer;
+# archival rows are not, so we surface only the N nearest (by embedding) to the
+# conversation under review. This bounds prompt size and preserves LLM precision
+# regardless of how large archival memory grows.
 # The LLM can only update/delete rows it sees — far-away stale-row cleanup is a
 # separate concern, and write-time dedup backstops the add-a-duplicate risk.
 ARCHIVAL_CANDIDATE_LIMIT = 40
+
+# The sleep-time LLM sees a token-budgeted transcript rather than arbitrary
+# per-message character prefixes. This is intentionally shared by memory and
+# Wiki curation so both background maintainers reason over the same decisions.
+# This is a maximum review window, not a trigger threshold: shorter completed
+# conversations are still collected by the scheduler below.
+SLEEP_TIME_TRANSCRIPT_TOKEN_BUDGET = 100_000
+_TRANSCRIPT_OMISSION_MARKER = "\n...[middle omitted to fit sleep-time token budget]...\n"
+# Bound one background read so a very long conversation cannot monopolize the
+# worker. A completed review schedules the next slice when more rows remain.
+SLEEP_TIME_PART_FETCH_LIMIT = 1_000
+# The default text-embedding-3-small provider accepts 8,191 input tokens. Keep
+# the retrieval query below that hard provider limit; this is separate from the
+# larger transcript window reviewed by the sleep-time LLM.
+ARCHIVAL_QUERY_TOKEN_BUDGET = 8_000
+
+_CONTRADICTION_POLICY = """\
+CONTRADICTIONS AND CHANGES:
+- Treat an explicit current-user statement as newer evidence than a stored memory.
+- If it clearly corrects or replaces a stored fact, UPDATE the matching row by its
+  id and do not ADD another core row for the same fact.
+- Prefer UPDATE over DELETE when the replacement fact is known. DELETE only when
+  the old fact is no longer true and no replacement is known.
+- Do not change a memory because of assistant speculation, an unaccepted suggestion,
+  or an ambiguous implication. If the conflict is uncertain, make no operation.
+- Keep both facts only when they can each be true, such as different time periods;
+  preserve dates and use valid_until for time-bounded archival facts. Never store
+  both sides of an unresolved contradiction as core.
+"""
 
 _CREATION_PROMPT = """\
 You are maintaining a persistent memory profile for a user of an AI assistant.
@@ -107,22 +147,24 @@ Recent conversation:
 {conversation}
 </conversation>
 
-Return JSON with one field: `operations`.
+Return JSON with one field: `operations`. Return at most {max_operations} operations.
 
-Each operation has six fields:
+Each operation has seven fields:
 - action: "add", "update", or "delete"
 - id: existing memory id for update/delete, null for add
 - scope: "user"
 - agent_id: null
 - kind: "core" or "archival" for add; "core", "archival", or null for update/delete
 - content: the full memory content for add/update, null for delete
+- valid_until: ISO 8601 timestamp with timezone for expiring ARCHIVAL facts, otherwise null; always null for CORE
 
-CORE memories contain durable facts the assistant should ALWAYS have in context:
+CORE memories contain durable facts eligible for automatic context within a
+shared prompt budget. They may be omitted when that budget is full, so keep
+them sparse and make every row matter on most turns:
 - Communication preferences (format, tone, style)
 - Identity (role, team, company, manager, timezone)
 - Corrections the user has made (terminology, tools, processes)
 - Behavioral patterns the user explicitly states or repeatedly demonstrates
-Keep core memories sparse. Every core memory should matter on most turns.
 
 ARCHIVAL memories contain specific facts useful when relevant:
 - Active projects, deals, accounts, deadlines
@@ -135,15 +177,18 @@ Update rules:
   accepted decisions, or are tool-grounded facts the user relied on.
 - DO NOT save assistant speculation, draft content, rejected suggestions,
   secrets, credentials, or one-off operational chatter.
+- Do not save information that AgentFlow already captures elsewhere; it does not need a duplicate memory.
 - UPDATE an existing memory when the new fact refines, corrects, or combines it.
-- DELETE a memory contradicted by this conversation or clearly no longer relevant.
-- REMOVE facts contradicted by this conversation.
 - REMOVE stale or time-bound facts that are clearly no longer relevant.
 - REMOVE trivial details that won't matter in future conversations.
 - Aim for the smallest set that captures everything durable and useful.
 - PRESERVE DATES on time-bound facts (deadlines, decisions, events). Each \
 user turn carries a ``<datetime>`` reminder — keep the relevant date in the \
 memory so future turns can still reason about "when".
+- Set valid_until only when the fact has a clear end date. Use null for durable facts.
+- On update, repeat the existing valid_until to preserve it; null explicitly clears it.
+
+{contradiction_policy}
 
 If nothing should change, return an empty operations array."""
 
@@ -157,8 +202,9 @@ _MEMORY_OPERATION_ITEM_SCHEMA = {
         "agent_id": {"type": ["string", "null"]},
         "kind": {"type": ["string", "null"], "enum": ["core", "archival", None]},
         "content": {"type": ["string", "null"]},
+        "valid_until": {"type": ["string", "null"], "format": "date-time"},
     },
-    "required": ["action", "id", "scope", "agent_id", "kind", "content"],
+    "required": ["action", "id", "scope", "agent_id", "kind", "content", "valid_until"],
     "additionalProperties": False,
 }
 
@@ -169,7 +215,7 @@ _MEMORY_OPERATION_SCHEMA = strict_json_schema(
         "operations": {
             "type": "array",
             "items": _MEMORY_OPERATION_ITEM_SCHEMA,
-            "maxItems": 20,
+            "maxItems": MAX_MEMORY_OPERATIONS,
         },
     },
     required=["operations"],
@@ -182,11 +228,13 @@ The user is currently interacting with the {agent_label} agent. Memory is split
 into TWO scopes:
 
 USER scope (shared across every agent serving this user):
-- USER CORE memories: durable facts every agent should always see.
+- USER CORE memories: durable facts eligible for automatic context across agents,
+  subject to the shared prompt budget.
 - USER ARCHIVAL memories: specific facts every agent should be able to recall on demand.
 
 AGENT scope (only loaded when {agent_label} is active):
-- AGENT CORE memories: durable facts that only matter when {agent_label} is running.
+- AGENT CORE memories: durable facts eligible for automatic context when
+  {agent_label} is running, subject to the shared prompt budget.
 - AGENT ARCHIVAL memories: specific facts that only matter when {agent_label} is running.
 
 Review the conversation below and return only row-level memory operations.
@@ -201,15 +249,16 @@ Recent conversation:
 {conversation}
 </conversation>
 
-Return JSON with one field: `operations`.
+Return JSON with one field: `operations`. Return at most {max_operations} operations.
 
-Each operation has six fields:
+Each operation has seven fields:
 - action: "add", "update", or "delete"
 - id: existing memory id for update/delete, null for add
 - scope: "user" or "agent"
 - agent_id: null for user scope, "{agent_id}" for agent scope
 - kind: "core" or "archival" for add; "core", "archival", or null for update/delete
 - content: the full memory content for add/update, null for delete
+- valid_until: ISO 8601 timestamp with timezone for expiring ARCHIVAL facts, otherwise null; always null for CORE
 
 ROUTING — USER vs AGENT scope:
 - A fact belongs in USER scope if it would matter to a different agent. \
@@ -223,25 +272,25 @@ convention that only applies inside {agent_label}.
 over-using it loses the fact in cross-agent contexts.
 
 CORE vs ARCHIVAL (applies to both scopes):
-- CORE contains durable facts the assistant should ALWAYS have in context: \
+- CORE contains durable facts eligible for automatic context within a shared \
+prompt budget: \
 preferences (format, tone, style), identity (role, team, company, manager, \
 timezone), corrections, and behavioral patterns the user explicitly states or \
-repeatedly demonstrates. Keep each core set under 20 rows — every row \
-should matter on most turns.
+repeatedly demonstrates. Keep each core set concise; every row should matter \
+on most turns.
 - ARCHIVAL contains specific facts useful when relevant: active projects, \
 deals, accounts, deadlines, decisions and rationale, people mentioned and \
 their relationships, time-bound context. Use one fact per memory row.
 
 Update rules:
 - ADD facts only when they are stated by the user, are explicit corrections, are \
-accepted decisions, or are tool-grounded facts the user relied on.
+  accepted decisions, or are tool-grounded facts the user relied on.
 - DO NOT save assistant speculation, draft content, rejected suggestions, \
-secrets, credentials, or one-off operational chatter.
+  secrets, credentials, or one-off operational chatter.
+- Do not save information that AgentFlow already captures elsewhere; it does not need a duplicate memory.
 - UPDATE an existing memory when the new fact refines, corrects, or combines it.
-- REMOVE facts contradicted by this conversation.
 - REMOVE stale or time-bound facts that are clearly no longer relevant.
 - REMOVE trivial details that won't matter in future conversations.
-- DELETE a memory contradicted by this conversation or clearly no longer relevant.
 - To move a memory between scopes, delete the old row and add a new row.
 - To move a memory between core and archival, update its kind.
 - Aim for the smallest set that captures everything durable and useful.
@@ -249,6 +298,10 @@ secrets, credentials, or one-off operational chatter.
 user turn carries a ``<datetime>`` reminder — keep the relevant date in the \
 memory so future turns can still reason about "when".
 - DEDUP across scopes: never store the same fact in both USER and AGENT scope. Pick the right scope.
+- Set valid_until only when the fact has a clear end date. Use null for durable facts.
+- On update, repeat the existing valid_until to preserve it; null explicitly clears it.
+
+{contradiction_policy}
 
 If nothing should change, return an empty operations array."""
 
@@ -334,28 +387,41 @@ async def _read_generation(conversation_id: str) -> int:
     return _schedule_counter.get(conversation_id, 0)
 
 
-async def _get_last_creation_count(conversation_id: str) -> int:
+async def _get_last_creation_seq(conversation_id: str) -> int:
+    local_seq = _last_creation_seq.get(conversation_id, -1)
     redis = await _get_redis()
     if redis is not None:
         try:
-            val = await redis.get(f"{_REDIS_LAST_COUNT_PREFIX}{conversation_id}")
+            val = await redis.get(f"{_REDIS_LAST_SEQ_PREFIX}{conversation_id}")
             if val is not None:
-                return int(val)
+                return max(local_seq, int(val))
         except _REDIS_TRANSIENT_ERRORS as e:
-            logger.debug(f"sleep_time last-count read via Redis failed, using local fallback: {e}")
-    return _last_creation_count.get(conversation_id, 0)
+            logger.debug(f"sleep_time last-seq read via Redis failed, using local fallback: {e}")
+    return local_seq
 
 
-async def _set_last_creation_count(conversation_id: str, count: int) -> None:
-    _lru_touch(_last_creation_count, conversation_id, count)
+async def _set_last_creation_seq(conversation_id: str, seq: int) -> None:
+    current = await _get_last_creation_seq(conversation_id)
+    if seq <= current:
+        return
     redis = await _get_redis()
     if redis is not None:
-        with contextlib.suppress(*_REDIS_TRANSIENT_ERRORS):
-            await redis.set(
-                f"{_REDIS_LAST_COUNT_PREFIX}{conversation_id}",
-                str(count),
-                ex=_REDIS_LAST_COUNT_TTL_SEC,
+        try:
+            updated = await redis.eval(
+                _REDIS_MAX_SEQ_SCRIPT,
+                1,
+                f"{_REDIS_LAST_SEQ_PREFIX}{conversation_id}",
+                str(seq),
+                str(_REDIS_LAST_SEQ_TTL_SEC),
             )
+            if updated:
+                _lru_touch(_last_creation_seq, conversation_id, seq)
+            else:
+                _lru_touch(_last_creation_seq, conversation_id, current)
+            return
+        except _REDIS_TRANSIENT_ERRORS as e:
+            logger.debug(f"sleep_time last-seq max write via Redis failed, using local fallback: {e}")
+    _lru_touch(_last_creation_seq, conversation_id, seq)
 
 
 async def _resolve_agent_label(db: Any, agent_id: str) -> str:
@@ -388,6 +454,13 @@ def _scope_tag(updated_user: bool, updated_agent: bool) -> str | None:
     return None
 
 
+async def _memory_enabled(user_id: str) -> bool:
+    from framework.services.settings_service import SettingsService
+
+    settings = await SettingsService().get_settings(user_id)
+    return settings["capabilities"]["memoryEnabled"]
+
+
 def schedule_memory_creation(
     conversation_id: str,
     user_id: str,
@@ -399,9 +472,15 @@ def schedule_memory_creation(
     local_gen = _schedule_counter.get(conversation_id, 0) + 1
     _lru_touch(_schedule_counter, conversation_id, local_gen)
 
-    def _outcome(name: str, level: int = logging.INFO, scope_tag: str | None = None, **fields: Any) -> None:
+    def _record_outcome(
+        metric_name: str,
+        name: str,
+        level: int = logging.INFO,
+        scope_tag: str | None = None,
+        **fields: Any,
+    ) -> None:
         extra = " ".join(f"{k}={v}" for k, v in fields.items())
-        msg = f"sleep_time_memory outcome={name} conversation={conversation_id} user={user_id} {extra}".rstrip()
+        msg = f"{metric_name} outcome={name} conversation={conversation_id} user={user_id} {extra}".rstrip()
         logger.log(level, msg)
         # Operators alert on failure outcomes (skipped_malformed,
         # skipped_oversize, skipped_invariant, error). Only tag with
@@ -412,75 +491,138 @@ def schedule_memory_creation(
             tags.append(f"tenant:{tenant_id}")
         if scope_tag:
             tags.append(scope_tag)
-        safe_increment("sleep_time_memory", tags=tags)
+        safe_increment(metric_name, tags=tags)
+
+    def _memory_outcome(name: str, level: int = logging.INFO, scope_tag: str | None = None, **fields: Any) -> None:
+        _record_outcome("sleep_time_memory", name, level, scope_tag, **fields)
+
+    def _wiki_outcome(name: str, level: int = logging.INFO, scope_tag: str | None = None, **fields: Any) -> None:
+        _record_outcome("sleep_time_wiki_curation", name, level, scope_tag, **fields)
 
     async def _create():
         my_generation = await _sync_generation_to_redis(conversation_id, local_gen)
         await asyncio.sleep(CREATION_DELAY_SECONDS)
 
         if await _read_generation(conversation_id) != my_generation:
-            _outcome("skipped_superseded")
+            _memory_outcome("skipped_superseded")
+            _wiki_outcome("wiki_skipped_superseded")
             return
 
-        memory_suppressed = await _consume_memory_suppression(conversation_id)
+        memory_suppressed: bool | None = None
+        memory_preparation_error: Exception | None = None
+        memory_preparation_phase: str | None = None
+        try:
+            memory_suppressed = await _consume_memory_suppression(conversation_id)
+        except Exception as e:  # noqa: BLE001 — this operation must not suppress independent Wiki curation
+            memory_preparation_error = e
+            memory_preparation_phase = "suppression"
 
         try:
-            from framework.context.tool_context import set_full_context
+            from framework.context.tool_context import build_internal_proxy_principal, set_full_context
             from framework.database.connection import get_database, set_current_tenant
 
-            set_full_context(bearer_token=None, tenant_id=tenant_id, user_id=user_id)
+            set_full_context(
+                bearer_token=None,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                auth_principal=build_internal_proxy_principal(tenant_id=tenant_id, user_id=user_id),
+            )
             set_current_tenant(tenant_id)
 
             db = await get_database()
-            parts = await db.get_conversation_parts(conversation_id)
-            if not parts:
-                _outcome("skipped_no_parts")
-                return
-
-            substantive_count = sum(
-                1
-                for p in parts
-                if p.part_type not in _FILTERED_PART_TYPES
-                and getattr(p, "status", None) not in _FILTERED_PART_STATUSES
-                and p.content
+            last_seq = await _get_last_creation_seq(conversation_id)
+            parts = await db.get_conversation_parts(
+                conversation_id,
+                parent_call_id=None,
+                limit=SLEEP_TIME_PART_FETCH_LIMIT,
+                min_seq=last_seq if last_seq >= 0 else None,
             )
-            last_count = await _get_last_creation_count(conversation_id)
-            if substantive_count - last_count < MIN_NEW_PARTS:
-                _outcome("skipped_min_parts", new_parts=substantive_count - last_count)
+            if not parts:
+                _memory_outcome("skipped_no_parts")
+                _wiki_outcome("wiki_skipped_no_parts")
                 return
 
-            conversation_text = _format_parts(parts)
+            review_parts, processed_seq = _select_review_parts(parts)
+            substantive_count = sum(_format_part_line(part) is not None for part in review_parts)
+            conversation_text = _format_parts(review_parts)
+            more_parts = bool(parts and (len(parts) == SLEEP_TIME_PART_FETCH_LIMIT or processed_seq != parts[-1].seq))
+        except Exception as e:  # noqa: BLE001 — shared transcript preparation must report both operation outcomes
+            error = repr(str(e))
+            _memory_outcome("error", level=logging.WARNING, phase="transcript_preparation", error=error)
+            _wiki_outcome("wiki_error", level=logging.WARNING, phase="transcript_preparation", error=error)
+            return
 
-            if memory_suppressed:
-                await _set_last_creation_count(conversation_id, substantive_count)
-                _outcome("skipped_suppressed")
-            elif agent_id:
-                await _create_with_agent_scope(
-                    conversation_id=conversation_id,
-                    user_id=user_id,
-                    agent_id=agent_id,
-                    db=db,
-                    conversation_text=conversation_text,
-                    substantive_count=substantive_count,
-                    outcome=_outcome,
-                )
-            else:
-                await _create_user_only(
-                    conversation_id=conversation_id,
-                    user_id=user_id,
-                    conversation_text=conversation_text,
-                    substantive_count=substantive_count,
-                    outcome=_outcome,
-                )
+        has_min_parts = substantive_count >= MIN_NEW_PARTS
+        if not has_min_parts and substantive_count == 0 and processed_seq is not None:
+            try:
+                await _set_last_creation_seq(conversation_id, processed_seq)
+            except Exception as e:  # noqa: BLE001 — checkpoint failure must not suppress Wiki curation
+                if memory_preparation_error is None:
+                    memory_preparation_error = e
+                    memory_preparation_phase = "checkpoint"
 
+        if memory_preparation_error is not None:
+            _memory_outcome(
+                "error",
+                level=logging.WARNING,
+                phase=memory_preparation_phase,
+                error=repr(str(memory_preparation_error)),
+            )
+        elif not has_min_parts:
+            _memory_outcome("skipped_min_parts", new_parts=substantive_count)
+
+        if not has_min_parts:
+            _wiki_outcome("wiki_skipped_min_parts", new_parts=substantive_count)
+            if more_parts and processed_seq is not None:
+                schedule_memory_creation(conversation_id, user_id, tenant_id, agent_id)
+            return
+
+        if memory_preparation_error is None:
+            try:
+                if not await _memory_enabled(user_id):
+                    _memory_outcome("skipped_disabled")
+                elif memory_suppressed:
+                    if await _read_generation(conversation_id) != my_generation:
+                        _memory_outcome("skipped_superseded")
+                    else:
+                        if processed_seq is not None:
+                            await _set_last_creation_seq(conversation_id, processed_seq)
+                        _memory_outcome("skipped_suppressed")
+                elif agent_id:
+                    await _create_with_agent_scope(
+                        conversation_id=conversation_id,
+                        user_id=user_id,
+                        agent_id=agent_id,
+                        db=db,
+                        conversation_text=conversation_text,
+                        processed_seq=processed_seq,
+                        expected_generation=my_generation,
+                        outcome=_memory_outcome,
+                    )
+                else:
+                    await _create_user_only(
+                        conversation_id=conversation_id,
+                        user_id=user_id,
+                        conversation_text=conversation_text,
+                        processed_seq=processed_seq,
+                        expected_generation=my_generation,
+                        outcome=_memory_outcome,
+                    )
+            except Exception as e:  # noqa: BLE001 — memory failure must not suppress independent Wiki curation
+                _memory_outcome("error", level=logging.WARNING, error=repr(str(e)))
+
+        try:
             await _run_wiki_curation(
                 conversation_id=conversation_id,
                 user_id=user_id,
                 conversation_text=conversation_text,
-                outcome=_outcome,
+                outcome=_wiki_outcome,
             )
-        except Exception as e:  # noqa: BLE001 — isolated background task must emit the error metric for any failure
-            _outcome("error", level=logging.WARNING, error=repr(str(e)))
+        except Exception as e:  # noqa: BLE001 — Wiki failure must not alter completed memory work
+            _wiki_outcome("wiki_error", level=logging.WARNING, error=repr(str(e)))
+
+        if more_parts and processed_seq is not None and await _read_generation(conversation_id) == my_generation:
+            schedule_memory_creation(conversation_id, user_id, tenant_id, agent_id)
 
     fire_and_forget(_create(), description="sleep-time memory creation")
 
@@ -489,7 +631,8 @@ async def _run_sleep_time_creation(
     *,
     conversation_id: str,
     user_id: str,
-    substantive_count: int,
+    processed_seq: int | None,
+    expected_generation: int,
     outcome: Any,
     prompt: str,
     schema: dict,
@@ -515,7 +658,6 @@ async def _run_sleep_time_creation(
             max_tokens=3000,
             response_format=schema,
             tenant_id=get_tenant_id(),
-            model_use_case="tool",
             context=LLMUsageContext(agent_id=active_agent_id),
         )
 
@@ -523,13 +665,8 @@ async def _run_sleep_time_creation(
     if not raw_content:
         outcome("skipped_empty_response")
         return
-    # The LLM produced a non-empty response. Persist the creation count
-    # now so malformed/oversized outputs don't trigger repeated retries
-    # (the LLM will produce the same bad output). Only truly empty
-    # responses (above) allow a retry. Capture the prior checkpoint first so a
-    # transient infra failure in apply_memory_operations below can roll it back.
-    previous_creation_count = await _get_last_creation_count(conversation_id)
-    await _set_last_creation_count(conversation_id, substantive_count)
+    if processed_seq is None:
+        raise RuntimeError("sleep-time review has no processed conversation sequence")
     try:
         payload = json.loads(raw_content)
     except json.JSONDecodeError as exc:
@@ -542,6 +679,10 @@ async def _run_sleep_time_creation(
         outcome("skipped_malformed", level=logging.WARNING, error=repr(str(e)))
         return
     if not operations:
+        if await _read_generation(conversation_id) != expected_generation:
+            outcome("skipped_superseded")
+            return
+        await _set_last_creation_seq(conversation_id, processed_seq)
         outcome("unchanged")
         return
 
@@ -550,22 +691,27 @@ async def _run_sleep_time_creation(
         scope_changed[operation.scope] = True
     scope_tag = _scope_tag(scope_changed["user"], scope_changed["agent"])
     try:
-        results = await apply_memory_operations(user_id, operations)
+        if not await _memory_enabled(user_id):
+            outcome("skipped_disabled")
+            return
+        if await _read_generation(conversation_id) != expected_generation:
+            outcome("skipped_superseded")
+            return
+        operation_results = await apply_memory_operations(
+            user_id,
+            operations,
+            source_conversation_id=conversation_id,
+        )
     except ValueError as e:
-        # Deterministic LLM-output failure (malformed/oversize): retrying produces
-        # the same bad output, so it consumes the checkpoint bumped above.
         outcome_name = "skipped_oversize" if "exceeds maximum size" in str(e) else "skipped_invariant"
         outcome(outcome_name, level=logging.WARNING, scope_tag=scope_tag, error=repr(str(e)))
         return
-    except Exception:
-        # Transient infra failure (embedder outage, SQLAlchemyError) lands after
-        # the checkpoint bump; without rollback the cycle is dropped forever
-        # behind the outer "error" outcome. Restore the prior checkpoint so the
-        # next turn retries this slice.
-        await _set_last_creation_count(conversation_id, previous_creation_count)
-        raise
+    if await _read_generation(conversation_id) != expected_generation:
+        outcome("updated_superseded", scope_tag=scope_tag, operations=len(operations), rows=len(operation_results))
+        return
+    await _set_last_creation_seq(conversation_id, processed_seq)
 
-    outcome("updated", scope_tag=scope_tag, operations=len(operations), rows=len(results))
+    outcome("updated", scope_tag=scope_tag, operations=len(operations), rows=len(operation_results))
 
 
 def _format_current_memories(memories: list[MemoryData]) -> str:
@@ -580,6 +726,7 @@ def _format_current_memories(memories: list[MemoryData]) -> str:
             f"scope={memory.scope}; "
             f"agent_id={agent_value}; "
             f"kind={memory.kind}; "
+            f"valid_until={json.dumps(iso_or_none(memory.valid_until, assume_utc=True))}; "
             f"content={json.dumps(memory.content)}"
         )
     return "\n".join(lines)
@@ -589,13 +736,28 @@ def _parse_memory_operations(payload: dict[str, Any], *, active_agent_id: str | 
     raw_operations = payload.get("operations")
     if not isinstance(raw_operations, list):
         raise ValueError("operations must be a list")
+    if len(raw_operations) > MAX_MEMORY_OPERATIONS:
+        raise ValueError(f"operations cannot exceed {MAX_MEMORY_OPERATIONS} items")
 
     operations: list[MemoryOperation] = []
     for index, raw_operation in enumerate(raw_operations):
         if not isinstance(raw_operation, dict):
             raise ValueError(f"operation {index} must be an object")
+        if "valid_until" not in raw_operation:
+            raise ValueError(f"operation {index} valid_until is required")
         scope = raw_operation.get("scope")
         agent_id = raw_operation.get("agent_id")
+        raw_valid_until = raw_operation.get("valid_until")
+        valid_until: datetime | None = None
+        if raw_valid_until is not None:
+            if not isinstance(raw_valid_until, str):
+                raise ValueError(f"operation {index} valid_until must be an ISO 8601 string or null")
+            try:
+                valid_until = datetime.fromisoformat(raw_valid_until)
+            except ValueError as exc:
+                raise ValueError(f"operation {index} valid_until must be ISO 8601") from exc
+            if valid_until.tzinfo is None or valid_until.utcoffset() is None:
+                raise ValueError(f"operation {index} valid_until must include a timezone")
         if scope == "agent":
             if active_agent_id is None:
                 raise ValueError(f"operation {index} cannot use agent scope without an active agent")
@@ -611,6 +773,8 @@ def _parse_memory_operations(payload: dict[str, Any], *, active_agent_id: str | 
                     kind=raw_operation.get("kind"),
                     scope=scope,
                     agent_id=agent_id,
+                    valid_until=valid_until,
+                    set_valid_until=raw_operation.get("action") == "update",
                 )
             )
         except ValueError as exc:
@@ -655,7 +819,10 @@ async def _select_archival_candidates(
     if not slice_text:
         return [], []
 
-    embedding = await embed_memory_query(slice_text)
+    embedding_query = _truncate_transcript_line(slice_text, ARCHIVAL_QUERY_TOKEN_BUDGET)
+    if not embedding_query:
+        return [], []
+    embedding = await embed_memory_query(embedding_query)
     user_candidates = await select_archival_candidates(user_id, embedding, scope="user", limit=ARCHIVAL_CANDIDATE_LIMIT)
     if agent_id is None:
         return user_candidates, []
@@ -670,7 +837,8 @@ async def _create_user_only(
     conversation_id: str,
     user_id: str,
     conversation_text: str,
-    substantive_count: int,
+    processed_seq: int | None,
+    expected_generation: int,
     outcome: Any,
 ) -> None:
     """User-scope-only sleep-time path (no agent_id captured)."""
@@ -683,11 +851,14 @@ async def _create_user_only(
     prompt = _CREATION_PROMPT.format(
         current_memories=_format_current_memories([*core_memories, *archival_candidates]),
         conversation=conversation_text,
+        max_operations=MAX_MEMORY_OPERATIONS,
+        contradiction_policy=_CONTRADICTION_POLICY,
     )
     await _run_sleep_time_creation(
         conversation_id=conversation_id,
         user_id=user_id,
-        substantive_count=substantive_count,
+        processed_seq=processed_seq,
+        expected_generation=expected_generation,
         outcome=outcome,
         prompt=prompt,
         schema=_MEMORY_OPERATION_SCHEMA,
@@ -702,7 +873,8 @@ async def _create_with_agent_scope(
     agent_id: str,
     db: Any,
     conversation_text: str,
-    substantive_count: int,
+    processed_seq: int | None,
+    expected_generation: int,
     outcome: Any,
 ) -> None:
     """Agent-aware sleep-time path: routes facts across user + agent scopes."""
@@ -720,11 +892,14 @@ async def _create_with_agent_scope(
         agent_id=agent_id,
         current_memories=_format_current_memories([*user_core, *user_archival, *agent_core, *agent_archival]),
         conversation=conversation_text,
+        max_operations=MAX_MEMORY_OPERATIONS,
+        contradiction_policy=_CONTRADICTION_POLICY,
     )
     await _run_sleep_time_creation(
         conversation_id=conversation_id,
         user_id=user_id,
-        substantive_count=substantive_count,
+        processed_seq=processed_seq,
+        expected_generation=expected_generation,
         outcome=outcome,
         prompt=prompt,
         schema=_MEMORY_OPERATION_SCHEMA,
@@ -732,19 +907,100 @@ async def _create_with_agent_scope(
     )
 
 
-def _format_parts(parts: list[Any]) -> str:
-    lines: list[str] = []
+def _count_transcript_tokens(text: str) -> int:
+    from framework.llm.litellm_service import _litellm_token_counter
+
+    count = _litellm_token_counter(model=DEFAULT_TOOL_LLM_MODEL, text=text)
+    if count <= 0:
+        raise RuntimeError("sleep-time transcript token counting is unavailable")
+    return count
+
+
+def _truncate_transcript_line(text: str, token_budget: int) -> str:
+    if _count_transcript_tokens(text) <= token_budget:
+        return text
+    if token_budget <= _count_transcript_tokens(_TRANSCRIPT_OMISSION_MARKER):
+        return ""
+
+    low = 0
+    high = len(text)
+    best = ""
+    while low <= high:
+        kept_chars = (low + high) // 2
+        head_chars = (kept_chars + 1) // 2
+        tail_chars = kept_chars // 2
+        candidate = f"{text[:head_chars]}{_TRANSCRIPT_OMISSION_MARKER}{text[len(text) - tail_chars :]}"
+        if _count_transcript_tokens(candidate) <= token_budget:
+            best = candidate
+            low = kept_chars + 1
+        else:
+            high = kept_chars - 1
+    return best
+
+
+def _format_part_line(part: Any) -> str | None:
+    if (
+        part.part_type in _FILTERED_PART_TYPES
+        or getattr(part, "status", None) in _FILTERED_PART_STATUSES
+        or not part.content
+    ):
+        return None
+    display_type = "agent" if part.part_type == AGENT_TEXT_PART_TYPE else part.part_type
+    started_at = getattr(part, "started_at", None) or getattr(part, "created_at", None)
+    if isinstance(started_at, datetime):
+        started_at = started_at.isoformat()
+    label = f"{display_type} [{started_at}]" if isinstance(started_at, str) and started_at else display_type
+    return f"{label}: {part.content}"
+
+
+def _select_review_parts(parts: list[Any]) -> tuple[list[Any], int | None]:
+    """Keep the oldest unprocessed prefix that fits one review window."""
+    selected: list[Any] = []
+    remaining_tokens = SLEEP_TIME_TRANSCRIPT_TOKEN_BUDGET
+    newline_tokens = _count_transcript_tokens("\n")
+    has_line = False
     for part in parts:
-        if (
-            part.part_type in _FILTERED_PART_TYPES
-            or getattr(part, "status", None) in _FILTERED_PART_STATUSES
-            or not part.content
-        ):
+        line = _format_part_line(part)
+        if line is None:
+            selected.append(part)
             continue
-        display_type = "agent" if part.part_type == AGENT_TEXT_PART_TYPE else part.part_type
-        started_at = getattr(part, "started_at", None) or getattr(part, "created_at", None)
-        if isinstance(started_at, datetime):
-            started_at = started_at.isoformat()
-        label = f"{display_type} [{started_at}]" if isinstance(started_at, str) and started_at else display_type
-        lines.append(f"{label}: {part.content[:500]}")
-    return "\n".join(lines[-20:])
+        separator_tokens = newline_tokens if has_line else 0
+        available_tokens = remaining_tokens - separator_tokens
+        if available_tokens <= 0:
+            break
+        line_tokens = _count_transcript_tokens(line)
+        if line_tokens > available_tokens:
+            if not has_line:
+                # The formatter can preserve the head and tail of one
+                # oversized line; include it so the watermark advances.
+                selected.append(part)
+            break
+        selected.append(part)
+        remaining_tokens = available_tokens - line_tokens
+        has_line = True
+    return selected, max((part.seq for part in selected), default=None)
+
+
+def _format_parts(parts: list[Any]) -> str:
+    lines = [line for part in parts if (line := _format_part_line(part)) is not None]
+
+    selected: list[str] = []
+    remaining_tokens = SLEEP_TIME_TRANSCRIPT_TOKEN_BUDGET
+    for line in lines:
+        separator_tokens = _count_transcript_tokens("\n") if selected else 0
+        available_tokens = remaining_tokens - separator_tokens
+        if available_tokens <= 0:
+            break
+        line_tokens = _count_transcript_tokens(line)
+        if line_tokens <= available_tokens:
+            selected.append(line)
+            remaining_tokens = available_tokens - line_tokens
+            continue
+        truncated = _truncate_transcript_line(line, available_tokens)
+        if truncated:
+            selected.append(truncated)
+        break
+    transcript = "\n".join(selected)
+    if not transcript:
+        return ""
+    return _truncate_transcript_line(transcript, SLEEP_TIME_TRANSCRIPT_TOKEN_BUDGET)

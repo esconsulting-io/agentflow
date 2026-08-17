@@ -2,7 +2,7 @@
 Python Analysis Tool
 
 Execute Python code for data analysis in a secure sandboxed environment.
-Leverages the existing WASM/RestrictedPython infrastructure for safety.
+Leverages the legacy RestrictedPython infrastructure for safety.
 """
 
 import ast
@@ -10,6 +10,7 @@ import json
 import re
 from typing import Any
 
+from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.tools.secure_executor import SecureExecutor
@@ -42,11 +43,8 @@ ALLOWED_IMPORTS: tuple[str, ...] = (
 )
 
 
-def _error_payload(message: str) -> dict[str, Any]:
-    return {
-        "status": "error",
-        "message": redact_text(message, max_chars=1000),
-    }
+def _raise_tool_error(message: str) -> None:
+    raise ToolError(redact_text(message, max_chars=1000), tool_name="python_analysis")
 
 
 def _validate_output_limit(value: int) -> int:
@@ -112,18 +110,6 @@ def _execution_output_text(execution_result: Any) -> str:
     return ""
 
 
-# @tool(
-#     agent=["MainAgent"],
-#     name="python_analysis",
-#     label="Python Analysis",
-#     description=(
-#         "Execute Python code for data analysis in a secure sandbox. "
-#         "Access loaded DuckDB tables as pandas DataFrames."
-#     ),
-#     tags=["data", "python", "analysis", "sandbox"],
-#     group="data_analysis",
-#     icon="python_brand",
-# )
 def python_analysis(
     code: str,
     table_name: str | None = None,
@@ -159,9 +145,9 @@ def python_analysis(
     try:
         max_output_chars = _validate_output_limit(max_output_chars)
         if not isinstance(code, str) or not code.strip():
-            return _error_payload("code must be a non-empty Python string")
+            _raise_tool_error("code must be a non-empty Python string")
         if len(code) > MAX_CODE_CHARS:
-            return _error_payload(f"code exceeds the {MAX_CODE_CHARS} character limit")
+            _raise_tool_error(f"code exceeds the {MAX_CODE_CHARS} character limit")
         table_name = _validate_table_name(table_name)
 
         # Validate imports from AST to prevent import bypasses.
@@ -175,23 +161,14 @@ def python_analysis(
                 if isinstance(node, ast.Import):
                     for alias in node.names:
                         if not _is_allowed_import(alias.name):
-                            return {
-                                "status": "error",
-                                "message": f"Import '{alias.name}' is not allowed in python_analysis.",
-                            }
+                            _raise_tool_error(f"Import '{alias.name}' is not allowed in python_analysis.")
                 elif isinstance(node, ast.ImportFrom):
                     if node.level and node.level > 0:
-                        return {
-                            "status": "error",
-                            "message": "Relative imports are not allowed in python_analysis.",
-                        }
+                        _raise_tool_error("Relative imports are not allowed in python_analysis.")
                     module_name = node.module or ""
                     if not _is_allowed_import(module_name):
                         module_label = module_name or "<empty module>"
-                        return {
-                            "status": "error",
-                            "message": f"Import '{module_label}' is not allowed in python_analysis.",
-                        }
+                        _raise_tool_error(f"Import '{module_label}' is not allowed in python_analysis.")
 
         # Remove comments and strings to avoid false positives
         code_clean = re.sub(r"#.*?$", "", code, flags=re.MULTILINE)  # Remove comments
@@ -219,13 +196,10 @@ def python_analysis(
         # Check for dangerous patterns
         for pattern in dangerous_patterns:
             if re.search(pattern, code_clean):
-                return {
-                    "status": "error",
-                    "message": (
-                        "Potentially unsafe code detected. Only safe data analysis "
-                        f"imports ({', '.join(ALLOWED_IMPORTS)}) are allowed."
-                    ),
-                }
+                _raise_tool_error(
+                    "Potentially unsafe code detected. Only safe data analysis "
+                    f"imports ({', '.join(ALLOWED_IMPORTS)}) are allowed."
+                )
 
         # Prepare execution environment
         execution_code = _prepare_python_execution_code(code, table_name)
@@ -243,17 +217,19 @@ def python_analysis(
             )
         except Exception as exc:  # noqa: BLE001 - sandbox backends raise package-specific execution errors
             safe_error = redact_text(str(exc), max_chars=1000)
-            return _error_payload(f"Python execution failed: {safe_error}")
+            raise ToolError(f"Python execution failed: {safe_error}", tool_name="python_analysis") from exc
 
         if not result.success:
             output_text, truncated = _bound_output(result.output or "", max_output_chars)
-            payload = {
-                "status": "error",
-                "message": redact_text(f"Python execution failed: {result.error}", max_chars=1000),
+            details = {
                 "execution_time": result.execution_time,
             }
-            payload.update(_stdout_fields(output_text, truncated=truncated, max_output_chars=max_output_chars))
-            return payload
+            details.update(_stdout_fields(output_text, truncated=truncated, max_output_chars=max_output_chars))
+            raise ToolError(
+                redact_text(f"Python execution failed: {result.error}", max_chars=1000),
+                tool_name="python_analysis",
+                details=details,
+            )
 
         # Try to parse the last line as JSON result
         final_result = None
@@ -279,18 +255,18 @@ def python_analysis(
         if isinstance(final_result, dict) and final_result.get("error"):
             stdout_text = "\n".join(list(output_lines[:-1]))
             stdout_text, truncated = _bound_output(stdout_text, max_output_chars)
-            payload = {
-                "status": "error",
-                "message": redact_text(
+            details = {"execution_time": result.execution_time}
+            if table_name:
+                details["table_used"] = table_name
+            details.update(_stdout_fields(stdout_text, truncated=truncated, max_output_chars=max_output_chars))
+            raise ToolError(
+                redact_text(
                     f"Analysis execution failed: {final_result.get('error')}",
                     max_chars=1000,
                 ),
-                "execution_time": result.execution_time,
-            }
-            if table_name:
-                payload["table_used"] = table_name
-            payload.update(_stdout_fields(stdout_text, truncated=truncated, max_output_chars=max_output_chars))
-            return payload
+                tool_name="python_analysis",
+                details=details,
+            )
 
         # Build success payload
         stdout_text = "\n".join(list(output_lines[:-1])) if len(output_lines) > 1 else ""
@@ -311,7 +287,7 @@ def python_analysis(
     except (RuntimeError, ValueError, OSError) as e:
         safe_error = redact_text(str(e), max_chars=1000)
         logger.error(f"Error in python_analysis: {safe_error}")
-        return _error_payload(f"Analysis execution failed: {safe_error}")
+        raise ToolError(f"Analysis execution failed: {safe_error}", tool_name="python_analysis") from e
 
 
 def _is_allowed_import(module_name: str) -> bool:
@@ -403,15 +379,6 @@ def execute_analysis():
     return setup_code
 
 
-# @tool(
-#     agent=["MainAgent"],
-#     name="python_stats",
-#     label="Python Statistics",
-#     description="Generate comprehensive statistical analysis of a dataset using Python.",
-#     tags=["data", "statistics", "python", "analysis"],
-#     group="data_analysis",
-#     icon="python_brand",
-# )
 def python_stats(
     table_name: str, columns: list[str] | None = None, include_correlations: bool = True
 ) -> dict[str, Any]:

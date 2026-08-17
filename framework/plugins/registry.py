@@ -57,11 +57,20 @@ class InvalidPluginProviderError(PluginRegistryError):
 
 
 class PluginProviderSelectionProtocol(Protocol):
-    admin_auth_provider: str
-    runtime_auth_provider: str
-    scope_directory_provider: str
-    scope_resolver_provider: str
-    tenant_mapping_provider: str
+    @property
+    def admin_auth_provider(self) -> str: ...
+
+    @property
+    def runtime_auth_provider(self) -> str: ...
+
+    @property
+    def scope_directory_provider(self) -> str: ...
+
+    @property
+    def scope_resolver_provider(self) -> str: ...
+
+    @property
+    def tenant_mapping_provider(self) -> str: ...
 
 
 @dataclass(frozen=True, slots=True)

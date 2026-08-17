@@ -25,7 +25,7 @@ def _enabled_client() -> tuple[MetricsClient, MagicMock]:
 
 def test_metrics_client_appends_tenant_tag_when_context_is_set():
     client, statsd = _enabled_client()
-    set_tenant_context("tenant-a", "user-a")
+    set_tenant_context("tenant-a")
 
     client.increment("requests", tags=["route:/ready"])
     client.histogram("latency", 1.2, tags=None)
@@ -38,14 +38,14 @@ def test_metrics_client_appends_tenant_tag_when_context_is_set():
 
 def test_metrics_client_does_not_append_tenant_tag_when_caller_provides_one():
     client, statsd = _enabled_client()
-    set_tenant_context("tenant-a", "user-a")
+    set_tenant_context("tenant-a")
 
-    client.gauge("depth", 3, tags=["tenant:tenant-b", "queue:scheduled_wakeups"])
+    client.gauge("depth", 3, tags=["tenant:tenant-b", "queue:batch_jobs"])
 
     statsd.gauge.assert_called_once_with(
         "depth",
         3,
-        tags=["tenant:tenant-b", "queue:scheduled_wakeups"],
+        tags=["tenant:tenant-b", "queue:batch_jobs"],
     )
 
 
@@ -55,6 +55,15 @@ def test_metrics_client_omits_tenant_tag_when_context_is_absent():
     client.increment("requests", tags=["route:/ready"])
 
     statsd.increment.assert_called_once_with("requests", 1, tags=["route:/ready"])
+
+
+def test_metrics_client_can_disable_high_cardinality_tenant_tag():
+    client, statsd = _enabled_client()
+    set_tenant_context("tenant-a")
+
+    client.gauge("database.admission.active", 2, tags=["scope:process"], include_tenant=False)
+
+    statsd.gauge.assert_called_once_with("database.admission.active", 2, tags=["scope:process"])
 
 
 def test_safe_histogram_swallows_metrics_client_errors(monkeypatch):

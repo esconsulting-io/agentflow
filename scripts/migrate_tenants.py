@@ -31,6 +31,7 @@ from framework.tenant_discovery import (
     ensure_tenant_database as ensure_tenant_database,
     normalize_tenant_name as normalize_tenant_name,
     parse_tenant_list as parse_tenant_list,
+    resolve_business_tenants as resolve_business_tenants,
     resolve_tenants as resolve_tenants,
 )
 

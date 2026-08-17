@@ -33,11 +33,20 @@ from framework.llm.model_registry import get_model_context_window
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole, normalize_role
 from framework.observability.usage_context import LLMUsageContext
-from framework.prompts.system_context import conversation_summary_event, system_event_block
+from framework.prompts.system_context import conversation_summary_event
 from framework.prompts.utils import sanitize_assistant_artifacts
+from framework.services.system_events import SystemEventKind, write_system_event
 from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
+
+TokenCountMemoKey = tuple[str, int] | tuple[str, int, int]
+
+HISTORY_GAP_RETRIEVAL_DIRECTIVE = (
+    "If the user references something outside your context, use search_current_conversation "
+    "or a relevant domain tool to retrieve it before answering; only mention the gap "
+    "if retrieval returns nothing relevant."
+)
 
 
 class HistoryBudgetExceeded(RuntimeError):
@@ -90,14 +99,29 @@ async def count_message_tokens(messages: list[dict[str, Any]], model: str) -> in
     return await asyncio.to_thread(_count_message_tokens, messages, model)
 
 
+def _message_content_length(message: dict[str, Any]) -> int:
+    content = message.get("content")
+    try:
+        return len(content)
+    except TypeError:
+        return 0
+
+
+def _token_count_memo_key(message: dict[str, Any]) -> TokenCountMemoKey:
+    seq = message_seq(message)
+    if seq is not None:
+        return ("seq", seq, _message_content_length(message))
+    return ("identity", id(message))
+
+
 def _per_message_token_counts(
     messages: list[dict[str, Any]],
     model: str,
-    memo: "OrderedDict[int, tuple[dict[str, Any], int]]",
+    memo: "OrderedDict[TokenCountMemoKey, tuple[dict[str, Any], int]]",
     memo_max_entries: int,
     memo_lock: "threading.Lock",
 ) -> list[int]:
-    """Tokenize each message once, reusing prior counts via an ``id(msg)`` memo.
+    """Tokenize each message once, reusing prior counts via a stable memo key.
 
     Authoritative concurrency/safety contract for the token-count memo (the
     other touch points — ``fit_recent_tail_to_budget`` and the
@@ -106,13 +130,14 @@ def _per_message_token_counts(
     - Runs the whole loop synchronously in one shot; the single caller offloads
       it via a single ``asyncio.to_thread`` hop so a long history is not
       tokenized N times on the event loop.
-    - The memo is keyed by ``id(msg)``. Message dicts are identity-stable for
-      retained turns across the run (the same contract that lets pruning carry
-      each message's ``_seq`` forward by keeping the dict object), so a long
-      tail is not re-tokenized every turn — only newly appended messages are
-      counted. To stop ``id()`` reuse from
-      returning a stale count for a recycled object, each entry holds a strong
-      reference to its message; the memo is an LRU bounded to
+    - Persisted messages are keyed by their source conversation-part ``_seq``
+      and current content length. Rebuilt history dicts are fresh objects every
+      turn, but the DB part seq is stable and the content for a part is
+      immutable once written, so long tails are not re-tokenized across turns.
+    - In-flight messages without ``_seq`` fall back to ``id(msg)``. To stop
+      ``id()`` reuse from returning a stale count for a recycled object, each
+      entry holds a strong reference to its message and identity-key hits still
+      verify object identity. The memo is an LRU bounded to
       ``memo_max_entries``. No TTL/reset is needed: cleanup is LRU eviction
       plus manager teardown when the owning agent cache entry/process goes
       away.
@@ -128,10 +153,14 @@ def _per_message_token_counts(
     """
     counts: list[int] = []
     for msg in messages:
-        key = id(msg)
+        key = _token_count_memo_key(msg)
         with memo_lock:
             cached = memo.get(key)
-            if cached is not None and cached[0] is msg:
+            # Seq-keyed hits rely on the conversation-part contract: persisted
+            # part content is immutable for a given DB seq. The content length
+            # in the key is a cheap drift guard, avoiding O(n) content equality
+            # checks on the hot turn-start path.
+            if cached is not None and (key[0] == "seq" or cached[0] is msg):
                 memo.move_to_end(key)
                 counts.append(cached[1])
                 continue
@@ -149,7 +178,7 @@ async def fit_recent_tail_to_budget(
     *,
     max_tokens: int | None,
     model: str,
-    token_memo: "OrderedDict[int, tuple[dict[str, Any], int]] | None" = None,
+    token_memo: "OrderedDict[TokenCountMemoKey, tuple[dict[str, Any], int]] | None" = None,
     token_memo_max_entries: int = 0,
     token_memo_lock: "threading.Lock | None" = None,
 ) -> list[dict[str, Any]]:
@@ -176,7 +205,9 @@ async def fit_recent_tail_to_budget(
     """
     if max_tokens is None or not messages:
         return messages
-    memo: OrderedDict[int, tuple[dict[str, Any], int]] = token_memo if token_memo is not None else OrderedDict()
+    memo: OrderedDict[TokenCountMemoKey, tuple[dict[str, Any], int]] = (
+        token_memo if token_memo is not None else OrderedDict()
+    )
     # ``token_memo_max_entries`` sizes the caller-owned cross-turn memo; a
     # one-shot local memo only needs to hold this single call.
     memo_max_entries = token_memo_max_entries if token_memo is not None else len(messages)
@@ -310,9 +341,10 @@ class ConversationMemoryManager:
         # Per-conversation LRU of asyncio.Locks. Bounded so it cannot grow
         # unbounded under sustained high concurrency. See _get_conversation_lock.
         self._conversation_locks: OrderedDict[str, asyncio.Lock] = OrderedDict()
-        # LRU memo of per-message token counts keyed by ``id(msg)``.
+        # LRU memo of per-message token counts keyed by persisted part seq
+        # where available, falling back to identity for in-flight messages.
         # Concurrency contract: see ``_per_message_token_counts``.
-        self._token_count_memo: OrderedDict[int, tuple[dict[str, Any], int]] = OrderedDict()
+        self._token_count_memo: OrderedDict[TokenCountMemoKey, tuple[dict[str, Any], int]] = OrderedDict()
         # Guards ``_token_count_memo`` bookkeeping.
         # Concurrency contract: see ``_per_message_token_counts``.
         self._token_memo_lock = threading.Lock()
@@ -699,9 +731,8 @@ class ConversationMemoryManager:
                 # context the trim just reclaimed.
                 return front + recent_msgs
             notice = (
-                f"[Note: {target_covered_count} earlier messages were dropped from context "
-                "because summarization is not available. If you need details from "
-                "earlier in the conversation, use tools to look them up.]"
+                "[Note: Some earlier messages in this chat were dropped from the current context "
+                f"because summarization is not available. {HISTORY_GAP_RETRIEVAL_DIRECTIVE}]"
             )
             return front + [{"role": MessageRole.SYSTEM, "content": notice}] + recent_msgs
 
@@ -787,9 +818,8 @@ class ConversationMemoryManager:
                 gap_notice = {
                     "role": "system",
                     "content": (
-                        "[Note: Some earlier messages in this conversation are being summarized "
-                        "and may not be fully reflected in the summary above. If the user references "
-                        "something not in your context, let them know you may need to review earlier messages.]"
+                        "[Note: Some earlier messages in this chat are not fully reflected in the summary above yet. "
+                        f"{HISTORY_GAP_RETRIEVAL_DIRECTIVE}]"
                     ),
                 }
                 return front + [summary_msg, gap_notice] + recent_msgs
@@ -828,11 +858,9 @@ class ConversationMemoryManager:
                 on_scheduled=on_background_summarization_scheduled,
             )
             notice = (
-                f"[Note: {len(old_msgs)} earlier messages in this conversation are being "
-                "summarized in the background and are not included in this turn's context. "
-                "If the user references something from earlier that's not in your view, "
-                "let them know you may need to check back in a moment, or use conversation "
-                "search tools to look it up. The summary will be available for the next turn.]"
+                "[Note: Some earlier messages in this chat are temporarily outside this turn's context "
+                "while they are summarized in the background. "
+                f"The summary will be available for the next turn. {HISTORY_GAP_RETRIEVAL_DIRECTIVE}]"
             )
             return front + [{"role": MessageRole.SYSTEM, "content": notice}] + recent_msgs
 
@@ -876,14 +904,17 @@ class ConversationMemoryManager:
                 # a "dropped messages" notice that itself costs context.
                 return front + recent_msgs
             notice = (
-                f"[Note: {len(old_msgs)} earlier messages could not be summarized and were "
-                "dropped from context. If you need details from earlier in the conversation, "
-                "use tools to look them up rather than relying on memory.]"
+                "[Note: Some earlier messages in this chat could not be summarized and were "
+                f"dropped from the current context. {HISTORY_GAP_RETRIEVAL_DIRECTIVE}]"
             )
             return front + [{"role": MessageRole.SYSTEM, "content": notice}] + recent_msgs
 
         if not summary_text.strip():
-            return front + recent_msgs
+            notice = (
+                "[Note: Some earlier messages in this chat could not be summarized and were "
+                f"dropped from the current context. {HISTORY_GAP_RETRIEVAL_DIRECTIVE}]"
+            )
+            return front + [{"role": MessageRole.SYSTEM, "content": notice}] + recent_msgs
 
         summary_msg = {
             "role": MessageRole.USER,
@@ -919,6 +950,7 @@ class ConversationMemoryManager:
                     conversation_id=conversation_id,
                     checkpoint=checkpoint,
                     previous=existing_checkpoint,
+                    compacted_count=compacted_count,
                     checkpoint_scope_key=checkpoint_scope_key,
                 )
                 persist_result["written"] = checkpoint_written
@@ -1058,6 +1090,7 @@ class ConversationMemoryManager:
                         conversation_id=conversation_id,
                         checkpoint=checkpoint,
                         previous=existing_checkpoint,
+                        compacted_count=compacted_count,
                         checkpoint_scope_key=checkpoint_scope_key,
                     )
                     # Only the writer that won the checkpoint CAS surfaces the
@@ -1285,6 +1318,7 @@ class ConversationMemoryManager:
         conversation_id: str,
         checkpoint: MemoryCheckpoint,
         previous: MemoryCheckpoint | None,
+        compacted_count: int,
         checkpoint_scope_key: str | None = None,
     ) -> bool:
         """Persist ``checkpoint`` via CAS. Returns whether this call won the write.
@@ -1325,6 +1359,7 @@ class ConversationMemoryManager:
                         await self._write_compaction_context(
                             conversation_id,
                             checkpoint.covered_until_seq,
+                            compacted_count,
                         )
                     return True
 
@@ -1366,26 +1401,21 @@ class ConversationMemoryManager:
             return False
 
     @staticmethod
-    async def _write_compaction_context(conversation_id: str, covered_until_seq: int) -> None:
+    async def _write_compaction_context(conversation_id: str, covered_until_seq: int, compacted_count: int) -> None:
         try:
-            from framework.services.conversation_service import ConversationService
-
-            await ConversationService.add_system_event_part(
+            await write_system_event(
                 conversation_id=conversation_id,
-                content=system_event_block(
-                    "history_compacted",
-                    "The conversation above this point was summarized to manage context "
-                    "length. If you need specific details from the earlier conversation "
-                    "that the summary does not cover, "
-                    "use the search_past_conversations tool.",
-                ),
                 part_id=f"ctx_compaction_{conversation_id}_{covered_until_seq}",
-                extra_metadata={
-                    "trigger_type": "history_compaction",
-                    "trigger_display": "History summarized",
+                kind=SystemEventKind.HISTORY_COMPACTION_CONTEXT,
+                trigger_display="History summarized",
+                # ``show_in_history=False``: no model ever reads this body, so it
+                # is a bookkeeping marker only. Model-facing compaction guidance
+                # lives in the in-memory pruning notices.
+                body="History summary checkpoint recorded.",
+                metadata={
                     "covered_until_seq": covered_until_seq,
+                    "compacted_count": compacted_count,
                     "summary_storage": "conversation.metadata.llm_memory_checkpoint.summary_text",
-                    "show_in_timeline": False,
                 },
             )
         except (RuntimeError, ValueError, OSError) as e:
@@ -1421,28 +1451,28 @@ class ConversationMemoryManager:
         manual user request, or ``None`` for the count-based default).
         """
         try:
-            from framework.services.conversation_service import ConversationService
-
             scope = parent_call_id or "root"
-            extra_metadata: dict[str, Any] = {
-                "trigger_type": "history_compaction",
-                "trigger_display": f"Compacted {compacted_count} earlier messages into a summary",
+            metadata: dict[str, Any] = {
                 "compacted_count": compacted_count,
                 "covered_until_seq": covered_until_seq,
-                "show_in_timeline": True,
             }
             if summary_text and summary_text.strip():
-                extra_metadata["summary_text"] = summary_text.strip()
+                metadata["summary_text"] = summary_text.strip()
             if trigger_reason:
-                extra_metadata["trigger_reason"] = trigger_reason
-            await ConversationService.add_system_event_part(
+                metadata["trigger_reason"] = trigger_reason
+            await write_system_event(
                 conversation_id=conversation_id,
-                content=system_event_block(
-                    "history_compacted_visible",
-                    f"Compacted {compacted_count} earlier messages into a summary",
-                ),
                 part_id=f"ctx_compaction_visible_{conversation_id}_{scope}_{covered_until_seq}",
-                extra_metadata=extra_metadata,
+                kind=SystemEventKind.HISTORY_COMPACTION_VISIBLE,
+                trigger_display=f"Compacted {compacted_count} earlier messages into a summary",
+                # This durable body replays in history forever, including turns
+                # where the full messages are present again — state it as a
+                # permanently-true operational fact, not a claim about the
+                # current context window.
+                body=(
+                    f"A history summary checkpoint was created here covering the preceding {compacted_count} messages."
+                ),
+                metadata=metadata,
                 parent_call_id=parent_call_id,
                 root_call_id=root_call_id,
             )
@@ -1613,7 +1643,6 @@ class ConversationMemoryManager:
                 # summary latency budget. Summarization is background
                 # work — fastest reasoning wins.
                 reasoning_effort="low",
-                model_use_case="conversation_summary",
                 context=usage_context,
             ),
             timeout=self.config.summary_timeout_seconds,
@@ -1649,7 +1678,6 @@ Condensed summary:"""
                 # See _build_summary: pin low reasoning for the
                 # background compaction path for the same reason.
                 reasoning_effort="low",
-                model_use_case="conversation_summary",
                 context=usage_context,
             ),
             timeout=self.config.summary_timeout_seconds,

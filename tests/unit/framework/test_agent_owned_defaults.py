@@ -1,0 +1,113 @@
+from datetime import datetime
+from types import SimpleNamespace
+
+from pydantic import ValidationError
+import pytest
+
+from framework.agents.tool_executor import _apply_delegated_agent_memory
+from framework.execution.runtime_context import RuntimeContext
+from framework.memory.recall import ArchivalRecallMatch
+from framework.models.agent_models import AgentConfig
+from framework.models.memory_policy import MemoryPolicy, resolve_memory_policy
+
+pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+def test_agent_config_owns_generation_and_memory_defaults() -> None:
+    default_config = AgentConfig(name="DefaultAgent")
+    assert default_config.llm_config == {
+        "model": "openai/gpt-5.4",
+        "temperature": 1.0,
+        "max_tokens": 16384,
+    }
+
+    config = AgentConfig(
+        name="ResearchAgent",
+        llm_config={
+            "model": "xai/grok-4",
+            "max_tokens": 2400,
+            "top_p": 0.8,
+            "frequency_penalty": 0.2,
+            "presence_penalty": -0.1,
+        },
+        memory_policy={"archival_auto_recall": True},
+    )
+
+    assert config.llm_config["max_tokens"] == 2400
+    assert config.llm_config["top_p"] == 0.8
+    assert config.memory_policy.archival_auto_recall is True
+    assert config.memory_policy.conversation_auto_recall is False
+
+
+@pytest.mark.parametrize(
+    "retired_field",
+    ["reasoning_effort", "top_p", "frequency_penalty", "presence_penalty"],
+)
+def test_agent_config_rejects_retired_duplicate_generation_fields(retired_field: str) -> None:
+    with pytest.raises(ValidationError, match=retired_field):
+        AgentConfig(name="ResearchAgent", **{retired_field: 0.5})
+
+
+def test_explicit_memory_policy_overrides_agent_default() -> None:
+    agent_policy = MemoryPolicy(archival_auto_recall=True)
+    explicit = MemoryPolicy(conversation_auto_recall=True, min_score=0.4)
+
+    assert resolve_memory_policy(explicit, agent_policy, memory_enabled=True) is explicit
+
+
+@pytest.mark.asyncio
+async def test_delegated_agent_replaces_parent_recall_with_its_own_policy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def recall_child_memory(**_kwargs):
+        return [
+            ArchivalRecallMatch(
+                id="child-memory",
+                scope="agent",
+                agent_id="child-id",
+                kind="archival",
+                content="Child-owned context",
+                score=0.9,
+                updated_at=datetime.now(),
+            )
+        ]
+
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.auto_recall_archival_memory",
+        recall_child_memory,
+    )
+    child_context = RuntimeContext(
+        archival_recall_items=[
+            {
+                "id": "parent-memory",
+                "content": "Parent context",
+                "source_conversation_id": None,
+                "scope": "user",
+                "agent_id": None,
+            }
+        ]
+    )
+    sub_agent = SimpleNamespace(
+        name="child",
+        _db_agent_id="child-id",
+        config=SimpleNamespace(memory_policy=MemoryPolicy(archival_auto_recall=True)),
+    )
+
+    await _apply_delegated_agent_memory(
+        child_context,
+        sub_agent=sub_agent,
+        query="customer renewal",
+        user_id="user-id",
+        conversation_id="conversation-id",
+    )
+
+    assert child_context.archival_recall_items == [
+        {
+            "id": "child-memory",
+            "content": "Child-owned context",
+            "source_conversation_id": None,
+            "scope": "agent",
+            "agent_id": "child-id",
+        }
+    ]
+    assert child_context.memory_policy == sub_agent.config.memory_policy.model_dump()

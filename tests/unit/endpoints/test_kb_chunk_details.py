@@ -42,6 +42,44 @@ def test_document_to_chunk_promotes_score_and_strips_embedding():
     assert "embedding" not in chunk["metadata"]
 
 
+def test_document_to_chunk_adds_locator_for_website_url_without_source_metadata():
+    chunk = document_to_chunk(
+        Document(
+            id="chunk-url",
+            content="website content",
+            metadata={
+                "document_id": "doc-url",
+                "source_file": "https://github.com/",
+            },
+        ),
+        kb_id="kb-1",
+        default_source_type="website",
+    )
+
+    assert chunk["viewer_locator"] == {
+        "source": "knowledge_base",
+        "kb_id": "kb-1",
+        "document_id": "doc-url",
+    }
+
+
+def test_document_to_chunk_does_not_advertise_url_locator_for_file_kb():
+    chunk = document_to_chunk(
+        Document(
+            id="chunk-url",
+            content="uploaded content",
+            metadata={
+                "document_id": "doc-url",
+                "source_file": "https://github.com/",
+            },
+        ),
+        kb_id="kb-1",
+        default_source_type="file",
+    )
+
+    assert "viewer_locator" not in chunk
+
+
 @pytest.mark.asyncio
 async def test_get_chunk_details_fetches_by_id_without_semantic_search(monkeypatch):
     doc = Document(
@@ -67,6 +105,29 @@ async def test_get_chunk_details_fetches_by_id_without_semantic_search(monkeypat
     ensure_connected.assert_awaited_once_with(kb)
     kb.vector_db.fetch_document_by_id.assert_awaited_once_with("chunk-1")
     kb.search.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_get_chunk_details_includes_authorized_viewer_locator(monkeypatch):
+    doc = Document(
+        id="chunk-url",
+        content="website content",
+        metadata={"document_id": "doc-url", "source_file": "https://github.com/"},
+    )
+    kb = _FakeKnowledgeBase(doc)
+    kb.id = "kb-id"
+    kb.source_type = "website"
+
+    monkeypatch.setattr(chunk_details, "get_authorized_kb_from_database", AsyncMock(return_value=kb))
+    monkeypatch.setattr(chunk_details, "ensure_kb_connected", AsyncMock())
+
+    result = await chunk_details.get_chunk_details("kb-id", "chunk-url", SimpleNamespace())
+
+    assert result["viewer_locator"] == {
+        "source": "knowledge_base",
+        "kb_id": "kb-id",
+        "document_id": "doc-url",
+    }
 
 
 @pytest.mark.asyncio
@@ -101,5 +162,5 @@ async def test_get_chunk_details_distinguishes_fetch_errors_from_missing_chunks(
     )
 
     assert result["status"] == "error"
-    assert "database unavailable" in result["message"]
+    assert result["message"] == "Error retrieving chunk details"
     kb.search.assert_not_awaited()

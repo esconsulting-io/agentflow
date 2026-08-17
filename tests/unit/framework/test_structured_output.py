@@ -8,8 +8,6 @@ Covers every call site converted to `strict_json_schema` response_format:
   - KB preview suggestions (app.endpoints.knowledge_bases.preview)
   - enrichment processor dynamic schema (framework.knowledge.enrichment.processor)
   - deep_research helper + 5 phases (tools.research.deep_research)
-  - account_summary / company_news / transcript_summary (tools.research, tools.meetings)
-  - xplor_contracts pipeline dynamic schema (clients.xplor_contracts.pipeline)
   - labeling templates strictness (framework.prompts.labeling_templates)
 
 These tests patch `create_chat_completion` to return a synthesised JSON
@@ -272,110 +270,6 @@ class TestEnrichmentSchemaBuilder:
 
 
 # ---------------------------------------------------------------------------
-# xplor_contracts: dynamic extraction schema
-# ---------------------------------------------------------------------------
-
-
-class TestXplorContractsSchemas:
-    def test_classification_schema_strict(self):
-        from clients.xplor_contracts.pipeline import _CLASSIFICATION_SCHEMA
-
-        assert _CLASSIFICATION_SCHEMA["json_schema"]["strict"] is True
-        props = _CLASSIFICATION_SCHEMA["json_schema"]["schema"]["properties"]
-        assert props["label"]["enum"] == ["zingfit", "agreement"]
-        assert props["confidence"]["minimum"] == 0
-        assert props["confidence"]["maximum"] == 1
-
-    def test_field_property_schema_boolean(self):
-        from clients.xplor_contracts.field_specs import FieldSpec
-        from clients.xplor_contracts.pipeline import _field_property_schema
-
-        # Native boolean (no allowed_values) → json "boolean"
-        native = FieldSpec(name="is_active", csv_column="Active", type="boolean", extract_prompt="Active?")
-        assert _field_property_schema(native)["properties"]["value"] == {"type": "boolean"}
-
-        # Boolean with allowed_values (Yes/No) stays a string-enum so CSV
-        # output preserves human labels rather than "True"/"False".
-        yes_no = FieldSpec(
-            name="signed",
-            csv_column="Signed",
-            type="boolean",
-            extract_prompt="Signed?",
-            allowed_values=["Yes", "No"],
-        )
-        assert _field_property_schema(yes_no)["properties"]["value"] == {
-            "type": "string",
-            "enum": ["Yes", "No"],
-        }
-
-    def test_field_property_schema_nullable_optional(self):
-        from clients.xplor_contracts.field_specs import FieldSpec
-        from clients.xplor_contracts.pipeline import _field_property_schema
-
-        # Optional integer — LLM gets an explicit "unknown" path via null.
-        spec = FieldSpec(
-            name="count",
-            csv_column="Count",
-            type="integer",
-            extract_prompt="Count?",
-            required=False,
-        )
-        value = _field_property_schema(spec)["properties"]["value"]
-        assert value["type"] == ["integer", "null"]
-
-    def test_field_property_schema_integer_currency_percentage(self):
-        from clients.xplor_contracts.field_specs import FieldSpec
-        from clients.xplor_contracts.pipeline import _field_property_schema
-
-        for spec_type, expected in (
-            ("integer", {"type": "integer"}),
-            ("currency", {"type": "number"}),
-            ("percentage", {"type": "number"}),
-        ):
-            spec = FieldSpec(name="x", csv_column="X", type=spec_type, extract_prompt="p")
-            got = _field_property_schema(spec)
-            assert got["properties"]["value"] == expected
-
-    def test_field_property_schema_category_single_and_multi(self):
-        from clients.xplor_contracts.field_specs import FieldSpec
-        from clients.xplor_contracts.pipeline import _field_property_schema
-
-        single = FieldSpec(
-            name="status",
-            csv_column="Status",
-            type="category",
-            extract_prompt="p",
-            allowed_values=["active", "draft"],
-        )
-        got = _field_property_schema(single)["properties"]["value"]
-        assert got == {"type": "string", "enum": ["active", "draft"]}
-
-        multi = FieldSpec(
-            name="tags",
-            csv_column="Tags",
-            type="category",
-            extract_prompt="p",
-            allowed_values=["t1", "t2"],
-            multi_select=True,
-        )
-        got = _field_property_schema(multi)["properties"]["value"]
-        assert got == {
-            "type": "array",
-            "items": {"type": "string", "enum": ["t1", "t2"]},
-        }
-
-    def test_build_extraction_schema_covers_all_fields(self):
-        from clients.xplor_contracts.field_specs import AGREEMENT_FIELDS
-        from clients.xplor_contracts.pipeline import _EXTRACTION_SCHEMA
-
-        props = _EXTRACTION_SCHEMA["json_schema"]["schema"]["properties"]
-        required = _EXTRACTION_SCHEMA["json_schema"]["schema"]["required"]
-        assert set(props.keys()) == {spec.name for spec in AGREEMENT_FIELDS}
-        # Strict mode requires every declared property to be in `required`.
-        assert set(required) == set(props.keys())
-
-
-# ---------------------------------------------------------------------------
 # Labeling templates: strict + additionalProperties:false at every level
 # ---------------------------------------------------------------------------
 
@@ -432,46 +326,6 @@ class TestLLMRecommendSchema:
 # ---------------------------------------------------------------------------
 
 
-class TestAccountRecommendationsSchemaShape:
-    """Regression guard: recommendations must be OBJECTS, not strings.
-
-    The generator's system prompt + downstream UI both expect
-    `{title, description, type, ...}` objects.
-    """
-
-    def test_recommendations_are_objects_with_typed_fields(self):
-        from tools.research.account_research._contracts import RECOMMENDATION_TYPES
-        from tools.research.account_research.account_recommendations import _RECOMMENDATIONS_SCHEMA
-
-        schema = _RECOMMENDATIONS_SCHEMA["json_schema"]["schema"]
-        recs = schema["properties"]["recommendations"]
-        assert recs["type"] == "array"
-        item = recs["items"]
-        assert item["type"] == "object"
-        assert item["additionalProperties"] is False
-        # Required keys must cover everything the renderer reads.
-        assert set(item["required"]) == {
-            "title",
-            "description",
-            "type",
-            "customType",
-            "proposedAction",
-        }
-        assert item["properties"]["type"]["enum"] == RECOMMENDATION_TYPES
-
-
-class TestCompanyNewsSchemaShape:
-    """Regression guard: source fields must match UI expectations."""
-
-    def test_sources_use_published_date_not_date(self):
-        from tools.research.account_research.company_news import _COMPANY_NEWS_SCHEMA
-
-        schema = _COMPANY_NEWS_SCHEMA["json_schema"]["schema"]
-        source = schema["properties"]["sources"]["items"]
-        assert set(source["required"]) == {"title", "url", "snippet", "published_date"}
-        assert source["additionalProperties"] is False
-
-
 @pytest.mark.parametrize(
     "module_path, schema_name, required_keys",
     [
@@ -495,26 +349,6 @@ class TestCompanyNewsSchemaShape:
                 "kb_description",
                 "metadata_suggestions",
             },
-        ),
-        (
-            "tools.research.account_research.account_summary",
-            "_ACCOUNT_SUMMARY_SCHEMA",
-            {"summary"},
-        ),
-        (
-            "tools.research.account_research.account_recommendations",
-            "_RECOMMENDATIONS_SCHEMA",
-            {"recommendations"},
-        ),
-        (
-            "tools.research.account_research.company_news",
-            "_COMPANY_NEWS_SCHEMA",
-            {"summary", "sources"},
-        ),
-        (
-            "tools.meetings.transcript_summary",
-            "_TRANSCRIPT_SUMMARY_SCHEMA",
-            {"summary", "action_items", "risks"},
         ),
     ],
 )
@@ -789,7 +623,7 @@ class TestLLMStructuredJsonIntegration:
         assert got == payload
 
     @pytest.mark.asyncio
-    async def test_gap_analysis_falls_back_on_invalid_model_score(self):
+    async def test_gap_analysis_raises_on_invalid_model_score(self):
         from tools.research.deep_research import ResearchState, _gap_analysis_phase
 
         state = ResearchState(query="q")
@@ -799,10 +633,11 @@ class TestLLMStructuredJsonIntegration:
             "quality_score": 85,
             "assessment_notes": "note",
         }
-        with patch("tools.research.deep_research.get_tenant_id", return_value="t"):
-            got = await _gap_analysis_phase(self._patch_llm(payload), state, "q")
-        assert got["quality_score"] == pytest.approx(0.3)
-        assert got["knowledge_gaps"] == ["Additional research needed"]
+        with (
+            patch("tools.research.deep_research.get_tenant_id", return_value="t"),
+            pytest.raises(ValueError, match="quality_score must be between 0 and 1"),
+        ):
+            await _gap_analysis_phase(self._patch_llm(payload), state, "q")
 
     @pytest.mark.asyncio
     async def test_quality_assessment_returns_dict(self):
@@ -822,7 +657,7 @@ class TestLLMStructuredJsonIntegration:
         assert got == payload
 
     @pytest.mark.asyncio
-    async def test_quality_assessment_falls_back_on_invalid_score_fields(self):
+    async def test_quality_assessment_raises_on_invalid_score_fields(self):
         from tools.research.deep_research import ResearchState, _quality_assessment_phase
 
         state = ResearchState(query="q")
@@ -835,13 +670,11 @@ class TestLLMStructuredJsonIntegration:
             "is_complete": True,
             "assessment_reasoning": "solid",
         }
-        with patch("tools.research.deep_research.get_tenant_id", return_value="t"):
-            got = await _quality_assessment_phase(self._patch_llm(payload), state, "q", 0.8)
-        assert got["quality_score"] == 0.6
-        assert got["coverage_score"] == 0.6
-        assert got["depth_score"] == 0.6
-        assert got["reliability_score"] == 0.6
-        assert got["is_complete"] is False
+        with (
+            patch("tools.research.deep_research.get_tenant_id", return_value="t"),
+            pytest.raises(ValueError, match="quality_score must be between 0 and 1"),
+        ):
+            await _quality_assessment_phase(self._patch_llm(payload), state, "q", 0.8)
 
     @pytest.mark.asyncio
     async def test_quality_assessment_does_not_complete_below_threshold(self):

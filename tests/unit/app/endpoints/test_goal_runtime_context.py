@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -58,7 +59,6 @@ def _marker() -> ConversationMarkerData:
         kind="needs_reply",
         source_type="goal",
         source_id="goal_1",
-        severity="info",
         created_at=_now(),
         updated_at=_now(),
     )
@@ -79,16 +79,40 @@ def _continuation() -> GoalContinuationData:
     )
 
 
-async def test_active_goal_runtime_context_loads_from_projected_goal(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_paused_goal_summary_does_not_prepare_agent_active_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    get_active_goal = AsyncMock()
+    monkeypatch.setattr(prep_mod.GoalService, "get_active_goal", get_active_goal)
+
+    prepared = await prep_mod._prepare_active_goal_review_target(
+        SimpleNamespace(
+            metadata={
+                "active_goal_id": "goal_1",
+                "active_goal_status": "paused",
+            }
+        ),
+        conversation_id="conv_1",
+        surface="chat",
+    )
+
+    assert prepared.snapshot is None
+    assert prepared.duration_ms is None
+    get_active_goal.assert_not_awaited()
+
+
+async def test_active_goal_runtime_context_loads_from_goal_summary(monkeypatch: pytest.MonkeyPatch) -> None:
     request_context = RuntimeContext(runtime_prompt_blocks={"page": "<page_context>Account</page_context>"})
     snapshot = _snapshot()
     get_active_goal = AsyncMock(return_value=snapshot)
     list_continuations = AsyncMock(return_value=[_continuation()])
     get_marker = AsyncMock(return_value=_marker())
+    list_drift_flags = AsyncMock(return_value=[])
     count_messages = AsyncMock(return_value=4)
     mark_reminder = AsyncMock(return_value=False)
     monkeypatch.setattr(prep_mod.GoalService, "get_active_goal", get_active_goal)
     monkeypatch.setattr(prep_mod.GoalService, "list_continuations", list_continuations)
+    monkeypatch.setattr(prep_mod.GoalService, "list_unresolved_drift_flags", list_drift_flags)
     monkeypatch.setattr(prep_mod.GoalService, "try_mark_goal_reminder_injected", mark_reminder)
     monkeypatch.setattr(prep_mod.ConversationService, "get_marker", get_marker)
     monkeypatch.setattr(prep_mod.ConversationService, "count_visible_root_message_parts", count_messages)
@@ -101,6 +125,7 @@ async def test_active_goal_runtime_context_loads_from_projected_goal(monkeypatch
     assert added is snapshot
     get_active_goal.assert_awaited_once_with("conv_1")
     list_continuations.assert_awaited_once_with("goal_1", limit=20)
+    list_drift_flags.assert_awaited_once_with("goal_1")
     get_marker.assert_awaited_once()
     count_messages.assert_awaited_once_with("conv_1")
     mark_reminder.assert_awaited_once_with("goal_1", message_count=5, interval=10)
@@ -129,6 +154,7 @@ async def test_active_goal_runtime_context_adds_due_progress_reminder(monkeypatc
     request_context = RuntimeContext()
     monkeypatch.setattr(prep_mod.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot()))
     monkeypatch.setattr(prep_mod.GoalService, "list_continuations", AsyncMock(return_value=[]))
+    monkeypatch.setattr(prep_mod.GoalService, "list_unresolved_drift_flags", AsyncMock(return_value=[]))
     monkeypatch.setattr(prep_mod.GoalService, "try_mark_goal_reminder_injected", AsyncMock(return_value=True))
     monkeypatch.setattr(prep_mod.ConversationService, "get_marker", AsyncMock(return_value=None))
     monkeypatch.setattr(prep_mod.ConversationService, "count_visible_root_message_parts", AsyncMock(return_value=9))
@@ -154,11 +180,13 @@ async def test_active_goal_runtime_context_skips_without_active_goal(
     request_context = RuntimeContext()
     get_active_goal = AsyncMock(return_value=None)
     list_continuations = AsyncMock()
+    list_drift_flags = AsyncMock()
     get_marker = AsyncMock()
     count_messages = AsyncMock()
     mark_reminder = AsyncMock()
     monkeypatch.setattr(prep_mod.GoalService, "get_active_goal", get_active_goal)
     monkeypatch.setattr(prep_mod.GoalService, "list_continuations", list_continuations)
+    monkeypatch.setattr(prep_mod.GoalService, "list_unresolved_drift_flags", list_drift_flags)
     monkeypatch.setattr(prep_mod.GoalService, "try_mark_goal_reminder_injected", mark_reminder)
     monkeypatch.setattr(prep_mod.ConversationService, "get_marker", get_marker)
     monkeypatch.setattr(prep_mod.ConversationService, "count_visible_root_message_parts", count_messages)
@@ -171,8 +199,9 @@ async def test_active_goal_runtime_context_skips_without_active_goal(
     assert added is None
     get_active_goal.assert_awaited_once_with("conv_1")
     list_continuations.assert_not_awaited()
+    list_drift_flags.assert_not_awaited()
     get_marker.assert_not_awaited()
-    count_messages.assert_not_awaited()
+    count_messages.assert_awaited_once_with("conv_1")
     mark_reminder.assert_not_awaited()
     assert ACTIVE_GOAL_RUNTIME_BLOCK_NAME not in request_context.runtime_prompt_blocks
     assert request_context.user_prompt_reminder_blocks == []

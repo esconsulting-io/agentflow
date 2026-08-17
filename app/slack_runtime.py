@@ -9,8 +9,9 @@ from typing import Any
 from starlette.responses import StreamingResponse
 
 from app.endpoints.execution import BaseAgentRequest, chat_with_agent
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.connection import set_current_tenant
+from framework.identity.principal import parse_canonical_principal_id
 from framework.services.agent_chat_runtime import resolve_agent_db_id_by_name_or_id
 from framework.slack.agent_bridge import SlackRuntimeRequest
 
@@ -30,13 +31,17 @@ class AgentFlowSlackRuntimeService:
         self,
         *,
         tenant_id: str,
-        auth0_user_id: str,
+        principal_user_id: str,
         email: str | None = None,
         name: str | None = None,
         agent_chat_func: AgentChatFunc = chat_with_agent,
     ) -> None:
-        self._principal = Auth0User(
-            auth0_user_id=auth0_user_id,
+        identity = parse_canonical_principal_id(principal_user_id)
+        if identity.kind != "human":
+            raise ValueError("Slack runtime principal must be human")
+        self._principal = AuthenticatedPrincipal(
+            identity=identity,
+            credential_identity=identity,
             email=email,
             tenant_name=tenant_id,
             name=name,

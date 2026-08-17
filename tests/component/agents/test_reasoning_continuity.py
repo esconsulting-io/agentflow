@@ -10,14 +10,17 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
-from framework.agents.agent import Agent
+from app.endpoints.sse_event_shapes import stream_progress_event
+from framework.agents.agent import Agent, _is_client_visible_content_delta
 from framework.agents.sub_agent import SubAgent
 from framework.cancellation import OperationCancelled
 from framework.llm.litellm_service import InvalidPreviousResponseIdError
 from framework.models.enums import MessageRole
-from framework.models.executable import EventMetadata, EventType, ExecutionContext
+from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.services import ServiceRegistry
+from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
 from framework.services.outbox_handlers import HANDLER_RECORD_AGENT_TEXT_SEGMENT
+from framework.utils.async_tasks import drain_background_tasks
 from tests.utils.mock_services import MockLLMService
 
 
@@ -141,16 +144,99 @@ class MockLLMServiceWithStaleResponseRecovery(MockLLMServiceWithReasoning):
 
 
 @pytest.fixture
-def isolated_registry():
+def isolated_registry(monkeypatch):
     """Provide clean service registry and restore after test."""
     original = ServiceRegistry._services.copy()
     ServiceRegistry._services.clear()
+    monkeypatch.setattr(
+        "framework.agents._prompt_mixin.load_db_prompt_blocks",
+        AsyncMock(return_value=[]),
+    )
+    monkeypatch.setattr(
+        "framework.agents.agent.enqueue_outbox_and_apply",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        "framework.agents.agent.ExecutionService.begin_assistant_message_state",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        "framework.agents.agent.ExecutionService.checkpoint_assistant_message_state",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        "framework.agents.agent.ConversationService.get_pending_injections",
+        AsyncMock(return_value=[]),
+    )
     yield
     ServiceRegistry._services.clear()
     ServiceRegistry._services.update(original)
 
 
 class TestReasoningEventEmission:
+    @pytest.mark.asyncio
+    async def test_chat_emits_thinking_progress_after_model_stream_opens_before_first_delta(self, isolated_registry):
+        mock_llm = MockLLMServiceWithReasoning(responses=["Hello there."])
+        ServiceRegistry.register("llm_service", mock_llm)
+
+        agent = Agent(name="TestAgent")
+        context = ExecutionContext(call_id="test_thinking_progress")
+        events = []
+        async for event, _payload in agent.chat(
+            messages=[{"role": "user", "content": "Say hello"}],
+            context=context,
+        ):
+            if event is not None:
+                events.append(event)
+
+        thinking_index = next(
+            index
+            for index, event in enumerate(events)
+            if event.type == EventType.DELTA
+            and isinstance(event.content, dict)
+            and event.content.get("type") == "tool_progress"
+            and event.content.get("phase") == "thinking"
+        )
+        first_text_index = next(
+            index
+            for index, event in enumerate(events)
+            if event.type == EventType.DELTA and isinstance(event.content, str) and event.content
+        )
+        thinking_event = events[thinking_index]
+
+        assert thinking_index < first_text_index
+        assert thinking_event.content["status"] == "Thinking..."
+        assert thinking_event.metadata.content_type == "tool_progress"
+        assert thinking_event.metadata.show_in_timeline is False
+        assert thinking_event.metadata.show_in_panel is False
+        assert thinking_event.metadata.additional_data["live_output"] is True
+        assert _is_client_visible_content_delta(thinking_event) is False
+
+    def test_tool_progress_delta_is_not_client_visible_answer_content(self):
+        progress_payload = stream_progress_event(
+            root_call_id="test_prep_progress_visibility",
+            parent_call_id="parent-progress",
+            phase="prep_kb_search",
+            status="Searching knowledge bases...",
+            conversation_id="conv-progress",
+        )
+        progress_event = Event(
+            EventType.DELTA,
+            call_id=progress_payload["call_id"],
+            parent_call_id=progress_payload["parent_call_id"],
+            root_call_id=progress_payload["root_call_id"],
+            content=progress_payload["content"],
+            metadata=EventMetadata(
+                content_type=progress_payload["metadata"]["content_type"],
+                show_in_timeline=progress_payload["metadata"]["show_in_timeline"],
+                show_in_panel=progress_payload["metadata"]["show_in_panel"],
+                additional_data={"live_output": progress_payload["metadata"]["live_output"]},
+            ),
+        )
+
+        assert progress_payload["parent_call_id"] == "parent-progress"
+        assert _is_client_visible_content_delta(progress_event) is False
+
     @pytest.mark.asyncio
     async def test_reasoning_summary_emitted_as_delta_event(self, isolated_registry):
         """When LLM returns reasoning_summary, chat() emits a delta with content_type='reasoning'."""
@@ -503,7 +589,6 @@ class TestResponseIdChaining:
             async for _ in agent._do(
                 "follow up",
                 context,
-                enable_planning=False,
                 enable_reflection=False,
             ):
                 pass
@@ -552,7 +637,6 @@ class TestResponseIdChaining:
             async for _ in agent._do(
                 "hi",
                 context,
-                enable_planning=False,
                 enable_reflection=False,
             ):
                 pass
@@ -606,7 +690,6 @@ class TestResponseIdChaining:
             async for _ in agent._do(
                 "follow up",
                 context,
-                enable_planning=False,
                 enable_reflection=False,
             ):
                 pass
@@ -681,7 +764,6 @@ class TestResponseIdChaining:
             async for _ in agent._do(
                 "continue chatting",
                 context,
-                enable_planning=False,
                 enable_reflection=False,
             ):
                 pass
@@ -700,9 +782,19 @@ class TestResponseIdChaining:
     async def test_cancelled_root_execution_clears_previous_response_id(self, isolated_registry):
         """Cancelled root executions clear the persisted response chain for the next turn."""
 
+        finalized: list[dict] = []
+
+        async def _record_finalize(**kwargs):
+            finalized.append(kwargs)
+
         async def _cancelled_do(_self, _input, context, **_kwargs):
-            raise OperationCancelled(context.call_id)
-            yield  # noqa: F841 — unreachable; required to make this an async generator matching _do's signature
+            # Mirror the real ``_do``: publish the finalizer from the ``finally``
+            # so cancellation still reaches run()'s single metrics write.
+            try:
+                raise OperationCancelled(context.call_id)
+                yield  # noqa: F841 — unreachable; required to make this an async generator matching _do's signature
+            finally:
+                context.finalize_execution_metrics = _record_finalize
 
         agent = Agent(name="TestAgent")
 
@@ -730,9 +822,14 @@ class TestResponseIdChaining:
                 )
             ]
 
-        assert events[-1].type == EventType.ERROR
-        assert events[-1].content["error_type"] == "OperationCancelled"
+        assert events[-1].type == EventType.END
+        assert events[-1].content["result"]["terminal_outcome"] == TERMINAL_OUTCOME_USER_STOPPED
+        assert events[-1].metadata.additional_data["execution_status"] == "cancelled"
         mock_clear_last_response_id.assert_awaited_once_with("conv_cancelled_chain")
+        # A cancellation is not a failure: the row records it as unsuccessful,
+        # but carries no error type/message. And it is written exactly once.
+        await drain_background_tasks(timeout=2.0)
+        assert finalized == [{"success": False, "error_type": None, "error_message": None}]
 
     @pytest.mark.asyncio
     async def test_xai_previous_response_id_passed_to_create_response(self, isolated_registry):
@@ -816,7 +913,6 @@ class TestResponseIdChaining:
             async for _ in agent._do(
                 "hi",
                 context,
-                enable_planning=False,
                 enable_reflection=False,
             ):
                 pass
@@ -969,7 +1065,6 @@ class TestReasoningPersistence:
             async for _ in agent._do(
                 "Solve this.",
                 context,
-                enable_planning=False,
                 enable_reflection=False,
             ):
                 pass

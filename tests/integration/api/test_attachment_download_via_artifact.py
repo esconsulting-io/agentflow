@@ -1,9 +1,8 @@
-"""Integration test for artifact-anchored attachment download authorization.
+"""Integration tests for artifact-anchored attachment download authorization.
 
-Reproduces the podcast 404: ``attachments.conversation_id`` is
-``ondelete=SET NULL`` so DB-layer conversation resets/replays orphan
-attachments. The artifact-anchored download path survives this race because
-``artifact_instances.conversation_id`` carries the canonical link.
+An artifact reference may supplement attachment provenance, but it cannot
+replace it: artifact content is editable, while ``attachments.conversation_id``
+is the durable authorization link. Once that link is NULL, access fails closed.
 """
 
 from __future__ import annotations
@@ -16,11 +15,12 @@ import pytest
 import sqlalchemy as sa
 
 from app.asgi import app
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import get_current_user
 from framework.attachments import save_attachment_metadata
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
+from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [
     pytest.mark.integration,
@@ -54,8 +54,8 @@ async def _fresh_db_instance():
 def viewer_client():
     """Viewer is the conversation owner but NOT the original uploader —
     isolates the artifact-anchored auth path from the legacy uploader fallback."""
-    app.dependency_overrides[get_current_user] = lambda: Auth0User(
-        auth0_user_id=VIEWER_ID,
+    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+        user_id=VIEWER_ID,
         email="viewer@example.com",
         tenant_name=TENANT,
         principal_type="user",
@@ -79,18 +79,18 @@ async def _null_attachment_conversation(file_id: str) -> None:
         await session.commit()
 
 
-def _stub_s3_download(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Replace S3 download with an in-memory byte string so we don't hit S3."""
+def _forbid_s3_download(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail if authorization reaches storage for a rejected attachment."""
     from framework.services import s3_service as s3_service_module
 
-    class _StubS3:
+    class _UnexpectedS3:
         async def download_file(self, s3_key: str, return_content: bool = True):  # noqa: ARG002
-            return b"fake-mp3-bytes"
+            pytest.fail("S3 download must not run before orphaned attachment authorization succeeds")
 
-    monkeypatch.setattr(s3_service_module, "get_s3_service", lambda tenant: _StubS3())  # noqa: ARG005
+    monkeypatch.setattr(s3_service_module, "get_s3_service", lambda tenant: _UnexpectedS3())  # noqa: ARG005
 
 
-async def test_orphaned_attachment_downloads_via_artifact_anchor(
+async def test_orphaned_attachment_is_not_authorized_by_editable_artifact_reference(
     viewer_client,
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -137,7 +137,7 @@ async def test_orphaned_attachment_downloads_via_artifact_anchor(
         # Orphan the attachment — the row remains but loses its conversation link.
         await _null_attachment_conversation(file_id)
 
-        _stub_s3_download(monkeypatch)
+        _forbid_s3_download(monkeypatch)
 
         async with viewer_client as client:
             # 1. Legacy path (no artifact_id) returns 404 — orphan + viewer is
@@ -145,14 +145,13 @@ async def test_orphaned_attachment_downloads_via_artifact_anchor(
             resp_legacy = await client.get(f"/api/v1/attachments/{file_id}/download")
             assert resp_legacy.status_code == 404, resp_legacy.text
 
-            # 2. Artifact-anchored path returns 200 — the artifact's
-            #    conversation link is intact and the viewer owns the conversation.
+            # 2. Artifact content is editable, so its file reference cannot
+            #    substitute for the attachment's now-missing provenance.
             resp_with_artifact = await client.get(
                 f"/api/v1/attachments/{file_id}/download",
                 params={"artifact_id": artifact.id},
             )
-            assert resp_with_artifact.status_code == 200, resp_with_artifact.text
-            assert resp_with_artifact.content == b"fake-mp3-bytes"
+            assert resp_with_artifact.status_code == 403, resp_with_artifact.text
 
             # 3. Spoofing an unreferenced file_id against the artifact must 403,
             #    not 200 — the security check verifies file_id is in the

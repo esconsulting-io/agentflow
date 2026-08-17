@@ -1,12 +1,11 @@
 """Internal eval endpoints for agent chat and agent listing."""
 
-import asyncio
-import uuid
+from typing import Any
 
-from fastapi import Depends, HTTPException, Path, Query
+from fastapi import Depends, Header, HTTPException, Path, Query
 from fastapi.security import HTTPAuthorizationCredentials
-from sqlalchemy import text
-from sqlalchemy.exc import SQLAlchemyError
+from pydantic import BaseModel
+from starlette.requests import Request as StarletteRequest
 
 from app.endpoints.execution import _chat_with_agent_impl, internal_router
 from app.endpoints.principal_guards import (
@@ -14,19 +13,84 @@ from app.endpoints.principal_guards import (
     MACHINE_EVAL_CHAT_SCOPE,
     require_scoped_machine_principal,
 )
-from app.endpoints.shared import BaseAgentRequest, get_agent_registry, logger
-from app.middleware.auth0_middleware import Auth0User, get_current_principal, security
+from app.endpoints.shared import BaseAgentRequest, get_agent_registry
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
+from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
+from app.schemas.internal_evals import EvalGoalTurnRequest, EvalGoalTurnResponse
 from framework.agents.display_name import resolve_agent_display_name
-from framework.database.connection import get_database
+from framework.batch.job_store import get_status, parse_metadata_dict
+from framework.batch.processor import process_goal_continuation_follow_up_job, process_goal_timer_job
+from framework.evals.builtin_fixture_sets import register_builtin_eval_fixture_sets
+from framework.evals.context import fixture_scope
+from framework.extensions.eval_fixture_sets import eval_fixture_set_registry
+from framework.services.conversation_service import ConversationService
+from framework.services.goal_continuation_jobs import goal_continuation_follow_up_job_id
+from framework.services.goal_continuation_runner import (
+    goal_wake_follow_up_call_id,
+    run_goal_wake_follow_up,
+)
+from framework.services.goal_service import GoalService, GoalServiceError
+from framework.services.goal_start_follow_up import goal_start_follow_up_call_id
+from framework.services.goal_timer_jobs import GOAL_TIMER_OPERATION, goal_timer_job_id
+from framework.services.goal_wake import WakeReason
 from framework.services.tenant_config_service import get_agent_display_name_overrides
+
+
+class EvalConversationRunContextResponse(BaseModel):
+    """Post-run context for eval trace enrichment (guardrails, lifecycle status)."""
+
+    id: str
+    conversation_id: str
+    status: str
+    guardrails: dict[str, Any] | None = None
+
+
+def _validate_fixture_set_header(fixture_set: str | None) -> str | None:
+    if fixture_set is None:
+        return None
+    register_builtin_eval_fixture_sets()
+    if eval_fixture_set_registry.get(fixture_set) is None:
+        raise HTTPException(status_code=422, detail=f"Unknown eval fixture set {fixture_set!r}.")
+    return fixture_set
+
+
+@internal_router.get("/runs/{run_id}", response_model=EvalConversationRunContextResponse)
+async def get_eval_conversation_run_context(
+    run_id: str = Path(..., description="The conversation run ID from stream_run_started"),
+    current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
+):
+    """Return conversation-run metadata for eval trace enrichment."""
+    require_scoped_machine_principal(
+        current_principal,
+        required_scope=MACHINE_EVAL_CHAT_SCOPE,
+        detail="Internal eval run context endpoint requires a machine principal.",
+    )
+    run = await ConversationService.get_run(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail=f"Conversation run {run_id} not found")
+
+    guardrails: dict[str, Any] | None = None
+    if isinstance(run.metadata, dict):
+        raw_guardrails = run.metadata.get("guardrails")
+        if isinstance(raw_guardrails, dict):
+            guardrails = raw_guardrails
+
+    return EvalConversationRunContextResponse(
+        id=run.id,
+        conversation_id=run.conversation_id,
+        status=run.status,
+        guardrails=guardrails,
+    )
 
 
 @internal_router.post("/{id}/chat")
 async def chat_with_agent_internal(
     request: BaseAgentRequest,
+    http_request: StarletteRequest = None,  # type: ignore[assignment]
     id: str = Path(..., description="The agent ID"),
-    current_principal: Auth0User = Depends(get_current_principal),
+    current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
+    fixture_set: str | None = Header(default=None, alias="X-AgentFlow-Eval-Fixture-Set"),
 ):
     """Execute an agent chat turn for internal evaluators using machine auth."""
     require_scoped_machine_principal(
@@ -34,40 +98,158 @@ async def chat_with_agent_internal(
         required_scope=MACHINE_EVAL_CHAT_SCOPE,
         detail="Internal eval chat endpoint requires a machine principal.",
     )
+    fixture_set = _validate_fixture_set_header(fixture_set)
     return await _chat_with_agent_impl(
         request=request,
         id=id,
         current_user=current_principal,
         credentials=credentials,
         machine_scope_overrides=(MACHINE_EVAL_CHAT_SCOPE,),
+        eval_fixture_set=fixture_set,
+        request_started_at=(
+            http_request.scope.get(REQUEST_RECEIVED_AT_SCOPE_KEY) if http_request is not None else None
+        ),
     )
 
 
-async def _load_sub_agent_child_ids() -> set[str]:
-    """Return agent IDs that are children in agent_subagents."""
-    db = await get_database()
+@internal_router.post("/{id}/goal-turn", response_model=EvalGoalTurnResponse)
+async def run_goal_turn_internal(
+    request: EvalGoalTurnRequest,
+    id: str = Path(..., description="The root agent ID"),
+    current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
+    fixture_set: str | None = Header(default=None, alias="X-AgentFlow-Eval-Fixture-Set"),
+) -> EvalGoalTurnResponse:
+    """Run one fixture-backed unattended goal turn through its production driver."""
+    require_scoped_machine_principal(
+        current_principal,
+        required_scope=MACHINE_EVAL_CHAT_SCOPE,
+        detail="Internal eval goal turn endpoint requires a machine principal.",
+    )
+    fixture_set = _validate_fixture_set_header(fixture_set)
+    if fixture_set is None:
+        raise HTTPException(status_code=400, detail="Internal eval goal turns require a fixture set.")
+
+    conversation = await ConversationService.get_conversation(request.conversation_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail=f"Conversation {request.conversation_id} not found")
+    if conversation.owner_user_id != current_principal.user_id:
+        raise HTTPException(status_code=403, detail="Internal eval goal turn conversation owner mismatch.")
+    if conversation.agent_id != id:
+        raise HTTPException(status_code=409, detail="Internal eval goal turn agent mismatch.")
+
     try:
-        async with db.async_session_factory() as session:
-            rows = await session.execute(
-                text("SELECT DISTINCT child_id::text FROM agent_subagents WHERE is_active = true")
-            )
-            return {str(row[0]) for row in rows if row and row[0]}
-    except (RuntimeError, ValueError, OSError, SQLAlchemyError) as exc:
-        error_id = f"eval-subagent-filter-{uuid.uuid4().hex[:12]}"
-        logger.error(
-            "Failed to load sub-agent IDs for eval listing",
-            event="eval_agents.subagent_filter_failed",
-            data={"error_id": error_id, "error": str(exc)},
-        )
-        raise HTTPException(
-            status_code=503,
-            detail=f"Unable to apply eval sub-agent filter. error_id={error_id}",
-        ) from exc
+        if request.trigger == "start":
+            result = await GoalService.get_latest_conversation_goal(conversation.id)
+            if result is None:
+                raise HTTPException(status_code=409, detail="Conversation has no seeded goal turn to collect.")
+            root_call_id = goal_start_follow_up_call_id(result.goal.id)
+            run = await ConversationService.get_run_by_root_call_id(root_call_id)
+            if run is None:
+                raise HTTPException(status_code=409, detail="Seeded goal has no completed start driver run.")
+            conversation_run_id = run.id
+        else:
+            snapshot = await GoalService.get_active_goal(conversation.id)
+            if snapshot is None:
+                raise HTTPException(status_code=409, detail="Conversation has no agent-active goal to continue.")
+            active_continuations = [
+                continuation
+                for continuation in await GoalService.list_continuations(snapshot.goal.id, limit=20)
+                if continuation.status == "active"
+            ]
+            if len(active_continuations) != 1:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Continuation eval turns require exactly one active continuation.",
+                )
+            continuation = active_continuations[0]
+            if request.trigger == "continuation":
+                if continuation.workflow_run_id is None:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Continuation eval turns require an active workflow-backed continuation.",
+                    )
+                record = await GoalService.record_continuation_request(
+                    continuation.id,
+                    request.continuation.to_continuation_request(actor_id=continuation.workflow_run_id),
+                    goal_id=snapshot.goal.id,
+                    wake_reason=WakeReason.EVENT_FIRED,
+                )
+                root_call_id = goal_wake_follow_up_call_id(record)
+                with fixture_scope(fixture_set):
+                    result = await run_goal_wake_follow_up(record)
+            else:
+                timer_job_id = goal_timer_job_id(continuation.id, request.branch_id)
+                timer_job = await get_status(timer_job_id)
+                if timer_job is None:
+                    raise HTTPException(status_code=409, detail="Active continuation has no matching persisted timer.")
+                metadata = parse_metadata_dict(timer_job.get("metadata"))
+                config = metadata.get("config") if metadata is not None else None
+                if (
+                    metadata is None
+                    or timer_job["status"] != "queued"
+                    or metadata.get("operation") != GOAL_TIMER_OPERATION
+                    or not isinstance(config, dict)
+                    or config.get("goal_id") != snapshot.goal.id
+                    or config.get("continuation_id") != continuation.id
+                    or config.get("branch_id") != request.branch_id
+                    or not isinstance(config.get("wake_reason"), str)
+                    or not isinstance(config.get("wake_payload"), dict)
+                ):
+                    raise HTTPException(status_code=409, detail="Active continuation has no matching persisted timer.")
+                with fixture_scope(fixture_set):
+                    wake = await process_goal_timer_job(
+                        job_id=timer_job_id,
+                        goal_id=snapshot.goal.id,
+                        continuation_id=continuation.id,
+                        branch_id=request.branch_id,
+                        wake_reason=config["wake_reason"],
+                        wake_payload=config["wake_payload"],
+                    )
+                    if wake is None or wake.record is None:
+                        raise HTTPException(
+                            status_code=409,
+                            detail="Goal timer is not due or was claimed concurrently.",
+                        )
+                    record = wake.record
+                    root_call_id = goal_wake_follow_up_call_id(record)
+                    await process_goal_continuation_follow_up_job(
+                        job_id=goal_continuation_follow_up_job_id(
+                            continuation_id=record.continuation_id,
+                            idempotency_key=record.idempotency_key,
+                        ),
+                        continuation_id=record.continuation_id,
+                        idempotency_key=record.idempotency_key,
+                        user_id=current_principal.user_id,
+                    )
+                result = await GoalService.get_goal(snapshot.goal.id)
+            run = await ConversationService.get_run_by_root_call_id(root_call_id)
+            if run is None:
+                raise RuntimeError("Goal continuation driver did not persist its conversation run.")
+            conversation_run_id = run.id
+    except GoalServiceError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    if result is None:
+        raise RuntimeError("Unattended goal driver did not return durable goal state.")
+
+    transcript = await ConversationService.get_conversation_parts(
+        conversation.id,
+        root_call_id=root_call_id,
+    )
+    continuations = await GoalService.list_continuations(result.goal.id, limit=20)
+    return EvalGoalTurnResponse(
+        conversation_id=conversation.id,
+        conversation_run_id=conversation_run_id,
+        root_call_id=root_call_id,
+        transcript=transcript,
+        goal=result,
+        continuations=continuations,
+    )
 
 
 @internal_router.get("/agents")
 async def list_eval_agents_internal(
-    current_principal: Auth0User = Depends(get_current_principal),
+    current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
     include_subagents: bool = Query(
         False,
         description="When true, include sub-agents in the returned eval target list.",
@@ -82,20 +264,19 @@ async def list_eval_agents_internal(
 
     registry = get_agent_registry()
     agent_configs = await registry.list_active_agents(include_system_agents=True)
-    if not include_subagents:
-        child_ids = await _load_sub_agent_child_ids()
-        if child_ids:
-            agent_configs = [cfg for cfg in agent_configs if str(cfg.id) not in child_ids]
-
-    loaded_agents = await asyncio.gather(
-        *(registry.get_agent_by_id(cfg.id, use_cache=True) for cfg in agent_configs),
-        return_exceptions=True,
+    batch = await registry.get_agents_by_id(
+        [cfg.id for cfg in agent_configs if cfg.id],
+        use_cache=True,
+        exclude_active_sub_agents=not include_subagents,
     )
 
     overrides = await get_agent_display_name_overrides()
     agents: list[dict[str, str | None]] = []
-    for cfg, agent in zip(agent_configs, loaded_agents, strict=False):
-        if isinstance(agent, BaseException) or agent is None:
+    for cfg in agent_configs:
+        if cfg.id in batch.errors_by_id:
+            continue
+        agent = batch.agents_by_id.get(cfg.id)
+        if agent is None:
             continue
         display_name = resolve_agent_display_name(
             name=agent.name,

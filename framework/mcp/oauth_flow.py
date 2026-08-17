@@ -83,6 +83,7 @@ def _redacted(message: str) -> McpOauthFlowError:
 
 
 _LOCALHOST_HOSTNAMES = frozenset({"localhost", "127.0.0.1", "::1"})
+_HTTPS_SINGLE_LABEL_WILDCARD_PREFIX = "https://*."
 
 
 def _parse_allowed_origins(raw: str) -> list[str]:
@@ -93,6 +94,36 @@ def _parse_allowed_origins(raw: str) -> list[str]:
 def _origin_of(redirect_uri: str) -> str:
     parsed = urlsplit(redirect_uri)
     return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+
+
+def _matches_allowed_origin(origin: str, allowed_origins: list[str]) -> bool:
+    if origin in allowed_origins:
+        return True
+
+    parsed = urlsplit(origin)
+    hostname = parsed.hostname
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    if parsed.scheme != "https" or hostname is None or parsed.netloc != hostname or port is not None:
+        return False
+
+    for allowed_origin in allowed_origins:
+        if not allowed_origin.startswith(_HTTPS_SINGLE_LABEL_WILDCARD_PREFIX):
+            continue
+        hostname_suffix = allowed_origin.removeprefix(_HTTPS_SINGLE_LABEL_WILDCARD_PREFIX).lower()
+        if (
+            not hostname_suffix
+            or hostname_suffix.startswith(".")
+            or hostname_suffix.endswith(".")
+            or any(character in hostname_suffix for character in "/?#:@")
+        ):
+            continue
+        tenant_label = hostname.removesuffix(f".{hostname_suffix}")
+        if tenant_label != hostname and tenant_label and "." not in tenant_label:
+            return True
+    return False
 
 
 def validate_redirect_uri(redirect_uri: str, *, allowed_origins_raw: str) -> str:
@@ -122,7 +153,7 @@ def validate_redirect_uri(redirect_uri: str, *, allowed_origins_raw: str) -> str
     is_localhost = hostname in _LOCALHOST_HOSTNAMES
     if scheme != "https" and not is_localhost:
         raise McpOauthFlowError("redirect_uri must use https (http is allowed only for localhost)")
-    if _origin_of(redirect_uri) not in allowed_origins:
+    if not _matches_allowed_origin(_origin_of(redirect_uri), allowed_origins):
         raise McpOauthFlowError("redirect_uri origin is not in the configured allowlist")
     return redirect_uri
 

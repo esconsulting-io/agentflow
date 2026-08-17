@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from bs4 import BeautifulSoup
 import pytest
 from yarl import URL
 
 from framework.knowledge.chunking import get_document_type_config
+from framework.knowledge.sources.html_text import extract_html_text
 from framework.knowledge.sources.url_safety import UnsafeUrlError
 from framework.knowledge.sources.website import WebsiteKnowledgeSource
 
@@ -50,6 +52,18 @@ def test_should_crawl_url_allows_common_www_redirect_scope() -> None:
     assert source._should_crawl_url("https://www.example.test/docs", depth=1)
     assert source._should_crawl_url("https://www.example.test:443/docs", depth=1)
     assert not source._should_crawl_url("https://www.example.test:9000/admin", depth=1)
+
+
+def test_extractor_keeps_short_meaningful_body_when_title_exists() -> None:
+    extraction = extract_html_text(
+        BeautifulSoup(
+            "<html><head><title>Contact</title></head>"
+            "<body><main><p>Contact our customer success team today.</p></main></body></html>",
+            "html.parser",
+        )
+    )
+
+    assert extraction.text == "# Contact\n\nContact our customer success team today."
 
 
 @pytest.mark.asyncio
@@ -181,7 +195,12 @@ async def test_crawl_reuses_fetched_html_for_link_discovery(monkeypatch) -> None
 
     results = await source._crawl_website()
 
-    assert calls == ["https://example.test", "https://example.test/pricing"]
+    assert calls == [
+        "https://example.test/robots.txt",
+        "https://www.example.test/robots.txt",
+        "https://example.test",
+        "https://example.test/pricing",
+    ]
     assert set(results) == {"https://example.test", "https://example.test/pricing"}
     assert all("_crawl_links" not in metadata for _, metadata in results.values())
 
@@ -258,3 +277,32 @@ async def test_crawl_normalizes_response_url_objects_to_strings(monkeypatch) -> 
 
     assert set(results) == {"https://example.test"}
     assert results["https://example.test"][1]["url"] == "https://example.test"
+
+
+@pytest.mark.asyncio
+async def test_client_shell_uses_only_server_returned_html(monkeypatch) -> None:
+    async def _allow_url(url: str) -> str:
+        return url
+
+    async def _fetch_page(_session, url: str, **_kwargs):
+        return _Response(
+            url,
+            "<html><head><title>App</title></head><body>"
+            '<div id="root"></div><script type="module" src="/assets/app.js"></script></body></html>',
+        )
+
+    monkeypatch.setattr("framework.knowledge.sources.website.assert_url_fetch_allowed", _allow_url)
+    monkeypatch.setattr("framework.knowledge.sources.website.fetch_text_with_safe_redirects", _fetch_page)
+    source = WebsiteKnowledgeSource(
+        "https://example.test",
+        max_depth=1,
+        max_pages=2,
+        delay_between_requests=0,
+        chunking_config=get_document_type_config("website"),
+    )
+
+    results = await source._crawl_website()
+
+    assert set(results) == {"https://example.test"}
+    assert results["https://example.test"][0] == "# App"
+    assert source.crawl_errors == []

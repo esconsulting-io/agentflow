@@ -1,0 +1,77 @@
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+
+def test_env_bool_uses_default_for_unset_or_blank_values(monkeypatch):
+    from config import settings as config_settings
+
+    monkeypatch.delenv("AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED", raising=False)
+    assert config_settings._env_bool("AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED", default=True) is True
+
+    monkeypatch.setenv("AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED", "")
+    assert config_settings._env_bool("AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED", default=False) is False
+
+
+def test_env_bool_rejects_ambiguous_values(monkeypatch):
+    from config import settings as config_settings
+
+    monkeypatch.setenv("AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED", "maybe")
+    with pytest.raises(ValueError, match="AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED"):
+        config_settings._env_bool("AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED", default=True)
+
+
+def test_goal_judge_model_defaults_to_tool_model():
+    from config import settings as config_settings
+
+    assert config_settings.DEFAULT_GOAL_JUDGE_LLM_MODEL == config_settings.DEFAULT_TOOL_LLM_MODEL
+
+
+def test_goal_judge_model_env_override_wins(monkeypatch):
+    from config import settings as config_settings
+
+    monkeypatch.setenv("DEFAULT_GOAL_JUDGE_LLM_MODEL", "openai/custom-goal-judge")
+
+    assert (
+        config_settings._model_env("DEFAULT_GOAL_JUDGE_LLM_MODEL", config_settings.DEFAULT_TOOL_LLM_MODEL)
+        == "openai/custom-goal-judge"
+    )
+
+
+def test_goal_judge_settings_reject_invalid_contracts(monkeypatch):
+    from config import settings as config_settings
+
+    result = subprocess.run(
+        [sys.executable, "-c", "import config.settings"],
+        cwd=Path(__file__).parents[3],
+        env={**os.environ, "GOAL_JUDGE_MODE": "sometimes"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "GOAL_JUDGE_MODE must be one of always, sample, off" in result.stderr
+
+    monkeypatch.setenv("GOAL_JUDGE_SAMPLE_RATE", "1.1")
+    with pytest.raises(ValueError, match=r"GOAL_JUDGE_SAMPLE_RATE must be a float in \[0.0, 1.0\]"):
+        config_settings._unit_fraction_env("GOAL_JUDGE_SAMPLE_RATE", "0.2")
+
+
+@pytest.mark.parametrize(
+    ("setting_name", "invalid_value"),
+    [
+        ("AGENTFLOW_FILE_TOOL_MAX_KB_DOCUMENT_CHARS", "0"),
+        ("AGENTFLOW_FILE_TOOL_MAX_KB_DOCUMENT_BYTES", str(257 * 1024 * 1024)),
+    ],
+)
+def test_kb_source_limits_reject_unsafe_configuration(monkeypatch, setting_name, invalid_value):
+    from config.settings import Settings
+
+    monkeypatch.setenv(setting_name, invalid_value)
+    with pytest.raises(ValueError, match=setting_name):
+        Settings()

@@ -1,0 +1,206 @@
+import importlib
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+import pytest
+
+import app.endpoints.llm as llm_endpoint
+from app.middleware.auth0_middleware import get_current_principal, get_current_user
+from framework.llm.helper_models import AgentFlowLLMHelper, default_agentflow_helper_models
+from framework.services.conversation_title_service import ConversationTitleService
+from framework.services.tenant_llm_service import ResolvedTenantModel, TenantLLMService, TenantModelPolicy
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+
+pytestmark = pytest.mark.unit
+
+
+def _policy(*models: str) -> TenantModelPolicy:
+    return TenantModelPolicy(
+        mode="platform",
+        configured_providers=frozenset(),
+        allowed_models=frozenset(),
+        enabled_models=frozenset(models),
+    )
+
+
+def _client() -> AsyncClient:
+    app = FastAPI()
+    app.include_router(llm_endpoint.router)
+    principal = authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|helper-models"),
+        email="helper-models@example.com",
+        tenant_name="tenant-a",
+    )
+    app.dependency_overrides[get_current_user] = lambda: principal
+    app.dependency_overrides[get_current_principal] = lambda: principal
+    return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+
+
+def test_migration_and_runtime_helper_defaults_match() -> None:
+    migration = importlib.import_module("migrations.versions.0161_add_agentflow_helper_models")
+
+    assert default_agentflow_helper_models() == migration._DEFAULT_HELPER_MODELS
+
+
+def test_helper_assignments_require_the_complete_contract() -> None:
+    with pytest.raises(ValueError, match="must contain exactly"):
+        TenantLLMService._validate_helper_models({"autocomplete": "openai/gpt-5.4-mini"})
+
+
+async def test_helper_uses_its_exact_admin_assignment() -> None:
+    service = TenantLLMService()
+    service.get_model_policy_with_helpers = AsyncMock(
+        return_value=(
+            _policy(
+                "openai/gpt-5.4-mini",
+                "anthropic/claude-haiku-4-5-20251001",
+            ),
+            {
+                "autocomplete": "anthropic/claude-haiku-4-5-20251001",
+                "conversation_title": "openai/gpt-5.4-mini",
+                "follow_up_suggestions": None,
+                "welcome_intro": "anthropic/claude-haiku-4-5-20251001",
+            },
+        )
+    )
+
+    resolved = await service.resolve_helper_model("tenant-a", AgentFlowLLMHelper.WELCOME_INTRO)
+
+    assert resolved is not None
+    assert resolved.model == "anthropic/claude-haiku-4-5-20251001"
+
+
+def test_helper_is_off_instead_of_falling_back_when_its_assignment_is_unavailable() -> None:
+    helper_models = {
+        "autocomplete": "openai/gpt-5.4-mini",
+        "conversation_title": "openai/gpt-5.4-mini",
+        "follow_up_suggestions": None,
+        "welcome_intro": "anthropic/claude-haiku-4-5-20251001",
+    }
+
+    resolved = TenantLLMService.helper_model_for_policy(
+        _policy("openai/gpt-5.4-mini"),
+        helper_models,
+        AgentFlowLLMHelper.WELCOME_INTRO,
+    )
+
+    assert resolved is None
+
+
+def test_follow_up_suggestions_are_off_when_the_assignment_cannot_return_strict_json() -> None:
+    helper_models = default_agentflow_helper_models()
+    helper_models[AgentFlowLLMHelper.FOLLOW_UP_SUGGESTIONS] = "openrouter/poolside/laguna-s-2.1"
+
+    resolved = TenantLLMService.helper_model_for_policy(
+        _policy("openrouter/poolside/laguna-s-2.1"),
+        helper_models,
+        AgentFlowLLMHelper.FOLLOW_UP_SUGGESTIONS,
+    )
+
+    assert resolved is None
+
+
+@pytest.mark.parametrize(
+    ("path", "payload", "helper", "expected"),
+    [
+        (
+            "/llm/chat",
+            {
+                "messages": [{"role": "user", "content": "Write a greeting."}],
+                "helper": "welcome_intro",
+                "stream": False,
+            },
+            AgentFlowLLMHelper.WELCOME_INTRO,
+            {"content": None, "model": None, "usage": None},
+        ),
+        (
+            "/llm/autocomplete",
+            {"partial_prompt": "Draft a follow-up"},
+            AgentFlowLLMHelper.AUTOCOMPLETE,
+            {"completion": "", "model": None},
+        ),
+    ],
+)
+async def test_disabled_helper_skips_the_provider(
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+    payload: dict[str, object],
+    helper: AgentFlowLLMHelper,
+    expected: dict[str, object],
+) -> None:
+    tenant_service = SimpleNamespace(resolve_helper_model=AsyncMock(return_value=None))
+    monkeypatch.setattr(llm_endpoint, "get_tenant_llm_service", lambda: tenant_service)
+    service_lookup = AsyncMock(side_effect=AssertionError("LLM service must not be used"))
+    monkeypatch.setattr(llm_endpoint.ServiceRegistry, "get", service_lookup)
+
+    async with _client() as client:
+        response = await client.post(path, json=payload)
+
+    assert response.status_code == 200
+    assert response.json() == expected
+    service_lookup.assert_not_called()
+    tenant_service.resolve_helper_model.assert_awaited_once_with("tenant-a", helper)
+
+
+async def test_welcome_intro_uses_the_admin_assigned_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    policy = _policy("anthropic/claude-haiku-4-5-20251001")
+    tenant_service = SimpleNamespace(
+        resolve_helper_model=AsyncMock(
+            return_value=ResolvedTenantModel(
+                model="anthropic/claude-haiku-4-5-20251001",
+                policy=policy,
+            )
+        )
+    )
+    llm_service = SimpleNamespace(
+        create_chat_completion=AsyncMock(
+            return_value=SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content="Welcome back."))],
+                usage=None,
+            )
+        )
+    )
+    monkeypatch.setattr(llm_endpoint, "get_tenant_llm_service", lambda: tenant_service)
+    monkeypatch.setattr(llm_endpoint.ServiceRegistry, "get", lambda _name: llm_service)
+
+    async with _client() as client:
+        response = await client.post(
+            "/llm/chat",
+            json={
+                "messages": [{"role": "user", "content": "Write a greeting."}],
+                "helper": "welcome_intro",
+                "stream": False,
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.json()["model"] == "anthropic/claude-haiku-4-5-20251001"
+    assert llm_service.create_chat_completion.await_args.kwargs["model"] == ("anthropic/claude-haiku-4-5-20251001")
+
+
+async def test_title_uses_deterministic_fallback_when_its_helper_is_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tenant_service = SimpleNamespace(resolve_helper_model=AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        "framework.services.tenant_llm_service.get_tenant_llm_service",
+        lambda: tenant_service,
+    )
+    llm_service = SimpleNamespace(create_chat_completion=AsyncMock())
+    service = ConversationTitleService(llm_service=llm_service)
+    monkeypatch.setattr(service, "_current_cache_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(service, "get_title", AsyncMock(return_value=None))
+    persist_title = AsyncMock()
+    monkeypatch.setattr(service, "_persist_title_to_database", persist_title)
+
+    title = await service.generate_title(
+        "Summarize the renewal blockers and next steps",
+        "conv-1",
+        max_length=24,
+    )
+
+    assert title == "Summarize the renewal..."
+    llm_service.create_chat_completion.assert_not_awaited()
+    persist_title.assert_awaited_once_with("conv-1", title, tenant="tenant-a")

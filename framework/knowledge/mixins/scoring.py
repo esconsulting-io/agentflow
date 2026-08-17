@@ -5,12 +5,12 @@ Functions for freshness/time-decay boosting and source metadata enrichment.
 """
 
 from datetime import datetime, timezone
-import logging
 import math
 
 from framework.knowledge.base import Document
+from framework.logging.enhanced_logger import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger()
 
 
 def apply_freshness_boost(
@@ -64,7 +64,11 @@ def enrich_with_source_metadata(
     for d, _ in semantic_results:
         sem_scores[d.id] = {k: v for k, v in d.metadata.items() if "semantic" in k.lower()}
     for d, _ in keyword_results:
-        kw_scores[d.id] = {k: v for k, v in d.metadata.items() if "bm25" in k.lower() or "keyword" in k.lower()}
+        kw_scores[d.id] = {
+            k: v
+            for k, v in d.metadata.items()
+            if "fts_rank" in k.lower() or "lexical_rank" in k.lower() or "keyword" in k.lower()
+        }
 
     enriched = []
     for doc, score in results:

@@ -3,7 +3,7 @@ Conversation service for managing conversations, messages, and chat history.
 """
 
 import asyncio
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 import hashlib
 import json
@@ -16,15 +16,14 @@ from sqlalchemy.exc import IntegrityError
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
+    COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR,
     CONVERSATION_ATTENTION_STATUSES,
     CONVERSATION_GRANT_ACCESS_LEVELS,
     CONVERSATION_GRANT_ACCESS_ORDER,
     CONVERSATION_MARKER_KINDS,
-    CONVERSATION_MARKER_SEVERITIES,
     CONVERSATION_MARKER_SOURCE_TYPES,
     CONVERSATION_MARKER_STATES,
     CONVERSATION_ORIGIN_TYPES,
-    CONVERSATION_OWNER_GRANT_SOURCE,
     CONVERSATION_RUN_STATUSES,
     CONVERSATION_RUN_TERMINAL_STATUSES,
     SYSTEM_EVENT_PART_TYPE,
@@ -36,6 +35,7 @@ from framework.database.base import (
     ConversationPartData,
     ConversationRecallMatch,
     ConversationRunData,
+    GoalBackgroundTurnCountsData,
     dedupe_conversation_context_refs,
     json_object_arg,
     validate_conversation_grant_source,
@@ -50,13 +50,17 @@ from framework.prompts.context_aggregation import (
     TURN_INPUT_ENRICHMENT_KEY,
     extract_turn_input_content,
 )
+from framework.services.agent_lab_conversations import (
+    AGENT_LAB_METADATA_KEY,
+    AGENT_LAB_RECORD_TYPE_KEY,
+    AGENT_LAB_SESSION_RECORD_TYPE,
+)
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
 
 SYSTEM_CHAT_ORIGIN_TYPE = "system_chat"
-WORKFLOW_CHAT_ORIGIN_TYPE = "workflow_chat"
 _ACCESS_GRANT_INPUT_FIELDS = frozenset(
     {
         "grantee_type",
@@ -77,6 +81,37 @@ _CONTEXT_REF_INPUT_FIELDS = frozenset(
 )
 
 
+async def _notify_run_terminal(settled: ConversationRunData | None) -> None:
+    """Queue a completion callback for a run this caller just terminalised.
+
+    ``settled`` is ``None`` when the compare-and-set matched nothing — the run
+    was already terminal, so another caller owns its notification and this one
+    stays silent. That is what makes delivery once-per-run without a separate
+    guard.
+
+    Failures never propagate. The run's durable outcome is already committed,
+    and a lost notification degrades to the receiver's own deadline rather than
+    corrupting the run it describes.
+    """
+    if settled is None or settled.status not in CONVERSATION_RUN_TERMINAL_STATUSES:
+        return
+    from framework.services.run_callback_delivery import enqueue_run_completion_callback
+
+    try:
+        await enqueue_run_completion_callback(
+            run_id=settled.id,
+            conversation_id=settled.conversation_id,
+            message_id=settled.message_id,
+            run_status=settled.status,
+        )
+    except Exception:  # noqa: BLE001 — a lost notification must not fail the run it describes
+        logger.warning(
+            f"Failed to queue completion callback for run {settled.id}",
+            event="run_callback.enqueue_failed",
+            data={"run_id": settled.id, "conversation_id": settled.conversation_id},
+        )
+
+
 def _validate_conversation_list_read_filters(
     *,
     access_level: str | None,
@@ -89,6 +124,20 @@ def _validate_conversation_list_read_filters(
         raise ValueError("access_level filter requires a viewer user id")
     if unread is not None and viewer_user_id is None:
         raise ValueError("unread filter requires a viewer user id")
+
+
+def _validate_conversation_metadata_key_filter(metadata_key: str | None) -> None:
+    if metadata_key is None:
+        return
+    if not isinstance(metadata_key, str) or not metadata_key or metadata_key != metadata_key.strip():
+        raise ValueError("conversation metadata_key filter must be a non-empty canonical string")
+
+
+def _validate_conversation_metadata_contains_filter(metadata_contains: dict[str, Any] | None) -> None:
+    if metadata_contains is None:
+        return
+    if not isinstance(metadata_contains, dict) or not metadata_contains:
+        raise ValueError("conversation metadata_contains filter must be a non-empty JSON object")
 
 
 def _validate_conversation_attention_viewer_scope(
@@ -274,6 +323,23 @@ class ConversationService:
         return dedupe_conversation_context_refs(prepared)
 
     @staticmethod
+    async def find_conversation_by_origin(
+        *,
+        owner_user_id: str,
+        origin_type: str,
+        origin_id: str,
+    ) -> ConversationData | None:
+        """Read an origin-keyed conversation without creating or updating it."""
+        if origin_type not in CONVERSATION_ORIGIN_TYPES:
+            raise ValueError(f"Unsupported conversation origin_type: {origin_type}")
+        db = await get_database()
+        return await db.find_conversation_by_origin(
+            owner_user_id=owner_user_id,
+            origin_type=origin_type,
+            origin_id=origin_id,
+        )
+
+    @staticmethod
     async def get_or_create_conversation_by_origin(
         *,
         owner_user_id: str,
@@ -290,8 +356,7 @@ class ConversationService:
         if origin_type not in CONVERSATION_ORIGIN_TYPES:
             raise ValueError(f"Unsupported conversation origin_type: {origin_type}")
         if origin_id is not None:
-            db = await get_database()
-            existing = await db.find_conversation_by_origin(
+            existing = await ConversationService.find_conversation_by_origin(
                 owner_user_id=owner_user_id,
                 origin_type=origin_type,
                 origin_id=origin_id,
@@ -315,8 +380,7 @@ class ConversationService:
         except IntegrityError:
             if origin_id is None:
                 raise
-            db = await get_database()
-            existing = await db.find_conversation_by_origin(
+            existing = await ConversationService.find_conversation_by_origin(
                 owner_user_id=owner_user_id,
                 origin_type=origin_type,
                 origin_id=origin_id,
@@ -337,6 +401,7 @@ class ConversationService:
         title: str | None = None,
         metadata: dict[str, Any] | None = None,
         is_active: bool | None = None,
+        agent_id: str | None = None,
         return_updated: bool = True,
     ) -> ConversationData | None:
         """Update a conversation.
@@ -354,6 +419,8 @@ class ConversationService:
             scalar_updates["title"] = title
         if is_active is not None:
             scalar_updates["is_active"] = is_active
+        if agent_id is not None:
+            scalar_updates["agent_id"] = agent_id
 
         # Merge metadata atomically (no pre-read required)
         if metadata is not None:
@@ -375,6 +442,8 @@ class ConversationService:
         offset: int = 0,
         agent_id: str | None = None,
         origin_type: str | None = None,
+        metadata_key: str | None = None,
+        metadata_contains: dict[str, Any] | None = None,
         context_ref_filter: dict[str, str] | None = None,
         exclude_origin_type: str | None = None,
         attention_status: str | None = None,
@@ -386,6 +455,8 @@ class ConversationService:
         """List conversations with pagination."""
         validate_conversation_origin_type_filter(origin_type)
         validate_conversation_origin_type_filter(exclude_origin_type, field_name="exclude_origin_type")
+        _validate_conversation_metadata_key_filter(metadata_key)
+        _validate_conversation_metadata_contains_filter(metadata_contains)
         if attention_status is not None and attention_status not in CONVERSATION_ATTENTION_STATUSES:
             raise ValueError(f"Unsupported conversation attention status: {attention_status}")
         resolved_attention_user_id = attention_user_id if attention_user_id is not None else user_id
@@ -406,6 +477,8 @@ class ConversationService:
             offset=offset,
             agent_id=agent_id,
             origin_type=origin_type,
+            metadata_key=metadata_key,
+            metadata_contains=metadata_contains,
             context_ref_filter=context_ref_filter,
             exclude_origin_type=exclude_origin_type,
             attention_status=attention_status,
@@ -420,6 +493,8 @@ class ConversationService:
         user_id: str | None = None,
         agent_id: str | None = None,
         origin_type: str | None = None,
+        metadata_key: str | None = None,
+        metadata_contains: dict[str, Any] | None = None,
         context_ref_filter: dict[str, str] | None = None,
         exclude_origin_type: str | None = None,
         attention_status: str | None = None,
@@ -431,6 +506,8 @@ class ConversationService:
         """Count conversations matching list_conversations filters."""
         validate_conversation_origin_type_filter(origin_type)
         validate_conversation_origin_type_filter(exclude_origin_type, field_name="exclude_origin_type")
+        _validate_conversation_metadata_key_filter(metadata_key)
+        _validate_conversation_metadata_contains_filter(metadata_contains)
         if attention_status is not None and attention_status not in CONVERSATION_ATTENTION_STATUSES:
             raise ValueError(f"Unsupported conversation attention status: {attention_status}")
         resolved_attention_user_id = attention_user_id if attention_user_id is not None else user_id
@@ -449,6 +526,8 @@ class ConversationService:
             user_id=user_id,
             agent_id=agent_id,
             origin_type=origin_type,
+            metadata_key=metadata_key,
+            metadata_contains=metadata_contains,
             context_ref_filter=context_ref_filter,
             exclude_origin_type=exclude_origin_type,
             attention_status=attention_status,
@@ -501,12 +580,14 @@ class ConversationService:
         )
 
     @staticmethod
-    def _agent_lab_lane_conversation_ids(conversation: ConversationData | None) -> list[str]:
+    def _agent_lab_child_conversation_ids(conversation: ConversationData | None) -> list[str]:
         if conversation is None or conversation.origin_type != AGENT_LAB_ORIGIN_TYPE:
             return []
         metadata = conversation.metadata if isinstance(conversation.metadata, Mapping) else {}
-        payload = metadata.get("agent_lab")
+        payload = metadata.get(AGENT_LAB_METADATA_KEY)
         if not isinstance(payload, Mapping):
+            return []
+        if payload.get(AGENT_LAB_RECORD_TYPE_KEY) != AGENT_LAB_SESSION_RECORD_TYPE:
             return []
         raw_lanes = payload.get("lanes")
         if not isinstance(raw_lanes, Sequence) or isinstance(raw_lanes, (str, bytes)):
@@ -531,7 +612,7 @@ class ConversationService:
         db = await get_database()
         conversation = await db.get_conversation(conversation_id)
         result_cache = get_result_cache()
-        for lane_conversation_id in ConversationService._agent_lab_lane_conversation_ids(conversation):
+        for lane_conversation_id in ConversationService._agent_lab_child_conversation_ids(conversation):
             await result_cache.clear_conversation(lane_conversation_id)
             await db.delete_conversation(lane_conversation_id)
         await result_cache.clear_conversation(conversation_id)
@@ -592,29 +673,6 @@ class ConversationService:
         if not managed_source_set:
             return
 
-        db = await get_database()
-        existing_grants = await db.list_conversation_grants(conversation_id)
-        protected_keys: set[tuple[str, str]] = set()
-        existing_managed: dict[tuple[str, str], ConversationGrantData] = {}
-
-        for grant in existing_grants:
-            grant_source = validate_conversation_grant_source(grant.grant_source)
-            grantee_type, grantee_id, access_level = validate_conversation_grant_values(
-                grant.grantee_type,
-                grant.grantee_id,
-                grant.access_level,
-                allow_owner_grant=grant_source == CONVERSATION_OWNER_GRANT_SOURCE and grant.access_level == "owner",
-            )
-            grant_key = (grantee_type, grantee_id)
-            if (
-                grant_source == CONVERSATION_OWNER_GRANT_SOURCE
-                or access_level == "owner"
-                or grant_source not in managed_source_set
-            ):
-                protected_keys.add(grant_key)
-                continue
-            existing_managed[grant_key] = grant
-
         desired: dict[tuple[str, str], ConversationGrantData] = {}
         for grant in ConversationService._build_access_grant_rows(conversation_id, access_grants):
             grant_source = validate_conversation_grant_source(grant.grant_source)
@@ -626,8 +684,6 @@ class ConversationService:
                 grant.access_level,
             )
             grant_key = (grantee_type, grantee_id)
-            if grant_key in protected_keys:
-                continue
             current = desired.get(grant_key)
             if (
                 current
@@ -645,11 +701,12 @@ class ConversationService:
                 }
             )
 
-        for grant_key, existing in existing_managed.items():
-            if grant_key not in desired and existing.id:
-                await db.revoke_conversation_grant(conversation_id, existing.id)
-        for grant in desired.values():
-            await db.upsert_conversation_grant(grant)
+        db = await get_database()
+        await db.reconcile_managed_conversation_grants(
+            conversation_id,
+            list(desired.values()),
+            managed_sources=managed_source_set,
+        )
 
     @staticmethod
     async def sync_context_refs(
@@ -708,17 +765,28 @@ class ConversationService:
         query: str,
         *,
         user_id: str,
-        agent_id: str,
+        agent_id: str | None,
         limit: int = 5,
         min_score: float = 0.0,
         exclude_origin_type: str | None = None,
+        exclude_conversation_id: str | None = None,
+        conversation_id: str | None = None,
+        parent_call_id: str | None = None,
+        started_after: datetime | None = None,
+        started_before: datetime | None = None,
     ) -> list[ConversationRecallMatch]:
-        """FTS-rank past conversations for the recall tool layer.
+        """FTS-rank conversations for the recall tool layer.
 
-        Returns one ``ConversationRecallMatch`` per conversation (best
-        anchor seq + score) ordered by score. The tool reconstructs the ±5
-        message window around ``anchor_seq``.
+        Past recall returns one best anchor per conversation. Exact
+        current-chat recall may return several part anchors from its one
+        conversation so separated matching turns are not discarded.
         """
+        if (agent_id is None) == (conversation_id is None):
+            raise ValueError("search_conversations_for_recall requires exactly one of agent_id or conversation_id")
+        if conversation_id is not None and exclude_conversation_id is not None:
+            raise ValueError("exclude_conversation_id cannot be combined with exact conversation_id scope")
+        if parent_call_id is not None and conversation_id is None:
+            raise ValueError("parent_call_id requires exact conversation_id scope")
         db = await get_database()
         return await db.search_conversations_for_recall(
             query,
@@ -727,6 +795,11 @@ class ConversationService:
             limit=limit,
             min_score=min_score,
             exclude_origin_type=exclude_origin_type,
+            exclude_conversation_id=exclude_conversation_id,
+            conversation_id=conversation_id,
+            parent_call_id=parent_call_id,
+            started_after=started_after,
+            started_before=started_before,
         )
 
     @staticmethod
@@ -751,7 +824,7 @@ class ConversationService:
         conversation_id: str,
         message_id: str | None = None,
         root_call_id: str | None = None,
-        user_id: str | None = None,
+        user_id: str,
         status: str = "running",
         metadata: dict[str, Any] | None = None,
         run_id: str | None = None,
@@ -787,34 +860,76 @@ class ConversationService:
         return await db.get_conversation_run_by_root_call_id(root_call_id)
 
     @staticmethod
-    async def update_run(
+    async def record_run_guardrail_evaluation(
         run_id: str,
-        *,
-        status: str | None = None,
-        error_info: dict[str, Any] | None = None,
-        metadata: dict[str, Any] | None = None,
-    ) -> ConversationRunData | None:
-        """Update a conversation run lifecycle row."""
-        updates: dict[str, Any] = {}
-        if status is not None:
-            ConversationService._validate_run_status(status)
-            updates["status"] = status
-            if status in CONVERSATION_RUN_TERMINAL_STATUSES:
-                updates["completed_at"] = utc_now_naive()
-        if error_info is not None:
-            updates["error_info"] = error_info
-        if metadata is not None:
-            updates["metadata"] = json_object_arg(metadata, "metadata")
-        if not updates:
-            return await ConversationService.get_run(run_id)
+        evaluation_key: str,
+        payload: dict[str, Any],
+    ) -> None:
+        """Atomically persist one guardrail outcome without losing peer audits."""
+        if not evaluation_key or evaluation_key != evaluation_key.strip():
+            raise ValueError("evaluation_key must be a non-empty canonical string")
         db = await get_database()
-        return await db.update_conversation_run(run_id, updates)
+        await db.record_conversation_run_guardrail_evaluation(
+            run_id,
+            evaluation_key,
+            json_object_arg(payload, "payload"),
+        )
 
     @staticmethod
     async def refresh_run_activity(run_id: str) -> ConversationRunData | None:
         """Refresh a run's ``updated_at`` freshness signal."""
         db = await get_database()
-        return await db.update_conversation_run(run_id, {})
+        return await db.refresh_conversation_run_activity(run_id)
+
+    @staticmethod
+    async def finalize_run(
+        run_id: str,
+        *,
+        status: str,
+        error_info: dict[str, Any] | None = None,
+    ) -> ConversationRunData | None:
+        """Persist the first terminal outcome for an open run."""
+        ConversationService._validate_run_status(status)
+        if status not in CONVERSATION_RUN_TERMINAL_STATUSES:
+            raise ValueError(f"Conversation run final status must be terminal: {status!r}")
+        db = await get_database()
+        settled = await db.finalize_conversation_run_if_open(run_id, status=status, error_info=error_info)
+        await _notify_run_terminal(settled)
+        return settled
+
+    @staticmethod
+    async def fail_stale_run(run: ConversationRunData) -> ConversationRunData | None:
+        """Fail only the exact in-flight run revision read by stale detection."""
+        db = await get_database()
+        settled = await db.fail_conversation_run_if_stale(
+            run.id,
+            expected_status=run.status,
+            expected_updated_at=run.updated_at,
+            error_info={
+                "error_type": "StaleConversationRun",
+                "error_message": "Conversation run was marked failed after exceeding the stale-run timeout.",
+                "recovered": True,
+            },
+            metadata={"stale_recovered": True},
+        )
+        await _notify_run_terminal(settled)
+        return settled
+
+    @staticmethod
+    async def update_guardrail_evaluation_if_status(
+        run_id: str,
+        *,
+        expected_status: str | None,
+        evaluation_updates: dict[str, Any],
+    ) -> ConversationRunData | None:
+        """Atomically merge a guardrail transition when its durable status matches."""
+        updates = json_object_arg(evaluation_updates, "evaluation_updates")
+        db = await get_database()
+        return await db.update_conversation_run_guardrail_evaluation_if_status(
+            run_id,
+            expected_status=expected_status,
+            evaluation_updates=updates,
+        )
 
     @staticmethod
     async def list_runs(
@@ -823,12 +938,15 @@ class ConversationService:
         status: str | None = None,
         statuses: Sequence[str] | None = None,
         message_id: str | None = None,
+        message_ids: Sequence[str] | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[ConversationRunData]:
         """List conversation runs, newest first."""
         if status is not None and statuses is not None:
             raise ValueError("Pass either status or statuses, not both")
+        if message_id is not None and message_ids is not None:
+            raise ValueError("Pass either message_id or message_ids, not both")
         if status is not None:
             ConversationService._validate_run_status(status)
         statuses_tuple: tuple[str, ...] | None = None
@@ -838,12 +956,16 @@ class ConversationService:
                 return []
             for candidate in statuses_tuple:
                 ConversationService._validate_run_status(candidate)
+        message_ids_tuple = tuple(message_ids) if message_ids is not None else None
+        if message_ids_tuple == ():
+            return []
         db = await get_database()
         return await db.list_conversation_runs(
             conversation_id,
             status=status,
             statuses=statuses_tuple,
             message_id=message_id,
+            message_ids=message_ids_tuple,
             limit=limit,
             offset=offset,
         )
@@ -859,6 +981,21 @@ class ConversationService:
             ConversationService._validate_run_status(status)
         db = await get_database()
         return await db.count_conversation_runs(conversation_id, status=status)
+
+    @staticmethod
+    async def count_goal_background_turns(
+        conversation_id: str,
+        *,
+        since: datetime,
+        exclude_root_call_id: str,
+    ) -> GoalBackgroundTurnCountsData:
+        """Count prior hidden goal runs for rolling and lifetime budgets."""
+        db = await get_database()
+        return await db.count_goal_background_turns(
+            conversation_id,
+            since=since,
+            exclude_root_call_id=exclude_root_call_id,
+        )
 
     @staticmethod
     async def list_all_runs(
@@ -902,12 +1039,11 @@ class ConversationService:
         state: str = "active",
         source_type: str | None = None,
         source_id: str | None = None,
-        severity: str | None = None,
         value: dict[str, Any] | None = None,
         marker_id: str | None = None,
     ) -> ConversationMarkerData:
         """Create a filterable conversation marker."""
-        ConversationService._validate_marker(kind=kind, state=state, severity=severity, source_type=source_type)
+        ConversationService._validate_marker(kind=kind, state=state, source_type=source_type)
         marker_value = json_object_arg(value, "value")
         now = utc_now_naive()
         db = await get_database()
@@ -920,7 +1056,6 @@ class ConversationService:
                 state=state,
                 source_type=source_type,
                 source_id=source_id,
-                severity=severity,
                 value=marker_value,
                 created_at=now,
                 updated_at=now,
@@ -939,7 +1074,6 @@ class ConversationService:
         *,
         kind: str | None = None,
         state: str | None = None,
-        severity: str | None = None,
         value: dict[str, Any] | None = None,
         resolved_at: datetime | None = None,
         clear_resolved_at: bool = False,
@@ -952,8 +1086,6 @@ class ConversationService:
             updates["kind"] = kind
         if state is not None:
             updates["state"] = state
-        if severity is not None:
-            updates["severity"] = severity
         if value is not None:
             updates["value"] = json_object_arg(value, "value")
         if resolved_at is not None:
@@ -961,17 +1093,15 @@ class ConversationService:
         if clear_resolved_at:
             updates["resolved_at"] = None
 
-        if existing_kind is not None or existing_state is not None or severity is not None:
+        if existing_kind is not None or existing_state is not None:
             current = await ConversationService.get_marker(marker_id)
             if current is None:
                 return None
             existing_kind = existing_kind or current.kind
             existing_state = existing_state or current.state
-            existing_severity = severity if severity is not None else current.severity
             ConversationService._validate_marker(
                 kind=existing_kind,
                 state=existing_state,
-                severity=existing_severity,
             )
 
         if not updates:
@@ -986,12 +1116,19 @@ class ConversationService:
         return await db.resolve_conversation_marker(marker_id)
 
     @staticmethod
-    async def resolve_artifact_review_markers(artifact_type: str) -> int:
-        """Resolve active review markers for artifacts whose type no longer requires review."""
-        if not isinstance(artifact_type, str) or not artifact_type:
-            raise ValueError("artifact_type is required")
+    async def resolve_attention_markers(
+        *,
+        conversation_id: str,
+        user_id: str,
+        marker_ids: Sequence[str],
+    ) -> list[ConversationMarkerData] | None:
+        """Validate and resolve an attention-marker batch atomically."""
         db = await get_database()
-        return await db.resolve_artifact_review_markers(artifact_type)
+        return await db.resolve_conversation_attention_markers(
+            conversation_id=conversation_id,
+            user_id=user_id,
+            marker_ids=marker_ids,
+        )
 
     @staticmethod
     async def project_marker_and_run_status(
@@ -1000,22 +1137,18 @@ class ConversationService:
         conversation_id: str,
         kind: str,
         marker_state: str,
-        run_status: str,
         run_id: str | None = None,
         user_id: str | None = None,
         source_type: str | None = None,
         source_id: str | None = None,
-        severity: str | None = None,
         value: dict[str, Any] | None = None,
     ) -> None:
         """Project an interaction marker and run status in one database write."""
         ConversationService._validate_marker(
             kind=kind,
             state=marker_state,
-            severity=severity,
             source_type=source_type,
         )
-        ConversationService._validate_run_status(run_status)
         now = utc_now_naive()
         db = await get_database()
         if marker_state == "active":
@@ -1031,7 +1164,6 @@ class ConversationService:
                         state,
                         source_type,
                         source_id,
-                        severity,
                         value,
                         created_at,
                         updated_at,
@@ -1045,7 +1177,6 @@ class ConversationService:
                         'active',
                         :source_type,
                         :source_id,
-                        :severity,
                         CAST(:value_json AS jsonb),
                         :now,
                         :now,
@@ -1058,21 +1189,29 @@ class ConversationService:
                         state = 'active',
                         source_type = EXCLUDED.source_type,
                         source_id = EXCLUDED.source_id,
-                        severity = EXCLUDED.severity,
                         value = EXCLUDED.value,
                         updated_at = EXCLUDED.updated_at,
                         resolved_at = NULL
                     WHERE conversation_markers.conversation_id = EXCLUDED.conversation_id
                       AND conversation_markers.kind = EXCLUDED.kind
+                      AND (
+                          conversation_markers.user_id IS DISTINCT FROM EXCLUDED.user_id
+                          OR conversation_markers.state IS DISTINCT FROM 'active'
+                          OR conversation_markers.source_type IS DISTINCT FROM EXCLUDED.source_type
+                          OR conversation_markers.source_id IS DISTINCT FROM EXCLUDED.source_id
+                          OR conversation_markers.value IS DISTINCT FROM EXCLUDED.value
+                          OR conversation_markers.resolved_at IS NOT NULL
+                      )
                     RETURNING id
                 ),
                 run_write AS (
                     UPDATE conversation_runs
-                    SET status = :run_status,
+                    SET status = 'waiting_for_user',
                         updated_at = :now
                     WHERE CAST(:run_id AS text) IS NOT NULL
                       AND id = CAST(:run_id AS text)
                       AND conversation_id = :conversation_id
+                      AND status = 'running'
                     RETURNING id
                 )
                 SELECT
@@ -1087,11 +1226,9 @@ class ConversationService:
                 "kind": kind,
                 "source_type": source_type,
                 "source_id": source_id,
-                "severity": severity,
                 "value_json": json.dumps(marker_value),
                 "now": now,
                 "run_id": run_id,
-                "run_status": run_status,
             }
         elif marker_state == "resolved":
             stmt = text(
@@ -1104,15 +1241,17 @@ class ConversationService:
                     WHERE id = :marker_id
                       AND conversation_id = :conversation_id
                       AND kind = :kind
+                      AND (state <> 'resolved' OR resolved_at IS NULL)
                     RETURNING id
                 ),
                 run_write AS (
                     UPDATE conversation_runs
-                    SET status = :run_status,
+                    SET status = 'running',
                         updated_at = :now
                     WHERE CAST(:run_id AS text) IS NOT NULL
                       AND id = CAST(:run_id AS text)
                       AND conversation_id = :conversation_id
+                      AND status = 'waiting_for_user'
                     RETURNING id
                 )
                 SELECT
@@ -1126,7 +1265,6 @@ class ConversationService:
                 "kind": kind,
                 "now": now,
                 "run_id": run_id,
-                "run_status": run_status,
             }
         else:
             raise ValueError(f"Unsupported conversation marker state: {marker_state}")
@@ -1150,7 +1288,7 @@ class ConversationService:
         user_id: str | None = None,
         kind: str | None = None,
         state: str | None = None,
-        limit: int = 100,
+        limit: int | None = 100,
         offset: int = 0,
     ) -> list[ConversationMarkerData]:
         """List conversation markers."""
@@ -1166,6 +1304,29 @@ class ConversationService:
             state=state,
             limit=limit,
             offset=offset,
+        )
+
+    @staticmethod
+    async def list_markers_for_conversations(
+        conversation_ids: Collection[str],
+        *,
+        user_id: str | None = None,
+        kind: str | None = None,
+        state: str | None = None,
+        limit_per_conversation: int | None = 100,
+    ) -> list[ConversationMarkerData]:
+        """List markers for multiple conversations in one tenant-scoped query."""
+        if kind is not None and kind not in CONVERSATION_MARKER_KINDS:
+            raise ValueError(f"Unsupported conversation marker kind: {kind}")
+        if state is not None and state not in CONVERSATION_MARKER_STATES:
+            raise ValueError(f"Unsupported conversation marker state: {state}")
+        db = await get_database()
+        return await db.list_conversation_markers_for_conversations(
+            list(conversation_ids),
+            user_id=user_id,
+            kind=kind,
+            state=state,
+            limit_per_conversation=limit_per_conversation,
         )
 
     @staticmethod
@@ -1194,7 +1355,6 @@ class ConversationService:
         *,
         kind: str,
         state: str,
-        severity: str | None,
         source_type: str | None = None,
     ) -> None:
         if kind not in CONVERSATION_MARKER_KINDS:
@@ -1203,8 +1363,6 @@ class ConversationService:
             raise ValueError(f"Unsupported conversation marker state: {state}")
         if source_type is not None and source_type not in CONVERSATION_MARKER_SOURCE_TYPES:
             raise ValueError(f"Unsupported conversation marker source_type: {source_type}")
-        if severity is not None and severity not in CONVERSATION_MARKER_SEVERITIES:
-            raise ValueError(f"Unsupported conversation marker severity: {severity}")
 
     # ── conversation_parts read/write methods ──
 
@@ -1394,6 +1552,7 @@ class ConversationService:
         offset: int = 0,
         min_seq: int | None = None,
         part_type: str | None = None,
+        part_types: Collection[str] | None = None,
         root_call_id: str | None = None,
         include_replaced: bool = False,
     ) -> list[ConversationPartData]:
@@ -1402,7 +1561,8 @@ class ConversationService:
         Canonical replay readers should rely on the unbounded default. Callers that
         want pagination must pass an explicit `limit` and `offset`.
         If min_seq is provided, only parts with seq > min_seq are returned.
-        If part_type or root_call_id are provided, only matching rows are returned.
+        If part_type (exact) or part_types (any-of set) or root_call_id are
+        provided, only matching rows are returned.
         If ``include_replaced`` is true, the active-view filter is bypassed —
         cancellation needs to see replaced rows whose underlying execution may
         still be running.
@@ -1415,8 +1575,26 @@ class ConversationService:
             offset=offset,
             min_seq=min_seq,
             part_type=part_type,
+            part_types=part_types,
             root_call_id=root_call_id,
             include_replaced=include_replaced,
+        )
+
+    @staticmethod
+    async def get_conversation_parts_around_seq(
+        conversation_id: str,
+        anchor_seq: int,
+        *,
+        radius: int,
+        parent_call_id: str | None = None,
+    ) -> list[ConversationPartData]:
+        """Load a bounded all-scope or exact-execution window for current recall."""
+        db = await get_database()
+        return await db.get_conversation_parts_around_seq(
+            conversation_id,
+            anchor_seq,
+            radius=radius,
+            parent_call_id=parent_call_id,
         )
 
     @staticmethod
@@ -1495,10 +1673,12 @@ class ConversationService:
         conversation_id: str,
         tool_name: str,
         before_seq: int,
+        *,
+        min_seq: int | None = None,
     ) -> list[ConversationPartData]:
         """Get scoped sub-agent conversation history from previous invocations."""
         db = await get_database()
-        return await db.get_sub_agent_history_parts(conversation_id, tool_name, before_seq)
+        return await db.get_sub_agent_history_parts(conversation_id, tool_name, before_seq, min_seq=min_seq)
 
     @staticmethod
     async def get_pending_injections(
@@ -1509,10 +1689,25 @@ class ConversationService:
         """Get injected user parts scoped to a sub-agent execution.
 
         Returns user parts with extra_metadata.injected = true, excluding any
-        already-processed part IDs passed in exclude_part_ids.
+        part IDs already appended as continuations.
         """
         db = await get_database()
         return await db.get_pending_injections(conversation_id, parent_call_id, exclude_part_ids)
+
+    @staticmethod
+    async def get_root_artifact_action_parts_after_seq(
+        conversation_id: str,
+        after_seq: int,
+        exclude_part_ids: set[str] | None = None,
+    ) -> list[ConversationPartData]:
+        """Root-scope user artifact-action parts after ``after_seq``.
+
+        Delivers per-action ``artifact_action`` system events (records-table row
+        actions, plan actions) to a running root agent mid-turn, excluding
+        already-appended part IDs and ``artifact_summary`` upserts.
+        """
+        db = await get_database()
+        return await db.get_root_artifact_action_parts_after_seq(conversation_id, after_seq, exclude_part_ids)
 
     @staticmethod
     async def mark_parent_reply_consumed_inline(part_id: str) -> None:
@@ -1555,6 +1750,24 @@ class ConversationService:
         return await db.get_tool_response_by_call_id(conversation_id, call_id)
 
     @staticmethod
+    async def get_execution_request_by_call_id(
+        conversation_id: str,
+        call_id: str,
+    ) -> ConversationPartData | None:
+        """Return the execution request part for ``call_id`` scoped to the conversation."""
+        db = await get_database()
+        return await db.get_execution_request_by_call_id(conversation_id, call_id)
+
+    @staticmethod
+    async def get_execution_response_by_call_id(
+        conversation_id: str,
+        call_id: str,
+    ) -> ConversationPartData | None:
+        """Return the execution response part for ``call_id`` scoped to the conversation."""
+        db = await get_database()
+        return await db.get_execution_response_by_call_id(conversation_id, call_id)
+
+    @staticmethod
     async def mark_parts_replaced_from_seq(
         conversation_id: str,
         from_seq: int,
@@ -1583,6 +1796,59 @@ class ConversationService:
                 ConversationService.SCOPED_LAST_RESPONSE_IDS_METADATA_KEY,
                 ConversationService.SCOPED_MEMORY_CHECKPOINTS_METADATA_KEY,
             ),
+        )
+        if replaced_parts:
+            replaced_part_ids = {part_id for part_id, _call_id in replaced_parts}
+            replaced_call_ids = {call_id for _part_id, call_id in replaced_parts if call_id}
+            await ConversationService._supersede_replaced_part_artifacts(
+                conversation_id, replaced_part_ids, replaced_call_ids
+            )
+        return len(replaced_parts)
+
+    @staticmethod
+    async def list_compare_variant_root_call_ids(
+        *,
+        conversation_id: str,
+        root_call_id: str,
+    ) -> list[str]:
+        """Return every root execution in the same compare group, sorted.
+
+        Variants of one turn share a base handle: variant 0 keeps the turn's
+        ``root_call_id`` and the rest are suffixed ``__v1``, ``__v2`` (see
+        ``_compare_variant_root_call_id``). Given any member, this resolves the
+        base and returns the group members that actually exist as active parts,
+        so a caller can never discard a sibling that was never generated.
+        """
+        base_root_call_id = root_call_id.split(COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR, 1)[0]
+        db = await get_database()
+        return await db.list_conversation_root_call_ids_with_prefix(
+            conversation_id=conversation_id,
+            base_root_call_id=base_root_call_id,
+            variant_separator=COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR,
+        )
+
+    @staticmethod
+    async def mark_parts_replaced_by_root_call_ids(
+        conversation_id: str,
+        root_call_ids: Sequence[str],
+    ) -> int:
+        """Discard whole root executions — the compare-variant select path.
+
+        Selecting one variant supersedes its siblings. Unlike regenerate, the
+        discarded parts are interleaved with the kept ones by ``seq``, so this
+        keys on ``root_call_id`` instead of cascading from a seq.
+
+        Artifacts the discarded variants produced are driven to a terminal
+        status, mirroring the regenerate cleanup, so a rejected variant never
+        leaves live ``complete``/actionable artifact rows behind. Returns the
+        count of parts replaced.
+        """
+        if not root_call_ids:
+            return 0
+        db = await get_database()
+        replaced_parts = await db.mark_conversation_parts_replaced_by_root_call_ids(
+            conversation_id,
+            root_call_ids,
         )
         if replaced_parts:
             replaced_part_ids = {part_id for part_id, _call_id in replaced_parts}

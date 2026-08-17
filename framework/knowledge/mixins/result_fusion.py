@@ -1,26 +1,23 @@
-"""
-Reciprocal Rank Fusion (RRF) for combining semantic and keyword search results.
-Verified: rank-bm25 v0.2.2
-"""
+"""Reciprocal Rank Fusion (RRF) for combining semantic and lexical results."""
 
 from collections import defaultdict
 import hashlib
-import logging
 from typing import Any
 
 import numpy as np
 
 from framework.knowledge.base import Document
 from framework.knowledge.search_config import get_fusion_config
+from framework.logging.enhanced_logger import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger()
 
 
 async def apply_maximal_marginal_relevance(
     results: list[tuple[Document, float]],
     query_embedding: list[float],
     lambda_param: float = 0.5,
-    top_k: int = None,
+    top_k: int | None = None,
     embedder=None,
 ) -> list[tuple[Document, float]]:
     """
@@ -132,11 +129,9 @@ async def apply_maximal_marginal_relevance(
 class ReciprocalRankFusion:
     """RRF: RRF_score = sum(1 / (k + rank_i))"""
 
-    def __init__(self, k: int = None, semantic_weight: float = None, keyword_weight: float = None):
+    def __init__(self, k: int | None = None):
         fusion_config = get_fusion_config("reciprocal_rank_fusion")
         self.k = k if k is not None else fusion_config.k_parameter
-        self.semantic_weight = semantic_weight if semantic_weight is not None else fusion_config.semantic_weight
-        self.keyword_weight = keyword_weight if keyword_weight is not None else fusion_config.keyword_weight
 
     def fuse(
         self, semantic_results: list[tuple[Document, float]], keyword_results: list[tuple[Document, float]], **kwargs
@@ -157,41 +152,54 @@ class ReciprocalRankFusion:
         else:
             local_k = self.k or 60
 
+        # ``alpha`` is the single semantic/keyword balance control
+        # (0=keyword, 1=semantic). ``None`` means unweighted RRF.
         alpha = kwargs.get("alpha")
-        if alpha is not None:
-            try:
-                alpha = float(alpha)
-                semantic_w, keyword_w = (
-                    (alpha, 1.0 - alpha) if 0.0 <= alpha <= 1.0 else (self.semantic_weight, self.keyword_weight)
-                )
-            except (ValueError, TypeError):
-                semantic_w = self.semantic_weight
-                keyword_w = self.keyword_weight
+        if alpha is None:
+            semantic_w = keyword_w = 1.0
         else:
-            semantic_w = self.semantic_weight
-            keyword_w = self.keyword_weight
+            alpha = float(alpha)
+            if not 0.0 <= alpha <= 1.0:
+                raise ValueError(f"alpha must be between 0.0 and 1.0, got {alpha}")
+            semantic_w, keyword_w = alpha, 1.0 - alpha
 
         # Collect per-source scores for metadata
         semantic_scores: dict[str, dict[str, Any]] = {}
         keyword_scores: dict[str, dict[str, Any]] = {}
+        seen_semantic: set[str] = set()
+        seen_keyword: set[str] = set()
 
-        for rank, (doc, _score) in enumerate(semantic_results, 1):
-            doc_id = self._get_doc_id(doc)
-            if doc_id not in doc_map:
-                doc_map[doc_id] = doc
-            semantic_scores[doc_id] = {k: v for k, v in doc.metadata.items() if "semantic" in k.lower()}
-            rrf_scores[doc_id] += semantic_w * (1.0 / (local_k + rank))
-            source_info[doc_id].append("semantic")
+        if semantic_w > 0.0:
+            semantic_rank = 0
+            for doc, _score in semantic_results:
+                doc_id = self._get_doc_id(doc)
+                if doc_id in seen_semantic:
+                    continue
+                seen_semantic.add(doc_id)
+                semantic_rank += 1
+                if doc_id not in doc_map:
+                    doc_map[doc_id] = doc
+                semantic_scores[doc_id] = {k: v for k, v in doc.metadata.items() if "semantic" in k.lower()}
+                rrf_scores[doc_id] += semantic_w * (1.0 / (local_k + semantic_rank))
+                source_info[doc_id].append("semantic")
 
-        for rank, (doc, _score) in enumerate(keyword_results, 1):
-            doc_id = self._get_doc_id(doc)
-            if doc_id not in doc_map:
-                doc_map[doc_id] = doc
-            keyword_scores[doc_id] = {
-                k: v for k, v in doc.metadata.items() if "bm25" in k.lower() or "keyword" in k.lower()
-            }
-            rrf_scores[doc_id] += keyword_w * (1.0 / (local_k + rank))
-            source_info[doc_id].append("keyword")
+        if keyword_w > 0.0:
+            keyword_rank = 0
+            for doc, _score in keyword_results:
+                doc_id = self._get_doc_id(doc)
+                if doc_id in seen_keyword:
+                    continue
+                seen_keyword.add(doc_id)
+                keyword_rank += 1
+                if doc_id not in doc_map:
+                    doc_map[doc_id] = doc
+                keyword_scores[doc_id] = {
+                    k: v
+                    for k, v in doc.metadata.items()
+                    if "fts_rank" in k.lower() or "lexical_rank" in k.lower() or "keyword" in k.lower()
+                }
+                rrf_scores[doc_id] += keyword_w * (1.0 / (local_k + keyword_rank))
+                source_info[doc_id].append("keyword")
 
         fused_results = []
         for doc_id, rrf_score in rrf_scores.items():
@@ -214,12 +222,12 @@ class ReciprocalRankFusion:
         return fused_results
 
     def _get_doc_id(self, doc: Document) -> str:
-        return doc.id if hasattr(doc, "id") else doc.metadata.get("id", str(hash(doc.content)))
+        return _chunk_dedup_key(doc)
 
 
-def _cross_kb_dedup_key(doc: Document) -> str:
+def _chunk_dedup_key(doc: Document) -> str:
     """
-    Stable chunk identity for cross-KB dedup.
+    Stable chunk identity for within-KB and cross-KB dedup.
 
     The same chunk ingested into multiple KBs must collapse to one entry.
     ``document_id`` + ``chunk_index`` is the canonical chunk identity (set at
@@ -232,13 +240,14 @@ def _cross_kb_dedup_key(doc: Document) -> str:
     chunk_index = metadata.get("chunk_index")
     if chunk_index is None:
         chunk_index = metadata.get("chunk_number")
-    if document_id is not None and chunk_index is not None:
+    if document_id not in (None, "") and chunk_index is not None:
         return f"docid::{document_id}::{chunk_index}"
     return f"content::{hashlib.sha256((doc.content or '').encode('utf-8')).hexdigest()}"
 
 
 def fuse_cross_kb_results(
     per_kb_results: list[tuple[str, list[Document]]],
+    k: int | None = None,
 ) -> list[Document]:
     """
     Fuse results from multiple knowledge bases by per-KB rank (RRF).
@@ -246,48 +255,57 @@ def fuse_cross_kb_results(
     There is no commensurate way to compare raw relevance scores across
     heterogeneous KBs: cosine ``semantic_score`` and ``ts_rank_cd``
     ``ts_rank_score`` live on different scales, and re-sorting on them also
-    discards each KB's upstream MMR + reranker ordering. Instead, each KB's
-    list arrives already in its final intended order (post-rerank, post-MMR
-    — see ``KnowledgeBase.search``) and is fused with Reciprocal Rank Fusion::
+    discards each KB's upstream ordering. Instead, each KB's list arrives in
+    its final intended order (post-rerank and, for semantic-only searches,
+    post-MMR — see ``KnowledgeBase.search``) and is fused with Reciprocal Rank Fusion::
 
         score = Σ_kb 1 / (k + rank_in_that_kb)
 
     ``k`` is the same RRF constant used for within-KB fusion
     (``ReciprocalRankFusion().k``) — one source of truth.
 
-    Chunks are deduplicated by stable identity (see ``_cross_kb_dedup_key``);
+    Chunks are deduplicated by stable identity (see ``_chunk_dedup_key``);
     the best-RRF-positioned instance is kept and KB provenance is unioned into
     ``fusion_sources``. A single KB through this path is an order-preserving
     no-op (one rank list → RRF is strictly monotonic in rank).
 
     Args:
         per_kb_results: List of (kb_name, documents) tuples, each list already
-            in that KB's final post-MMR/post-rerank order.
+            in that KB's final order.
 
     Returns:
         Rank-fused list of Documents with ``rrf_score`` and unioned
         ``fusion_sources`` in metadata.
     """
-    k = ReciprocalRankFusion().k
+    rrf = ReciprocalRankFusion(k=k)
+    k = rrf.k
 
     rrf_scores: dict[str, float] = defaultdict(float)
     chosen_doc: dict[str, Document] = {}
     chosen_rank: dict[str, int] = {}
+    chosen_kb: dict[str, str] = {}
     source_kbs: dict[str, list[str]] = defaultdict(list)
 
     for kb_name, docs in per_kb_results:
-        for rank, doc in enumerate(docs, 1):
-            key = _cross_kb_dedup_key(doc)
-            rrf_scores[key] += 1.0 / (k + rank)
+        seen_in_kb: set[str] = set()
+        kb_rank = 0
+        for doc in docs:
+            key = _chunk_dedup_key(doc)
+            if key in seen_in_kb:
+                continue
+            seen_in_kb.add(key)
+            kb_rank += 1
+            rrf_scores[key] += 1.0 / (k + kb_rank)
             if kb_name not in source_kbs[key]:
                 source_kbs[key].append(kb_name)
             # Keep the instance with the strongest single-KB rank (smallest
             # rank). RRF score is the sum across KBs; the kept Document is
             # the best-positioned occurrence so its content/metadata is the
             # one most relevant to the query.
-            if key not in chosen_doc or rank < chosen_rank[key]:
+            if key not in chosen_doc or kb_rank < chosen_rank[key]:
                 chosen_doc[key] = doc
-                chosen_rank[key] = rank
+                chosen_rank[key] = kb_rank
+                chosen_kb[key] = kb_name
 
     fused: list[Document] = []
     for key, score in rrf_scores.items():
@@ -298,12 +316,12 @@ def fuse_cross_kb_results(
             "score": score,
             "rrf_score": score,
             "fusion_sources": sources,
-            "kb_name": sources[0],
+            "kb_name": chosen_kb[key],
         }
         fused.append(doc)
 
     # Deterministic tie-break: RRF score desc, then stable dedup key asc.
-    fused.sort(key=lambda d: (-float(d.metadata.get("rrf_score", 0.0)), _cross_kb_dedup_key(d)))
+    fused.sort(key=lambda d: (-float(d.metadata.get("rrf_score", 0.0)), _chunk_dedup_key(d)))
     return fused
 
 
@@ -331,11 +349,17 @@ def fuse_multi_query_results(
             query_results,
             key=lambda x: (-float(x[1] or 0.0), str(getattr(x[0], "id", ""))),
         )
-        for rank, (doc, _score) in enumerate(sorted_results, 1):
+        seen_in_query: set[str] = set()
+        query_rank = 0
+        for doc, _score in sorted_results:
             doc_id = rrf._get_doc_id(doc)
+            if doc_id in seen_in_query:
+                continue
+            seen_in_query.add(doc_id)
+            query_rank += 1
             if doc_id not in doc_map:
                 doc_map[doc_id] = doc
-            rrf_scores[doc_id] += 1.0 / (rrf.k + rank)
+            rrf_scores[doc_id] += 1.0 / (rrf.k + query_rank)
 
     fused_results = [(doc_map[doc_id], score) for doc_id, score in rrf_scores.items()]
     fused_results.sort(key=lambda x: (-float(x[1] or 0.0), str(getattr(x[0], "id", ""))))

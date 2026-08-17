@@ -20,7 +20,13 @@ from framework.cancellation import OperationCancelled
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.enums import MessageRole
 from framework.models.executable import Event, EventType, ExecutionContext
+from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
 from framework.tools.tool import Tool
+
+
+def _assert_user_stopped_result(result: dict) -> None:
+    assert result["cancelled"] is True
+    assert result["terminal_outcome"] == TERMINAL_OUTCOME_USER_STOPPED
 
 
 @pytest.mark.asyncio
@@ -42,7 +48,7 @@ async def test_turn_loop_does_not_force_final_response_after_tool_cancellation(m
         injection_invariants=RuntimeContextInvariants(),
         max_turns=1,
         max_reflection_attempts=0,
-        effective_capabilities={"planning": False, "reflection": False},
+        effective_reflection=False,
         original_user_content="cancel during tool",
         reflection_history=[],
         turn_state=TurnState(),
@@ -75,7 +81,6 @@ class _ToolCallingAgent(Agent):
     def __init__(self):
         super().__init__(
             name="CancellationToolAgent",
-            enable_planning=False,
             enable_reflection=False,
             max_turns=4,
         )
@@ -110,7 +115,6 @@ class _FollowUpAgent(Agent):
     def __init__(self):
         super().__init__(
             name="CancellationFollowUpAgent",
-            enable_planning=False,
             enable_reflection=False,
             max_turns=1,
         )
@@ -127,8 +131,9 @@ class _FollowUpAgent(Agent):
         assert {tool_call["id"] for tool_call in assistant_tool_turns[0]["tool_calls"]} == {"tool_call_hang"}
         assert len(tool_messages) == 1
         assert tool_messages[0]["tool_call_id"] == "tool_call_hang"
-        assert json.loads(tool_messages[0]["content"])["error_type"] == "OperationCancelled"
-        assert messages[-1] == {"role": MessageRole.USER, "content": "what next?"}
+        _assert_user_stopped_result(json.loads(tool_messages[0]["content"]))
+        user_messages = [message for message in messages if message.get("role") == MessageRole.USER]
+        assert user_messages[-1] == {"role": MessageRole.USER, "content": "what next?"}
 
         yield (
             Event.delta(
@@ -202,12 +207,15 @@ async def test_root_agent_run_stops_promptly_during_silent_blocking_tool():
     assert cancelled.is_set()
     assert agent.chat_calls == 1
     assert any(
-        event.type == EventType.ERROR and event.content["error_type"] == "OperationCancelled" for event in events
+        event.type == EventType.END
+        and isinstance(event.content.get("result"), dict)
+        and event.content["result"].get("terminal_outcome") == TERMINAL_OUTCOME_USER_STOPPED
+        for event in events
     )
     tool_messages = [message for message in conversation_history if message.get("role") == MessageRole.TOOL]
     assert len(tool_messages) == 1
     assert tool_messages[0]["tool_call_id"] == "tool_call_hang"
-    assert json.loads(tool_messages[0]["content"])["error_type"] == "OperationCancelled"
+    _assert_user_stopped_result(json.loads(tool_messages[0]["content"]))
 
     follow_up_agent = _FollowUpAgent()
     follow_up_agent.memory_manager.manage_conversation_history = AsyncMock(
@@ -282,12 +290,15 @@ async def test_root_agent_run_stops_promptly_during_sync_blocking_tool():
     assert time.monotonic() - began_cancel < 0.5
     assert agent.chat_calls == 1
     assert any(
-        event.type == EventType.ERROR and event.content["error_type"] == "OperationCancelled" for event in events
+        event.type == EventType.END
+        and isinstance(event.content.get("result"), dict)
+        and event.content["result"].get("terminal_outcome") == TERMINAL_OUTCOME_USER_STOPPED
+        for event in events
     )
     tool_messages = [message for message in conversation_history if message.get("role") == MessageRole.TOOL]
     assert len(tool_messages) == 1
     assert tool_messages[0]["tool_call_id"] == "tool_call_hang"
-    assert json.loads(tool_messages[0]["content"])["error_type"] == "OperationCancelled"
+    _assert_user_stopped_result(json.loads(tool_messages[0]["content"]))
 
 
 class _RaisingExecutor:
@@ -312,7 +323,7 @@ async def test_pre_tool_persistence_recorded_when_tool_raises(monkeypatch):
     tool execution but must still be awaited (and recorded) on every exit path
     — including a tool turn that ends in a tool ERROR.
     """
-    agent = Agent(name="DeferPersistAgent", enable_planning=False, enable_reflection=False)
+    agent = Agent(name="DeferPersistAgent", enable_reflection=False)
     context = ExecutionContext(
         call_id="agent_root_defer",
         root_call_id="agent_root_defer",
@@ -328,7 +339,7 @@ async def test_pre_tool_persistence_recorded_when_tool_raises(monkeypatch):
         injection_invariants=RuntimeContextInvariants(),
         max_turns=4,
         max_reflection_attempts=0,
-        effective_capabilities={"planning": False, "reflection": False},
+        effective_reflection=False,
         original_user_content="run a tool",
         reflection_history=[],
         turn_state=TurnState(),
@@ -404,7 +415,7 @@ async def test_cancelled_dispatch_forwards_sub_agent_terminal_end(monkeypatch):
     cancel the dispatch filter must forward it (so the client spinner clears)
     while still dropping unrelated nested chatter.
     """
-    agent = Agent(name="CancelForwardAgent", enable_planning=False, enable_reflection=False)
+    agent = Agent(name="CancelForwardAgent", enable_reflection=False)
     token = asyncio.Event()
     token.set()
     context = ExecutionContext(
@@ -422,7 +433,7 @@ async def test_cancelled_dispatch_forwards_sub_agent_terminal_end(monkeypatch):
         injection_invariants=RuntimeContextInvariants(),
         max_turns=4,
         max_reflection_attempts=0,
-        effective_capabilities={"planning": False, "reflection": False},
+        effective_reflection=False,
         original_user_content="delegate then cancel",
         reflection_history=[],
         turn_state=TurnState(),

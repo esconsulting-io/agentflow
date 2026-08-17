@@ -36,7 +36,8 @@ from framework.cancellation import (
     register_call,
 )
 from framework.models.enums import MessageRole
-from framework.models.executable import Event, ExecutionContext
+from framework.models.executable import Event, EventType, ExecutionContext
+from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
 from framework.tools.tool import Tool
 from framework.utils.kwargs_utils import build_call_id
 
@@ -45,6 +46,11 @@ pytestmark = [
     pytest.mark.sub_agents,
     pytest.mark.streaming,
 ]
+
+
+def _assert_user_stopped_result(result: dict) -> None:
+    assert result["cancelled"] is True
+    assert result["terminal_outcome"] == TERMINAL_OUTCOME_USER_STOPPED
 
 
 class _PollingSubAgent(SubAgent):
@@ -89,7 +95,6 @@ class _SyncToolCallingSubAgent(SubAgent):
         super().__init__(
             name="SyncToolCallingSub",
             description="calls a sync blocking tool",
-            enable_planning=False,
             enable_reflection=False,
             max_turns=4,
         )
@@ -135,7 +140,7 @@ async def test_execute_as_tool_forwards_cancellation_to_sub_agent_loop():
     loop would otherwise run to completion.
 
     ``Executable.run`` catches the OperationCancelled inside the sub-agent and
-    converts it to an ERROR event on the stream, so the outer consumer sees a
+    converts it to a cancelled END event on the stream, so the outer consumer sees a
     clean termination rather than a re-raised exception. The contract we verify
     is that the *sub-agent's own loop* observed the cancel — that's the signal
     that no further LLM calls or tool dispatches will be issued for this call.
@@ -207,9 +212,13 @@ async def test_execute_as_tool_without_token_isolates_sub_agent():
 
 
 @pytest.mark.asyncio
-async def test_execute_as_tool_cancels_sync_tool_called_by_sub_agent_without_waiting():
+async def test_execute_as_tool_cancels_sync_tool_called_by_sub_agent_without_waiting(monkeypatch):
     started = threading.Event()
     release = threading.Event()
+    monkeypatch.setattr(
+        "framework.agents._prompt_mixin.load_db_prompt_blocks",
+        AsyncMock(return_value=[]),
+    )
 
     def blocking_lookup(query: str, cancellation_token: asyncio.Event | None = None):  # noqa: ARG001
         started.set()
@@ -258,9 +267,13 @@ async def test_execute_as_tool_cancels_sync_tool_called_by_sub_agent_without_wai
     assert time.monotonic() - started_cancel < 0.5
     assert sub.chat_calls == 1
     assert any(
-        event.content.get("error_type") == "OperationCancelled" for event in events if isinstance(event.content, dict)
+        event.type == EventType.END
+        and isinstance(event.content.get("result"), dict)
+        and event.content["result"].get("terminal_outcome") == TERMINAL_OUTCOME_USER_STOPPED
+        for event in events
+        if isinstance(event.content, dict)
     )
     tool_messages = [message for message in conversation_history if message.get("role") == MessageRole.TOOL]
     assert len(tool_messages) == 1
     assert tool_messages[0]["tool_call_id"] == "sub_sync_tool_call"
-    assert json.loads(tool_messages[0]["content"])["error_type"] == "OperationCancelled"
+    _assert_user_stopped_result(json.loads(tool_messages[0]["content"]))

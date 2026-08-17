@@ -1,0 +1,350 @@
+"""Typed, framework-injected context for code-defined tools."""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import contextmanager
+import copy
+from dataclasses import dataclass, field
+from types import MappingProxyType
+from typing import Any, Iterator, Mapping
+
+from framework.context.tool_context import (
+    current_agent_id,
+    current_conversation_id,
+    current_interactive_client,
+    current_request_cache,
+    get_agent_id,
+    get_auth_principal,
+    get_tenant_id,
+    get_user_id,
+    resolve_interactive_client,
+)
+from framework.evals.context import fixture_scope
+from framework.execution.runtime_context import RuntimeContext
+from framework.goals.outbound_actions import GoalAutonomy
+
+
+@dataclass(frozen=True, slots=True)
+class ToolExecutionContext:
+    """Stable call coordinates for one tool invocation."""
+
+    call_id: str
+    parent_call_id: str | None = None
+    root_call_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ToolConversationContext:
+    """Conversation coordinates and the visible history at dispatch time."""
+
+    conversation_id: str | None = None
+    message_id: str | None = None
+    history: tuple[Mapping[str, Any], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ToolPrincipalContext:
+    """Authenticated tenant, user, and executing-agent identity."""
+
+    agent_id: str | None = None
+    tenant_id: str | None = None
+    user_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ToolResourceScopes:
+    """Already-resolved resource allowlists for the current run."""
+
+    knowledge_bases: tuple[str, ...] | None = None
+    skills: tuple[str, ...] | None = None
+    artifacts: tuple[str, ...] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ToolClientContext:
+    """Request capabilities that may affect safe tool behavior."""
+
+    interactive: bool = True
+    automated: bool = False
+    origin_type: str | None = None
+    goal_mode_active: bool = False
+    goal_unattended: bool = False
+    goal_autonomy: GoalAutonomy | None = None
+    browser_location: Mapping[str, Any] | None = None
+    tool_approval_policies: str | Mapping[str, tuple[str, ...]] | None = None
+    mcp_use_user_credential: bool = False
+    eval_fixture_set: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ToolRuntimeContext:
+    """The only hidden dependency-injection contract exposed to tool functions."""
+
+    execution: ToolExecutionContext
+    conversation: ToolConversationContext = field(default_factory=ToolConversationContext)
+    identity: ToolPrincipalContext = field(default_factory=ToolPrincipalContext)
+    resources: ToolResourceScopes = field(default_factory=ToolResourceScopes)
+    client: ToolClientContext = field(default_factory=ToolClientContext)
+    cancellation_token: asyncio.Event | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class ToolRuntimeSnapshot:
+    """Serializable, non-secret runtime state for queued tool execution."""
+
+    resources: ToolResourceScopes = field(default_factory=ToolResourceScopes)
+    client: ToolClientContext = field(default_factory=ToolClientContext)
+
+    @classmethod
+    def from_request_context(
+        cls,
+        request: RuntimeContext | None,
+        *,
+        mcp_use_user_credential: bool = False,
+    ) -> ToolRuntimeSnapshot:
+        resources, client = _project_request_context(
+            request,
+            mcp_use_user_credential=mcp_use_user_credential,
+        )
+        return cls(resources=resources, client=client)
+
+    @classmethod
+    def from_payload(cls, payload: Mapping[str, Any] | None) -> ToolRuntimeSnapshot:
+        if payload is None:
+            raise ValueError("tool_runtime is required")
+        if not isinstance(payload, Mapping):
+            raise ValueError("tool_runtime must be an object when provided")
+        non_string_keys = [key for key in payload if not isinstance(key, str)]
+        if non_string_keys:
+            raise ValueError("tool_runtime field names must be strings")
+        unknown = sorted(set(payload) - _TOOL_RUNTIME_SNAPSHOT_FIELDS)
+        if unknown:
+            raise ValueError(f"Unexpected tool_runtime fields: {', '.join(unknown)}")
+        raw_payload = dict(payload)
+        mcp_use_user_credential = raw_payload.pop("mcp_use_user_credential", False)
+        return cls.from_request_context(
+            RuntimeContext.from_payload(raw_payload),
+            mcp_use_user_credential=mcp_use_user_credential,
+        )
+
+    def to_payload(self) -> dict[str, Any]:
+        payload = self.to_request_context().to_payload()
+        if self.client.mcp_use_user_credential:
+            payload["mcp_use_user_credential"] = True
+        return payload
+
+    def to_request_context(self) -> RuntimeContext:
+        policies = self.client.tool_approval_policies
+        return RuntimeContext(
+            knowledge_bases=(
+                list(self.resources.knowledge_bases) if self.resources.knowledge_bases is not None else None
+            ),
+            skills=list(self.resources.skills) if self.resources.skills is not None else None,
+            artifacts=list(self.resources.artifacts) if self.resources.artifacts is not None else None,
+            interactive_client=self.client.interactive,
+            automated=self.client.automated,
+            origin_type=self.client.origin_type,
+            eval_fixture_set=self.client.eval_fixture_set,
+            goal_mode_active=self.client.goal_mode_active,
+            goal_unattended=self.client.goal_unattended,
+            goal_autonomy=self.client.goal_autonomy,
+            browser_location=(
+                copy.deepcopy(dict(self.client.browser_location)) if self.client.browser_location is not None else None
+            ),
+            tool_approval_policies=(
+                {key: list(values) for key, values in policies.items()} if isinstance(policies, Mapping) else policies
+            ),
+        )
+
+
+_TOOL_RUNTIME_SNAPSHOT_FIELDS = frozenset(
+    {
+        "knowledge_bases",
+        "skills",
+        "artifacts",
+        "interactive_client",
+        "automated",
+        "origin_type",
+        "eval_fixture_set",
+        "goal_mode_active",
+        "goal_unattended",
+        "goal_autonomy",
+        "browser_location",
+        "tool_approval_policies",
+        "mcp_use_user_credential",
+    }
+)
+
+
+def _optional_exact_id(value: str | None, field_name: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value or value.strip() != value:
+        raise ValueError(f"tool runtime {field_name} must be a non-empty exact string when provided")
+    return value
+
+
+def _exact_id(value: str, field_name: str) -> str:
+    validated = _optional_exact_id(value, field_name)
+    if validated is None:
+        raise ValueError(f"tool runtime {field_name} is required")
+    return validated
+
+
+def is_tool_runtime_annotation(annotation: Any) -> bool:
+    return annotation is ToolRuntimeContext
+
+
+def _project_request_context(
+    request_context: RuntimeContext | None,
+    *,
+    mcp_use_user_credential: bool = False,
+) -> tuple[ToolResourceScopes, ToolClientContext]:
+    if type(mcp_use_user_credential) is not bool:
+        raise ValueError("tool runtime mcp_use_user_credential must be a boolean")
+    request = request_context.copy() if request_context is not None else RuntimeContext()
+    browser_location = (
+        MappingProxyType(copy.deepcopy(request.browser_location)) if request.browser_location is not None else None
+    )
+    approval_policies: str | Mapping[str, tuple[str, ...]] | None
+    if isinstance(request.tool_approval_policies, dict):
+        approval_policies = MappingProxyType(
+            {key: tuple(values) for key, values in request.tool_approval_policies.items()}
+        )
+    else:
+        approval_policies = request.tool_approval_policies
+    principal = get_auth_principal()
+    principal_type = None
+    if principal is not None:
+        principal_type = "internal_proxy" if principal.token_use == "internal_proxy" else principal.principal_type
+    return (
+        ToolResourceScopes(
+            knowledge_bases=tuple(request.knowledge_bases) if request.knowledge_bases is not None else None,
+            skills=tuple(request.skills) if request.skills is not None else None,
+            artifacts=tuple(request.artifacts) if request.artifacts is not None else None,
+        ),
+        ToolClientContext(
+            interactive=resolve_interactive_client(
+                principal_type=principal_type,
+                automated=request.automated,
+                origin_type=request.origin_type,
+                requested_interactive=request.interactive_client,
+            ),
+            automated=request.automated,
+            origin_type=request.origin_type,
+            eval_fixture_set=request.eval_fixture_set,
+            goal_mode_active=request.goal_mode_active,
+            goal_unattended=request.goal_unattended,
+            goal_autonomy=request.goal_autonomy,
+            browser_location=browser_location,
+            tool_approval_policies=approval_policies,
+            mcp_use_user_credential=mcp_use_user_credential,
+        ),
+    )
+
+
+def build_tool_runtime_context(
+    *,
+    call_id: str,
+    parent_call_id: str | None = None,
+    root_call_id: str | None = None,
+    conversation_id: str | None = None,
+    message_id: str | None = None,
+    conversation_history: list[dict[str, Any]] | None = None,
+    agent_id: str | None = None,
+    tenant_id: str | None = None,
+    user_id: str | None = None,
+    cancellation_token: asyncio.Event | None = None,
+    request_context: RuntimeContext | None = None,
+    mcp_use_user_credential: bool = False,
+) -> ToolRuntimeContext:
+    """Project agent/request state into the strict tool-facing contract."""
+
+    call_id = _exact_id(call_id, "call_id")
+    parent_call_id = _optional_exact_id(parent_call_id, "parent_call_id")
+    root_call_id = _optional_exact_id(root_call_id, "root_call_id")
+    conversation_id = _optional_exact_id(conversation_id, "conversation_id")
+    message_id = _optional_exact_id(message_id, "message_id")
+    agent_id = _optional_exact_id(agent_id, "agent_id")
+    tenant_id = _optional_exact_id(tenant_id, "tenant_id")
+    user_id = _optional_exact_id(user_id, "user_id")
+    resources, client = _project_request_context(
+        request_context,
+        mcp_use_user_credential=mcp_use_user_credential,
+    )
+    return ToolRuntimeContext(
+        execution=ToolExecutionContext(
+            call_id=call_id,
+            parent_call_id=parent_call_id,
+            root_call_id=root_call_id,
+        ),
+        conversation=ToolConversationContext(
+            conversation_id=conversation_id,
+            message_id=message_id,
+            history=tuple(MappingProxyType(item) for item in (conversation_history or [])),
+        ),
+        identity=ToolPrincipalContext(
+            agent_id=agent_id if agent_id is not None else get_agent_id(),
+            tenant_id=tenant_id if tenant_id is not None else get_tenant_id(),
+            user_id=user_id if user_id is not None else get_user_id(),
+        ),
+        resources=resources,
+        client=client,
+        cancellation_token=cancellation_token,
+    )
+
+
+@contextmanager
+def tool_runtime_scope(runtime: ToolRuntimeContext) -> Iterator[None]:
+    """Bind and reliably restore the ContextVars used by lower-level services."""
+
+    original_request_cache = current_request_cache.get()
+    request_cache = original_request_cache if original_request_cache is not None else {}
+    scoped_keys = frozenset({"scoped_knowledge_bases", "scoped_skills", "scoped_artifacts", "tool_approval_policies"})
+    original_scoped_values = {key: (key in request_cache, request_cache.get(key)) for key in scoped_keys}
+    for key in scoped_keys:
+        request_cache.pop(key, None)
+    if runtime.resources.knowledge_bases is not None:
+        request_cache["scoped_knowledge_bases"] = list(runtime.resources.knowledge_bases)
+    if runtime.resources.skills is not None:
+        request_cache["scoped_skills"] = list(runtime.resources.skills)
+    if runtime.resources.artifacts is not None:
+        request_cache["scoped_artifacts"] = list(runtime.resources.artifacts)
+    policies = runtime.client.tool_approval_policies
+    if policies is not None:
+        request_cache["tool_approval_policies"] = (
+            {key: list(values) for key, values in policies.items()} if isinstance(policies, Mapping) else policies
+        )
+
+    cache_token = current_request_cache.set(request_cache)
+    interactive_token = current_interactive_client.set(runtime.client.interactive)
+    agent_token = current_agent_id.set(runtime.identity.agent_id)
+    conversation_token = current_conversation_id.set(runtime.conversation.conversation_id)
+    try:
+        with fixture_scope(runtime.client.eval_fixture_set):
+            yield
+    finally:
+        for key, (was_present, value) in original_scoped_values.items():
+            if was_present:
+                request_cache[key] = value
+            else:
+                request_cache.pop(key, None)
+        current_conversation_id.reset(conversation_token)
+        current_agent_id.reset(agent_token)
+        current_interactive_client.reset(interactive_token)
+        current_request_cache.reset(cache_token)
+
+
+__all__ = [
+    "ToolClientContext",
+    "ToolConversationContext",
+    "ToolExecutionContext",
+    "ToolPrincipalContext",
+    "ToolResourceScopes",
+    "ToolRuntimeContext",
+    "ToolRuntimeSnapshot",
+    "build_tool_runtime_context",
+    "is_tool_runtime_annotation",
+    "tool_runtime_scope",
+]

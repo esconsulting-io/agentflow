@@ -298,7 +298,7 @@ class TestMarkdownToDocx:
         result = await markdown_to_docx("")
         assert isinstance(result, bytes)
         doc = _load_docx(result)
-        assert len(doc.paragraphs) >= 0  # valid empty doc
+        assert (len(doc.paragraphs), len(doc.tables), _embedded_image_count(doc)) == (0, 0, 0)
 
     async def test_complex_document(self, stub_attachment_fetch):
         stub_attachment_fetch["chart-q2"] = _PNG_BYTES

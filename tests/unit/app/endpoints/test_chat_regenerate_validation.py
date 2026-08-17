@@ -18,32 +18,38 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 from fastapi.testclient import TestClient
 import pytest
 
 from app.asgi import app
 from app.endpoints import chat_preparation as prep_mod, execution as execution_module
-from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
 from framework.database.base import ConversationData, ConversationPartData
 from framework.execution.runtime_context import RuntimeContext
+from framework.guardrails.execution import GuardrailExecutionPlan
+from framework.models.enums import ExecutionType
+from framework.models.memory_policy import MemoryPolicy
 from framework.services.conversation_service import ConversationService
 from framework.utils import request_dedup as request_dedup_module
 from framework.utils.datetime_utils import utc_now_naive
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.settings import user_settings_fixture
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 _TENANT = "test-tenant"
-_USER_ID = "auth0|regenerate-tester"
-_AGENT_ID = "test-agent"
+_USER_ID = canonical_test_user_id("auth0|regenerate-tester")
+_AGENT_ID = "agent-db-id"
 _CONVERSATION_ID = "conv-regen-1"
 _OTHER_CONVERSATION_ID = "conv-regen-other"
 
 
-def _auth_user() -> Auth0User:
-    return Auth0User(
-        auth0_user_id=_USER_ID,
+def _auth_user() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=_USER_ID,
         email="regen@example.com",
         tenant_name=_TENANT,
     )
@@ -89,12 +95,16 @@ class _StubAgent(SimpleNamespace):
     """
 
     name = "TestAgent"
+    role = ExecutionType.AGENT
     config = SimpleNamespace(
         max_conversation_messages=50,
         keep_messages=5,
+        memory_policy=MemoryPolicy(),
     )
     _db_agent_id = "agent-db-id"
-    config_as_json = {}
+
+    def resolve_selected_tool_names(self, selected_tools: list[str] | None, **_kwargs) -> set[str]:
+        return set(selected_tools or [])
 
 
 @pytest.fixture
@@ -113,13 +123,17 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
         "events": [],
     }
 
-    async def _override_principal() -> Auth0User:
+    async def _override_principal() -> AuthenticatedPrincipal:
         return _auth_user()
 
     async def _stub_init_authenticated_request(
-        *, current_user: Auth0User, credentials: Any, agent_id: str
+        *,
+        current_user: AuthenticatedPrincipal,
+        credentials: Any,
+        agent_id: str,
+        eval_fixture_set: str | None = None,
     ) -> tuple[dict[str, Any], _StubAgent]:
-        return {}, _StubAgent()
+        return user_settings_fixture(), _StubAgent()
 
     async def _stub_prime_artifact_cache(_tenant_id: str) -> None:
         return None
@@ -160,11 +174,12 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
         parent_call_id: str | None,
         min_seq: int | None,
         user_timezone: str | None,
+        conversation: Any | None = None,
     ):
         captured["events"].append("rebuild_history")
         return []
 
-    async def _stub_resolve_entities(_refs: list[Any]) -> list[Any]:
+    async def _stub_resolve_entities(_refs: list[Any], *, db: Any) -> list[Any]:  # noqa: ARG001
         return []
 
     async def _stub_search_knowledge_bases_by_ids(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
@@ -173,21 +188,24 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
     async def _stub_build_prompt_blocks(*_args: Any, **_kwargs: Any) -> tuple[None, list]:
         return None, []
 
+    async def _stub_load_db_prompt_blocks(*_args: Any, **_kwargs: Any) -> list[Any]:
+        return []
+
     async def _stub_recall_archival(**_kwargs: Any) -> list[Any]:
         return []
 
     async def _stub_recall_conversations(**_kwargs: Any) -> None:
         return None
 
-    async def _stub_fetch_user_profile() -> dict[str, Any]:
-        return {}
+    async def _stub_fetch_user_profile() -> None:
+        return None
 
     async def _stub_load_prompt_configs(_user_id: str) -> dict[str, Any]:
         return {}
 
     async def _stub_gather_authorized_attachment_contents(
         _attachment_ids: list[str],
-        _current_user: Auth0User,
+        _current_user: AuthenticatedPrincipal,
         **_kwargs: Any,
     ) -> list[dict[str, Any]]:
         return []
@@ -217,9 +235,12 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
         _ = (description, on_error)
         coro.close()
 
-    async def _stub_reserve_and_persist(**kwargs: Any) -> int:
+    async def _stub_reserve_and_persist(**kwargs: Any) -> tuple[int, None]:
         captured["persist_calls"] = captured.get("persist_calls", []) + [kwargs]
-        return 1
+        return 1, None
+
+    async def _stub_reserve_conversation_part_seq_block(_conversation_id: str, *_args: Any, **_kwargs: Any) -> int:
+        return 0
 
     async def _stub_active_conversation_run(_conversation_id: str) -> Any | None:
         return None
@@ -242,9 +263,10 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(execution_module, "_active_conversation_run", _stub_active_conversation_run)
     monkeypatch.setattr(prep_mod, "resolve_entities", _stub_resolve_entities)
     monkeypatch.setattr(prep_mod, "search_knowledge_bases_by_ids", _stub_search_knowledge_bases_by_ids)
+    monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", _stub_load_db_prompt_blocks)
     monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _stub_build_prompt_blocks)
-    monkeypatch.setattr(prep_mod, "recall_archival_for_memory_policy", _stub_recall_archival)
-    monkeypatch.setattr(prep_mod, "recall_conversations_for_memory_policy", _stub_recall_conversations)
+    monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", _stub_recall_archival)
+    monkeypatch.setattr(prep_mod, "auto_recall_conversations", _stub_recall_conversations)
     monkeypatch.setattr(prep_mod, "_fetch_user_profile", _stub_fetch_user_profile)
     monkeypatch.setattr(prep_mod, "_load_prompt_configs", _stub_load_prompt_configs)
     monkeypatch.setattr(
@@ -270,6 +292,11 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
         _stub_auto_skip_pending_question_requests,
     )
     monkeypatch.setattr(execution_module, "_build_runtime_kwargs", _stub_build_runtime_kwargs)
+    monkeypatch.setattr(
+        execution_module,
+        "prepare_prompt_guardrails",
+        AsyncMock(return_value=GuardrailExecutionPlan()),
+    )
     monkeypatch.setattr(prep_mod, "_build_request_context", _stub_build_request_context)
     monkeypatch.setattr(execution_module, "schedule_memory_creation", _stub_schedule_memory_creation)
     monkeypatch.setattr(execution_module, "_conversation_needs_auto_title", lambda _conversation: False)
@@ -279,6 +306,11 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(ConversationService, "get_conversation_parts", staticmethod(_stub_get_conversation_parts))
     monkeypatch.setattr(ConversationService, "mark_parts_replaced_from_seq", staticmethod(_stub_mark_parts_replaced))
     monkeypatch.setattr(ConversationService, "invalidate_memory_checkpoint", staticmethod(_stub_invalidate_checkpoint))
+    monkeypatch.setattr(
+        ConversationService,
+        "reserve_conversation_part_seq_block",
+        staticmethod(_stub_reserve_conversation_part_seq_block),
+    )
 
     # Short-circuit Agent._rebuild_llm_history_from_parts so the happy
     # path doesn't try to hit the database after the validator passes.
@@ -559,6 +591,6 @@ def test_non_regenerate_preloads_last_response(regenerate_client) -> None:
     # And the regenerate cascade must not have run on a non-regenerate request.
     assert captured["marked_replaced_calls"] == []
     assert captured["auto_skip_calls"] == [
-        {"conversation_id": _CONVERSATION_ID, "user_id": _USER_ID},
+        {"conversation_id": _CONVERSATION_ID, "user_id": _auth_user().user_id},
     ]
     assert captured["events"].index("auto_skip_pending_questions") < captured["events"].index("rebuild_history")

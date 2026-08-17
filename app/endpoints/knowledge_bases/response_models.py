@@ -2,9 +2,184 @@
 
 from __future__ import annotations
 
-from typing import Any
+from datetime import datetime
+from enum import Enum
+from typing import Annotated, Any, Literal
+from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, StrictStr
+
+SearchScoreKind = Literal["cosine_similarity", "bm25", "rrf"]
+ThresholdAppliedTo = Literal["all_results", "semantic_branch", "none"]
+
+
+class KnowledgeBaseSearchErrorResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kb_id: str
+    kb_name: str
+    error: str
+    message: str
+
+
+class KnowledgeBaseSearchTimingResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kb_name: str
+    duration_ms: float
+    result_count: int
+
+
+class KnowledgeBaseSearchMetadataResponse(BaseModel):
+    """Explicit score and threshold semantics shared by KB search endpoints."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    query: str
+    search_type: Literal["semantic", "keyword", "hybrid"]
+    limit: int
+    similarity_threshold: float | None
+    score_kind: SearchScoreKind
+    threshold_applied_to: ThresholdAppliedTo
+    explanation: str
+    processing_time_ms: float | None = None
+    knowledge_bases_searched: list[str] = Field(default_factory=list)
+    per_kb_limit: int | None = None
+    fusion_method: Literal["reciprocal_rank_fusion"] | None = None
+    advanced_features: dict[str, Any] | None = None
+    errors: list[KnowledgeBaseSearchErrorResponse] | None = None
+    kb_timings: list[KnowledgeBaseSearchTimingResponse] | None = None
+    truncated: bool | None = Field(
+        default=None,
+        description=(
+            "Whether the evidence budget cut qualified results. Emitted by multi-KB fusion; "
+            "single-KB surfaces legitimately omit it (None)."
+        ),
+    )
+
+
+class KnowledgeBaseSearchDocumentResponse(BaseModel):
+    """Stable chunk shape used by single- and multi-KB search responses."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    content: str
+    metadata: dict[str, Any]
+    score: float | None = None
+    score_kind: SearchScoreKind | None = None
+    semantic_score: float | None = None
+    bm25_score: float | None = None
+    rrf_score: float | None = None
+    source_file: str
+    chunk_index: int
+    char_count: int
+    word_count: int
+    kb_id: str | None = None
+    document_id: str | None = None
+    citation_id: str | None = None
+    source: str | None = None
+    viewer_locator: KnowledgeBaseDocumentViewerLocator | None = None
+
+
+class KnowledgeBaseSearchResponse(BaseModel):
+    """Response contract for a KB search result set."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    documents: list[KnowledgeBaseSearchDocumentResponse]
+    total_results: int
+    search_metadata: KnowledgeBaseSearchMetadataResponse
+
+
+class KnowledgeBaseRefreshStatus(str, Enum):
+    """Durable lifecycle states exposed by the knowledge-base refresh job."""
+
+    QUEUED = "queued"
+    PROCESSING = "processing"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class KnowledgeBaseRefreshProgress(BaseModel):
+    """Durable progress projection for one refresh job."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    processed: StrictInt = Field(..., ge=0)
+    total: StrictInt = Field(..., ge=0)
+    percent: StrictFloat = Field(..., ge=0.0, le=100.0)
+
+
+class KnowledgeBaseRefreshResult(BaseModel):
+    """Terminal result of a successful refresh or reindex."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    documents_indexed: StrictInt = Field(..., ge=0)
+    chunks_indexed: StrictInt = Field(..., ge=0)
+
+
+class KnowledgeBaseRefreshError(BaseModel):
+    """Safe, bounded terminal refresh or reindex failure."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    code: Literal["refresh_failed", "refresh_cancelled", "reindex_failed", "reindex_cancelled"]
+    message: StrictStr = Field(..., max_length=1000)
+
+
+class KnowledgeBaseRefreshApiError(BaseModel):
+    """Structured HTTP error returned by refresh submission/status routes."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    code: StrictStr = Field(..., max_length=100)
+    message: StrictStr = Field(..., max_length=1000)
+
+
+class _KnowledgeBaseRefreshResponseBase(BaseModel):
+    """Fields shared by every durable refresh response branch."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    job_id: UUID
+    kb_id: UUID
+    progress: KnowledgeBaseRefreshProgress
+    created_at: datetime | None = None
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+
+
+class KnowledgeBaseRefreshPendingResponse(_KnowledgeBaseRefreshResponseBase):
+    """Queued or actively processing refresh; no terminal payload is allowed."""
+
+    status: Literal[KnowledgeBaseRefreshStatus.QUEUED, KnowledgeBaseRefreshStatus.PROCESSING]
+    result: None = None
+    error: None = None
+
+
+class KnowledgeBaseRefreshCompletedResponse(_KnowledgeBaseRefreshResponseBase):
+    """Successfully published refresh with its required durable result."""
+
+    status: Literal[KnowledgeBaseRefreshStatus.COMPLETED]
+    result: KnowledgeBaseRefreshResult
+    error: None = None
+
+
+class KnowledgeBaseRefreshFailedResponse(_KnowledgeBaseRefreshResponseBase):
+    """Terminal failed or cancelled refresh with its required error payload."""
+
+    status: Literal[KnowledgeBaseRefreshStatus.FAILED, KnowledgeBaseRefreshStatus.CANCELLED]
+    result: None = None
+    error: KnowledgeBaseRefreshError
+
+
+KnowledgeBaseRefreshJobResponse = Annotated[
+    KnowledgeBaseRefreshPendingResponse | KnowledgeBaseRefreshCompletedResponse | KnowledgeBaseRefreshFailedResponse,
+    Field(discriminator="status"),
+]
 
 
 class KnowledgeBaseCreateResponse(BaseModel):
@@ -13,14 +188,51 @@ class KnowledgeBaseCreateResponse(BaseModel):
     message: str = Field(..., description="Human-readable creation result")
     id: str = Field(..., description="Knowledge base ID")
     name: str = Field(..., description="Knowledge base name")
-    files_uploaded: int = Field(..., description="Number of files uploaded to backing storage")
     status: str = Field(..., description="Creation status")
     configuration: dict[str, Any] = Field(..., description="Persisted knowledge-base configuration")
     source_type: str = Field(..., description="Detected source type")
 
 
+class KnowledgeBaseCreationAttemptResponse(BaseModel):
+    id: str
+    number: int
+    stage: str
+    progress_percent: int = Field(ge=0, le=100)
+
+
+class KnowledgeBaseCreationSafeErrorResponse(BaseModel):
+    category: str
+    message: str
+    diagnostic_ref: str | None = None
+
+
+class KnowledgeBaseCreationOperationResponse(BaseModel):
+    id: str
+    name: str
+    source_type: str
+    knowledge_base_id: str | None = None
+    status: str
+    terminal_intent: str | None = None
+    attempt: KnowledgeBaseCreationAttemptResponse
+    allowed_actions: list[str]
+    safe_error: KnowledgeBaseCreationSafeErrorResponse | None = None
+    retention_expires_at: datetime | None = None
+    version: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class KnowledgeBaseCreationOperationListResponse(BaseModel):
+    items: list[KnowledgeBaseCreationOperationResponse]
+    next_cursor: datetime | None = None
+
+
+class KnowledgeBaseCreationActionRequest(BaseModel):
+    expected_version: int = Field(ge=1)
+
+
 class KnowledgeBaseUrlCreateResponse(BaseModel):
-    """Response returned after creating a website-backed knowledge base."""
+    """Response returned after creating a knowledge base from a website source."""
 
     message: str = Field(..., description="Human-readable creation result")
     id: str = Field(..., description="Knowledge base ID")
@@ -42,6 +254,7 @@ class KnowledgeBaseUpdateResponse(BaseModel):
     updated_fields: list[str] = Field(..., description="Fields changed by the request")
     configuration: dict[str, Any] = Field(..., description="Updated knowledge-base configuration")
     requires_refresh: bool | None = Field(None, description="Whether website changes require a refresh")
+    requires_reindex: bool = Field(..., description="Whether indexing-setting changes require a reindex")
 
 
 class KnowledgeBaseDocumentUploadResponse(BaseModel):
@@ -51,3 +264,33 @@ class KnowledgeBaseDocumentUploadResponse(BaseModel):
     job_id: str = Field(..., description="Batch job ID to poll for ingestion progress")
     files_queued: int = Field(..., description="Number of files queued for ingestion")
     status: str = Field(..., description="Initial batch job status; poll the batch job for live progress")
+
+
+class KnowledgeBaseDocumentViewerLocator(BaseModel):
+    """Canonical locator shared by KB document metadata and viewer requests."""
+
+    source: Literal["knowledge_base"] = "knowledge_base"
+    kb_id: str = Field(..., description="Authorized knowledge-base ID")
+    document_id: str = Field(..., description="Exact indexed document ID")
+
+
+class KnowledgeBaseDocumentResponse(BaseModel):
+    """Stable metadata shape for one indexed knowledge-base document."""
+
+    filename: str
+    display_name: str
+    filepath: str
+    document_id: str
+    viewer_locator: KnowledgeBaseDocumentViewerLocator | None = None
+    s3_key: str | None = None
+    file_hash: str | None = None
+    chunk_count: int = 0
+    size_bytes: int | None = None
+    size_mb: float | None = None
+    file_type: str | None = None
+    media_type: str | None = None
+    source_type: str | None = None
+    created_at: str | None = None
+    last_modified: str | None = None
+    processing_status: str = "processed"
+    s3_status: str | None = None

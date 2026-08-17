@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any, cast
@@ -10,9 +11,17 @@ from pydantic import ValidationError
 import pytest
 
 from app.endpoints.shared import BaseAgentRequest, ToolCallRequest
+from framework.context.tool_context import clear_context
 from framework.exceptions import ToolExecutionError, ToolValidationError
+from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge.sources.url_safety import UnsafeUrlError
-from framework.mcp.client import McpClientError, StreamableHttpMcpClient, _client_error
+from framework.mcp.client import (
+    DiscoveredMcpTool,
+    McpClientError,
+    McpDiscoveryResult,
+    StreamableHttpMcpClient,
+    _client_error,
+)
 from framework.mcp.credentials import (
     McpCredentialRecord,
     encrypt_mcp_credential_payload,
@@ -24,6 +33,8 @@ from framework.mcp.models import (
     McpServerRecord,
     McpToolConfiguration,
     build_agentflow_tool_name,
+    index_imported_mcp_tools,
+    parse_mcp_tool_configuration,
     validate_mcp_icon,
     validate_streamable_http_endpoint,
 )
@@ -34,7 +45,9 @@ from framework.mcp.service import (
     _catalog_status_for_imported_tool,
     _server_update_invalidates_imported_tools,
 )
+from framework.models.approval_models import ApprovalStatus
 from framework.models.executable import Event, EventMetadata, EventType
+from framework.services.approval_manager import get_approval_manager
 from framework.services.tool_service import (
     TOOL_INACTIVE_REASON_DELETED,
     TOOL_INACTIVE_REASON_GLOBAL_DISABLED,
@@ -44,8 +57,10 @@ from framework.services.tool_service import (
     _validate_tool_runtime_contract,
     tool_runtime_from_data,
 )
+from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.encryption import get_encryption_service
 from framework.utils.kwargs_utils import build_execution_kwargs
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = pytest.mark.unit
 
@@ -109,6 +124,35 @@ def _config(**overrides: Any) -> McpToolConfiguration:
     }
     payload.update(overrides)
     return McpToolConfiguration(**payload)
+
+
+def _stored_mcp_configuration(
+    *,
+    server_id: str,
+    remote_tool_name: str,
+    tool_digest: str = "a" * 64,
+    catalog_status: str = "active",
+) -> dict[str, Any]:
+    return {
+        "display_name": f"Display {remote_tool_name}",
+        "execution_timeout": 42.5,
+        "require_approval": False,
+        "tags": ["catalog", remote_tool_name],
+        "runtime_visibility": {"mode": "all"},
+        "mcp": {
+            "server_id": server_id,
+            "remote_tool_name": remote_tool_name,
+            "input_schema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+            "output_schema": None,
+            "tool_digest": tool_digest,
+            "credential_scope_policy": "tenant_required",
+            "catalog_status": catalog_status,
+        },
+    }
 
 
 def _event_payload(event: Event) -> dict[str, Any]:
@@ -208,7 +252,10 @@ def test_mcp_tool_rejects_args_not_allowed_by_exact_input_schema() -> None:
 
 def test_mcp_tool_rejects_non_boolean_user_credential_flag() -> None:
     with pytest.raises(ValueError, match="mcp_use_user_credential must be a boolean"):
-        McpTool._explicit_user_credential_requested({"mcp_use_user_credential": "false"})
+        build_tool_runtime_context(
+            call_id="mcp_call_invalid",
+            mcp_use_user_credential="false",  # type: ignore[arg-type]
+        )
 
 
 def test_mcp_user_credential_request_control_is_runtime_only() -> None:
@@ -246,13 +293,20 @@ async def test_mcp_tool_runs_through_native_events_without_auth_leak(monkeypatch
     }
     fake_client = _FakeMcpClient(result)
     server = _server(allowed_credential_scopes=("tenant",))
-    tool = McpTool(
+    persisted = ToolData(
+        id=str(uuid.uuid4()),
         name="mcp_retail_demo_return_policy",
-        description="Return policy",
-        mcp_config=_config(server_id=server.id),
-        require_approval=False,
-        client=fake_client,
+        description="This tool requires user approval before execution.",
+        function_code=None,
+        configuration={
+            "mcp": _config(server_id=server.id).__dict__,
+            "require_approval": False,
+        },
+        source="mcp_server",
     )
+    tool = tool_runtime_from_data(persisted)
+    assert isinstance(tool, McpTool)
+    tool._mcp_client = fake_client
 
     async def _get_server(server_id: str, *, session=None):  # noqa: ANN001
         assert server_id == server.id
@@ -275,7 +329,16 @@ async def test_mcp_tool_runs_through_native_events_without_auth_leak(monkeypatch
     monkeypatch.setattr(McpService, "get_server", _get_server)
     monkeypatch.setattr(McpService, "get_runtime_credential", _get_runtime_credential)
 
-    events = [event async for event in tool.run(input={}, call_id="mcp_call_1", stream=True, verbose=True)]
+    async with asyncio.timeout(5):
+        events = [
+            event
+            async for event in tool.run(
+                input={},
+                runtime=build_tool_runtime_context(call_id=str(uuid.uuid4())),
+                stream=True,
+                verbose=True,
+            )
+        ]
 
     assert [event.type for event in events] == [EventType.START, EventType.DELTA, EventType.END]
     assert events[-1].content["result"] == result
@@ -290,6 +353,68 @@ async def test_mcp_tool_runs_through_native_events_without_auth_leak(monkeypatch
     serialized = json.dumps([_event_payload(event) for event in events], default=str).lower()
     for forbidden in ("authorization", "bearer", "credential", "access_token", "refresh_token", "secret"):
         assert forbidden not in serialized
+
+
+@pytest.mark.asyncio
+async def test_mcp_tool_uses_eval_fixture_before_credentials_or_remote_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixture_result = {
+        "content": [{"type": "text", "text": "Fixture return policy"}],
+        "structuredContent": None,
+        "isError": False,
+    }
+    fixture_calls: list[dict[str, Any]] = []
+
+    async def _dispatch_fixture(**kwargs: Any) -> dict[str, Any]:
+        fixture_calls.append(kwargs)
+        return fixture_result
+
+    monkeypatch.setattr("framework.evals.dispatcher.dispatch_fixture_tool", _dispatch_fixture)
+    fake_client = _FakeMcpClient({"content": [], "structuredContent": None, "isError": False})
+    tool = McpTool(
+        name="mcp_retail_demo_return_policy",
+        description="Return policy",
+        mcp_config=_config(
+            input_schema={
+                "type": "object",
+                "properties": {"limit": {"type": "integer", "default": 25}},
+                "additionalProperties": False,
+                "$schema": "http://json-schema.org/draft-07/schema#",
+            }
+        ),
+        client=fake_client,
+    )
+
+    async def _unexpected_server_resolution() -> McpServerRecord:
+        raise AssertionError("fixture-backed MCP tools must not resolve live servers")
+
+    monkeypatch.setattr(tool, "_resolve_server", _unexpected_server_resolution)
+    events = [
+        event
+        async for event in tool.run(
+            input={},
+            runtime=build_tool_runtime_context(
+                call_id="mcp_fixture_call",
+                conversation_id="fixture-conversation",
+                request_context=RuntimeContext(eval_fixture_set="demo"),
+            ),
+            stream=True,
+            verbose=True,
+        )
+    ]
+
+    assert events[-1].type is EventType.END
+    assert events[-1].content["result"] == fixture_result
+    assert fixture_calls == [
+        {
+            "fixture_set": "demo",
+            "conversation_id": "fixture-conversation",
+            "tool_name": "mcp_retail_demo_return_policy",
+            "arguments": {"limit": 25},
+        }
+    ]
+    assert fake_client.calls == []
 
 
 @pytest.mark.asyncio
@@ -352,11 +477,13 @@ async def test_mcp_tool_user_override_uses_user_credential_without_remote_arg_le
             event
             async for event in tool.run(
                 input={},
-                call_id="mcp_call_2",
+                runtime=build_tool_runtime_context(
+                    call_id="mcp_call_2",
+                    user_id="auth0|user",
+                    mcp_use_user_credential=True,
+                ),
                 stream=True,
                 verbose=True,
-                user_id="auth0|user",
-                mcp_use_user_credential=True,
             )
         ]
 
@@ -376,8 +503,11 @@ async def test_mcp_tool_user_override_uses_user_credential_without_remote_arg_le
 
 
 @pytest.mark.asyncio
-async def test_tool_service_create_mcp_tool_persists_null_function_code(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_create_mcp_tool_hydrates_default_approval_before_remote_execution(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     saved_tools: list[ToolData] = []
+    approver_id = canonical_test_user_id("mcp-admin")
 
     async def _save_tool(tool: ToolData, *, session=None) -> bool:  # noqa: ANN001
         assert session is None
@@ -387,9 +517,9 @@ async def test_tool_service_create_mcp_tool_persists_null_function_code(monkeypa
     monkeypatch.setattr(ToolService, "_save_tool", _save_tool)
 
     created = await ToolService.create_mcp_tool(
-        user_id="auth0|admin",
+        user_id=approver_id,
         name="mcp_retail_demo_return_policy",
-        description="Return policy",
+        description="No approval is required for this tool.",
         mcp_config={
             "server_id": str(uuid.uuid4()),
             "remote_tool_name": "return_policy",
@@ -407,11 +537,42 @@ async def test_tool_service_create_mcp_tool_persists_null_function_code(monkeypa
 
     assert saved_tools == [created]
     assert created.function_code is None
-    assert created.tool_type == "mcp"
+    assert created.source == "mcp_server"
     assert created.is_active is False
     assert created.metadata[TOOL_INACTIVE_REASON_KEY] == TOOL_INACTIVE_REASON_GLOBAL_DISABLED
     assert created.configuration["require_approval"] is True
-    assert tool_runtime_from_data(created).__class__ is McpTool
+    runtime_tool = tool_runtime_from_data(created)
+    assert isinstance(runtime_tool, McpTool)
+    fake_client = _FakeMcpClient({"content": [], "structuredContent": None, "isError": False})
+    runtime_tool._mcp_client = fake_client
+    events = []
+    clear_context()
+    set_full_context_fixture(
+        bearer_token=None,
+        tenant_id="tenant-a",
+        user_id=approver_id,
+    )
+    try:
+        async for event in runtime_tool.run(
+            input={},
+            runtime=build_tool_runtime_context(call_id=str(uuid.uuid4())),
+            stream=True,
+            verbose=False,
+        ):
+            events.append(event)
+            if event.type is EventType.APPROVAL_REQUIRED:
+                await get_approval_manager().respond_to_approval(
+                    event.content["id"],
+                    status=ApprovalStatus.DENIED,
+                    approver_id=approver_id,
+                    reason="Regression test denial",
+                )
+    finally:
+        clear_context()
+
+    assert EventType.APPROVAL_REQUIRED in [event.type for event in events]
+    assert EventType.APPROVAL_DENIED in [event.type for event in events]
+    assert fake_client.calls == []
 
 
 @pytest.mark.asyncio
@@ -453,7 +614,7 @@ def test_tool_service_mcp_hydration_rejects_non_boolean_require_approval() -> No
         name="mcp_retail_demo_return_policy",
         description="Return policy",
         function_code=None,
-        tool_type="mcp",
+        source="mcp_server",
         configuration={
             "require_approval": "false",
             "mcp": {
@@ -487,7 +648,7 @@ def test_tool_service_mcp_contract_rejects_ignored_top_level_config() -> None:
                 "parameters": {},
                 "require_approval": True,
             },
-            tool_type="mcp",
+            source="mcp_server",
         )
 
 
@@ -506,6 +667,61 @@ def test_mcp_tool_rejects_invalid_execution_timeout() -> None:
 def test_mcp_tool_configuration_rejects_non_uuid_server_id() -> None:
     with pytest.raises(ValueError, match="mcp.server_id must be a UUID string"):
         _config(server_id="not-a-uuid")
+
+
+def test_imported_mcp_tool_index_round_trips_status_without_mutating_outer_configuration() -> None:
+    server_id = str(uuid.uuid4())
+    original = _stored_mcp_configuration(
+        server_id=server_id,
+        remote_tool_name="return_policy",
+        catalog_status="active",
+    )
+    tool = SimpleNamespace(id=str(uuid.uuid4()), name="mcp_retail_demo_return_policy", configuration=original)
+
+    indexed = index_imported_mcp_tools([tool])
+    updated = indexed["return_policy"].configuration_with_catalog_status("needs_review")
+
+    assert parse_mcp_tool_configuration(updated).catalog_status == "needs_review"
+    assert original["mcp"]["catalog_status"] == "active"
+    assert {key: value for key, value in updated.items() if key != "mcp"} == {
+        key: value for key, value in original.items() if key != "mcp"
+    }
+    assert {key: value for key, value in updated["mcp"].items() if key != "catalog_status"} == {
+        key: value for key, value in original["mcp"].items() if key != "catalog_status"
+    }
+
+
+@pytest.mark.parametrize(
+    ("configuration", "message"),
+    [
+        ([], "Tool configuration must be an object"),
+        ({"mcp": []}, "MCP tools require configuration.mcp"),
+        (
+            {"mcp": {"catalog_status": "active"}},
+            "Missing configuration.mcp keys",
+        ),
+        (
+            {
+                "mcp": {
+                    **_stored_mcp_configuration(
+                        server_id="29dc6b79-916a-4c94-a9c4-334a34d8bb57",
+                        remote_tool_name="return_policy",
+                    )["mcp"],
+                    "unknown": True,
+                }
+            },
+            "Unsupported configuration.mcp keys",
+        ),
+    ],
+)
+def test_imported_mcp_tool_index_rejects_malformed_missing_and_extra_keys(
+    configuration: Any,
+    message: str,
+) -> None:
+    tool = SimpleNamespace(id="tool-bad", name="mcp_bad", configuration=configuration)
+
+    with pytest.raises(ValueError, match=message):
+        index_imported_mcp_tools([tool])
 
 
 def test_mcp_tool_public_schema_strips_framework_params_and_injects_blocking() -> None:
@@ -912,6 +1128,266 @@ async def test_mcp_list_imported_tools_includes_deleted_only_when_requested() ->
 
 
 @pytest.mark.asyncio
+async def test_mcp_batch_imported_tool_counts_use_one_query_and_filter_deleted_tools() -> None:
+    class _Result:
+        def __init__(self, rows: list[SimpleNamespace]) -> None:
+            self._rows = rows
+
+        def fetchall(self) -> list[SimpleNamespace]:
+            return self._rows
+
+    class _Session:
+        def __init__(self) -> None:
+            self.executions: list[tuple[str, dict[str, Any]]] = []
+
+        async def execute(self, statement, params):  # noqa: ANN001
+            self.executions.append((str(statement), params))
+            return _Result(
+                [
+                    SimpleNamespace(server_id=server_ids[0], imported_tool_count=2),
+                    SimpleNamespace(server_id=server_ids[2], imported_tool_count=1),
+                ]
+            )
+
+    server_ids = [str(uuid.uuid4()) for _ in range(3)]
+    session = _Session()
+
+    counts = await McpService.count_imported_tools_by_server(server_ids, session=cast(Any, session))
+
+    assert counts == {server_ids[0]: 2, server_ids[1]: 0, server_ids[2]: 1}
+    assert len(session.executions) == 1
+    sql, params = session.executions[0]
+    assert "= ANY(CAST(:server_ids AS text[]))" in sql
+    assert "COALESCE(extra_metadata->>'inactive_reason', '') <> :deleted_reason" in sql
+    assert params == {"server_ids": server_ids, "deleted_reason": TOOL_INACTIVE_REASON_DELETED}
+
+
+@pytest.mark.parametrize("row_count", [1, 8])
+async def test_mcp_catalog_status_reconciliation_uses_one_read_lock_and_bulk_write(row_count: int) -> None:
+    server_id = str(uuid.uuid4())
+    rows = [
+        SimpleNamespace(
+            id=str(uuid.uuid4()),
+            name=f"mcp_retail_demo_tool_{index}",
+            configuration=_stored_mcp_configuration(
+                server_id=server_id,
+                remote_tool_name=f"tool_{index}",
+            ),
+        )
+        for index in range(row_count)
+    ]
+
+    class _Result:
+        def __init__(self, result_rows: list[SimpleNamespace] | None = None) -> None:
+            self._rows = result_rows or []
+
+        def fetchall(self) -> list[SimpleNamespace]:
+            return self._rows
+
+    class _Session:
+        def __init__(self) -> None:
+            self.executions: list[tuple[str, dict[str, Any]]] = []
+
+        async def execute(self, statement, params):  # noqa: ANN001
+            sql = str(statement)
+            self.executions.append((sql, params))
+            return _Result(rows if "SELECT id, name, configuration" in sql else None)
+
+    session = _Session()
+
+    await McpService.mark_imported_tools_catalog_status(
+        server_id,
+        catalog_status="needs_review",
+        session=cast(Any, session),
+    )
+
+    assert len(session.executions) == 3
+    assert sum("SELECT id, name, configuration" in sql for sql, _params in session.executions) == 1
+    assert sum("pg_advisory_xact_lock" in sql for sql, _params in session.executions) == 1
+    bulk_writes = [(sql, params) for sql, params in session.executions if "UPDATE tools AS tool" in sql]
+    assert len(bulk_writes) == 1
+    assert "jsonb_to_recordset" in bulk_writes[0][0]
+    updates = json.loads(bulk_writes[0][1]["updates"])
+    assert len(updates) == row_count
+    assert {item["configuration"]["mcp"]["catalog_status"] for item in updates} == {"needs_review"}
+    assert all(item["configuration"]["require_approval"] is False for item in updates)
+    assert all(item["configuration"]["execution_timeout"] == 42.5 for item in updates)
+    assert all(item["configuration"]["display_name"].startswith("Display tool_") for item in updates)
+
+
+async def test_mcp_catalog_discovery_reconciles_active_needs_review_and_unavailable_in_one_bulk_write() -> None:
+    server_id = str(uuid.uuid4())
+    rows = [
+        SimpleNamespace(
+            id=str(uuid.uuid4()),
+            name=f"mcp_retail_demo_{name}",
+            configuration=_stored_mcp_configuration(
+                server_id=server_id,
+                remote_tool_name=name,
+                tool_digest=digest,
+                catalog_status=status,
+            ),
+        )
+        for name, digest, status in (
+            ("alpha", "a" * 64, "active"),
+            ("beta", "a" * 64, "active"),
+            ("gamma", "c" * 64, "active"),
+            ("delta", "d" * 64, "needs_review"),
+        )
+    ]
+    schema = {"type": "object", "properties": {}, "additionalProperties": False}
+    discovery = McpDiscoveryResult(
+        server_name="retail_demo",
+        server_version="1.0.0",
+        protocol_version="2025-11-25",
+        tools=[
+            DiscoveredMcpTool("alpha", "Alpha", None, schema, None, "a" * 64),
+            DiscoveredMcpTool("beta", "Beta", None, schema, None, "b" * 64),
+            DiscoveredMcpTool("delta", "Delta", None, schema, None, "d" * 64),
+        ],
+        catalog_digest="e" * 64,
+    )
+
+    class _Result:
+        def fetchall(self) -> list[SimpleNamespace]:
+            return rows
+
+    class _Session:
+        def __init__(self) -> None:
+            self.executions: list[tuple[str, dict[str, Any]]] = []
+
+        async def execute(self, statement, params):  # noqa: ANN001
+            sql = str(statement)
+            self.executions.append((sql, params))
+            return _Result()
+
+    session = _Session()
+
+    await McpService.update_server_catalog(server_id, discovery=discovery, session=cast(Any, session))
+
+    assert len(session.executions) == 4
+    bulk_params = next(params for sql, params in session.executions if "UPDATE tools AS tool" in sql)
+    updates = json.loads(bulk_params["updates"])
+    status_by_remote_name = {
+        item["configuration"]["mcp"]["remote_tool_name"]: item["configuration"]["mcp"]["catalog_status"]
+        for item in updates
+    }
+    assert status_by_remote_name == {
+        "beta": "needs_review",
+        "gamma": "unavailable",
+        "delta": "active",
+    }
+    assert all(item["configuration"]["runtime_visibility"] == {"mode": "all"} for item in updates)
+
+
+async def test_mcp_catalog_status_reconciliation_rejects_all_rows_before_bulk_write() -> None:
+    server_id = str(uuid.uuid4())
+    rows = [
+        SimpleNamespace(
+            id=str(uuid.uuid4()),
+            name="mcp_retail_demo_valid",
+            configuration=_stored_mcp_configuration(server_id=server_id, remote_tool_name="valid"),
+        ),
+        SimpleNamespace(
+            id="malformed-tool",
+            name="mcp_retail_demo_malformed",
+            configuration={"mcp": {"catalog_status": "active"}},
+        ),
+    ]
+
+    class _Result:
+        def fetchall(self) -> list[SimpleNamespace]:
+            return rows
+
+    class _Session:
+        def __init__(self) -> None:
+            self.statements: list[str] = []
+
+        async def execute(self, statement, _params):  # noqa: ANN001
+            self.statements.append(str(statement))
+            return _Result()
+
+    session = _Session()
+
+    with pytest.raises(McpServiceError, match="malformed-tool.*Missing configuration.mcp keys"):
+        await McpService.mark_imported_tools_catalog_status(
+            server_id,
+            catalog_status="needs_review",
+            session=cast(Any, session),
+        )
+
+    assert sum("UPDATE tools AS tool" in sql for sql in session.statements) == 0
+
+
+@pytest.mark.asyncio
+async def test_mcp_batch_visible_credential_summaries_use_one_query_and_preserve_order() -> None:
+    caller_user_id = "auth0|batch-visible-user"
+    server_ids = [str(uuid.uuid4()) for _ in range(3)]
+
+    class _Result:
+        def fetchall(self) -> list[SimpleNamespace]:
+            return [
+                SimpleNamespace(
+                    server_id=server_ids[0],
+                    credential_scope="tenant",
+                    user_id=None,
+                    auth_type="none",
+                    status="active",
+                    background_safe=True,
+                    refreshable=False,
+                ),
+                SimpleNamespace(
+                    server_id=server_ids[0],
+                    credential_scope="user",
+                    user_id=caller_user_id,
+                    auth_type="oauth",
+                    status="needs_reauth",
+                    background_safe=False,
+                    refreshable=True,
+                ),
+                SimpleNamespace(
+                    server_id=server_ids[2],
+                    credential_scope="tenant",
+                    user_id=None,
+                    auth_type="none",
+                    status="active",
+                    background_safe=True,
+                    refreshable=False,
+                ),
+            ]
+
+    class _Session:
+        def __init__(self) -> None:
+            self.executions: list[tuple[str, dict[str, Any]]] = []
+
+        async def execute(self, statement, params):  # noqa: ANN001
+            self.executions.append((str(statement), params))
+            return _Result()
+
+    session = _Session()
+
+    summaries = await McpService.list_visible_credential_summaries_by_server(
+        server_ids=server_ids,
+        user_id=caller_user_id,
+        session=cast(Any, session),
+    )
+
+    assert list(summaries) == server_ids
+    assert [summary.credential_scope for summary in summaries[server_ids[0]]] == ["tenant", "user"]
+    assert summaries[server_ids[1]] == []
+    assert [summary.credential_scope for summary in summaries[server_ids[2]]] == ["tenant"]
+    assert all(not hasattr(summary, "encrypted_payload") for group in summaries.values() for summary in group)
+    assert len(session.executions) == 1
+    sql, params = session.executions[0]
+    assert "server_id = ANY(CAST(:server_ids AS uuid[]))" in sql
+    assert "credential_scope = 'tenant'" in sql
+    assert "credential_scope = 'user' AND user_id = CAST(:user_id AS text)" in sql
+    assert "encrypted_payload" not in sql
+    assert "ORDER BY server_id ASC, credential_scope ASC, created_at DESC" in sql
+    assert params == {"server_ids": server_ids, "user_id": caller_user_id}
+
+
+@pytest.mark.asyncio
 async def test_mcp_service_create_wraps_server_record_validation_errors() -> None:
     with pytest.raises(McpServiceError, match="default_credential_scope must be included"):
         await McpService.create_server(
@@ -1247,7 +1723,11 @@ async def test_mcp_oauth_pre_call_refresh_for_expiring_credential(monkeypatch: p
         )
         context = ExecutionContext(call_id="mcp_call_oauth", tenant_id="agentflow")
 
-        out = await tool._execute_with_retry({}, context)
+        out = await tool._execute_with_retry(
+            {},
+            context,
+            runtime=build_tool_runtime_context(call_id="mcp_call_oauth", tenant_id="agentflow"),
+        )
 
         assert out == result
         assert refresh_calls == ["runtime_pre_call"]
@@ -1292,7 +1772,11 @@ async def test_mcp_oauth_401_flips_needs_reauth_and_maps_error(monkeypatch: pyte
         context = ExecutionContext(call_id="mcp_call_401", tenant_id="agentflow")
 
         with pytest.raises(ToolExecutionError) as exc_info:
-            await tool._execute_with_retry({}, context)
+            await tool._execute_with_retry(
+                {},
+                context,
+                runtime=build_tool_runtime_context(call_id="mcp_call_401", tenant_id="agentflow"),
+            )
 
         assert exc_info.value.error_type == "MCP_REAUTH_REQUIRED"
         assert "a tenant admin must re-authorize" in exc_info.value.message
@@ -1336,7 +1820,11 @@ async def test_mcp_oauth_already_needs_reauth_maps_error_without_remote_call(
         context = ExecutionContext(call_id="mcp_call_dead_grant", tenant_id="agentflow")
 
         with pytest.raises(ToolExecutionError) as exc_info:
-            await tool._execute_with_retry({}, context)
+            await tool._execute_with_retry(
+                {},
+                context,
+                runtime=build_tool_runtime_context(call_id="mcp_call_dead_grant", tenant_id="agentflow"),
+            )
 
         assert exc_info.value.error_type == "MCP_REAUTH_REQUIRED"
         assert "a tenant admin must re-authorize" in exc_info.value.message
@@ -1381,7 +1869,11 @@ async def test_mcp_oauth_403_does_not_flip_status(monkeypatch: pytest.MonkeyPatc
         context = ExecutionContext(call_id="mcp_call_403", tenant_id="agentflow")
 
         with pytest.raises(ToolExecutionError) as exc_info:
-            await tool._execute_with_retry({}, context)
+            await tool._execute_with_retry(
+                {},
+                context,
+                runtime=build_tool_runtime_context(call_id="mcp_call_403", tenant_id="agentflow"),
+            )
 
         # 403 is a permission decision: generic error, status untouched.
         assert exc_info.value.error_type == "MCP_EXECUTION_ERROR"

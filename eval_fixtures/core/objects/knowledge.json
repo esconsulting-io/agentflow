@@ -1,0 +1,57 @@
+{
+  "description": "Canonical knowledge base, wiki, and memory eval fixtures.",
+  "knowledge_bases": [
+    {
+      "id": "kb-sales-001",
+      "name": "Sales Playbooks",
+      "description": "Opportunity qualification, pricing, and renewal guidance"
+    },
+    {
+      "id": "kb-product-001",
+      "name": "Product Documentation",
+      "description": "Product capabilities, configuration, and integration guides"
+    },
+    {
+      "id": "kb-legal-001",
+      "name": "Legal and Compliance",
+      "description": "Contract standards, security reviews, and compliance policies"
+    }
+  ],
+  "wiki_pages": {
+    "projects/launch.md": {
+      "eval_description": "Launch checklist wiki page; read and edit scenarios",
+      "updated_at": "2026-07-10T09:00:00+00:00",
+      "content": "# Launch checklist\n\n- Finalize release notes\n- Run accessibility smoke test\n- Publish customer announcement",
+      "edited_content": "# Launch checklist\n\n- Finalize release notes\n- Run accessibility smoke test\n- Publish customer announcement\n- Send stakeholder update",
+      "edited_updated_at": "2026-07-15T10:05:00+00:00"
+    },
+    "projects/q3-planning.md": {
+      "eval_description": "Listed under projects/ but not in initial_state until write_wiki creates notes/q3-planning.md",
+      "list_only": true
+    }
+  },
+  "wiki_listings": {
+    "projects/": {
+      "eval_description": "Directory listing for projects/ wiki path",
+      "entries": ["launch.md", "q3-planning.md"]
+    }
+  },
+  "memories": {
+    "mem-001": {
+      "eval_description": "User prefers bullet-point summaries; save/recall/forget scenarios",
+      "content": "User prefers bullet-point summaries"
+    },
+    "mem-archive-001": {
+      "eval_description": "Archival memory used by the explicit archival recall scenario",
+      "kind": "archival",
+      "content": "Adams Group renewal pricing: 125 seats at $48 per seat per month; pricing is valid through July 31, 2026; annual prepayment discount is 5%."
+    }
+  },
+  "write_templates": {
+    "notes/q3-planning.md": {
+      "eval_description": "Minimal first draft created by write_wiki with title and date only",
+      "content": "# Q3 Planning\n\nDate: July 15, 2026",
+      "updated_at": "2026-07-15T10:00:00+00:00"
+    }
+  }
+}

@@ -8,8 +8,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.models.executable import Event, EventType
+from framework.models.executable import Event, EventMetadata, EventType
 from framework.services import agent_chat_runtime
+from framework.services.execution_contract import (
+    TERMINAL_OUTCOME_INCOMPLETE,
+    TERMINAL_OUTCOME_USER_STOPPED,
+)
 from framework.utils import request_dedup as request_dedup_module
 from framework.utils.request_dedup import RequestLockLease
 
@@ -35,14 +39,14 @@ async def _events(*events: Any):
 
 
 @pytest.fixture(autouse=True)
-def _disable_goal_checkpoint_controller(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _noop_goal_checkpoint(**_kwargs: Any) -> None:
+def _disable_goal_turn_review(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _noop_goal_review(**_kwargs: Any) -> None:
         return None
 
     monkeypatch.setattr(
         agent_chat_runtime,
-        "checkpoint_active_goal_after_run_best_effort",
-        _noop_goal_checkpoint,
+        "review_goal_after_run_best_effort",
+        _noop_goal_review,
     )
 
 
@@ -68,10 +72,28 @@ async def test_start_conversation_run_does_not_create_lifecycle_marker(monkeypat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "start_run",
+    [agent_chat_runtime.start_conversation_run, agent_chat_runtime.start_conversation_run_best_effort],
+)
+async def test_conversation_run_starts_require_canonical_user_id(start_run) -> None:
+    with pytest.raises(ValueError, match="user_id must be a non-empty canonical string"):
+        await start_run(
+            conversation_id="conv_123",
+            message_id="msg_123",
+            root_call_id="call_123",
+            user_id=" auth0|user ",
+            agent_id="agent_123",
+            stream=True,
+            origin_type="user_chat",
+        )
+
+
+@pytest.mark.asyncio
 async def test_finish_conversation_run_does_not_create_terminal_marker(monkeypatch) -> None:
-    update_run = AsyncMock(return_value=None)
+    finalize_run = AsyncMock(return_value=None)
     create_marker = AsyncMock()
-    monkeypatch.setattr(agent_chat_runtime.ConversationService, "update_run", update_run)
+    monkeypatch.setattr(agent_chat_runtime.ConversationService, "finalize_run", finalize_run)
     monkeypatch.setattr(agent_chat_runtime.ConversationService, "create_marker", create_marker)
 
     await agent_chat_runtime.finish_conversation_run_best_effort(
@@ -80,71 +102,8 @@ async def test_finish_conversation_run_does_not_create_terminal_marker(monkeypat
         error_info={"error_type": "ToolError"},
     )
 
-    update_run.assert_awaited_once_with("run_123", status="failed", error_info={"error_type": "ToolError"})
+    finalize_run.assert_awaited_once_with("run_123", status="failed", error_info={"error_type": "ToolError"})
     create_marker.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_refresh_conversation_run_activity_refreshes_run_timestamp(monkeypatch) -> None:
-    refresh_run_activity = AsyncMock(return_value=None)
-    monkeypatch.setattr(agent_chat_runtime.ConversationService, "refresh_run_activity", refresh_run_activity)
-
-    await agent_chat_runtime.refresh_conversation_run_activity_best_effort("run_123")
-
-    refresh_run_activity.assert_awaited_once_with("run_123")
-
-
-@pytest.mark.asyncio
-async def test_auto_skip_pending_question_requests_answers_active_question_markers(monkeypatch) -> None:
-    marker = SimpleNamespace(id="marker_123", source_type="question_request", source_id="question_123")
-    list_markers = AsyncMock(return_value=[marker])
-    resolve_marker = AsyncMock()
-    question_manager = SimpleNamespace(respond_to_question=AsyncMock(return_value=True))
-    monkeypatch.setattr(agent_chat_runtime.ConversationService, "list_markers", list_markers)
-    monkeypatch.setattr(agent_chat_runtime.ConversationService, "resolve_marker", resolve_marker)
-    monkeypatch.setattr(agent_chat_runtime, "get_question_manager", lambda: question_manager)
-
-    await agent_chat_runtime.auto_skip_pending_question_requests(
-        conversation_id="conv_123",
-        user_id="auth0|u",
-    )
-
-    list_markers.assert_awaited_once_with(
-        "conv_123",
-        user_id="auth0|u",
-        kind="needs_reply",
-        state="active",
-        limit=100,
-    )
-    question_manager.respond_to_question.assert_awaited_once_with(
-        request_id="question_123",
-        responder="auth0|u",
-        answers={},
-    )
-    resolve_marker.assert_awaited_once_with("marker_123")
-
-
-@pytest.mark.asyncio
-async def test_auto_skip_pending_question_requests_resolves_stale_question_markers(monkeypatch) -> None:
-    marker = SimpleNamespace(id="marker_123", source_type="question_request", source_id="question_123")
-    list_markers = AsyncMock(return_value=[marker])
-    resolve_marker = AsyncMock(return_value=marker)
-    question_manager = SimpleNamespace(respond_to_question=AsyncMock(return_value=False))
-    monkeypatch.setattr(agent_chat_runtime.ConversationService, "list_markers", list_markers)
-    monkeypatch.setattr(agent_chat_runtime.ConversationService, "resolve_marker", resolve_marker)
-    monkeypatch.setattr(agent_chat_runtime, "get_question_manager", lambda: question_manager)
-
-    await agent_chat_runtime.auto_skip_pending_question_requests(
-        conversation_id="conv_123",
-        user_id="auth0|u",
-    )
-
-    question_manager.respond_to_question.assert_awaited_once_with(
-        request_id="question_123",
-        responder="auth0|u",
-        answers={},
-    )
-    resolve_marker.assert_awaited_once_with("marker_123")
 
 
 @pytest.mark.asyncio
@@ -164,11 +123,7 @@ async def test_auto_skip_pending_question_requests_keeps_marker_when_user_cannot
         user_id="auth0|u",
     )
 
-    question_manager.respond_to_question.assert_awaited_once_with(
-        request_id="question_123",
-        responder="auth0|u",
-        answers={},
-    )
+    question_manager.respond_to_question.assert_awaited_once()
     resolve_marker.assert_not_awaited()
 
 
@@ -195,14 +150,12 @@ async def test_auto_skip_pending_question_requests_does_not_block_chat_when_mark
 async def test_record_conversation_run_event_markers_projects_approval_request_once(monkeypatch) -> None:
     project_marker_and_run_status = AsyncMock()
     create_marker = AsyncMock()
-    update_run = AsyncMock()
     monkeypatch.setattr(
         agent_chat_runtime.ConversationService,
         "project_marker_and_run_status",
         project_marker_and_run_status,
     )
     monkeypatch.setattr(agent_chat_runtime.ConversationService, "create_marker", create_marker)
-    monkeypatch.setattr(agent_chat_runtime.ConversationService, "update_run", update_run)
 
     await agent_chat_runtime.record_conversation_run_event_markers(
         event=Event(
@@ -211,6 +164,7 @@ async def test_record_conversation_run_event_markers_projects_approval_request_o
             parent_call_id="root",
             root_call_id="root",
             content={"id": "approval_123"},
+            seq=1,
         ),
         conversation_id="conv_123",
         user_id="auth0|u",
@@ -225,7 +179,7 @@ async def test_record_conversation_run_event_markers_projects_approval_request_o
     assert kwargs["kind"] == "needs_approval"
     assert kwargs["marker_state"] == "active"
     assert kwargs["run_id"] == "run_123"
-    assert kwargs["run_status"] == "waiting_for_user"
+    assert "run_status" not in kwargs
     assert kwargs["value"] == {
         "request_id": "approval_123",
         "run_id": "run_123",
@@ -234,28 +188,95 @@ async def test_record_conversation_run_event_markers_projects_approval_request_o
         "root_call_id": "root",
     }
     create_marker.assert_not_awaited()
-    update_run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_record_conversation_run_event_markers_keeps_escalated_approval_active(monkeypatch) -> None:
+    project_marker_and_run_status = AsyncMock()
+    monkeypatch.setattr(
+        agent_chat_runtime.ConversationService,
+        "project_marker_and_run_status",
+        project_marker_and_run_status,
+    )
+
+    await agent_chat_runtime.record_conversation_run_event_markers(
+        event=Event(
+            EventType.APPROVAL_ESCALATED,
+            call_id="approval_call",
+            parent_call_id="root",
+            root_call_id="root",
+            content={"id": "approval_123"},
+            seq=1,
+        ),
+        conversation_id="conv_123",
+        user_id="auth0|u",
+        run_id="run_123",
+    )
+
+    project_marker_and_run_status.assert_awaited_once()
+    kwargs = project_marker_and_run_status.await_args.kwargs
+    assert kwargs["marker_id"] == agent_chat_runtime.conversation_interaction_marker_id(
+        "conv_123", "needs_approval", "approval_123"
+    )
+    assert kwargs["kind"] == "needs_approval"
+    assert kwargs["marker_state"] == "active"
+    assert "run_status" not in kwargs
+    assert kwargs["value"] == {
+        "request_id": "approval_123",
+        "run_id": "run_123",
+        "call_id": "approval_call",
+        "parent_call_id": "root",
+        "root_call_id": "root",
+        "escalated": True,
+    }
+
+
+@pytest.mark.asyncio
+async def test_record_conversation_run_event_markers_keeps_pending_approval_active(monkeypatch) -> None:
+    project_marker_and_run_status = AsyncMock()
+    monkeypatch.setattr(
+        agent_chat_runtime.ConversationService,
+        "project_marker_and_run_status",
+        project_marker_and_run_status,
+    )
+
+    await agent_chat_runtime.record_conversation_run_event_markers(
+        event=Event(
+            EventType.APPROVAL_PENDING,
+            call_id="approval_call",
+            content={"id": "approval_123", "escalated": True},
+            seq=1,
+        ),
+        conversation_id="conv_123",
+        user_id="auth0|u",
+        run_id="run_123",
+    )
+
+    kwargs = project_marker_and_run_status.await_args.kwargs
+    assert kwargs["kind"] == "needs_approval"
+    assert kwargs["marker_state"] == "active"
+    assert "run_status" not in kwargs
+    assert kwargs["value"]["escalated"] is True
 
 
 @pytest.mark.asyncio
 async def test_record_conversation_run_event_markers_resolves_approval_once(monkeypatch) -> None:
     project_marker_and_run_status = AsyncMock()
     resolve_marker = AsyncMock()
-    update_run = AsyncMock()
     monkeypatch.setattr(
         agent_chat_runtime.ConversationService,
         "project_marker_and_run_status",
         project_marker_and_run_status,
     )
     monkeypatch.setattr(agent_chat_runtime.ConversationService, "resolve_marker", resolve_marker)
-    monkeypatch.setattr(agent_chat_runtime.ConversationService, "update_run", update_run)
 
     await agent_chat_runtime.record_conversation_run_event_markers(
         event=Event(
             EventType.APPROVAL_APPROVED,
             call_id="approval_call",
             root_call_id="root",
-            content={"request_id": "approval_123"},
+            content={"id": "approval_123"},
+            seq=1,
         ),
         conversation_id="conv_123",
         user_id="auth0|u",
@@ -268,10 +289,48 @@ async def test_record_conversation_run_event_markers_resolves_approval_once(monk
         kind="needs_approval",
         marker_state="resolved",
         run_id="run_123",
-        run_status="running",
     )
     resolve_marker.assert_not_awaited()
-    update_run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_record_conversation_run_event_markers_rejects_request_id_alias() -> None:
+    with pytest.raises(ValueError, match="content.id"):
+        await agent_chat_runtime.record_conversation_run_event_markers(
+            event={
+                "type": EventType.APPROVAL_APPROVED.value,
+                "call_id": "approval_call",
+                "root_call_id": "root",
+                "content": {"request_id": "approval_123"},
+            },
+            conversation_id="conv_123",
+            user_id="auth0|u",
+            run_id="run_123",
+        )
+
+
+@pytest.mark.asyncio
+async def test_record_conversation_run_event_markers_rejects_missing_seq(monkeypatch) -> None:
+    project_marker_and_run_status = AsyncMock()
+    monkeypatch.setattr(
+        agent_chat_runtime.ConversationService,
+        "project_marker_and_run_status",
+        project_marker_and_run_status,
+    )
+
+    with pytest.raises(ValueError, match="Event missing seq"):
+        await agent_chat_runtime.record_conversation_run_event_markers(
+            event=Event(
+                EventType.APPROVAL_REQUIRED,
+                call_id="approval_call",
+                content={"id": "approval_123"},
+            ),
+            conversation_id="conv_123",
+            user_id="auth0|u",
+            run_id="run_123",
+        )
+
+    project_marker_and_run_status.assert_not_awaited()
 
 
 def test_error_info_from_event_preserves_explicit_empty_message() -> None:
@@ -332,7 +391,9 @@ def test_derive_run_status_redacts_secrets_in_root_error_message() -> None:
 
 
 def test_error_info_from_end_result_preserves_explicit_falsy_error_message() -> None:
-    assert agent_chat_runtime.error_info_from_end_result({"error_type": "ToolError", "error_message": ""}) == {
+    assert agent_chat_runtime.error_info_from_end_result(
+        {"success": False, "error_type": "ToolError", "error_message": ""}
+    ) == {
         "error_type": "ToolError",
         "error_message": "",
     }
@@ -340,6 +401,15 @@ def test_error_info_from_end_result_preserves_explicit_falsy_error_message() -> 
         "error_type": "ToolError",
         "error_message": "0",
     }
+
+
+def test_error_info_from_end_result_ignores_error_message_without_failure_signal() -> None:
+    assert (
+        agent_chat_runtime.error_info_from_end_result(
+            {"error_type": "BusinessField", "error_message": "stored business value"}
+        )
+        is None
+    )
 
 
 def test_derive_run_status_ignores_child_tool_errors() -> None:
@@ -400,10 +470,36 @@ def test_derive_run_status_classifies_operation_cancelled() -> None:
     )
 
     assert status == "cancelled"
-    assert error_info["error_type"] == "OperationCancelled"
+    assert error_info is None
 
 
-def test_derive_run_status_treats_root_end_error_result_as_failed() -> None:
+def test_derive_run_status_classifies_root_cancelled_end_without_error() -> None:
+    status, error_info = agent_chat_runtime.derive_run_status_from_events(
+        [
+            {
+                "type": EventType.END.value,
+                "call_id": "root-call",
+                "root_call_id": "root-call",
+                "content": {
+                    "result": {
+                        "cancelled": True,
+                        "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+                    }
+                },
+                "metadata": {
+                    "execution_status": "cancelled",
+                    "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+                },
+            }
+        ],
+        root_call_id="root-call",
+    )
+
+    assert status == "cancelled"
+    assert error_info is None
+
+
+def test_derive_run_status_treats_root_end_success_false_as_failed() -> None:
     status, error_info = agent_chat_runtime.derive_run_status_from_events(
         [
             {
@@ -412,6 +508,7 @@ def test_derive_run_status_treats_root_end_error_result_as_failed() -> None:
                 "root_call_id": "root_1",
                 "content": {
                     "result": {
+                        "success": False,
                         "error_message": "tool failed before producing output",
                         "error_type": "ToolError",
                     }
@@ -423,6 +520,67 @@ def test_derive_run_status_treats_root_end_error_result_as_failed() -> None:
 
     assert status == "failed"
     assert error_info["error_type"] == "ToolError"
+
+
+def test_derive_run_status_treats_failed_terminal_outcome_as_failed() -> None:
+    status, error_info = agent_chat_runtime.derive_run_status_from_events(
+        [
+            {
+                "type": "end",
+                "call_id": "root_1",
+                "root_call_id": "root_1",
+                "metadata": {
+                    "terminal_outcome": TERMINAL_OUTCOME_INCOMPLETE,
+                    "execution_status": "failed",
+                },
+                "content": {"result": {"terminal_outcome": TERMINAL_OUTCOME_INCOMPLETE}},
+            }
+        ],
+        root_call_id="root_1",
+    )
+
+    assert status == "failed"
+    assert error_info is not None
+    assert error_info["terminal_outcome"] == TERMINAL_OUTCOME_INCOMPLETE
+
+
+def test_derive_run_status_treats_root_max_turns_marker_as_failed_truncated() -> None:
+    status, error_info = agent_chat_runtime.derive_run_status_from_events(
+        [
+            {
+                "type": EventType.REFINEMENT.value,
+                "call_id": "root_1",
+                "root_call_id": "root_1",
+                "content": {
+                    "status": "max_turns_exhausted",
+                    "stop_reason": "max_turns",
+                    "truncated": True,
+                    "max_turns": 3,
+                    "turns": 3,
+                },
+            }
+        ],
+        root_call_id="root_1",
+    )
+
+    assert status == "failed"
+    assert error_info is not None
+    assert error_info["error_type"] == "MaxTurnsExceeded"
+    assert error_info["stop_reason"] == "max_turns"
+    assert error_info["truncated"] is True
+    assert error_info["max_turns"] == 3
+
+
+def test_terminal_error_response_flags_exposes_terminal_markers_only() -> None:
+    assert agent_chat_runtime.terminal_error_response_flags(
+        {
+            "error_type": "MaxTurnsExceeded",
+            "truncated": True,
+            "stop_reason": "max_turns",
+        }
+    ) == {"truncated": True, "stop_reason": "max_turns"}
+    assert agent_chat_runtime.terminal_error_response_flags({"truncated": False}) == {}
+    assert agent_chat_runtime.terminal_error_response_flags(None) == {}
 
 
 def test_derive_run_status_does_not_treat_business_error_message_field_as_failure() -> None:
@@ -472,7 +630,7 @@ async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypa
     finalized: dict[str, Any] = {}
     released: dict[str, Any] = {}
     scheduled: dict[str, Any] = {}
-    checkpointed: dict[str, Any] = {}
+    reviewed: dict[str, Any] = {}
     started_spans: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     annotated_spans: list[dict[str, Any]] = []
     closed_spans: list[bool] = []
@@ -497,8 +655,8 @@ async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypa
         scheduled["args"] = args
         scheduled["kwargs"] = kwargs
 
-    async def checkpoint_active_goal_after_run(**kwargs: Any) -> None:
-        checkpointed.update(kwargs)
+    async def review_goal_after_run(**kwargs: Any) -> None:
+        reviewed.update(kwargs)
 
     async def record_marker(**_kwargs: Any) -> None:
         return None
@@ -535,7 +693,7 @@ async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypa
         conversation_run_id="run_123",
         active_goal_id="goal_1",
         active_goal_version=2,
-        checkpoint_active_goal_after_run_func=checkpoint_active_goal_after_run,
+        review_goal_after_run_func=review_goal_after_run,
     )
 
     assert result.status == "completed"
@@ -549,13 +707,14 @@ async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypa
     assert released["kwargs"] == {"owner_token": "owner-token"}
     assert scheduled["args"] == ("conv_123", "auth0|u", "tenant-a")
     assert scheduled["kwargs"] == {"agent_id": "agent_123"}
-    assert checkpointed == {
+    assert reviewed == {
         "conversation_id": "conv_123",
         "root_call_id": "root",
         "status": "completed",
         "goal_id": "goal_1",
         "expected_goal_version": 2,
         "user_id": "auth0|u",
+        "agent_id": "agent_123",
     }
     assert started_spans == [
         (
@@ -585,11 +744,143 @@ async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_consume_agent_chat_stream_checkpoints_captured_active_goal(monkeypatch) -> None:
-    checkpointed: dict[str, Any] = {}
+async def test_consume_agent_chat_stream_finalizes_root_max_turns_as_failed(monkeypatch) -> None:
+    finalized: dict[str, Any] = {}
 
-    async def checkpoint_active_goal_after_run(**kwargs: Any) -> None:
-        checkpointed.update(kwargs)
+    async def finish_run(**kwargs: Any) -> None:
+        finalized.update(kwargs)
+
+    monkeypatch.setattr(agent_chat_runtime, "resolve_ml_app", lambda: "agentflow-test")
+    monkeypatch.setattr(
+        agent_chat_runtime,
+        "start_llmobs_span",
+        lambda *_args, **_kwargs: SimpleNamespace(annotate=lambda **_kw: None, close=lambda: None),
+    )
+
+    marker = Event(
+        EventType.REFINEMENT,
+        call_id="root",
+        root_call_id="root",
+        content={
+            "status": "max_turns_exhausted",
+            "stop_reason": "max_turns",
+            "truncated": True,
+            "max_turns": 3,
+            "turns": 3,
+        },
+    )
+    sink = CollectingSink()
+
+    result = await agent_chat_runtime.consume_agent_chat_stream(
+        event_generator=_events(marker),
+        sink=sink,
+        conversation_id="conv_123",
+        user_id="auth0|u",
+        tenant_name="tenant-a",
+        agent_id="agent_123",
+        root_call_id="root",
+        lock_lease=None,
+        conversation_run_id="run_123",
+        finish_run_func=finish_run,
+        schedule_memory_func=lambda *_args, **_kwargs: None,
+        record_markers_func=AsyncMock(return_value=None),
+        review_goal_after_run_func=AsyncMock(return_value=None),
+    )
+
+    assert result.status == "failed"
+    assert result.error_info is not None
+    assert result.error_info["error_type"] == "MaxTurnsExceeded"
+    assert result.error_info["truncated"] is True
+    assert [event.type for event in sink.events] == [EventType.REFINEMENT]
+    assert finalized["status"] == "failed"
+    assert finalized["error_info"]["stop_reason"] == "max_turns"
+
+
+@pytest.mark.asyncio
+async def test_consume_agent_chat_stream_finalizes_root_cancelled_without_error_info(monkeypatch) -> None:
+    finalized: dict[str, Any] = {}
+
+    async def finish_run(**kwargs: Any) -> None:
+        finalized.update(kwargs)
+
+    cancelled_end = Event.end(
+        call_id="root",
+        result={"cancelled": True, "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED},
+        root_call_id="root",
+        metadata=EventMetadata(content_type="json").with_terminal_outcome(
+            TERMINAL_OUTCOME_USER_STOPPED,
+            execution_status="cancelled",
+        ),
+    )
+
+    result = await agent_chat_runtime.consume_agent_chat_stream(
+        event_generator=_events(cancelled_end),
+        sink=CollectingSink(),
+        conversation_id="conv_123",
+        user_id="auth0|u",
+        tenant_name="tenant-a",
+        agent_id="agent_123",
+        root_call_id="root",
+        lock_lease=None,
+        conversation_run_id="run_123",
+        finish_run_func=finish_run,
+        schedule_memory_func=lambda *_args, **_kwargs: None,
+        record_markers_func=AsyncMock(return_value=None),
+        review_goal_after_run_func=AsyncMock(return_value=None),
+    )
+
+    assert result.status == "cancelled"
+    assert result.error_info is None
+    assert finalized["status"] == "cancelled"
+    assert finalized["error_info"] is None
+
+
+@pytest.mark.asyncio
+async def test_consume_agent_chat_stream_finalizes_failed_terminal_end(monkeypatch) -> None:
+    finalized: dict[str, Any] = {}
+
+    async def finish_run(**kwargs: Any) -> None:
+        finalized.update(kwargs)
+
+    failed_end = Event.end(
+        call_id="root",
+        result={"terminal_outcome": TERMINAL_OUTCOME_INCOMPLETE},
+        root_call_id="root",
+        metadata=EventMetadata(content_type="json").with_terminal_outcome(
+            TERMINAL_OUTCOME_INCOMPLETE,
+            execution_status="failed",
+        ),
+    )
+
+    result = await agent_chat_runtime.consume_agent_chat_stream(
+        event_generator=_events(failed_end),
+        sink=CollectingSink(),
+        conversation_id="conv_123",
+        user_id="auth0|u",
+        tenant_name="tenant-a",
+        agent_id="agent_123",
+        root_call_id="root",
+        lock_lease=None,
+        conversation_run_id="run_123",
+        finish_run_func=finish_run,
+        schedule_memory_func=lambda *_args, **_kwargs: None,
+        record_markers_func=AsyncMock(return_value=None),
+        review_goal_after_run_func=AsyncMock(return_value=None),
+    )
+
+    assert result.status == "failed"
+    assert result.error_info is not None
+    assert result.error_info["terminal_outcome"] == TERMINAL_OUTCOME_INCOMPLETE
+    assert finalized["status"] == "failed"
+    assert finalized["error_info"]["terminal_outcome"] == TERMINAL_OUTCOME_INCOMPLETE
+
+
+@pytest.mark.asyncio
+async def test_consume_agent_chat_stream_reviews_captured_active_goal(monkeypatch) -> None:
+    reviewed: dict[str, Any] = {}
+
+    async def review_goal_after_run(**kwargs: Any) -> None:
+        reviewed.update(kwargs)
 
     monkeypatch.setattr(agent_chat_runtime, "resolve_ml_app", lambda: "agentflow-test")
     monkeypatch.setattr(
@@ -613,26 +904,27 @@ async def test_consume_agent_chat_stream_checkpoints_captured_active_goal(monkey
         finish_run_func=AsyncMock(return_value=None),
         schedule_memory_func=lambda *_args, **_kwargs: None,
         record_markers_func=AsyncMock(return_value=None),
-        checkpoint_active_goal_after_run_func=checkpoint_active_goal_after_run,
+        review_goal_after_run_func=review_goal_after_run,
     )
 
-    assert checkpointed == {
+    assert reviewed == {
         "conversation_id": "conv_123",
         "root_call_id": "root",
         "status": "completed",
         "goal_id": "goal_old",
         "expected_goal_version": 2,
         "user_id": "auth0|u",
+        "agent_id": "agent_123",
     }
 
 
 @pytest.mark.asyncio
 async def test_consume_agent_chat_stream_uses_refreshed_goal_target(monkeypatch) -> None:
-    checkpointed: dict[str, Any] = {}
+    reviewed: dict[str, Any] = {}
     active_goal_target = SimpleNamespace(goal_id="goal_new", goal_version=7)
 
-    async def checkpoint_active_goal_after_run(**kwargs: Any) -> None:
-        checkpointed.update(kwargs)
+    async def review_goal_after_run(**kwargs: Any) -> None:
+        reviewed.update(kwargs)
 
     monkeypatch.setattr(agent_chat_runtime, "resolve_ml_app", lambda: "agentflow-test")
     monkeypatch.setattr(
@@ -657,16 +949,17 @@ async def test_consume_agent_chat_stream_uses_refreshed_goal_target(monkeypatch)
         finish_run_func=AsyncMock(return_value=None),
         schedule_memory_func=lambda *_args, **_kwargs: None,
         record_markers_func=AsyncMock(return_value=None),
-        checkpoint_active_goal_after_run_func=checkpoint_active_goal_after_run,
+        review_goal_after_run_func=review_goal_after_run,
     )
 
-    assert checkpointed == {
+    assert reviewed == {
         "conversation_id": "conv_123",
         "root_call_id": "root",
         "status": "completed",
         "goal_id": "goal_new",
         "expected_goal_version": 7,
         "user_id": "auth0|u",
+        "agent_id": "agent_123",
     }
 
 

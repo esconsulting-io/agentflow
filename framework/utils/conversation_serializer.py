@@ -1,7 +1,7 @@
 """Per-conversation serialization mutex for root-agent turns.
 
 Background sub-agent completions push a follow-up root-agent turn onto the
-parent conversation (``framework/services/agent_follow_up_service.py``). When two
+parent conversation (``framework/services/root_agent_follow_up_service.py``). When two
 background children of the same conversation finish near-simultaneously, two
 follow-up turns would otherwise call ``Agent.run`` at root scope concurrently —
 each reserves a seq block and rebuilds/appends root history independently,
@@ -66,7 +66,7 @@ _local_locks: OrderedDict[str, asyncio.Lock] = OrderedDict()
 def _build_key(tenant_id: str | None, conversation_id: str) -> str:
     """Compose a Redis key that isolates the mutex by (tenant, conversation)."""
     tenant = redis_key_segment(tenant_id)
-    return f"agentflow_conversation_followup_lock:{tenant}:{conversation_id}"
+    return f"agentflow_conversation_follow_up_lock:{tenant}:{conversation_id}"
 
 
 def _get_local_lock(key: str) -> asyncio.Lock:

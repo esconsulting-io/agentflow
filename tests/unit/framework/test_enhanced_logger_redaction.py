@@ -3,8 +3,13 @@ from __future__ import annotations
 import json
 import logging
 import sys
+from unittest.mock import Mock
 
-from framework.logging.enhanced_logger import DatadogHandler, EnhancedJSONFormatter, _redact_for_logging
+import pytest
+
+from framework.logging.enhanced_logger import DatadogHandler, EnhancedJSONFormatter, EnhancedLogger, _redact_for_logging
+
+pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.mock_only]
 
 
 def test_redact_for_logging_masks_nested_secret_values() -> None:
@@ -73,3 +78,23 @@ def test_datadog_handler_redacts_record_payload_without_network() -> None:
     assert "raw-secret" not in json.dumps(entry)
     assert "raw-password" not in json.dumps(entry)
     assert entry["data"]["password"] == "[REDACTED]"
+
+
+def test_enhanced_logger_redacts_message_and_structured_context_before_stdlib_sink() -> None:
+    logger = EnhancedLogger(name="test-enhanced-logger-redaction", level=logging.INFO)
+    logger.logger.log = Mock()
+
+    logger.info(
+        "provider failed: api_key=plaintext-secret",
+        event="provider.failure",
+        data={"password": "plaintext-password", "attempt": 2},
+    )
+
+    logger.logger.log.assert_called_once()
+    args, kwargs = logger.logger.log.call_args
+    assert args == (logging.INFO, "provider failed: api_key=[REDACTED]")
+    assert kwargs["extra"] == {
+        "event": "provider.failure",
+        "data": {"password": "[REDACTED]", "attempt": 2},
+    }
+    assert "plaintext" not in repr(logger.logger.log.call_args)

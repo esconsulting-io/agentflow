@@ -1,14 +1,17 @@
 """Unit tests for ``search_past_conversations``."""
 
+import asyncio
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from framework.agents.message_seq import SEQ_KEY
-from framework.context.tool_context import clear_context, set_agent_id, set_full_context, set_tenant_context
+from framework.context.tool_context import clear_context, set_agent_id, set_auth_principal
 from framework.database.base import ConversationData, ConversationRecallMatch
 from framework.exceptions import ToolError
+from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.conversations import search_past_conversations as spc
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -16,8 +19,15 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 @pytest.fixture(autouse=True)
 def _set_full_user_agent_context():
-    set_full_context(bearer_token=None, tenant_id="t1", user_id="u1", agent_id="MainAgent")
-    yield
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="t1", user_id=canonical_test_user_id("u1"), agent_id="MainAgent"
+    )
+    with patch.object(
+        spc.SettingsService,
+        "get_settings",
+        new=AsyncMock(return_value={"capabilities": {"memoryEnabled": True}}),
+    ):
+        yield
     clear_context()
 
 
@@ -25,7 +35,7 @@ def _make_conversation(conv_id: str, title: str = "Renewal chat") -> Conversatio
     now = datetime(2026, 5, 1, 12, 0, 0, tzinfo=timezone.utc).replace(tzinfo=None)
     return ConversationData(
         id=conv_id,
-        user_id="u1",
+        user_id=canonical_test_user_id("u1"),
         agent_id="MainAgent",
         title=title,
         created_at=now,
@@ -39,6 +49,17 @@ def _make_match(conv_id: str, *, anchor_seq: int = 11, score: float = 0.42, titl
         anchor_seq=anchor_seq,
         score=score,
     )
+
+
+def _runtime_kwargs(conversation_id: str = "conv-current") -> dict[str, ToolRuntimeContext]:
+    return {
+        "runtime": build_tool_runtime_context(
+            call_id="search-call",
+            conversation_id=conversation_id,
+            user_id=canonical_test_user_id("u1"),
+            agent_id="MainAgent",
+        )
+    }
 
 
 _HISTORY = [
@@ -59,7 +80,7 @@ _HISTORY = [
 
 async def test_blank_query_raises_tool_error():
     with pytest.raises(ToolError, match="query is required"):
-        await spc.search_past_conversations("   ")
+        await spc.search_past_conversations("   ", **_runtime_kwargs())
 
 
 async def test_search_past_conversations_schema_exposes_query_bound():
@@ -69,22 +90,36 @@ async def test_search_past_conversations_schema_exposes_query_bound():
 
 async def test_overlong_query_raises_tool_error():
     with pytest.raises(ToolError, match="cannot exceed"):
-        await spc.search_past_conversations("x" * (spc._MAX_QUERY_CHARS + 1))
+        await spc.search_past_conversations("x" * (spc._MAX_QUERY_CHARS + 1), **_runtime_kwargs())
 
 
 async def test_missing_user_id_raises_tool_error():
-    # set_full_context rejects None user_id, so unset it directly via tenant
-    # context (which accepts an optional user_id).
-    set_tenant_context("t1", None)
+    set_auth_principal(None)
     set_agent_id("MainAgent")
     with pytest.raises(ToolError, match="user_id"):
-        await spc.search_past_conversations("anything")
+        await spc.search_past_conversations("anything", **_runtime_kwargs())
 
 
 async def test_missing_agent_id_raises_tool_error():
-    set_full_context(bearer_token=None, tenant_id="t1", user_id="u1", agent_id=None)
+    set_full_context_fixture(bearer_token=None, tenant_id="t1", user_id=canonical_test_user_id("u1"), agent_id=None)
     with pytest.raises(ToolError, match="agent_id"):
-        await spc.search_past_conversations("anything")
+        await spc.search_past_conversations("anything", **_runtime_kwargs())
+
+
+async def test_memory_master_switch_disables_conversation_search():
+    search = AsyncMock(return_value=[])
+    with (
+        patch.object(
+            spc.SettingsService,
+            "get_settings",
+            new=AsyncMock(return_value={"capabilities": {"memoryEnabled": False}}),
+        ),
+        patch.object(spc.ConversationService, "search_conversations_for_recall", new=search),
+        pytest.raises(ToolError, match="Memory is turned off"),
+    ):
+        await spc.search_past_conversations("renewal", **_runtime_kwargs())
+
+    search.assert_not_awaited()
 
 
 async def test_no_candidates_returns_plain_string_sentinel():
@@ -93,7 +128,7 @@ async def test_no_candidates_returns_plain_string_sentinel():
         "search_conversations_for_recall",
         new=AsyncMock(return_value=[]),
     ) as mock_search:
-        result = await spc.search_past_conversations("renewal")
+        result = await spc.search_past_conversations("renewal", **_runtime_kwargs())
 
     assert isinstance(result, str)
     assert result == spc._EMPTY_CONTEXT
@@ -101,7 +136,8 @@ async def test_no_candidates_returns_plain_string_sentinel():
     # Verify agent_id is threaded through.
     _, kwargs = mock_search.call_args
     assert kwargs["agent_id"] == "MainAgent"
-    assert kwargs["user_id"] == "u1"
+    assert kwargs["user_id"] == canonical_test_user_id("u1")
+    assert kwargs["exclude_conversation_id"] == "conv-current"
 
 
 async def test_query_is_forwarded_without_whitespace_repair():
@@ -110,7 +146,7 @@ async def test_query_is_forwarded_without_whitespace_repair():
         "search_conversations_for_recall",
         new=AsyncMock(return_value=[]),
     ) as mock_search:
-        await spc.search_past_conversations("renewal   timing")
+        await spc.search_past_conversations("renewal   timing", **_runtime_kwargs())
 
     args, _ = mock_search.call_args
     assert args[0] == "renewal   timing"
@@ -128,7 +164,7 @@ async def test_returns_plain_string_not_dict_and_includes_seq_prefix():
         ),
         patch("framework.agents.agent.Agent._rebuild_llm_history_from_parts", new=rebuild),
     ):
-        result = await spc.search_past_conversations("renewal")
+        result = await spc.search_past_conversations("renewal", **_runtime_kwargs())
 
     assert isinstance(result, str)
     assert '[Conversation] title="Renewal chat" id="conv_abc"' in result
@@ -151,7 +187,7 @@ async def test_history_rebuild_failure_is_logged_and_skipped():
         ),
         patch("framework.agents.agent.Agent._rebuild_llm_history_from_parts", new=rebuild),
     ):
-        result = await spc.search_past_conversations("renewal")
+        result = await spc.search_past_conversations("renewal", **_runtime_kwargs())
 
     assert result == spc._EMPTY_CONTEXT
 
@@ -175,19 +211,21 @@ async def test_history_rebuild_db_error_is_swallowed():
         ),
         patch("framework.agents.agent.Agent._rebuild_llm_history_from_parts", new=rebuild),
     ):
-        result = await spc.search_past_conversations("renewal")
+        result = await spc.search_past_conversations("renewal", **_runtime_kwargs())
 
     assert result == spc._EMPTY_CONTEXT
 
 
 async def test_passes_agent_id_filter_to_service():
-    set_full_context(bearer_token=None, tenant_id="t1", user_id="u1", agent_id="SubAgentX")
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="t1", user_id=canonical_test_user_id("u1"), agent_id="SubAgentX"
+    )
     with patch.object(
         spc.ConversationService,
         "search_conversations_for_recall",
         new=AsyncMock(return_value=[]),
     ) as mock_search:
-        await spc.search_past_conversations("anything")
+        await spc.search_past_conversations("anything", **_runtime_kwargs())
 
     _, kwargs = mock_search.call_args
     assert kwargs["agent_id"] == "SubAgentX"
@@ -209,7 +247,7 @@ async def test_anchor_seq_from_match_drives_window():
         ),
         patch("framework.agents.agent.Agent._rebuild_llm_history_from_parts", new=rebuild),
     ):
-        result = await spc.search_past_conversations("anything")
+        result = await spc.search_past_conversations("anything", **_runtime_kwargs())
 
     # Window is ±5 around anchor_seq=18 → seqs 13..19
     assert "[seq:13 | User] msg 13" in result
@@ -218,10 +256,38 @@ async def test_anchor_seq_from_match_drives_window():
     assert "[seq:12 | User] msg 12" not in result
 
 
+async def test_time_range_is_validated_and_forwarded_as_naive_utc():
+    with patch.object(
+        spc.ConversationService,
+        "search_conversations_for_recall",
+        new=AsyncMock(return_value=[]),
+    ) as mock_search:
+        await spc.search_past_conversations(
+            "renewal",
+            start_datetime="2026-07-01T09:00:00-04:00",
+            end_datetime="2026-07-08T09:00:00-04:00",
+            **_runtime_kwargs(),
+        )
+
+    _, kwargs = mock_search.call_args
+    assert kwargs["started_after"] == datetime(2026, 7, 1, 13, 0, 0)
+    assert kwargs["started_before"] == datetime(2026, 7, 8, 13, 0, 0)
+
+
+async def test_time_range_rejects_end_before_start():
+    with pytest.raises(ToolError, match="end_datetime must be after start_datetime"):
+        await spc.search_past_conversations(
+            "renewal",
+            start_datetime="2026-07-08T09:00:00-04:00",
+            end_datetime="2026-07-01T09:00:00-04:00",
+            **_runtime_kwargs(),
+        )
+
+
 async def test_render_drops_failed_matches_and_consumes_overfetched_candidates():
     """``render_conversation_recall`` must skip matches whose history rebuild
     raises and continue rendering the remaining candidates. Combined with the
-    FTS overfetch buffer in ``recall_conversations_for_memory_policy``, this
+    FTS overfetch buffer in ``auto_recall_conversations``, this
     keeps the visible section count at ``max_matches`` even when a few
     matches fail mid-render. Without the buffer + skip, the user would see
     fewer than the requested ``conversation_limit`` blocks."""
@@ -256,6 +322,36 @@ async def test_render_drops_failed_matches_and_consumes_overfetched_candidates()
     assert 'id="conv_2"' in result
     assert 'id="conv_3"' in result
     assert 'id="conv_4"' in result
+
+
+async def test_render_rebuilds_candidate_histories_concurrently():
+    from tools.conversations._render import render_conversation_recall
+
+    matches = [_make_match(f"conv_{i}", anchor_seq=11) for i in range(5)]
+    started: list[str] = []
+    all_started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def rebuild(*, conversation_id: str, parent_call_id: str | None):  # noqa: ARG001
+        started.append(conversation_id)
+        if len(started) == len(matches):
+            all_started.set()
+        await release.wait()
+        return _HISTORY
+
+    async def release_after_all_started():
+        await asyncio.wait_for(all_started.wait(), timeout=1)
+        release.set()
+
+    with patch("framework.agents.agent.Agent._rebuild_llm_history_from_parts", new=rebuild):
+        rendered, _ = await asyncio.gather(
+            render_conversation_recall(matches, max_total_chars=12_000, max_matches=5),
+            release_after_all_started(),
+        )
+
+    assert started == [f"conv_{i}" for i in range(5)]
+    positions = [rendered.index(f'id="conv_{i}"') for i in range(5)]
+    assert positions == sorted(positions)
 
 
 async def test_render_returns_empty_string_when_all_matches_fail():

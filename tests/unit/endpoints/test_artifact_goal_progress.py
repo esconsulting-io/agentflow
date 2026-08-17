@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.endpoints import artifacts
+from app.endpoints import _artifact_action_helpers as action_helpers, artifacts
 from framework.artifacts import follow_up
 from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.services.outbox_handlers import (
@@ -16,7 +16,7 @@ from framework.services.outbox_handlers import (
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 
 
-def _snapshot(status: str = "in_progress") -> GoalSnapshot:
+def _snapshot(status: str = "in_progress", *, extra_metadata: dict | None = None) -> GoalSnapshot:
     now = datetime(2026, 6, 22, 12, 0, 0)
     return GoalSnapshot(
         goal=GoalRunData(
@@ -25,7 +25,11 @@ def _snapshot(status: str = "in_progress") -> GoalSnapshot:
             objective="Book a meeting with Sam",
             status=status,
             version=3,
-            extra_metadata={"waiting_on_artifact": {"artifact_id": "art_1", "goal_version": 3}},
+            extra_metadata=(
+                {"waiting_on_artifact": {"artifact_id": "art_1", "goal_version": 3}}
+                if extra_metadata is None
+                else extra_metadata
+            ),
             created_by_user_id="auth0|user_1",
             created_at=now,
             updated_at=now,
@@ -41,7 +45,7 @@ async def test_artifact_action_wakes_active_goal_progress(monkeypatch: pytest.Mo
 
     await follow_up.trigger_goal_progress_after_artifact_action(
         conversation_id="conv_1",
-        action_part_id="ctx_action_art_1_sent",
+        artifact_action_part_id="ctx_action_art_1_sent",
     )
 
     run_goal_progress.assert_awaited_once()
@@ -60,7 +64,7 @@ async def test_artifact_action_resumes_waiting_goal_progress(monkeypatch: pytest
 
     await follow_up.trigger_goal_progress_after_artifact_action(
         conversation_id="conv_1",
-        action_part_id="ctx_action_art_1_sent",
+        artifact_action_part_id="ctx_action_art_1_sent",
     )
 
     run_goal_progress.assert_awaited_once()
@@ -70,6 +74,44 @@ async def test_artifact_action_resumes_waiting_goal_progress(monkeypatch: pytest
     }
 
 
+async def test_artifact_action_does_not_wake_waiting_goal_without_artifact_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_goal_progress = AsyncMock()
+    monkeypatch.setattr(
+        follow_up.GoalService,
+        "get_active_goal",
+        AsyncMock(return_value=_snapshot("waiting", extra_metadata={})),
+    )
+    monkeypatch.setattr(follow_up, "run_goal_progress_follow_up", run_goal_progress)
+
+    await follow_up.trigger_goal_progress_after_artifact_action(
+        conversation_id="conv_1",
+        artifact_action_part_id="ctx_action_art_1_sent",
+    )
+
+    run_goal_progress.assert_not_awaited()
+
+
+async def test_artifact_action_does_not_wake_in_progress_goal_without_artifact_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_goal_progress = AsyncMock()
+    monkeypatch.setattr(
+        follow_up.GoalService,
+        "get_active_goal",
+        AsyncMock(return_value=_snapshot("in_progress", extra_metadata={})),
+    )
+    monkeypatch.setattr(follow_up, "run_goal_progress_follow_up", run_goal_progress)
+
+    await follow_up.trigger_goal_progress_after_artifact_action(
+        conversation_id="conv_1",
+        artifact_action_part_id="ctx_action_art_1_sent",
+    )
+
+    run_goal_progress.assert_not_awaited()
+
+
 async def test_artifact_action_does_not_wake_terminal_goal(monkeypatch: pytest.MonkeyPatch) -> None:
     run_goal_progress = AsyncMock()
     monkeypatch.setattr(follow_up.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot("completed")))
@@ -77,7 +119,7 @@ async def test_artifact_action_does_not_wake_terminal_goal(monkeypatch: pytest.M
 
     await follow_up.trigger_goal_progress_after_artifact_action(
         conversation_id="conv_1",
-        action_part_id="ctx_action_art_1_sent",
+        artifact_action_part_id="ctx_action_art_1_sent",
     )
 
     run_goal_progress.assert_not_awaited()
@@ -85,12 +127,12 @@ async def test_artifact_action_does_not_wake_terminal_goal(monkeypatch: pytest.M
 
 async def test_artifact_action_goal_progress_queue_uses_outbox(monkeypatch: pytest.MonkeyPatch) -> None:
     enqueue_outbox = AsyncMock(return_value="outbox_1")
-    monkeypatch.setattr(artifacts, "enqueue_outbox", enqueue_outbox)
+    monkeypatch.setattr(action_helpers, "enqueue_outbox", enqueue_outbox)
 
-    await artifacts._queue_goal_progress_after_artifact_action(
+    await action_helpers.queue_goal_progress_after_artifact_action(
         conversation_id="conv_1",
         user_id="auth0|user_1",
-        action_part_id="ctx_action_art_1_sent",
+        artifact_action_part_id="ctx_action_art_1_sent",
     )
 
     enqueue_outbox.assert_awaited_once_with(
@@ -98,7 +140,7 @@ async def test_artifact_action_goal_progress_queue_uses_outbox(monkeypatch: pyte
         {
             "conversation_id": "conv_1",
             "user_id": "auth0|user_1",
-            "action_part_id": "ctx_action_art_1_sent",
+            "artifact_action_part_id": "ctx_action_art_1_sent",
         },
     )
 
@@ -115,7 +157,7 @@ async def test_artifact_action_follow_up_queue_uses_outbox(monkeypatch: pytest.M
         label="Email draft",
         action_name="email_sent",
         event_id="evt_1",
-        action_part_id="ctx_action_art_1_email_sent_evt_1",
+        artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
         summary={"subject": "Hello"},
     )
 
@@ -130,7 +172,7 @@ async def test_artifact_action_follow_up_queue_uses_outbox(monkeypatch: pytest.M
             "label": "Email draft",
             "action_name": "email_sent",
             "event_id": "evt_1",
-            "action_part_id": "ctx_action_art_1_email_sent_evt_1",
+            "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
             "summary": {"subject": "Hello"},
             "seed_part_id": "msg_art_art_1_email_sent_evt_1",
         },

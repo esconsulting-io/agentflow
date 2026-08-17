@@ -1,18 +1,30 @@
 from pathlib import Path
 
-from fastapi import HTTPException
 import pytest
 
-from app.endpoints.knowledge_bases import (
-    refresh as refresh_endpoint,
-    templates as templates_endpoint,
-)
-from app.middleware.auth0_middleware import Auth0User
-from framework.knowledge.kb_templates import scan_kb_template_root
+from app.endpoints.knowledge_bases import templates as templates_endpoint
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.knowledge import refresh as refresh_service
+from framework.knowledge.kb_templates import default_kb_template_root, scan_kb_template_root
+from framework.knowledge.sources.website import WebsiteIngestionError
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
-def _auth_user(tenant_name: str) -> Auth0User:
-    return Auth0User(auth0_user_id="auth0|test", email="test@example.com", tenant_name=tenant_name)
+def _auth_user(tenant_name: str) -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|test"), email="test@example.com", tenant_name=tenant_name
+    )
+
+
+def test_bundled_kb_catalog_excludes_retired_demo_seeds() -> None:
+    retired_ids = {
+        "1c5c4f0b-2b6b-4e62-8b35-1d9c7e8a0001",
+        "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+        "b2c3d4e5-f6a7-8901-bcde-f12345678901",
+    }
+    bundled_templates = scan_kb_template_root(default_kb_template_root())
+
+    assert retired_ids.isdisjoint(template.id for template in bundled_templates)
 
 
 def test_scan_file_kb_template_resolves_source_path(tmp_path: Path) -> None:
@@ -25,7 +37,7 @@ def test_scan_file_kb_template_resolves_source_path(tmp_path: Path) -> None:
         """
 schema_version: 1
 kind: knowledge_base_template
-id: a1b2c3d4-e5f6-7890-abcd-ef1234567890
+id: c3d4e5f6-a7b8-4012-9cde-234567890123
 name: Seed KB
 description: Seed docs
 tenants: [syncly]
@@ -35,7 +47,7 @@ source:
   path: ../seed.txt
 defaults:
   tags: [seed]
-  icon: book-open
+  icon: book
 """,
         encoding="utf-8",
     )
@@ -47,19 +59,20 @@ defaults:
     assert kwargs["name"] == "Seed KB"
     assert kwargs["source_path"] == str(source_file.resolve())
     assert kwargs["tags"] == ["seed"]
+    assert kwargs["icon"] == "book"
     assert template.to_system_kb_kwargs("other") is None
 
 
 def test_dynamic_website_template_is_recipe_only(tmp_path: Path) -> None:
     root = tmp_path / "knowledge_bases"
-    template_dir = root / "customer_website"
+    template_dir = root / "public_documentation"
     template_dir.mkdir(parents=True)
     (template_dir / "KB.yaml").write_text(
         """
 schema_version: 1
 kind: knowledge_base_template
 template_only: true
-name: Customer Website
+name: Public Documentation
 description: Website recipe
 agents: [MainAgent]
 source:
@@ -86,7 +99,7 @@ defaults:
 
 def test_template_only_recipe_still_respects_tenant_filter(tmp_path: Path) -> None:
     root = tmp_path / "knowledge_bases"
-    template_dir = root / "customer_website"
+    template_dir = root / "public_documentation"
     template_dir.mkdir(parents=True)
     (template_dir / "KB.yaml").write_text(
         """
@@ -196,6 +209,122 @@ source:
         scan_kb_template_root(root)
 
 
+@pytest.mark.parametrize(
+    ("body", "error_type", "expected"),
+    [
+        (
+            """
+schema_version: 1
+kind: knowledge_base_template
+id: c3d4e5f6-a7b8-4012-9cde-234567890123
+name: Bad Types
+description: Bad manifest
+tenants: syncly
+source:
+  type: file
+""",
+            TypeError,
+            "bad_types.tenants must be a list of strings",
+        ),
+        (
+            """
+schema_version: 1
+kind: knowledge_base_template
+id: c3d4e5f6-a7b8-4012-9cde-234567890123
+name: Bad Types
+description: Bad manifest
+tenants: [' syncly']
+source:
+  type: file
+""",
+            ValueError,
+            r"bad_types\.tenants\[0\] cannot contain leading or trailing whitespace",
+        ),
+        (
+            """
+schema_version: 1
+kind: knowledge_base_template
+id: c3d4e5f6-a7b8-4012-9cde-234567890123
+name: ' Bad Types'
+description: Bad manifest
+source:
+  type: file
+""",
+            ValueError,
+            "name cannot contain leading or trailing whitespace",
+        ),
+        (
+            """
+schema_version: 1
+kind: knowledge_base_template
+id: c3d4e5f6-a7b8-4012-9cde-234567890123
+name: Bad Types
+description: ' Bad manifest'
+source:
+  type: file
+""",
+            ValueError,
+            "description cannot contain leading or trailing whitespace",
+        ),
+        (
+            """
+schema_version: 1
+kind: knowledge_base_template
+id: c3d4e5f6-a7b8-4012-9cde-234567890123
+name: Bad Types
+description: Bad manifest
+source:
+  type: ' file '
+""",
+            ValueError,
+            "source.type cannot contain leading or trailing whitespace",
+        ),
+        (
+            """
+schema_version: 1
+kind: knowledge_base_template
+id: c3d4e5f6-a7b8-4012-9cde-234567890123
+name: Bad Types
+description: Bad manifest
+defaults:
+  tags: seed
+source:
+  type: file
+""",
+            TypeError,
+            "bad_types.defaults.tags must be a list of strings",
+        ),
+        (
+            """
+schema_version: 1
+kind: knowledge_base_template
+id: c3d4e5f6-a7b8-4012-9cde-234567890123
+name: Bad Types
+description: Bad manifest
+defaults:
+  tags: [seed, seed]
+source:
+  type: file
+""",
+            ValueError,
+            "bad_types.defaults.tags contains duplicate value 'seed'",
+        ),
+    ],
+)
+def test_kb_template_rejects_repaired_manifest_values(
+    tmp_path: Path, body: str, error_type: type[Exception], expected: str
+) -> None:
+    root = tmp_path / "knowledge_bases"
+    template_dir = root / "bad_types"
+    template_dir.mkdir(parents=True)
+    (template_dir / "KB.yaml").write_text(body, encoding="utf-8")
+
+    with pytest.raises(error_type, match=expected):
+        templates = scan_kb_template_root(root)
+        for template in templates:
+            template.to_system_kb_kwargs("syncly")
+
+
 def test_load_kb_templates_skips_invalid_entries_by_default(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from framework.knowledge import kb_templates
 
@@ -243,6 +372,9 @@ class _FakeVectorDB:
         self.deleted_document_ids.append(document_id)
         return 3
 
+    async def document_count(self) -> int:
+        return 5
+
 
 class _FakeWebsiteKB:
     source_type = "website"
@@ -256,12 +388,15 @@ class _FakeWebsiteKB:
         crawl_errors: list[dict[str, str | int]] | None = None,
         *,
         initialized: bool = True,
+        deleted_chunks: int = 0,
     ):
+        self.id = "00000000-0000-0000-0000-000000000001"
         self._initialized = initialized
         self._tenant = None
         self._source = type("FakeWebsiteSource", (), {"crawl_errors": crawl_errors or []})()
         self.source_config = {"website": {"needs_refresh": True}}
         self.vector_db = _FakeVectorDB()
+        self._last_rebuild_deleted_chunks = deleted_chunks
         self.indexed_document_ids = indexed_document_ids
         self.saved = False
         self.initialize_calls: list[bool] = []
@@ -284,101 +419,64 @@ class _FakeWebsiteKB:
 
 
 @pytest.mark.asyncio
-async def test_website_refresh_deletes_stale_documents_after_success(monkeypatch: pytest.MonkeyPatch) -> None:
-    kb = _FakeWebsiteKB({"kept", "new"})
+async def test_website_refresh_reports_atomic_rebuild_deletions_after_success() -> None:
+    kb = _FakeWebsiteKB({"kept", "new"}, deleted_chunks=3)
 
-    async def fake_get_authorized_kb_from_database(
-        _id: str,
-        _current_user: Auth0User,
-        *,
-        write: bool = False,
-    ) -> _FakeWebsiteKB:
-        assert write is True
-        return kb
+    response = await refresh_service._refresh_website(kb, force_rebuild=True)
+    await refresh_service._persist_website_status(kb, status="completed", clear_refresh_flags=True)
 
-    monkeypatch.setattr(refresh_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
-
-    response = await refresh_endpoint.refresh_knowledge_base(id="kb-id", current_user=_auth_user("syncly"))
-
-    assert response["deleted_chunks"] == 3
-    assert response["requires_refresh"] is False
-    assert kb.source_config["website"]["needs_refresh"] is False
-    assert kb.vector_db.deleted_document_ids == ["stale"]
+    assert response == {"documents_indexed": 2, "chunks_indexed": 5}
+    assert kb.source_config["website"]["processing_status"] == "completed"
+    assert "needs_refresh" not in kb.source_config["website"]
+    assert kb.vector_db.deleted_document_ids == []
     assert kb.saved is True
 
 
 @pytest.mark.asyncio
-async def test_website_refresh_preserves_existing_index_when_recrawl_is_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_website_refresh_preserves_existing_index_when_recrawl_is_empty() -> None:
     kb = _FakeWebsiteKB(set())
 
-    async def fake_get_authorized_kb_from_database(
-        _id: str,
-        _current_user: Auth0User,
-        *,
-        write: bool = False,
-    ) -> _FakeWebsiteKB:
-        assert write is True
-        return kb
+    with pytest.raises(ValueError, match="produced no documents"):
+        await refresh_service._refresh_website(kb, force_rebuild=True)
 
-    monkeypatch.setattr(refresh_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
-
-    with pytest.raises(HTTPException) as exc_info:
-        await refresh_endpoint.refresh_knowledge_base(id="kb-id", current_user=_auth_user("syncly"))
-
-    assert exc_info.value.status_code == 502
     assert kb.vector_db.deleted_document_ids == []
     assert kb.saved is False
 
 
 @pytest.mark.asyncio
-async def test_website_refresh_preserves_stale_documents_after_partial_recrawl(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    kb = _FakeWebsiteKB({"kept", "new"}, crawl_errors=[{"url": "https://example.com/missing", "error": "HTTP 500"}])
+async def test_website_refresh_preserves_existing_index_after_ingestion_failure() -> None:
+    kb = _FakeWebsiteKB({"kept"})
 
-    async def fake_get_authorized_kb_from_database(
-        _id: str,
-        _current_user: Auth0User,
-        *,
-        write: bool = False,
-    ) -> _FakeWebsiteKB:
-        assert write is True
-        return kb
+    async def _raise_ingestion_failure(*, force_rebuild: bool = False) -> set[str]:
+        assert force_rebuild is True
+        raise WebsiteIngestionError("no website HTML content found")
 
-    monkeypatch.setattr(refresh_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
+    kb.build_or_load = _raise_ingestion_failure  # type: ignore[method-assign]
 
-    response = await refresh_endpoint.refresh_knowledge_base(id="kb-id", current_user=_auth_user("syncly"))
+    with pytest.raises(WebsiteIngestionError, match="no website HTML content found"):
+        await refresh_service._refresh_website(kb, force_rebuild=True)
 
-    # Stale-document deletion stays gated on a clean crawl, but the
-    # search-blocking needs_refresh flag clears as soon as we have a
-    # usable index — otherwise a single flaky page would lock the KB
-    # out of search permanently after a settings change.
-    assert response["deleted_chunks"] == 0
-    assert response["crawl_errors"] == 1
-    assert response["requires_refresh"] is False
-    assert kb.source_config["website"]["needs_refresh"] is False
     assert kb.vector_db.deleted_document_ids == []
-    assert kb.saved is True
+    assert kb.saved is False
 
 
 @pytest.mark.asyncio
-async def test_website_refresh_skips_initial_crawl_when_uninitialized(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_website_refresh_preserves_existing_index_after_partial_recrawl() -> None:
+    kb = _FakeWebsiteKB({"kept", "new"}, crawl_errors=[{"url": "https://example.com/missing", "error": "HTTP 500"}])
+
+    with pytest.raises(ValueError, match="encountered 1 errors"):
+        await refresh_service._refresh_website(kb, force_rebuild=True)
+
+    assert kb.source_config["website"]["needs_refresh"] is True
+    assert kb.vector_db.deleted_document_ids == []
+    assert kb.saved is False
+
+
+@pytest.mark.asyncio
+async def test_website_refresh_skips_initial_crawl_when_uninitialized() -> None:
     kb = _FakeWebsiteKB({"kept", "new"}, initialized=False)
 
-    async def fake_get_authorized_kb_from_database(
-        _id: str,
-        _current_user: Auth0User,
-        *,
-        write: bool = False,
-    ) -> _FakeWebsiteKB:
-        assert write is True
-        return kb
-
-    monkeypatch.setattr(refresh_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
-
-    await refresh_endpoint.refresh_knowledge_base(id="kb-id", current_user=_auth_user("syncly"))
+    await refresh_service._refresh_website(kb, force_rebuild=True)
 
     # Single crawl: build_or_load(force_rebuild=True). initialize() must be called
     # with load_source=False so it doesn't trigger its own implicit crawl.

@@ -19,7 +19,6 @@ It also locks the runtime semantics:
 """
 
 from datetime import timedelta
-import os
 
 import pytest
 
@@ -30,21 +29,16 @@ from framework.utils.datetime_utils import utc_now_naive
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.slow,
 ]
 
 
 @pytest.fixture(autouse=True)
-async def _fresh_db_instance():
+async def _fresh_db_instance(requires_database):
     await close_database()
     yield
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(
-    not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-    reason="DATABASE_URL or TENANT not set",
-)
 async def test_visible_part_insert_bumps_last_message_at_and_clamp_is_monotonic():
     """End-to-end: visible inserts advance ``last_message_at``; non-visible
     inserts leave it alone; the GREATEST clamp keeps the column monotonic

@@ -1,3 +1,5 @@
+import asyncio
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -11,6 +13,32 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 async def _collect(generator):
     return [item async for item in generator]
+
+
+async def test_retrieval_timeout_raises_tool_error_not_empty_success(monkeypatch):
+    """Obs regression: tool-level timeout must fail loudly, not soft-succeed empty results.
+
+    Deletion test: if the TimeoutError handler yields RetrievalResult(results=[]) again,
+    this test fails. Soft-success hides search failure from the agent as "no evidence".
+    """
+    monkeypatch.setattr(
+        retrieval_module,
+        "_get_available_kbs",
+        AsyncMock(return_value=[SimpleNamespace(id="kb-1", name="Docs")]),
+    )
+
+    async def _timeout_search(*_args, **_kwargs):
+        raise asyncio.TimeoutError()
+
+    monkeypatch.setattr(retrieval_module.timeout_manager, "execute_with_timeout", _timeout_search)
+
+    with pytest.raises(ToolError, match="timed out") as exc_info:
+        await _collect(retrieval_module.retrieval(query="docs"))
+
+    err = exc_info.value
+    assert err.tool_name == "retrieval"
+    assert err.error_type == "RETRIEVAL_TIMEOUT"
+    assert err.is_retryable is True
 
 
 async def test_retrieval_validates_limit(monkeypatch):
@@ -29,13 +57,66 @@ async def test_retrieval_validates_limit(monkeypatch):
 
     monkeypatch.setattr(retrieval_module, "search_multiple_kbs", _fake_search_multiple_kbs)
 
-    await _collect(retrieval_module.retrieval(query=" docs ", limit=12))
+    await _collect(retrieval_module.retrieval(query="docs", limit=12))
 
     assert captured["limit"] == 12
     assert captured["params"].top_k == 12
 
     with pytest.raises(ToolError, match="limit must be between"):
         await _collect(retrieval_module.retrieval(query="docs", limit=10000))
+
+    with pytest.raises(ToolError, match="query cannot contain surrounding whitespace"):
+        await _collect(retrieval_module.retrieval(query=" docs "))
+
+
+async def test_retrieval_removes_selected_kb_title_from_content_query(monkeypatch):
+    captured: dict[str, object] = {}
+    kb = SimpleNamespace(id="kb-1", name="BMW Supply Chain Operations Playbook")
+    monkeypatch.setattr(retrieval_module, "_get_available_kbs", AsyncMock(return_value=[kb]))
+
+    async def _fake_search_multiple_kbs(*, params, **_kwargs):
+        captured["query"] = params.query
+        return {"results": [], "total_results": 0, "search_metadata": {}}
+
+    monkeypatch.setattr(retrieval_module, "search_multiple_kbs", _fake_search_multiple_kbs)
+
+    await _collect(
+        retrieval_module.retrieval(
+            query="BMW Supply Chain Operations Playbook: Tier 1 and Tier 2 standards",
+            knowledge_bases=["kb-1"],
+        )
+    )
+
+    assert captured["query"] == "Tier 1 and Tier 2 standards"
+
+
+async def test_content_query_keeps_titles_for_unscoped_multi_kb_search():
+    kbs = [
+        SimpleNamespace(id="kb-1", name="Customer Success Playbook"),
+        SimpleNamespace(id="kb-2", name="Engineering Handbook"),
+    ]
+    query = "Customer Success Playbook onboarding steps"
+
+    assert retrieval_module._content_query_for_scope(query, kbs, explicit_scope=False) == query
+
+
+async def test_content_query_keeps_title_only_and_single_word_queries():
+    assert (
+        retrieval_module._content_query_for_scope(
+            "BMW Supply Chain Operations Playbook",
+            [SimpleNamespace(id="kb-1", name="BMW Supply Chain Operations Playbook")],
+            explicit_scope=True,
+        )
+        == "BMW Supply Chain Operations Playbook"
+    )
+    assert (
+        retrieval_module._content_query_for_scope(
+            "Support escalation policy",
+            [SimpleNamespace(id="kb-2", name="Support")],
+            explicit_scope=True,
+        )
+        == "Support escalation policy"
+    )
 
 
 async def test_retrieval_rejects_blank_query():
@@ -59,3 +140,57 @@ async def test_retrieval_schema_bounds_limit():
 
     assert limit_schema["minimum"] == retrieval_module._MIN_RETRIEVAL_LIMIT
     assert limit_schema["maximum"] == retrieval_module._MAX_RETRIEVAL_LIMIT
+    assert "evidence budget" in limit_schema["description"]
+    assert "truncated=true" in limit_schema["description"]
+
+
+async def test_list_knowledge_bases_omits_plumbing_fields(monkeypatch):
+    updated_at = datetime(2026, 7, 5, 12, 30, tzinfo=UTC)
+    kb = SimpleNamespace(
+        id="kb-1",
+        name="Product Docs",
+        description="Canonical product documentation",
+        updated_at=updated_at,
+        vector_db_type="pgvector",
+        reranker_model="reranker",
+        contextual_model="contextual",
+        group="Product",
+        tags=["docs"],
+    )
+    monkeypatch.setattr(retrieval_module, "_get_available_kbs", AsyncMock(return_value=[kb]))
+    monkeypatch.setattr(
+        retrieval_module,
+        "_get_kb_counts_from_database",
+        AsyncMock(return_value={"kb-1": {"file_count": 2, "chunk_count": 12}}),
+    )
+
+    result = (await _collect(retrieval_module.list_knowledge_bases()))[0]
+
+    assert "timestamp" not in result
+    assert result["total_count"] == 1
+    assert result["knowledge_bases"] == [
+        {
+            "id": "kb-1",
+            "name": "Product Docs",
+            "description": "Canonical product documentation",
+            "file_count": 2,
+            "chunk_count": 12,
+            "updated_at": updated_at.isoformat(),
+            "group": "Product",
+            "tags": ["docs"],
+        }
+    ]
+    assert "vector_db_type" not in result["knowledge_bases"][0]
+    assert "enable_reranking" not in result["knowledge_bases"][0]
+    assert "enable_contextual_retrieval" not in result["knowledge_bases"][0]
+
+
+async def test_list_knowledge_bases_raises_tool_error_on_db_failure(monkeypatch):
+    monkeypatch.setattr(
+        retrieval_module,
+        "_get_available_kbs",
+        AsyncMock(side_effect=RuntimeError("database unavailable")),
+    )
+
+    with pytest.raises(ToolError, match="Failed to list knowledge bases"):
+        await _collect(retrieval_module.list_knowledge_bases())

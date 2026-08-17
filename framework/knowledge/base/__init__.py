@@ -1,16 +1,92 @@
 """Knowledge framework base classes."""
 
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, Callable
-import logging
-from typing import Any
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from framework.knowledge.base.document import Document as Document
+from framework.logging.enhanced_logger import get_logger
 
-logger = logging.getLogger(__name__)
+if TYPE_CHECKING:
+    from framework.knowledge.chunking import ChunkingConfig
+
+logger = get_logger()
+
+
+@dataclass(frozen=True)
+class SourceDocument:
+    """Canonical extracted document owned by a knowledge-source loader."""
+
+    source_file: str
+    content: str | None = None
+    local_path: Path | None = None
+
+    def __post_init__(self) -> None:
+        if (self.content is None) == (self.local_path is None):
+            raise ValueError("source document must have exactly one of content or local_path")
+
+
+class SourceDocumentUnavailableError(RuntimeError):
+    """Raised when a loader did not publish a source document for emitted chunks."""
 
 
 class BaseKnowledgeSource(ABC):
+    def _initialize_source(
+        self,
+        chunking_config: ChunkingConfig,
+        enrichment_schema: Any | None = None,
+        kb_metadata: dict | None = None,
+    ) -> None:
+        from framework.knowledge.chunking import DocumentSplitter
+
+        self.enrichment_schema = enrichment_schema
+        self.kb_metadata = kb_metadata or {}
+        self.chunking_config = chunking_config
+        self.chunker = DocumentSplitter.create_chunker(chunking_config)
+
+    def _reset_source_documents(self) -> None:
+        self._source_documents: dict[str, SourceDocument] = {}
+
+    def _record_source_document(self, source_file: str, content: str) -> None:
+        if not isinstance(source_file, str) or not source_file or source_file != source_file.strip():
+            raise ValueError("source_file must be a non-empty trimmed string")
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("source document content must be a non-empty string")
+
+        self._publish_source_document(SourceDocument(source_file=source_file, content=content))
+
+    def _record_local_source_document(self, source_file: str, local_path: str | Path) -> None:
+        if not isinstance(source_file, str) or not source_file or source_file != source_file.strip():
+            raise ValueError("source_file must be a non-empty trimmed string")
+        path = Path(local_path)
+        if not path.is_file():
+            raise ValueError(f"source document path is not a file: {path}")
+        self._publish_source_document(SourceDocument(source_file=source_file, local_path=path))
+
+    def _publish_source_document(self, document: SourceDocument) -> None:
+        source_documents = getattr(self, "_source_documents", None)
+        if source_documents is None:
+            source_documents = {}
+            self._source_documents = source_documents
+
+        existing = source_documents.get(document.source_file)
+        if existing is not None and existing != document:
+            raise ValueError(f"source document was published more than once for '{document.source_file}'")
+        source_documents[document.source_file] = document
+
+    def get_source_document(self, source_file: str) -> SourceDocument:
+        source_documents = getattr(self, "_source_documents", {})
+        document = source_documents.get(source_file)
+        if document is None:
+            raise SourceDocumentUnavailableError(
+                f"knowledge source did not publish an extracted document for '{source_file}'"
+            )
+        return document
+
     @abstractmethod
     async def load(self) -> AsyncGenerator[Document, None]:
         pass
@@ -28,8 +104,9 @@ class BaseKnowledgeSource(ABC):
 
         Skips when no enrichment schema is configured or there are no items.
         Per-item failures log a warning and leave that item's metadata unchanged.
-        Batch-level failures (network, transport) log a warning and leave all items unchanged so
-        chunking can proceed.
+        A wholesale failure — the processor's whole-batch call raising after its own
+        retries — propagates and fails the build: enrichment was explicitly configured,
+        so a build with zero enrichment must not complete silently.
 
         Args:
             items_to_process: list of dicts each carrying at least content + identifier + metadata.
@@ -52,21 +129,17 @@ class BaseKnowledgeSource(ABC):
 
         context_builder = build_context or _default_context
 
-        try:
-            from framework.knowledge.enrichment import EnrichmentProcessor
+        from framework.knowledge.enrichment import EnrichmentProcessor
 
-            processor = EnrichmentProcessor(self.enrichment_schema)
-            batch_items = [(item[content_key], context_builder(item)) for item in items_to_process]
-            enrichment_results = await processor.enrich_batch(batch_items)
+        processor = EnrichmentProcessor(self.enrichment_schema)
+        batch_items = [(item[content_key], context_builder(item)) for item in items_to_process]
+        enrichment_results = await processor.enrich_batch(batch_items)
 
-            for item, result in zip(items_to_process, enrichment_results, strict=False):
-                if result["success"]:
-                    item[metadata_key].update(result["metadata"])
-                else:
-                    logger.warning(f"Enrichment failed for {item.get(identifier_key)}: {result.get('warnings', [])}")
-
-        except Exception as e:  # noqa: BLE001 — LLM enrichment; skip batch on failure so chunking still runs
-            logger.warning(f"Batch enrichment failed, skipping: {e}")
+        for item, result in zip(items_to_process, enrichment_results, strict=True):
+            if result["success"]:
+                item[metadata_key].update(result["metadata"])
+            else:
+                logger.warning(f"Enrichment failed for {item.get(identifier_key)}: {result.get('warnings', [])}")
 
 
 class BaseEmbedder(ABC):
@@ -111,4 +184,6 @@ __all__ = [
     "Document",
     "BaseKnowledgeSource",
     "BaseEmbedder",
+    "SourceDocument",
+    "SourceDocumentUnavailableError",
 ]

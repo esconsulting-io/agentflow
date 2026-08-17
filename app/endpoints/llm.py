@@ -7,38 +7,53 @@ import time
 from typing import Any, Literal, TypeAlias, cast
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Security
 from fastapi.responses import JSONResponse
 import litellm
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
 
 from app.endpoints.principal_guards import (
+    MACHINE_AGENT_CHAT_SCOPE,
     MACHINE_LLM_KEY_RESOLVE_SCOPE,
     require_scoped_machine_principal,
     require_tenant_admin_principal,
+    require_user_or_scoped_machine_principal,
 )
 from app.endpoints.shared import SuccessResponse
-from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
+from app.middleware.auth0_middleware import (
+    AuthenticatedPrincipal,
+    get_current_principal,
+    get_current_user,
+)
 from config.settings import (
     DEFAULT_AGENT_LLM_MODEL,
     DEFAULT_AGENT_LLM_TEMPERATURE,
     DEFAULT_AGENT_MAX_TOKENS,
-    DEFAULT_AUTOCOMPLETE_LLM_MODEL,
     DEFAULT_AUTOCOMPLETE_LLM_TEMPERATURE,
     DEFAULT_CHAT_REASONING_EFFORT,
-    DEFAULT_RECOMMENDER_LLM_MODEL,
     DEFAULT_RECOMMENDER_LLM_TEMPERATURE,
     DEFAULT_RECOMMENDER_MAX_TOKENS,
     DEFAULT_RECOMMENDER_SYSTEM_PROMPT,
 )
 from framework.billing.pricing import has_model_pricing
+from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.http_client import install_shared_http_client
 from framework.llm.litellm_service import (
     ModelPricingMissingError,
     record_raw_chat_completion_usage,
     record_raw_embedding_usage,
 )
-from framework.llm.model_registry import get_model_provider, get_model_spec, sort_model_ids_for_display, supports_vision
+from framework.llm.model_registry import (
+    get_agentflow_model_catalog_ids,
+    get_model_category,
+    get_model_provider,
+    get_model_spec,
+    is_catalog_model,
+    is_model_currently_available,
+    sort_model_ids_for_display,
+    supports_tools,
+    supports_vision,
+)
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
@@ -65,17 +80,18 @@ from framework.services.tenant_external_api_key_service import (
     is_external_api_key_provider,
 )
 from framework.services.tenant_llm_service import (
-    byo_model_category,
+    TenantModelPolicyError,
+    bedrock_discovered_model_ids_from_preferences,
+    get_available_chat_model_ids,
     get_supported_byo_model_ids,
     get_supported_provider_ids,
     get_tenant_llm_service,
-    is_byo_chat_model,
-    is_byo_embedding_model,
     is_supported_provider_id,
     openrouter_litellm_params,
+    resolve_reflection_model_from_policy,
 )
 from framework.utils.kwargs_utils import build_call_id
-from framework.utils.sse import create_sse_response, release_sse_slot, sse_slot_or_503, try_acquire_sse_slot
+from framework.utils.sse import acquire_sse_slot_or_503, create_sse_response, try_acquire_sse_slot
 
 # Router with authentication required for all routes
 router = APIRouter(
@@ -89,7 +105,10 @@ internal_router = APIRouter(
 logger = get_logger()
 API_KEY_TEST_MAX_MODELS = 2
 _LLM_ENDPOINT_ERRORS = (ConnectionError, TimeoutError, litellm.exceptions.OpenAIError)
-LLMChatSource: TypeAlias = Literal["welcome_intro"]
+LLMChatHelper: TypeAlias = Literal[
+    AgentFlowLLMHelper.FOLLOW_UP_SUGGESTIONS,
+    AgentFlowLLMHelper.WELCOME_INTRO,
+]
 LLMChatOutcome: TypeAlias = Literal["success", "failure"]
 _LLM_CHAT_SOURCE_UNSPECIFIED = "unspecified"
 _LLM_CHAT_COMPLETED_METRIC = "llm.chat.completed"
@@ -206,13 +225,13 @@ def _utility_usage_context(agent_id: str | None) -> LLMUsageContext:
     return LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME)
 
 
-def _llm_chat_source_tag(source: LLMChatSource | None) -> str:
+def _llm_chat_source_tag(source: str | None) -> str:
     return source or _LLM_CHAT_SOURCE_UNSPECIFIED
 
 
 def _llm_chat_observability_tags(
     *,
-    source: LLMChatSource | None,
+    source: str | None,
     model: str,
     outcome: LLMChatOutcome,
 ) -> list[str]:
@@ -221,7 +240,7 @@ def _llm_chat_observability_tags(
 
 def _emit_llm_chat_completion_observability(
     *,
-    source: LLMChatSource | None,
+    source: str | None,
     model: str,
     agent_id: str | None,
     tenant_id: str,
@@ -268,8 +287,8 @@ class LLMChatRequest(BaseModel):
 
     # Agent whose chat surface issued this request; recorded on the usage row.
     agent_id: str | None = None
-    # Bounded caller source for request-specific observability.
-    source: LLMChatSource | None = None
+    # AgentFlow-owned helper whose tenant-admin model assignment should be used.
+    helper: LLMChatHelper | None = None
 
     # Core generation params
     model: str | None = Field(default=None, description="Model id (provider/model). Defaults to config.")
@@ -296,25 +315,24 @@ class LLMChatRequest(BaseModel):
     def validate_verbosity_setting(cls, value: str | None) -> str | None:
         return validate_verbosity(value) if value is not None else None
 
-
-class LLMChatResponse(BaseModel):
-    content: str | None
-    model: str
-    usage: dict[str, Any] | None = None
+    @model_validator(mode="after")
+    def validate_helper_model_contract(self) -> "LLMChatRequest":
+        if self.helper is not None and self.model is not None:
+            raise ValueError("model must be omitted when helper is set")
+        return self
 
 
 class AutocompleteRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     partial_prompt: str = Field(..., description="Current input text to complete")
-    model: str | None = Field(default=None, description="Model to use (defaults to user's selected model)")
     max_tokens: int = Field(default=20, ge=1, le=100, description="Max tokens for completion")
     agent_id: str | None = None
 
 
 class AutocompleteResponse(BaseModel):
     completion: str = Field(..., description="The suggested completion text")
-    model: str = Field(..., description="Model used for completion")
+    model: str | None = Field(..., description="Model used for completion, or null when autocomplete is unavailable")
 
 
 def _extract_chunk_content(chunk: Any) -> str | None:
@@ -330,16 +348,24 @@ def _extract_finish_reason(chunk: Any) -> str | None:
 
 
 @router.post("/chat")
-async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(get_current_user)):
+async def llm_chat(
+    request: LLMChatRequest,
+    current_user: AuthenticatedPrincipal = Security(
+        get_current_principal,
+        scopes=[MACHINE_AGENT_CHAT_SCOPE],
+    ),
+):
+    # Keep the explicit machine-token guard because the scoped dependency also
+    # accepts normal user principals after constraining delegated user exchange.
+    require_user_or_scoped_machine_principal(
+        current_user,
+        required_scope=MACHINE_AGENT_CHAT_SCOPE,
+        detail="Machine token is missing required scope for LLM chat execution.",
+    )
     handler_start = time.perf_counter()
     agent_id = _request_agent_id_or_422(request.agent_id)
-    try:
-        llm_service = ServiceRegistry.get("llm_service")
-    except Exception as e:  # noqa: BLE001 — ServiceRegistry.get is a dict lookup; nothing user-visible can raise HTTPException here
-        raise HTTPException(status_code=500, detail="LLM service unavailable") from e
 
     # Defaults
-    model = request.model or DEFAULT_AGENT_LLM_MODEL
     temperature = request.temperature if request.temperature is not None else DEFAULT_AGENT_LLM_TEMPERATURE
     max_tokens = request.max_tokens if request.max_tokens is not None else DEFAULT_AGENT_MAX_TOKENS
     messages: list[dict[str, Any]] = [msg.model_dump(exclude_none=True) for msg in request.messages]
@@ -347,13 +373,31 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
         request.reasoning_effort if request.reasoning_effort is not None else DEFAULT_CHAT_REASONING_EFFORT
     )
 
-    # Extract tenant_name from Auth0 user for multi-tenant API key management
+    # Extract tenant_name from the authenticated principal for multi-tenant API key management.
     tenant_id = current_user.tenant_name
-    model = await _resolve_request_model(
-        tenant_id=tenant_id,
-        model=model,
-        requested_model=request.model,
-    )
+    observability_source = request.helper
+    resolved = None
+    if request.helper is not None:
+        resolved = await get_tenant_llm_service().resolve_helper_model(
+            tenant_id,
+            request.helper,
+        )
+        if resolved is None:
+            return JSONResponse(content={"content": None, "model": None, "usage": None})
+    else:
+        model = request.model or DEFAULT_AGENT_LLM_MODEL
+        model = await _resolve_request_model(
+            tenant_id=tenant_id,
+            model=model,
+            requested_model=request.model,
+        )
+    if resolved is not None:
+        model = resolved.model
+
+    try:
+        llm_service = ServiceRegistry.get("llm_service")
+    except Exception as e:  # noqa: BLE001 — ServiceRegistry.get is a dict lookup; nothing user-visible can raise HTTPException here
+        raise HTTPException(status_code=500, detail="LLM service unavailable") from e
     usage_context = _utility_usage_context(agent_id)
 
     # Non-streaming path
@@ -377,9 +421,9 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
                 seed=request.seed,
                 reasoning_effort=reasoning_effort,
                 tenant_id=tenant_id,
-                model_use_case="raw_llm",
                 allow_model_policy_fallback=False,
                 context=usage_context,
+                _resolved_model=resolved,
             )
         except _LLM_ENDPOINT_ERRORS as e:
             llm_ms = (time.perf_counter() - llm_start) * 1000.0
@@ -389,7 +433,7 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
                 data={"agent_id": agent_id, "error": str(e), "error_type": type(e).__name__},
             )
             _emit_llm_chat_completion_observability(
-                source=request.source,
+                source=observability_source,
                 model=model,
                 agent_id=agent_id,
                 tenant_id=tenant_id,
@@ -416,7 +460,7 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
             }
         total_ms = (time.perf_counter() - handler_start) * 1000.0
         _emit_llm_chat_completion_observability(
-            source=request.source,
+            source=observability_source,
             model=model,
             agent_id=agent_id,
             tenant_id=tenant_id,
@@ -446,12 +490,12 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
     # Streaming path
     prep_ms = (time.perf_counter() - handler_start) * 1000.0
 
-    async with sse_slot_or_503(
+    sse_lease = await acquire_sse_slot_or_503(
         tenant_id=current_user.tenant_name,
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
         acquire=try_acquire_sse_slot,
-        release=release_sse_slot,
-    ) as sse_lease:
+    )
+    try:
         # Create the provider stream before returning the SSE generator so setup
         # failures are logged with attribution context and mapped to HTTP 500.
         try:
@@ -472,9 +516,9 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
                 seed=request.seed,
                 reasoning_effort=reasoning_effort,
                 tenant_id=tenant_id,
-                model_use_case="raw_llm",
                 allow_model_policy_fallback=False,
                 context=usage_context,
+                _resolved_model=resolved,
             )
         except _LLM_ENDPOINT_ERRORS as e:
             logger.warning(
@@ -567,11 +611,13 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
         # ``create_sse_response`` owns lazy consumption of this AsyncIterator
         # and releases the SSE slot when the StreamingResponse closes.
         event_stream: AsyncIterator[Event] = normalized_stream()
-        resp = create_sse_response(event_stream, release_sse_slot_on_close=True)
-        sse_lease.handed_off = True
+        resp = create_sse_response(event_stream, sse_lease=sse_lease)
         with contextlib.suppress(Exception):
             resp.headers["X-Handler-Prep-ms"] = f"{prep_ms:.1f}"
         return resp
+    except BaseException:
+        sse_lease.release()
+        raise
 
 
 # =========================
@@ -585,26 +631,22 @@ class LLMRecommendRequest(BaseModel):
     user_input: str
     candidates: list[str]
     system_prompt: str | None = None
-    model: str | None = None
     temperature: float | None = None
     max_tokens: int | None = None
     agent_id: str | None = None
 
 
-class LLMRecommendResponse(BaseModel):
-    index: int
-    reason: str | None = None
-    model: str
-
-
 @router.post("/recommend")
-async def llm_recommend(request: LLMRecommendRequest, current_user: Auth0User = Depends(get_current_user)):
+async def llm_recommend(request: LLMRecommendRequest, current_user: AuthenticatedPrincipal = Depends(get_current_user)):
     agent_id = _request_agent_id_or_422(request.agent_id)
     if not request.candidates or len(request.candidates) < 2:
         raise HTTPException(status_code=400, detail="At least two candidates are required")
 
-    # Defaults
-    model = request.model or DEFAULT_RECOMMENDER_LLM_MODEL
+    model = await _resolve_request_model(
+        tenant_id=current_user.tenant_name,
+        model=DEFAULT_AGENT_LLM_MODEL,
+        requested_model=None,
+    )
     temperature = request.temperature if request.temperature is not None else DEFAULT_RECOMMENDER_LLM_TEMPERATURE
     max_tokens = request.max_tokens if request.max_tokens is not None else DEFAULT_RECOMMENDER_MAX_TOKENS
     system_prompt = request.system_prompt or DEFAULT_RECOMMENDER_SYSTEM_PROMPT
@@ -656,11 +698,6 @@ async def llm_recommend(request: LLMRecommendRequest, current_user: Auth0User = 
         required=["index", "reason"],
     )
 
-    model = await _resolve_request_model(
-        tenant_id=current_user.tenant_name,
-        model=model,
-        requested_model=request.model,
-    )
     try:
         result = await llm_service.create_chat_completion(
             messages=messages,
@@ -670,7 +707,6 @@ async def llm_recommend(request: LLMRecommendRequest, current_user: Auth0User = 
             max_tokens=max_tokens,
             response_format=recommend_schema,
             tenant_id=current_user.tenant_name,
-            model_use_case="recommendation",
             allow_model_policy_fallback=False,
             context=_utility_usage_context(agent_id),
         )
@@ -711,33 +747,12 @@ async def llm_recommend(request: LLMRecommendRequest, current_user: Auth0User = 
 
 
 @router.post("/autocomplete", response_model=AutocompleteResponse)
-async def autocomplete_prompt(request: AutocompleteRequest, current_user: Auth0User = Depends(get_current_user)):
-    """
-    Generate AI-powered autocomplete suggestions for chat input.
-
-    Provides inline completion suggestions as users type, optimized for low latency
-    and concise responses. Uses a fast model (gpt-5.4-nano by default) with short
-    max_tokens for quick suggestions.
-
-    Args:
-        request: Autocomplete request with partial prompt text
-
-    Returns:
-        AutocompleteResponse with completion suggestion
-
-    Raises:
-        HTTPException: If LLM service is unavailable or request fails
-    """
+async def autocomplete_prompt(
+    request: AutocompleteRequest, current_user: AuthenticatedPrincipal = Depends(get_current_user)
+):
+    """Generate a short inline completion when an autocomplete model is available."""
     handler_start = time.perf_counter()
     agent_id = _request_agent_id_or_422(request.agent_id)
-
-    try:
-        llm_service = ServiceRegistry.get("llm_service")
-    except Exception as e:  # noqa: BLE001 — ServiceRegistry.get is a dict lookup; nothing user-visible can raise HTTPException here
-        raise HTTPException(status_code=500, detail="LLM service unavailable") from e
-
-    # Use requested model, fallback to default autocomplete model
-    model = request.model or DEFAULT_AUTOCOMPLETE_LLM_MODEL
 
     # Cap max_tokens at 100 for performance, but ensure at least 50 for quality
     max_tokens = min(max(request.max_tokens, 50), 100)
@@ -758,11 +773,18 @@ Rules:
 
     messages = [{"role": "system", "content": system_prompt}, {"role": "user", "content": request.partial_prompt}]
 
-    model = await _resolve_request_model(
-        tenant_id=current_user.tenant_name,
-        model=model,
-        requested_model=request.model,
+    resolved = await get_tenant_llm_service().resolve_helper_model(
+        current_user.tenant_name,
+        AgentFlowLLMHelper.AUTOCOMPLETE,
     )
+    if resolved is None:
+        return AutocompleteResponse(completion="", model=None)
+    model = resolved.model
+
+    try:
+        llm_service = ServiceRegistry.get("llm_service")
+    except Exception as e:  # noqa: BLE001 — ServiceRegistry.get is a dict lookup; nothing user-visible can raise HTTPException here
+        raise HTTPException(status_code=500, detail="LLM service unavailable") from e
     llm_start = time.perf_counter()
     try:
         result = await llm_service.create_chat_completion(
@@ -772,9 +794,9 @@ Rules:
             stream=False,
             max_tokens=max_tokens,
             tenant_id=current_user.tenant_name,
-            model_use_case="autocomplete",
             allow_model_policy_fallback=False,
             context=_utility_usage_context(agent_id),
+            _resolved_model=resolved,
         )
     except _LLM_ENDPOINT_ERRORS as e:
         logger.warning(
@@ -860,8 +882,12 @@ class LLMConfigListResponse(BaseModel):
     mode: str
     configurations: list[LLMConfigResponse]
     allowed_models: list[str]
+    enabled_models: list[str]
+    available_chat_models: list[str]
+    helper_models: dict[str, str | None]
+    default_reflection_model: str | None
+    resolved_reflection_model: str | None
     disabled_providers: list[str]
-    disabled_models: list[str]
     provider_options: list[APIKeyProviderOption]
 
 
@@ -876,16 +902,34 @@ class LLMKeyModeResponse(BaseModel):
 class LLMModelAvailabilityRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    disabled_providers: list[str] = Field(...)
-    disabled_models: list[str] = Field(...)
+    disabled_providers: list[str]
+    enabled_models: list[str]
 
 
-class BYOModelOption(BaseModel):
+class LLMHelperModelsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    helper_models: dict[str, str | None]
+
+
+class LLMReflectionDefaultRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    default_reflection_model: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Tenant house-default reflection judge model; null clears the tenant default.",
+    )
+
+
+class LLMModelOption(BaseModel):
     id: str
     provider: str
     name: str
-    category: str
+    category: Literal["chat", "embedding", "rerank"]
+    catalog_source: str | None = None
     supports_vision: bool
+    supports_tools: bool
     cost_per_1k_tokens: dict[str, float] | None = None
     long_context_token_threshold: int | None = None
     long_context_cost_per_1k_tokens: dict[str, float] | None = None
@@ -894,8 +938,9 @@ class BYOModelOption(BaseModel):
     supported_reasoning_efforts: list[str] | None = None
 
 
-class BYOModelOptionsResponse(BaseModel):
-    models: list[BYOModelOption]
+class LLMModelOptionsResponse(BaseModel):
+    agentflow_catalog_models: list[LLMModelOption]
+    byo_credential_models: list[LLMModelOption]
 
 
 class TestAPIKeyRequest(BaseModel):
@@ -964,13 +1009,25 @@ def _configuration_response(config: Any) -> LLMConfigResponse:
         region_value = model_preferences.get(BEDROCK_REGION_KEY)
         auth_mode = auth_value if isinstance(auth_value, str) else None
         aws_region = region_value if isinstance(region_value, str) else None
+    if provider == BEDROCK_PROVIDER_ID:
+        visible_allowed_models = [
+            model_id
+            for model_id in config.allowed_models
+            if model_id in bedrock_discovered_model_ids_from_preferences(model_preferences)
+        ]
+    else:
+        visible_allowed_models = [
+            model_id
+            for model_id in config.allowed_models
+            if is_model_currently_available(model_id) or is_catalog_model(model_id)
+        ]
     return LLMConfigResponse(
         uuid=config.uuid,
         provider=provider,
         provider_type=_provider_type(provider),
         has_custom_key=config.key_source == "tenant" and bool(config.encrypted_api_key),
         model_preferences=model_preferences,
-        allowed_models=list(getattr(config, "allowed_models", None) or []),
+        allowed_models=visible_allowed_models,
         key_last_four=getattr(config, "key_last_four", None),
         auth_mode=auth_mode,
         aws_region=aws_region,
@@ -980,32 +1037,63 @@ def _configuration_response(config: Any) -> LLMConfigResponse:
 
 async def _configuration_list_response(tenant_id: str) -> LLMConfigListResponse:
     tenant_service = get_tenant_llm_service()
-    configs = await tenant_service.get_tenant_configurations(tenant_id)
-    policy = await tenant_service.get_model_policy(tenant_id)
+    configs, policy, helper_models = await tenant_service.get_model_configuration_snapshot(tenant_id)
     # External providers are managed via /api/v1/integrations and live in
     # ``tenant_integrations``. Keep only LLM-provider rows so stale external
     # rows left in ``llm_configurations`` never surface here.
     llm_configs = [config for config in configs if is_supported_provider_id(config.provider)]
+    catalog_model_ids = set(get_agentflow_model_catalog_ids())
+    enabled_model_ids = set(policy.enabled_models) & catalog_model_ids
+    available_chat_model_ids = get_available_chat_model_ids(policy)
+    visible_helper_models = {
+        helper: model if model is None or model in catalog_model_ids else None
+        for helper, model in helper_models.items()
+    }
+    visible_default_reflection_model = (
+        policy.default_reflection_model
+        if policy.default_reflection_model and policy.default_reflection_model in catalog_model_ids
+        else None
+    )
+    # The judge an agent actually runs when it leaves ``reflection_model`` unset,
+    # resolved through the same chain as the runtime (tenant default → platform
+    # default → cheapest enabled schema-capable model). ``None`` only when the
+    # tenant has no schema-capable chat model at all; the UI then shows nothing
+    # rather than a stale placeholder.
+    try:
+        resolved_reflection_model = resolve_reflection_model_from_policy(policy, None)
+    except TenantModelPolicyError:
+        resolved_reflection_model = None
+    if resolved_reflection_model not in catalog_model_ids:
+        resolved_reflection_model = None
+    configuration_responses = [_configuration_response(config) for config in llm_configs]
     return LLMConfigListResponse(
         mode=policy.mode,
-        configurations=[_configuration_response(config) for config in llm_configs],
-        allowed_models=sort_model_ids_for_display(policy.allowed_models),
+        configurations=configuration_responses,
+        allowed_models=sort_model_ids_for_display(
+            model_id for config in configuration_responses for model_id in config.allowed_models
+        ),
+        enabled_models=sort_model_ids_for_display(enabled_model_ids),
+        available_chat_models=sort_model_ids_for_display(available_chat_model_ids),
+        helper_models=visible_helper_models,
+        default_reflection_model=visible_default_reflection_model,
+        resolved_reflection_model=resolved_reflection_model,
         disabled_providers=sorted(policy.disabled_providers),
-        disabled_models=sort_model_ids_for_display(policy.disabled_models),
         provider_options=_api_key_provider_options(),
     )
 
 
-def _model_option_from_id(model_id: str) -> BYOModelOption:
+def _model_option_from_id(model_id: str) -> LLMModelOption:
     provider = get_model_provider(model_id, default="unknown")
     spec = get_model_spec(model_id)
     name = spec.name if spec else model_id.split("/", 1)[-1]
-    return BYOModelOption(
+    return LLMModelOption(
         id=model_id,
         provider=provider,
         name=name,
-        category=byo_model_category(model_id),
+        category=get_model_category(model_id),
+        catalog_source=spec.catalog_source if spec else None,
         supports_vision=supports_vision(model_id),
+        supports_tools=supports_tools(model_id),
         cost_per_1k_tokens=spec.cost_per_1k_tokens if spec else None,
         long_context_token_threshold=spec.long_context_token_threshold if spec else None,
         long_context_cost_per_1k_tokens=spec.long_context_cost_per_1k_tokens if spec else None,
@@ -1016,35 +1104,58 @@ def _model_option_from_id(model_id: str) -> BYOModelOption:
 
 
 def _is_priced_chat_model(model_id: str) -> bool:
-    return is_byo_chat_model(model_id) and has_model_pricing(model_id)
+    return get_model_category(model_id) == "chat" and has_model_pricing(model_id)
 
 
-async def _byo_model_options_for_tenant(
+async def _model_options_for_tenant(
     tenant_id: str,
     *,
     refresh_bedrock: bool = False,
-) -> list[BYOModelOption]:
+) -> tuple[list[LLMModelOption], list[LLMModelOption]]:
     service = get_tenant_llm_service()
-    model_ids = set(get_supported_byo_model_ids())
+    supported_model_ids = get_supported_byo_model_ids()
     if refresh_bedrock:
         discovered_model_ids = {
             model.id for model in await service.discover_tenant_bedrock_models(tenant_id, refresh=True)
         }
     else:
         discovered_model_ids = await service.get_tenant_bedrock_discovered_model_ids(tenant_id)
-    model_ids.update(model_id for model_id in discovered_model_ids if _is_priced_chat_model(model_id))
-    static_order = {model_id: index for index, model_id in enumerate(get_supported_byo_model_ids())}
-    return [
-        _model_option_from_id(model_id)
-        for model_id in sorted(model_ids, key=lambda value: (static_order.get(value, len(static_order)), value))
+    credential_candidates = set(supported_model_ids)
+    credential_candidates.update(model_id for model_id in discovered_model_ids if _is_priced_chat_model(model_id))
+    supported_order = {model_id: index for index, model_id in enumerate(supported_model_ids)}
+
+    def display_order(value: str) -> tuple[int, str]:
+        return supported_order.get(value, len(supported_order)), value
+
+    # The AgentFlow catalog is tenant-independent. Tenant Bedrock discovery is
+    # still used for credential-specific validation, but must not hide static
+    # platform models from the admin catalog while /models can serve them.
+    credential_model_ids = {
+        model_id
+        for model_id in credential_candidates
+        if (
+            is_model_currently_available(model_id)
+            or is_catalog_model(model_id)
+            or (model_id in discovered_model_ids and _is_priced_chat_model(model_id))
+        )
+        and (get_model_category(model_id) != "chat" or (_is_priced_chat_model(model_id) and supports_tools(model_id)))
+    }
+    agentflow_catalog_models = [_model_option_from_id(model_id) for model_id in get_agentflow_model_catalog_ids()]
+    byo_credential_models = [
+        _model_option_from_id(model_id) for model_id in sorted(credential_model_ids, key=display_order)
     ]
+    return agentflow_catalog_models, byo_credential_models
 
 
-async def _byo_model_options_for_bedrock_payload(payload: BedrockCredentialPayload) -> list[BYOModelOption]:
+async def _byo_model_options_for_bedrock_payload(
+    payload: BedrockCredentialPayload,
+) -> list[LLMModelOption]:
     service = get_tenant_llm_service()
     discovered = await service.discover_bedrock_models_from_payload(payload)
-    discovered_model_ids = {model.id for model in discovered if _is_priced_chat_model(model.id)}
-    return [_model_option_from_id(model_id) for model_id in sorted(discovered_model_ids)]
+    credential_model_ids = {
+        model.id for model in discovered if _is_priced_chat_model(model.id) and supports_tools(model.id)
+    }
+    return [_model_option_from_id(model_id) for model_id in sorted(credential_model_ids)]
 
 
 def _sanitize_provider_error(error: Exception) -> str:
@@ -1059,12 +1170,12 @@ def _sanitize_provider_error(error: Exception) -> str:
     return "API key validation failed."
 
 
-def _models_to_test(
+def _model_test_plan(
     models: list[str] | None,
     provider: str,
     *,
     additional_supported_model_ids: set[str] | frozenset[str] | None = None,
-) -> list[str]:
+) -> tuple[list[str], str | None]:
     _require_supported_llm_provider(provider)
     test_models = {
         "openai": "openai/gpt-5.4-nano",
@@ -1079,13 +1190,13 @@ def _models_to_test(
                 model for model in additional_supported_model_ids or [] if _is_priced_chat_model(model)
             )[:1]
             if not candidates:
-                raise ValueError("No priced Bedrock chat models were returned by discovery.")
+                return [], "No priced Bedrock chat models were returned by discovery."
         else:
             default_model = test_models.get(provider)
             candidates = [default_model] if default_model else []
     else:
         if not models:
-            raise ValueError("Provide at least one model to test, or omit models to use the provider default.")
+            return [], "Provide at least one model to test, or omit models to use the provider default."
         candidates = models
 
     supported = set(get_supported_byo_model_ids(provider))
@@ -1095,19 +1206,36 @@ def _models_to_test(
     for raw_model in candidates:
         model = raw_model
         if not model:
-            raise ValueError("Model id cannot be empty.")
+            return [], "Model id cannot be empty."
         if model != model.strip():
-            raise ValueError("Model id cannot include leading or trailing whitespace.")
+            return [], "Model id cannot include leading or trailing whitespace."
         if model not in supported or get_model_provider(model, default="") != provider:
-            raise ValueError(f"Model {model!r} is not supported for provider {provider!r}.")
-        if is_byo_chat_model(model) and not has_model_pricing(model):
-            raise ValueError(f"Model {model!r} does not have configured pricing.")
+            return [], f"Model {model!r} is not supported for provider {provider!r}."
+        if get_model_category(model) == "chat" and not has_model_pricing(model):
+            return [], f"Model {model!r} does not have configured pricing."
         if model in validated:
-            raise ValueError(f"Duplicate model id: {model!r}.")
+            return [], f"Duplicate model id: {model!r}."
         validated.append(model)
     if len(validated) > API_KEY_TEST_MAX_MODELS:
-        raise ValueError(f"Test at most {API_KEY_TEST_MAX_MODELS} models per API key check.")
-    return validated
+        return [], f"Test at most {API_KEY_TEST_MAX_MODELS} models per API key check."
+    return validated, None
+
+
+def _models_to_test(
+    models: list[str] | None,
+    provider: str,
+    *,
+    additional_supported_model_ids: set[str] | frozenset[str] | None = None,
+) -> list[str]:
+    """Build a model test plan for internal callers that use exception semantics."""
+    test_models, error = _model_test_plan(
+        models,
+        provider,
+        additional_supported_model_ids=additional_supported_model_ids,
+    )
+    if error is not None:
+        raise ValueError(error)
+    return test_models
 
 
 def _bedrock_payload_from_request(request: SaveLLMConfigRequest | TestAPIKeyRequest) -> BedrockCredentialPayload:
@@ -1164,7 +1292,7 @@ async def _test_litellm_api_key_model(*, tenant_id: str | None, model: str, para
     work, not an agent run. A failed/raising call records nothing."""
     context = LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME)
     started = time.perf_counter()
-    if is_byo_embedding_model(model):
+    if get_model_category(model) == "embedding":
         response = await litellm.aembedding(
             model=model,
             input=["test"],
@@ -1221,7 +1349,7 @@ async def _resolve_request_model(
 
 @router.post("/config", response_model=LLMConfigResponse)
 async def save_llm_configuration(
-    request: SaveLLMConfigRequest, current_user: Auth0User = Depends(get_current_principal)
+    request: SaveLLMConfigRequest, current_user: AuthenticatedPrincipal = Depends(get_current_principal)
 ):
     """
     Save or update a tenant API key configuration.
@@ -1275,7 +1403,7 @@ async def save_llm_configuration(
                 aws_access_key_id=request.aws_access_key_id,
                 aws_secret_access_key=request.aws_secret_access_key,
                 aws_session_token=request.aws_session_token,
-                user_id=current_user.auth0_user_id,
+                user_id=current_user.user_id,
                 model_preferences=request.model_preferences,
                 allowed_models=request.allowed_models,
             )
@@ -1284,7 +1412,7 @@ async def save_llm_configuration(
                 tenant_id=current_user.tenant_name,
                 provider=request.provider,
                 model_preferences=request.model_preferences,
-                user_id=current_user.auth0_user_id,
+                user_id=current_user.user_id,
                 allowed_models=request.allowed_models,
             )
         elif request.api_key:
@@ -1293,7 +1421,7 @@ async def save_llm_configuration(
                 tenant_id=current_user.tenant_name,
                 provider=request.provider,
                 api_key=request.api_key,
-                user_id=current_user.auth0_user_id,
+                user_id=current_user.user_id,
                 model_preferences=request.model_preferences,
                 allowed_models=request.allowed_models,
             )
@@ -1303,7 +1431,7 @@ async def save_llm_configuration(
                 tenant_id=current_user.tenant_name,
                 provider=request.provider,
                 model_preferences=request.model_preferences,
-                user_id=current_user.auth0_user_id,
+                user_id=current_user.user_id,
                 allowed_models=request.allowed_models,
             )
         else:
@@ -1319,7 +1447,7 @@ async def save_llm_configuration(
 
 
 @router.get("/config", response_model=LLMConfigListResponse)
-async def get_llm_configurations(current_user: Auth0User = Depends(get_current_principal)):
+async def get_llm_configurations(current_user: AuthenticatedPrincipal = Depends(get_current_principal)):
     """
     Get all active LLM and external API key configurations for the current tenant.
 
@@ -1331,14 +1459,16 @@ async def get_llm_configurations(current_user: Auth0User = Depends(get_current_p
 
 
 @router.put("/config/mode", response_model=LLMKeyModeResponse)
-async def set_llm_key_mode(request: LLMKeyModeRequest, current_user: Auth0User = Depends(get_current_principal)):
+async def set_llm_key_mode(
+    request: LLMKeyModeRequest, current_user: AuthenticatedPrincipal = Depends(get_current_principal)
+):
     """Switch the tenant between platform keys and encrypted BYO keys."""
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     try:
         mode = await get_tenant_llm_service().set_llm_key_mode(
             current_user.tenant_name,
             request.mode,
-            updated_by=current_user.auth0_user_id,
+            updated_by=current_user.user_id,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
@@ -1348,41 +1478,83 @@ async def set_llm_key_mode(request: LLMKeyModeRequest, current_user: Auth0User =
 @router.put("/config/availability", response_model=LLMConfigListResponse)
 async def set_llm_model_availability(
     request: LLMModelAvailabilityRequest,
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ):
-    """Set tenant-wide disabled LLM providers and models."""
+    """Set tenant-wide provider gates and the explicit chat-model selection."""
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     try:
         await get_tenant_llm_service().set_model_availability(
             current_user.tenant_name,
             disabled_providers=request.disabled_providers,
-            disabled_models=request.disabled_models,
-            updated_by=current_user.auth0_user_id,
+            enabled_models=request.enabled_models,
+            updated_by=current_user.user_id,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     return await _configuration_list_response(current_user.tenant_name)
 
 
-@router.get("/config/model-options", response_model=BYOModelOptionsResponse)
+@router.put("/config/helper-models", response_model=LLMConfigListResponse)
+async def set_llm_helper_models(
+    request: LLMHelperModelsRequest,
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+):
+    """Set exact tenant-wide model assignments for AgentFlow-owned helpers."""
+    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+    try:
+        await get_tenant_llm_service().set_helper_models(
+            current_user.tenant_name,
+            request.helper_models,
+            updated_by=current_user.user_id,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    return await _configuration_list_response(current_user.tenant_name)
+
+
+@router.put("/config/reflection-default", response_model=LLMConfigListResponse)
+async def set_llm_reflection_default(
+    request: LLMReflectionDefaultRequest,
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+):
+    """Set the tenant house-default reflection judge model (or clear it)."""
+    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+    try:
+        await get_tenant_llm_service().set_default_reflection_model(
+            current_user.tenant_name,
+            request.default_reflection_model,
+            updated_by=current_user.user_id,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    return await _configuration_list_response(current_user.tenant_name)
+
+
+@router.get("/config/model-options", response_model=LLMModelOptionsResponse)
 async def get_llm_model_options(
     refresh: bool = False,
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ):
-    """Return model ids admins can include in the tenant BYO policy."""
+    """Return the AgentFlow chat catalog plus non-chat BYO credential models."""
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
 
     try:
-        options = await _byo_model_options_for_tenant(current_user.tenant_name, refresh_bedrock=refresh)
+        catalog_options, credential_options = await _model_options_for_tenant(
+            current_user.tenant_name,
+            refresh_bedrock=refresh,
+        )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    return BYOModelOptionsResponse(models=options)
+    return LLMModelOptionsResponse(
+        agentflow_catalog_models=catalog_options,
+        byo_credential_models=credential_options,
+    )
 
 
-@router.post("/config/model-options/discover", response_model=BYOModelOptionsResponse)
+@router.post("/config/model-options/discover", response_model=LLMModelOptionsResponse)
 async def discover_llm_model_options(
     request: TestAPIKeyRequest,
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ):
     """Discover provider model ids from unsaved credentials."""
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
@@ -1392,14 +1564,19 @@ async def discover_llm_model_options(
         raise HTTPException(status_code=400, detail="Model discovery is only supported for provider 'bedrock'.")
     try:
         payload = _bedrock_payload_from_request(request)
-        options = await _byo_model_options_for_bedrock_payload(payload)
+        credential_options = await _byo_model_options_for_bedrock_payload(payload)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    return BYOModelOptionsResponse(models=options)
+    return LLMModelOptionsResponse(
+        agentflow_catalog_models=[],
+        byo_credential_models=credential_options,
+    )
 
 
 @router.post("/config/test-key")
-async def test_api_key(request: TestAPIKeyRequest, current_user: Auth0User = Depends(get_current_principal)):
+async def test_api_key(
+    request: TestAPIKeyRequest, current_user: AuthenticatedPrincipal = Depends(get_current_principal)
+):
     """
     Test if an API key is valid for a specific provider.
 
@@ -1431,16 +1608,15 @@ async def test_api_key(request: TestAPIKeyRequest, current_user: Auth0User = Dep
             credential_params = (
                 openrouter_litellm_params(api_key) if provider == OPENROUTER_PROVIDER_ID else {"api_key": api_key}
             )
-    except ValueError as e:
-        return {"valid": False, "error": str(e)}
-    try:
-        test_models = _models_to_test(
-            request.models,
-            provider,
-            additional_supported_model_ids=additional_supported_model_ids,
-        )
-    except ValueError as e:
-        return {"valid": False, "error": str(e)}
+    except ValueError:
+        return {"valid": False, "error": "Provider credentials are invalid."}
+    test_models, model_error = _model_test_plan(
+        request.models,
+        provider,
+        additional_supported_model_ids=additional_supported_model_ids,
+    )
+    if model_error is not None:
+        return {"valid": False, "error": model_error}
     if not test_models:
         return {"valid": False, "error": f"Provider '{provider}' not supported"}
 
@@ -1464,7 +1640,9 @@ async def test_api_key(request: TestAPIKeyRequest, current_user: Auth0User = Dep
 
 
 @router.delete("/config/{config_uuid}", response_model=SuccessResponse)
-async def delete_llm_configuration(config_uuid: str, current_user: Auth0User = Depends(get_current_principal)):
+async def delete_llm_configuration(
+    config_uuid: str, current_user: AuthenticatedPrincipal = Depends(get_current_principal)
+):
     """
     Delete (soft delete) a tenant API key configuration.
 
@@ -1480,7 +1658,7 @@ async def delete_llm_configuration(config_uuid: str, current_user: Auth0User = D
 
     try:
         success = await tenant_service.delete_tenant_key(
-            tenant_id=current_user.tenant_name, config_uuid=config_uuid, user_id=current_user.auth0_user_id
+            tenant_id=current_user.tenant_name, config_uuid=config_uuid, user_id=current_user.user_id
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
@@ -1492,7 +1670,7 @@ async def delete_llm_configuration(config_uuid: str, current_user: Auth0User = D
 
 
 @internal_router.get("/config/resolve-key/{provider}")
-async def resolve_llm_api_key(provider: str, current_user: Auth0User = Depends(get_current_principal)):
+async def resolve_llm_api_key(provider: str, current_user: AuthenticatedPrincipal = Depends(get_current_principal)):
     """Resolve the effective API key for a provider inside the current tenant scope."""
     require_scoped_machine_principal(
         current_user,

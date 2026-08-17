@@ -5,11 +5,10 @@ This test suite validates tool registration functionality while using standardiz
 testing patterns from the unified utilities and correct Tool/Registry APIs.
 """
 
+import ast
 import asyncio
 import copy
-import inspect
-from types import SimpleNamespace
-from typing import Optional, Union
+from pathlib import Path
 
 from pydantic import BaseModel
 import pytest
@@ -17,25 +16,37 @@ import pytest
 from framework import tool
 from framework.agents.agent import Agent
 from framework.base_client import depends_on_client
-from framework.decorators.tool import _map_return_annotation_to_openai_type
-from framework.exceptions import ToolExecutionError
+from framework.exceptions import ToolError, ToolExecutionError, ToolValidationError
 from framework.models.approval_models import ApprovalConfig
 from framework.models.core_models import RetryConfig
 from framework.models.enums import ExecutionType, RetryStrategy
 from framework.models.executable import EventType, Executable, ExecutionContext
-from framework.registry import tool_registry  # Fix: Import instance, not class
+from framework.registry import GlobalToolRegistry, tool_registry  # Fix: Import instance, not class
 from framework.services.approval_manager import ApprovalManager
+from framework.services.execution_contract import TERMINAL_OUTCOME_APPROVAL_TIMEOUT
 from framework.tools.integration_dependencies import (
     TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_RUNTIME,
     ToolIntegrationDependency,
 )
-from framework.tools.tool import Tool
+from framework.tools.runtime_context import build_tool_runtime_context
+from framework.tools.tool import (
+    RESERVED_TOOL_PARAM_NAMES,
+    Tool,
+    _strip_reserved_params_from_schema,
+)
 from framework.tools.tool_manager import ToolManager
 from tests.conftest import create_unique_tool_copy
 from tests.utils.agent_dispatch import execute_agent_tool
 
 # Mark all tests in this module as unit tests
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
+
+
+def _remove_registered_tool(tool_name: str) -> None:
+    with tool_registry._lock:
+        removed_tool = tool_registry._tools_by_name.pop(tool_name, None)
+        if removed_tool is not None:
+            tool_registry._tools_by_id.pop(removed_tool.id, None)
 
 
 class TestToolDecorator:
@@ -54,6 +65,97 @@ class TestToolDecorator:
         assert tool_instance.name == "basic_test_tool"
         assert tool_instance.description == "A basic test tool."
         assert hasattr(tool_instance, "run")
+
+    def test_docstring_long_description_reaches_generated_schema_without_args_section(self, isolated_service_registry):  # noqa: ARG002
+        @tool(name="multi_paragraph_docstring_tool")
+        async def multi_paragraph_docstring_tool(topic: str) -> str:
+            """Summarize the implementation.
+
+            Use this when routing guidance matters across paragraphs.
+
+            Args:
+                topic: The topic to inspect. This sentence belongs to the parameter only.
+
+            Returns:
+                A routed result.
+            """
+            return topic
+
+        tool_definition = multi_paragraph_docstring_tool.get().get_tool_definition()
+        description = tool_definition["function"]["description"]
+        parameters = tool_definition["function"]["parameters"]
+
+        assert "Summarize the implementation." in description
+        assert "Use this when routing guidance matters across paragraphs." in description
+        assert "Args:" not in description
+        assert "This sentence belongs to the parameter only." not in description
+        assert (
+            parameters["properties"]["topic"]["description"]
+            == "The topic to inspect. This sentence belongs to the parameter only."
+        )
+
+    def test_tool_description_does_not_append_auto_return_type_suffix(
+        self,
+        isolated_service_registry,  # noqa: ARG002
+    ):
+        @tool(name="return_type_description_tool")
+        async def return_type_description_tool() -> str:
+            """Describe only the routing guidance."""
+            return "ok"
+
+        description = return_type_description_tool.get().get_tool_definition()["function"]["description"]
+
+        assert description == "Describe only the routing guidance."
+        assert "Returns:" not in description
+        assert "Return type:" not in description
+
+    def test_tool_description_preserves_return_prose_without_suffix(self, isolated_service_registry):  # noqa: ARG002
+        @tool(name="return_prose_description_tool")
+        async def return_prose_description_tool() -> str:
+            """Returns a routed result."""
+            return "ok"
+
+        description = return_prose_description_tool.get().get_tool_definition()["function"]["description"]
+
+        assert description == "Returns a routed result."
+        assert "Return type:" not in description
+
+    def test_numpydoc_long_description_reaches_generated_schema_without_parameters_section(
+        self,
+        isolated_service_registry,  # noqa: ARG002
+    ):
+        @tool(name="numpydoc_description_tool")
+        async def numpydoc_description_tool(query: str) -> str:
+            """Summarize NumPy style behavior.
+
+            Route here when NumPy-style docstrings carry guidance.
+
+            Parameters
+            ----------
+            query : str
+                The query to inspect. This sentence belongs to the parameter only.
+
+            Returns
+            -------
+            str
+                A routed result.
+            """
+            return query
+
+        tool_definition = numpydoc_description_tool.get().get_tool_definition()
+        description = tool_definition["function"]["description"]
+        parameters = tool_definition["function"]["parameters"]
+
+        assert description == (
+            "Summarize NumPy style behavior.\n\nRoute here when NumPy-style docstrings carry guidance."
+        )
+        assert "Parameters" not in description
+        assert "Returns" not in description
+        assert "The query to inspect. This sentence belongs to the parameter only." not in description
+        assert (
+            parameters["properties"]["query"]["description"]
+            == "The query to inspect. This sentence belongs to the parameter only."
+        )
 
     def test_tool_with_parameters(self, isolated_service_registry):  # noqa: ARG002
         """Test tool creation with typed parameters."""
@@ -86,6 +188,57 @@ class TestToolDecorator:
             # Should contain parameter information
             assert "text" in schema_str.lower() or "parameterized" in schema_str
 
+    def test_tool_decorator_registers_a_definition_without_consumers(self, isolated_service_registry):  # noqa: ARG002
+        @tool(name="decorator_global_tool")
+        async def empty_global_tool():
+            return "empty"
+
+        assert tool_registry.get_tool("decorator_global_tool") is empty_global_tool.get()
+
+    def test_tool_tags_preserve_exact_values(self, isolated_service_registry):  # noqa: ARG002
+        @tool(name="tagged_test_tool", tags=["crm", "records"])
+        async def tagged_function() -> str:
+            return "ok"
+
+        assert tagged_function.get().tags == ["crm", "records"]
+
+    def test_tool_description_does_not_append_return_annotation(self, isolated_service_registry):  # noqa: ARG002
+        class DecoratorResult(BaseModel):
+            value: str
+
+        @tool(name="annotated_description_tool")
+        async def annotated_function() -> DecoratorResult:
+            """Return a structured result."""
+            return DecoratorResult(value="ok")
+
+        description = annotated_function.get().description
+
+        assert description == "Return a structured result."
+        assert "Returns:" not in description
+        assert "DecoratorResult" not in description
+
+    @pytest.mark.parametrize(
+        ("tags", "error_type", "expected"),
+        [
+            ("crm", TypeError, "tags must be a list"),
+            (["crm", "crm"], ValueError, "duplicate value 'crm'"),
+            ([" crm"], ValueError, "cannot contain leading or trailing whitespace"),
+            ([""], ValueError, "cannot be blank"),
+        ],
+    )
+    def test_tool_tags_reject_repaired_values(
+        self,
+        isolated_service_registry,  # noqa: ARG002
+        tags: object,
+        error_type: type[Exception],
+        expected: str,
+    ):
+        with pytest.raises(error_type, match=expected):
+
+            @tool(name="bad_tagged_test_tool", tags=tags)  # type: ignore[arg-type]
+            async def tagged_function() -> str:
+                return "ok"
+
     def test_depends_on_client_metadata_with_tool_first_order(self, isolated_service_registry):  # noqa: ARG002
         """@depends_on_client should mark a decorated Tool when stacked outside @tool."""
 
@@ -117,6 +270,54 @@ class TestToolDecorator:
             return "ok"
 
         assert client_dependency_argument_tool.get().client_dependencies == ("graphql",)
+
+    def test_always_cache_hint_applies_when_cache_registration_happens_first(self, isolated_service_registry):  # noqa: ARG002
+        from framework.tools import result_summarizers
+
+        tool_name = "cached_hint_order_fixture"
+        try:
+            result_summarizers.register_cached_tool(
+                tool_name=tool_name,
+                summarizer=lambda result: result,
+                items_key="items",
+            )
+
+            @tool(name=tool_name, description="Order-sensitive fixture.", cache="always")
+            async def cached_hint_order_fixture() -> dict:
+                return {"items": []}
+
+            description = cached_hint_order_fixture.get().get_tool_definition()["function"]["description"]
+            assert result_summarizers.CACHED_RESULT_DESCRIPTION_HINT in description
+        finally:
+            result_summarizers._REGISTRY.pop(tool_name, None)
+            _remove_registered_tool(tool_name)
+
+    def test_always_cache_hint_applies_when_cache_registration_happens_last(self, isolated_service_registry):  # noqa: ARG002
+        from framework.tools import result_summarizers
+
+        tool_name = "cached_hint_late_registration_fixture"
+        try:
+
+            @tool(name=tool_name, description="Late cache fixture.", cache="always")
+            async def cached_hint_late_registration_fixture() -> dict:
+                return {"items": []}
+
+            initial_description = cached_hint_late_registration_fixture.get().get_tool_definition()["function"][
+                "description"
+            ]
+            assert result_summarizers.CACHED_RESULT_DESCRIPTION_HINT in initial_description
+
+            result_summarizers.register_cached_tool(
+                tool_name=tool_name,
+                summarizer=lambda result: result,
+                items_key="items",
+            )
+
+            description = cached_hint_late_registration_fixture.get().get_tool_definition()["function"]["description"]
+            assert result_summarizers.CACHED_RESULT_DESCRIPTION_HINT in description
+        finally:
+            result_summarizers._REGISTRY.pop(tool_name, None)
+            _remove_registered_tool(tool_name)
 
     def test_tool_integration_dependencies_are_registered(self, isolated_service_registry):  # noqa: ARG002
         """@tool(integration_dependencies=...) reaches the Tool instance and catalog serializer."""
@@ -188,7 +389,9 @@ class TestToolDecorator:
         @pytest.mark.asyncio
         async def test_run():
             events = []
-            async for event in tool_instance.run(input='{"value": 5}', stream=True):
+            async for event in tool_instance.run(
+                runtime=build_tool_runtime_context(call_id="test_tool_run_396"), input='{"value": 5}', stream=True
+            ):
                 events.append(event)
             return events
 
@@ -283,6 +486,190 @@ class TestToolDecorator:
         assert tool_instance.max_retry_time == 20.0
         assert tool_instance._retry_config["retry_enabled"] is True
 
+    @pytest.mark.asyncio
+    async def test_tool_run_applies_retry_config(self, isolated_service_registry):  # noqa: ARG002
+        """Tool.run should execute transient failures through RetryManager."""
+        attempts = 0
+
+        async def flaky_function():
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise ConnectionError("temporary network blip")
+            return "ok"
+
+        tool_instance = Tool(
+            name="retry_execution_tool",
+            description="retry execution",
+            func=flaky_function,
+            retry_strategy=RetryStrategy.FIXED,
+            max_retries=1,
+            retry_delay=0,
+            retry_on_exceptions=[ConnectionError],
+        )
+
+        events = []
+        async for event in tool_instance.run(
+            runtime=build_tool_runtime_context(call_id="test_tool_run_514"), input={}, stream=False, verbose=False
+        ):
+            events.append(event)
+
+        assert attempts == 2
+        assert not any(event.type == EventType.ERROR for event in events)
+        assert any(
+            event.type == EventType.END and isinstance(event.content, dict) and event.content.get("result") == "ok"
+            for event in events
+        )
+
+    @pytest.mark.asyncio
+    async def test_tool_run_retries_retryable_tool_error(self, isolated_service_registry):  # noqa: ARG002
+        attempts = 0
+
+        async def flaky_tool_error():
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise ToolError(
+                    "Provider temporarily unavailable",
+                    tool_name="retryable_tool_error",
+                    error_type="PROVIDER_ERROR",
+                    is_retryable=True,
+                )
+            return "ok"
+
+        tool_instance = Tool(
+            name="retryable_tool_error",
+            description="retry retryable ToolError",
+            func=flaky_tool_error,
+            retry_strategy=RetryStrategy.FIXED,
+            max_retries=1,
+            retry_delay=0,
+        )
+
+        events = []
+        async for event in tool_instance.run(
+            runtime=build_tool_runtime_context(call_id="test_tool_run_550"), input={}, stream=False, verbose=False
+        ):
+            events.append(event)
+
+        assert attempts == 2
+        assert not any(event.type == EventType.ERROR for event in events)
+        assert any(
+            event.type == EventType.END and isinstance(event.content, dict) and event.content.get("result") == "ok"
+            for event in events
+        )
+
+    @pytest.mark.asyncio
+    async def test_retry_enabled_tool_preserves_structured_tool_error(self, isolated_service_registry):  # noqa: ARG002
+        attempts = 0
+
+        async def misconfigured_function(query: str):
+            nonlocal attempts
+            attempts += 1
+            raise ToolError(
+                "Missing provider credentials",
+                tool_name="retry_preserves_tool_error",
+                error_type="CONFIGURATION_ERROR",
+                is_retryable=False,
+            )
+
+        tool_instance = Tool(
+            name="retry_preserves_tool_error",
+            description="retry preserves typed tool errors",
+            func=misconfigured_function,
+            retry_strategy=RetryStrategy.FIXED,
+            max_retries=1,
+            retry_delay=0,
+        )
+
+        events = []
+        async for event in tool_instance.run(
+            runtime=build_tool_runtime_context(call_id="test_tool_run_584"),
+            input={"query": "status"},
+            stream=False,
+            verbose=False,
+        ):
+            events.append(event)
+
+        errors = [event for event in events if event.type == EventType.ERROR]
+        assert attempts == 1
+        assert len(errors) == 1
+        assert errors[0].content["error_type"] == "CONFIGURATION_ERROR"
+        assert errors[0].content["error_category"] == "tool_configuration"
+        assert errors[0].content["retryable"] is False
+        assert errors[0].content["error_info"]["tool_name"] == "retry_preserves_tool_error"
+        assert "inputs" not in errors[0].content["error_info"]
+
+    @pytest.mark.asyncio
+    async def test_retry_enabled_tool_marks_exhausted_retryable_tool_error_non_retryable(
+        self, isolated_service_registry
+    ):  # noqa: ARG002
+        attempts = 0
+
+        async def rate_limited_function():
+            nonlocal attempts
+            attempts += 1
+            raise ToolError(
+                "Rate limit still active",
+                tool_name="retry_exhausted_tool_error",
+                error_type="RATE_LIMITED",
+                is_retryable=True,
+            )
+
+        tool_instance = Tool(
+            name="retry_exhausted_tool_error",
+            description="retry exhausted retryable tool error",
+            func=rate_limited_function,
+            retry_strategy=RetryStrategy.FIXED,
+            max_retries=1,
+            retry_delay=0,
+        )
+
+        events = []
+        async for event in tool_instance.run(
+            runtime=build_tool_runtime_context(call_id="test_tool_run_622"), input={}, stream=False, verbose=False
+        ):
+            events.append(event)
+
+        errors = [event for event in events if event.type == EventType.ERROR]
+        assert attempts == 2
+        assert len(errors) == 1
+        assert errors[0].content["error_type"] == "RATE_LIMITED"
+        assert errors[0].content["error_category"] == "tool_rate_limit"
+        assert errors[0].content["retryable"] is False
+        assert "retryable" not in errors[0].content["error_info"]
+
+    @pytest.mark.asyncio
+    async def test_retry_enabled_tool_marks_exhausted_non_tool_error_non_retryable(self, isolated_service_registry):  # noqa: ARG002
+        attempts = 0
+
+        async def exhausted_connection_error():
+            nonlocal attempts
+            attempts += 1
+            raise ConnectionError("network still unavailable")
+
+        tool_instance = Tool(
+            name="retry_exhausted_connection_error",
+            description="retry exhausted connection error",
+            func=exhausted_connection_error,
+            retry_strategy=RetryStrategy.FIXED,
+            max_retries=1,
+            retry_delay=0,
+        )
+
+        events = []
+        async for event in tool_instance.run(
+            runtime=build_tool_runtime_context(call_id="test_tool_run_652"), input={}, stream=False, verbose=False
+        ):
+            events.append(event)
+
+        errors = [event for event in events if event.type == EventType.ERROR]
+        assert attempts == 2
+        assert len(errors) == 1
+        assert errors[0].content["error_category"] == "tool_failure"
+        assert errors[0].content["retryable"] is False
+        assert "retryable" not in errors[0].content["error_info"]
+
     def test_tool_timeout_is_applied(self, isolated_service_registry):  # noqa: ARG002
         """Test timeout decorator kwarg reaches the Tool instance via Executable."""
 
@@ -332,6 +719,17 @@ class TestToolDecorator:
         assert model_config is not None
         assert model_config.timeout_seconds == 180
 
+    def test_tool_approval_defaults_to_no_timeout(self, isolated_service_registry):  # noqa: ARG002
+        @tool(name="approval_without_timeout", require_approval=True)
+        async def approval_without_timeout():
+            return "ok"
+
+        approval_config = approval_without_timeout.get().approval_config
+
+        assert approval_config is not None
+        assert approval_config.enabled is True
+        assert approval_config.timeout_seconds is None
+
     def test_tool_approval_config_rejects_non_bool_scalars(self, isolated_service_registry):  # noqa: ARG002
         """Integer falsy values are not the same API contract as require_approval=False."""
 
@@ -375,6 +773,16 @@ class TestGlobalToolRegistry:
         assert "auto_registered_tool" in tool_names
         assert len(all_tools) > initial_count
 
+    def test_registry_registers_definitions_without_consumer_arguments(self):
+        registry = GlobalToolRegistry()
+        none_target_tool = Tool(name="none_target_tool", description="schema", func=lambda: "none")
+        empty_target_tool = Tool(name="empty_target_tool", description="schema", func=lambda: "empty")
+
+        registry.register_tool(none_target_tool)
+        registry.register_tool(empty_target_tool)
+
+        assert {tool.name for tool in registry.list_all_tools()} == {"none_target_tool", "empty_target_tool"}
+
     def test_tool_manager_duplicate_name_rejects_without_partial_id_insert(self):
         manager = ToolManager(agent_name="TestAgent")
         first = Tool(name="same_name", description="first", func=lambda: "first")
@@ -388,6 +796,45 @@ class TestGlobalToolRegistry:
         assert manager.get_tool("same_name") is first
         assert manager.get_tool_by_id(first.id) is first
         assert manager.get_tool_by_id(second.id) is None
+
+    def test_tool_manager_replace_restores_previous_tool_after_registration_failure(self):
+        manager = ToolManager(agent_name="TestAgent")
+        existing = Tool(name="existing", description="existing", func=lambda: "existing")
+        conflicting_id = Tool(name="other", description="other", func=lambda: "other")
+        replacement = Tool(name="existing", description="replacement", func=lambda: "replacement")
+        replacement._id = conflicting_id.id
+
+        manager.register_tool(existing)
+        manager.register_tool(conflicting_id)
+        manager.set_approval_override("existing", None)
+        manager.set_execution_timeout_override("existing", 12)
+
+        with pytest.raises(ValueError, match="Duplicate tool ID"):
+            manager.replace_tool(replacement)
+
+        assert manager.get_tool("existing") is existing
+        assert manager.get_tool("other") is conflicting_id
+        assert manager.has_approval_override("existing")
+        assert manager.get_approval_override("existing") is None
+        assert manager.has_execution_timeout_override("existing")
+        assert manager.get_execution_timeout_override("existing") == 12
+
+    def test_tool_manager_replace_preserves_approval_override(self):
+        manager = ToolManager(agent_name="TestAgent")
+        existing = Tool(name="existing", description="existing", func=lambda: "existing")
+        replacement = Tool(name="existing", description="replacement", func=lambda: "replacement")
+
+        manager.register_tool(existing)
+        manager.set_approval_override("existing", None)
+        manager.set_execution_timeout_override("existing", 12)
+
+        manager.replace_tool(replacement)
+
+        assert manager.get_tool("existing") is replacement
+        assert manager.has_approval_override("existing")
+        assert manager.get_approval_override("existing") is None
+        assert manager.has_execution_timeout_override("existing")
+        assert manager.get_execution_timeout_override("existing") == 12
 
     def test_tool_manager_rejects_non_numeric_execution_timeout_override(self):
         manager = ToolManager(agent_name="TestAgent")
@@ -404,69 +851,41 @@ class TestGlobalToolRegistry:
     @pytest.mark.asyncio
     async def test_approval_workflow_emits_escalation_before_final_timeout(self, monkeypatch):
         manager = ApprovalManager()
+        handle_timeout = manager._handle_request_timeout
+
+        async def handle_timeout_immediately(
+            request_id: str,
+            _timeout_seconds: int,
+            escalate_on_timeout: bool = False,
+        ) -> None:
+            await handle_timeout(request_id, 0, escalate_on_timeout)
+
+        monkeypatch.setattr(manager, "_handle_request_timeout", handle_timeout_immediately)
         monkeypatch.setattr("framework.services.executable_approval.get_approval_manager", lambda: manager)
         instance = Tool(
             name="approval_search",
             description="Search with approval",
             func=lambda: "ok",
-            approval_config=ApprovalConfig.model_construct(
+            approval_config=ApprovalConfig(
                 enabled=True,
-                timeout_seconds=1,
-                auto_approve_after_success=0,
+                timeout_seconds=30,
                 escalate_on_timeout=True,
             ),
         )
         context = ExecutionContext(call_id="approval_call", root_call_id="approval_call", user_id="user-approval")
-        event_types: list[EventType] = []
+        events = []
 
-        with pytest.raises(ToolExecutionError, match="timed out"):
-            async for event in instance._handle_approval_workflow({}, context):
-                event_types.append(event.type)
+        runtime = build_tool_runtime_context(call_id=context.call_id)
 
-        assert event_types == [
+        async for event in instance._handle_approval_workflow({}, context, runtime):
+            events.append(event)
+
+        assert [event.type for event in events] == [
             EventType.APPROVAL_REQUIRED,
             EventType.APPROVAL_ESCALATED,
             EventType.APPROVAL_TIMEOUT,
         ]
-
-    @pytest.mark.asyncio
-    async def test_tool_manager_list_agents_returns_empty_when_registry_unavailable(self):
-        from framework.agents.registry_errors import AgentRegistryUnavailable
-
-        class _UnavailableRegistry:
-            async def list_active_agents(self):
-                raise AgentRegistryUnavailable("registry offline", operation="list_active_agents")
-
-        manager = ToolManager(agent_name="MainAgent")
-
-        assert await manager.list_agents(agent_registry=_UnavailableRegistry()) == []
-
-    @pytest.mark.asyncio
-    async def test_tool_manager_list_agents_filters_regular_exceptions_from_gather(self):
-        class _FailingRegistry:
-            async def list_active_agents(self):
-                return [SimpleNamespace(id="sub-agent-id")]
-
-            async def get_agent_by_id(self, agent_id: str, use_cache: bool = True):  # noqa: ARG002
-                raise RuntimeError("load failed")
-
-        manager = ToolManager(agent_name="MainAgent")
-
-        assert await manager.list_agents(agent_registry=_FailingRegistry()) == []
-
-    @pytest.mark.asyncio
-    async def test_tool_manager_list_agents_preserves_cancellation_from_gather(self):
-        class _CancellingRegistry:
-            async def list_active_agents(self):
-                return [SimpleNamespace(id="sub-agent-id")]
-
-            async def get_agent_by_id(self, agent_id: str, use_cache: bool = True):  # noqa: ARG002
-                raise asyncio.CancelledError()
-
-        manager = ToolManager(agent_name="MainAgent")
-
-        with pytest.raises(asyncio.CancelledError):
-            await manager.list_agents(agent_registry=_CancellingRegistry())
+        assert events[-1].metadata.additional_data["terminal_outcome"] == TERMINAL_OUTCOME_APPROVAL_TIMEOUT
 
     def test_get_openai_tools_returns_stable_cached_identity_without_deepcopy(self):
         """Repeated calls return the same cached object (no per-turn deepcopy).
@@ -522,6 +941,230 @@ class TestGlobalToolRegistry:
         assert "blocking" not in sync_tool.input_schema_openai["properties"]
         assert async_tool.input_schema_openai["properties"]["blocking"]["default"] is True
         assert "blocking" not in async_tool.args_schema.model_fields
+
+    def test_framework_injected_params_are_hidden_from_schema_by_default(self):
+        def schema_tool(query: str, conversation_id: str, message_id: str | None = None) -> str:
+            return f"{query}:{conversation_id}:{message_id}"
+
+        instance = Tool(name="hidden_context_schema_tool", description="schema", func=schema_tool)
+
+        properties = instance.input_schema_openai["properties"]
+        assert set(properties) == {"query"}
+        assert "conversation_id" not in instance.args_schema.model_fields
+        assert "message_id" not in instance.args_schema.model_fields
+
+    def test_reserved_context_names_are_hidden_and_domain_specific_names_are_public(self):
+        def hidden_context_tool(conversation_id: str) -> str:
+            return conversation_id
+
+        def public_filter_tool(target_conversation_id: str) -> str:
+            return target_conversation_id
+
+        hidden = Tool(name="hidden_conversation_schema_tool", description="schema", func=hidden_context_tool)
+        public = Tool(name="public_conversation_filter_tool", description="schema", func=public_filter_tool)
+
+        assert hidden.input_schema_openai["properties"] == {}
+        assert hidden._has_public_params is False
+        assert set(public.input_schema_openai["properties"]) == {"target_conversation_id"}
+        assert public._has_public_params is True
+
+    def test_schema_strip_preserves_refs_without_mutating_source(self):
+        address_definition = {"type": "object", "properties": {"city": {"type": "string"}}}
+        schema = {
+            "type": "object",
+            "properties": {
+                "conversation_id": {"type": "string"},
+                "address": {"$ref": "#/$defs/Address"},
+            },
+            "required": ["conversation_id", "address"],
+            "$defs": {"Address": address_definition},
+        }
+
+        stripped = _strip_reserved_params_from_schema(
+            schema,
+            reserved_param_names=RESERVED_TOOL_PARAM_NAMES,
+        )
+
+        assert "conversation_id" in schema["properties"]
+        assert stripped["properties"] == {"address": {"$ref": "#/$defs/Address"}}
+        assert stripped["required"] == ["address"]
+        assert stripped["$defs"] is schema["$defs"]
+
+    def test_tool_decorators_do_not_use_reserved_context_escape_hatch(self):
+        offenders: list[str] = []
+        for path in sorted(Path("tools").glob("**/*.py")):
+            tree = ast.parse(path.read_text())
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                    continue
+
+                has_tool_decorator = False
+                for decorator in node.decorator_list:
+                    call = decorator if isinstance(decorator, ast.Call) else None
+                    target = call.func if call else decorator
+                    name = target.id if isinstance(target, ast.Name) else None
+                    if name != "tool":
+                        continue
+
+                    has_tool_decorator = True
+                    if call is None:
+                        continue
+                    for keyword in call.keywords:
+                        if keyword.arg in {"model_supplied_framework_params", "exposed_framework_params"}:
+                            offenders.append(f"{path}:{node.lineno}:{node.name} uses {keyword.arg}")
+
+                if not has_tool_decorator:
+                    continue
+
+        assert offenders == []
+
+    def test_pydantic_schema_rejects_reserved_context_params(self):
+        class HiddenContextSchema(BaseModel):
+            conversation_id: str
+
+        def schema_tool(conversation_id: str) -> str:
+            return conversation_id
+
+        with pytest.raises(ValueError, match="parameter 'conversation_id' is reserved for framework use"):
+            Tool(
+                name="hidden_context_pydantic_schema_tool",
+                description="schema",
+                func=schema_tool,
+                args_schema=HiddenContextSchema,
+            )
+
+    def test_signature_tool_rejects_unknown_optional_argument_name(self):
+        def schema_tool(query: str, limit: int = 10) -> str:
+            return f"{query}:{limit}"
+
+        instance = Tool(name="strict_signature_schema_tool", description="schema", func=schema_tool)
+
+        with pytest.raises(ToolValidationError) as exc_info:
+            instance.validate_parameters({"query": "status", "limti": 2})
+
+        message = exc_info.value.message
+        assert "Unknown parameter 'limti'" in message
+        assert "Valid parameters:" in message
+        assert "query" in message
+        assert "limit" in message
+        assert "Required parameters" in message
+        assert "Optional parameters" in message
+        assert exc_info.value.details["valid_fields"] == ["query", "limit"]
+
+    def test_openai_schema_tool_rejects_unknown_argument_name(self):
+        def schema_tool(**kwargs):
+            return kwargs
+
+        instance = Tool(
+            name="strict_openai_schema_tool",
+            description="schema",
+            func=schema_tool,
+            args_schema={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "limit": {"type": "integer", "default": 10},
+                },
+                "required": ["query"],
+            },
+        )
+
+        with pytest.raises(ToolValidationError) as exc_info:
+            instance.validate_parameters({"query": "status", "limti": 2})
+
+        message = exc_info.value.message
+        assert "Unknown parameter 'limti'" in message
+        assert "Valid parameters:" in message
+        assert "query" in message
+        assert "limit" in message
+        assert "Required parameters" in message
+        assert "Optional parameters" in message
+        assert exc_info.value.details["valid_fields"] == ["query", "limit"]
+
+    def test_tool_input_strips_framework_context_args_not_declared_by_tool(self):
+        def schema_tool(query: str) -> str:
+            return query
+
+        instance = Tool(name="strict_framework_context_tool", description="schema", func=schema_tool)
+
+        assert instance._parse_and_validate_input(
+            {
+                "query": "status",
+                "blocking": False,
+                "call_id": "call_1",
+                "parent_call_id": "parent_1",
+                "root_call_id": "root_1",
+                "user_id": "auth0|user_1",
+                "verbose": True,
+                "conversation_history": [],
+            }
+        ) == {"query": "status"}
+
+    def test_model_supplied_reserved_conversation_id_is_not_treated_as_business_arg(self):
+        def schema_tool(query: str) -> str:
+            return query
+
+        instance = Tool(name="strict_reserved_conversation_tool", description="schema", func=schema_tool)
+
+        assert instance._parse_and_validate_input(
+            {"query": "status", "conversation_id": "model_supplied_conversation"}
+        ) == {"query": "status"}
+
+    def test_var_kwargs_tool_rejects_undeclared_business_argument(self):
+        def schema_tool(query: str, **kwargs) -> dict[str, object]:
+            return {"query": query, **kwargs}
+
+        instance = Tool(name="strict_var_kwargs_extra_tool", description="schema", func=schema_tool)
+
+        with pytest.raises(ToolValidationError) as exc_info:
+            instance._parse_and_validate_input({"query": "status", "extra_business_arg": "surprise"})
+
+        assert "Unknown parameter 'extra_business_arg'" in exc_info.value.message
+
+    @pytest.mark.asyncio
+    async def test_var_kwargs_tool_receives_framework_context_from_run_after_input_stripping(self):
+        seen: dict[str, object] = {}
+
+        def schema_tool(query: str, **kwargs) -> dict[str, object]:
+            seen.update(kwargs)
+            return {
+                "query": query,
+                "conversation_id": kwargs.get("conversation_id"),
+                "message_id": kwargs.get("message_id"),
+            }
+
+        instance = Tool(name="strict_var_kwargs_context_tool", description="schema", func=schema_tool)
+        events = []
+        async for event in instance.run(
+            runtime=build_tool_runtime_context(
+                call_id="call_1", conversation_id="ctx_conversation", message_id="ctx_message"
+            ),
+            input={
+                "query": "status",
+                "call_id": "model_supplied_call",
+                "user_id": "model_supplied_user",
+            },
+            stream=False,
+            verbose=False,
+            call_id="call_1",
+            conversation_id="ctx_conversation",
+            message_id="ctx_message",
+            user_id="auth0|ctx_user",
+        ):
+            events.append(event)
+
+        assert seen["conversation_id"] == "ctx_conversation"
+        assert seen["message_id"] == "ctx_message"
+        assert seen["call_id"] == "call_1"
+        assert seen["user_id"] == "auth0|ctx_user"
+        assert "model_supplied_call" not in seen.values()
+        assert "model_supplied_user" not in seen.values()
+        assert any(
+            event.type == EventType.END
+            and isinstance(event.content, dict)
+            and event.content.get("result", {}).get("conversation_id") == "ctx_conversation"
+            for event in events
+        )
 
     def test_tool_execution_policy_validates_auth_and_async_contract(self):
         def schema_tool(query: str) -> str:
@@ -783,9 +1426,6 @@ class TestGlobalToolRegistry:
         """Test registry clear functionality."""
         original_tools_by_name = dict(tool_registry._tools_by_name)
         original_tools_by_id = dict(tool_registry._tools_by_id)
-        original_tool_targets = {
-            name: set(targets) for name, targets in tool_registry._decorator_declared_targets.items()
-        }
         original_sub_agent_evictability = dict(tool_registry._sub_agent_evictability)
         original_tenant_states = dict(tool_registry._tenant_states)
 
@@ -808,8 +1448,6 @@ class TestGlobalToolRegistry:
             tool_registry._tools_by_name.update(original_tools_by_name)
             tool_registry._tools_by_id.clear()
             tool_registry._tools_by_id.update(original_tools_by_id)
-            tool_registry._decorator_declared_targets.clear()
-            tool_registry._decorator_declared_targets.update(original_tool_targets)
             tool_registry._sub_agent_evictability.clear()
             tool_registry._sub_agent_evictability.update(original_sub_agent_evictability)
             tool_registry._tenant_states.clear()
@@ -851,15 +1489,17 @@ class TestAgentToolRegistration:
         agent = Agent(name="ListingTestAgent")
 
         # Register multiple tools
-        agent.register_tool(create_unique_tool_copy(listable_function_1))
-        agent.register_tool(create_unique_tool_copy(listable_function_2))
+        tool_1 = create_unique_tool_copy(listable_function_1)
+        tool_2 = create_unique_tool_copy(listable_function_2)
+        agent.register_tool(tool_1)
+        agent.register_tool(tool_2)
 
         # List tools - Fix: Use correct method return format
         agent_tools = agent.list_tools()
 
         # The list_tools method returns tool names
-        assert "listable_tool_1" in agent_tools
-        assert "listable_tool_2" in agent_tools
+        assert tool_1.name in agent_tools
+        assert tool_2.name in agent_tools
 
     def test_agent_tool_execution(self, full_test_environment):  # noqa: ARG002
         """Test executing tools through an agent."""
@@ -877,7 +1517,7 @@ class TestAgentToolRegistration:
         @pytest.mark.asyncio
         async def test_agent_execution():
             events = []
-            async for event in execute_agent_tool(agent, "executable_agent_tool", {"input_value": "test"}):
+            async for event in execute_agent_tool(agent, tool_instance.name, {"input_value": "test"}):
                 events.append(event)
             return events
 
@@ -901,43 +1541,25 @@ class TestAgentToolRegistration:
         # Test get_tools method (returns tool objects)
         tool_objects = agent.get_tools()
         tool_names_from_objects = [t.name for t in tool_objects if hasattr(t, "name")]
-        assert "accessible_tool" in tool_names_from_objects
-
-
-class TestToolCapabilityRegistration:
-    """Test capability-based tool registration."""
-
-    def test_retrieval_capability_tool_registration(self, full_test_environment):  # noqa: ARG002
-        """Test that retrieval capability registers appropriate tools."""
-        # Ensure capability tools are imported and registered
-        pytest.importorskip("tools.internal.retrieval")
-
-        agent = Agent(name="RetrievalCapabilityAgent")
-
-        # Check if retrieval tools are available
-        tools = agent.list_tools()
-        assert len(tools) >= 0
-
-        # Verify specific retrieval tools are registered
-        tool_objects = agent.get_tools()
-        tool_names = [t.name for t in tool_objects if hasattr(t, "name")]
-
-        # Should include at least the main retrieval tool
-        if "retrieval" not in tool_names:
-            pytest.skip(f"Retrieval tool not auto-registered in this environment: {tool_names}")
-        assert "retrieval" in tool_names, f"'retrieval' tool should be registered. Available tools: {tool_names}"
-
-        # Check if list_knowledge_bases is available (may not be auto-registered in all test environments)
-        retrieval_tools_count = sum(
-            1 for name in tool_names if "retrieval" in name.lower() or "knowledge" in name.lower()
-        )
-        assert retrieval_tools_count >= 1, (
-            f"Should have at least one retrieval-related tool. Available tools: {tool_names}"
-        )
+        assert tool_instance.name in tool_names_from_objects
 
 
 class TestToolIntegration:
     """Test tool integration and advanced scenarios."""
+
+    def test_tool_registers_through_agent_contract(self, full_test_environment):  # noqa: ARG002
+        """The SDK helper uses the same registration contract as runtime agents."""
+
+        @tool(name="integration_registration_tool")
+        async def integration_registration_function():
+            return "registered"
+
+        agent = Agent(name="IntegrationRegistrationAgent")
+        tool_instance = create_unique_tool_copy(integration_registration_function)
+
+        tool_instance.register_with_agent(agent)
+
+        assert agent.tool_manager.has_tool_id(tool_instance.id)
 
     def test_tool_with_agent_integration(self, full_test_environment):  # noqa: ARG002
         """Test complete tool integration with agent."""
@@ -1028,46 +1650,3 @@ class TestToolIntegration:
 
         assert len(valid_events) > 0
         assert len(missing_events) > 0  # Should handle the error
-
-
-class TestReturnAnnotationMapping:
-    """Map Python return annotations to OpenAI JSON Schema base types."""
-
-    @pytest.mark.parametrize(
-        ("annotation", "expected"),
-        [
-            (str, "string"),
-            (int, "integer"),
-            (float, "number"),
-            (bool, "boolean"),
-            (list, "array"),
-            (dict, "object"),
-            (dict[str, int], "object"),
-            (list[int], "array"),
-            (tuple[int, str], "array"),
-            # PEP-604 unions (X | None) — the style used across this codebase.
-            (dict | None, "object"),
-            (str | None, "string"),
-            (int | None, "integer"),
-            (list | None, "array"),
-            # typing.Union / Optional spellings unwrap identically to PEP-604.
-            (Optional[dict], "object"),  # noqa: UP045
-            (Union[str, None], "string"),  # noqa: UP007
-            # Multi-arm unions fall back to "string" for both spellings.
-            (int | str | None, "string"),
-            (Union[int, str], "string"),  # noqa: UP007
-        ],
-    )
-    def test_maps_annotation_to_openai_type(self, annotation, expected):
-        assert _map_return_annotation_to_openai_type(annotation) == expected
-
-    def test_pep604_optional_does_not_leak_raw_annotation_string(self):
-        # Regression: PEP-604 unions previously skipped the unwrap branch and
-        # returned str(annotation) like "dict | None" in the Returns: hint.
-        result = _map_return_annotation_to_openai_type(dict | None)
-        assert result == "object"
-        assert "|" not in result
-
-    def test_missing_annotation_returns_none(self):
-        assert _map_return_annotation_to_openai_type(inspect.Signature.empty) is None
-        assert _map_return_annotation_to_openai_type(None) is None

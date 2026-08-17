@@ -6,7 +6,7 @@ import base64
 import mimetypes
 from typing import Any
 
-from config.settings import DEFAULT_AGENT_LLM_MODEL
+from config.settings import DEFAULT_TOOL_LLM_MODEL
 from framework.context.tool_context import get_tenant_id
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
@@ -95,11 +95,10 @@ class VisionAnalyzer:
 
             response = await self.llm_service.create_chat_completion(
                 messages=[{"role": "user", "content": vision_message_content}],
-                model=DEFAULT_AGENT_LLM_MODEL,
+                model=DEFAULT_TOOL_LLM_MODEL,
                 temperature=0.1,
                 stream=False,
                 tenant_id=get_tenant_id(),
-                model_use_case="vision",
                 require_vision_model=True,
                 context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME),
             )
@@ -150,7 +149,6 @@ class VisionAnalyzer:
             temperature=0.1,
             stream=False,
             tenant_id=get_tenant_id(),
-            model_use_case="vision",
             require_vision_model=True,
             context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME),
         )

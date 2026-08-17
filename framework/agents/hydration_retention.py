@@ -72,7 +72,7 @@ def evict_stale_tool_results(
 
     user_turn_suffix_counts = [0] * len(history)
     running = 0
-    for idx in range(len(history) - 1, -1, -1):
+    for idx in reversed(range(len(history))):
         user_turn_suffix_counts[idx] = running
         message = history[idx]
         if isinstance(message, dict) and _counts_as_user_turn(message):

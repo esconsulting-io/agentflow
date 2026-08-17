@@ -27,8 +27,9 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 from starlette.types import Message, Receive, Scope, Send
 
+from app.middleware import tracing_middleware
 from app.middleware.request_size_limit import RequestSizeLimitMiddleware
-from app.middleware.tracing_middleware import TracingMiddleware
+from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY, TracingMiddleware
 from framework.logging.enhanced_logger import request_id_var
 from framework.observability import tracing
 
@@ -161,6 +162,36 @@ def test_413_without_client_header_still_correlates_with_trace():
     assert small.status_code == 200
     # Route saw exactly the id the response header advertised — one source.
     assert captured["route"] == small.headers["X-Request-ID"]
+
+
+@pytest.mark.asyncio
+async def test_request_received_timestamp_is_stamped_before_endpoint_body_read(monkeypatch):
+    captured: dict[str, float] = {}
+    monkeypatch.setattr(tracing_middleware.time, "perf_counter", lambda: 1234.5)
+
+    async def endpoint(scope: Scope, receive: Receive, send: Send) -> None:
+        captured["received_at"] = scope[REQUEST_RECEIVED_AT_SCOPE_KEY]
+        request = Request(scope, receive)
+        await request.body()
+        response = JSONResponse({"ok": True})
+        await response(scope, receive, send)
+
+    middleware = TracingMiddleware(endpoint)
+    sent: list[Message] = []
+
+    async def receive() -> Message:
+        return {"type": "http.request", "body": b"{}", "more_body": False}
+
+    async def send(message: Message) -> None:
+        sent.append(message)
+
+    await middleware(
+        {"type": "http", "method": "POST", "path": "/chat", "headers": []},
+        receive,
+        send,
+    )
+
+    assert captured["received_at"] == 1234.5
 
 
 @pytest.mark.asyncio

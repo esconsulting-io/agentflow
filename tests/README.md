@@ -23,6 +23,9 @@ uv run pytest tests/unit/scripts/eval tests/unit/scripts/test_eval_run.py tests/
 
 # CI gate: skip-policy check plus the repository CI pytest expression.
 uv run bash scripts/run_ci_tests.sh
+
+# Optional diagnostic: run core tests with coverage reporting.
+make coverage
 ```
 
 ## Directory Guide
@@ -34,6 +37,8 @@ uv run bash scripts/run_ci_tests.sh
 - `tests/api/` - HTTP/API behavior; many tests use ASGI clients, some need a live server.
 - `tests/e2e/` - user journeys and system scenarios.
 - `tests/results/` - local/generated outputs only; keep `.gitkeep`, do not commit result files.
+
+Live diagnostic programs and readiness reports belong in `scripts/manual/`, not pytest collection.
 
 Pytest configuration lives in `pyproject.toml`, not a local `tests/pytest.ini`.
 
@@ -56,10 +61,19 @@ Place tests by the behavior they prove, not by the implementation file they
 touch. A useful test should fail when a real workflow, contract, permission
 boundary, persistence rule, or streaming lifecycle breaks.
 
-Avoid status-only API tests, fake hard-coded IDs, assertions that accept any
-JSON shape, and unconditional skips that hide missing setup. Integration and
-system tests should create realistic data, validate state changes, and clean up
-after themselves.
+Avoid status-only API tests, fake hard-coded IDs, print-only verdicts, assertions that accept any JSON shape,
+source-inspection meta-tests, local-state passthroughs that never reach a consumer-visible event/status/score, and
+skips that hide missing setup. Once blocking CI selects a test, a runtime skip is a failure. Integration and system
+tests should create realistic data, validate state changes, and clean up after themselves. Retry, polling, and timeout
+tests should control time rather than sleep for production-scale durations. See `tests/TESTING_GUIDELINES.md` for the
+`blocked` vs `user_stopped` regression lesson.
+
+When a tool's argument schema, runtime validation, or event envelope is part of the contract, invoke the decorated
+tool through `Tool.run(...)` with an explicit `ToolRuntimeContext`; calling the wrapped Python function directly does
+not exercise that boundary. For LLM workflows, keep the real operation and batch path, fake only the provider
+transport, and assert semantic prompt content, strict response schema, generation configuration, effective model, and
+terminal result propagation. Cross-service GraphQL compatibility is executable in the repository that owns the
+schema and resolver; permissive dictionary fakes in AgentFlow must not stand in for that contract.
 
 ## Local Artifact Hygiene
 

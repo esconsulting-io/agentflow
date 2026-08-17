@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -69,6 +71,13 @@ def _event_payload() -> dict:
     }
 
 
+def _capture_warning_to(warnings: list[tuple[str, dict[str, Any]]]):
+    def capture_warning(message: str, **kwargs: Any) -> None:
+        warnings.append((message, kwargs))
+
+    return capture_warning
+
+
 async def test_dispatch_event_callback_routes_to_installed_tenant(monkeypatch: pytest.MonkeyPatch) -> None:
     service = FakeSlackIntegrationService()
     handled: list[tuple[str, str]] = []
@@ -112,6 +121,52 @@ async def test_enqueue_event_callback_resolves_tenant_before_durable_handoff(mon
     assert enqueued == [(http_dispatcher.HANDLER_SLACK_EVENT_CALLBACK, "tenant_b", payload)]
     assert service.receipts == []
     assert service.statuses == []
+
+
+async def test_event_callback_validation_warnings_match_for_enqueue_and_dispatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "SLACK_EVENT_TENANTS", "tenant_a")
+    expected_warnings = [
+        (
+            "Ignoring Slack event callback with mismatched team identity",
+            {
+                "event": "slack_http_team_mismatch",
+                "data": {"payload_team_id": "T123", "turn_team_id": "T999"},
+            },
+        ),
+        (
+            "Ignoring Slack event callback without event_id",
+            {
+                "event": "slack_http_missing_event_id",
+                "data": {"slack_team_id": "T123", "route": "message.im"},
+            },
+        ),
+        (
+            "Ignoring Slack event callback for uninstalled workspace",
+            {
+                "event": "slack_http_installation_not_found",
+                "data": {"slack_team_id": "T123", "event_id": "Ev123", "tenant_id": None},
+            },
+        ),
+    ]
+
+    for method_name in ("enqueue_event_callback", "dispatch_event_callback"):
+        warnings: list[tuple[str, dict[str, Any]]] = []
+        monkeypatch.setattr(http_dispatcher.logger, "warning", _capture_warning_to(warnings))
+        dispatcher = SlackHttpDispatcher(integration_service=FakeSlackIntegrationService())
+
+        mismatch_payload = deepcopy(_event_payload())
+        mismatch_payload["event"]["team"] = "T999"
+        await getattr(dispatcher, method_name)(mismatch_payload)
+
+        missing_event_id_payload = deepcopy(_event_payload())
+        missing_event_id_payload.pop("event_id")
+        await getattr(dispatcher, method_name)(missing_event_id_payload)
+
+        await getattr(dispatcher, method_name)(_event_payload())
+
+        assert warnings == expected_warnings
 
 
 async def test_dispatch_event_callback_reuses_verified_team_tenant_cache(monkeypatch: pytest.MonkeyPatch) -> None:

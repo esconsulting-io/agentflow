@@ -19,33 +19,48 @@ from framework.agents.hydration_retention import (
     EVICTION_SIZE_THRESHOLD,
     evict_stale_tool_results,
 )
+from framework.context_usage import build_context_usage_snapshot
 from framework.database.base import ConversationPartData
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.models.enums import MessageRole
 from framework.registry import TenantToolState, tool_registry
 from framework.services.conversation_service import ConversationService
+from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
 from framework.utils.datetime_utils import utc_now_naive
 
-# These six framework tools must be importable so their @tool registrations run
+# These framework tools must be importable so their @tool registrations run
 # before parametrized cases below execute the eviction sweep.
 import tools.basic.file_operations  # noqa: F401
+import tools.calls.call_tools  # noqa: F401
+import tools.conversations.read_conversation  # noqa: F401
+import tools.conversations.search_current_conversation  # noqa: F401
+import tools.conversations.search_past_conversations  # noqa: F401
 import tools.internal.cached_result  # noqa: F401
 import tools.internal.load_skill  # noqa: F401
 import tools.internal.retrieval  # noqa: F401
 import tools.research.deep_research  # noqa: F401
 import tools.research.search_web  # noqa: F401
+import tools.research.url_context  # noqa: F401
+import tools.youtube.youtube_tools  # noqa: F401
 
 pytestmark = [pytest.mark.integration]
 
 EVICTABLE_TOOL_NAMES: tuple[str, ...] = (
     "deep_research",
     "get_cached_result",
+    "get_url_context",
+    "get_youtube_transcript",
     "load_skill",
     "read_file",
+    "read_conversation",
     "retrieval",
+    "search_current_conversation",
+    "search_past_conversations",
     "search_web",
 )
+
+NON_EVICTABLE_ACTION_TOOL_NAMES: tuple[str, ...] = ("make_call",)
 
 
 def _big_payload(tool_name: str) -> str:
@@ -88,6 +103,12 @@ def _assert_stub(content: str, *, tool_name: str, call_id: str) -> None:
     assert "get_cached_result" in content
 
 
+def _conversation_tokens(messages: list[dict]) -> int:
+    snapshot = build_context_usage_snapshot(model="test-model", messages=messages, tools=[])
+    categories = {category["id"]: category for category in snapshot["detail"]["categories"]}
+    return categories["conversation"]["tokens"]
+
+
 @pytest.mark.parametrize("tool_name", EVICTABLE_TOOL_NAMES)
 def test_no_eviction_when_no_user_turn_after(tool_name):
     history = [
@@ -126,6 +147,13 @@ def test_framework_tools_declare_evictable(tool_name):
     assert registered.evictable is True
 
 
+@pytest.mark.parametrize("tool_name", NON_EVICTABLE_ACTION_TOOL_NAMES)
+def test_action_tools_remain_non_evictable(tool_name):
+    registered = tool_registry.get_tool(tool_name)
+    assert registered is not None, f"{tool_name} not registered"
+    assert registered.evictable is False
+
+
 def test_research_sub_agent_defaults_to_evictable():
     """Sub-agent outputs are large synthesis answers and must default to
     evictable so the hydration sweep stubs them after the next user turn."""
@@ -158,6 +186,37 @@ def test_non_evictable_tool_is_never_evicted_regardless_of_size():
     registered = tool_registry.get_tool("hydration_retention_non_evictable_probe")
     assert registered is not None
     assert registered.evictable is False
+
+
+def test_context_usage_snapshot_drops_stubbed_large_tool_payloads(monkeypatch):
+    monkeypatch.setattr("framework.context_usage._count_tokens", lambda _model, text: len(text))
+    monkeypatch.setattr("framework.context_usage._model_context_window", lambda _model: 200_000)
+
+    tool_names = ("get_url_context", "deep_research", "get_youtube_transcript")
+    history = [_user("gather everything")]
+    for index, tool_name in enumerate(tool_names, start=1):
+        call_id = f"call_large_{index}"
+        history.extend(
+            [
+                _assistant_with_tool_call(tool_name, call_id=call_id),
+                _tool_message(tool_name, tool_call_id=call_id),
+            ]
+        )
+    history.append(_user("what matters?"))
+    before_messages = [dict(message) for message in history]
+
+    evict_stale_tool_results(history, conversation_id="conv-size-check")
+
+    before_tokens = _conversation_tokens(before_messages)
+    after_tokens = _conversation_tokens(history)
+    expected_drop = sum(
+        len(before["content"]) - len(after["content"])
+        for before, after in zip(before_messages, history, strict=True)
+        if before.get("role") == MessageRole.TOOL
+    )
+
+    assert expected_drop > EVICTION_SIZE_THRESHOLD
+    assert before_tokens - after_tokens == expected_drop
 
 
 def test_below_size_threshold_is_skipped():
@@ -329,16 +388,19 @@ def _isolated_history_cache(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.slow
 @pytest.mark.skipif(
     not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
     reason="DATABASE_URL or TENANT not set",
 )
 async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(_isolated_history_cache):
+    from tools.internal.cached_result import get_cached_result
+
     db = await get_database()
     base_ts = utc_now_naive()
-    payload_body = "x" * (EVICTION_SIZE_THRESHOLD + 4096)
-    full_output = {"skill_id": "foo", "body": payload_body}
+    full_output = {
+        "conversation_id": "C123",
+        "messages": [{"ts": str(index), "user": "U123", "text": "x" * 300} for index in range(8)],
+    }
     conv = await ConversationService.create_conversation(
         title="hydration retention integration",
     )
@@ -351,7 +413,7 @@ async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(_is
                 conversation_id=conversation_id,
                 part_type="user",
                 seq=1,
-                content="please load skill foo",
+                content="please run deep research",
                 started_at=base_ts,
             ),
             ConversationPartData(
@@ -359,11 +421,11 @@ async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(_is
                 conversation_id=conversation_id,
                 part_type="tool_request",
                 seq=2,
-                call_id="call_load_skill_1",
+                call_id="call_deep_research_1",
                 parent_call_id="root_1",
                 root_call_id="root_1",
-                tool_name="load_skill",
-                input_data={"skill_id": "foo"},
+                tool_name="deep_research",
+                input_data={"query": "retention"},
                 status="running",
                 started_at=base_ts,
             ),
@@ -372,10 +434,10 @@ async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(_is
                 conversation_id=conversation_id,
                 part_type="tool_response",
                 seq=3,
-                call_id="call_load_skill_1",
+                call_id="call_deep_research_1",
                 parent_call_id="root_1",
                 root_call_id="root_1",
-                tool_name="load_skill",
+                tool_name="deep_research",
                 output_data=full_output,
                 status="completed",
                 started_at=base_ts,
@@ -386,7 +448,7 @@ async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(_is
                 part_type="agent_text",
                 seq=4,
                 call_id="root_1",
-                content="loaded skill foo",
+                content="loaded deep research",
                 started_at=base_ts,
             ),
             ConversationPartData(
@@ -394,7 +456,7 @@ async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(_is
                 conversation_id=conversation_id,
                 part_type="user",
                 seq=5,
-                content="what was step 3 of foo?",
+                content="summarize that research",
                 started_at=base_ts,
             ),
         ]
@@ -405,17 +467,24 @@ async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(_is
         evict_stale_tool_results(history, conversation_id=conversation_id)
 
         tool_messages = [
-            m for m in history if m.get("role") in (MessageRole.TOOL, "tool") and m.get("name") == "load_skill"
+            m for m in history if m.get("role") in (MessageRole.TOOL, "tool") and m.get("name") == "deep_research"
         ]
         assert len(tool_messages) == 1
         _assert_stub(
             tool_messages[0]["content"],
-            tool_name="load_skill",
-            call_id="call_load_skill_1",
+            tool_name="deep_research",
+            call_id="call_deep_research_1",
+        )
+        assert (
+            await get_cached_result(
+                "call_deep_research_1",
+                runtime=build_tool_runtime_context(call_id="hydrate-retained", conversation_id=conversation_id),
+            )
+            == full_output
         )
 
         active_parts = await ConversationService.get_conversation_parts(conversation_id, limit=None)
-        response_parts = [p for p in active_parts if p.part_type == "tool_response" and p.tool_name == "load_skill"]
+        response_parts = [p for p in active_parts if p.part_type == "tool_response" and p.tool_name == "deep_research"]
         assert len(response_parts) == 1
         assert response_parts[0].output_data == full_output
     finally:
@@ -423,7 +492,6 @@ async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(_is
 
 
 @pytest.mark.asyncio
-@pytest.mark.slow
 @pytest.mark.skipif(
     not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
     reason="DATABASE_URL or TENANT not set",
@@ -502,7 +570,6 @@ async def test_pre_llm_eviction_keeps_payload_within_same_user_turn(_isolated_hi
 
 
 @pytest.mark.asyncio
-@pytest.mark.slow
 @pytest.mark.skipif(
     not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
     reason="DATABASE_URL or TENANT not set",

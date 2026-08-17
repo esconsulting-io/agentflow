@@ -4,26 +4,37 @@ import contextlib
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import io
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
+from uuid import uuid4
 import zipfile
 
 from httpx import ASGITransport, AsyncClient
 import pytest
 
 from app.asgi import app
-from app.endpoints import chat_preparation as chat_preparation_endpoints, execution as execution_endpoints
+from app.endpoints import (
+    chat_preparation as chat_preparation_endpoints,
+    execution as execution_endpoints,
+    knowledge_base_scope as knowledge_base_scope_endpoints,
+)
 from app.endpoints.knowledge_bases import (
+    availability as availability_endpoints,
     create_from_files as create_from_files_endpoints,
     list_get as list_get_endpoints,
 )
 from app.middleware import auth0_middleware
-from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
 from framework.knowledge import kb_registry
 from framework.knowledge.base import Document as KBDocument
 from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.knowledge.vectordb.pgvector_db import PGVectorDB
+from framework.models.memory_policy import MemoryPolicy
 from framework.utils import request_dedup as request_dedup_module
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.settings import user_settings_fixture
 
 pytestmark = [
     pytest.mark.api,
@@ -41,9 +52,10 @@ class FakeKnowledgeBaseRecord:
     name: str
     is_public: bool
     is_active: bool = True
+    available: bool = True
     description: str = "Test KB"
     config: dict[str, Any] = field(default_factory=lambda: {"source_type": "file", "vector_db_type": "pgvector"})
-    created_by_user_id: str = "auth0|kb-test-user"
+    created_by_user_id: str = canonical_test_user_id("auth0|kb-test-user")
     created_at: datetime = field(default_factory=lambda: datetime(2025, 1, 1, tzinfo=timezone.utc))
     updated_at: datetime = field(default_factory=lambda: datetime(2025, 1, 2, tzinfo=timezone.utc))
     enrichment_completed_at: datetime | None = field(default_factory=lambda: datetime(2025, 1, 3, tzinfo=timezone.utc))
@@ -111,8 +123,10 @@ class FakeSession:
 
         if "from knowledge_bases k" in statement_lower:
             records = list(self._records)
-            if params and params.get("current_user_id"):
-                current_user_id = str(params["current_user_id"])
+            if "k.available = true" in statement_lower:
+                records = [record for record in records if record.available]
+            if params and params.get("user_id"):
+                current_user_id = str(params["user_id"])
                 records = [
                     record for record in records if record.is_public or record.created_by_user_id == current_user_id
                 ]
@@ -139,6 +153,7 @@ class FakeSession:
                         "created_at": record.created_at,
                         "updated_at": record.updated_at,
                         "enrichment_completed_at": record.enrichment_completed_at,
+                        "available": record.available,
                         "chunk_count": record.chunk_count,
                         "document_count": record.document_count,
                     }
@@ -212,13 +227,59 @@ class FakeSearchOnlyVectorDB:
     pass
 
 
+class FakeBrowseConnection:
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+        self.statements: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetchval(self, statement: str, *params: Any) -> int:
+        self.statements.append((statement, params))
+        return len(self.rows)
+
+    async def fetch(self, statement: str, *params: Any) -> list[dict[str, Any]]:
+        self.statements.append((statement, params))
+        return list(self.rows)
+
+
+class FakeBrowseAcquire:
+    def __init__(self, connection: FakeBrowseConnection) -> None:
+        self.connection = connection
+
+    async def __aenter__(self) -> FakeBrowseConnection:
+        return self.connection
+
+    async def __aexit__(self, exc_type, exc, tb) -> bool:
+        return False
+
+
+class FakeBrowsePool:
+    def __init__(self, connection: FakeBrowseConnection) -> None:
+        self.connection = connection
+
+    def acquire(self) -> FakeBrowseAcquire:
+        return FakeBrowseAcquire(self.connection)
+
+
+def _browse_pgvector_db(*, table_name: str, kb_id: str, rows: list[dict[str, Any]]) -> PGVectorDB:
+    """Real PGVectorDB over a canned pool so browse tests exercise the real SQL."""
+    vdb = PGVectorDB(dsn="postgresql://test-host/test-db", table_name=table_name, kb_id=kb_id)
+    vdb.connection = FakeBrowseConnection(rows)  # type: ignore[attr-defined]
+    vdb._pool = FakeBrowsePool(vdb.connection)  # type: ignore[assignment]
+    vdb._ensure_pool = AsyncMock()  # type: ignore[method-assign]
+    vdb._bootstrap = AsyncMock(side_effect=AssertionError("content reads must not bootstrap schema"))  # type: ignore[method-assign]
+    return vdb
+
+
 class FakeChatAgent:
     name = "ChatKBTestAgent"
-    config_as_json = None
+    config = SimpleNamespace(memory_policy=MemoryPolicy())
     _db_agent_id = "agent-db-id"
 
     def __init__(self) -> None:
         self.run_calls = 0
+
+    def resolve_selected_tool_names(self, selected_tools: list[str] | None, **_kwargs) -> set[str]:
+        return set()
 
     def run(self, **_kwargs):
         self.run_calls += 1
@@ -258,7 +319,7 @@ def _build_test_kb(
         source_type="file",
         vector_db_type=vector_db_type,
         is_public=is_public,
-        created_by_user_id="auth0|kb-test-user",
+        created_by_user_id=canonical_test_user_id("auth0|kb-test-user"),
         tenant="test-tenant",
     )
     kb._id = kb_id
@@ -306,12 +367,17 @@ def _build_test_kb(
 
 
 @pytest.fixture
-def auth_user() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="auth0|test-user",
+def auth_user() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|test-user"),
         email="test@example.com",
         tenant_name="test-tenant",
     )
+
+
+@pytest.fixture
+def admin_user(auth_user: AuthenticatedPrincipal) -> AuthenticatedPrincipal:
+    return auth_user.model_copy(update={"token_scopes": ("agentflow:admin",)})
 
 
 @pytest.fixture
@@ -454,7 +520,11 @@ def kb_catalog(monkeypatch):
         fallback_kb.id: fallback_kb,
     }
 
-    async def _load_from_database(kb_id: str) -> KnowledgeBase | None:
+    async def _load_from_database(
+        kb_id: str,
+        *,
+        include_unavailable: bool = False,
+    ) -> KnowledgeBase | None:
         load_calls.append(kb_id)
         return kbs_by_id.get(kb_id)
 
@@ -506,7 +576,7 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
     release_lock = AsyncMock(return_value=None)
     search_knowledge_bases = AsyncMock(return_value={"results": [], "total_results": 0})
 
-    init_authenticated_request = AsyncMock(return_value=({}, fake_agent))
+    init_authenticated_request = AsyncMock(return_value=(user_settings_fixture(), fake_agent))
     resolve_or_create_conversation = AsyncMock(
         return_value=execution_endpoints.ConversationResolveResult(
             was_created=True,
@@ -515,7 +585,7 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
     )
 
     async def _fake_fetch_user_profile():
-        return {}
+        return None
 
     async def _fake_load_prompt_configs(_user_id: str):
         return {}
@@ -548,16 +618,16 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
         "gather_authorized_attachment_contents",
         _fake_gather_authorized_attachment_contents,
     )
-    monkeypatch.setattr(execution_endpoints, "get_database", _fake_get_database)
+    monkeypatch.setattr(knowledge_base_scope_endpoints, "get_database", _fake_get_database)
     monkeypatch.setattr(
         execution_endpoints,
         "prime_tenant_artifact_types_best_effort",
         _fake_prime_tenant_artifact_types_best_effort,
     )
-    monkeypatch.setattr(chat_preparation_endpoints, "recall_archival_for_memory_policy", AsyncMock(return_value=None))
+    monkeypatch.setattr(chat_preparation_endpoints, "auto_recall_archival_memory", AsyncMock(return_value=None))
     monkeypatch.setattr(
         chat_preparation_endpoints,
-        "recall_conversations_for_memory_policy",
+        "auto_recall_conversations",
         AsyncMock(return_value=None),
     )
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(return_value=True))
@@ -575,7 +645,7 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
 async def test_list_knowledge_bases_excludes_non_owner_private_kbs(
     monkeypatch,
     kb_catalog,
-    auth_user: Auth0User,
+    auth_user: AuthenticatedPrincipal,
 ):
     expected_ids = [
         "11111111-1111-1111-1111-111111111111",
@@ -608,7 +678,7 @@ async def test_list_knowledge_bases_excludes_non_owner_private_kbs(
 
 async def test_list_knowledge_bases_applies_search_pagination_and_access_filter(
     kb_catalog,
-    auth_user: Auth0User,
+    auth_user: AuthenticatedPrincipal,
 ):
     try:
         _set_dependency_override(get_current_user, auth_user)
@@ -642,22 +712,140 @@ async def test_list_knowledge_bases_requires_authentication(monkeypatch):
     _assert_error_detail(response, "Authentication required")
 
 
-async def test_search_defaults_route_is_not_shadowed_by_kb_detail_route(monkeypatch):
-    monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", False)
+async def test_list_unavailable_knowledge_bases_requires_tenant_admin(
+    kb_catalog,
+    auth_user: AuthenticatedPrincipal,
+):
+    kb_catalog["fake_db"].session._records[0].available = False
+    admin_user = authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|kb-admin"),
+        email="admin@example.com",
+        tenant_name="test-tenant",
+        token_scopes=["agentflow:admin"],
+    )
 
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        response = await ac.get("/api/v1/knowledge-bases/search-defaults")
+    try:
+        _set_dependency_override(get_current_user, auth_user)
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            default_catalog = await ac.get("/api/v1/knowledge-bases")
+            forbidden = await ac.get(
+                "/api/v1/knowledge-bases",
+                params={"include_unavailable": True},
+            )
 
-    assert response.status_code == 200, response.text
-    payload = response.json()
-    assert "global_search_defaults" in payload
-    assert "search_quality_presets" in payload
+        assert default_catalog.status_code == 200, default_catalog.text
+        assert all(item["id"] != "11111111-1111-1111-1111-111111111111" for item in default_catalog.json())
+        assert forbidden.status_code == 403, forbidden.text
+
+        _set_dependency_override(get_current_user, admin_user)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            allowed = await ac.get(
+                "/api/v1/knowledge-bases",
+                params={"include_unavailable": True},
+            )
+
+        assert allowed.status_code == 200, allowed.text
+        payload = allowed.json()
+        assert len(payload) == 3
+        assert payload[0]["available"] is False
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+async def test_availability_route_enforces_tenant_admin_and_updates_catalog(
+    monkeypatch,
+    auth_user: AuthenticatedPrincipal,
+):
+    knowledge_base_id = "11111111-1111-1111-1111-111111111111"
+    database = SimpleNamespace(
+        set_db_knowledge_base_available=AsyncMock(
+            return_value={
+                "id": knowledge_base_id,
+                "name": "PublicKB",
+                "available": False,
+                "changed": True,
+            }
+        )
+    )
+    get_database = AsyncMock(return_value=database)
+    monkeypatch.setattr(availability_endpoints, "get_database", get_database)
+    monkeypatch.setattr(availability_endpoints.kb_registry, "evict", AsyncMock())
+    monkeypatch.setattr(
+        availability_endpoints,
+        "invalidate_tenant_prompt_block_cache",
+        lambda _tenant_name: None,
+    )
+    monkeypatch.setattr(
+        availability_endpoints,
+        "invalidate_tenant_runtime_caches",
+        AsyncMock(),
+    )
+    admin_user = authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|kb-admin"),
+        email="admin@example.com",
+        tenant_name="test-tenant",
+        token_scopes=["agentflow:admin"],
+    )
+
+    try:
+        _set_dependency_override(get_current_user, auth_user)
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            forbidden = await ac.patch(
+                f"/api/v1/knowledge-bases/{knowledge_base_id}/availability",
+                json={"available": False},
+            )
+
+        assert forbidden.status_code == 403, forbidden.text
+        get_database.assert_not_awaited()
+
+        _set_dependency_override(get_current_user, admin_user)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            allowed = await ac.patch(
+                f"/api/v1/knowledge-bases/{knowledge_base_id}/availability",
+                json={"available": False},
+            )
+
+        assert allowed.status_code == 200, allowed.text
+        assert allowed.json() == {
+            "id": knowledge_base_id,
+            "name": "PublicKB",
+            "available": False,
+        }
+        database.set_db_knowledge_base_available.assert_awaited_once_with(
+            knowledge_base_id,
+            False,
+        )
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+async def test_availability_route_rejects_malformed_kb_id_before_database_access(
+    monkeypatch,
+    auth_user: AuthenticatedPrincipal,
+):
+    get_database = AsyncMock()
+    monkeypatch.setattr(availability_endpoints, "get_database", get_database)
+
+    try:
+        _set_dependency_override(get_current_user, auth_user)
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.patch(
+                "/api/v1/knowledge-bases/not-a-uuid/availability",
+                json={"available": False},
+            )
+
+        assert response.status_code == 422, response.text
+        get_database.assert_not_awaited()
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
 
 
 async def test_agent_chat_rejects_unknown_retrieval_options_at_request_boundary(
     monkeypatch,
-    auth_user: Auth0User,
+    auth_user: AuthenticatedPrincipal,
 ):
     init_authenticated_request = AsyncMock(return_value=({}, FakeChatAgent()))
 
@@ -689,7 +877,7 @@ async def test_agent_chat_rejects_unknown_retrieval_options_at_request_boundary(
 
 async def test_agent_chat_returns_403_when_requested_kbs_are_not_assigned(
     monkeypatch,
-    auth_user: Auth0User,
+    auth_user: AuthenticatedPrincipal,
 ):
     patched = _patch_chat_endpoint_dependencies(monkeypatch, assigned_kb_ids=["allowed-kb"])
 
@@ -720,7 +908,7 @@ async def test_agent_chat_returns_403_when_requested_kbs_are_not_assigned(
         assert patched["agent"].run_calls == 0
         patched["release_lock"].assert_awaited_once_with(
             "test-tenant",
-            "conv-denied-kb",
+            "conv-denied-kb:agent:test-agent",
             "msg-denied-kb",
             owner_token=None,
         )
@@ -730,7 +918,7 @@ async def test_agent_chat_returns_403_when_requested_kbs_are_not_assigned(
 
 async def test_agent_chat_returns_403_when_any_requested_kb_is_not_assigned(
     monkeypatch,
-    auth_user: Auth0User,
+    auth_user: AuthenticatedPrincipal,
 ):
     patched = _patch_chat_endpoint_dependencies(monkeypatch, assigned_kb_ids=["allowed-kb"])
 
@@ -761,7 +949,7 @@ async def test_agent_chat_returns_403_when_any_requested_kb_is_not_assigned(
         assert patched["agent"].run_calls == 0
         patched["release_lock"].assert_awaited_once_with(
             "test-tenant",
-            "conv-mixed-kb",
+            "conv-mixed-kb:agent:test-agent",
             "msg-mixed-kb",
             owner_token=None,
         )
@@ -778,7 +966,7 @@ async def test_agent_chat_returns_403_when_any_requested_kb_is_not_assigned(
 async def test_get_knowledge_base_returns_summary_for_authenticated_user(
     monkeypatch,
     kb_catalog,
-    auth_user: Auth0User,
+    auth_user: AuthenticatedPrincipal,
     kb_key: str,
     expected_file_count: int,
     expected_chunk_count: int,
@@ -819,7 +1007,7 @@ async def test_get_knowledge_base_returns_summary_for_authenticated_user(
 
 async def test_get_private_knowledge_base_returns_404_for_non_owner(
     kb_catalog,
-    auth_user: Auth0User,
+    auth_user: AuthenticatedPrincipal,
 ):
     kb = kb_catalog["private"]
 
@@ -839,8 +1027,8 @@ async def test_get_private_knowledge_base_returns_summary_for_owner(
     kb_catalog,
 ):
     kb = kb_catalog["private"]
-    owner = Auth0User(
-        auth0_user_id="auth0|kb-test-user",
+    owner = authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|kb-test-user"),
         email="owner@example.com",
         tenant_name="test-tenant",
     )
@@ -856,7 +1044,7 @@ async def test_get_private_knowledge_base_returns_summary_for_owner(
         payload = response.json()
         assert payload["id"] == kb.id
         assert payload["is_public"] is False
-        assert payload["created_by_user_id"] == "auth0|kb-test-user"
+        assert payload["created_by_user_id"] == canonical_test_user_id("auth0|kb-test-user")
     finally:
         app.dependency_overrides.pop(get_current_user, None)
 
@@ -874,8 +1062,24 @@ async def test_get_knowledge_base_requires_authentication(monkeypatch, kb_catalo
     assert kb.initialize_calls == 0
 
 
-async def test_browse_kb_content_returns_sorted_chunks_from_doc_map(kb_catalog, auth_user: Auth0User):
+async def test_browse_kb_content_returns_chunks_with_frontend_fields(kb_catalog, auth_user: AuthenticatedPrincipal):
     kb = kb_catalog["public"]
+    kb._vector_db = _browse_pgvector_db(
+        table_name="kb_documents",
+        kb_id=kb.id,
+        rows=[
+            {
+                "id": "public-alpha-chunk",
+                "content": "Alpha chunk body",
+                "chunk_metadata": {"source_file": "kb/alpha.txt", "chunk_number": 1},
+            },
+            {
+                "id": "public-beta-chunk",
+                "content": "Beta chunk body",
+                "chunk_metadata": {"source_file": "kb/beta.txt", "chunk_number": 2},
+            },
+        ],
+    )
 
     try:
         _set_dependency_override(get_current_user, auth_user)
@@ -901,8 +1105,82 @@ async def test_browse_kb_content_returns_sorted_chunks_from_doc_map(kb_catalog, 
         app.dependency_overrides.pop(get_current_user, None)
 
 
-async def test_browse_kb_content_flattened_search_fallback_returns_table_rows(kb_catalog, auth_user: Auth0User):
-    kb = kb_catalog["fallback"]
+@pytest.mark.parametrize("table_name", ["kb_documents", "standalone_kb_documents"])
+async def test_browse_kb_content_reads_existing_pgvector_table_without_ddl(
+    kb_catalog,
+    auth_user: AuthenticatedPrincipal,
+    table_name: str,
+):
+    kb = kb_catalog["public"]
+    chunk_id = str(uuid4())
+    vector_db = _browse_pgvector_db(
+        table_name=table_name,
+        kb_id=kb.id,
+        rows=[
+            {
+                "id": chunk_id,
+                "content": f"Chunk from {table_name}",
+                "chunk_metadata": {
+                    "source_file": f"{table_name}/guide.txt",
+                    "chunk_number": 4,
+                },
+            }
+        ],
+    )
+    kb._vector_db = vector_db
+
+    try:
+        _set_dependency_override(get_current_user, auth_user)
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.get(f"/api/v1/knowledge-bases/{kb.id}/content", params={"page_size": 10})
+
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        assert payload["total_chunks"] == 1
+        assert payload["chunks"][0]["id"] == chunk_id
+        assert payload["chunks"][0]["content"] == f"Chunk from {table_name}"
+        assert payload["chunks"][0]["source_file"] == f"{table_name}/guide.txt"
+
+        vector_db._ensure_pool.assert_awaited_once_with()
+        vector_db._bootstrap.assert_not_awaited()
+        assert len(vector_db.connection.statements) == 2
+
+        count_statement, count_params = vector_db.connection.statements[0]
+        page_statement, page_params = vector_db.connection.statements[1]
+        assert count_statement == f"SELECT COUNT(*) FROM {table_name} WHERE kb_id = $1::uuid"
+        assert f"SELECT id, content, chunk_metadata FROM {table_name} WHERE kb_id = $1::uuid" in page_statement
+        assert count_params == (kb.id,)
+        assert page_params == (kb.id, 10, 0)
+        assert all(
+            statement.lstrip().upper().startswith("SELECT ")
+            and not any(ddl in statement.upper() for ddl in ("CREATE ", "ALTER ", " INDEX "))
+            for statement, _params in vector_db.connection.statements
+        )
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+async def test_browse_kb_content_flattened_returns_table_rows(kb_catalog, auth_user: AuthenticatedPrincipal):
+    kb = kb_catalog["public"]
+    kb._vector_db = _browse_pgvector_db(
+        table_name="kb_documents",
+        kb_id=kb.id,
+        rows=[
+            {
+                "id": "flattened-chunk",
+                "content": "Flattened chunk body",
+                "chunk_metadata": {
+                    "source_file": "reports/flattened.txt",
+                    "chunk_number": 7,
+                    "llm_summary": "Flattened summary",
+                    "chunk_quality": {"token_count": 19},
+                    "language": "de",
+                },
+            }
+        ],
+    )
 
     try:
         _set_dependency_override(get_current_user, auth_user)
@@ -917,9 +1195,9 @@ async def test_browse_kb_content_flattened_search_fallback_returns_table_rows(kb
         assert payload["pagination"]["total_chunks"] == 1
         assert payload["pagination"]["page"] == 1
         assert payload["pagination"]["page_size"] == 20
-        assert payload["rows"][0]["source_file"] == "reports/fallback.txt"
+        assert payload["rows"][0]["source_file"] == "reports/flattened.txt"
         assert payload["rows"][0]["chunk_index"] == 7
-        assert payload["rows"][0]["description"] == "Fallback summary"
+        assert payload["rows"][0]["description"] == "Flattened summary"
         assert payload["rows"][0]["token_count"] == 19
         assert payload["rows"][0]["language"] == "de"
         assert payload["columns"] == [
@@ -933,19 +1211,58 @@ async def test_browse_kb_content_flattened_search_fallback_returns_table_rows(kb
             "created_date",
             "modified_date",
         ]
-        assert kb.search_calls == 1
     finally:
         app.dependency_overrides.pop(get_current_user, None)
 
 
-async def test_create_from_files_rejects_empty_zip_payload(monkeypatch, auth_user: Auth0User):
+async def test_browse_kb_content_rejects_non_pgvector_kb(kb_catalog, auth_user: AuthenticatedPrincipal):
+    kb = kb_catalog["fallback"]
+
+    try:
+        _set_dependency_override(get_current_user, auth_user)
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.get(f"/api/v1/knowledge-bases/{kb.id}/content")
+
+        assert response.status_code == 500, response.text
+        assert "unsupported vector_db_type 'faiss'" in response.json()["detail"]
+        assert kb.search_calls == 0
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+async def test_browse_kb_content_surfaces_database_failure_as_500(kb_catalog, auth_user: AuthenticatedPrincipal):
+    """A failing chunk query must return 500, not a 200 empty page that hides the outage."""
+    kb = kb_catalog["public"]
+    vdb = _browse_pgvector_db(table_name="kb_documents", kb_id=kb.id, rows=[])
+
+    async def _db_down(_statement: str, *_params: Any) -> int:
+        raise RuntimeError("connection refused")
+
+    vdb.connection.fetchval = _db_down  # type: ignore[method-assign]
+    kb._vector_db = vdb
+
+    try:
+        _set_dependency_override(get_current_user, auth_user)
+
+        transport = ASGITransport(app=app, raise_app_exceptions=False)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.get(f"/api/v1/knowledge-bases/{kb.id}/content")
+
+        assert response.status_code == 500, response.text
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+async def test_create_from_files_rejects_empty_zip_payload(monkeypatch, admin_user: AuthenticatedPrincipal):
     async def _noop_validate_kb_config(**_kwargs):
         return None
 
     monkeypatch.setattr(create_from_files_endpoints, "validate_kb_config", _noop_validate_kb_config)
 
     try:
-        _set_dependency_override(get_current_user, auth_user)
+        _set_dependency_override(get_current_user, admin_user)
 
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -960,12 +1277,12 @@ async def test_create_from_files_rejects_empty_zip_payload(monkeypatch, auth_use
             )
 
         assert response.status_code == 400, response.text
-        _assert_error_detail(response, "No files provided. Upload at least one file or archive.")
+        _assert_error_detail(response, "Archive file is empty")
     finally:
         app.dependency_overrides.pop(get_current_user, None)
 
 
-async def test_create_from_files_rejects_unsafe_zip_member(monkeypatch, auth_user: Auth0User):
+async def test_create_from_files_rejects_unsafe_zip_member(monkeypatch, admin_user: AuthenticatedPrincipal):
     async def _noop_validate_kb_config(**_kwargs):
         return None
 
@@ -977,7 +1294,7 @@ async def test_create_from_files_rejects_unsafe_zip_member(monkeypatch, auth_use
     zip_payload = zip_buffer.getvalue()
 
     try:
-        _set_dependency_override(get_current_user, auth_user)
+        _set_dependency_override(get_current_user, admin_user)
 
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -993,7 +1310,9 @@ async def test_create_from_files_rejects_unsafe_zip_member(monkeypatch, auth_use
         app.dependency_overrides.pop(get_current_user, None)
 
 
-async def test_create_from_files_processes_only_supported_files_from_zip(monkeypatch, auth_user: Auth0User):
+async def test_create_from_files_processes_only_supported_files_from_zip(
+    monkeypatch, admin_user: AuthenticatedPrincipal
+):
     async def _noop_validate_kb_config(**_kwargs):
         return None
 
@@ -1006,24 +1325,6 @@ async def test_create_from_files_processes_only_supported_files_from_zip(monkeyp
         saved_filenames.extend([f.filename for f in files])
         return [f"/tmp/{f.filename}" for f in files]
 
-    async def _fake_generate_description_if_missing(
-        description: str,
-        enable_llm_enrichment: bool,
-        saved_files: list[str],
-        tenant_id: str | None = None,
-    ):
-        return description or "Generated test description"
-
-    def _fake_apply_adaptive_chunking_defaults(
-        *,
-        source_type: str,
-        file_paths: list[str],
-        chunk_size: int,
-        overlap_percentage: float,
-        chunking_strategy: str | None,
-    ):
-        return chunk_size, overlap_percentage, chunking_strategy
-
     class _FakeCreatedKB:
         def __init__(self):
             self.id = "33333333-3333-3333-3333-333333333333"
@@ -1032,8 +1333,11 @@ async def test_create_from_files_processes_only_supported_files_from_zip(monkeyp
         def to_dict(self) -> dict[str, Any]:
             return {"name": self.name, "source_type": "file"}
 
-    async def _fake_process_and_index_kb(_kb, _saved_files, _vector_db_type, _tenant_name):
-        return {"files_uploaded": len(_saved_files), "status": "ready"}
+    indexed_kbs: list[Any] = []
+
+    async def _fake_process_and_index_kb(kb):
+        indexed_kbs.append(kb)
+        return {"doc-keep.txt"}
 
     async def _noop_async(*_args, **_kwargs):
         return None
@@ -1042,15 +1346,9 @@ async def test_create_from_files_processes_only_supported_files_from_zip(monkeyp
     monkeypatch.setattr(create_from_files_endpoints, "validate_uploaded_files", _noop_validate_uploaded_files)
     monkeypatch.setattr(create_from_files_endpoints, "save_uploaded_files", _fake_save_uploaded_files)
     monkeypatch.setattr(create_from_files_endpoints, "determine_source_type", lambda _paths: "file")
-    monkeypatch.setattr(
-        create_from_files_endpoints, "apply_adaptive_chunking_defaults", _fake_apply_adaptive_chunking_defaults
-    )
     monkeypatch.setattr(create_from_files_endpoints, "parse_json_field", lambda _v, _f: None)
     monkeypatch.setattr(create_from_files_endpoints, "parse_multi_vector_fields", lambda _v: [])
     monkeypatch.setattr(create_from_files_endpoints, "parse_field_alphas", lambda _v: {})
-    monkeypatch.setattr(
-        create_from_files_endpoints, "generate_kb_description_if_missing", _fake_generate_description_if_missing
-    )
     monkeypatch.setattr(create_from_files_endpoints, "create_kb_instance", lambda **_kwargs: _FakeCreatedKB())
     monkeypatch.setattr(create_from_files_endpoints, "process_and_index_kb", _fake_process_and_index_kb)
     monkeypatch.setattr(create_from_files_endpoints, "register_kb_in_registry", _noop_async)
@@ -1063,7 +1361,7 @@ async def test_create_from_files_processes_only_supported_files_from_zip(monkeyp
     zip_payload = zip_buffer.getvalue()
 
     try:
-        _set_dependency_override(get_current_user, auth_user)
+        _set_dependency_override(get_current_user, admin_user)
 
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -1076,8 +1374,179 @@ async def test_create_from_files_processes_only_supported_files_from_zip(monkeyp
         assert response.status_code == 201, response.text
         payload = response.json()
         assert payload["id"] == "33333333-3333-3333-3333-333333333333"
-        assert payload["files_uploaded"] == 1
-        assert payload["status"] == "ready"
+        assert payload["status"] == "completed"
+        # Zip filtering happens before save/index: only the supported entry
+        # reaches disk, and the created KB is handed to the index build.
         assert saved_filenames == ["keep.txt"]
+        assert [kb.id for kb in indexed_kbs] == ["33333333-3333-3333-3333-333333333333"]
     finally:
         app.dependency_overrides.pop(get_current_user, None)
+
+
+async def test_create_from_files_initializes_the_committed_kb(
+    monkeypatch: pytest.MonkeyPatch,
+    admin_user: AuthenticatedPrincipal,
+    tmp_path,
+) -> None:
+    # This test supplies its own database double; keep the CI cleanup fixture from
+    # probing the disposable integration database before the mocked save runs.
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+    class EmptyResult:
+        @staticmethod
+        def scalar_one_or_none() -> None:
+            return None
+
+    class Session:
+        def __init__(self) -> None:
+            self.commit_count = 0
+
+        async def execute(self, _statement: object) -> EmptyResult:
+            return EmptyResult()
+
+        @staticmethod
+        def add(_record: object) -> None:
+            return None
+
+        async def commit(self) -> None:
+            self.commit_count += 1
+
+    class SessionContext:
+        def __init__(self, session: Session) -> None:
+            self.session = session
+
+        async def __aenter__(self) -> Session:
+            return self.session
+
+        async def __aexit__(self, _exc_type: object, _exc: object, _tb: object) -> bool:
+            return False
+
+    class Database:
+        def __init__(self, session: Session) -> None:
+            self.session = session
+
+        def async_session_factory(self) -> SessionContext:
+            return SessionContext(self.session)
+
+    class S3Service:
+        @staticmethod
+        async def upload_kb_file(*, kb_id: str, local_file_path: str) -> str:
+            assert local_file_path == str(saved_file)
+            return f"knowledge_bases/{kb_id}/{Path(local_file_path).name}"
+
+    class Embedder:
+        @staticmethod
+        async def initialize() -> None:
+            return None
+
+    async def _noop_validate_kb_config(**_kwargs: object) -> None:
+        return None
+
+    async def _noop_validate_uploaded_files(_files: list[Any]) -> None:
+        return None
+
+    saved_file = tmp_path / "source.txt"
+    saved_file.write_text("enterprise-ready content")
+
+    async def _save_uploaded_files(_files: list[Any], _name: str) -> list[str]:
+        return [str(saved_file)]
+
+    indexed_sets: list[set[str]] = []
+
+    async def _build_or_load(kb: KnowledgeBase, *, force_rebuild: bool = False) -> set[str]:
+        assert force_rebuild is False
+        if not kb._db_backed:
+            raise RuntimeError(f"KnowledgeBase '{kb.id}' must be persisted before source documents can be indexed")
+        indexed_sets.append({"source-document"})
+        return {"source-document"}
+
+    async def _noop_async(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    from framework.knowledge import knowledge_base
+
+    session = Session()
+    monkeypatch.setattr(knowledge_base, "get_database", AsyncMock(return_value=Database(session)))
+    monkeypatch.setattr(knowledge_base, "get_tenant_s3_bucket_name", lambda tenant: f"bucket-{tenant}")
+    monkeypatch.setattr(knowledge_base, "get_s3_service", lambda _tenant: S3Service())
+    monkeypatch.setattr(KnowledgeBase, "embedder", property(lambda _kb: Embedder()))
+    monkeypatch.setattr(KnowledgeBase, "build_or_load", _build_or_load)
+    monkeypatch.setattr(create_from_files_endpoints, "validate_kb_config", _noop_validate_kb_config)
+    monkeypatch.setattr(create_from_files_endpoints, "validate_uploaded_files", _noop_validate_uploaded_files)
+    monkeypatch.setattr(create_from_files_endpoints, "save_uploaded_files", _save_uploaded_files)
+    monkeypatch.setattr(create_from_files_endpoints, "register_kb_in_registry", _noop_async)
+    monkeypatch.setattr(create_from_files_endpoints, "assign_kb_to_main_agent", _noop_async)
+
+    try:
+        _set_dependency_override(get_current_user, admin_user)
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.post(
+                "/api/v1/knowledge-bases",
+                files=[("files", ("source.txt", b"enterprise-ready content", "text/plain"))],
+                data={"name": "persisted-kb", "description": "Persistence regression", "vector_db_type": "pgvector"},
+            )
+
+        assert response.status_code == 201, response.text
+        payload = response.json()
+        assert payload["status"] == "completed"
+        # The committed KB must actually be indexed: build_or_load ran exactly
+        # once (against the persisted row — the fake raises otherwise).
+        assert indexed_sets == [{"source-document"}]
+        assert session.commit_count == 1
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+async def test_update_kb_chunk_size_null_over_the_wire_switches_to_auto(
+    monkeypatch,
+    auth_user: AuthenticatedPrincipal,
+):
+    """A real ``PUT {"chunk_size": null}`` must land in ``model_fields_set``
+    through FastAPI's request parsing (switching the KB to auto sizing), and
+    the response model must carry ``requires_reindex`` to the caller —
+    ``KnowledgeBaseUpdateResponse`` silently dropped it before it grew the
+    field, because ``response_model`` discards unknown keys."""
+    from app.endpoints.knowledge_bases import update as update_endpoints
+
+    class _FakeKB:
+        id = "44444444-4444-4444-4444-444444444444"
+        name = "Files KB"
+        description = "File knowledge base"
+        source_type = "file"
+        source_paths = ["/uploads/doc.md"]
+        source_config: dict = {}
+        chunk_size: int | None = 1000
+        overlap_percentage = 0.15
+        updated_at = None
+        _tenant = "test-tenant"
+
+        async def save_to_database(self):
+            pass
+
+        def to_dict(self):
+            return {"chunk_size": self.chunk_size}
+
+    kb = _FakeKB()
+
+    async def fake_get_authorized_kb(_id, _user, *, write=False):
+        return kb
+
+    monkeypatch.setattr(update_endpoints, "get_authorized_kb_from_database", fake_get_authorized_kb)
+    monkeypatch.setattr(update_endpoints, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
+
+    try:
+        _set_dependency_override(get_current_user, auth_user)
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.put(f"/api/v1/knowledge-bases/{kb.id}", json={"chunk_size": None})
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert kb.chunk_size is None
+    assert payload["updated_fields"] == ["chunk_size"]
+    assert payload["requires_reindex"] is True
+    assert payload["configuration"]["chunk_size"] is None

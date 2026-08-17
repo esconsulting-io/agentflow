@@ -13,8 +13,9 @@ import pytest
 
 from app.asgi import app
 from app.endpoints import attachments as attachments_endpoints, document_viewer as document_viewer_endpoints
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 import framework.services.s3_service as s3_service_module
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.api, pytest.mark.asyncio]
 
@@ -59,9 +60,9 @@ def attachments_harness(monkeypatch):
 
     previous_user_override = app.dependency_overrides.get(get_current_user)
 
-    async def _current_user() -> Auth0User:
-        return Auth0User(
-            auth0_user_id="auth0|attachments-test-user",
+    async def _current_user() -> AuthenticatedPrincipal:
+        return authenticated_principal_fixture(
+            user_id=canonical_test_user_id("auth0|attachments-test-user"),
             email="attachments.tester@example.com",
             tenant_name="test-tenant",
             name="Attachment Tester",
@@ -117,7 +118,7 @@ def attachments_harness(monkeypatch):
 
     async def _get_authorized_attachment_metadata(
         file_id: str,
-        _current_user: Auth0User,
+        _current_user: AuthenticatedPrincipal,
     ) -> dict[str, Any]:
         metadata = state["attachment_metadata"].get(file_id)
         if metadata is None and file_id in state["attachment_contents"]:
@@ -130,12 +131,12 @@ def attachments_harness(monkeypatch):
         state["delete_calls"].append({"file_id": file_id, "tenant": tenant})
         return bool(state["delete_success_map"].get(file_id, state["delete_success_default"]))
 
-    async def _allow_conversation_access(_conversation_id: str, _user_id: str | None = None) -> None:
+    async def _allow_conversation_access(_conversation_id: str, _user_id: str) -> None:
         return None
 
     async def _filter_authorized_attachments(
         attachments: list[dict[str, Any]],
-        _current_user: Auth0User,
+        _current_user: AuthenticatedPrincipal,
     ) -> list[dict[str, Any]]:
         return attachments
 
@@ -195,7 +196,7 @@ async def test_upload_attachment_success(api_client: AsyncClient, attachments_ha
     assert call["agent_id"] == AGENT_ID
     assert call["conversation_id"] == "convo-1"
     assert call["tenant"] == "test-tenant"
-    assert call["uploaded_by_user_id"] == "auth0|attachments-test-user"
+    assert call["uploaded_by_user_id"] == canonical_test_user_id("auth0|attachments-test-user")
 
 
 async def test_upload_attachment_accepts_xls(api_client: AsyncClient, attachments_harness):

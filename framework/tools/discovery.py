@@ -56,6 +56,12 @@ def _import_module(module_name: str, result: ToolDiscoveryResult) -> ModuleType 
     return module
 
 
+def _load_tool_registration_hooks() -> None:
+    # Import for registration side effects: cached-result descriptions are
+    # attached before code tools register during discovery.
+    from framework.tools import result_summarizers as _result_summarizers  # noqa: F401
+
+
 def _scan_package(package_name: str, result: ToolDiscoveryResult, package: ModuleType | None = None) -> None:
     package = package or _import_module(package_name, result)
     if package is None or not hasattr(package, "__path__"):
@@ -79,6 +85,7 @@ def import_tool_modules(package: str = "tools", *, raise_on_failure: bool = True
     default so framework/system tool failures do not silently ship a partial
     registry; tests and exploratory scripts can opt into result-only behavior.
     """
+    _load_tool_registration_hooks()
     result = ToolDiscoveryResult()
     _scan_package(package, result)
 
@@ -88,20 +95,21 @@ def import_tool_modules(package: str = "tools", *, raise_on_failure: bool = True
     return result
 
 
-def import_internal_capability_modules(*, raise_on_failure: bool = True) -> ToolDiscoveryResult:
+def import_internal_tool_modules(*, raise_on_failure: bool = True) -> ToolDiscoveryResult:
     """
-    Import core capability modules in a deterministic order.
+    Import core catalog tool modules in a deterministic order.
 
     This reduces reliance on lazy side-effect imports in `Agent` initialization.
     """
+    _load_tool_registration_hooks()
     result = ToolDiscoveryResult()
     for module in (
         "tools.internal.retrieval",
         "tools.internal.planning",
-        "tools.internal.reflection",
         "tools.internal.plan_update",
         "tools.internal.ask_question",
         "tools.internal.load_skill",
+        "tools.internal.load_artifact_spec",
         "tools.internal.cached_result",
     ):
         _import_module(module, result)

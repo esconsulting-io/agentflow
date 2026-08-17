@@ -1,24 +1,43 @@
 from __future__ import annotations
 
+import asyncio
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.context.tool_context import ensure_request_cache
+from framework.evals.context import fixture_eval_tool_catalog_scope
 from framework.exceptions import ToolError
 from framework.integrations import availability
 from framework.integrations.availability import (
+    IntegrationAvailability,
+    agent_available_for_integrations,
+    build_tool_integration_availability_snapshot,
+    clear_integration_availability_resolvers,
     filter_required_integration_tools,
     get_integration_availability,
+    get_required_integration_ids_for_agent,
+    get_tool_integration_availability,
+    register_integration_availability_resolver,
     resolve_required_integration_api_key,
 )
+from framework.integrations.manifests import INTEGRATION_MANIFESTS
+from framework.integrations.shared_grants import SharedIntegrationCapabilityGrant, SharedIntegrationGrant
 from framework.services.tenant_external_api_key_service import (
     INTEGRATION_SPECS,
     IntegrationFieldStatus,
     IntegrationStatus,
 )
+from framework.tools.integration_dependencies import ToolIntegrationDependency
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+
+
+@pytest.fixture(autouse=True)
+def _clear_custom_resolvers() -> None:
+    clear_integration_availability_resolvers()
 
 
 def _status_for(
@@ -62,6 +81,73 @@ def _install_status_service(monkeypatch: pytest.MonkeyPatch, statuses: list[Inte
     return service
 
 
+def _install_test_native_manifest(monkeypatch: pytest.MonkeyPatch) -> str:
+    provider_id = "test_native"
+    manifest = replace(
+        INTEGRATION_MANIFESTS["slack_agent"],
+        provider_id=provider_id,
+        display_name="Test Native",
+        auth_scheme="key_pair",
+        credential_mode="managed_key_pair",
+        capabilities=("query",),
+        tool_bindings=(),
+        agent_bindings=(),
+    )
+    monkeypatch.setitem(INTEGRATION_MANIFESTS, provider_id, manifest)
+    return provider_id
+
+
+def _install_shared_slack_availability(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    available_capabilities: set[str],
+) -> tuple[AsyncMock, list[tuple[str, ...]]]:
+    slack_service = AsyncMock()
+    slack_service.get_app_settings = AsyncMock(
+        return_value=SimpleNamespace(
+            client_id_configured=False,
+            client_secret_configured=False,
+            signing_secret_configured=False,
+        )
+    )
+    slack_service.list_installations = AsyncMock(return_value=[])
+    monkeypatch.setattr(
+        "framework.services.slack_integration_service.get_slack_integration_service",
+        lambda: slack_service,
+    )
+    requested_capabilities: list[tuple[str, ...]] = []
+
+    async def resolve_shared_grants(requirements, **_kwargs):
+        requirement = tuple(requirements)[0]
+        requested_capabilities.append(requirement.capabilities)
+        capability_grants = tuple(
+            SharedIntegrationCapabilityGrant(
+                capability=capability,
+                available=capability in available_capabilities,
+                reason_code=None if capability in available_capabilities else "missing_scope",
+            )
+            for capability in requirement.capabilities
+        )
+        return (
+            SharedIntegrationGrant(
+                provider_id="slack",
+                scope="user",
+                owner_platform="syncly",
+                available=all(capability.available for capability in capability_grants),
+                capabilities=capability_grants,
+                grant_ref="syncly:integration:123",
+                management_url=None,
+                reason_code=None if all(capability.available for capability in capability_grants) else "missing_scope",
+            ),
+        )
+
+    monkeypatch.setattr(
+        "framework.services.slack_integration_service.resolve_shared_integration_grants",
+        resolve_shared_grants,
+    )
+    return slack_service, requested_capabilities
+
+
 async def test_get_integration_availability_uses_platform_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     service = _install_status_service(monkeypatch, [_status_for("perplexity", platform_fields={"api_key"})])
 
@@ -101,6 +187,21 @@ async def test_filter_required_integration_tools_hides_unconfigured_required_too
     assert [tool.name for tool in filtered] == ["company_news", "resolve_users"]
 
 
+async def test_filter_required_integration_tools_hides_partial_required_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(availability, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
+    _install_status_service(monkeypatch, [_status_for("reddit", tenant_fields={"client_id"})])
+    tool = SimpleNamespace(
+        name="search_company_reddit",
+        integration_dependencies=(ToolIntegrationDependency(provider_id="reddit", capability="social_discussions"),),
+    )
+
+    filtered = await filter_required_integration_tools([tool], tenant_id="tenant-a")
+
+    assert filtered == []
+
+
 async def test_filter_required_integration_tools_keeps_required_tools_when_configured(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -114,6 +215,452 @@ async def test_filter_required_integration_tools_keeps_required_tools_when_confi
     filtered = await filter_required_integration_tools(tools, tenant_id="tenant-a")
 
     assert [tool.name for tool in filtered] == ["search_web", "deep_research", "company_news"]
+
+
+async def test_slack_availability_is_batched_once_across_agent_and_tool_gates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    slack_service, requested_capabilities = _install_shared_slack_availability(
+        monkeypatch,
+        available_capabilities=set(INTEGRATION_SPECS["slack_agent"].capabilities),
+    )
+    first_tools = [
+        SimpleNamespace(
+            name="list_slack_channels",
+            integration_dependencies=(
+                ToolIntegrationDependency(provider_id="slack_agent", capability="channels_read"),
+            ),
+        )
+    ]
+    later_tools = [
+        SimpleNamespace(
+            name="find_slack_users",
+            integration_dependencies=(ToolIntegrationDependency(provider_id="slack_agent", capability="users_read"),),
+        ),
+        SimpleNamespace(
+            name="search_slack_messages",
+            integration_dependencies=(
+                ToolIntegrationDependency(provider_id="slack_agent", capability="message_search"),
+            ),
+        ),
+    ]
+
+    assert await agent_available_for_integrations(
+        "SlackAgent",
+        parent_agent_name="MainAgent",
+        tenant_id="tenant-a",
+    )
+    assert await filter_required_integration_tools(first_tools, tenant_id="tenant-a") == first_tools
+    assert await filter_required_integration_tools(later_tools, tenant_id="tenant-a") == later_tools
+
+    assert requested_capabilities == [
+        (
+            "channels_read",
+            "users_read",
+            "message_history",
+            "message_search",
+            "message_send",
+            "reactions_write",
+        )
+    ]
+    slack_service.get_app_settings.assert_awaited_once_with(tenant_id="tenant-a")
+    slack_service.list_installations.assert_not_awaited()
+
+
+async def test_filter_required_integration_tools_uses_declared_dependencies_by_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_status_service(monkeypatch, [_status_for("perplexity")])
+    tools = [
+        SimpleNamespace(
+            name="declared_search",
+            integration_dependencies=(ToolIntegrationDependency(provider_id="perplexity", capability="web_search"),),
+        ),
+        SimpleNamespace(name="resolve_users"),
+    ]
+
+    filtered = await filter_required_integration_tools(tools, tenant_id="tenant-a")
+
+    assert [tool.name for tool in filtered] == ["resolve_users"]
+
+
+async def test_filter_required_integration_tools_allows_declared_dependency_gating_opt_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(availability, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", False)
+    _install_status_service(monkeypatch, [_status_for("perplexity")])
+    tools = [
+        SimpleNamespace(
+            name="declared_search",
+            integration_dependencies=(ToolIntegrationDependency(provider_id="perplexity", capability="web_search"),),
+        ),
+        SimpleNamespace(name="resolve_users"),
+    ]
+
+    filtered = await filter_required_integration_tools(tools, tenant_id="tenant-a")
+
+    assert [tool.name for tool in filtered] == ["declared_search", "resolve_users"]
+
+
+async def test_filter_required_integration_tools_keeps_optional_declared_dependencies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(availability, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
+    _install_status_service(monkeypatch, [_status_for("perplexity")])
+    tools = [
+        SimpleNamespace(
+            name="company_news",
+            integration_dependencies=(
+                ToolIntegrationDependency(provider_id="perplexity", required=False, capability="web_search"),
+            ),
+        )
+    ]
+
+    filtered = await filter_required_integration_tools(tools, tenant_id="tenant-a")
+
+    assert [tool.name for tool in filtered] == ["company_news"]
+
+
+async def test_filter_required_integration_tools_keeps_native_declared_dependencies_without_resolver(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(availability, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
+    provider_id = _install_test_native_manifest(monkeypatch)
+    service = _install_status_service(monkeypatch, [])
+    tools = [
+        SimpleNamespace(
+            name="search_slack_messages",
+            integration_dependencies=(ToolIntegrationDependency(provider_id=provider_id, capability="query"),),
+        )
+    ]
+
+    filtered = await filter_required_integration_tools(tools, tenant_id="tenant-a")
+
+    assert [tool.name for tool in filtered] == ["search_slack_messages"]
+    service.list_integration_status.assert_not_awaited()
+
+
+async def test_filter_required_integration_tools_honors_custom_native_resolver(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(availability, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
+    provider_id = _install_test_native_manifest(monkeypatch)
+
+    async def slack_unavailable(tenant_id: str | None) -> IntegrationAvailability:
+        assert tenant_id == "tenant-a"
+        return IntegrationAvailability(
+            integration_id=provider_id,
+            configured=False,
+            source="none",
+            status="unconfigured",
+            reason="Slack is not configured.",
+        )
+
+    register_integration_availability_resolver(provider_id, slack_unavailable)
+    tools = [
+        SimpleNamespace(
+            name="search_slack_messages",
+            integration_dependencies=(ToolIntegrationDependency(provider_id=provider_id, capability="query"),),
+        )
+    ]
+
+    filtered = await filter_required_integration_tools(tools, tenant_id="tenant-a")
+
+    assert filtered == []
+
+
+async def test_filter_required_integration_tools_honors_declared_capabilities(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(availability, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
+    _install_shared_slack_availability(
+        monkeypatch,
+        available_capabilities={"message_send"},
+    )
+    tools = [
+        SimpleNamespace(
+            name="send_slack_message",
+            integration_dependencies=(ToolIntegrationDependency(provider_id="slack_agent", capability="message_send"),),
+        ),
+        SimpleNamespace(
+            name="search_slack_messages",
+            integration_dependencies=(
+                ToolIntegrationDependency(provider_id="slack_agent", capability="message_search"),
+            ),
+        ),
+    ]
+
+    filtered = await filter_required_integration_tools(tools, tenant_id="tenant-a")
+
+    assert [tool.name for tool in filtered] == ["send_slack_message"]
+
+
+async def test_filter_required_integration_tools_keeps_all_tools_under_fixture_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(availability, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
+    tools = [
+        SimpleNamespace(
+            name="send_slack_message",
+            integration_dependencies=(ToolIntegrationDependency(provider_id="slack_agent", capability="message_send"),),
+        ),
+        SimpleNamespace(
+            name="search_slack_messages",
+            integration_dependencies=(
+                ToolIntegrationDependency(provider_id="slack_agent", capability="message_search"),
+            ),
+        ),
+    ]
+
+    with fixture_eval_tool_catalog_scope("core"):
+        filtered = await filter_required_integration_tools(tools, tenant_id="tenant-a")
+
+    assert [tool.name for tool in filtered] == ["send_slack_message", "search_slack_messages"]
+
+
+async def test_get_tool_integration_availability_returns_per_capability_details(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_shared_slack_availability(
+        monkeypatch,
+        available_capabilities={"message_send"},
+    )
+    tool = SimpleNamespace(
+        name="slack_mixed",
+        integration_dependencies=(
+            ToolIntegrationDependency(provider_id="slack_agent", capability="message_send"),
+            ToolIntegrationDependency(provider_id="slack_agent", capability="message_search"),
+            ToolIntegrationDependency(
+                provider_id="slack_agent",
+                capability="admin_runtime",
+                visibility="runtime",
+            ),
+        ),
+    )
+
+    result = await get_tool_integration_availability(tool, tenant_id="tenant-a", include_runtime_only=False)
+
+    assert result.tool_name == "slack_mixed"
+    assert result.available is False
+    assert [dependency.capability for dependency in result.dependencies] == ["message_send", "message_search"]
+    search_dependency = result.dependencies[1]
+    assert search_dependency.available is False
+    assert search_dependency.source == "shared"
+    assert search_dependency.missing_capabilities == ("message_search",)
+    assert search_dependency.reason_code == "missing_scope"
+
+
+async def test_tool_availability_snapshot_loads_external_status_once_per_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = _install_status_service(
+        monkeypatch,
+        [
+            _status_for("perplexity"),
+            _status_for("newsapi", tenant_fields={"api_key"}),
+        ],
+    )
+    tools = [
+        SimpleNamespace(
+            name="search_web",
+            integration_dependencies=(ToolIntegrationDependency(provider_id="perplexity", capability="web_search"),),
+        ),
+        SimpleNamespace(
+            name="deep_research",
+            integration_dependencies=(
+                ToolIntegrationDependency(provider_id="perplexity", required=False, capability="web_search"),
+            ),
+        ),
+        SimpleNamespace(
+            name="company_news",
+            integration_dependencies=(ToolIntegrationDependency(provider_id="newsapi", capability="company_news"),),
+        ),
+    ]
+
+    snapshot = await build_tool_integration_availability_snapshot(
+        tools,
+        tenant_id="tenant-a",
+        include_runtime_only=False,
+    )
+
+    assert snapshot.for_tool("search_web").available is False
+    assert snapshot.for_tool("deep_research").available is True
+    company_news = snapshot.for_tool("company_news")
+    assert company_news.available is True
+    assert snapshot.for_tool("search_web").missing_required_provider_ids == ("perplexity",)
+    assert snapshot.for_tool("deep_research").missing_required_provider_ids == ()
+    service.list_integration_status.assert_awaited_once_with("tenant-a")
+
+
+async def test_tool_availability_snapshot_batches_managed_provider_once_per_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _slack_service, requested_capabilities = _install_shared_slack_availability(
+        monkeypatch,
+        available_capabilities={"message_send"},
+    )
+    tools = [
+        SimpleNamespace(
+            name="send_slack_message",
+            integration_dependencies=(ToolIntegrationDependency(provider_id="slack_agent", capability="message_send"),),
+        ),
+        SimpleNamespace(
+            name="reply_to_slack_message",
+            integration_dependencies=(ToolIntegrationDependency(provider_id="slack_agent", capability="message_send"),),
+        ),
+        SimpleNamespace(
+            name="search_slack_messages",
+            integration_dependencies=(
+                ToolIntegrationDependency(provider_id="slack_agent", capability="message_search"),
+            ),
+        ),
+    ]
+
+    snapshot = await build_tool_integration_availability_snapshot(
+        tools,
+        tenant_id="tenant-a",
+        include_runtime_only=False,
+    )
+
+    assert snapshot.for_tool("send_slack_message").available is True
+    assert snapshot.for_tool("reply_to_slack_message").available is True
+    assert snapshot.for_tool("search_slack_messages").available is False
+    assert requested_capabilities == [INTEGRATION_SPECS["slack_agent"].capabilities]
+
+
+async def test_tool_availability_snapshot_isolates_unavailable_capabilities(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_shared_slack_availability(
+        monkeypatch,
+        available_capabilities={"message_send"},
+    )
+    tools = [
+        SimpleNamespace(
+            name="send_slack_message",
+            integration_dependencies=(ToolIntegrationDependency(provider_id="slack_agent", capability="message_send"),),
+        ),
+        SimpleNamespace(
+            name="search_slack_messages",
+            integration_dependencies=(
+                ToolIntegrationDependency(provider_id="slack_agent", capability="message_search"),
+            ),
+        ),
+    ]
+
+    snapshot = await build_tool_integration_availability_snapshot(
+        tools,
+        tenant_id="tenant-a",
+        include_runtime_only=False,
+    )
+
+    assert snapshot.for_tool("send_slack_message").available is True
+    assert snapshot.for_tool("search_slack_messages").available is False
+
+
+async def test_tool_availability_snapshot_cancels_shared_external_status_load(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    load_started = asyncio.Event()
+    load_cancelled = asyncio.Event()
+
+    async def list_integration_status(_tenant_id: str | None) -> list[IntegrationStatus]:
+        load_started.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            load_cancelled.set()
+            raise
+
+    service = SimpleNamespace(list_integration_status=list_integration_status)
+    monkeypatch.setattr(availability, "get_tenant_external_api_key_service", lambda: service)
+    tool = SimpleNamespace(
+        name="search_web",
+        integration_dependencies=(ToolIntegrationDependency(provider_id="perplexity", capability="web_search"),),
+    )
+
+    snapshot_task = asyncio.create_task(
+        build_tool_integration_availability_snapshot(
+            [tool],
+            tenant_id="tenant-a",
+            include_runtime_only=False,
+        )
+    )
+    await load_started.wait()
+    snapshot_task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await snapshot_task
+    assert load_cancelled.is_set()
+
+
+async def test_request_cached_availability_keeps_shared_load_for_sibling_waiter() -> None:
+    load_started = asyncio.Event()
+    release_load = asyncio.Event()
+    load_cancelled = asyncio.Event()
+    calls = 0
+    available = IntegrationAvailability(
+        integration_id="slack_agent",
+        configured=True,
+        source="shared",
+        status="configured",
+    )
+
+    async def resolve_slack(_tenant_id: str | None) -> IntegrationAvailability:
+        nonlocal calls
+        calls += 1
+        load_started.set()
+        try:
+            await release_load.wait()
+        except asyncio.CancelledError:
+            load_cancelled.set()
+            raise
+        return available
+
+    register_integration_availability_resolver("slack_agent", resolve_slack)
+    ensure_request_cache()
+    first_waiter = asyncio.create_task(get_integration_availability("slack_agent", tenant_id="tenant-a"))
+    sibling_waiter = asyncio.create_task(get_integration_availability("slack_agent", tenant_id="tenant-a"))
+    await load_started.wait()
+    await asyncio.sleep(0)
+
+    first_waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first_waiter
+    assert not load_cancelled.is_set()
+
+    release_load.set()
+    assert await sibling_waiter == available
+    assert await get_integration_availability("slack_agent", tenant_id="tenant-a") == available
+    assert calls == 1
+
+
+async def test_agent_integration_dependencies_hide_unavailable_manifest_bound_agent() -> None:
+    async def slack_unavailable(tenant_id: str | None) -> IntegrationAvailability:
+        assert tenant_id == "tenant-a"
+        return IntegrationAvailability(
+            integration_id="slack_agent",
+            configured=False,
+            source="none",
+            status="unconfigured",
+            reason="Slack is not configured.",
+        )
+
+    register_integration_availability_resolver("slack_agent", slack_unavailable)
+
+    assert get_required_integration_ids_for_agent("SlackAgent", parent_agent_name="MainAgent") == ("slack_agent",)
+    assert (
+        await agent_available_for_integrations("SlackAgent", parent_agent_name="MainAgent", tenant_id="tenant-a")
+        is False
+    )
+
+
+async def test_agent_integration_dependencies_keep_unbound_agent() -> None:
+    assert get_required_integration_ids_for_agent("ResearchAgent", parent_agent_name="MainAgent") == ()
+    assert (
+        await agent_available_for_integrations("ResearchAgent", parent_agent_name="MainAgent", tenant_id="tenant-a")
+        is True
+    )
 
 
 async def test_resolve_required_integration_api_key_raises_tool_error_when_unconfigured(

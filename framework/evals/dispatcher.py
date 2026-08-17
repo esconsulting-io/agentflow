@@ -1,0 +1,919 @@
+"""Dispatcher for versioned eval fixture worlds.
+
+format_version 1: strict ordered matching per conversation session.
+format_version 2: lookup matching by tool + arguments (exact, partial, or default).
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Mapping
+import copy
+from dataclasses import dataclass, field
+import json
+from pathlib import Path
+import time
+from typing import Any
+
+from framework.evals.builtin_fixture_sets import register_builtin_eval_fixture_sets
+from framework.evals.fixture_accounts import resolve_fixture_account_key
+from framework.exceptions import ToolExecutionError
+from framework.extensions.eval_fixture_sets import (
+    EvalFixtureArgumentPhase,
+    EvalFixtureArgumentRequest,
+    EvalFixtureSetError,
+    eval_fixture_set_registry,
+)
+
+_FIXTURE_ROOT = Path(__file__).resolve().parents[2] / "eval_fixtures"
+_SUPPORTED_FORMAT_VERSIONS = frozenset({1, 2})
+_REQUIRED_WORLD_KEYS = frozenset({"format_version", "fixture_set", "initial_state", "interactions"})
+_ALLOWED_WORLD_KEYS = _REQUIRED_WORLD_KEYS
+_SESSION_TTL_SECONDS = 60 * 60
+_MAX_FIXTURE_SESSIONS = 1000
+_world_cache: dict[str, FixtureWorld] = {}
+_sessions: dict[tuple[str, str], _FixtureSession] = {}
+_sessions_lock = asyncio.Lock()
+
+
+class FixtureDispatchError(ToolExecutionError):
+    """A fail-closed fixture matching or policy error."""
+
+    def __init__(self, message: str, *, tool_name: str, error_type: str, details: dict[str, Any] | None = None):
+        super().__init__(
+            message=message,
+            tool_name=tool_name,
+            details=details or {},
+            is_retryable=False,
+            error_type=error_type,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class FixtureInteraction:
+    tool: str
+    arguments: dict[str, Any]
+    result: Any
+    access: str
+    state_updates: dict[str, Any] = field(default_factory=dict)
+    match_arguments: dict[str, Any] | None = None
+    match_query_contains: str | None = None
+    is_default: bool = False
+    raises: dict[str, str] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class FixtureWorld:
+    fixture_set: str
+    format_version: int
+    initial_state: dict[str, Any]
+    interactions: tuple[FixtureInteraction, ...]
+    known_tools: frozenset[str]
+
+
+@dataclass(slots=True)
+class _FixtureSession:
+    state: dict[str, Any]
+    next_interaction: int = 0
+    workflow_instance_ids: set[str] = field(default_factory=set)
+    last_access_at: float = field(default_factory=time.monotonic)
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
+def _exact_string(value: Any, field_name: str) -> str:
+    if not isinstance(value, str) or not value or value != value.strip():
+        raise ValueError(f"{field_name} must be a non-empty exact string")
+    return value
+
+
+def _parse_interaction(index: int, item: dict[str, Any]) -> FixtureInteraction:
+    allowed = {
+        "tool",
+        "arguments",
+        "result",
+        "access",
+        "state_updates",
+        "match_arguments",
+        "match_query_contains",
+        "is_default",
+        "raises",
+    }
+    if set(item) - allowed or not {"tool", "arguments", "result", "access"} <= set(item):
+        raise ValueError(f"interactions[{index}] has an invalid shape")
+    tool = _exact_string(item["tool"], f"interactions[{index}].tool")
+    arguments = item["arguments"]
+    access = item["access"]
+    state_updates = item.get("state_updates", {})
+    match_arguments = item.get("match_arguments")
+    match_query_contains = item.get("match_query_contains")
+    is_default = bool(item.get("is_default", False))
+    if not isinstance(arguments, dict) or not isinstance(state_updates, dict):
+        raise ValueError(f"interactions[{index}] arguments/state_updates must be objects")
+    if match_arguments is not None and not isinstance(match_arguments, dict):
+        raise ValueError(f"interactions[{index}] match_arguments must be an object")
+    if match_query_contains is not None:
+        match_query_contains = _exact_string(
+            match_query_contains,
+            f"interactions[{index}].match_query_contains",
+        )
+    if access not in {"read", "write"}:
+        raise ValueError(f"interactions[{index}].access must be read or write")
+    if access != "write" and state_updates:
+        raise ValueError(f"interactions[{index}] read interaction cannot update state")
+    if is_default and arguments.get("_default") is not True:
+        arguments = {**arguments, "_default": True}
+    raises = item.get("raises")
+    if raises is not None:
+        if not isinstance(raises, dict) or not isinstance(raises.get("error_type"), str):
+            raise ValueError(f"interactions[{index}] raises must include error_type")
+        if not isinstance(raises.get("message"), str):
+            raise ValueError(f"interactions[{index}] raises must include message")
+    return FixtureInteraction(
+        tool=tool,
+        arguments=copy.deepcopy(arguments),
+        result=copy.deepcopy(item["result"]),
+        access=access,
+        state_updates=copy.deepcopy(state_updates),
+        match_arguments=copy.deepcopy(match_arguments) if match_arguments is not None else None,
+        match_query_contains=match_query_contains,
+        is_default=is_default or arguments.get("_default") is True,
+        raises=copy.deepcopy(raises) if raises is not None else None,
+    )
+
+
+def _validate_world_shape(raw: Any, *, path: Path) -> None:
+    if not isinstance(raw, dict):
+        raise ValueError(f"Fixture world {path} has an invalid top-level shape")
+    raw_keys = set(raw)
+    unknown_keys = raw_keys - _ALLOWED_WORLD_KEYS
+    if unknown_keys:
+        raise ValueError(f"Fixture world {path} has an invalid top-level shape (unknown keys: {sorted(unknown_keys)})")
+    missing_keys = _REQUIRED_WORLD_KEYS - raw_keys
+    if missing_keys:
+        raise ValueError(
+            f"Fixture world {path} has an invalid top-level shape (missing required keys: {sorted(missing_keys)})"
+        )
+
+
+def _load_world(fixture_set: str) -> FixtureWorld:
+    cached = _world_cache.get(fixture_set)
+    if cached is not None:
+        return cached
+    register_builtin_eval_fixture_sets()
+    try:
+        contribution = eval_fixture_set_registry.get(fixture_set)
+        fixture_root = contribution.fixture_root if contribution is not None else _FIXTURE_ROOT / fixture_set
+        path = fixture_root / "world.v1.json"
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise ValueError(f"Unknown eval fixture set {fixture_set!r}") from exc
+    _validate_world_shape(raw, path=path)
+    format_version = raw["format_version"]
+    if format_version not in _SUPPORTED_FORMAT_VERSIONS:
+        raise ValueError(f"Fixture world {path} has unsupported format_version {format_version!r}")
+    if raw["fixture_set"] != fixture_set:
+        raise ValueError(f"Fixture world {path} fixture_set does not match its directory")
+    if not isinstance(raw["initial_state"], dict) or not isinstance(raw["interactions"], list):
+        raise ValueError(f"Fixture world {path} state/interactions must be objects/list")
+
+    interactions = [_parse_interaction(index, item) for index, item in enumerate(raw["interactions"])]
+    world = FixtureWorld(
+        fixture_set=fixture_set,
+        format_version=format_version,
+        initial_state=copy.deepcopy(raw["initial_state"]),
+        interactions=tuple(interactions),
+        known_tools=frozenset(interaction.tool for interaction in interactions),
+    )
+    _world_cache[fixture_set] = world
+    return world
+
+
+def fixture_set_includes_tool(fixture_set: str, tool_name: str) -> bool:
+    """Return whether a fixture world defines stub interactions for ``tool_name``."""
+    return tool_name in _load_world(fixture_set).known_tools
+
+
+def resolve_fixture_tool_arguments(*, fixture_set: str, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    """Apply a fixture pack's pre-schema identifier mapping, when declared."""
+    world = _load_world(fixture_set)
+    contribution = eval_fixture_set_registry.require(fixture_set)
+    if contribution.key_resolver is None:
+        return dict(arguments)
+    resolved = contribution.key_resolver(
+        EvalFixtureArgumentRequest(
+            fixture_set=fixture_set,
+            phase=EvalFixtureArgumentPhase.PRE_VALIDATION,
+            tool_name=tool_name,
+            arguments=arguments,
+            initial_state=world.initial_state,
+        )
+    )
+    if not isinstance(resolved, Mapping):
+        raise EvalFixtureSetError("eval fixture key_resolver must return a mapping")
+    return dict(resolved)
+
+
+def _normalize_fixture_lookup_arguments(
+    world: FixtureWorld,
+    arguments: dict[str, Any],
+    *,
+    tool_name: str = "",
+) -> dict[str, Any]:
+    """Map canonical eval UUIDs back to fixture keys for interaction lookup."""
+    contribution = eval_fixture_set_registry.get(world.fixture_set)
+    if contribution is None or contribution.key_resolver is None:
+        return dict(arguments)
+    resolved = contribution.key_resolver(
+        EvalFixtureArgumentRequest(
+            fixture_set=world.fixture_set,
+            phase=EvalFixtureArgumentPhase.LOOKUP,
+            tool_name=tool_name,
+            arguments=arguments,
+            initial_state=world.initial_state,
+        )
+    )
+    if not isinstance(resolved, Mapping):
+        raise EvalFixtureSetError("eval fixture key_resolver must return a mapping")
+    return dict(resolved)
+
+
+def _prune_sessions(now: float) -> None:
+    expired = [key for key, session in _sessions.items() if now - session.last_access_at >= _SESSION_TTL_SECONDS]
+    for key in expired:
+        _sessions.pop(key, None)
+
+
+async def _session_for(world: FixtureWorld, conversation_id: str) -> _FixtureSession:
+    key = (world.fixture_set, conversation_id)
+    async with _sessions_lock:
+        now = time.monotonic()
+        _prune_sessions(now)
+        session = _sessions.get(key)
+        if session is None:
+            if len(_sessions) >= _MAX_FIXTURE_SESSIONS:
+                oldest_key = min(_sessions, key=lambda candidate: _sessions[candidate].last_access_at)
+                _sessions.pop(oldest_key, None)
+            session = _FixtureSession(state=copy.deepcopy(world.initial_state), last_access_at=now)
+            _sessions[key] = session
+        else:
+            session.last_access_at = now
+        return session
+
+
+async def get_fixture_account_snapshot(
+    *,
+    fixture_set: str,
+    conversation_id: str,
+    account_id: str,
+) -> dict[str, Any] | None:
+    """Return the fixture session account entry for ``account_id``, if present."""
+    try:
+        world = _load_world(fixture_set)
+    except ValueError:
+        return None
+    session = await _session_for(world, conversation_id)
+    async with session.lock:
+        accounts = session.state.get("accounts")
+        if not isinstance(accounts, dict):
+            return None
+        account_key = resolve_fixture_account_key(account_id, accounts=accounts)
+        if account_key is None:
+            return None
+        account = accounts.get(account_key)
+        if not isinstance(account, dict):
+            return None
+        snapshot = copy.deepcopy(account)
+        snapshot["_fixture_account_key"] = account_key
+        return snapshot
+
+
+async def register_fixture_workflow_instance(
+    *,
+    fixture_set: str,
+    conversation_id: str,
+    workflow_instance_id: str,
+) -> None:
+    session = await _session_for(_load_world(fixture_set), conversation_id)
+    async with session.lock:
+        session.workflow_instance_ids.add(workflow_instance_id)
+
+
+async def fixture_workflow_instance_exists(
+    *,
+    fixture_set: str,
+    conversation_id: str,
+    workflow_instance_id: str,
+) -> bool:
+    session = await _session_for(_load_world(fixture_set), conversation_id)
+    async with session.lock:
+        return workflow_instance_id in session.workflow_instance_ids
+
+
+def _argument_text(value: Any) -> str:
+    """Flatten tool arguments into searchable lowercase text for lookup matching."""
+    if isinstance(value, str):
+        return value.lower()
+    if isinstance(value, (int, float, bool)):
+        return str(value).lower()
+    if isinstance(value, dict):
+        return " ".join(part for part in (_argument_text(item) for item in value.values()) if part)
+    if isinstance(value, list):
+        return " ".join(part for part in (_argument_text(item) for item in value) if part)
+    return ""
+
+
+def _query_value(arguments: dict[str, Any]) -> str:
+    return _argument_text(arguments)
+
+
+def _is_literal_exact_argument_match(interaction: FixtureInteraction, arguments: dict[str, Any]) -> bool:
+    """Return True only for genuine exact-argument matches, not empty placeholders."""
+    if interaction.arguments != arguments:
+        return False
+    if arguments:
+        return True
+    # v2 worlds use empty arguments as placeholders for lookup/default rules.
+    return (
+        interaction.match_query_contains is None and interaction.match_arguments is None and not interaction.is_default
+    )
+
+
+def _matches_lookup(interaction: FixtureInteraction, tool_name: str, arguments: dict[str, Any]) -> bool:
+    if interaction.tool != tool_name or interaction.is_default:
+        return False
+    if _is_literal_exact_argument_match(interaction, arguments):
+        return True
+    if interaction.match_arguments is not None:
+        if not all(arguments.get(key) == value for key, value in interaction.match_arguments.items()):
+            return False
+        return interaction.match_query_contains is None or interaction.match_query_contains.lower() in _query_value(
+            arguments
+        )
+    if interaction.match_query_contains is not None:
+        return interaction.match_query_contains.lower() in _query_value(arguments)
+    return False
+
+
+def _interaction_outcome_key(interaction: FixtureInteraction) -> str:
+    """Stable key for comparing whether two lookup rules produce the same fixture outcome."""
+    payload = {
+        "access": interaction.access,
+        "result": interaction.result,
+        "state_updates": interaction.state_updates,
+    }
+    return json.dumps(payload, sort_keys=True, default=str)
+
+
+def _is_empty_search_result(result: Any) -> bool:
+    """True when a fixture interaction intentionally returns no search hits."""
+    if not isinstance(result, dict):
+        return False
+    if result.get("count") == 0:
+        return True
+    for key in ("emails", "meetings", "records", "tasks", "results", "items"):
+        value = result.get(key)
+        if isinstance(value, list) and len(value) == 0:
+            return True
+    return False
+
+
+def _lookup_specificity(interaction: FixtureInteraction) -> tuple[int, int, int]:
+    """Rank empty-history, scoped, and longer query rules ahead of broad substring rules.
+
+    Empty-history rules must win over longer unrelated keys that also appear in the
+    same tool arguments (e.g. ``globex`` empty emails vs ``budget proposal``).
+    Among non-empty rules, longer ``match_query_contains`` still wins so temporal
+    aliases like ``last meeting with globex`` beat broad ``globex``.
+    """
+    return (
+        1 if _is_empty_search_result(interaction.result) else 0,
+        len(interaction.match_arguments or {}),
+        len(interaction.match_query_contains or ""),
+    )
+
+
+def _matches_arguments(interaction: FixtureInteraction, arguments: dict[str, Any]) -> bool:
+    if interaction.match_arguments is None:
+        return True
+    return all(arguments.get(key) == value for key, value in interaction.match_arguments.items())
+
+
+def _blocked_lookup_matches(
+    interactions: list[FixtureInteraction],
+    arguments: dict[str, Any],
+) -> list[FixtureInteraction]:
+    """Find known lookup intents whose required match arguments do not match."""
+    blocked: list[FixtureInteraction] = []
+    query = _query_value(arguments)
+    for interaction in interactions:
+        if interaction.is_default or interaction.match_arguments is None:
+            continue
+        if interaction.match_query_contains is None:
+            continue
+        if interaction.match_query_contains.lower() not in query:
+            continue
+        if not _matches_arguments(interaction, arguments):
+            blocked.append(interaction)
+    return blocked
+
+
+def _select_default_interaction(
+    defaults: list[FixtureInteraction],
+    arguments: dict[str, Any],
+) -> FixtureInteraction | None:
+    matching = [interaction for interaction in defaults if _matches_arguments(interaction, arguments)]
+    if not matching:
+        return None
+    return max(
+        matching,
+        key=lambda interaction: len(interaction.match_arguments or {}),
+    )
+
+
+def _lookup_interaction(
+    world: FixtureWorld,
+    tool_name: str,
+    arguments: dict[str, Any],
+) -> FixtureInteraction | None:
+    exact: FixtureInteraction | None = None
+    partial_matches: list[FixtureInteraction] = []
+    defaults: list[FixtureInteraction] = []
+    tool_interactions = [interaction for interaction in world.interactions if interaction.tool == tool_name]
+    for interaction in tool_interactions:
+        if _is_literal_exact_argument_match(interaction, arguments):
+            exact = interaction
+            break
+        if interaction.is_default:
+            defaults.append(interaction)
+            continue
+        if _matches_lookup(interaction, tool_name, arguments):
+            partial_matches.append(interaction)
+    if exact is not None:
+        return exact
+    if len(partial_matches) == 1:
+        return partial_matches[0]
+    if len(partial_matches) > 1:
+        outcome_keys = {_interaction_outcome_key(match) for match in partial_matches}
+        if len(outcome_keys) == 1:
+            return partial_matches[0]
+        best_specificity = max(_lookup_specificity(match) for match in partial_matches)
+        most_specific = [match for match in partial_matches if _lookup_specificity(match) == best_specificity]
+        if len(most_specific) == 1:
+            return most_specific[0]
+        specific_outcomes = {_interaction_outcome_key(match) for match in most_specific}
+        if len(specific_outcomes) == 1:
+            return most_specific[0]
+        raise FixtureDispatchError(
+            f"Multiple fixture interactions matched tool {tool_name!r}.",
+            tool_name=tool_name,
+            error_type="EVAL_FIXTURE_AMBIGUOUS_MATCH",
+            details={"actual_arguments": arguments, "match_count": len(partial_matches)},
+        )
+    blocked_matches = _blocked_lookup_matches(
+        tool_interactions,
+        arguments,
+    )
+    if blocked_matches:
+        required_arguments = sorted(
+            {key for interaction in blocked_matches for key in (interaction.match_arguments or {})}
+        )
+        raise FixtureDispatchError(
+            f"Fixture interaction matched tool {tool_name!r} but required match arguments were missing or incorrect.",
+            tool_name=tool_name,
+            error_type="EVAL_FIXTURE_ARGUMENT_MISMATCH",
+            details={
+                "actual_arguments": arguments,
+                "required_match_arguments": required_arguments,
+                "blocked_match_count": len(blocked_matches),
+            },
+        )
+    return _select_default_interaction(defaults, arguments)
+
+
+def _deep_merge_state(target: dict[str, Any], updates: dict[str, Any]) -> None:
+    """Merge nested fixture state updates without replacing sibling collection entries."""
+    for key, value in updates.items():
+        existing = target.get(key)
+        if isinstance(existing, dict) and isinstance(value, dict):
+            _deep_merge_state(existing, value)
+        else:
+            target[key] = copy.deepcopy(value)
+
+
+def _deleted_task_ids(session_state: dict[str, Any]) -> set[str]:
+    deleted = session_state.get("_deleted_tasks")
+    if not isinstance(deleted, list):
+        return set()
+    return {item for item in deleted if isinstance(item, str) and item}
+
+
+def _effective_task_entries(
+    session: _FixtureSession,
+    world: FixtureWorld,
+) -> dict[str, dict[str, Any]]:
+    """Merge initial fixture tasks with session writes and deletions."""
+    base = copy.deepcopy(world.initial_state.get("tasks") or {})
+    if not isinstance(base, dict):
+        base = {}
+    updates = session.state.get("tasks")
+    if isinstance(updates, dict):
+        for task_id, patch in updates.items():
+            if not isinstance(task_id, str) or not isinstance(patch, dict):
+                continue
+            existing = base.get(task_id)
+            if isinstance(existing, dict):
+                merged = copy.deepcopy(existing)
+                merged.update(copy.deepcopy(patch))
+                base[task_id] = merged
+            else:
+                base[task_id] = copy.deepcopy(patch)
+    for task_id in _deleted_task_ids(session.state):
+        base.pop(task_id, None)
+    return base
+
+
+def _task_is_completed(entry: dict[str, Any]) -> bool:
+    if entry.get("status") == "completed":
+        return True
+    return entry.get("completedAt") is not None
+
+
+def _assignees_from_entry(entry: dict[str, Any]) -> list[dict[str, str]]:
+    assignee_ids = entry.get("assignee_user_ids")
+    if not isinstance(assignee_ids, list):
+        return []
+    assignees: list[dict[str, str]] = []
+    for user_id in assignee_ids:
+        if not isinstance(user_id, str):
+            continue
+        name = "Alex Morgan" if user_id == "user-alex-001" else user_id
+        assignees.append({"id": user_id, "name": name})
+    return assignees
+
+
+def _record_from_entry(entry: dict[str, Any]) -> dict[str, str] | None:
+    record_uuid = entry.get("record_uuid")
+    if not isinstance(record_uuid, str):
+        return None
+    record_type = entry.get("record_type")
+    name = "Globex Industries" if record_uuid == "acc-globex-001" else "Adams Group"
+    payload: dict[str, str] = {"uuid": record_uuid, "name": name}
+    if isinstance(record_type, str):
+        payload["type"] = record_type
+    return payload
+
+
+def _task_payload_from_entry(task_id: str, entry: dict[str, Any]) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "uuid": task_id,
+        "name": entry.get("name", "Task"),
+        "completedAt": entry.get("completedAt"),
+        "priority": entry.get("priority", "medium"),
+    }
+    if due_at := entry.get("dueAt"):
+        payload["dueAt"] = due_at
+    if description := entry.get("description"):
+        payload["description"] = description
+    assignees = _assignees_from_entry(entry)
+    if assignees:
+        payload["assignees"] = assignees
+    if record := _record_from_entry(entry):
+        payload["record"] = record
+    if meeting_uuid := entry.get("meeting_uuid"):
+        payload["meetingUuid"] = meeting_uuid
+    return payload
+
+
+def _overlay_task_fields(task: dict[str, Any], entry: dict[str, Any]) -> None:
+    if name := entry.get("name"):
+        task["name"] = name
+    if "description" in entry:
+        task["description"] = entry["description"]
+    if "dueAt" in entry:
+        task["dueAt"] = entry["dueAt"]
+    if entry.get("status") == "completed" or entry.get("completedAt"):
+        task["completedAt"] = entry.get("completedAt") or task.get("completedAt")
+    elif entry.get("status") == "open":
+        task["completedAt"] = None
+    if priority := entry.get("priority"):
+        task["priority"] = priority
+    assignees = _assignees_from_entry(entry)
+    if assignees:
+        task["assignees"] = assignees
+    if record := _record_from_entry(entry):
+        task["record"] = record
+    if meeting_uuid := entry.get("meeting_uuid"):
+        task["meetingUuid"] = meeting_uuid
+
+
+def _task_request_fields_from_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
+    """Normalize create_task / update_task request fields for fixture echo-back."""
+    fields: dict[str, Any] = {}
+    if isinstance(name := arguments.get("name"), str) and name.strip():
+        fields["name"] = name
+    if isinstance(description := arguments.get("description"), str) and description.strip():
+        fields["description"] = description
+    if isinstance(due_at := arguments.get("due_at"), str) and due_at.strip():
+        fields["dueAt"] = due_at
+    if arguments.get("priority") in ("high", "medium", "low"):
+        fields["priority"] = arguments["priority"]
+    assignees = arguments.get("assignee_user_ids")
+    if isinstance(assignees, list):
+        cleaned = [item for item in assignees if isinstance(item, str) and item]
+        if cleaned:
+            fields["assignee_user_ids"] = cleaned
+    if isinstance(record_uuid := arguments.get("record_uuid"), str) and record_uuid.strip():
+        fields["record_uuid"] = record_uuid
+    if isinstance(record_type := arguments.get("record_type"), str) and record_type.strip():
+        fields["record_type"] = record_type
+    if isinstance(meeting_uuid := arguments.get("meeting_uuid"), str) and meeting_uuid.strip():
+        fields["meeting_uuid"] = meeting_uuid
+    return fields
+
+
+def _apply_task_write_echo(
+    *,
+    tool_name: str,
+    arguments: dict[str, Any],
+    result: Any,
+    state_updates: dict[str, Any],
+) -> tuple[Any, dict[str, Any]]:
+    """Echo submitted task fields in fixture write responses and session state."""
+    if tool_name not in {"create_task", "update_task"}:
+        return result, state_updates
+    request_fields = _task_request_fields_from_arguments(arguments)
+    if not request_fields:
+        return result, state_updates
+    if not isinstance(result, dict):
+        return result, state_updates
+
+    echoed = copy.deepcopy(result)
+    echoed_state = copy.deepcopy(state_updates)
+    task = echoed.get("task")
+    if not isinstance(task, dict):
+        return echoed, echoed_state
+
+    task_id = task.get("uuid")
+    if tool_name == "update_task" and isinstance(arguments.get("uuid"), str):
+        task_id = arguments["uuid"]
+
+    base_entry: dict[str, Any] = {"status": "open"}
+    tasks_state = echoed_state.get("tasks")
+    if isinstance(tasks_state, dict) and isinstance(task_id, str) and isinstance(tasks_state.get(task_id), dict):
+        base_entry = copy.deepcopy(tasks_state[task_id])
+    merged_entry = {**base_entry, **request_fields}
+    if tool_name == "create_task":
+        merged_entry.setdefault("status", "open")
+
+    _overlay_task_fields(task, merged_entry)
+    if isinstance(tasks_state, dict) and isinstance(task_id, str):
+        tasks_state[task_id] = merged_entry
+
+    return echoed, echoed_state
+
+
+def _apply_task_state_to_result(
+    *,
+    tool_name: str,
+    arguments: dict[str, Any],
+    result: Any,
+    session: _FixtureSession,
+    world: FixtureWorld,
+) -> Any:
+    if tool_name not in {"get_task", "list_tasks"} or not isinstance(result, dict):
+        return result
+
+    entries = _effective_task_entries(session, world)
+
+    if tool_name == "get_task":
+        task_id = arguments.get("uuid")
+        if not isinstance(task_id, str):
+            return result
+        entry = entries.get(task_id)
+        if entry is None:
+            return result
+        merged = copy.deepcopy(result)
+        task = merged.get("task")
+        if isinstance(task, dict):
+            _overlay_task_fields(task, entry)
+        return merged
+
+    tasks_envelope = result.get("tasks")
+    if not isinstance(tasks_envelope, dict):
+        return result
+    tasks = tasks_envelope.get("data")
+    if not isinstance(tasks, list):
+        return result
+
+    merged = copy.deepcopy(result)
+    merged_envelope = merged["tasks"]
+    merged_tasks: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for task in tasks:
+        if not isinstance(task, dict):
+            continue
+        task_id = task.get("uuid")
+        if not isinstance(task_id, str):
+            continue
+        entry = entries.get(task_id)
+        if entry is None:
+            continue
+        _overlay_task_fields(task, entry)
+        seen.add(task_id)
+        merged_tasks.append(task)
+
+    for task_id, entry in entries.items():
+        if task_id in seen:
+            continue
+        merged_tasks.append(_task_payload_from_entry(task_id, entry))
+
+    completed_filter = arguments.get("completed")
+    if completed_filter is False:
+        merged_tasks = [task for task in merged_tasks if not task.get("completedAt")]
+    elif completed_filter is True:
+        merged_tasks = [task for task in merged_tasks if task.get("completedAt")]
+
+    total = len(merged_tasks)
+    pagination = tasks_envelope.get("pagination")
+    page_limit = pagination.get("limit") if isinstance(pagination, dict) else None
+    if not isinstance(page_limit, int) or isinstance(page_limit, bool) or page_limit < 1:
+        page_limit = arguments.get("limit", total or 1)
+    offset = arguments.get("offset", 0)
+    if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+        offset = 0
+    page = merged_tasks[offset : offset + page_limit]
+
+    merged_envelope["data"] = page
+    merged_envelope["pagination"] = {
+        "total": total,
+        "offset": offset,
+        "limit": page_limit,
+    }
+    return merged
+
+
+def _maybe_raise_fixture_error(
+    expected: FixtureInteraction,
+    tool_name: str,
+    arguments: dict[str, Any],
+) -> None:
+    if expected.raises is None:
+        return
+    template = expected.raises["message"]
+    try:
+        message = template.format(**arguments)
+    except KeyError:
+        message = template
+    raise FixtureDispatchError(
+        message,
+        tool_name=tool_name,
+        error_type=expected.raises["error_type"],
+    )
+
+
+def _apply_interaction(
+    session: _FixtureSession,
+    expected: FixtureInteraction,
+    tool_name: str,
+    *,
+    world: FixtureWorld,
+    arguments: dict[str, Any],
+) -> Any:
+    _maybe_raise_fixture_error(expected, tool_name, arguments)
+    if expected.access == "write" and not expected.state_updates:
+        raise FixtureDispatchError(
+            f"Write tool {tool_name!r} has no fixture state transition.",
+            tool_name=tool_name,
+            error_type="EVAL_FIXTURE_UNFIXTURED_WRITE",
+        )
+    result = copy.deepcopy(expected.result)
+    state_updates = copy.deepcopy(expected.state_updates)
+    result, state_updates = _apply_task_write_echo(
+        tool_name=tool_name,
+        arguments=arguments,
+        result=result,
+        state_updates=state_updates,
+    )
+    if expected.access == "write":
+        _deep_merge_state(session.state, state_updates)
+    return _apply_task_state_to_result(
+        tool_name=tool_name,
+        arguments=arguments,
+        result=result,
+        session=session,
+        world=world,
+    )
+
+
+async def dispatch_fixture_tool(
+    *,
+    fixture_set: str,
+    conversation_id: str | None,
+    tool_name: str,
+    arguments: dict[str, Any],
+) -> Any:
+    """Return the fixture response; never falls through to live execution."""
+    try:
+        world = _load_world(fixture_set)
+    except ValueError as exc:
+        raise FixtureDispatchError(
+            str(exc),
+            tool_name=tool_name,
+            error_type="EVAL_FIXTURE_SET_INVALID",
+        ) from exc
+    if not conversation_id:
+        raise FixtureDispatchError(
+            "Fixture-backed tool execution requires a conversation id.",
+            tool_name=tool_name,
+            error_type="EVAL_FIXTURE_CONTEXT_INVALID",
+        )
+    if tool_name not in world.known_tools:
+        raise FixtureDispatchError(
+            f"Tool {tool_name!r} is not present in fixture set {fixture_set!r}.",
+            tool_name=tool_name,
+            error_type="EVAL_FIXTURE_UNKNOWN_TOOL",
+        )
+
+    session = await _session_for(world, conversation_id)
+    async with session.lock:
+        if world.format_version == 1:
+            if session.next_interaction >= len(world.interactions):
+                raise FixtureDispatchError(
+                    f"Fixture interactions are exhausted for conversation {conversation_id!r}.",
+                    tool_name=tool_name,
+                    error_type="EVAL_FIXTURE_EXHAUSTED",
+                )
+            expected = world.interactions[session.next_interaction]
+            if expected.tool != tool_name:
+                raise FixtureDispatchError(
+                    f"Expected fixture tool {expected.tool!r}, received {tool_name!r}.",
+                    tool_name=tool_name,
+                    error_type="EVAL_FIXTURE_ORDER_MISMATCH",
+                    details={"interaction_index": session.next_interaction, "expected_tool": expected.tool},
+                )
+            if expected.arguments != arguments:
+                raise FixtureDispatchError(
+                    f"Arguments for fixture tool {tool_name!r} did not match the ordered interaction.",
+                    tool_name=tool_name,
+                    error_type="EVAL_FIXTURE_ARGUMENT_MISMATCH",
+                    details={
+                        "interaction_index": session.next_interaction,
+                        "expected_arguments": expected.arguments,
+                        "actual_arguments": arguments,
+                    },
+                )
+            session.next_interaction += 1
+            return _apply_interaction(session, expected, tool_name, world=world, arguments=arguments)
+
+        expected = _lookup_interaction(
+            world,
+            tool_name,
+            _normalize_fixture_lookup_arguments(world, arguments, tool_name=tool_name),
+        )
+        if expected is None and tool_name == "get_task":
+            task_id = arguments.get("uuid")
+            if isinstance(task_id, str):
+                entry = _effective_task_entries(session, world).get(task_id)
+                if entry is not None:
+                    return {"task": _task_payload_from_entry(task_id, entry)}
+        if expected is None:
+            raise FixtureDispatchError(
+                f"No fixture interaction matched tool {tool_name!r}.",
+                tool_name=tool_name,
+                error_type="EVAL_FIXTURE_ARGUMENT_MISMATCH",
+                details={"actual_arguments": arguments},
+            )
+        return _apply_interaction(session, expected, tool_name, world=world, arguments=arguments)
+
+
+async def fixture_state_snapshot(fixture_set: str, conversation_id: str) -> dict[str, Any]:
+    world = _load_world(fixture_set)
+    session = await _session_for(world, conversation_id)
+    async with session.lock:
+        return copy.deepcopy(session.state)
+
+
+def get_fixture_initial_state_value(fixture_set: str, key: str) -> Any:
+    """Return one immutable-world value for prompt discovery and validation."""
+    return copy.deepcopy(_load_world(fixture_set).initial_state.get(key))
+
+
+def reset_fixture_runtime_for_testing() -> None:
+    _world_cache.clear()
+    _sessions.clear()
+
+
+__all__ = [
+    "FixtureDispatchError",
+    "FixtureInteraction",
+    "FixtureWorld",
+    "dispatch_fixture_tool",
+    "fixture_set_includes_tool",
+    "fixture_state_snapshot",
+    "fixture_workflow_instance_exists",
+    "get_fixture_initial_state_value",
+    "register_fixture_workflow_instance",
+    "resolve_fixture_tool_arguments",
+    "get_fixture_account_snapshot",
+    "reset_fixture_runtime_for_testing",
+]

@@ -18,11 +18,13 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Coroutine
+from dataclasses import dataclass
 import inspect
 import json
 from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
+from framework.mentions.defaults import get_builtin_mention_definitions
 
 logger = get_logger()
 
@@ -31,6 +33,18 @@ EntityResolverFn = Callable[[list[dict[str, Any]]], Coroutine[Any, Any, list[dic
 _resolvers: dict[str, EntityResolverFn] = {}
 MAX_CONTEXT_REFS = 25
 RESOLVER_TIMEOUT_SEC = 8.0
+
+
+@dataclass(slots=True)
+class ContextRefResolution:
+    """Outcome of resolving a turn's context refs.
+
+    ``unavailable`` entries carry ``{system, type, id, reason}`` and exist so the
+    prompt can state what it could not load rather than omitting it silently.
+    """
+
+    entities: list[dict[str, Any]]
+    unavailable: list[dict[str, str]]
 
 
 def register_entity_resolver(system: str, resolver: EntityResolverFn) -> None:
@@ -65,21 +79,43 @@ def entity_resolver(system: str) -> Callable[[EntityResolverFn], EntityResolverF
     return decorator
 
 
-async def resolve_entities(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _unavailable(ref: dict[str, Any], reason: str) -> dict[str, str]:
+    return {
+        "system": ref.get("ref_system", ""),
+        "type": ref.get("ref_type", ""),
+        "id": ref.get("ref_id", ""),
+        "reason": reason,
+    }
+
+
+async def resolve_entities(refs: list[dict[str, Any]], *, db: Any) -> ContextRefResolution:
     """Group refs by system and run matching resolvers in parallel.
 
-    Unknown systems are logged and skipped. Resolver failures are non-fatal.
+    Every ref is accounted for: one that cannot be resolved — because it was
+    capped, its system has no resolver, the resolver failed, or the entity no
+    longer exists — is reported in ``unavailable`` so the caller can tell the
+    model what it is missing instead of silently answering with a hole.
+
+    Resolvers claim a ref by putting its ``ref_id`` on the entity they return.
     """
     if not refs:
-        return []
+        return ContextRefResolution([], [])
+
+    availability = await db.list_db_mention_type_availability()
+    disabled_ref_types = {
+        (definition.ref_config["system"], definition.ref_config["type"])
+        for definition in get_builtin_mention_definitions()
+        if availability.get(definition.key) is False
+    }
 
     by_system: dict[str, list[dict[str, Any]]] = {}
+    unavailable: list[dict[str, str]] = []
     seen: set[tuple[str, ...]] = set()
     for ref in refs:
-        if len(seen) >= MAX_CONTEXT_REFS:
-            logger.warning(f"Context refs capped at {MAX_CONTEXT_REFS}; extra refs skipped")
-            break
         if not isinstance(ref, dict):
+            continue
+        if len(seen) >= MAX_CONTEXT_REFS:
+            unavailable.append(_unavailable(ref, "cap"))
             continue
         system = ref.get("ref_system", "")
         ref_type = ref.get("ref_type", "")
@@ -91,6 +127,9 @@ async def resolve_entities(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if not isinstance(ref_id, str) or not ref_id.strip():
             continue
         normalized_system = system.strip()
+        if (normalized_system, ref_type.strip()) in disabled_ref_types:
+            unavailable.append(_unavailable(ref, "disabled"))
+            continue
         if normalized_system == "dynamic":
             # Dynamic mentions of the same id can still resolve to distinct
             # context when they carry different mention_type_id/metadata, so
@@ -129,19 +168,31 @@ async def resolve_entities(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
             tasks.append((system, asyncio.wait_for(resolver(system_refs), timeout=RESOLVER_TIMEOUT_SEC)))
         else:
             logger.warning(f"No entity resolver registered for system '{system}'")
+            unavailable.extend(_unavailable(ref, "unsupported") for ref in system_refs)
 
     if not tasks:
-        return []
+        return ContextRefResolution([], unavailable)
 
     results = await asyncio.gather(*(t[1] for t in tasks), return_exceptions=True)
 
     entities: list[dict[str, Any]] = []
     for (system, _), result in zip(tasks, results, strict=True):
+        system_refs = by_system[system]
         if isinstance(result, asyncio.TimeoutError):
             logger.warning(f"{system} entity resolver timed out after {RESOLVER_TIMEOUT_SEC:.1f}s")
-        elif isinstance(result, Exception):
+            unavailable.extend(_unavailable(ref, "timeout") for ref in system_refs)
+            continue
+        if isinstance(result, Exception):
             logger.warning(f"{system} entity resolver failed (non-fatal): {result}")
-        elif isinstance(result, list):
-            entities.extend(result)
+            unavailable.extend(_unavailable(ref, "error") for ref in system_refs)
+            continue
+        if not isinstance(result, list):
+            unavailable.extend(_unavailable(ref, "error") for ref in system_refs)
+            continue
+        entities.extend(result)
+        # A resolver claims a ref by echoing its ref_id. Anything unclaimed no
+        # longer exists or is not visible, which the model needs to be told.
+        claimed = {entity.get("ref_id") for entity in result if isinstance(entity, dict)}
+        unavailable.extend(_unavailable(ref, "not_found") for ref in system_refs if ref["ref_id"] not in claimed)
 
-    return entities
+    return ContextRefResolution(entities, unavailable)

@@ -26,10 +26,16 @@ from framework.llm.model_registry import (
     SupportedModelId,
     clear_spec_overrides,
     get_active_catalog_snapshot_id,
+    get_agentflow_model_catalog_ids,
+    get_canonical_model_id,
+    get_catalog_model_ids,
     get_code_model_spec,
+    get_known_model_ids,
     get_model_spec,
     get_supported_model_ids,
+    is_agentflow_model_catalog_id,
     is_supported_model,
+    normalize_supported_model_id,
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.mock_only]
@@ -53,16 +59,20 @@ _OPENROUTER_MODELS = {
     },
     "not-curated/model": {
         "id": "not-curated/model",
+        "name": "Not Curated Model",
         "pricing": {"prompt": "0.0000001", "completion": "0.0000002"},
         "context_length": 12345,
+        "architecture": {"input_modalities": ["text", "image"], "output_modalities": ["text"]},
+        "supported_parameters": ["tools", "structured_outputs", "verbosity"],
         "top_provider": {"max_completion_tokens": 6789},
     },
 }
 
 
 @pytest.fixture(autouse=True)
-def _clean_overrides():
+def _clean_overrides(monkeypatch, tmp_path):
     """Catalog overrides are module-global; never leak them into other test files."""
+    monkeypatch.setattr(config_settings, "MODEL_CATALOG_SNAPSHOT_PATH", str(tmp_path / "model_catalog_snapshot.json"))
     clear_spec_overrides()
     yield
     clear_spec_overrides()
@@ -127,6 +137,65 @@ def test_litellm_per_token_rates_normalize_to_per_1k():
     assert rates["cache_write"] == pytest.approx(0.005)
     assert facts.context_window == 1050000
     assert facts.max_tokens == 128000
+
+
+def test_litellm_deprecation_date_removes_sunset_model_from_agentflow_catalog(monkeypatch):
+    raw_map = dict(_LITELLM_MAP)
+    raw_map["claude-sonnet-4-20250514"] = {
+        "litellm_provider": "anthropic",
+        "mode": "chat",
+        "input_cost_per_token": 0.000003,
+        "output_cost_per_token": 0.000015,
+        "max_input_tokens": 200000,
+        "max_output_tokens": 8192,
+        "supports_function_calling": True,
+        "deprecation_date": "2026-06-15",
+    }
+    raw_map["claude-sonnet-4"] = {
+        key: value for key, value in raw_map["claude-sonnet-4-20250514"].items() if key != "deprecation_date"
+    }
+    _patch_sources(monkeypatch, raw_map=raw_map)
+
+    snapshot = _refresh(ModelCatalogService())
+
+    model_id = "anthropic/claude-sonnet-4-20250514"
+    assert model_id not in snapshot.available_model_ids
+    assert "anthropic/claude-sonnet-4" not in snapshot.available_model_ids
+    assert model_id not in get_agentflow_model_catalog_ids()
+    assert "anthropic/claude-sonnet-4" not in get_agentflow_model_catalog_ids()
+    assert is_agentflow_model_catalog_id(model_id) is False
+    payload = json.loads(Path(config_settings.MODEL_CATALOG_SNAPSHOT_PATH).read_text(encoding="utf-8"))
+    assert model_id not in payload["snapshot"]["available_model_ids"]
+
+    clear_spec_overrides()
+    restored = ModelCatalogService()
+    assert restored.load_persisted_snapshot() is True
+    assert model_id not in get_agentflow_model_catalog_ids()
+
+
+def test_litellm_deprecated_entries_outside_runtime_catalog_do_not_reject_refresh(monkeypatch):
+    raw_map = dict(_LITELLM_MAP)
+    raw_map["retired-uncatalogued-model"] = {
+        **raw_map["gpt-5.5"],
+        "litellm_provider": "anthropic",
+        "deprecation_date": "2026-06-15",
+    }
+    raw_map["uncertain-uncatalogued-model"] = {
+        **raw_map["gpt-5.5"],
+        "litellm_provider": "anthropic",
+        "deprecation_date": "not-a-date",
+    }
+    _patch_sources(monkeypatch, raw_map=raw_map)
+
+    snapshot = _refresh(ModelCatalogService())
+
+    model_id = "anthropic/retired-uncatalogued-model"
+    assert model_id not in snapshot.available_model_ids
+    assert model_id not in snapshot.discovered
+    assert model_id not in get_agentflow_model_catalog_ids()
+    uncertain_id = "anthropic/uncertain-uncatalogued-model"
+    assert uncertain_id not in snapshot.available_model_ids
+    assert uncertain_id not in snapshot.discovered
 
 
 def test_litellm_tier_threshold_parsed_from_above_keys():
@@ -253,6 +322,15 @@ def test_xai_cents_per_100m_tokens_convert_to_per_1k():
     assert model_catalog._xai_per_1k(30000) == pytest.approx(0.003)
     assert model_catalog._xai_per_1k(150000) == pytest.approx(0.015)
     assert model_catalog._xai_per_1k("30000") is None
+
+
+def test_rate_conversions_reject_non_finite_values():
+    assert model_catalog._per_1k(float("inf")) is None
+    assert model_catalog._per_1k(float("nan")) is None
+    assert model_catalog._xai_per_1k(float("inf")) is None
+    assert model_catalog._xai_per_1k(float("nan")) is None
+    assert model_catalog._decimal_per_1k("Infinity") is None
+    assert model_catalog._decimal_per_1k("NaN") is None
 
 
 def test_positive_int_rejects_boolean_and_fractional_token_limits():
@@ -439,6 +517,7 @@ def test_failed_refresh_keeps_previous_snapshot_active(monkeypatch):
     assert service.active_snapshot_id == "litellm:firstref00001"
     assert get_active_catalog_snapshot_id() == "litellm:firstref00001"
     assert get_model_spec("openai/gpt-5.5").max_tokens == 128000
+    assert get_agentflow_model_catalog_ids() == []
 
 
 # ---------------------------------------------------------------------------
@@ -583,15 +662,192 @@ def test_models_dev_disagreement_is_non_blocking_and_applies(monkeypatch):
     assert ("model_catalog.warning", ["kind:models_dev_disagreement"]) in metrics
 
 
-def test_openrouter_source_updates_only_curated_models(monkeypatch):
+def test_openrouter_source_updates_curated_and_discovers_new_catalog_models(monkeypatch):
     _patch_sources(monkeypatch, openrouter=_OPENROUTER_MODELS)
 
     snapshot = _refresh(ModelCatalogService())
 
     assert snapshot.provenance["openrouter/openai/gpt-5.4-nano"] == "openrouter"
     assert snapshot.facts["openrouter/openai/gpt-5.4-nano"].max_tokens == 128000
+    discovered_id = "openrouter/not-curated/model"
     assert "openrouter/not-curated/model" not in snapshot.facts
-    assert "openrouter/not-curated/model" not in get_supported_model_ids()
+    assert discovered_id in snapshot.discovered
+    assert discovered_id in get_catalog_model_ids()
+    assert discovered_id in get_known_model_ids()
+    assert discovered_id not in get_agentflow_model_catalog_ids()
+    assert discovered_id not in get_supported_model_ids()
+    assert is_supported_model(discovered_id) is False
+    assert normalize_supported_model_id(discovered_id) == discovered_id
+    spec = get_model_spec(discovered_id)
+    assert spec is not None
+    assert spec.catalog_source == "openrouter"
+    assert spec.provider == "openrouter"
+    assert spec.supports_vision is True
+    assert spec.supports_tools is True
+    assert spec.supports_json_schema_response_format is True
+    assert spec.supported_text_verbosity == ("low", "medium", "high")
+    assert spec.context_window == 12345
+    assert spec.max_tokens == 6789
+    assert spec.cost_per_1k_tokens == {
+        "input": 0.0001,
+        "output": 0.0002,
+        "cached": 0.0001,
+        "cache_write": 0.0001,
+    }
+
+
+def test_litellm_source_discovers_new_direct_provider_models(monkeypatch):
+    raw_map = dict(_LITELLM_MAP)
+    raw_map["gpt-6-preview"] = {
+        "litellm_provider": "openai",
+        "mode": "chat",
+        "input_cost_per_token": 0.000009,
+        "output_cost_per_token": 0.00003,
+        "cache_read_input_token_cost": 0.0000009,
+        "cache_creation_input_token_cost": 0.000009,
+        "max_input_tokens": 512000,
+        "max_output_tokens": 65536,
+        "supports_vision": True,
+        "supports_function_calling": True,
+        "supports_response_schema": True,
+        "supports_prompt_caching": True,
+        "supports_reasoning": True,
+        "supported_openai_params": ["response_format", "verbosity"],
+    }
+    raw_map["openrouter/example-live-model"] = {
+        **raw_map["gpt-6-preview"],
+        "litellm_provider": "openrouter",
+    }
+    _patch_sources(monkeypatch, raw_map=raw_map, openrouter={})
+
+    snapshot = _refresh(ModelCatalogService())
+
+    discovered_id = "openai/gpt-6-preview"
+    live_openrouter_id = "openrouter/example-live-model"
+    assert discovered_id in snapshot.discovered
+    assert live_openrouter_id in snapshot.discovered
+    assert discovered_id in get_catalog_model_ids()
+    assert discovered_id in get_known_model_ids()
+    assert discovered_id in get_agentflow_model_catalog_ids()
+    assert live_openrouter_id in get_agentflow_model_catalog_ids()
+    assert discovered_id not in get_supported_model_ids()
+    assert is_supported_model(discovered_id) is False
+    assert normalize_supported_model_id(discovered_id) == discovered_id
+    spec = get_model_spec(discovered_id)
+    assert spec is not None
+    assert spec.catalog_source == "litellm"
+    assert spec.provider == "openai"
+    assert spec.context_window == 512000
+    assert spec.max_tokens == 65536
+    assert spec.supports_vision is True
+    assert spec.supports_tools is True
+    assert spec.supports_json_schema_response_format is True
+    assert spec.supported_reasoning_efforts == ["none", "low", "medium", "high"]
+    assert spec.supported_text_verbosity == ("low", "medium", "high")
+    assert spec.cost_per_1k_tokens == {
+        "input": 0.009,
+        "output": 0.03,
+        "cached": 0.0009,
+        "cache_write": 0.009,
+    }
+
+
+def test_litellm_live_set_is_authoritative_and_aliases_collapse_to_one_model(monkeypatch):
+    raw_map = dict(_LITELLM_MAP)
+    raw_map["claude-sonnet-4-5"] = dict(raw_map["claude-sonnet-4-5-20250929"])
+    _patch_sources(monkeypatch, raw_map=raw_map, openrouter={})
+
+    snapshot = _refresh(ModelCatalogService())
+
+    alias_id = "anthropic/claude-sonnet-4-5"
+    canonical_id = "anthropic/claude-sonnet-4-5-20250929"
+    live_catalog_ids = get_agentflow_model_catalog_ids()
+
+    assert get_canonical_model_id(alias_id) == canonical_id
+    assert alias_id not in snapshot.discovered
+    assert alias_id not in live_catalog_ids
+    assert live_catalog_ids.count(canonical_id) == 1
+    assert "anthropic/claude-opus-4-7" not in live_catalog_ids
+    assert "openai/gpt-6-preview" not in live_catalog_ids
+
+
+def test_generic_response_format_parameter_does_not_imply_json_schema_support(monkeypatch):
+    raw_map = dict(_LITELLM_MAP)
+    raw_map["generic-format-model"] = {
+        "litellm_provider": "openai",
+        "mode": "chat",
+        "input_cost_per_token": 0.000001,
+        "output_cost_per_token": 0.000002,
+        "max_input_tokens": 128000,
+        "supported_openai_params": ["response_format"],
+    }
+    _patch_sources(monkeypatch, raw_map=raw_map, openrouter={})
+
+    _refresh(ModelCatalogService())
+
+    spec = get_model_spec("openai/generic-format-model")
+    assert spec is not None
+    assert spec.supports_json_schema_response_format is False
+
+
+def test_litellm_tool_capability_requires_explicit_function_calling_support(monkeypatch):
+    raw_map = dict(_LITELLM_MAP)
+    raw_map["gpt-no-tools"] = {
+        "litellm_provider": "openai",
+        "mode": "chat",
+        "input_cost_per_token": 0.000009,
+        "output_cost_per_token": 0.00003,
+        "max_input_tokens": 128000,
+        "supports_function_calling": False,
+        "supported_openai_params": ["tools"],
+    }
+    raw_map["gpt-unverified-tools"] = {
+        "litellm_provider": "openai",
+        "mode": "chat",
+        "input_cost_per_token": 0.000009,
+        "output_cost_per_token": 0.00003,
+        "max_input_tokens": 128000,
+        "supported_openai_params": ["tools"],
+    }
+    _patch_sources(monkeypatch, raw_map=raw_map, openrouter={})
+
+    _refresh(ModelCatalogService())
+
+    for model_id in ("openai/gpt-no-tools", "openai/gpt-unverified-tools"):
+        spec = get_model_spec(model_id)
+        assert spec is not None
+        assert spec.supports_tools is False
+
+
+def test_malformed_litellm_discovered_model_id_is_rejected_without_failing_refresh(monkeypatch):
+    raw_map = dict(_LITELLM_MAP)
+    raw_map["bad model"] = {
+        "litellm_provider": "openai",
+        "mode": "chat",
+    }
+    _patch_sources(monkeypatch, raw_map=raw_map, openrouter={})
+
+    snapshot = _refresh(ModelCatalogService())
+
+    assert get_active_catalog_snapshot_id() == snapshot.snapshot_id
+    assert "openai/bad model" not in get_catalog_model_ids()
+    rejection = next(finding for finding in snapshot.rejected if finding["model"] == "openai/bad model")
+    assert rejection["kind"] == "invalid_model_id"
+    assert rejection["source"] == "litellm"
+
+
+def test_malformed_openrouter_discovered_model_id_is_rejected_without_failing_refresh(monkeypatch):
+    openrouter = dict(_OPENROUTER_MODELS)
+    openrouter["bad model"] = {}
+    _patch_sources(monkeypatch, openrouter=openrouter)
+
+    snapshot = _refresh(ModelCatalogService())
+
+    assert get_active_catalog_snapshot_id() == snapshot.snapshot_id
+    assert "openrouter/bad model" not in get_catalog_model_ids()
+    rejection = next(finding for finding in snapshot.rejected if finding["model"] == "openrouter/bad model")
+    assert rejection["kind"] == "invalid_model_id"
+    assert rejection["source"] == "openrouter"
 
 
 def test_openrouter_optional_source_absent_keeps_code_registry(monkeypatch):
@@ -628,17 +884,23 @@ def test_overlay_keeps_code_owned_fields(monkeypatch):
     effective = get_model_spec("openai/gpt-5.4-mini")
     assert effective.name == code_spec.name
     assert effective.supports_vision == code_spec.supports_vision
+    assert effective.supports_tools == code_spec.supports_tools
     assert effective.supported_reasoning_efforts == code_spec.supported_reasoning_efforts
     assert effective.default_temperature == code_spec.default_temperature
 
 
 def test_allowlist_unaffected_by_overlay(monkeypatch):
     ids_before = get_supported_model_ids()
-    schema_before = SupportedModelId.__metadata__[1].json_schema_extra["enum"]
+    schema_extra = SupportedModelId.__metadata__[1].json_schema_extra
+    assert callable(schema_extra)
+    schema_before: dict[str, object] = {}
+    schema_extra(schema_before)
     _patch_sources(monkeypatch)
     _refresh(ModelCatalogService())
     assert get_supported_model_ids() == ids_before
-    assert SupportedModelId.__metadata__[1].json_schema_extra["enum"] == schema_before
+    schema_after: dict[str, object] = {}
+    schema_extra(schema_after)
+    assert schema_after == schema_before
     assert is_supported_model("openai/gpt-5.5")
     assert not is_supported_model("openai/not-a-model")
 
@@ -656,7 +918,205 @@ def test_clear_spec_overrides_restores_code_values(monkeypatch):
     service.clear()
     assert get_model_spec("openai/gpt-5.5").context_window == code_context_window
     assert get_active_catalog_snapshot_id() is None
+    assert get_agentflow_model_catalog_ids() == []
     assert service.status()["snapshot_active"] is False
+
+
+def test_refresh_persists_snapshot_and_startup_load_restores_it(monkeypatch):
+    _patch_sources(monkeypatch, openrouter=_OPENROUTER_MODELS)
+    path = Path(config_settings.MODEL_CATALOG_SNAPSHOT_PATH)
+    service = ModelCatalogService()
+
+    snapshot = _refresh(service)
+
+    assert path.exists()
+    assert snapshot.discovered
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert payload["schema_version"] == 3
+    assert "available_model_ids" in payload["snapshot"]
+    assert "discovered_provenance" not in payload["snapshot"]
+    assert "thinking_mechanism" not in payload["snapshot"]["discovered"]["openrouter/not-curated/model"]
+    assert service.status()["persisted_snapshot_path"] == str(path)
+    clear_spec_overrides()
+
+    restored = ModelCatalogService()
+
+    assert restored.load_persisted_snapshot() is True
+    assert get_active_catalog_snapshot_id() == snapshot.snapshot_id
+    assert "openrouter/not-curated/model" in get_catalog_model_ids()
+    assert get_agentflow_model_catalog_ids() == []
+    assert get_model_spec("openrouter/not-curated/model").context_window == 12345
+    assert get_model_spec("openrouter/not-curated/model").supports_tools is True
+    status = restored.status()
+    assert status["persisted_snapshot_loaded"] is True
+    assert status["persisted_snapshot_last_error"] is None
+    restored.clear()
+    assert restored.status()["persisted_snapshot_loaded"] is False
+
+
+def test_corrupt_persisted_snapshot_is_rejected_without_overlay():
+    path = Path(config_settings.MODEL_CATALOG_SNAPSHOT_PATH)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{not-json", encoding="utf-8")
+    service = ModelCatalogService()
+
+    assert service.load_persisted_snapshot() is False
+
+    status = service.status()
+    assert get_active_catalog_snapshot_id() is None
+    assert status["snapshot_active"] is False
+    assert status["persisted_snapshot_loaded"] is False
+    assert status["persisted_snapshot_path"] == str(path)
+    assert status["persisted_snapshot_last_error"]
+
+
+def test_oversized_persisted_snapshot_is_rejected_without_reading(monkeypatch):
+    path = Path(config_settings.MODEL_CATALOG_SNAPSHOT_PATH)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(model_catalog, "_PERSISTED_SNAPSHOT_MAX_BYTES", 8)
+    path.write_text("x" * 9, encoding="utf-8")
+    service = ModelCatalogService()
+
+    assert service.load_persisted_snapshot() is False
+
+    status = service.status()
+    assert status["snapshot_active"] is False
+    assert "too large" in status["persisted_snapshot_last_error"]
+
+
+def test_malformed_persisted_snapshot_entries_are_rejected(monkeypatch):
+    _patch_sources(monkeypatch)
+    path = Path(config_settings.MODEL_CATALOG_SNAPSHOT_PATH)
+    _refresh(ModelCatalogService())
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["snapshot"]["facts"]["openai/not-a-code-model"] = payload["snapshot"]["facts"]["openai/gpt-5.5"]
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    clear_spec_overrides()
+    service = ModelCatalogService()
+
+    assert service.load_persisted_snapshot() is False
+
+    status = service.status()
+    assert status["snapshot_active"] is False
+    assert "unknown code-owned model ids" in status["persisted_snapshot_last_error"]
+
+
+def test_malformed_persisted_provenance_values_are_rejected(monkeypatch):
+    _patch_sources(monkeypatch)
+    path = Path(config_settings.MODEL_CATALOG_SNAPSHOT_PATH)
+    _refresh(ModelCatalogService())
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["snapshot"]["provenance"]["openai/gpt-5.5"] = " litellm "
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    clear_spec_overrides()
+    service = ModelCatalogService()
+
+    assert service.load_persisted_snapshot() is False
+
+    status = service.status()
+    assert status["snapshot_active"] is False
+    assert "non-empty exact strings" in status["persisted_snapshot_last_error"]
+
+
+def test_malformed_persisted_rate_values_are_rejected(monkeypatch):
+    _patch_sources(monkeypatch)
+    path = Path(config_settings.MODEL_CATALOG_SNAPSHOT_PATH)
+    _refresh(ModelCatalogService())
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["snapshot"]["facts"]["openai/gpt-5.5"]["cost_per_1k_tokens"]["input"] = float("inf")
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    clear_spec_overrides()
+    service = ModelCatalogService()
+
+    assert service.load_persisted_snapshot() is False
+
+    status = service.status()
+    assert status["snapshot_active"] is False
+    assert "invalid base rates" in status["persisted_snapshot_last_error"]
+
+
+def test_malformed_persisted_findings_are_rejected(monkeypatch):
+    _patch_sources(monkeypatch)
+    path = Path(config_settings.MODEL_CATALOG_SNAPSHOT_PATH)
+    _refresh(ModelCatalogService())
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["snapshot"]["warnings"] = [{"model": " openai/gpt-5.5 ", "field": "cost", "kind": "warning"}]
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    clear_spec_overrides()
+    service = ModelCatalogService()
+
+    assert service.load_persisted_snapshot() is False
+
+    status = service.status()
+    assert status["snapshot_active"] is False
+    assert "invalid finding 'model'" in status["persisted_snapshot_last_error"]
+
+
+def test_malformed_persisted_discovered_spec_is_rejected(monkeypatch):
+    _patch_sources(monkeypatch, openrouter=_OPENROUTER_MODELS)
+    path = Path(config_settings.MODEL_CATALOG_SNAPSHOT_PATH)
+    _refresh(ModelCatalogService())
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["snapshot"]["discovered"]["openrouter/not-curated/model"]["context_window"] = "12345"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    clear_spec_overrides()
+    service = ModelCatalogService()
+
+    assert service.load_persisted_snapshot() is False
+
+    status = service.status()
+    assert status["snapshot_active"] is False
+    assert "invalid context window" in status["persisted_snapshot_last_error"]
+
+
+def test_malformed_persisted_discovered_provider_is_rejected(monkeypatch):
+    _patch_sources(monkeypatch, openrouter=_OPENROUTER_MODELS)
+    path = Path(config_settings.MODEL_CATALOG_SNAPSHOT_PATH)
+    _refresh(ModelCatalogService())
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["snapshot"]["discovered"]["openrouter/not-curated/model"]["provider"] = " openrouter "
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    clear_spec_overrides()
+    service = ModelCatalogService()
+
+    assert service.load_persisted_snapshot() is False
+
+    status = service.status()
+    assert status["snapshot_active"] is False
+    assert "invalid provider" in status["persisted_snapshot_last_error"]
+
+
+def test_persisted_discovered_spec_requires_exact_tool_capability(monkeypatch):
+    _patch_sources(monkeypatch, openrouter=_OPENROUTER_MODELS)
+    path = Path(config_settings.MODEL_CATALOG_SNAPSHOT_PATH)
+    _refresh(ModelCatalogService())
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    del payload["snapshot"]["discovered"]["openrouter/not-curated/model"]["supports_tools"]
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    clear_spec_overrides()
+    service = ModelCatalogService()
+
+    assert service.load_persisted_snapshot() is False
+    assert "missing supports_tools" in service.status()["persisted_snapshot_last_error"]
+
+
+def test_apply_failure_does_not_replace_active_snapshot(monkeypatch):
+    _patch_sources(monkeypatch, ref="firstref00001")
+    service = ModelCatalogService()
+    first = _refresh(service)
+    _patch_sources(monkeypatch, ref="secondref0002")
+
+    def fail_apply(snapshot):
+        raise ValueError("invalid discovered model")
+
+    monkeypatch.setattr(service, "_apply", fail_apply)
+
+    with pytest.raises(ModelCatalogRefreshError, match="registry validation"):
+        _refresh(service)
+
+    assert service.active_snapshot_id == first.snapshot_id
+    assert get_active_catalog_snapshot_id() == first.snapshot_id
+    assert get_agentflow_model_catalog_ids() == []
 
 
 def test_rollback_swaps_active_and_previous(monkeypatch):
@@ -670,6 +1130,7 @@ def test_rollback_swaps_active_and_previous(monkeypatch):
     assert service.rollback() is True
     assert get_active_catalog_snapshot_id() == "litellm:firstref00001"
     assert get_model_spec("openai/gpt-5.5").context_window == 1050000
+    assert get_agentflow_model_catalog_ids() == []
 
     # Rollback is a swap, so a second call returns to the newer snapshot.
     assert service.rollback() is True

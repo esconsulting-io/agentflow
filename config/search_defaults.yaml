@@ -6,56 +6,56 @@ search_quality_presets:
   strict:
     similarity_threshold: 0.8
     top_k_expansion_factor: 1
-    enable_reranking: true
-    context_window: 0
     description: "High precision, low recall - strict matching"
     
   balanced:
     similarity_threshold: 0.5  
     top_k_expansion_factor: 2
-    enable_reranking: true
-    context_window: 1
     description: "Good balance of precision and recall"
     
   permissive:
     similarity_threshold: 0.2  # Lowered based on FRAMES evaluation success
     top_k_expansion_factor: 2
-    enable_reranking: true  
-    context_window: 2
     description: "High recall, lower precision - research mode"
     
   fast:
     similarity_threshold: 0.5
     top_k_expansion_factor: 1
-    enable_reranking: false
-    context_window: 0
     description: "Optimized for speed"
 
-# Result fusion constants
+# Result fusion constants. Semantic/keyword balance is controlled solely by
+# the per-request ``alpha`` (0=keyword, 1=semantic; default 0.5).
 fusion_algorithms:
   reciprocal_rank_fusion:
     k_parameter: 60
-    semantic_weight: 1.0
-    keyword_weight: 1.0
-    
-  weighted_fusion:
-    semantic_weight: 0.7
-    keyword_weight: 0.3
 
 # Score calculation constants
 scoring:
-  bm25_normalization_factor: 10.0
-  bm25_max_normalized_score: 1.0
   distance_to_similarity_base: 1.0
   distance_to_similarity_offset: 1.0
   context_score_decay: 0.8
 
 # Performance constants
 performance:
-  default_search_timeout: 30.0
-  default_embedding_timeout: 10.0
+  # Search timeout ladder — every inner budget is strictly below its parent so
+  # a slow stage fails at its own layer with a specific error instead of
+  # surfacing as the parent's generic timeout:
+  #
+  #   query_processing_llm_timeout (8s)   per HyDE / multi-query LLM call
+  #   per_query_search_timeout    (15s)   per query-variant vector-DB search
+  #   default_reranking_timeout   (15s)   rerank pass over fused candidates
+  #     < default_search_timeout  (25s)   one KnowledgeBase.search call
+  #     < kb_search_timeout       (28s)   per-KB budget (init + search) in the
+  #                                       multi-KB fan-out
+  #     < retrieval_tool_timeout  (32s)   the retrieval tool's outer bound
+  #                                       (x1.5 for large batches), consumed by
+  #                                       framework/knowledge/internals/timeout_utils.py
+  query_processing_llm_timeout: 8.0
+  per_query_search_timeout: 15.0
   default_reranking_timeout: 15.0
-  kb_search_timeout: 120  # Timeout for individual KB search in multi-KB operations
+  default_search_timeout: 25.0
+  kb_search_timeout: 28
+  retrieval_tool_timeout: 32.0
   max_concurrent_searches: 5
   max_concurrent_embeddings: 10
   default_batch_size: 50
@@ -67,9 +67,13 @@ tokenization:
   default_case_conversion: true
 
 # Global search defaults (applied if not specified)
-# Updated based on RAG evaluation results (September 2025)
+# Calibrated against authenticated Agent Chat retrieval cases (July 2026).
 global_search_defaults:
-  similarity_threshold: 0.3  # Lowered from 0.5 based on FRAMES evaluation success
+  # Undecayed cosine gate for semantic candidates. PostgreSQL FTS matches are
+  # admitted independently and do not use this threshold. 0.45 is the lowest
+  # observed cutoff that retained every labeled supporting chunk while
+  # removing the semantic-only no-match tail.
+  similarity_threshold: 0.45
   top_k: 10                  # Increased from 5 for better recall
   context_window: 0
   search_type: "hybrid"      # Changed from "semantic" for better performance

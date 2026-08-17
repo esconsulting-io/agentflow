@@ -64,8 +64,28 @@ def _raise_provider_error(status: int, *, tool_name: str, location: str, raw: st
     )
 
 
+def _raise_provider_payload_error(exc: Exception, *, tool_name: str, location: str) -> NoReturn:
+    if isinstance(exc, KeyError):
+        detail = "missing field"
+    elif isinstance(exc, IndexError):
+        detail = "missing list item"
+    else:
+        detail = "unexpected field shape"
+    raise ToolError(
+        f"Weather API returned an incomplete response for '{location}' ({detail}).",
+        tool_name=tool_name,
+        error_type="PROVIDER_ERROR",
+        is_retryable=True,
+    ) from exc
+
+
+def _validate_wind_payload(value: Any, *, tool_name: str, location: str) -> dict:
+    if not isinstance(value, dict):
+        _raise_provider_payload_error(TypeError("wind must be an object"), tool_name=tool_name, location=location)
+    return value
+
+
 @tool(
-    agent=["MainAgent"],
     label="Get Current Weather",
     icon="cloud",
     icon_color="blue",
@@ -124,32 +144,35 @@ async def get_current_weather(
 
         data = response.json()
 
-        return {
-            "location": f"{data['name']}, {data['sys']['country']}",
-            "current_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "temperature": {
-                "current": data["main"]["temp"],
-                "feels_like": data["main"]["feels_like"],
-                "min": data["main"]["temp_min"],
-                "max": data["main"]["temp_max"],
-                "units": ("°C" if units == "metric" else "°F" if units == "imperial" else "K"),
-            },
-            "conditions": {
-                "main": data["weather"][0]["main"],
-                "description": data["weather"][0]["description"],
-            },
-            "humidity": f"{data['main']['humidity']}%",
-            "pressure": f"{data['main']['pressure']} hPa",
-            "visibility": f"{data.get('visibility', 'N/A')} meters",
-            "wind": {
-                "speed": data["wind"].get("speed", 0),
-                "direction": data["wind"].get("deg", 0),
-            },
-        }
+        try:
+            wind = _validate_wind_payload(data["wind"], tool_name="get_current_weather", location=location)
+            return {
+                "location": f"{data['name']}, {data['sys']['country']}",
+                "current_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "temperature": {
+                    "current": data["main"]["temp"],
+                    "feels_like": data["main"]["feels_like"],
+                    "min": data["main"]["temp_min"],
+                    "max": data["main"]["temp_max"],
+                    "units": ("°C" if units == "metric" else "°F" if units == "imperial" else "K"),
+                },
+                "conditions": {
+                    "main": data["weather"][0]["main"],
+                    "description": data["weather"][0]["description"],
+                },
+                "humidity": f"{data['main']['humidity']}%",
+                "pressure": f"{data['main']['pressure']} hPa",
+                "visibility": f"{data.get('visibility', 'N/A')} meters",
+                "wind": {
+                    "speed": wind.get("speed", 0),
+                    "direction": wind.get("deg", 0),
+                },
+            }
+        except (KeyError, TypeError, IndexError) as exc:
+            _raise_provider_payload_error(exc, tool_name="get_current_weather", location=location)
 
 
 @tool(
-    agent=["MainAgent"],
     label="Get Weather Forecast",
     icon="cloud",
     tags=["weather", "forecast", "future", "temperature"],
@@ -165,7 +188,7 @@ async def get_current_weather(
 )
 async def get_weather_forecast(
     location: WeatherLocation,
-    units: Literal["metric", "imperial", "kelvin"] = "metric",
+    units: Literal["metric", "imperial", "kelvin"] = "imperial",
 ) -> dict:
     """
     Get 5-day weather forecast with 3-hour intervals for a location using OpenWeatherMap API.
@@ -213,63 +236,67 @@ async def get_weather_forecast(
 
         units_symbol = "°C" if units == "metric" else "°F" if units == "imperial" else "K"
 
-        for item in data["list"]:
-            dt = datetime.fromtimestamp(item["dt"])
-            date_key = dt.strftime("%Y-%m-%d")
+        try:
+            for item in data["list"]:
+                dt = datetime.fromtimestamp(item["dt"])
+                date_key = dt.strftime("%Y-%m-%d")
+                wind = _validate_wind_payload(item["wind"], tool_name="get_weather_forecast", location=location)
 
-            forecast_item = {
-                "datetime": dt.strftime("%Y-%m-%d %H:%M:%S"),
-                "temperature": {
-                    "temp": item["main"]["temp"],
-                    "feels_like": item["main"]["feels_like"],
-                    "temp_min": item["main"]["temp_min"],
-                    "temp_max": item["main"]["temp_max"],
-                    "units": units_symbol,
-                },
-                "conditions": {
-                    "main": item["weather"][0]["main"],
-                    "description": item["weather"][0]["description"],
-                },
-                "humidity": f"{item['main']['humidity']}%",
-                "precipitation_probability": f"{item.get('pop', 0) * 100:.0f}%",
-                "wind": {
-                    "speed": item["wind"].get("speed", 0),
-                    "direction": item["wind"].get("deg", 0),
-                },
-            }
-
-            forecasts.append(forecast_item)
-
-            # Build daily summary
-            if date_key not in daily_summaries:
-                daily_summaries[date_key] = {
-                    "date": date_key,
-                    "temp_min": item["main"]["temp_min"],
-                    "temp_max": item["main"]["temp_max"],
-                    "conditions": [],
-                    "avg_humidity": 0,
-                    "max_precipitation": 0,
-                    "count": 0,
+                forecast_item = {
+                    "datetime": dt.strftime("%Y-%m-%d %H:%M:%S"),
+                    "temperature": {
+                        "temp": item["main"]["temp"],
+                        "feels_like": item["main"]["feels_like"],
+                        "temp_min": item["main"]["temp_min"],
+                        "temp_max": item["main"]["temp_max"],
+                        "units": units_symbol,
+                    },
+                    "conditions": {
+                        "main": item["weather"][0]["main"],
+                        "description": item["weather"][0]["description"],
+                    },
+                    "humidity": f"{item['main']['humidity']}%",
+                    "precipitation_probability": f"{item.get('pop', 0) * 100:.0f}%",
+                    "wind": {
+                        "speed": wind.get("speed", 0),
+                        "direction": wind.get("deg", 0),
+                    },
                 }
 
-            daily = daily_summaries[date_key]
-            daily["temp_min"] = min(daily["temp_min"], item["main"]["temp_min"])
-            daily["temp_max"] = max(daily["temp_max"], item["main"]["temp_max"])
-            daily["conditions"].append(item["weather"][0]["main"])
-            daily["avg_humidity"] += item["main"]["humidity"]
-            daily["max_precipitation"] = max(daily["max_precipitation"], item.get("pop", 0) * 100)
-            daily["count"] += 1
+                forecasts.append(forecast_item)
 
-        # Finalize daily summaries
-        for daily in daily_summaries.values():
-            daily["avg_humidity"] = round(daily["avg_humidity"] / daily["count"])
-            daily["most_common_condition"] = max(set(daily["conditions"]), key=daily["conditions"].count)
-            del daily["conditions"], daily["count"]
+                # Build daily summary
+                if date_key not in daily_summaries:
+                    daily_summaries[date_key] = {
+                        "date": date_key,
+                        "temp_min": item["main"]["temp_min"],
+                        "temp_max": item["main"]["temp_max"],
+                        "conditions": [],
+                        "avg_humidity": 0,
+                        "max_precipitation": 0,
+                        "count": 0,
+                    }
 
-        return {
-            "location": f"{data['city']['name']}, {data['city']['country']}",
-            "forecast_period": "5 days, 3-hour intervals",
-            "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "daily_summaries": list(daily_summaries.values()),
-            "detailed_forecast": forecasts[:20],  # Limit to first 20 entries (2.5 days) for readability
-        }
+                daily = daily_summaries[date_key]
+                daily["temp_min"] = min(daily["temp_min"], item["main"]["temp_min"])
+                daily["temp_max"] = max(daily["temp_max"], item["main"]["temp_max"])
+                daily["conditions"].append(item["weather"][0]["main"])
+                daily["avg_humidity"] += item["main"]["humidity"]
+                daily["max_precipitation"] = max(daily["max_precipitation"], item.get("pop", 0) * 100)
+                daily["count"] += 1
+
+            # Finalize daily summaries
+            for daily in daily_summaries.values():
+                daily["avg_humidity"] = round(daily["avg_humidity"] / daily["count"])
+                daily["most_common_condition"] = max(set(daily["conditions"]), key=daily["conditions"].count)
+                del daily["conditions"], daily["count"]
+
+            return {
+                "location": f"{data['city']['name']}, {data['city']['country']}",
+                "forecast_period": "5 days, 3-hour intervals",
+                "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "daily_summaries": list(daily_summaries.values()),
+                "detailed_forecast": forecasts[:20],  # Limit to first 20 entries (2.5 days) for readability
+            }
+        except (KeyError, TypeError, IndexError) as exc:
+            _raise_provider_payload_error(exc, tool_name="get_weather_forecast", location=location)

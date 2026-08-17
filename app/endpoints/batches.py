@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from app.endpoints.batch_helpers import MAX_RESULTS_LIMIT, submit_async_operation
 from app.endpoints.files import submit_uploaded_batch_file
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.batch.job_store import (
     ASYNC_JOB_TERMINAL_STATUSES,
     count_results,
@@ -39,9 +39,12 @@ from framework.batch.models import (
 )
 from framework.batch.provider_batches import ProviderBatchError, cancel_provider_batch
 from framework.cancellation import cancel_call
+from framework.database.connection import set_current_tenant
+from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.knowledge.refresh import KB_REFRESH_OPERATION, reconcile_refresh_finalization
 from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
-from framework.utils.sse import create_sse_response, release_sse_slot, sse_slot_or_503, try_acquire_sse_slot
+from framework.utils.sse import acquire_sse_slot_or_503, create_sse_response, try_acquire_sse_slot
 
 router = APIRouter(
     prefix="/batches",
@@ -104,9 +107,9 @@ class BackgroundSubAgentTaskListResponse(BaseModel):
     next_offset: int | None = None
 
 
-def _require_batch_owner(job: dict, current_user: Auth0User) -> None:
+def _require_batch_owner(job: dict, current_user: AuthenticatedPrincipal) -> None:
     """Require matching owner and reject cross-tenant rows when tenant metadata is present."""
-    if job.get("created_by_user_id") != current_user.auth0_user_id:
+    if job.get("created_by_user_id") != current_user.user_id:
         raise HTTPException(status_code=404, detail="Job not found")
     metadata = parse_metadata_dict(job.get("metadata"))
     tenant_id = metadata.get("tenant_id") if metadata else None
@@ -122,7 +125,6 @@ def _public_metadata(metadata: object) -> dict[str, object] | None:
         return None
 
     public = dict(metadata_dict)
-    public.pop("processing_lease_at", None)
     public.pop("webhook_secret", None)
     config = public.get("config")
     if isinstance(config, dict):
@@ -166,17 +168,16 @@ def _parse_datetime(value: Any) -> datetime | None:
     if not isinstance(value, str) or not value:
         return None
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(value)
     except ValueError:
         return None
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
 
 
-def _heartbeat_age_seconds(job: dict[str, Any], metadata: dict[str, Any]) -> tuple[str | None, int | None]:
-    lease_at = metadata.get("processing_lease_at")
-    parsed = (
-        _parse_datetime(lease_at) or _parse_datetime(job.get("started_at")) or _parse_datetime(job.get("created_at"))
-    )
+def _heartbeat_age_seconds(job: dict[str, Any]) -> tuple[str | None, int | None]:
+    parsed = _parse_datetime(job.get("heartbeat_at")) if job.get("status") == "processing" else None
+    if job.get("status") != "processing":
+        parsed = _parse_datetime(job.get("started_at")) or _parse_datetime(job.get("created_at"))
     if parsed is None:
         return None, None
     age = (datetime.now(timezone.utc) - parsed.astimezone(timezone.utc)).total_seconds()
@@ -226,36 +227,30 @@ async def _active_background_markers_by_job_id(
     if not conversation_ids:
         return {}
 
-    marker_results = await asyncio.gather(
-        *(
-            ConversationService.list_markers(
-                conversation_id,
-                user_id=user_id,
-                state="active",
-                limit=200,
-            )
-            for conversation_id in sorted(conversation_ids)
-        ),
-        return_exceptions=True,
-    )
+    try:
+        markers = await ConversationService.list_markers_for_conversations(
+            sorted(conversation_ids),
+            user_id=user_id,
+            state="active",
+            limit_per_conversation=200,
+        )
+    except Exception as exc:  # noqa: BLE001 - marker decoration must not make task listing unavailable.
+        logger.warning(f"Failed to load background sub-agent task markers: {exc}")
+        return {}
     priority = {"needs_approval": 0, "needs_reply": 1}
     markers_by_job_id: dict[str, Any] = {}
-    for result in marker_results:
-        if isinstance(result, BaseException):
-            logger.warning(f"Failed to load background sub-agent task markers: {result}")
+    for marker in markers:
+        kind = getattr(marker, "kind", None)
+        if kind not in priority:
             continue
-        for marker in result:
-            kind = getattr(marker, "kind", None)
-            if kind not in priority:
-                continue
-            value = getattr(marker, "value", None)
-            marker_value = value if isinstance(value, dict) else {}
-            job_id = _config_string(marker_value, "job_id")
-            if not job_id:
-                continue
-            existing = markers_by_job_id.get(job_id)
-            if existing is None or priority[kind] < priority.get(getattr(existing, "kind", ""), 99):
-                markers_by_job_id[job_id] = marker
+        value = getattr(marker, "value", None)
+        marker_value = value if isinstance(value, dict) else {}
+        job_id = _config_string(marker_value, "job_id")
+        if not job_id:
+            continue
+        existing = markers_by_job_id.get(job_id)
+        if existing is None or priority[kind] < priority.get(getattr(existing, "kind", ""), 99):
+            markers_by_job_id[job_id] = marker
     return markers_by_job_id
 
 
@@ -267,7 +262,7 @@ def _to_sub_agent_task_projection(
     metadata = parse_metadata_dict(job.get("metadata")) or {}
     config = metadata.get("config") if isinstance(metadata.get("config"), dict) else {}
     raw_status = str(job.get("status") or "unknown")
-    last_activity_at, heartbeat_age = _heartbeat_age_seconds(job, metadata)
+    last_activity_at, heartbeat_age = _heartbeat_age_seconds(job)
     stale = bool(
         raw_status == "processing"
         and heartbeat_age is not None
@@ -322,7 +317,7 @@ def _records_to_csv(results: list[dict[str, object]]) -> str:
 async def create_batch(
     request: CompletionRequest,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> OperationJobResponse:
     """Submit a batch job for processing."""
     return await submit_async_operation(request, current_user, idempotency_key=idempotency_key)
@@ -349,7 +344,7 @@ async def upload_batch_file(
     max_concurrent: int | None = Form(default=None),
     webhook_url: str | None = Form(default=None),
     webhook_secret: str | None = Form(default=None),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> OperationJobResponse:
     """Upload a multipart file for batch processing.
 
@@ -386,7 +381,7 @@ async def list_batches(
     operation: str | None = None,
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=100, ge=1, le=MAX_RESULTS_LIMIT),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> JobListResponse:
     """List batch jobs owned by the authenticated user."""
     # `CompletionRequest.normalize_operation` rewrites `"classify"` → `"label"`
@@ -395,7 +390,7 @@ async def list_batches(
     # would query `metadata->>'operation' = 'classify'` and match nothing.
     normalized_operation = "label" if operation == "classify" else operation
     jobs, total = await list_jobs(
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
         tenant_id=current_user.tenant_name,
         status=status,
         operation=normalized_operation,
@@ -430,20 +425,20 @@ async def list_background_sub_agent_tasks(
     ),
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=100, ge=1, le=MAX_RESULTS_LIMIT),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> BackgroundSubAgentTaskListResponse:
     """List durable background sub-agent tasks as first-class task projections."""
     if conversation_id is not None and conversation_id != conversation_id.strip():
         raise HTTPException(status_code=400, detail="conversation_id cannot include leading or trailing whitespace")
     jobs, total = await list_jobs(
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
         tenant_id=current_user.tenant_name,
         operation="sub_agent_async",
         conversation_id=conversation_id,
         offset=offset,
         limit=limit,
     )
-    markers_by_job_id = await _active_background_markers_by_job_id(jobs, user_id=current_user.auth0_user_id)
+    markers_by_job_id = await _active_background_markers_by_job_id(jobs, user_id=current_user.user_id)
     cursor = offset + len(jobs)
     next_offset = cursor if cursor < total and len(jobs) > 0 else None
     return BackgroundSubAgentTaskListResponse(
@@ -459,7 +454,7 @@ async def list_background_sub_agent_tasks(
 @router.get("/{batch_id}", response_model=JobStatusResponse)
 async def get_batch_status(
     batch_id: str,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> JobStatusResponse:
     """Get batch job status."""
     job = await get_status(batch_id)
@@ -467,10 +462,33 @@ async def get_batch_status(
         raise HTTPException(status_code=404, detail="Job not found")
     _require_batch_owner(job, current_user)
 
+    metadata = parse_metadata_dict(job.get("metadata")) or {}
+    if metadata.get("operation") == KB_REFRESH_OPERATION:
+        config = metadata.get("config")
+        kb_id = config.get("kb_id") if isinstance(config, dict) else None
+        if isinstance(kb_id, str):
+            try:
+                set_current_tenant(current_user.tenant_name)
+                kb = await KnowledgeBase.load_from_database(kb_id)
+                if kb is not None and await reconcile_refresh_finalization(
+                    kb,
+                    job_id=batch_id,
+                    job_status=str(job.get("status") or ""),
+                ):
+                    refreshed_job = await get_status(batch_id)
+                    if refreshed_job is not None:
+                        job = refreshed_job
+            except Exception as exc:  # noqa: BLE001 - status polling must remain available during recovery.
+                logger.warning(
+                    "KB refresh batch reconciliation deferred",
+                    event="knowledge_base_refresh_batch_reconciliation_deferred",
+                    data={"job_id": batch_id, "error_type": type(exc).__name__},
+                )
+
     return _to_status_response(job)
 
 
-async def _batch_status_events(batch_id: str, *, current_user: Auth0User, poll_interval: float):
+async def _batch_status_events(batch_id: str, *, current_user: AuthenticatedPrincipal, poll_interval: float):
     last_signature: tuple[str, int, int, str | None, str | None] | None = None
     while True:
         job = await get_status(batch_id)
@@ -493,6 +511,29 @@ async def _batch_status_events(batch_id: str, *, current_user: Auth0User, poll_i
                 "message": "Job not found",
             }
             return
+
+        metadata = parse_metadata_dict(job.get("metadata")) or {}
+        if metadata.get("operation") == KB_REFRESH_OPERATION:
+            config = metadata.get("config")
+            kb_id = config.get("kb_id") if isinstance(config, dict) else None
+            if isinstance(kb_id, str):
+                try:
+                    set_current_tenant(current_user.tenant_name)
+                    kb = await KnowledgeBase.load_from_database(kb_id)
+                    if kb is not None and await reconcile_refresh_finalization(
+                        kb,
+                        job_id=batch_id,
+                        job_status=str(job.get("status") or ""),
+                    ):
+                        refreshed_job = await get_status(batch_id)
+                        if refreshed_job is not None:
+                            job = refreshed_job
+                except Exception as exc:  # noqa: BLE001 - stream remains available during recovery.
+                    logger.warning(
+                        "KB refresh batch reconciliation deferred",
+                        event="knowledge_base_refresh_batch_reconciliation_deferred",
+                        data={"job_id": batch_id, "error_type": type(exc).__name__},
+                    )
 
         signature = (
             str(job.get("status") or ""),
@@ -524,7 +565,7 @@ async def stream_batch_status(
         le=5.0,
         description="Seconds between durable job status checks",
     ),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Stream durable batch/background job status until it reaches a terminal state."""
     job = await get_status(batch_id)
@@ -532,19 +573,20 @@ async def stream_batch_status(
         raise HTTPException(status_code=404, detail="Job not found")
     _require_batch_owner(job, current_user)
 
-    async with sse_slot_or_503(
+    sse_lease = await acquire_sse_slot_or_503(
         tenant_id=current_user.tenant_name,
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
         acquire=try_acquire_sse_slot,
-        release=release_sse_slot,
-    ) as sse_lease:
-        response = create_sse_response(
+    )
+    try:
+        return create_sse_response(
             _batch_status_events(batch_id, current_user=current_user, poll_interval=poll_interval),
             cancel_on_disconnect=False,
-            release_sse_slot_on_close=True,
+            sse_lease=sse_lease,
         )
-        sse_lease.handed_off = True
-        return response
+    except BaseException:
+        sse_lease.release()
+        raise
 
 
 @router.get(
@@ -566,7 +608,7 @@ async def get_batch_output(
     format: Literal["json", "jsonl", "csv"] = Query("json"),
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=1000, ge=1, le=MAX_RESULTS_LIMIT),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> JobResultsResponse | Response:
     """Get batch job results."""
     job = await get_status(batch_id)
@@ -603,7 +645,7 @@ async def get_batch_output(
 @router.post("/{batch_id}/cancel")
 async def cancel_batch(
     batch_id: str,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> dict[str, object]:
     """Request cancellation for a queued, processing, or submitted batch job."""
     job = await get_status(batch_id)
@@ -640,14 +682,14 @@ async def cancel_batch(
             logger.error(
                 "Provider batch cancellation failed",
                 exc_info=True,
-                extra={"batch_id": batch_id, "user_id": current_user.auth0_user_id, "error": str(exc)},
+                extra={"batch_id": batch_id, "user_id": current_user.user_id, "error": str(exc)},
             )
             raise HTTPException(status_code=502, detail="Provider batch cancellation failed") from exc
 
     await cancel_call(
         f"batch_{batch_id}",
         tenant=current_user.tenant_name,
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
     )
 
     tool_call_id = None
@@ -659,7 +701,7 @@ async def cancel_batch(
         await cancel_call(
             tool_call_id,
             tenant=current_user.tenant_name,
-            user_id=current_user.auth0_user_id,
+            user_id=current_user.user_id,
         )
 
     cancelled = await mark_cancelled(batch_id, "Operation cancelled by user request")
@@ -673,7 +715,7 @@ async def cancel_batch(
 
     logger.info(
         "Batch cancellation requested",
-        extra={"batch_id": batch_id, "user_id": current_user.auth0_user_id},
+        extra={"batch_id": batch_id, "user_id": current_user.user_id},
     )
     return {
         "success": True,
@@ -686,7 +728,7 @@ async def cancel_batch(
 @router.post("/{batch_id}/retry-failed", response_model=OperationJobResponse)
 async def retry_failed_batch_items(
     batch_id: str,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> OperationJobResponse:
     """Create a new batch containing only failed items from a previous batch."""
     job = await get_status(batch_id)
@@ -722,7 +764,7 @@ async def retry_failed_batch_items(
 @router.delete("/{batch_id}", status_code=204)
 async def delete_batch(
     batch_id: str,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> Response:
     """Delete a completed batch job and its stored results."""
     job = await get_status(batch_id)

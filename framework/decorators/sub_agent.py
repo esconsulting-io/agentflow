@@ -17,7 +17,7 @@ from config.settings import DEFAULT_TOOL_LLM_CONFIG
 from framework.artifacts.defaults import normalize_progress_phrases
 from framework.decorators.exceptions import InvalidAgentDefinitionError
 from framework.decorators.tool import ApprovalConfigInput, _process_approval_config
-from framework.llm.model_registry import normalize_llm_config
+from framework.llm.model_registry import build_llm_config
 from framework.models.agent_models import AgentConfig
 from framework.personalization import DEFAULT_SUB_AGENT_VERBOSITY
 
@@ -31,21 +31,16 @@ def sub_agent(
     description: str | None = None,
     parents: str | list[str] | None = None,
     input_model: type[BaseModel] | None = None,
-    system_prompt: str | None = None,
-    role: str | None = None,
-    blocks: list[str] | None = None,
-    block_overrides: dict[str, dict[str, Any]] | None = None,
     llm_config: dict[str, Any] | None = None,
     icon: str | None = None,
     icon_type: str | None = None,
-    enable_planning: bool = False,
     voice: str | None = None,
     style: str | None = None,
     verbosity: str | None = DEFAULT_SUB_AGENT_VERBOSITY,
-    custom_instructions: str | None = None,
     additional_context_for_prompt: dict[str, Any] | None = None,
     enable_reflection: bool = False,
     max_reflection_attempts: int | None = None,
+    reflection_model: str | None = None,
     require_approval: ApprovalConfigInput = False,
     evictable: bool | None = None,
     progress_updates: tuple[Any, ...] | list[Any] = (),
@@ -71,9 +66,9 @@ def sub_agent(
         if not issubclass(cls, SubAgent):
             raise InvalidAgentDefinitionError(agent_name, f"Class '{cls.__name__}' must inherit from SubAgent")
 
-        from framework.content_layout import normalize_agents
+        from framework.content_layout import validate_agent_names
 
-        parent_names = normalize_agents(parents)
+        parent_names = validate_agent_names(parents, field_name="parents", allow_single=True)
 
         try:
             valid_input_model = input_model is None or issubclass(input_model, BaseModel)
@@ -84,30 +79,21 @@ def sub_agent(
 
         approval_config = _process_approval_config(require_approval, agent_name)
 
-        from framework.decorators._prompt_assembly import (
-            build_agent_config_kwargs,
-            build_system_prompt_from_decorator,
-        )
-
-        resolved_system_prompt = build_system_prompt_from_decorator(
-            agent_name=agent_name,
-            system_prompt=system_prompt,
-            role=role,
-            blocks=blocks,
-            block_overrides=block_overrides,
-        )
+        from framework.decorators._prompt_assembly import build_agent_config_kwargs
 
         config_kwargs = build_agent_config_kwargs(
             agent_name=agent_name,
             agent_description=agent_description,
-            resolved_system_prompt=resolved_system_prompt,
             icon=icon,
             icon_type=icon_type,
-            enable_planning=enable_planning,
+            label=label,
             enable_reflection=enable_reflection,
-            custom_instructions=custom_instructions,
+            reflection_model=reflection_model,
             additional_context_for_prompt=additional_context_for_prompt,
-            llm_config=normalize_llm_config(llm_config or {}, defaults=DEFAULT_TOOL_LLM_CONFIG),
+            llm_config=build_llm_config(
+                llm_config if llm_config is not None else {},
+                defaults=DEFAULT_TOOL_LLM_CONFIG,
+            ),
             max_reflection_attempts=max_reflection_attempts,
             voice=voice,
             style=style,
@@ -119,7 +105,6 @@ def sub_agent(
 
         if label is not None:
             cls._sub_agent_tool_label = label
-            cls._agent_label = label
 
         if approval_config is not None:
             cls._approval_config = approval_config

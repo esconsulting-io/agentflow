@@ -3,7 +3,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_full_context, set_knowledge_bases
+from framework.context.tool_context import clear_context, set_knowledge_bases
+from framework.exceptions import ToolError
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.internal import retrieval as retrieval_module
 
 pytestmark = pytest.mark.unit
@@ -18,22 +20,26 @@ def reset_tool_context():
 
 async def _fake_registered_kbs(**_kwargs):
     return [
-        SimpleNamespace(id="private-kb", name="Private", is_public=False, created_by_user_id="auth0|owner"),
-        SimpleNamespace(id="public-kb", name="Public", is_public=True, created_by_user_id="auth0|other"),
+        SimpleNamespace(
+            id="private-kb", name="Private", is_public=False, created_by_user_id=canonical_test_user_id("auth0|owner")
+        ),
+        SimpleNamespace(
+            id="public-kb", name="Public", is_public=True, created_by_user_id=canonical_test_user_id("auth0|other")
+        ),
     ]
 
 
 @pytest.mark.asyncio
 async def test_retrieval_kb_discovery_keeps_private_kbs_for_tenant_admin(monkeypatch):
     monkeypatch.setattr(retrieval_module, "list_registered_knowledge_bases", _fake_registered_kbs)
-    set_full_context(
+    set_full_context_fixture(
         bearer_token=None,
         tenant_id="syncly",
-        user_id="auth0|admin",
+        user_id=canonical_test_user_id("auth0|admin"),
         is_tenant_admin=True,
     )
 
-    kbs = await retrieval_module._get_available_kbs()
+    kbs = await retrieval_module._get_available_kbs(["private-kb", "public-kb"])
 
     assert [kb.id for kb in kbs] == ["private-kb", "public-kb"]
 
@@ -41,15 +47,31 @@ async def test_retrieval_kb_discovery_keeps_private_kbs_for_tenant_admin(monkeyp
 @pytest.mark.asyncio
 async def test_retrieval_kb_discovery_filters_private_kbs_for_non_owner(monkeypatch):
     monkeypatch.setattr(retrieval_module, "list_registered_knowledge_bases", _fake_registered_kbs)
-    set_full_context(
+    set_full_context_fixture(
         bearer_token=None,
         tenant_id="syncly",
-        user_id="auth0|reader",
+        user_id=canonical_test_user_id("auth0|reader"),
     )
 
-    kbs = await retrieval_module._get_available_kbs()
+    kbs = await retrieval_module._get_available_kbs(["private-kb", "public-kb"])
 
     assert [kb.id for kb in kbs] == ["public-kb"]
+
+
+@pytest.mark.asyncio
+async def test_kb_discovery_without_agent_scope_or_filter_refuses_tenant_wide_search(monkeypatch):
+    async def _unexpected_list_registered_kbs(**_kwargs):
+        raise AssertionError("Context-less callers must not list tenant KBs")
+
+    monkeypatch.setattr(retrieval_module, "list_registered_knowledge_bases", _unexpected_list_registered_kbs)
+    set_full_context_fixture(
+        bearer_token=None,
+        tenant_id="syncly",
+        user_id=canonical_test_user_id("auth0|reader"),
+    )
+
+    with pytest.raises(ToolError, match="agent execution context"):
+        await retrieval_module._get_available_kbs()
 
 
 @pytest.mark.asyncio
@@ -63,10 +85,10 @@ async def test_retrieval_kb_discovery_does_not_fallback_to_public_kbs_for_unassi
 
     monkeypatch.setattr(retrieval_module, "list_registered_knowledge_bases", _unexpected_list_registered_kbs)
     monkeypatch.setattr("framework.database.connection.get_database", AsyncMock(return_value=_Db()))
-    set_full_context(
+    set_full_context_fixture(
         bearer_token=None,
         tenant_id="syncly",
-        user_id="auth0|reader",
+        user_id=canonical_test_user_id("auth0|reader"),
         agent_id="agent-without-kbs",
     )
 
@@ -84,10 +106,10 @@ async def test_retrieval_empty_run_scope_disables_kbs(monkeypatch):
 
     monkeypatch.setattr(retrieval_module, "list_registered_knowledge_bases", _unexpected_list_registered_kbs)
     monkeypatch.setattr("framework.database.connection.get_database", AsyncMock(return_value=_Db()))
-    set_full_context(
+    set_full_context_fixture(
         bearer_token=None,
         tenant_id="syncly",
-        user_id="auth0|reader",
+        user_id=canonical_test_user_id("auth0|reader"),
         agent_id="agent-with-kbs",
     )
     set_knowledge_bases([])

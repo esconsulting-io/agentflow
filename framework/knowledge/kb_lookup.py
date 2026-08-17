@@ -11,7 +11,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from typing import AsyncIterator
 
 import sqlalchemy as sa
 
@@ -24,46 +27,111 @@ from framework.logging.enhanced_logger import get_logger
 logger = get_logger()
 
 
-async def _resolve_record(record: KnowledgeBaseModel) -> KnowledgeBase | None:
+@dataclass
+class _LoadGate:
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    users: int = 0
+
+
+_load_gates: dict[tuple[str, str], _LoadGate] = {}
+
+
+@asynccontextmanager
+async def _single_flight_kb_load(kb_id: str) -> AsyncIterator[None]:
+    """Serialize one KB's hydration without blocking other tenants or KBs."""
+    from framework.database.connection import get_current_tenant
+
+    key = (get_current_tenant() or "_default", kb_id)
+    gate = _load_gates.setdefault(key, _LoadGate())
+    gate.users += 1
+    try:
+        async with gate.lock:
+            yield
+    finally:
+        gate.users -= 1
+        if gate.users == 0 and _load_gates.get(key) is gate:
+            _load_gates.pop(key, None)
+
+
+def _runtime_is_ready(kb: KnowledgeBase, *, load_source: bool) -> bool:
+    if not kb._initialized:
+        return False
+    return not (load_source and kb.source_paths and not kb._source_loaded)
+
+
+async def _resolve_record(
+    record: KnowledgeBaseModel,
+    *,
+    include_unavailable: bool = False,
+    load_source: bool,
+) -> KnowledgeBase | None:
     """Return a live ``KnowledgeBase`` for ``record``, reusing the registry.
+
+    Availability is enforced by the callers' row queries (``available IS
+    TRUE`` unless ``include_unavailable``), so every record passed here is
+    already readable for the requested mode; disabling a KB bumps its
+    DB-managed ``updated_at``, which makes any cached instance stale and
+    forces the reload path below to evict or replace it.
 
     Cache hit only counts when the cached instance is not older than the
     row's ``updated_at`` (DB-managed ``onupdate``), so any KB config change
     — description, chunking, source, enrichment — invalidates the stale
-    instance and forces a one-time reload+re-register. ``register`` runs
-    ``initialize()`` once; subsequent turns reuse the warm instance and its
-    query-embedding cache.
+    instance and forces a one-time reload+re-register. Runtime-only callers
+    initialize the connection/search surface without loading sources; explicit
+    source-loading callers promote the cached instance when necessary.
+
+    Initialization failures propagate when the cached instance is not ready for
+    the requested mode. Returning that instance would let reads use a disconnected
+    runtime or let mutations proceed before their required source load completed.
     """
     kb_id = str(record.id)
     cached = kb_registry.get_by_id(kb_id)
-    if cached is not None and not _is_stale(cached, record):
+    if cached is not None and not _is_stale(cached, record) and _runtime_is_ready(cached, load_source=load_source):
         return cached
 
-    try:
-        kb = await KnowledgeBase.load_from_database(kb_id)
-    except Exception as e:  # noqa: BLE001 — keep serving the old instance on refresh failures
-        if cached is not None:
-            logger.warning(f"Failed to refresh stale KB {kb_id}; using cached instance: {e}")
+    async with _single_flight_kb_load(kb_id):
+        cached = kb_registry.get_by_id(kb_id)
+        if cached is not None and not _is_stale(cached, record):
+            if not _runtime_is_ready(cached, load_source=load_source):
+                await cached.initialize(load_source=load_source)
             return cached
-        raise
-    if kb is None:
-        if cached is not None:
-            logger.warning(f"Failed to refresh stale KB {kb_id}; load returned no record, using cached instance")
-            return cached
-        return None
 
-    if cached is not None:
         try:
-            await kb_registry.replace(cached, kb)
-        except Exception as e:  # noqa: BLE001 — preserve the still-serving cached instance if refresh init fails
-            logger.warning(f"Failed to initialize refreshed KB {kb_id}; using cached instance: {e}")
-            await _close_kb(kb)
-            return cached
-        await _close_kb(cached)
-        return kb
+            kb = await KnowledgeBase.load_from_database(
+                kb_id,
+                include_unavailable=include_unavailable,
+            )
+        except Exception as e:  # noqa: BLE001 — keep serving the old instance on refresh failures
+            if cached is not None and _runtime_is_ready(cached, load_source=load_source):
+                logger.warning(f"Failed to refresh stale KB {kb_id}; using cached instance: {e}")
+                return cached
+            raise
+        if kb is None:
+            if cached is not None:
+                logger.warning(f"KB {kb_id} is no longer available; evicting cached instance")
+                await _evict_cached(cached)
+            return None
 
-    await kb_registry.register(kb)
-    return kb
+        if cached is not None:
+            try:
+                if load_source:
+                    await kb_registry.replace(cached, kb)
+                else:
+                    await kb_registry.replace_runtime(cached, kb)
+            except Exception as e:  # noqa: BLE001 — preserve the still-serving cached instance if refresh init fails
+                await _close_kb(kb)
+                if _runtime_is_ready(cached, load_source=load_source):
+                    logger.warning(f"Failed to initialize refreshed KB {kb_id}; using cached instance: {e}")
+                    return cached
+                raise
+            await _close_kb(cached)
+            return kb
+
+        if load_source:
+            await kb_registry.register(kb)
+        else:
+            await kb_registry.register_runtime(kb)
+        return kb
 
 
 async def _close_kb(kb: KnowledgeBase) -> None:
@@ -71,6 +139,12 @@ async def _close_kb(kb: KnowledgeBase) -> None:
         await kb.close()
     except Exception as e:  # noqa: BLE001 — cleanup must not mask lookup fallback/replacement
         logger.warning(f"Failed to close KB {kb.id} ({kb.name}): {e}")
+
+
+async def _evict_cached(kb: KnowledgeBase) -> None:
+    removed = kb_registry.unregister_if_current(kb)
+    if removed is not None:
+        await _close_kb(removed)
 
 
 def _as_utc_aware(value: datetime | None) -> datetime | None:
@@ -95,57 +169,145 @@ def _is_stale(cached: KnowledgeBase, record: KnowledgeBaseModel) -> bool:
     return record_updated_at > cached_updated_at
 
 
-async def load_knowledge_base(kb_id: str) -> KnowledgeBase | None:
-    """Load a knowledge base by UUID or name."""
+async def load_knowledge_base(
+    kb_id: str,
+    *,
+    include_unavailable: bool = False,
+) -> KnowledgeBase | None:
+    """Load a knowledge base by UUID or name and initialize its configured sources."""
+    return await _load_knowledge_base(
+        kb_id,
+        include_unavailable=include_unavailable,
+        load_source=True,
+    )
+
+
+async def load_knowledge_base_for_runtime(
+    kb_id: str,
+    *,
+    include_unavailable: bool = False,
+) -> KnowledgeBase | None:
+    """Load a KB with only the connection and search runtime initialized."""
+    return await _load_knowledge_base(
+        kb_id,
+        include_unavailable=include_unavailable,
+        load_source=False,
+    )
+
+
+async def _load_knowledge_base(
+    kb_id: str,
+    *,
+    include_unavailable: bool,
+    load_source: bool,
+) -> KnowledgeBase | None:
     import uuid as _uuid
 
     try:
         _uuid.UUID(kb_id)
     except ValueError:
-        return await load_knowledge_base_by_name(kb_id)
+        return await _load_knowledge_base_by_name(
+            kb_id,
+            include_unavailable=include_unavailable,
+            load_source=load_source,
+        )
 
     from framework.database.connection import get_database
 
     db = await get_database()
     async with db.async_session_factory() as session:
-        result = await session.execute(
-            sa.select(KnowledgeBaseModel).where(
-                KnowledgeBaseModel.id == kb_id,
-                KnowledgeBaseModel.is_active.is_(True),
-            )
+        query = sa.select(KnowledgeBaseModel).where(
+            KnowledgeBaseModel.id == kb_id,
+            KnowledgeBaseModel.is_active.is_(True),
         )
+        if not include_unavailable:
+            query = query.where(KnowledgeBaseModel.available.is_(True))
+        result = await session.execute(query)
         record = result.scalar_one_or_none()
 
     if not record:
         return None
 
-    return await _resolve_record(record)
+    return await _resolve_record(
+        record,
+        include_unavailable=include_unavailable,
+        load_source=load_source,
+    )
 
 
-async def load_knowledge_base_by_name(name: str) -> KnowledgeBase | None:
-    """Load a knowledge base by name."""
+async def load_knowledge_base_without_initialization(kb_id: str) -> KnowledgeBase | None:
+    """Load persisted KB metadata without registering or initializing its source."""
+    import uuid as _uuid
+
+    try:
+        _uuid.UUID(kb_id)
+    except ValueError:
+        return await KnowledgeBase.load_from_database_by_name(
+            kb_id,
+            include_unavailable=True,
+        )
+    return await KnowledgeBase.load_from_database(
+        kb_id,
+        include_unavailable=True,
+    )
+
+
+async def load_provisional_knowledge_base_without_initialization(kb_id: str) -> KnowledgeBase | None:
+    """Load one unpublished KB for lifecycle recovery without source I/O."""
+    return await KnowledgeBase.load_from_database(
+        kb_id,
+        include_unavailable=True,
+        include_inactive=True,
+    )
+
+
+async def load_knowledge_base_by_name(
+    name: str,
+    *,
+    include_unavailable: bool = False,
+) -> KnowledgeBase | None:
+    """Load a knowledge base by name and initialize its configured sources."""
+    return await _load_knowledge_base_by_name(
+        name,
+        include_unavailable=include_unavailable,
+        load_source=True,
+    )
+
+
+async def _load_knowledge_base_by_name(
+    name: str,
+    *,
+    include_unavailable: bool,
+    load_source: bool,
+) -> KnowledgeBase | None:
     from framework.database.connection import get_database
 
     db = await get_database()
     async with db.async_session_factory() as session:
-        result = await session.execute(
-            sa.select(KnowledgeBaseModel).where(
-                KnowledgeBaseModel.name == name,
-                KnowledgeBaseModel.is_active.is_(True),
-            )
+        query = sa.select(KnowledgeBaseModel).where(
+            KnowledgeBaseModel.name == name,
+            KnowledgeBaseModel.is_active.is_(True),
         )
+        if not include_unavailable:
+            query = query.where(KnowledgeBaseModel.available.is_(True))
+        result = await session.execute(query)
         record = result.scalar_one_or_none()
 
     if not record:
         return None
 
-    return await _resolve_record(record)
+    return await _resolve_record(
+        record,
+        include_unavailable=include_unavailable,
+        load_source=load_source,
+    )
 
 
 async def list_knowledge_bases(
     *,
     limit: int = 100,
     kb_ids: list[str] | None = None,
+    include_unavailable: bool = False,
 ) -> list[KnowledgeBase]:
     """List knowledge bases from the database, optionally filtered by UUID or name."""
     import uuid as _uuid
@@ -155,6 +317,8 @@ async def list_knowledge_bases(
     db = await get_database()
     async with db.async_session_factory() as session:
         query = sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.is_active.is_(True))
+        if not include_unavailable:
+            query = query.where(KnowledgeBaseModel.available.is_(True))
         if kb_ids:
             uuid_ids = []
             for kid in kb_ids:
@@ -172,7 +336,11 @@ async def list_knowledge_bases(
 
     async def _resolve(record: KnowledgeBaseModel) -> KnowledgeBase | None:
         async with sem:
-            return await _resolve_record(record)
+            return await _resolve_record(
+                record,
+                include_unavailable=include_unavailable,
+                load_source=False,
+            )
 
     results = await asyncio.gather(
         *(_resolve(record) for record in kb_records),

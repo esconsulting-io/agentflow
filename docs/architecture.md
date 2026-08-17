@@ -21,9 +21,11 @@ HTTP POST /api/v1/agent/{id}/chat      (router in app/endpoints/execution.py)
 TracingMiddleware + SelectiveGZipMiddleware + CORS   (mounted in app/asgi.py)
   |
   v
-Depends(get_current_principal)         (app/middleware/auth0_middleware.py)
+Security(get_current_principal)        (app/middleware/auth0_middleware.py)
   |-- JWT verified via JWKS (user token OR client-credentials machine token)
   |-- User and machine principals resolved from verified JWT claims
+  |-- Service-delegated user exchange requires the route's signed scope
+  |     (unscoped routes reject delegated tokens by default)
   |-- _apply_tenant_context()
   |     -> validate_tenant_name()
   |     -> set_current_tenant()        (framework/database/connection.py)
@@ -76,8 +78,10 @@ check `context.cancellation_token`.
   health probes). `app/endpoints/*.py` parse inputs, check
   authZ, then delegate to framework services. `app/endpoints/shared.py`
   holds cross-endpoint helpers. `app/middleware/` owns ASGI/auth
-  middleware. `app/endpoints/principal_guards.py` scopes machine
-  principals to specific endpoints.
+  middleware. `app/endpoints/principal_guards.py` applies endpoint-specific
+  scopes to verified user and machine principals while preserving explicit
+  tenant-admin fallback; scoped FastAPI dependencies also keep
+  service-delegated user tokens confined to their signed runtime scopes.
 - `framework/` — the engine. `agents/` (base `Agent`, `SubAgent`,
   `AgentFactory`, `ToolExecutor`, memory, history), `models/` (the
   `Executable` protocol, `Event`, `ExecutionContext`), `tools/`
@@ -91,9 +95,8 @@ check `context.cancellation_token`.
   `observability/`, `cancellation.py`, `utils/sse.py`. Framework code
   must not import from `app/`; `framework/bootstrap/` is the composition-root
   exception that imports concrete `agents/` and extension modules at startup.
-- `agents/` — concrete classes (`MainAgent`, `EmailsAgent`,
-  `MeetingsAgent`, `TasksAgent`, `RecordsAgent`, `ResearchAgent`,
-  `ModelCouncilAgent`). `agents/__init__.py` registers them with
+- `agents/` — concrete classes (`MainAgent`, `DefaultSubAgent`, `ModelCouncilAgent`, `RecordsAgent`,
+  `ResearchAgent`, `SlackAgent`, `SnowflakeAgent`, `TasksAgent`). `agents/__init__.py` registers them with
   `AgentFactory.register_implementation(...)`.
 - `tools/` — tool implementations grouped by domain. Auto-imported
   by `framework.tools.discovery` at Phase 1 startup.
@@ -118,6 +121,16 @@ column inside tenant DBs — the tenant *is* the database.
   `PostgreSQLDatabase` per tenant, and builds the URL via
   `_build_tenant_database_url` (Aurora creds preferred; falls back to
   rewriting `DATABASE_URL`'s path).
+- **Engine and session lifecycle.** `TenantDatabaseRegistry` owns one
+  `AsyncEngine`/QueuePool per active tenant per process. `AsyncSession`
+  remains one per task/unit of work through the existing
+  `db.async_session_factory()` async-context call shape; sessions and
+  connections are never shared. The managed lease/admission/eviction path is
+  opt-in with `DB_TENANT_REGISTRY_ENABLED` so its first rollout is reversible.
+  When idle eviction is enabled, TTL sweeping and capacity LRU replacement
+  only remove entries with zero active leases and zero checked-out pool
+  connections. Registry removal is serialized; engine disposal runs after the
+  lock is released.
 - **Where it gets set.** `app/middleware/auth0_middleware.py`
   extracts the `tenant` claim from the Auth0 JWT custom claims (user
   principals) or matches a machine token's `tenant` claim against the
@@ -168,8 +181,8 @@ from layered sources, all auto-discovered:
   function decorated with `@prompt_block(name, agent=...)` (defined
   in `framework/prompts/block_registry.py`). Rendered per request
   with access to tenant context, personalization, and allowlists.
-- **Extension blocks.** Same folder shape under any path listed in
-  `AGENTFLOW_EXTENSION_CONTENT_PATHS` (see §7).
+- **Extension blocks.** Same folder shape under a configured
+  `AgentFlowExtension.content_root` (see §7).
 
 `framework/prompts/builder/prompt_builder.PromptBuilder` assembles
 the prompt:
@@ -178,18 +191,30 @@ the prompt:
    `get_agent_blocks(agent_name)` (resolves agent-specific blocks
    declared in each block's frontmatter).
 2. `set_enabled_blocks(ids)` — caller-supplied override (e.g. a
-   tenant prompt configuration).
+   tenant prompt configuration). The explicit list is authoritative,
+   including its order.
 3. `set_block_contents(...)` — per-block content overrides.
-4. `set_custom_instructions(...)` — appended as a trailing block.
-5. `build()` renders enabled blocks in canonical
-   `(order, block_id)` order so two configurations that enable the
-   same set produce byte-identical prompts (keeps provider prompt
-   caches warm across tenants).
+4. `build()` renders default selections in canonical `(order, block_id)`
+   order, while explicit selections preserve the caller's order.
 
-`Agent._do()` emits the static base prompt as the first system
-message (cached via `@cached_property system_prompt` so LiteLLM
-prompt caching stays effective) and a second system message for
-per-request additions (datetime, personalization, request context).
+Prompt composition is blocks-only. Agent and sub-agent create/config/update
+requests reject the retired `system_prompt` and `custom_instructions` fields;
+custom prompt text must be represented by a selected Prompt Builder block.
+
+`Agent._do()` emits the assembled static Prompt Builder content as the first
+system message and a second system message for per-request additions
+(datetime, direct-only user context, and request context). User settings
+hydrate the direct invocation's `<current_user>` block with escaped identity
+and About You fields; delegated children receive neither that block nor
+inherited personalization. Parents must pass any relevant facts explicitly.
+Response shaping (voice / style / verbosity) is agent-owned: every agent
+renders its own configuration as `<response_preferences>`, with per-call
+overrides merged through the request context.
+
+The canonical lifetime, placement, persistence, trust-boundary, and consumer
+rules for each model-visible context surface are documented in
+[`docs/context-surfaces.md`](context-surfaces.md). Add new context sources to
+one of those existing surfaces before considering a new abstraction.
 
 ## 5. Tool dispatch and approval
 
@@ -243,21 +268,27 @@ not leave the DB inconsistent with what the user saw.
 - **Outbox contract.** `enqueue_outbox(handler_name, payload)` in
   `framework/services/outbox_service.py` INSERTs into
   `persistence_outbox` and commits synchronously — once it returns,
-  the intent to write is durable. Three handlers are registered at
-  import time in `framework/services/outbox_handlers.py`:
-  `complete_execution_part`, `record_text_segment`,
-  `record_reasoning_segment`. Unknown handler names fail loudly at
-  enqueue.
+  the intent to write is durable. Handlers are registered at import
+  time in `framework/services/outbox_handlers.py`; unknown names fail
+  loudly at enqueue. A caller that already owns a transaction uses
+  `enqueue_outbox_in_session` so the source write and its follow-up
+  intent commit atomically.
 - **Inline apply.** By default `enqueue_outbox` also kicks off a
   `fire_and_forget` `_apply_with_claim` that locks the row
   (`FOR UPDATE SKIP LOCKED`), runs the handler, and deletes the row
-  on success. This keeps happy-path latency flat.
+  on success. A handler may create a durable downstream job inside
+  that claim transaction and return an `OutboxPostCommit` callback.
+  The callback is scheduled only after commit and is a latency
+  optimization, never the durability mechanism.
 - **Worker fallback.** `_run_outbox_worker` in `app/lifespan.py`
   polls each known tenant every 10s (`poll_tenant` in
   `framework/workers/outbox_worker.py`), claims any unprocessed rows,
   and retries with exponential backoff capped at one hour. Retries
-  are idempotent — handlers collide on caller-supplied `part_id`
-  primary keys and treat `IntegrityError` as "already applied".
+  use each handler's durable idempotency key. Conversation-part writes
+  collide on caller-supplied `part_id`; child-message wakes create a
+  deterministic batch job from child job ID plus transcript sequence.
+  The batch worker processes that job if the post-commit dispatch never
+  ran or the process died.
 - **SSE lifecycle.** `create_sse_response` in `framework/utils/sse.py`
   enforces a per-replica SSE semaphore (`MAX_SSE_CONNECTIONS`, default
   200, 503 when full), a 30-minute connection timeout, and graceful
@@ -268,7 +299,10 @@ not leave the DB inconsistent with what the user saw.
   `mark_sse_shutting_down()` first (new slot acquires get 503
   immediately), cancels worker tasks with a 5s per-task timeout,
   drains fire-and-forget tasks for up to 20s, then closes the
-  application and the shared HTTP client.
+  application and the shared HTTP client. Database shutdown first stops new
+  managed leases, drains active leases and engine initialization for the
+  configured bounded interval, removes registry entries under lock, and then
+  disposes their engines outside the lock.
 
 Guarantee: once `enqueue_outbox` returns, the handler will run
 at-least-once; combined with idempotent handlers this means any event
@@ -276,9 +310,19 @@ the client observed is eventually reflected in the tenant DB.
 
 ## 7. Extension story
 
-Every extension point is a decorator or a folder under a known
-top-level directory, evaluated at import time during Phase 1 startup
-(`framework/bootstrap/startup.py`). No manual registration.
+Each customer-owned module named in `AGENTFLOW_EXTENSION_MODULES` exports one
+typed `AgentFlowExtension` descriptor. During Phase 1 startup
+(`framework/bootstrap/startup.py`), AgentFlow validates every descriptor, calls
+its explicit code registration callback once, and then discovers its content
+root through the same registries used by core.
+
+Migration tasks use descriptor-only discovery and never invoke runtime
+registration callbacks. Core owns a deterministic migration plan: the core
+lineage first, followed by each configured extension lineage sorted by id.
+Extension revisions run in a derived private PostgreSQL schema with their own
+`alembic_version` table; readiness verifies every configured lineage. Deployment
+and tenant provisioning share the same runner, and a failed lineage blocks later
+lineages and catalog bootstrap.
 
 - **Content primitives.** `prompts/`, `artifacts/`, `skills/`, and
   `knowledge_bases/` are folder-per-item; external entity resolvers are
@@ -286,32 +330,49 @@ top-level directory, evaluated at import time during Phase 1 startup
   entries are discovered automatically. Base content roots live under
   `AGENTFLOW_BASE_CONTENT_PATHS` and load before framework built-ins for named
   content, so they can replace generic prompt, artifact, skill, and KB-template
-  defaults by name. Extension roots live under `AGENTFLOW_EXTENSION_CONTENT_PATHS`
-  and load after the effective base; name collisions are skipped with a WARN log.
+  defaults by name. Loaded `AgentFlowExtension` descriptors own extension roots,
+  which load after the effective base; name collisions are skipped with a WARN log.
   Each content root may contain `prompts/`, `artifacts/`, `skills/`, and
   `knowledge_bases/` plus either `entity_resolvers/` or `context/resolvers/`
   subdirectories. Entity resolvers are imported for decorator side effects and
   duplicate resolver systems remain invalid. Resolution helpers are in
   `framework/content_paths.py`.
-- **Agents.** New class under `agents/` decorated with `@agent(...)`
-  or `@sub_agent(..., parents=[MAIN_AGENT_NAME])`, registered in
-  `agents/__init__.py` via `AgentFactory.register_implementation`.
+- **Agents.** Classes decorated with `@agent(...)` or
+  `@sub_agent(..., parents=[MAIN_AGENT_NAME])`, registered by the descriptor
+  callback via `AgentFactory.register_implementation`.
   Name must match the DB `agents.name` row upserted by
   `framework/bootstrap/tenant_bootstrap.py`.
-- **Tools.** Function under `tools/<domain>/*.py` decorated with
-  `@tool(agent="AgentName", ...)`. Auto-imported by
-  `framework.tools.discovery.import_tool_modules`. Tenant-level
-  assignment is an `agent_tools` DB row loaded lazily by
-  `TenantToolState` (`framework/registry.py`).
+- **Tools.** Functions decorated with `@tool(...)`; the descriptor callback
+  imports their modules so registration is explicit.
+  Tool definitions never name their consumers. Bundled initial assignments live
+  in `agents/tool_defaults.py`; runtime assignment is an `agent_tools` DB row
+  loaded lazily by `TenantToolState` (`framework/registry.py`).
 - **Artifacts.** `artifacts/<type>/ARTIFACT.py` with
   `@artifact(type="...")` registers the artifact type, its
   summarizer, and its teaching prompt;
   `register_cached_tool(tool_name=..., summarizer=fn)` in the same
-  file wires a tool's `result_cache` to use that summarizer.
+  file wires a tool's `result_cache` to use that summarizer. An optional strict-positive
+  `minimum_items` keeps smaller result sets inline independently of byte thresholds.
   Defaults bootstrap into every tenant's `artifacts` table.
 - **Prompt blocks and entity resolvers.** `@prompt_block(name)` in a
   `PROMPT.py`, or `@entity_resolver(system)` under
   `framework/context/resolvers/`. Both register at import time.
+- **Auth and tenant selection.** Admin/runtime authentication, scope directory,
+  scope resolution, and tenant mapping implementations register through the
+  typed provider contracts in `framework.plugins`.
+- **Integrations and composition.** Integration manifests, probes, default
+  agent-tool and agent-artifact assignments, new-agent tool/skill selections,
+  native integration provisioners, scheduled-job specs/handlers, and readiness checks register through
+  `framework.extensions`; startup validates them against the composed agent,
+  tool, and artifact catalogs. A native provisioner has one exact owner per
+  integration id and exposes only state, install, and connection-test
+  operations.
+- **HTTP endpoints.** Trusted install-time extensions register `APIRouter`
+  instances through `register_extension_api_router`. Each contribution chooses
+  the customer-facing `/api/v1` namespace or a fixed machine/provider path
+  explicitly. Lifespan startup mounts routers after extension registration and
+  rejects duplicate or parameter-equivalent method/path contracts before
+  serving traffic.
 - **System knowledge bases.** `system_kb(id, name, agents=[...])` in
   `framework/knowledge/system_kbs.py`; populated into every tenant
   during `bootstrap_tenant`.
@@ -319,6 +380,11 @@ top-level directory, evaluated at import time during Phase 1 startup
 See `docs/extending.md` for worked examples and
 `.cursor/rules/02-agents-and-tools.mdc` for the full decorator
 reference.
+
+The extension contract limits HTTP composition to validated, deterministically
+mounted FastAPI routers. It also supports isolated extension migration lineages
+and validated scheduled jobs while keeping the migration runner, tenant
+bootstrap, worker lifecycle, and readiness orchestration under core ownership.
 
 ## 8. Further reading
 

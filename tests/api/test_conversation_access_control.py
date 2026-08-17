@@ -7,7 +7,8 @@ from app.endpoints import (
     conversation_compression as conversation_compression_endpoints,
     conversations as conversations_endpoints,
 )
-from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
+from app.middleware.auth0_middleware import get_current_principal, get_current_user
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.api, pytest.mark.asyncio]
 
@@ -15,8 +16,8 @@ pytestmark = [pytest.mark.api, pytest.mark.asyncio]
 @pytest.fixture
 def _auth_override():
     async def _mock_user():
-        return Auth0User(
-            auth0_user_id="auth0|test-user",
+        return authenticated_principal_fixture(
+            user_id=canonical_test_user_id("auth0|test-user"),
             email="test@example.com",
             tenant_name="test-tenant",
             token_scopes=["agentflow:conversations:debug"],
@@ -64,6 +65,26 @@ def _assert_conversation_not_found(response_json: dict):
             ),
         ),
         (
+            "GET",
+            "/api/v1/conversations/conv-123/calls/call-123/request-snapshot",
+            None,
+            lambda monkeypatch: monkeypatch.setattr(
+                conversations_endpoints,
+                "get_request_snapshot",
+                _unexpected_async_call,
+            ),
+        ),
+        (
+            "GET",
+            "/api/v1/conversations/conv-123/trace",
+            None,
+            lambda monkeypatch: monkeypatch.setattr(
+                conversations_endpoints,
+                "get_conversation_trace",
+                _unexpected_async_call,
+            ),
+        ),
+        (
             "DELETE",
             "/api/v1/conversations/conv-123",
             None,
@@ -108,7 +129,7 @@ async def test_conversations_endpoints_require_conversation_access(
 
     assert response.status_code == 404
     _assert_conversation_not_found(response.json())
-    assert access_checks == [("conv-123", "auth0|test-user")]
+    assert access_checks == [("conv-123", canonical_test_user_id("auth0|test-user"))]
 
 
 @pytest.mark.parametrize(
@@ -202,7 +223,7 @@ async def test_agent_conversation_endpoints_require_conversation_access(
 
     assert response.status_code == 404
     _assert_conversation_not_found(response.json())
-    assert access_checks == [("conv-123", "auth0|test-user")]
+    assert access_checks == [("conv-123", canonical_test_user_id("auth0|test-user"))]
 
 
 async def test_agent_compress_endpoint_requires_conversation_access(_auth_override, monkeypatch):
@@ -226,4 +247,4 @@ async def test_agent_compress_endpoint_requires_conversation_access(_auth_overri
 
     assert response.status_code == 404
     _assert_conversation_not_found(response.json())
-    assert access_checks == [("conv-123", "auth0|test-user", "editor")]
+    assert access_checks == [("conv-123", canonical_test_user_id("auth0|test-user"), "editor")]

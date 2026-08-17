@@ -1,4 +1,4 @@
-"""Conversation metadata projection keys reserved for conversational goals."""
+"""Conversation metadata keys reserved for the goal summary."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ GOAL_METADATA_LAST_ID_KEY = "last_goal_id"
 GOAL_METADATA_LAST_STATUS_KEY = "last_goal_status"
 GOAL_METADATA_LAST_VERSION_KEY = "last_goal_snapshot_version"
 GOAL_METADATA_LAST_EVENT_SEQUENCE_KEY = "last_goal_event_sequence"
+GOAL_JOURNAL_METADATA_KEY = "goal_journal"
 
 GOAL_METADATA_RESERVED_KEYS = frozenset(
     {
@@ -29,7 +30,7 @@ GOAL_METADATA_RESERVED_KEYS = frozenset(
 
 
 def validate_goal_metadata_update(metadata: Mapping[str, Any] | None, field_name: str = "metadata") -> None:
-    """Reject generic conversation metadata writes that forge goal projections."""
+    """Reject generic conversation metadata writes that forge the goal summary."""
     if metadata is None:
         return
     reserved = sorted(key for key in metadata if key in GOAL_METADATA_RESERVED_KEYS)

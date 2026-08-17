@@ -39,7 +39,7 @@ from framework.cancellation import (
 )
 from framework.utils import detached_run_state
 
-pytestmark = [pytest.mark.core, pytest.mark.slow]
+pytestmark = [pytest.mark.core]
 
 # Sub-second so abandoned-run paths expire inside the test without slowing
 # the suite; the production default is 120s.
@@ -411,6 +411,26 @@ async def test_run_completing_while_detached_is_not_cancelled_and_cleaned_up():
         assert await is_call_active(call_id) is True
     finally:
         await deregister_call(call_id)
+
+
+@pytest.mark.asyncio
+async def test_finish_clears_local_run_state_when_redis_delete_stalls(fake_redis, monkeypatch):
+    call_id = "idle-cancel-stalled-clear"
+    detached_run_state._local_subscribers[call_id] = {"subscriber": 1.0}
+    detached_run_state._local_progress[call_id] = 1.0
+    detached_run_state._local_grace_refreshed.add(call_id)
+
+    async def _stalled_delete(*_keys):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(fake_redis, "delete", _stalled_delete)
+    monkeypatch.setattr(detached_run_state, "_REDIS_CLEAR_TIMEOUT_SECONDS", 0.001)
+
+    await asyncio.wait_for(_finish_detached_run_watchdog(call_id), timeout=0.1)
+
+    assert call_id not in detached_run_state._local_subscribers
+    assert call_id not in detached_run_state._local_progress
+    assert call_id not in detached_run_state._local_grace_refreshed
 
 
 @pytest.mark.asyncio

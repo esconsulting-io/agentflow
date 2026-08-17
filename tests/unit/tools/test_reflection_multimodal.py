@@ -17,6 +17,7 @@ The LLM boundary is stubbed by capturing the exact ``messages`` /
 artifact under test, not a mock of the tool's own logic.
 """
 
+import json
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -25,12 +26,13 @@ import pytest
 
 from config.settings import DEFAULT_REFLECTION_LLM_MODEL, REFLECTION_JUDGE_REQUEST_TIMEOUT_SECONDS
 from framework.exceptions import ToolError
+from framework.tools.runtime_context import build_tool_runtime_context
+from tests.utils.real_data_factory import RealTestDataFactory
 from tools.internal import reflection as reflection_module
 from tools.internal.reflection import (
     MAX_REFLECTION_QUERY_CHARS,
     MAX_REFLECTION_QUERY_PARTS,
-    _build_original_request_content,
-    _validate_original_query,
+    get_reflection_tool,
     reflection,
 )
 
@@ -39,7 +41,7 @@ pytestmark = pytest.mark.unit
 VISION_MODEL = "openai/gpt-5.4-mini"  # supports_vision == True in the registry
 TEXT_ONLY_MODEL = "xai/grok-4.20"  # registry model without vision support
 
-_ADEQUATE_JSON = '{"adequate": true, "critique": ""}'
+_PASSED_JSON = '{"outcome": "passed", "critique": ""}'
 
 _IMAGE_PART = {
     "type": "image_url",
@@ -49,10 +51,17 @@ _IMAGE_PART = {
 }
 
 
+def _runtime(history: list[dict[str, Any]] | None = None):
+    return build_tool_runtime_context(
+        call_id="call_reflection",
+        conversation_history=history,
+    )
+
+
 class _CapturingLLMService:
     """Fake LLM service that records the request and returns a canned verdict."""
 
-    def __init__(self, content: str = _ADEQUATE_JSON):
+    def __init__(self, content: str = _PASSED_JSON):
         self.captured: dict[str, Any] = {}
         self._content = content
 
@@ -64,22 +73,18 @@ class _CapturingLLMService:
 async def _run_reflection(original_query: Any, *, model: str) -> _CapturingLLMService:
     """Invoke the reflection tool against a given judge model and capture the LLM call.
 
-    The judge always runs on ``DEFAULT_REFLECTION_LLM_CONFIG`` (callers cannot
-    override it), so the model under test is injected by patching that config —
-    mirroring how a deployment would configure the judge model.
+    The judge keeps platform-owned sampling defaults while using the agent's
+    persisted reflection model.
     """
     fake = _CapturingLLMService()
-    judge_config = {"model": model, "temperature": 0.0}
-    with (
-        patch.object(reflection_module.ServiceRegistry, "get", return_value=fake),
-        patch.object(reflection_module, "DEFAULT_REFLECTION_LLM_CONFIG", judge_config),
-    ):
+    with patch.object(reflection_module.ServiceRegistry, "get", return_value=fake):
         results = [
             result
             async for result in reflection(
                 response="The image shows a single red sports car.",
                 original_query=original_query,
-                conversation_history=[],
+                reflection_model=model,
+                runtime=_runtime(),
             )
         ]
     assert len(results) == 1
@@ -90,6 +95,101 @@ def _image_parts(content: Any) -> list[dict[str, Any]]:
     if not isinstance(content, list):
         return []
     return [part for part in content if isinstance(part, dict) and part.get("type") == "image_url"]
+
+
+def _text_from_message_content(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(
+            part["text"] for part in content if isinstance(part, dict) and isinstance(part.get("text"), str)
+        )
+    return ""
+
+
+def _contains_terms(text: str, terms: tuple[str, ...]) -> bool:
+    lower_text = text.lower()
+    return all(term.lower() in lower_text for term in terms)
+
+
+def _text_message_content_containing(messages: list[dict[str, Any]], *, role: str, snippet: str) -> str:
+    for message in messages:
+        content = _text_from_message_content(message["content"])
+        if message["role"] == role and snippet in content:
+            return content
+    raise AssertionError(f"No {role!r} text message contained {snippet!r}")
+
+
+def _last_text_message_content(messages: list[dict[str, Any]], *, role: str) -> str:
+    for message in reversed(messages):
+        content = _text_from_message_content(message["content"])
+        if message["role"] == role and content:
+            return content
+    raise AssertionError(f"No {role!r} text message contained text")
+
+
+def _message_content_with_image(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    for message in messages:
+        content = message["content"]
+        if isinstance(content, list) and _image_parts(content):
+            return content
+    raise AssertionError("No multimodal message contained an image part")
+
+
+class _DeterministicCompletionJudge(_CapturingLLMService):
+    """Rule-based judge fixture that exercises the completion rubric inputs."""
+
+    def __init__(self, *, tool_name: str):
+        super().__init__()
+        self._tool_name = tool_name
+
+    async def create_chat_completion(self, **kwargs: Any) -> Any:
+        self.captured = kwargs
+        messages = kwargs["messages"]
+        system_text = "\n".join(
+            _text_from_message_content(message["content"]) for message in messages if message["role"] == "system"
+        )
+        answer_text = _last_text_message_content(messages, role="user")
+        evaluation_text = "\n".join(_text_from_message_content(message["content"]) for message in messages)
+        has_tool_context = f'available tool "{self._tool_name.lower()}"' in evaluation_text.lower()
+        has_completion_axis = all(
+            phrase in system_text
+            for phrase in (
+                "task completion",
+                "concrete deliverable",
+                "genuinely cannot be inferred",
+            )
+        )
+
+        if (
+            has_completion_axis
+            and has_tool_context
+            and _contains_terms(answer_text, ("want", "check", "pipeline", "forecast"))
+        ):
+            content = json.dumps(
+                {
+                    "outcome": "failed",
+                    "critique": (
+                        "The response punts instead of using the available "
+                        f"{self._tool_name} tool to return the requested forecast."
+                    ),
+                }
+            )
+        elif (
+            has_completion_axis
+            and has_tool_context
+            and _contains_terms(answer_text, ("which", "region", "check", "pipeline", "forecast"))
+        ):
+            content = json.dumps({"outcome": "passed", "critique": ""})
+        else:
+            content = json.dumps(
+                {
+                    "outcome": "failed",
+                    "critique": "The deterministic judge fixture did not recognize the completion-rubric context.",
+                }
+            )
+
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
 
 
 # ---------------------------------------------------------------------------
@@ -106,29 +206,17 @@ async def test_vision_turn_forwards_image_part_to_llm() -> None:
     fake = await _run_reflection(original_query, model=VISION_MODEL)
 
     messages = fake.captured["messages"]
-    # System rubric, original-request user message, evaluate-instruction message.
-    assert [m["role"] for m in messages] == ["system", "user", "user"]
-    request_message = messages[1]
-    image_parts = _image_parts(request_message["content"])
+    assert any(message["role"] == "system" for message in messages)
+    image_parts = _image_parts(_message_content_with_image(messages))
     assert len(image_parts) == 1
     assert image_parts[0]["image_url"]["url"] == _IMAGE_PART["image_url"]["url"]
+    request_content = _message_content_with_image(messages)
+    assert "What car is in this photo?" in " ".join(
+        part["text"] for part in request_content if part.get("type") == "text"
+    )
     # The vision request must flag a vision model so any tenant remap also
     # lands on a vision-capable model.
     assert fake.captured["require_vision_model"] is True
-
-
-async def test_vision_turn_preserves_user_text_alongside_image() -> None:
-    original_query = [
-        {"type": "text", "text": "Identify the make and model."},
-        _IMAGE_PART,
-    ]
-
-    fake = await _run_reflection(original_query, model=VISION_MODEL)
-
-    request_message = fake.captured["messages"][1]
-    text_parts = [p for p in request_message["content"] if p.get("type") == "text"]
-    joined = " ".join(p["text"] for p in text_parts)
-    assert "Identify the make and model." in joined
 
 
 # ---------------------------------------------------------------------------
@@ -140,18 +228,13 @@ async def test_text_only_turn_composes_plain_text_request() -> None:
     fake = await _run_reflection("Summarize the quarterly report.", model=VISION_MODEL)
 
     messages = fake.captured["messages"]
-    assert [m["role"] for m in messages] == ["system", "user", "user"]
-    request_message = messages[1]
-    assert isinstance(request_message["content"], str)
-    assert "Summarize the quarterly report." in request_message["content"]
+    request_content = _text_message_content_containing(
+        messages,
+        role="user",
+        snippet="Summarize the quarterly report.",
+    )
+    assert "Original User Request:" in request_content
     assert fake.captured["require_vision_model"] is False
-
-
-async def test_text_only_turn_has_no_image_parts() -> None:
-    fake = await _run_reflection("Plain text question.", model=VISION_MODEL)
-
-    for message in fake.captured["messages"]:
-        assert not _image_parts(message["content"])
 
 
 # ---------------------------------------------------------------------------
@@ -167,89 +250,55 @@ async def test_non_vision_model_falls_back_to_text_for_vision_turn() -> None:
 
     fake = await _run_reflection(original_query, model=TEXT_ONLY_MODEL)
 
-    request_message = fake.captured["messages"][1]
     # No image survives — the text portion is extracted into a plain string.
-    assert isinstance(request_message["content"], str)
-    assert "Describe the chart trend." in request_message["content"]
+    request_content = _text_message_content_containing(
+        fake.captured["messages"],
+        role="user",
+        snippet="Describe the chart trend.",
+    )
+    assert "Original User Request:" in request_content
     assert fake.captured["require_vision_model"] is False
 
 
-def test_build_request_content_text_fallback_is_not_multimodal() -> None:
-    content, send_media = _build_original_request_content(
-        [{"type": "text", "text": "hi"}, _IMAGE_PART],
-        reflection_model=TEXT_ONLY_MODEL,
-    )
-    assert send_media is False
-    assert isinstance(content, str)
-    assert "hi" in content
+def test_reflection_model_and_criteria_are_optional_tool_inputs() -> None:
+    schema = get_reflection_tool().input_schema_openai
 
-
-def test_build_request_content_vision_keeps_parts() -> None:
-    content, send_media = _build_original_request_content(
-        [{"type": "text", "text": "hi"}, _IMAGE_PART],
-        reflection_model=VISION_MODEL,
-    )
-    assert send_media is True
-    assert isinstance(content, list)
-    assert any(p.get("type") == "image_url" for p in content)
+    assert "reflection_model" not in schema["required"]
+    assert "reflection_criteria" not in schema["required"]
 
 
 # ---------------------------------------------------------------------------
-# Validation: text caps and part caps
+# Validation: reject malformed production inputs before loading the judge
 # ---------------------------------------------------------------------------
 
 
-def test_validate_accepts_plain_string() -> None:
-    assert _validate_original_query("  hello  ") == "hello"
-
-
-def test_validate_rejects_empty_string() -> None:
-    with pytest.raises(ToolError):
-        _validate_original_query("   ")
-
-
-def test_validate_rejects_oversized_text() -> None:
-    with pytest.raises(ToolError):
-        _validate_original_query("x" * (MAX_REFLECTION_QUERY_CHARS + 1))
-
-
-def test_validate_accepts_multimodal_list() -> None:
-    query = [{"type": "text", "text": "what is this"}, _IMAGE_PART]
-    assert _validate_original_query(query) == query
-
-
-def test_validate_accepts_image_only_turn() -> None:
-    # An image-only turn (no text part) is a legitimate vision turn: the base64
-    # blob must not count against MAX_REFLECTION_QUERY_CHARS, so validation passes.
-    query = [_IMAGE_PART]
-    assert _validate_original_query(query) == query
-
-
-def test_validate_accepts_empty_text_plus_image_turn() -> None:
-    query = [{"type": "text", "text": ""}, _IMAGE_PART]
-    assert _validate_original_query(query) == query
-
-
-def test_validate_rejects_oversized_multimodal_text_portion() -> None:
-    query = [{"type": "text", "text": "x" * (MAX_REFLECTION_QUERY_CHARS + 1)}, _IMAGE_PART]
-    with pytest.raises(ToolError):
-        _validate_original_query(query)
-
-
-def test_validate_rejects_too_many_parts() -> None:
-    query = [{"type": "text", "text": "x"}] * (MAX_REFLECTION_QUERY_PARTS + 1)
-    with pytest.raises(ToolError):
-        _validate_original_query(query)
-
-
-def test_validate_rejects_empty_list() -> None:
-    with pytest.raises(ToolError):
-        _validate_original_query([])
-
-
-def test_validate_rejects_non_str_non_list() -> None:
-    with pytest.raises(ToolError):
-        _validate_original_query(42)  # type: ignore[arg-type]
+@pytest.mark.parametrize(
+    "query",
+    [
+        "   ",
+        [],
+        "x" * (MAX_REFLECTION_QUERY_CHARS + 1),
+        [{"type": "text", "text": "x"}] * (MAX_REFLECTION_QUERY_PARTS + 1),
+    ],
+)
+async def test_invalid_original_query_is_rejected_before_loading_judge(query: Any) -> None:
+    with (
+        patch.object(
+            reflection_module.ServiceRegistry,
+            "get",
+            side_effect=AssertionError("judge must not load for invalid input"),
+        ),
+        pytest.raises(ToolError),
+    ):
+        [
+            result
+            async for result in reflection(
+                response="A candidate answer.",
+                original_query=query,
+                reflection_model=DEFAULT_REFLECTION_LLM_MODEL,
+                runtime=_runtime(),
+            )
+        ]
 
 
 # ---------------------------------------------------------------------------
@@ -257,9 +306,7 @@ def test_validate_rejects_non_str_non_list() -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_judge_runs_on_dedicated_reflection_model() -> None:
-    """The judge must use the configured reflection model, not whatever the
-    caller passes — there is no override path into the reflection tool."""
+async def test_judge_runs_on_agent_reflection_model() -> None:
     fake = _CapturingLLMService()
     with patch.object(reflection_module.ServiceRegistry, "get", return_value=fake):
         results = [
@@ -267,13 +314,13 @@ async def test_judge_runs_on_dedicated_reflection_model() -> None:
             async for result in reflection(
                 response="A concise answer.",
                 original_query="What is the capital of France?",
-                conversation_history=[],
-                _context={"llm_config_override": {"model": "openai/gpt-5.4"}},
+                reflection_model=TEXT_ONLY_MODEL,
+                runtime=_runtime(),
             )
         ]
 
     assert len(results) == 1
-    assert fake.captured["model"] == DEFAULT_REFLECTION_LLM_MODEL
+    assert fake.captured["model"] == TEXT_ONLY_MODEL
 
 
 async def test_judge_uses_tight_request_timeout() -> None:
@@ -284,25 +331,111 @@ async def test_judge_uses_tight_request_timeout() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Verdict-missing: unparseable judge output approves-as-unverified
+# Completion rubric: punts vs. genuinely missing required parameters
 # ---------------------------------------------------------------------------
 
 
-async def test_unparseable_judge_output_approves_as_unverified() -> None:
-    """A judge that emits non-JSON yields a verdict-missing approval rather than
-    failing the draft closed."""
-    fake = _CapturingLLMService(content="not json at all")
+def _available_lookup_tool_history(*, tool_name: str, required_parameters: str) -> list[dict[str, str]]:
+    return [
+        {
+            "role": "system",
+            "content": (
+                f'Available tool "{tool_name}" retrieves pipeline forecast data. '
+                f"Required parameters: {required_parameters}."
+            ),
+        },
+        {
+            "role": "user",
+            "content": "Check the enterprise pipeline forecast for this quarter and summarize the risk.",
+        },
+    ]
+
+
+async def test_completion_rubric_rejects_offer_to_do_available_lookup() -> None:
+    """A final answer that offers to do available work must be scored as a punt."""
+    tool_name = RealTestDataFactory.create_unique_id("pipeline_forecast_lookup")
+    fake = _DeterministicCompletionJudge(tool_name=tool_name)
+
+    with patch.object(reflection_module.ServiceRegistry, "get", return_value=fake):
+        results = [
+            result
+            async for result in reflection(
+                response="Want me to check the pipeline forecast?",
+                original_query="Check the enterprise pipeline forecast for this quarter and summarize the risk.",
+                reflection_model=DEFAULT_REFLECTION_LLM_MODEL,
+                runtime=_runtime(
+                    _available_lookup_tool_history(
+                        tool_name=tool_name,
+                        required_parameters="segment and quarter; both are already present in the request",
+                    )
+                ),
+            )
+        ]
+
+    assert len(results) == 1
+    assert results[0].outcome == "failed"
+    assert "punt" in results[0].critique.lower()
+    assert tool_name in results[0].critique
+
+    messages = fake.captured["messages"]
+    evaluation_context = _last_text_message_content(messages, role="user")
+    assert tool_name in evaluation_context
+    assert _contains_terms(evaluation_context, ("want", "check", "pipeline", "forecast"))
+
+
+async def test_completion_rubric_allows_clarifying_question_for_missing_required_parameter() -> None:
+    """A clarifying question passes when a required tool parameter is truly missing."""
+    tool_name = RealTestDataFactory.create_unique_id("pipeline_forecast_lookup")
+    fake = _DeterministicCompletionJudge(tool_name=tool_name)
+
+    with patch.object(reflection_module.ServiceRegistry, "get", return_value=fake):
+        results = [
+            result
+            async for result in reflection(
+                response="Which region should I check before I pull the pipeline forecast?",
+                original_query="Check the pipeline forecast and summarize the risk.",
+                reflection_model=DEFAULT_REFLECTION_LLM_MODEL,
+                runtime=_runtime(
+                    _available_lookup_tool_history(
+                        tool_name=tool_name,
+                        required_parameters="region and quarter; the conversation contains no region",
+                    )
+                ),
+            )
+        ]
+
+    assert len(results) == 1
+    assert results[0].outcome == "passed"
+    assert results[0].critique == ""
+
+
+# ---------------------------------------------------------------------------
+# Errored: unparseable judge output follows the fail-open publication policy
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "not json at all",
+        '{"outcome":"failed","critique":""}',
+        '{"outcome":"passed","critique":"unexpected"}',
+        '{"outcome":"errored","critique":""}',
+    ],
+)
+async def test_invalid_judge_output_records_errored(content: str) -> None:
+    fake = _CapturingLLMService(content=content)
     with patch.object(reflection_module.ServiceRegistry, "get", return_value=fake):
         results = [
             result
             async for result in reflection(
                 response="A concise answer.",
                 original_query="What is the capital of France?",
-                conversation_history=[],
+                reflection_model=DEFAULT_REFLECTION_LLM_MODEL,
+                runtime=_runtime(),
             )
         ]
 
     assert len(results) == 1
-    assert results[0].adequate is True
-    assert results[0].verdict_missing is True
+    assert results[0].outcome == "errored"
     assert results[0].critique == ""

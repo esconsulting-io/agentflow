@@ -1,0 +1,692 @@
+#!/usr/bin/env python3
+"""
+REAL End-to-End Integration Tests - Critical Production Validation
+
+These tests use REAL OpenAI services and REAL server endpoints to validate
+that the entire AgentFlow system works correctly in production conditions.
+Note: This is a manual/live probe suite, not a deterministic CI gate.
+
+🚨 CRITICAL TESTING PHILOSOPHY:
+The purpose of testing is to CATCH AND FIX REAL ERRORS, not to make tests pass.
+When these tests fail, the correct response is to FIX THE UNDERLYING ISSUE,
+not to mock the test or make it easier to pass.
+
+REAL TESTS MUST:
+1. Use actual OpenAI API calls
+2. Require running server on localhost:8000
+3. Test complete end-to-end workflows
+4. Fail when functionality is broken
+5. Pass only when everything works correctly
+
+REAL TESTS WILL FAIL IF:
+- OpenAI API key is missing or invalid
+- Server is not running
+- Network connectivity issues
+- Real bugs in the framework
+- OpenAI API changes or rate limits
+
+This is GOOD - these failures represent real problems that need fixing!
+"""
+
+import asyncio
+from dataclasses import dataclass
+import os
+import sys
+import time
+from uuid import uuid4
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from dotenv import load_dotenv
+import httpx
+
+from framework.agents.agent import Agent
+
+# Core imports
+from framework.bootstrap.startup import get_application
+from framework.decorators.tool import tool
+from framework.llm.litellm_service import LiteLLMService
+from framework.models.executable import EventType
+from framework.services import ServiceRegistry
+from framework.services.conversation_service import ConversationService
+
+load_dotenv()
+REAL_MODEL = os.getenv("AGENTFLOW_REAL_TEST_MODEL", "openai/gpt-5.4")
+
+print("🚀 REAL End-to-End Integration Tests")
+print("=" * 80)
+print("⚠️  CRITICAL: These tests use REAL services and MUST be allowed to fail!")
+print("   When tests fail, FIX THE UNDERLYING ISSUE, don't mock the test!")
+print("=" * 80)
+print("📋 Requirements:")
+print("   1. OPENAI_API_KEY environment variable set")
+print("   2. Backend server running on localhost:8000")
+print("   3. Network connectivity to OpenAI API")
+print("   4. Sufficient OpenAI API quota/credits")
+print("=" * 80)
+
+
+@dataclass
+class RealTestResult:
+    """Result from a real end-to-end test."""
+
+    name: str
+    passed: bool
+    duration: float
+    api_calls: int
+    tokens_used: int
+    server_requests: int
+    error: str | None = None
+    details: str | None = None
+
+
+def _event_metrics(events: list[object]) -> tuple[int, int]:
+    for event in reversed(events):
+        content = getattr(event, "content", None)
+        if isinstance(content, dict) and "llm_calls" in content:
+            api_calls = int(content["llm_calls"])
+            if api_calls <= 0:
+                break
+            return api_calls, int(content.get("total_tokens", 0))
+    raise RuntimeError("No positive llm_calls metric found in agent events")
+
+
+async def _trace_usage(client: httpx.AsyncClient, base_url: str, conversation_id: str) -> tuple[int, int]:
+    response = await client.get(f"{base_url}/api/v1/conversations/{conversation_id}/trace")
+    if response.status_code != 200:
+        raise RuntimeError(f"Conversation trace failed: {response.status_code} - {response.text}")
+    trace = response.json()
+    calls = trace.get("calls")
+    if not isinstance(calls, list) or not calls:
+        raise RuntimeError("Conversation trace contains no LLM usage calls")
+    total_tokens = sum(
+        int(call["usage"].get("input_tokens", 0)) + int(call["usage"].get("output_tokens", 0))
+        for call in calls
+        if isinstance(call, dict) and isinstance(call.get("usage"), dict)
+    )
+    return len(calls), total_tokens
+
+
+class RealEndToEndTester:
+    """Comprehensive real end-to-end testing with zero tolerance for mocks."""
+
+    def __init__(self):
+        self.results: list[RealTestResult] = []
+        self.base_url = "http://localhost:8000"
+        self.total_api_calls = 0
+        self.total_tokens = 0
+        self.total_server_requests = 0
+
+    async def _create_conversation(self, title: str) -> str:
+        conversation = await ConversationService.create_conversation(
+            owner_user_id="real-end-to-end",
+            title=title,
+        )
+        return conversation.id
+
+    def ensure_no_mocks_present(self):
+        """Validate that NO mock services are registered."""
+        print("\n🔍 Validating NO mock services are present...")
+
+        try:
+            llm_service = ServiceRegistry.get("llm_service")
+
+            if not isinstance(llm_service, LiteLLMService):
+                raise RuntimeError(f"CRITICAL: Expected LiteLLMService, got {type(llm_service)}")
+
+            if not llm_service.default_model.startswith("openai/"):
+                raise RuntimeError("CRITICAL: LiteLLM service not properly configured for OpenAI")
+
+            print("   ✅ No mock services detected")
+            print(f"   ✅ Real LLM service type: {type(llm_service).__name__}")
+            print(f"   ✅ Service model: {llm_service.default_model}")
+
+        except ValueError as e:
+            raise RuntimeError("CRITICAL: No LLM service registered at all!") from e
+
+    async def setup_real_environment(self):
+        """Set up real production environment with validation."""
+        print("\n🔧 Setting up REAL production environment...")
+
+        # 1. Validate prerequisites
+        api_key = os.getenv("OPENAI_API_KEY")
+        if not api_key:
+            raise RuntimeError("OPENAI_API_KEY environment variable is required")
+
+        if not api_key.startswith("sk-"):
+            raise RuntimeError("OPENAI_API_KEY does not appear to be valid")
+
+        print(f"   ✅ OpenAI API key validated: configured ({len(api_key)} chars)")
+
+        # 2. Clear any existing services (especially mocks!)
+        ServiceRegistry.clear()
+        print("   ✅ Cleared existing services")
+
+        # 3. Initialize REAL services using the production startup code
+        await get_application()
+        print("   ✅ Initialized real production services")
+
+        # 4. Basic server connectivity check (non-fatal)
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                response = await client.get(f"{self.base_url}/")
+                if response.status_code == 200:
+                    print(f"   ✅ Server connectivity verified: {response.status_code}")
+        except (ConnectionError, TimeoutError):
+            print("   ⚠️  Server not immediately available - HTTP tests may fail")
+
+        # 5. Validate no mocks are present
+        self.ensure_no_mocks_present()
+
+    async def test_real_framework_direct_api(self) -> RealTestResult:
+        """Test direct OpenAI API connectivity through framework."""
+        start_time = time.time()
+
+        try:
+            print("\n🌐 Testing direct OpenAI API through framework...")
+
+            llm_service = ServiceRegistry.get("llm_service")
+
+            # Make real API call
+            messages = [{"role": "user", "content": "Respond with exactly: DIRECT_API_SUCCESS"}]
+
+            response = await llm_service.create_chat_completion(
+                messages=messages, model=REAL_MODEL, temperature=0.1, stream=False
+            )
+
+            # Validate real response
+            content = response.choices[0].message.content
+            if "DIRECT_API_SUCCESS" not in content:
+                raise RuntimeError(f"Unexpected API response: {content}")
+
+            tokens = response.usage.total_tokens if response.usage else 0
+
+            duration = time.time() - start_time
+
+            print(f"   ✅ Direct API call successful in {duration:.1f}s")
+            print(f"   ✅ Tokens used: {tokens}")
+            print(f"   ✅ Response: {content}")
+
+            return RealTestResult(
+                name="Direct OpenAI API",
+                passed=True,
+                duration=duration,
+                api_calls=1,
+                tokens_used=tokens,
+                server_requests=0,
+                details=f"Response: {content}",
+            )
+
+        except (ConnectionError, TimeoutError) as e:
+            duration = time.time() - start_time
+            return RealTestResult(
+                name="Direct OpenAI API",
+                passed=False,
+                duration=duration,
+                api_calls=0,
+                tokens_used=0,
+                server_requests=0,
+                error=str(e),
+            )
+
+    async def test_real_agent_conversation(self) -> RealTestResult:
+        """Test real agent conversation with actual OpenAI."""
+        start_time = time.time()
+
+        try:
+            print("\n🤖 Testing real agent conversation...")
+
+            # Create agent that will use real LLM service
+            agent = Agent(
+                name="RealTestAgent",
+                description="Agent for real end-to-end testing",
+                llm_config={"max_tokens": 100, "temperature": 0.1},
+            )
+
+            # Validate agent is using real service
+            self.ensure_no_mocks_present()
+
+            # Run real conversation
+            events = []
+            conversation_id = await self._create_conversation("Real end-to-end conversation")
+            async for event in agent.run(
+                input="Please respond with exactly: REAL_AGENT_SUCCESS",
+                conversation_id=conversation_id,
+                message_id=f"real-msg-{uuid4().hex}",
+            ):
+                events.append(event)
+
+            # Validate response
+            if not events:
+                raise RuntimeError("No events received from agent")
+
+            final_content = ""
+            for event in events:
+                if event.type in [EventType.DELTA, EventType.END]:
+                    final_content += str(event.content)
+
+            # Note: OpenAI might refuse the exact request, so we check for meaningful response
+            if len(final_content.strip()) < 10:
+                raise RuntimeError(f"Agent response too short: {final_content}")
+
+            api_calls, total_tokens = _event_metrics(events)
+
+            duration = time.time() - start_time
+
+            print(f"   ✅ Real agent conversation in {duration:.1f}s")
+            print(f"   ✅ Events received: {len(events)}")
+            print(f"   ✅ API calls: {api_calls}")
+            print(f"   ✅ Total tokens used: {total_tokens}")
+            print(f"   ✅ Response length: {len(final_content)} chars")
+
+            return RealTestResult(
+                name="Real Agent Conversation",
+                passed=True,
+                duration=duration,
+                api_calls=api_calls,
+                tokens_used=total_tokens,
+                server_requests=0,
+                details=f"Events: {len(events)}, Response: {final_content[:50]}...",
+            )
+
+        except (ConnectionError, TimeoutError) as e:
+            duration = time.time() - start_time
+            return RealTestResult(
+                name="Real Agent Conversation",
+                passed=False,
+                duration=duration,
+                api_calls=0,
+                tokens_used=0,
+                server_requests=0,
+                error=str(e),
+            )
+
+    async def test_real_tool_execution(self) -> RealTestResult:
+        """Test real tool execution with OpenAI function calling."""
+        start_time = time.time()
+
+        try:
+            print("\n🔧 Testing real tool execution...")
+
+            # Create real tool
+            @tool
+            def real_calculator(a: float, b: float, operation: str = "add") -> str:
+                """Real calculator for end-to-end testing."""
+                if operation == "add":
+                    result = a + b
+                    return f"Real calculation: {a} + {b} = {result}"
+                elif operation == "multiply":
+                    result = a * b
+                    return f"Real calculation: {a} × {b} = {result}"
+                else:
+                    return f"Unsupported operation: {operation}"
+
+            # Create agent with tool
+            agent = Agent(
+                name="RealToolAgent",
+                description="Agent for real tool testing",
+                llm_config={"max_tokens": 150, "temperature": 0.1},
+            )
+            agent.register_tool(real_calculator._tool)
+
+            # Validate real services
+            self.ensure_no_mocks_present()
+
+            # Test tool calling
+            events = []
+            conversation_id = await self._create_conversation("Real end-to-end tool conversation")
+            async for event in agent.run(
+                input="Please use the real_calculator to add 25 and 17",
+                conversation_id=conversation_id,
+                message_id=f"real-tool-msg-{uuid4().hex}",
+            ):
+                events.append(event)
+
+            tool_parts = await ConversationService.get_conversation_parts(
+                conversation_id,
+                part_types={"tool_response"},
+            )
+            tool_result_text = "\n".join(
+                str(part.output_data) for part in tool_parts if part.tool_name == "real_calculator"
+            )
+            if not tool_result_text:
+                raise RuntimeError("Tool was not called - function calling failed")
+            if "Real calculation:" not in tool_result_text or "42.0" not in tool_result_text:
+                raise RuntimeError("Tool did not produce the expected result (42)")
+
+            api_calls, total_tokens = _event_metrics(events)
+
+            duration = time.time() - start_time
+
+            print(f"   ✅ Real tool execution in {duration:.1f}s")
+            print("   ✅ Tool called: real_calculator")
+            print("   ✅ Correct result: 42")
+            print(f"   ✅ API calls: {api_calls}")
+            print(f"   ✅ Total tokens used: {total_tokens}")
+
+            return RealTestResult(
+                name="Real Tool Execution",
+                passed=True,
+                duration=duration,
+                api_calls=api_calls,
+                tokens_used=total_tokens,
+                server_requests=0,
+                details="Tool: real_calculator, Result: 42",
+            )
+
+        except (ConnectionError, TimeoutError) as e:
+            duration = time.time() - start_time
+            return RealTestResult(
+                name="Real Tool Execution",
+                passed=False,
+                duration=duration,
+                api_calls=0,
+                tokens_used=0,
+                server_requests=0,
+                error=str(e),
+            )
+
+    async def test_real_http_endpoints(self) -> RealTestResult:
+        """Test real HTTP endpoints with actual server."""
+        start_time = time.time()
+
+        try:
+            print("\n🌐 Testing real HTTP endpoints...")
+
+            requests_made = 0
+
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                # Test 1: Agent list
+                response = await client.get(f"{self.base_url}/api/v1/agents")
+                if response.status_code != 200:
+                    raise RuntimeError(f"Agent list failed: {response.status_code}")
+                requests_made += 1
+
+                agents = response.json()
+                if not isinstance(agents, list):
+                    raise RuntimeError("Agent list response is not a list")
+
+                print(f"   ✅ Agent list: {len(agents)} agents")
+
+                main_agent = None
+                for agent in agents:
+                    if agent.get("name") == "MainAgent":
+                        main_agent = agent
+                        break
+
+                if not main_agent:
+                    raise RuntimeError("MainAgent not found in agent list")
+
+                print(f"   ✅ MainAgent found: {main_agent['name']}")
+
+                conversation_response = await client.post(
+                    f"{self.base_url}/api/v1/conversations",
+                    json={"agent_id": main_agent["id"]},
+                )
+                if conversation_response.status_code != 200:
+                    raise RuntimeError(
+                        f"Conversation creation failed: {conversation_response.status_code} - "
+                        f"{conversation_response.text}"
+                    )
+                conversation_id = conversation_response.json()["conversation"]["id"]
+                requests_made += 1
+
+                chat_data = {
+                    "message": "Please respond with a brief greeting",
+                    "stream": False,
+                    "verbose": False,
+                    "conversation_id": conversation_id,
+                    "message_id": f"real-http-msg-{uuid4().hex}",
+                }
+
+                response = await client.post(f"{self.base_url}/api/v1/agent/{main_agent['id']}/chat", json=chat_data)
+
+                if response.status_code != 200:
+                    raise RuntimeError(f"Agent chat failed: {response.status_code} - {response.text}")
+                requests_made += 1
+
+                chat_result = response.json()
+
+                events = chat_result.get("events")
+                if not isinstance(events, list) or not events:
+                    raise RuntimeError("No events in chat response")
+                if not any(event.get("type") == "end" and event.get("content", {}).get("result") for event in events):
+                    raise RuntimeError("No meaningful content in events")
+                api_calls, tokens_used = await _trace_usage(client, self.base_url, conversation_id)
+                requests_made += 1
+
+                print("   ✅ HTTP chat successful")
+                print(f"   ✅ Response type: {type(chat_result)}")
+
+            duration = time.time() - start_time
+
+            return RealTestResult(
+                name="Real HTTP Endpoints",
+                passed=True,
+                duration=duration,
+                api_calls=0,  # API calls made by server, not directly by us
+                tokens_used=0,
+                server_requests=requests_made,
+                details=f"Agents: {len(agents)}, Chat successful",
+            )
+
+        except (ConnectionError, TimeoutError) as e:
+            duration = time.time() - start_time
+            return RealTestResult(
+                name="Real HTTP Endpoints",
+                passed=False,
+                duration=duration,
+                api_calls=0,
+                tokens_used=0,
+                server_requests=0,
+                error=str(e),
+            )
+
+    async def test_real_complete_workflow(self) -> RealTestResult:
+        """Test complete end-to-end workflow with tools and sub-agents."""
+        start_time = time.time()
+
+        try:
+            print("\n🎯 Testing complete real workflow...")
+
+            # Initialize full application
+            await get_application()
+
+            # Validate real services
+            self.ensure_no_mocks_present()
+
+            async with httpx.AsyncClient(timeout=60.0) as client:
+                requests_made = 0
+                agents_response = await client.get(f"{self.base_url}/api/v1/agents")
+                if agents_response.status_code != 200:
+                    raise RuntimeError(f"Agent list failed: {agents_response.status_code}")
+                requests_made += 1
+                agents = agents_response.json()
+
+                main_agent = None
+                for agent in agents:
+                    if agent.get("name") == "MainAgent":
+                        main_agent = agent
+                        break
+
+                if not main_agent:
+                    raise RuntimeError("MainAgent not found in agent list")
+
+                conversation_response = await client.post(
+                    f"{self.base_url}/api/v1/conversations",
+                    json={"agent_id": main_agent["id"]},
+                )
+                if conversation_response.status_code != 200:
+                    raise RuntimeError(
+                        f"Conversation creation failed: {conversation_response.status_code} - "
+                        f"{conversation_response.text}"
+                    )
+                conversation_id = conversation_response.json()["conversation"]["id"]
+                requests_made += 1
+
+                workflow_data = {
+                    "message": "List all available tools and then help me with a simple calculation",
+                    "stream": False,
+                    "verbose": True,
+                    "conversation_id": conversation_id,
+                    "message_id": f"real-workflow-msg-{uuid4().hex}",
+                }
+
+                response = await client.post(
+                    f"{self.base_url}/api/v1/agent/{main_agent['id']}/chat",
+                    json=workflow_data,
+                )
+
+                if response.status_code != 200:
+                    raise RuntimeError(f"Workflow failed: {response.status_code} - {response.text}")
+                requests_made += 1
+
+                result = response.json()
+
+                events = result.get("events")
+                if not isinstance(events, list) or not events:
+                    raise RuntimeError("No events in workflow response")
+                if not any(
+                    event.get("type") == "end"
+                    and (event.get("content", {}).get("success") is True or event.get("content", {}).get("result"))
+                    for event in events
+                ):
+                    raise RuntimeError("No successful completion event found")
+                api_calls, tokens_used = await _trace_usage(client, self.base_url, conversation_id)
+                requests_made += 1
+
+                # Validate workflow included meaningful response
+                if len(events) < 2:
+                    raise RuntimeError(f"Too few events in workflow: {len(events)}")
+
+            duration = time.time() - start_time
+
+            print(f"   ✅ Complete workflow in {duration:.1f}s")
+            print(f"   ✅ Events: {len(events)}")
+            print(f"   ✅ API calls: {api_calls}")
+
+            return RealTestResult(
+                name="Complete Real Workflow",
+                passed=True,
+                duration=duration,
+                api_calls=api_calls,
+                tokens_used=tokens_used,
+                server_requests=requests_made,
+                details=f"Events: {len(events)}, Persisted trace calls: {api_calls}",
+            )
+
+        except (ConnectionError, TimeoutError) as e:
+            duration = time.time() - start_time
+            return RealTestResult(
+                name="Complete Real Workflow",
+                passed=False,
+                duration=duration,
+                api_calls=0,
+                tokens_used=0,
+                server_requests=0,
+                error=str(e),
+            )
+
+    async def run_all_tests(self) -> list[RealTestResult]:
+        """Run all real end-to-end tests."""
+
+        # Setup real environment
+        try:
+            await self.setup_real_environment()
+        except (RuntimeError, OSError, ValueError) as e:
+            print(f"❌ Failed to setup real environment: {e}")
+            return []
+
+        # Run tests in order of complexity
+        tests = [
+            self.test_real_framework_direct_api,
+            self.test_real_agent_conversation,
+            self.test_real_tool_execution,
+            self.test_real_http_endpoints,
+            self.test_real_complete_workflow,
+        ]
+
+        for test_func in tests:
+            result = await test_func()
+            self.results.append(result)
+            self.total_api_calls += result.api_calls
+            self.total_tokens += result.tokens_used
+            self.total_server_requests += result.server_requests
+
+            if result.passed:
+                print(f"✅ {result.name} PASSED")
+            else:
+                print(f"❌ {result.name} FAILED: {result.error}")
+                # Continue with other tests to get full picture
+
+        return self.results
+
+
+async def main():
+    """Run real end-to-end integration tests."""
+    print("🔍 Validating prerequisites...")
+
+    # Simple API key check
+    if not os.getenv("OPENAI_API_KEY"):
+        print("❌ OPENAI_API_KEY environment variable is required")
+        print("   Set your OpenAI API key to run real integration tests")
+        print("   This is REQUIRED - we cannot test real functionality without it")
+        return False
+
+    print("✅ Prerequisites validated")
+
+    tester = RealEndToEndTester()
+    results = await tester.run_all_tests()
+
+    if not results:
+        print("\n❌ REAL END-TO-END TESTS FAILED TO RUN")
+        return False
+
+    # Summary
+    print("\n" + "=" * 80)
+    print("REAL END-TO-END INTEGRATION TEST RESULTS")
+    print("=" * 80)
+
+    passed = sum(1 for r in results if r.passed)
+    total = len(results)
+    total_duration = sum(r.duration for r in results)
+
+    print(f"Tests Run: {total}")
+    print(f"Passed: {passed}")
+    print(f"Failed: {total - passed}")
+    print(f"Success Rate: {passed / total * 100:.1f}%" if total > 0 else "0%")
+    print(f"Total Duration: {total_duration:.1f}s")
+    print(f"Total API Calls: {tester.total_api_calls}")
+    print(f"Total Tokens Used: {tester.total_tokens}")
+    print(f"Total Server Requests: {tester.total_server_requests}")
+
+    print("\nDetailed Results:")
+    for result in results:
+        status = "✅ PASS" if result.passed else "❌ FAIL"
+        print(f"  {status} {result.name} ({result.duration:.1f}s)")
+        if result.details:
+            print(f"    Details: {result.details}")
+        if result.error:
+            print(f"    Error: {result.error}")
+
+    if passed == total:
+        print("\n🎉 ALL REAL END-TO-END TESTS PASSED!")
+        print("   ✅ Framework works correctly with REAL OpenAI services")
+        print("   ✅ Server endpoints work correctly")
+        print("   ✅ Complete workflows function properly")
+        print("   ✅ No mocks detected - all testing was REAL")
+        return True
+    else:
+        print("\n❌ REAL END-TO-END TESTS FAILED")
+        print("   🚨 CRITICAL: Real issues detected in the framework")
+        print("   📋 Action required: Fix the underlying issues, don't mock the tests")
+        print("\nFailed tests:")
+        for result in results:
+            if not result.passed:
+                print(f"   • {result.name}: {result.error}")
+        return False
+
+
+if __name__ == "__main__":
+    success = asyncio.run(main())
+    sys.exit(0 if success else 1)

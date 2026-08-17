@@ -51,3 +51,48 @@ def test_cors_wraps_request_size_limit_errors():
     middleware_order = [middleware.cls.__name__ for middleware in app.user_middleware]
 
     assert middleware_order.index("CORSMiddleware") < middleware_order.index("RequestSizeLimitMiddleware")
+
+
+def test_budget_enforcement_unavailable_maps_to_actionable_503(monkeypatch):
+    """Fail-closed budget enforcement without Redis must name its cause, not 500."""
+    monkeypatch.setenv("AGENTFLOW_STRUCTURED_ERRORS", "true")
+    from framework.llm.litellm_service import BudgetEnforcementUnavailable
+
+    route_path = "/_test/budget-unavailable"
+
+    @app.get(route_path)
+    async def _raise_budget_unavailable():
+        raise BudgetEnforcementUnavailable("Budget enforcement requires Redis but REDIS_URL is not configured")
+
+    try:
+        response = TestClient(app, raise_server_exceptions=False).get(route_path)
+    finally:
+        app.router.routes[:] = [r for r in app.router.routes if getattr(r, "path", None) != route_path]
+
+    assert response.status_code == 503
+    body = response.json()
+    assert body["code"] == "budget_enforcement_unavailable"
+    assert "REDIS_URL" in body["message"]
+
+
+def test_tenant_storage_not_provisioned_maps_to_actionable_503(monkeypatch):
+    """A missing tenant bucket is an operator problem: 503 naming the bucket, not a 500."""
+    monkeypatch.setenv("AGENTFLOW_STRUCTURED_ERRORS", "true")
+    from framework.services.s3_service import TenantStorageNotProvisioned
+
+    route_path = "/_test/storage-unprovisioned"
+
+    @app.get(route_path)
+    async def _raise_storage_unprovisioned():
+        raise TenantStorageNotProvisioned("tenant-a", "agentflow-dev-tenant-a-pipeline")
+
+    try:
+        response = TestClient(app, raise_server_exceptions=False).get(route_path)
+    finally:
+        app.router.routes[:] = [r for r in app.router.routes if getattr(r, "path", None) != route_path]
+
+    assert response.status_code == 503
+    body = response.json()
+    assert body["code"] == "tenant_storage_not_provisioned"
+    assert "agentflow-dev-tenant-a-pipeline" in body["message"]
+    assert "provisioning" in body["message"]

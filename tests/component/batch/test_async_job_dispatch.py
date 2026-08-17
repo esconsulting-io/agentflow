@@ -18,10 +18,20 @@ from framework.batch.processor import (
 )
 from framework.context.tool_context import clear_context as clear_tool_context, get_agent_name
 from framework.database.connection import set_current_tenant
-from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.identity.principal import PrincipalRef
 from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventType
+from framework.tools.runtime_context import ToolRuntimeSnapshot
+from tests.fixtures.batch_jobs import make_batch_job_ownership
+
+_USER_123 = PrincipalRef(
+    provider="auth0", issuer="https://tenant.auth0.test", subject="auth0|user_123", kind="human"
+).user_id
+_USER_456 = PrincipalRef(
+    provider="auth0", issuer="https://tenant.auth0.test", subject="auth0|user_456", kind="human"
+).user_id
 
 
 class _FakeToolManager:
@@ -161,13 +171,16 @@ async def test_process_artifact_goal_follow_up_job_runs_artifact_action_follow_u
         "label": "Email draft",
         "action_name": "email_sent",
         "event_id": "evt_1",
-        "action_part_id": "ctx_action_art_1_email_sent_evt_1",
+        "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
         "summary": {"recipient": "sam@example.com"},
         "seed_part_id": "msg_art_art_1_email_sent_evt_1",
     }
 
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=True)) as mark_processing_mock,
+        patch(
+            "framework.batch.processor.mark_processing",
+            new=AsyncMock(side_effect=make_batch_job_ownership),
+        ) as mark_processing_mock,
         patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=True)) as mark_completed_mock,
         patch("framework.batch.processor.mark_failed", new=AsyncMock(return_value=True)) as mark_failed_mock,
         patch("framework.batch.processor._heartbeat_processing_lease", new=_heartbeat_until_stopped),
@@ -177,7 +190,7 @@ async def test_process_artifact_goal_follow_up_job_runs_artifact_action_follow_u
             job_id="artifact_goal_job_123",
             request_payload=payload,
             tenant_id="tenant_a",
-            user_id="auth0|user_123",
+            user_id=_USER_123,
         )
 
     mark_processing_mock.assert_awaited_once_with("artifact_goal_job_123")
@@ -188,11 +201,11 @@ async def test_process_artifact_goal_follow_up_job_runs_artifact_action_follow_u
         label="Email draft",
         action_name="email_sent",
         event_id="evt_1",
-        action_part_id="ctx_action_art_1_email_sent_evt_1",
+        artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
         summary={"recipient": "sam@example.com"},
         seed_part_id="msg_art_art_1_email_sent_evt_1",
     )
-    mark_completed_mock.assert_awaited_once_with("artifact_goal_job_123")
+    mark_completed_mock.assert_awaited_once_with(make_batch_job_ownership("artifact_goal_job_123"))
     mark_failed_mock.assert_not_awaited()
 
 
@@ -201,7 +214,10 @@ async def test_process_artifact_goal_follow_up_job_runs_goal_progress_follow_up(
     from framework.artifacts.follow_up import GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION
 
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=True)) as mark_processing_mock,
+        patch(
+            "framework.batch.processor.mark_processing",
+            new=AsyncMock(side_effect=make_batch_job_ownership),
+        ) as mark_processing_mock,
         patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=True)) as mark_completed_mock,
         patch("framework.batch.processor.mark_failed", new=AsyncMock(return_value=True)) as mark_failed_mock,
         patch("framework.batch.processor._heartbeat_processing_lease", new=_heartbeat_until_stopped),
@@ -215,18 +231,18 @@ async def test_process_artifact_goal_follow_up_job_runs_goal_progress_follow_up(
             request_payload={
                 "operation": GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
                 "conversation_id": "conv_1",
-                "action_part_id": "ctx_action_art_1_email_sent_evt_1",
+                "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
             },
             tenant_id="tenant_a",
-            user_id="auth0|user_123",
+            user_id=_USER_123,
         )
 
     mark_processing_mock.assert_awaited_once_with("artifact_goal_job_456")
     trigger_mock.assert_awaited_once_with(
         conversation_id="conv_1",
-        action_part_id="ctx_action_art_1_email_sent_evt_1",
+        artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
     )
-    mark_completed_mock.assert_awaited_once_with("artifact_goal_job_456")
+    mark_completed_mock.assert_awaited_once_with(make_batch_job_ownership("artifact_goal_job_456"))
     mark_failed_mock.assert_not_awaited()
 
 
@@ -235,7 +251,10 @@ async def test_process_artifact_goal_follow_up_job_marks_failed_when_payload_con
     from framework.artifacts.follow_up import GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION
 
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=True)) as mark_processing_mock,
+        patch(
+            "framework.batch.processor.mark_processing",
+            new=AsyncMock(side_effect=make_batch_job_ownership),
+        ) as mark_processing_mock,
         patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=True)) as mark_completed_mock,
         patch("framework.batch.processor.mark_failed", new=AsyncMock(return_value=True)) as mark_failed_mock,
         patch("framework.batch.processor._heartbeat_processing_lease", new=_heartbeat_until_stopped),
@@ -245,7 +264,7 @@ async def test_process_artifact_goal_follow_up_job_marks_failed_when_payload_con
             request_payload={
                 "operation": GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
                 "conversation_id": "conv_1",
-                "action_part_id": "ctx_action_art_1_email_sent_evt_1",
+                "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
             },
             tenant_id="tenant_a",
             user_id=None,
@@ -273,6 +292,7 @@ async def test_process_async_job_uses_database_registry_for_parent_agent():
         "raw_args": '{"query":"test","blocking":false}',
         "tool_auth": "service",
         "tool_supports_async": True,
+        "tool_runtime": ToolRuntimeSnapshot().to_payload(),
     }
 
     with (
@@ -287,12 +307,177 @@ async def test_process_async_job_uses_database_registry_for_parent_agent():
             job_id="job_tool_registry",
             request_payload=payload,
             tenant_id="tenant_a",
-            user_id="auth0|user_123",
+            user_id=_USER_123,
         )
 
     assert registry.agent_ids == ["agent_db_1"]
     create_agent_mock.assert_not_awaited()
     process_tool_job_mock.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_process_async_job_dispatches_goal_progress_payload():
+    payload = {
+        "operation": "goal_progress_follow_up",
+        "background_auth_mode": "internal_proxy",
+        "conversation_id": "conv_1",
+        "goal_id": "goal_1",
+        "goal_version": 4,
+        "reason_key": "resumed",
+        "eval_fixture_set": "core",
+    }
+
+    with (
+        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch(
+            "framework.batch.processor.ConversationService.get_conversation",
+            new=AsyncMock(return_value=SimpleNamespace(agent_id="agent_db_1")),
+        ),
+        patch("framework.batch.processor.set_full_context"),
+        patch("framework.batch.processor.clear_context"),
+        patch(
+            "framework.batch.processor.process_goal_progress_follow_up_job",
+            new=AsyncMock(),
+        ) as process_goal_progress_mock,
+    ):
+        await process_async_job(
+            job_id="job_goal_progress_1",
+            request_payload=payload,
+            tenant_id="tenant_a",
+            user_id=_USER_123,
+        )
+
+    process_goal_progress_mock.assert_awaited_once_with(
+        job_id="job_goal_progress_1",
+        goal_id="goal_1",
+        goal_version=4,
+        reason_key="resumed",
+        user_id=_USER_123,
+        eval_fixture_set="core",
+        wake_reason=None,
+        wake_payload=None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_process_async_job_dispatches_goal_turn_review_with_agent_attribution():
+    payload = {
+        "operation": "goal_turn_review",
+        "background_auth_mode": "internal_proxy",
+        "agent_id": "agent_db_1",
+        "conversation_id": "conv_1",
+        "root_call_id": "root_1",
+        "goal_id": "goal_1",
+        "expected_goal_version": 4,
+    }
+
+    with (
+        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.batch.processor.set_full_context"),
+        patch("framework.batch.processor.clear_context"),
+        patch(
+            "framework.batch.processor.process_goal_turn_review_job",
+            new=AsyncMock(),
+        ) as process_review_mock,
+    ):
+        await process_async_job(
+            job_id="job_goal_review_1",
+            request_payload=payload,
+            tenant_id="tenant_a",
+            user_id=_USER_123,
+        )
+
+    process_review_mock.assert_awaited_once_with(
+        job_id="job_goal_review_1",
+        conversation_id="conv_1",
+        root_call_id="root_1",
+        goal_id="goal_1",
+        expected_goal_version=4,
+        agent_id="agent_db_1",
+    )
+
+
+@pytest.mark.asyncio
+async def test_process_async_job_dispatches_goal_timer_wake():
+    wake_payload = {"purpose": "System re-check", "root_call_id": "root_1"}
+    payload = {
+        "operation": "goal_timer",
+        "background_auth_mode": "internal_proxy",
+        "conversation_id": "conv_1",
+        "goal_id": "goal_1",
+        "continuation_id": "gcont_1",
+        "branch_id": "system_recheck",
+        "wake_reason": "system_recheck",
+        "wake_payload": wake_payload,
+    }
+
+    with (
+        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch(
+            "framework.batch.processor.ConversationService.get_conversation",
+            new=AsyncMock(return_value=SimpleNamespace(agent_id="agent_db_1")),
+        ),
+        patch("framework.batch.processor.set_full_context"),
+        patch("framework.batch.processor.clear_context"),
+        patch(
+            "framework.batch.processor.process_goal_timer_job",
+            new=AsyncMock(),
+        ) as process_goal_timer,
+    ):
+        await process_async_job(
+            job_id="job_system_recheck_1",
+            request_payload=payload,
+            tenant_id="tenant_a",
+            user_id=_USER_123,
+        )
+
+    process_goal_timer.assert_awaited_once_with(
+        job_id="job_system_recheck_1",
+        goal_id="goal_1",
+        continuation_id="gcont_1",
+        branch_id="system_recheck",
+        wake_reason="system_recheck",
+        wake_payload=wake_payload,
+    )
+
+
+@pytest.mark.asyncio
+async def test_process_async_job_preserves_empty_tool_assignment_snapshot():
+    tool_obj = _tool_entry()
+    agent = _FakeAgent(name="MainAgent", tools={"search_web": tool_obj}, sub_agents={})
+    agent._db_agent_id = "agent_db_1"
+    agent._tool_assignment_agent_id = "assignment_agent_1"
+    agent._active_tool_policy_fingerprints = {}
+    payload = {
+        "operation": "tool_async",
+        "agent_id": "agent_db_1",
+        "background_auth_mode": "internal_proxy",
+        "conversation_id": "conv_1",
+        "tool_call_id": "tool_call_1",
+        "tool_name": "search_web",
+        "parent_call_id": "parent_1",
+        "raw_args": "{}",
+        "tool_auth": "service",
+        "tool_supports_async": True,
+        "tool_runtime": ToolRuntimeSnapshot().to_payload(),
+    }
+
+    with (
+        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock(return_value=agent)),
+        patch("framework.batch.processor.set_full_context"),
+        patch("framework.batch.processor.clear_context"),
+        patch("framework.batch.processor.process_tool_job", new=AsyncMock(return_value=None)) as process_tool_job_mock,
+    ):
+        await process_async_job(
+            job_id="job_tool_assignment_snapshot",
+            request_payload=payload,
+            tenant_id="tenant_a",
+            user_id=_USER_123,
+        )
+
+    kwargs = process_tool_job_mock.await_args.kwargs
+    assert kwargs["expected_tool_fingerprints"] == {}
 
 
 @pytest.mark.asyncio
@@ -321,6 +506,7 @@ async def test_process_async_job_falls_back_to_agent_factory_when_registry_unava
         "raw_args": '{"query":"test","blocking":false}',
         "tool_auth": "service",
         "tool_supports_async": True,
+        "tool_runtime": ToolRuntimeSnapshot().to_payload(),
     }
 
     with (
@@ -339,7 +525,7 @@ async def test_process_async_job_falls_back_to_agent_factory_when_registry_unava
             job_id="job_tool_registry_fallback",
             request_payload=payload,
             tenant_id="tenant_a",
-            user_id="auth0|user_123",
+            user_id=_USER_123,
         )
 
     assert registry.agent_ids == ["agent_db_1"]
@@ -441,13 +627,13 @@ async def test_process_async_job_dispatches_tool_run_from_persisted_payload():
         "raw_args": '{"query":"test","blocking":false}',
         "tool_auth": "service",
         "tool_supports_async": True,
-        "model": "openai/gpt-5.4",
-        "temperature": 0.2,
-        "request_context": RuntimeContext(
-            user_timezone="UTC",
-            knowledge_bases=[],
-            skills=["skill_a"],
-            artifacts=[],
+        "persist_trace_phases": True,
+        "tool_runtime": ToolRuntimeSnapshot.from_request_context(
+            RuntimeContext(
+                knowledge_bases=[],
+                skills=["skill_a"],
+                artifacts=[],
+            )
         ).to_payload(),
     }
 
@@ -468,21 +654,24 @@ async def test_process_async_job_dispatches_tool_run_from_persisted_payload():
             job_id="job_tool_1",
             request_payload=payload,
             tenant_id="tenant_a",
-            user_id="auth0|user_123",
+            user_id=_USER_123,
         )
 
     set_full_context_mock.assert_called_once_with(
         bearer_token=None,
         tenant_id="tenant_a",
-        user_id="auth0|user_123",
+        user_id=_USER_123,
         agent_id="agent_db_1",
         auth_principal=ANY,
     )
     auth_principal = set_full_context_mock.call_args.kwargs["auth_principal"]
-    assert auth_principal.principal_type == "internal_proxy"
-    assert auth_principal.subject == "agentflow-background-worker"
-    assert auth_principal.user_id == "auth0|user_123"
-    assert auth_principal.tenant_id == "tenant_a"
+    assert auth_principal.principal_kind == "human"
+    assert auth_principal.token_use == "internal_proxy"
+    assert auth_principal.credential_identity is not None
+    assert auth_principal.credential_identity.kind == "service"
+    assert auth_principal.credential_identity.subject == "background-worker"
+    assert auth_principal.user_id == _USER_123
+    assert auth_principal.tenant_name == "tenant_a"
     assert get_agent_name() == "MainAgent"
     process_tool_job_mock.assert_awaited_once_with(
         job_id="job_tool_1",
@@ -494,15 +683,10 @@ async def test_process_async_job_dispatches_tool_run_from_persisted_payload():
         message_id="msg_1",
         parent_call_id="parent_1",
         root_call_id="root_1",
-        model="openai/gpt-5.4",
-        temperature=0.2,
-        max_tokens=None,
-        top_p=None,
-        frequency_penalty=None,
-        presence_penalty=None,
-        reasoning_effort=None,
-        mcp_use_user_credential=False,
-        request_context=RuntimeContext(user_timezone="UTC", knowledge_bases=[], skills=["skill_a"], artifacts=[]),
+        persist_trace_phases=True,
+        runtime_snapshot=ToolRuntimeSnapshot.from_request_context(
+            RuntimeContext(knowledge_bases=[], skills=["skill_a"], artifacts=[])
+        ),
         approval_config_override=None,
         has_approval_config_override=False,
         timeout_seconds=BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
@@ -527,6 +711,7 @@ async def test_process_async_job_normalizes_empty_tool_raw_args_to_empty_object(
         "raw_args": "",
         "tool_auth": "service",
         "tool_supports_async": True,
+        "tool_runtime": ToolRuntimeSnapshot().to_payload(),
     }
 
     with (
@@ -540,7 +725,7 @@ async def test_process_async_job_normalizes_empty_tool_raw_args_to_empty_object(
             job_id="job_empty_tool_args",
             request_payload=payload,
             tenant_id="tenant_a",
-            user_id="auth0|user_123",
+            user_id=_USER_123,
         )
 
     process_tool_job_mock.assert_awaited_once()
@@ -569,6 +754,7 @@ async def test_process_async_job_preserves_tool_approval_override_from_parent_ag
         "raw_args": '{"query":"test","blocking":false}',
         "tool_auth": "service",
         "tool_supports_async": True,
+        "tool_runtime": ToolRuntimeSnapshot().to_payload(),
     }
 
     with (
@@ -588,7 +774,7 @@ async def test_process_async_job_preserves_tool_approval_override_from_parent_ag
             job_id="job_tool_approval",
             request_payload=payload,
             tenant_id="tenant_a",
-            user_id="auth0|user_123",
+            user_id=_USER_123,
         )
 
     process_tool_job_mock.assert_awaited_once()
@@ -614,6 +800,7 @@ async def test_process_async_job_rejects_tool_async_support_drift():
         "raw_args": '{"query":"test","blocking":false}',
         "tool_auth": "service",
         "tool_supports_async": True,
+        "tool_runtime": ToolRuntimeSnapshot().to_payload(),
     }
 
     with (
@@ -628,7 +815,7 @@ async def test_process_async_job_rejects_tool_async_support_drift():
             job_id="job_tool_drift",
             request_payload=payload,
             tenant_id="tenant_a",
-            user_id="auth0|user_123",
+            user_id=_USER_123,
         )
 
     process_tool_job_mock.assert_not_awaited()
@@ -650,6 +837,7 @@ async def test_process_async_job_rejects_tool_auth_policy_drift():
         "raw_args": '{"query":"test","blocking":false}',
         "tool_auth": "service",
         "tool_supports_async": True,
+        "tool_runtime": ToolRuntimeSnapshot().to_payload(),
     }
 
     with (
@@ -664,7 +852,7 @@ async def test_process_async_job_rejects_tool_auth_policy_drift():
             job_id="job_tool_auth_drift",
             request_payload=payload,
             tenant_id="tenant_a",
-            user_id="auth0|user_123",
+            user_id=_USER_123,
         )
 
     process_tool_job_mock.assert_not_awaited()
@@ -691,11 +879,11 @@ async def test_background_runner_only_projects_interactions_for_plain_tool_jobs(
         call_id="nested_tool_call",
         parent_call_id="sub_agent_call",
         root_call_id="root_call",
-        content={"approval_id": "approval_1"},
+        content={"id": "approval_1"},
     )
     terminal = Event.end(call_id="root_call", result={"ok": True})
 
-    result = await _consume_background_runner_events(
+    result, status = await _consume_background_runner_events(
         runner=_event_stream(interaction, terminal),
         conversation_id="conv_1",
         root_call_id="root_call",
@@ -705,7 +893,57 @@ async def test_background_runner_only_projects_interactions_for_plain_tool_jobs(
     )
 
     assert result == {"ok": True}
+    assert status == "completed"
     assert record_interaction.await_count == int(should_persist)
+
+
+@pytest.mark.asyncio
+async def test_background_runner_treats_error_message_end_payload_as_success():
+    payload = {"data": [1], "error_message": "2 of 10 fetches failed", "error_type": "PartialFetchWarning"}
+
+    result, status = await _consume_background_runner_events(
+        runner=_event_stream(Event.end(call_id="root_call", result=payload)),
+        conversation_id=None,
+        root_call_id="root_call",
+        job_id="job_1",
+        role="tool",
+        tool_call_id="tool_call",
+    )
+
+    assert result == payload
+    assert status == "completed"
+
+
+@pytest.mark.asyncio
+async def test_background_runner_treats_error_event_as_failure():
+    result, status = await _consume_background_runner_events(
+        runner=_event_stream(Event.error(call_id="root_call", error_message="boom", error_type="RuntimeError")),
+        conversation_id=None,
+        root_call_id="root_call",
+        job_id="job_1",
+        role="tool",
+        tool_call_id="tool_call",
+    )
+
+    assert result == {"error_message": "boom", "error_type": "RuntimeError"}
+    assert status == "failed"
+
+
+@pytest.mark.asyncio
+async def test_background_runner_treats_success_false_end_payload_as_failure():
+    payload = {"success": False, "error_message": "boom", "error_type": "ToolError"}
+
+    result, status = await _consume_background_runner_events(
+        runner=_event_stream(Event.end(call_id="root_call", result=payload)),
+        conversation_id=None,
+        root_call_id="root_call",
+        job_id="job_1",
+        role="tool",
+        tool_call_id="tool_call",
+    )
+
+    assert result == payload
+    assert status == "failed"
 
 
 @pytest.mark.asyncio
@@ -725,6 +963,7 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
         "root_call_id": "root_2",
         "raw_args": '{"message":"find meetings","blocking":false}',
         "scoped_history": scoped_history,
+        "depth": 2,
         "initial_seq": 77,
         "max_tokens": 321,
         "top_p": 0.55,
@@ -732,11 +971,14 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
         "presence_penalty": 0.75,
         "reasoning_effort": "high",
         "verbosity": "low",
-        "request_context": RuntimeContext(user_timezone="UTC").to_payload(),
+        "persist_trace_phases": True,
+        "request_context": RuntimeContext(
+            user_timezone="UTC",
+            agent_invocation_mode=AgentInvocationMode.DELEGATED,
+        ).to_payload(),
         "approval_config": {
             "enabled": True,
             "timeout_seconds": 60,
-            "auto_approve_after_success": 0,
             "escalate_on_timeout": True,
         },
     }
@@ -758,20 +1000,23 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
             job_id="job_sub_1",
             request_payload=payload,
             tenant_id="tenant_a",
-            user_id="auth0|user_456",
+            user_id=_USER_456,
         )
 
     set_full_context_mock.assert_called_once_with(
         bearer_token=None,
         tenant_id="tenant_a",
-        user_id="auth0|user_456",
+        user_id=_USER_456,
         agent_id="agent_db_1",
         auth_principal=ANY,
     )
     auth_principal = set_full_context_mock.call_args.kwargs["auth_principal"]
-    assert auth_principal.principal_type == "internal_proxy"
-    assert auth_principal.user_id == "auth0|user_456"
-    assert auth_principal.tenant_id == "tenant_a"
+    assert auth_principal.principal_kind == "human"
+    assert auth_principal.token_use == "internal_proxy"
+    assert auth_principal.credential_identity is not None
+    assert auth_principal.credential_identity.kind == "service"
+    assert auth_principal.user_id == _USER_456
+    assert auth_principal.tenant_name == "tenant_a"
     process_sub_agent_job_mock.assert_awaited_once_with(
         job_id="job_sub_1",
         sub_agent=sub_agent,
@@ -783,6 +1028,7 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
         parent_call_id="parent_2",
         root_call_id="root_2",
         scoped_history=scoped_history,
+        depth=2,
         initial_seq=77,
         model=None,
         temperature=None,
@@ -796,7 +1042,11 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
         verbosity="low",
         skip_initial_pending_injection_check=False,
         mcp_use_user_credential=False,
-        request_context=RuntimeContext(user_timezone="UTC"),
+        persist_trace_phases=True,
+        request_context=RuntimeContext(
+            user_timezone="UTC",
+            agent_invocation_mode=AgentInvocationMode.DELEGATED,
+        ),
         approval_config=ApprovalConfig(timeout_seconds=60, escalate_on_timeout=True),
         timeout_seconds=BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
     )
@@ -832,7 +1082,119 @@ async def test_process_async_job_rejects_empty_sub_agent_raw_args():
             job_id="job_empty_sub_args",
             request_payload=payload,
             tenant_id="tenant_a",
-            user_id="auth0|user_456",
+            user_id=_USER_456,
+        )
+
+    process_sub_agent_job_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_process_async_job_rejects_non_bool_sub_agent_skip_initial_pending_flag():
+    sub_agent = _sub_agent_entry()
+    agent = _FakeAgent(name="MainAgent", tools={}, sub_agents={"MeetingsAgent": sub_agent})
+    payload = {
+        "operation": "sub_agent_async",
+        "agent_id": "agent_db_1",
+        "background_auth_mode": "internal_proxy",
+        "conversation_id": "conv_2",
+        "message_id": "msg_2",
+        "tool_call_id": "sub_call_1",
+        "tool_name": "MeetingsAgent",
+        "parent_call_id": "parent_2",
+        "root_call_id": "root_2",
+        "raw_args": '{"message":"find meetings","blocking":false}',
+        "depth": 1,
+        "skip_initial_pending_injection_check": "true",
+    }
+
+    with (
+        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock(return_value=agent)),
+        patch("framework.batch.processor.set_full_context"),
+        patch("framework.batch.processor.clear_context"),
+        patch("framework.batch.processor.process_sub_agent_job", new=AsyncMock()) as process_sub_agent_job_mock,
+        pytest.raises(ValueError, match="skip_initial_pending_injection_check must be a boolean"),
+    ):
+        await process_async_job(
+            job_id="job_bad_sub_agent_bool",
+            request_payload=payload,
+            tenant_id="tenant_a",
+            user_id=_USER_456,
+        )
+
+    process_sub_agent_job_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_process_async_job_rejects_non_bool_persist_trace_phases_flag():
+    sub_agent = _sub_agent_entry()
+    agent = _FakeAgent(name="MainAgent", tools={}, sub_agents={"MeetingsAgent": sub_agent})
+    payload = {
+        "operation": "sub_agent_async",
+        "agent_id": "agent_db_1",
+        "background_auth_mode": "internal_proxy",
+        "conversation_id": "conv_2",
+        "message_id": "msg_2",
+        "tool_call_id": "sub_call_1",
+        "tool_name": "MeetingsAgent",
+        "parent_call_id": "parent_2",
+        "root_call_id": "root_2",
+        "raw_args": '{"message":"find meetings","blocking":false}',
+        "depth": 1,
+        "persist_trace_phases": "true",
+    }
+
+    with (
+        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock(return_value=agent)),
+        patch("framework.batch.processor.set_full_context"),
+        patch("framework.batch.processor.clear_context"),
+        patch("framework.batch.processor.process_sub_agent_job", new=AsyncMock()) as process_sub_agent_job_mock,
+        pytest.raises(ValueError, match="persist_trace_phases must be a boolean"),
+    ):
+        await process_async_job(
+            job_id="job_bad_persist_trace_bool",
+            request_payload=payload,
+            tenant_id="tenant_a",
+            user_id=_USER_456,
+        )
+
+    process_sub_agent_job_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_process_async_job_rejects_sub_agent_without_delegated_depth():
+    """A background sub-agent is always delegated; a payload missing depth (or at
+    the root depth 0) fails loudly rather than running at the conversation root."""
+    sub_agent = _sub_agent_entry()
+    agent = _FakeAgent(name="MainAgent", tools={}, sub_agents={"MeetingsAgent": sub_agent})
+    payload = {
+        "operation": "sub_agent_async",
+        "agent_id": "agent_db_1",
+        "background_auth_mode": "internal_proxy",
+        "conversation_id": "conv_2",
+        "message_id": "msg_2",
+        "tool_call_id": "sub_call_1",
+        "tool_name": "MeetingsAgent",
+        "parent_call_id": "parent_2",
+        "root_call_id": "root_2",
+        "raw_args": '{"message":"find meetings","blocking":false}',
+        "depth": 0,
+    }
+
+    with (
+        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock(return_value=agent)),
+        patch("framework.batch.processor.set_full_context"),
+        patch("framework.batch.processor.clear_context"),
+        patch("framework.batch.processor.process_sub_agent_job", new=AsyncMock()) as process_sub_agent_job_mock,
+        pytest.raises(ValueError, match="depth"),
+    ):
+        await process_async_job(
+            job_id="job_bad_sub_agent_depth",
+            request_payload=payload,
+            tenant_id="tenant_a",
+            user_id=_USER_456,
         )
 
     process_sub_agent_job_mock.assert_not_awaited()
@@ -870,7 +1232,7 @@ async def test_process_async_job_rejects_whitespace_wrapped_ids(field_name, fiel
             job_id="job_bad_id",
             request_payload=payload,
             tenant_id="tenant_a",
-            user_id="auth0|user_456",
+            user_id=_USER_456,
         )
 
     create_agent.assert_not_awaited()
@@ -898,7 +1260,7 @@ async def test_process_async_job_skips_cancelled_job_before_agent_resolution():
             job_id="job_cancelled",
             request_payload=payload,
             tenant_id="tenant_a",
-            user_id="auth0|user_456",
+            user_id=_USER_456,
         )
 
     create_agent.assert_not_awaited()
@@ -925,7 +1287,7 @@ async def test_process_async_job_rejects_missing_background_auth_mode():
             job_id="job_missing_auth_mode",
             request_payload=payload,
             tenant_id="tenant_a",
-            user_id="auth0|user_456",
+            user_id=_USER_456,
         )
 
 
@@ -949,7 +1311,7 @@ async def test_process_async_job_rejects_missing_background_auth_mode_before_con
             job_id="job_missing_auth_mode",
             request_payload=payload,
             tenant_id="tenant_a",
-            user_id="auth0|user_456",
+            user_id=_USER_456,
         )
 
     get_conversation.assert_not_awaited()

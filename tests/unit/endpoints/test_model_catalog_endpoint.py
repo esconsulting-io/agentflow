@@ -2,12 +2,11 @@
 
 Route functions are called directly (same pattern as the other endpoint
 tests); the admin path uses the ``dev|local-dev-user`` bypass principal so
-``require_tenant_admin_principal`` short-circuits without a Core API mock.
+``require_tenant_admin_principal`` short-circuits without a signed Auth0 token.
 """
 
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 from fastapi import HTTPException
 import pytest
@@ -19,9 +18,11 @@ from app.endpoints.model_catalog import (
     refresh_model_catalog,
     rollback_model_catalog,
 )
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 import framework.llm.model_catalog as model_catalog
 from framework.llm.model_catalog import ModelCatalogDisabledError, ModelCatalogRefreshError, ModelCatalogService
 from framework.llm.model_registry import clear_spec_overrides
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.mock_only, pytest.mark.unit, pytest.mark.asyncio]
 
@@ -37,18 +38,17 @@ def _clean_overrides():
     clear_spec_overrides()
 
 
-def _user(*, admin: bool = True) -> SimpleNamespace:
-    return SimpleNamespace(
-        auth0_user_id="dev|local-dev-user" if admin else "auth0|non-admin",
+def _user(*, admin: bool = True) -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("dev|local-dev-user") if admin else canonical_test_user_id("auth0|non-admin"),
         tenant_name="tenant-a",
         principal_type="user",
         token_scopes=[],
-        raw_token=None,
     )
 
 
 @pytest.fixture()
-def service(monkeypatch) -> ModelCatalogService:
+def service(monkeypatch, tmp_path) -> ModelCatalogService:
     """A fresh service wired to fixture data, installed as the endpoint singleton."""
 
     async def fake_litellm(client):
@@ -63,6 +63,11 @@ def service(monkeypatch) -> ModelCatalogService:
     monkeypatch.setattr(model_catalog, "_fetch_models_dev", fake_none)
     monkeypatch.setattr(model_catalog, "_MIN_LITELLM_MAP_ENTRIES", 1)
     monkeypatch.setattr(model_catalog, "_MIN_PRICED_MODEL_COVERAGE", 0.0)
+    monkeypatch.setattr(
+        model_catalog.config_settings,
+        "MODEL_CATALOG_SNAPSHOT_PATH",
+        str(tmp_path / "model_catalog_snapshot.json"),
+    )
     instance = ModelCatalogService()
     monkeypatch.setattr(model_catalog_endpoint, "get_model_catalog_service", lambda: instance)
     return instance
@@ -86,6 +91,9 @@ async def test_status_before_first_refresh_reports_code_registry(service):
     assert response.snapshot_stale is False
     assert response.refresh_interval_seconds > 0
     assert response.applied_count == 0
+    assert response.discovered_count == 0
+    assert response.persisted_snapshot_loaded is False
+    assert response.persisted_snapshot_last_error is None
     assert response.rollback_available is False
     assert response.drift == []
 
@@ -98,6 +106,7 @@ async def test_refresh_applies_snapshot_and_returns_status(service):
     assert response.snapshot_stale is False
     assert response.refresh_interval_seconds > 0
     assert response.applied_count == 9
+    assert response.persisted_snapshot_path.endswith("model_catalog_snapshot.json")
     drift_models = {entry.model for entry in response.drift}
     assert "anthropic/claude-sonnet-4-5-20250929" in drift_models
     sonnet = next(entry for entry in response.drift if entry.model == "anthropic/claude-sonnet-4-5-20250929")

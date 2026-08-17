@@ -3,30 +3,20 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from framework.artifacts.defaults import get_artifact_default
-from framework.artifacts.specs import get_event_action_triggers_follow_up, get_event_actions
+from framework.artifacts.specs import (
+    get_artifact_tool_action_config,
+    get_event_action_triggers_follow_up,
+    get_event_actions,
+)
 
 ArtifactActionRoute = Literal["state", "event", "backend"]
 BackendActionMode = Literal["append", "replace"]
 BackendRouteMetadata = dict[str, dict[str, Any]]
-
-_BACKEND_ACTION_ROUTE_METADATA: dict[str, BackendRouteMetadata] = {
-    "automation": {
-        "update": {"method": "POST", "path": "/artifacts/{artifact_id}/automation"},
-        "launch": {"method": "POST", "path": "/artifacts/{artifact_id}/automation/launch"},
-        "pause": {"method": "POST", "path": "/artifacts/{artifact_id}/automation/pause"},
-        "resume": {"method": "POST", "path": "/artifacts/{artifact_id}/automation/resume"},
-        "run_now": {"method": "POST", "path": "/artifacts/{artifact_id}/automation/run-now"},
-        "delete": {"method": "DELETE", "path": "/artifacts/{artifact_id}/automation"},
-    },
-    "podcast_episode": {
-        "regenerate": {"method": "POST", "path": "/artifacts/{artifact_id}/podcast-episode/regenerate"},
-    },
-}
+ARTIFACT_REVIEW_APPROVAL_SOURCE = "artifact_review"
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +81,10 @@ def resolve_artifact_action_surface(
             raise ValueError(f"Missing backend action route metadata for {type_name}.{action_name}")
         metadata: dict[str, Any] = {"route": "backend", "triggers_follow_up": False}
         metadata.update(route_metadata)
+        tool_action = get_artifact_tool_action_config(type_name, action_name)
+        if tool_action is not None:
+            metadata["tool_names"] = list(tool_action.tool_names)
+            metadata["approval_source"] = ARTIFACT_REVIEW_APPROVAL_SOURCE
         action_metadata[action_name] = metadata
 
     return ArtifactActionSurface(
@@ -111,10 +105,17 @@ def _append_once(items: list[str], item: str) -> None:
 
 def backend_action_route_metadata_for(type_name: str) -> BackendRouteMetadata:
     """Return client-facing backend action route metadata for a registered artifact type."""
-    return deepcopy(_BACKEND_ACTION_ROUTE_METADATA.get(type_name, {}))
+    default = get_artifact_default(type_name)
+    if default is None:
+        return {}
+    return {
+        action_name: {"method": route.method, "path": route.path}
+        for action_name, route in default.backend_action_routes.items()
+    }
 
 
 __all__ = [
+    "ARTIFACT_REVIEW_APPROVAL_SOURCE",
     "ArtifactActionRoute",
     "ArtifactActionSurface",
     "BackendActionMode",

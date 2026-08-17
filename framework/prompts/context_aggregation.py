@@ -18,7 +18,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from framework.prompts.system_context import wrap_system_context
+from framework.prompts.system_context import (
+    data_provenance_disclosure,
+    escape_context_body,
+    named_context_block,
+    wrap_turn_context,
+)
 from framework.prompts.utils import xml_attr
 
 
@@ -93,6 +98,9 @@ def _middle_truncate(
     return f"{head}(truncated {skipped} characters){tail}"
 
 
+PROCESSING_ATTACHMENT_BODY = "Content not yet extracted; retry shortly or open the file with your file tools."
+
+
 def _get_attachment_text(file_info: dict[str, Any]) -> tuple[str, int | None]:
     metadata = file_info.get("metadata", {}) or {}
     content = file_info.get("content", {}) or {}
@@ -103,10 +111,6 @@ def _get_attachment_text(file_info: dict[str, Any]) -> tuple[str, int | None]:
         pc = structured.get("page_count")
         if isinstance(pc, int):
             page_count = pc
-
-    processing = bool(metadata.get("processing", False))
-    if processing:
-        return _safe_str(metadata.get("summary") or "Processing..."), page_count
 
     text = _safe_str(content.get("text"))
     if text:
@@ -127,7 +131,17 @@ def _format_document_tag(
     filename = _safe_str(metadata.get("original_name") or "unknown")
     file_id = _safe_str(metadata.get("file_id") or "unknown")
 
+    if bool(metadata.get("processing", False)):
+        # A still-processing attachment has no extracted content; a marker plus
+        # a recovery sentence keeps the placeholder from reading as the body.
+        return named_context_block(
+            "attached_document",
+            PROCESSING_ATTACHMENT_BODY,
+            attrs={"id": file_id, "file": filename, "type": "file", "status": "processing"},
+        )
+
     text, page_count = _get_attachment_text(file_info)
+    text = escape_context_body(text)
     text = _middle_truncate(
         text,
         max_chars=max_chars,
@@ -135,13 +149,11 @@ def _format_document_tag(
         tail_chars=tail_chars,
     )
 
-    attrs = f'id="{xml_attr(file_id)}" file="{xml_attr(filename)}" type="file"'
-    if page_count is not None:
-        attrs += f' page_count="{page_count}"'
-
-    hint = f'Use read_file("{file_id}") for full content.'
-    body = f"{hint}\n{text}".strip()
-    return f"<attached_document {attrs}>\n{body}\n</attached_document>"
+    return named_context_block(
+        "attached_document",
+        text,
+        attrs={"id": file_id, "file": filename, "type": "file", "page_count": page_count},
+    )
 
 
 def _group_kb_results(
@@ -175,45 +187,96 @@ def _group_kb_results(
     blocks: list[str] = []
     included = 0
     kb_ids_in_order: list[str] = []
-    kb_sources: list[str] = []
 
     for kb_id, kb_name in kb_order:
         kb_ids_in_order.append(kb_id)
-        kb_sources.append(kb_name)
-        attrs = f'name="{xml_attr(kb_name)}"'
-        if kb_id:
-            attrs += f' uuid="{xml_attr(kb_id)}"'
-
         result_lines: list[str] = []
         for i, r in enumerate(per_kb[(kb_id, kb_name)][:max_results_per_kb], 1):
             chunk = r.get("chunk") or {}
             if not isinstance(chunk, dict):
                 continue
-            chunk_id = _safe_str(chunk.get("id") or "")
             source_file = _safe_str(chunk.get("source_file") or "unknown")
             chunk_index = chunk.get("chunk_index")
-            snippet = _safe_str(chunk.get("content"))
+            # A display index may be supplied by fusion/pagination and is not
+            # sufficient to establish a persisted citation identity.  The
+            # serializer owns canonical locator creation; prompt packing only
+            # propagates a locator that was already authorized there.
+            citation_id = _safe_str(chunk.get("citation_id") or "")
+            snippet = escape_context_body(_safe_str(chunk.get("content")))
             snippet = _middle_truncate(
                 snippet,
                 max_chars=snippet_chars,
                 head_chars=int(snippet_chars * 0.7),
                 tail_chars=int(snippet_chars * 0.3),
             )
-            r_attrs = f'index="{i}" file="{xml_attr(source_file)}" type="kb"'
-            if kb_id:
-                r_attrs += f' kb_id="{xml_attr(kb_id)}"'
-            if chunk_id:
-                r_attrs += f' chunk_id="{xml_attr(chunk_id)}"'
-            if chunk_index is not None:
-                r_attrs += f' chunk_index="{xml_attr(chunk_index)}"'
-            result_lines.append(f"<result {r_attrs}>{snippet}</result>")
+            chunk_id = _safe_str(chunk.get("id") or "")
+            document_id = _safe_str(chunk.get("document_id") or "")
+            # Propagate retrieval-issued source only — never invent a locator here.
+            source = _safe_str(chunk.get("source") or "")
+            result_lines.append(
+                named_context_block(
+                    "result",
+                    snippet,
+                    attrs={
+                        "index": i,
+                        "filename": source_file,
+                        "type": "kb",
+                        "id": citation_id or None,
+                        "kb_id": kb_id or None,
+                        "chunk_id": chunk_id or None,
+                        "chunk_index": chunk_index,
+                        "document_id": document_id or None,
+                        "source": source or None,
+                    },
+                )
+            )
             included += 1
 
-        hint = "Use retrieval(...) to search this knowledge base further."
-        body = "\n".join([hint, *result_lines]).strip()
-        blocks.append(f"<retrieved_knowledge {attrs}>\n{body}\n</retrieved_knowledge>")
+        attrs = f'name="{xml_attr(kb_name)}"'
+        if kb_id:
+            attrs += f' uuid="{xml_attr(kb_id)}"'
+        results_body = "\n".join(result_lines)
+        blocks.append(f"<retrieved_knowledge {attrs}>\n{results_body}\n</retrieved_knowledge>")
 
     return blocks, total, included, kb_ids_in_order
+
+
+UNAVAILABLE_REASON_GUIDANCE = (
+    "These references could not be loaded. Do not describe them as if you have their contents, "
+    "and do not reuse a name for them from earlier in the conversation — say they are unavailable "
+    "if it matters to the answer."
+)
+
+BUDGET_DROPPED_REASON_GUIDANCE = (
+    "These references resolved but their details were omitted for space; "
+    "fetch current details with get_mention_context if needed."
+)
+
+
+def _format_unavailable_tag(unavailable: list[dict[str, str]]) -> str | None:
+    """Render refs the runtime could not load or fit so the model knows what is missing.
+
+    Budget-dropped refs resolved fine and stay fetchable, so they get recovery
+    guidance instead of the load-failure "say they are unavailable" wording.
+    """
+    if not unavailable:
+        return None
+    lines: list[str] = []
+    for guidance, entries in (
+        (UNAVAILABLE_REASON_GUIDANCE, [e for e in unavailable if e.get("reason") != "budget"]),
+        (BUDGET_DROPPED_REASON_GUIDANCE, [e for e in unavailable if e.get("reason") == "budget"]),
+    ):
+        if not entries:
+            continue
+        lines.append(f"<!-- {guidance} -->")
+        for entry in entries:
+            attrs = " ".join(
+                f'{key}="{xml_attr(_safe_str(entry.get(key) or ""))}"'
+                for key in ("system", "type", "id", "reason")
+                if entry.get(key)
+            )
+            lines.append(f"<context_ref {attrs} />")
+    return named_context_block("context_refs_unavailable", "\n".join(lines))
 
 
 def _format_entity_tags(
@@ -223,17 +286,19 @@ def _format_entity_tags(
     head_chars: int,
     tail_chars: int,
     max_total_chars: int,
-) -> list[str]:
+) -> tuple[list[str], list[dict[str, str]]]:
+    """Render entity blocks. Returns the tags plus any entity dropped for budget."""
     tags: list[str] = []
+    dropped: list[dict[str, str]] = []
     remaining_total = max_total_chars if max_total_chars > 0 else None
-    for ent in entities:
+    for index, ent in enumerate(entities):
         if not isinstance(ent, dict):
             continue
         system = _safe_str(ent.get("system") or "crm")
         ent_type = _safe_str(ent.get("type") or "")
         ent_id = _safe_str(ent.get("id") or "")
         name = _safe_str(ent.get("name") or "")
-        content = _safe_str(ent.get("content") or "")
+        content = escape_context_body(_safe_str(ent.get("content") or ""))
 
         content = _middle_truncate(
             content,
@@ -242,18 +307,28 @@ def _format_entity_tags(
             tail_chars=tail_chars,
         )
 
-        attrs = f'system="{xml_attr(system)}"'
-        if ent_type:
-            attrs += f' type="{xml_attr(ent_type)}"'
-        if ent_id:
-            attrs += f' id="{xml_attr(ent_id)}"'
-        if name:
-            attrs += f' name="{xml_attr(name)}"'
-        prefix = f"<resolved_mention {attrs}>\n"
+        attrs = {
+            "system": system,
+            "type": ent_type or None,
+            "id": ent_id or None,
+            "name": name or None,
+        }
+        prefix = named_context_block("resolved_mention", "", attrs=attrs).split("\n", 1)[0] + "\n"
         suffix = "\n</resolved_mention>"
         if remaining_total is not None:
             content_budget = remaining_total - len(prefix) - len(suffix)
             if content_budget <= 0:
+                # Out of budget. Report the remainder instead of dropping it silently.
+                dropped.extend(
+                    {
+                        "system": _safe_str(rest.get("system") or ""),
+                        "type": _safe_str(rest.get("type") or ""),
+                        "id": _safe_str(rest.get("id") or ""),
+                        "reason": "budget",
+                    }
+                    for rest in entities[index:]
+                    if isinstance(rest, dict)
+                )
                 break
             if len(content) > content_budget:
                 content = _middle_truncate(
@@ -262,11 +337,11 @@ def _format_entity_tags(
                     head_chars=min(head_chars, max(0, int(content_budget * 0.7))),
                     tail_chars=min(tail_chars, max(0, int(content_budget * 0.3))),
                 )
-        tag = f"{prefix}{content}{suffix}"
+        tag = named_context_block("resolved_mention", content, attrs=attrs)
         tags.append(tag)
         if remaining_total is not None:
             remaining_total -= len(tag)
-    return tags
+    return tags, dropped
 
 
 def build_llm_input_with_context_tags(
@@ -275,6 +350,7 @@ def build_llm_input_with_context_tags(
     kb_results: dict[str, Any] | None = None,
     file_contents: list[dict[str, Any]] | None = None,
     entities: list[dict[str, Any]] | None = None,
+    unavailable: list[dict[str, str]] | None = None,
     max_kb_results_per_kb: int = 5,
     kb_snippet_chars: int = 800,
     max_document_chars: int = 50_000,
@@ -289,13 +365,14 @@ def build_llm_input_with_context_tags(
     kb_results = kb_results or {}
     entities = entities or []
 
-    entity_tags = _format_entity_tags(
+    entity_tags, budget_dropped = _format_entity_tags(
         entities,
         max_chars=max_entity_chars,
         max_total_chars=max_entity_total_chars,
         head_chars=entity_head_chars,
         tail_chars=entity_tail_chars,
     )
+    unavailable_tag = _format_unavailable_tag([*(unavailable or []), *budget_dropped])
 
     kb_blocks, kb_total, kb_included, kb_ids = _group_kb_results(
         kb_results,
@@ -314,11 +391,15 @@ def build_llm_input_with_context_tags(
         if isinstance(fi, dict)
     ]
 
-    # Deterministic ordering inside system_context: mentions -> KB -> documents.
+    # Deterministic ordering inside turn_context: mentions -> unavailable -> KB -> documents.
     parts: list[str] = []
-    context_parts = [*entity_tags, *kb_blocks, *doc_tags]
+    context_parts = [*entity_tags, *([unavailable_tag] if unavailable_tag else []), *kb_blocks, *doc_tags]
     if context_parts:
-        parts.append(wrap_system_context("\n\n".join(context_parts)))
+        connected_source_data = data_provenance_disclosure(
+            "\n\n".join(context_parts),
+            source="connected-source content",
+        )
+        parts.append(wrap_turn_context(connected_source_data))
     parts.append(message)
 
     llm_input = "\n\n".join([p for p in parts if p and str(p).strip()]).strip()

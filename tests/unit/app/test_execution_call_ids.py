@@ -2,9 +2,11 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints.direct_runs import _direct_tool_idempotency_key
-from app.endpoints.execution import _error_info, _http_exception_message
+from app.endpoints.direct_runs import _direct_tool_idempotency_key, _direct_tool_runtime_context
+from app.endpoints.execution import _error_info, _http_exception_message, _resolve_and_validate_tools
 from app.endpoints.shared import BaseAgentRequest, ToolCallRequest
+from framework.context.tool_context import clear_context, get_tools
+from framework.exceptions import ToolError
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -61,6 +63,37 @@ def test_direct_tool_idempotency_key_rejects_whitespace_repair():
     assert exc.value.status_code == 422
 
 
+def test_direct_tool_runtime_context_flattens_request_approval_policies():
+    request = ToolCallRequest(
+        arguments={},
+        stream=False,
+        tool_approval_policies={"never": {"tool_names": ["create_record"]}},
+    )
+
+    context = _direct_tool_runtime_context(request, origin_type="manual")
+
+    assert context.tool_approval_policies == {"never": ["create_record"]}
+
+
+def test_request_tool_resolution_binds_catalog_before_prompt_snapshot_build():
+    request = _base_agent_request()
+
+    class ToolCatalog:
+        @staticmethod
+        def resolve_selected_tool_names(_selected_tools, **_kwargs):
+            return {"load_skill", "search_web"}
+
+    tool_catalog = ToolCatalog()
+    clear_context()
+    try:
+        result = _resolve_and_validate_tools(tool_catalog, request, current_user=object())
+
+        assert result is None
+        assert get_tools() == frozenset({"load_skill", "search_web"})
+    finally:
+        clear_context()
+
+
 def test_http_exception_message_preserves_explicit_empty_detail():
     exc = HTTPException(status_code=403, detail="")
 
@@ -69,3 +102,22 @@ def test_http_exception_message_preserves_explicit_empty_detail():
     assert error_info["error_message"] == ""
     assert error_info["error_category"] == "access_denied"
     assert error_info["request_id"] == "agent_123"
+
+
+def test_execution_error_info_preserves_framework_error_contract():
+    exc = ToolError(
+        "Invalid record fields: `description` is not a field on accounts",
+        tool_name="create_record",
+        is_retryable=False,
+        error_type="VALIDATION_ERROR",
+    )
+
+    error_info = _error_info(exc, request_id="agent_456")
+
+    assert error_info["error_type"] == "VALIDATION_ERROR"
+    assert error_info["error_message"] == "Invalid record fields: `description` is not a field on accounts"
+    assert error_info["tool_name"] == "create_record"
+    assert error_info["retryable"] is False
+    assert error_info["error_source"] == "agentflow"
+    assert error_info["error_category"] == "validation_error"
+    assert error_info["request_id"] == "agent_456"

@@ -9,11 +9,20 @@ from framework.artifacts import artifact
     icon="check_circle",
     default_status="Complete",
     in_progress_status="Voting",
-    auto_open="on_output",
+    auto_open="on_complete",
     supports_streaming=False,
-    description="A deliberated multi-LLM vote with final tally from the Model Election tool.",
+    llm_authored=False,
+    new_agent_order=100,
+    description="A deliberated multi-LLM vote with a final tally, produced by the Model Election tool. Written imperatively by the tool; the model never authors its XML.",
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
+    """
+    **Model Election:** Produced only by the `model_election` tool. Call that tool when the user wants a deliberated
+    model vote, option ranking, or panel decision with a final tally.
+
+    Do not emit `<model_election>`, `<model_election ref="...">`, or hand-written ballot JSON. The tool creates and
+    updates the artifact while it casts members, streams deliberation, collects votes, and tallies winners.
+    """
     # Tool-driven artifact. Content is written by the model_election tool as it
     # casts the panel, streams deliberation turns, collects votes, and tallies.
     raw_question = content.get("question")

@@ -1,49 +1,28 @@
-"""Per-artifact-type export-format mapping shared by save_as_file (the agent
-tool) and context_writer (the framework summary writer).
-
-Source-tag generation is centralized here so the upload endpoint allowlist
-(``app/endpoints/attachments.py``) and the save_as_file tool stay in lockstep —
-adding a new ``(artifact_type, fmt)`` pair lights up everywhere at once.
-"""
+"""Artifact-owned export format policy shared by attachment consumers."""
 
 from __future__ import annotations
 
-HTML_ARTIFACT_TYPES = frozenset({"magazine", "html_canvas", "motion_html_canvas"})
-
-ARTIFACT_FORMATS: dict[str, frozenset[str]] = {
-    "report": frozenset({"docx", "pdf"}),
-    **{t: frozenset({"html"}) for t in HTML_ARTIFACT_TYPES},
-    "podcast_episode": frozenset({"mp3"}),
-    "records_table": frozenset({"csv", "xlsx"}),
-    "warehouse_query_result": frozenset({"csv", "xlsx"}),
-}
+from framework.artifacts.defaults import ArtifactExportFormat, get_artifact_default, load_artifact_defaults
 
 CACHE_FORMATS: frozenset[str] = frozenset({"csv", "xlsx"})
+WORKSPACE_FILE_SOURCE_TAG = "workspace_file"
 
-# Canonical default format per artifact type, used when a caller references an
-# artifact without specifying the output format (e.g. the draft_email auto-
-# materializer that splices in ``file_id`` from a bare ``{art_id: ...}``).
-# Every entry MUST be a member of ``ARTIFACT_FORMATS[type]`` — the assertion
-# below guards against drift between this map and the legal-pair allowlist.
-ARTIFACT_DEFAULT_FORMAT: dict[str, str] = {
-    "report": "docx",
-    "magazine": "html",
-    "html_canvas": "html",
-    "motion_html_canvas": "html",
-    "podcast_episode": "mp3",
-    "records_table": "xlsx",
-    "warehouse_query_result": "xlsx",
-}
 
-for _type, _fmt in ARTIFACT_DEFAULT_FORMAT.items():
-    _allowed = ARTIFACT_FORMATS.get(_type)
-    if _allowed is None or _fmt not in _allowed:
-        raise AssertionError(
-            f"ARTIFACT_DEFAULT_FORMAT[{_type!r}] = {_fmt!r} is not in "
-            f"ARTIFACT_FORMATS[{_type!r}] = {sorted(_allowed) if _allowed else None}; "
-            "the default format must be a legal pair for save_as_file."
-        )
-del _type, _fmt, _allowed
+def artifact_export_formats(artifact_type: str) -> frozenset[ArtifactExportFormat]:
+    """Return the declared export formats for one artifact type."""
+    default = get_artifact_default(artifact_type)
+    return default.export_formats if default else frozenset()
+
+
+def artifact_default_export_format(artifact_type: str) -> ArtifactExportFormat | None:
+    """Return the declared default export format for one artifact type."""
+    default = get_artifact_default(artifact_type)
+    return default.default_export_format if default else None
+
+
+def exportable_artifact_types() -> tuple[str, ...]:
+    """Return every registered artifact type with an attachment export policy."""
+    return tuple(sorted(default.name for default in load_artifact_defaults() if default.export_formats))
 
 
 def artifact_source_tag(artifact_type: str, fmt: str) -> str:
@@ -56,9 +35,25 @@ def cache_source_tag(fmt: str) -> str:
     return f"cache_{fmt}"
 
 
-# Every (artifact_type, fmt) and (cache, fmt) pairing the save_as_file tool
-# is allowed to produce. The /attachments upload endpoint allowlist generates
-# from this so a new pair lights up everywhere at once.
-ATTACHMENT_SOURCE_TAGS: frozenset[str] = frozenset(
-    artifact_source_tag(type_, fmt) for type_, fmts in ARTIFACT_FORMATS.items() for fmt in fmts
-) | frozenset(cache_source_tag(fmt) for fmt in CACHE_FORMATS)
+def attachment_source_tags() -> frozenset[str]:
+    """Return every source tag allowed for registered artifact/cache exports."""
+    artifact_tags = {
+        artifact_source_tag(default.name, fmt) for default in load_artifact_defaults() for fmt in default.export_formats
+    }
+    return (
+        frozenset(artifact_tags)
+        | frozenset(cache_source_tag(fmt) for fmt in CACHE_FORMATS)
+        | frozenset({WORKSPACE_FILE_SOURCE_TAG})
+    )
+
+
+__all__ = [
+    "CACHE_FORMATS",
+    "artifact_default_export_format",
+    "artifact_export_formats",
+    "artifact_source_tag",
+    "attachment_source_tags",
+    "cache_source_tag",
+    "exportable_artifact_types",
+    "WORKSPACE_FILE_SOURCE_TAG",
+]

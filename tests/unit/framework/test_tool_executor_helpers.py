@@ -6,32 +6,155 @@ dispatch scaffolding — a plain ``ExecutionContext`` is enough.
 """
 
 import asyncio
+import json
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import ANY, AsyncMock, Mock
 
+from pydantic import BaseModel
 import pytest
 
 from framework.agents._models import LLMCallOverrides
+from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig, count_message_tokens
+from framework.agents.history_rebuilder import format_tool_response_content
 from framework.agents.message_seq import SEQ_KEY
+from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import (
     ToolExecutor,
     _background_display_config,
     _build_non_blocking_result,
+    _cancelled_tool_result,
+    _consume_runner_events,
     _emit_non_blocking_start,
+    _exception_message,
     _get_call_display_metadata,
-    _is_tool_error_result,
+    _incomplete_tool_result,
     _is_well_formed_tool_call,
     _normalize_background_status,
+    _normalize_terminal_tool_dispatch_outcome,
     _read_max_concurrent_tools_from_env,
     _record_background_task,
     _record_context_error,
+    _remember_failed_tool_call,
+    _response_part_type_for_dispatch_role,
+    _runner_agent_context,
     _should_persist_interaction_event,
+    _sub_agent_scoped_history_known_empty,
+    _tool_result_retrieval_source_or_none,
     _ToolCallBatch,
 )
+from framework.context.tool_context import (
+    clear_context,
+    get_agent_id,
+    get_agent_name,
+    get_personalization,
+    get_tools,
+    set_agent_id,
+    set_agent_name,
+    set_personalization,
+    set_tools,
+)
+from framework.exceptions import ToolError, ToolExecutionError
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.models.enums import ExecutionType, MessageRole
-from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
+from framework.models.executable import (
+    USER_INTERACTION_WAIT_START_EVENTS,
+    USER_INTERACTION_WAIT_TERMINAL_EVENTS,
+    Event,
+    EventMetadata,
+    EventType,
+    ExecutionContext,
+)
+from framework.models.memory_policy import MemoryPolicy
+from framework.services.execution_contract import (
+    TERMINAL_OUTCOME_INCOMPLETE,
+    TERMINAL_OUTCOME_USER_STOPPED,
+    response_part_type_for_kind,
+)
+from framework.tools import result_serialization
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE
-from framework.tools.ui_only_fields import llm_facing_result
+from framework.tools.result_serialization import (
+    completed_without_output_tool_result,
+    sub_agent_result_for_parent,
+    tool_result_to_json_string,
+)
+from framework.tools.runtime_context import build_tool_runtime_context
 
 pytestmark = [pytest.mark.unit]
+
+
+def test_runner_agent_context_restores_parent_tool_catalog() -> None:
+    class ChildExecutable:
+        @staticmethod
+        def _bind_agent_context() -> None:
+            set_agent_id("child-id")
+            set_agent_name("ChildAgent")
+
+    clear_context()
+    set_agent_id("parent-id")
+    set_agent_name("ParentAgent")
+    set_tools({"parent_tool"})
+    try:
+        with _runner_agent_context(ChildExecutable()):
+            set_tools({"child_tool"})
+            assert get_agent_id() == "child-id"
+            assert get_agent_name() == "ChildAgent"
+
+        assert get_agent_id() == "parent-id"
+        assert get_agent_name() == "ParentAgent"
+        assert get_tools() == frozenset({"parent_tool"})
+    finally:
+        clear_context()
+
+
+@pytest.mark.asyncio
+async def test_sub_agent_entrypoint_suppresses_delegated_personalization(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    async def fake_run(self, **kwargs):  # noqa: ARG001
+        captured["request_context"] = kwargs["request_context"]
+        captured["personalization"] = get_personalization()
+        if self.name == "FailingDelegatedProfileAgent":
+            raise RuntimeError("child failed")
+        if False:
+            yield
+
+    monkeypatch.setattr(SubAgent, "run", fake_run)
+    clear_context()
+    parent_personalization = {"aboutUser": "Parent profile"}
+    set_personalization(parent_personalization)
+    try:
+        child = SubAgent(name="DelegatedProfileAgent")
+        events = [
+            event
+            async for event in child.execute_as_tool(
+                message="Child task",
+                request_context=RuntimeContext(
+                    agent_invocation_mode=AgentInvocationMode.DELEGATED,
+                    personalization=parent_personalization,
+                ),
+            )
+        ]
+
+        assert events == []
+        assert captured["personalization"] is None
+        run_request_context = captured["request_context"]
+        assert isinstance(run_request_context, RuntimeContext)
+        assert run_request_context.personalization is None
+        assert get_personalization() == parent_personalization
+
+        failing_child = SubAgent(name="FailingDelegatedProfileAgent")
+        with pytest.raises(RuntimeError, match="child failed"):
+            _ = [
+                event
+                async for event in failing_child.execute_as_tool(
+                    message="Child task",
+                    request_context=RuntimeContext(agent_invocation_mode=AgentInvocationMode.DELEGATED),
+                )
+            ]
+        assert get_personalization() == parent_personalization
+    finally:
+        clear_context()
 
 
 # ---------------------------------------------------------------------------
@@ -127,6 +250,18 @@ def test_background_display_config_ignores_missing_empty_and_non_string_fields()
     assert config == {}
 
 
+def test_exception_message_uses_framework_error_message_without_wrapper_prefix():
+    error = ToolExecutionError(
+        message="Approval request timed out for tool 'calculator'",
+        tool_name="calculator",
+        error_type="APPROVAL_TIMEOUT",
+        is_retryable=False,
+    )
+
+    assert _exception_message(error) == "Approval request timed out for tool 'calculator'"
+    assert str(error).startswith("ToolExecutionError(Tool: calculator):")
+
+
 # ---------------------------------------------------------------------------
 # _normalize_background_status
 # ---------------------------------------------------------------------------
@@ -158,6 +293,15 @@ def test_normalize_background_status_coerces_non_strings():
     assert _normalize_background_status(42) == "42"
 
 
+def test_interaction_wait_classification_keeps_escalation_pending():
+    assert EventType.APPROVAL_REQUIRED in USER_INTERACTION_WAIT_START_EVENTS
+    assert EventType.APPROVAL_APPROVED in USER_INTERACTION_WAIT_TERMINAL_EVENTS
+    assert EventType.APPROVAL_DENIED in USER_INTERACTION_WAIT_TERMINAL_EVENTS
+    assert EventType.APPROVAL_TIMEOUT in USER_INTERACTION_WAIT_TERMINAL_EVENTS
+    assert EventType.APPROVAL_CANCELLED in USER_INTERACTION_WAIT_TERMINAL_EVENTS
+    assert EventType.APPROVAL_ESCALATED not in USER_INTERACTION_WAIT_TERMINAL_EVENTS
+
+
 # ---------------------------------------------------------------------------
 # _build_non_blocking_result
 # ---------------------------------------------------------------------------
@@ -178,6 +322,357 @@ def test_build_non_blocking_result_preserves_each_status():
         result = _build_non_blocking_result(status=status, job_id="j", tool_call_id="c")
         assert result["status"] == status
         assert result["mode"] == "non_blocking"
+
+
+def test_cancelled_tool_result_uses_canonical_cancelled_shape():
+    assert _cancelled_tool_result() == {
+        "cancelled": True,
+        "status": "cancelled",
+        "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+    }
+
+
+@pytest.mark.parametrize(
+    (
+        "result",
+        "terminal_event_seen",
+        "terminal_end_seen",
+        "terminal_error_seen",
+        "terminal_outcome",
+        "request_cancelled",
+        "expected_kind",
+        "expected_result",
+        "expected_status",
+        "expected_error",
+    ),
+    [
+        pytest.param(
+            None,
+            True,
+            True,
+            False,
+            None,
+            False,
+            "completed",
+            completed_without_output_tool_result("dispatch_probe"),
+            "completed",
+            None,
+            id="end-none-is-completed-without-output",
+        ),
+        pytest.param(
+            None,
+            False,
+            False,
+            False,
+            None,
+            False,
+            "failed",
+            _incomplete_tool_result("dispatch_probe"),
+            "failed",
+            {"error_message": "Tool 'dispatch_probe' did not produce a result before the executor stopped waiting"},
+            id="exhausted-none-is-incomplete",
+        ),
+        pytest.param(
+            "",
+            True,
+            True,
+            False,
+            None,
+            False,
+            "completed",
+            "",
+            "completed",
+            None,
+            id="empty-string-is-real-output",
+        ),
+        pytest.param(
+            {"error_message": "stored business value", "error_type": "BusinessField"},
+            True,
+            True,
+            False,
+            None,
+            False,
+            "completed",
+            {"error_message": "stored business value", "error_type": "BusinessField"},
+            "completed",
+            None,
+            id="error-looking-business-payload-is-success",
+        ),
+        pytest.param(
+            {"error_message": "remote failed", "error_type": "RemoteError"},
+            True,
+            False,
+            True,
+            None,
+            True,
+            "failed",
+            {"error_message": "remote failed", "error_type": "RemoteError"},
+            "failed",
+            {"error_message": "remote failed"},
+            id="terminal-error-wins-over-late-cancellation",
+        ),
+        pytest.param(
+            {"status": "queued", "task_id": "task_1", "tool_call_id": "call_1", "mode": "non_blocking"},
+            False,
+            False,
+            False,
+            None,
+            False,
+            "background_pending",
+            {"status": "queued", "task_id": "task_1", "tool_call_id": "call_1", "mode": "non_blocking"},
+            "queued",
+            None,
+            id="background-dispatch-remains-pending",
+        ),
+        pytest.param(
+            {"status": "queued", "task_id": "task_1", "tool_call_id": "call_1", "mode": "non_blocking"},
+            False,
+            False,
+            False,
+            None,
+            True,
+            "cancelled",
+            {
+                "status": "queued",
+                "task_id": "task_1",
+                "tool_call_id": "call_1",
+                "mode": "non_blocking",
+                "cancelled": True,
+            },
+            "cancelled",
+            None,
+            id="request-cancellation-beats-background-pending",
+        ),
+    ],
+)
+def test_terminal_tool_dispatch_normalization_table(
+    result,
+    terminal_event_seen,
+    terminal_end_seen,
+    terminal_error_seen,
+    terminal_outcome,
+    request_cancelled,
+    expected_kind,
+    expected_result,
+    expected_status,
+    expected_error,
+):
+    outcome = _normalize_terminal_tool_dispatch_outcome(
+        tool_name="dispatch_probe",
+        result=result,
+        is_sub_agent=False,
+        terminal_event_seen=terminal_event_seen,
+        terminal_end_seen=terminal_end_seen,
+        terminal_error_seen=terminal_error_seen,
+        terminal_outcome=terminal_outcome,
+        terminal_part_seq=17,
+        request_cancelled=request_cancelled,
+    )
+
+    assert outcome.kind == expected_kind
+    assert outcome.llm_result == expected_result
+    assert outcome.llm_success is (expected_kind != "failed")
+    assert outcome.persistence_status == expected_status
+    assert outcome.persistence_error_info == expected_error
+    assert outcome.terminal_part_seq == 17
+
+
+def test_terminal_tool_dispatch_persistence_failure_replaces_every_final_projection():
+    completed = _normalize_terminal_tool_dispatch_outcome(
+        tool_name="dispatch_probe",
+        result={"records": [1]},
+        is_sub_agent=False,
+        terminal_event_seen=True,
+        terminal_end_seen=True,
+        terminal_error_seen=False,
+        terminal_outcome=None,
+        terminal_part_seq=23,
+        request_cancelled=False,
+    )
+    persistence_error = {
+        "error_message": "Tool result persistence failed.",
+        "error_type": "ToolPersistenceError",
+    }
+
+    failed = completed.replaced_by_persistence_failure(persistence_error)
+    batch_projection = failed.to_batch_tool_result(
+        tool_name="dispatch_probe",
+        retrieval_source="tool_response",
+        cached_summary={"cache_id": "cache_1"},
+    )
+
+    assert failed.kind == "failed"
+    assert failed.llm_result == persistence_error
+    assert failed.llm_success is False
+    assert failed.persistence_output_data == persistence_error
+    assert failed.persistence_error_info == {"error_message": "Tool result persistence failed."}
+    assert failed.persistence_status == "failed"
+    assert failed.terminal_outcome is None
+    assert failed.terminal_part_seq == 23
+    assert batch_projection == {
+        "tool_name": "dispatch_probe",
+        "result": persistence_error,
+        "success": False,
+        "retrieval_source": "tool_response",
+    }
+
+
+@pytest.mark.asyncio
+async def test_consume_runner_events_keeps_artifact_ids_private_and_closes_runner():
+    class TerminalThenBlockedRunner:
+        def __init__(self) -> None:
+            self.closed = False
+            self.next_calls = 0
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            self.next_calls += 1
+            if self.next_calls == 1:
+                return Event.end(
+                    call_id="tool_call_1",
+                    result={"artifact_ids": ["art_nested", "art_second"]},
+                )
+            await asyncio.sleep(3600)
+            raise StopAsyncIteration
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    runner = TerminalThenBlockedRunner()
+    context = ExecutionContext(call_id="agent_root", root_call_id="agent_root", verbose=False)
+    event_queue = asyncio.Queue()
+
+    result = await _consume_runner_events(
+        runner=runner,
+        context=context,
+        event_queue=event_queue,
+        tool_obj=object(),
+        tool_name="test_tool",
+        tool_call_id="tool_call_1",
+        is_sub_agent=False,
+        display_metadata=None,
+        emit_synthetic_progress=False,
+        event_timeout=None,
+        persist_foreground_interaction=lambda _event, _context: None,
+    )
+
+    assert result.final_result == {"artifact_ids": ["art_nested", "art_second"]}
+    assert event_queue.empty()
+    assert runner.next_calls == 1
+    assert runner.closed is True
+
+
+@pytest.mark.asyncio
+async def test_synthetic_progress_keeps_owner_in_metadata_not_status_copy():
+    class TerminalRunner:
+        def __init__(self) -> None:
+            self.finished = False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if self.finished:
+                raise StopAsyncIteration
+            self.finished = True
+            return Event.end(call_id="tool_call_1", result={"ok": True})
+
+        async def aclose(self) -> None:
+            return None
+
+    event_queue = asyncio.Queue()
+
+    await _consume_runner_events(
+        runner=TerminalRunner(),
+        context=ExecutionContext(call_id="agent_root", root_call_id="agent_root", verbose=False),
+        event_queue=event_queue,
+        tool_obj=object(),
+        tool_name="RecordsAgent",
+        tool_call_id="tool_call_1",
+        is_sub_agent=True,
+        display_metadata={"display_name": "Records"},
+        emit_synthetic_progress=True,
+        event_timeout=None,
+        persist_foreground_interaction=lambda _event, _context: None,
+    )
+
+    progress_events = []
+    while not event_queue.empty():
+        event = event_queue.get_nowait()
+        if isinstance(event.content, dict) and event.content.get("type") == "tool_progress":
+            progress_events.append(event)
+
+    assert [event.content["status"] for event in progress_events] == ["Delegating..."]
+    assert all(event.metadata.display_name == "Records" for event in progress_events)
+
+
+@pytest.mark.asyncio
+async def test_consume_runner_events_rejects_malformed_artifact_ids_before_forwarding():
+    class MalformedResultRunner:
+        closed = False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            return Event.end(call_id="tool_call_1", result={"artifact_ids": ["invalid"]})
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    runner = MalformedResultRunner()
+    event_queue = asyncio.Queue()
+
+    with pytest.raises(result_serialization.ToolResultContractError):
+        await _consume_runner_events(
+            runner=runner,
+            context=ExecutionContext(call_id="agent_root", root_call_id="agent_root", verbose=True),
+            event_queue=event_queue,
+            tool_obj=object(),
+            tool_name="test_tool",
+            tool_call_id="tool_call_1",
+            is_sub_agent=False,
+            display_metadata=None,
+            emit_synthetic_progress=False,
+            event_timeout=None,
+            persist_foreground_interaction=lambda _event, _context: None,
+        )
+
+    assert event_queue.empty()
+    assert runner.closed is True
+
+
+def test_sub_agent_history_preserves_selected_artifacts_after_long_text():
+    artifact_ids = [f"art_{index:03d}" for index in range(75)]
+    markers = "".join(
+        f'<artifact-marker type="report" id="{artifact_id}" stream_status="complete" has_renderable_payload="true" />'
+        for artifact_id in artifact_ids
+    )
+
+    history_result = sub_agent_result_for_parent(f"{'x' * 20_000}{markers}")
+    serialized = json.loads(tool_result_to_json_string(history_result, tool_name="researcher"))
+
+    assert serialized["artifact_ids"] == artifact_ids
+    assert "artifact-marker" not in serialized["preview"]["result"]
+
+
+def test_sub_agent_history_rebuild_preserves_selected_artifacts_after_long_text():
+    part = SimpleNamespace(
+        part_type="sub_agent_response",
+        output_data={"result": "x" * 20_000, "artifact_ids": ["art_replayed"]},
+        status="completed",
+        tool_name="researcher",
+        call_id="call_researcher",
+        error_info=None,
+        content=None,
+    )
+
+    serialized = json.loads(format_tool_response_content(part))
+
+    assert serialized["artifact_ids"] == ["art_replayed"]
+    assert "artifact-marker" not in serialized["preview"]["result"]
 
 
 # ---------------------------------------------------------------------------
@@ -215,6 +710,27 @@ def test_is_well_formed_tool_call_rejects_malformed_calls(tool_call):
     assert _is_well_formed_tool_call(tool_call) is False
 
 
+def test_tool_result_retrieval_source_missing_is_silent(monkeypatch):
+    warnings: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.logger.warning",
+        lambda *args, **kwargs: warnings.append((args, kwargs)),
+    )
+
+    assert _tool_result_retrieval_source_or_none("call_missing_source", {"result": {"ok": True}}) is None
+    assert warnings == []
+
+
+@pytest.mark.parametrize(("role", "source"), [("tool", "tool_response"), ("sub_agent", "sub_agent_response")])
+def test_dispatch_role_maps_to_retrieval_response_source(role, source):
+    assert _response_part_type_for_dispatch_role(role) == source
+
+
+def test_dispatch_role_rejects_unknown_role():
+    with pytest.raises(ValueError, match="Unsupported dispatch role"):
+        _response_part_type_for_dispatch_role("agent")
+
+
 # ---------------------------------------------------------------------------
 # _record_context_error
 # ---------------------------------------------------------------------------
@@ -224,6 +740,32 @@ def _make_context(**overrides) -> ExecutionContext:
     defaults = {"call_id": "call_test"}
     defaults.update(overrides)
     return ExecutionContext(**defaults)
+
+
+def _prior_sub_agent_segment(tool_name: str) -> list[dict[str, object]]:
+    return [
+        {"role": "user", "content": "earlier turn", SEQ_KEY: 1},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"id": "prior_call", "type": "function", "function": {"name": tool_name, "arguments": "{}"}}
+            ],
+            SEQ_KEY: 2,
+        },
+        {"role": "tool", "tool_call_id": "prior_call", "name": tool_name, "content": "prior result", SEQ_KEY: 3},
+    ]
+
+
+def test_empty_root_history_does_not_prove_scoped_history_is_empty():
+    context = _make_context(conversation_id="conv_hydrated_without_root_history", conversation_history=[])
+
+    assert not _sub_agent_scoped_history_known_empty(
+        context,
+        tool_name="ChildAgent",
+        before_seq=10,
+        assistant_tool_turn_index=0,
+    )
 
 
 def test_record_context_error_creates_list_on_first_call():
@@ -257,6 +799,26 @@ def test_record_context_error_resets_non_list_existing_value():
     errors = ctx.get_custom_metrics()["persistence_errors"]
     assert isinstance(errors, list)
     assert len(errors) == 1
+
+
+def test_remember_failed_tool_call_skips_persistence_errors():
+    failed_results: dict[tuple[str, str], dict[str, Any]] = {}
+
+    _remember_failed_tool_call(
+        failed_results,
+        tool_call_id="call_1",
+        tool_name="search",
+        tool_call_signature=("search", "json:{}"),
+        tool_result_data={
+            "success": False,
+            "result": {
+                "error_type": "ToolPersistenceError",
+                "error_message": "result was not persisted",
+            },
+        },
+    )
+
+    assert failed_results == {}
 
 
 @pytest.mark.asyncio
@@ -305,6 +867,40 @@ async def test_persist_foreground_interaction_records_visible_projection(monkeyp
             "part_id": "fg_interaction_root_call_17",
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_persist_foreground_approval_pending_heartbeat_is_transport_only(monkeypatch):
+    calls: list[dict[str, object]] = []
+    tasks: list[asyncio.Task[object]] = []
+
+    async def _record_interaction_event(**kwargs):
+        calls.append(kwargs)
+
+    def _fire_and_forget(coro, *, description: str, on_error=None):  # noqa: ANN001, ARG001
+        task = asyncio.create_task(coro)
+        tasks.append(task)
+        return task
+
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.ExecutionService.record_interaction_event",
+        _record_interaction_event,
+    )
+    monkeypatch.setattr("framework.agents.tool_executor.fire_and_forget", _fire_and_forget)
+
+    executor = ToolExecutor(tool_manager=object(), memory_manager=object(), agent_name="MainAgent")  # type: ignore[arg-type]
+    context = ExecutionContext(call_id="root_call", root_call_id="root_call", conversation_id="conv_1")
+    event = Event(
+        type=EventType.APPROVAL_PENDING,
+        call_id="root_call",
+        content={"id": "approval_1"},
+        seq=18,
+    )
+
+    executor._persist_foreground_interaction(event, context)
+
+    assert tasks == []
+    assert calls == []
 
 
 @pytest.mark.asyncio
@@ -809,8 +1405,119 @@ async def test_normal_tool_run_receives_conversation_history():
     assert captured_kwargs["conversation_history"] is history
 
 
+class _RecheckSession:
+    async def __aenter__(self) -> "_RecheckSession":
+        return self
+
+    async def __aexit__(self, *_exc: object) -> bool:
+        return False
+
+
+class _RecheckDb:
+    """The pre-dispatch recheck shares one session across both authority reads."""
+
+    def async_session_factory(self) -> _RecheckSession:
+        return _RecheckSession()
+
+
 @pytest.mark.asyncio
-async def test_blocking_tool_execution_overlaps_start_part_persistence(monkeypatch):
+async def test_tool_batch_rechecks_database_authority_before_dispatch(monkeypatch):
+    class _RaceTool:
+        id = "tool_race"
+        name = "disabled_during_turn"
+        role = ExecutionType.TOOL
+
+        def run(self, **_kwargs):
+            raise AssertionError("a tool disabled after the LLM response must not run")
+
+    class _RaceToolManager(_StubToolManager):
+        tool = _RaceTool()
+
+        def get_tool(self, _name: str):
+            return self.tool
+
+    db = _RecheckDb()
+    authority_check = AsyncMock(side_effect=RuntimeError("disabled during turn"))
+    monkeypatch.setattr("framework.agents.tool_executor.get_database", AsyncMock(return_value=db))
+    monkeypatch.setattr("framework.agents.tool_executor.require_active_agent_tools", authority_check)
+    executor = ToolExecutor(
+        tool_manager=_RaceToolManager(),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+        agent_id="agent-id",
+        expected_tool_fingerprints={"disabled_during_turn": "policy-v1"},
+    )
+    ctx = _make_context()
+
+    with pytest.raises(RuntimeError, match="disabled during turn"):
+        async for _ in executor.execute(
+            tool_calls=[_tool_call("disabled_during_turn", call_id="call-race")],
+            context=ctx,
+        ):
+            pass
+
+    authority_check.assert_awaited_once_with(
+        db,
+        "agent-id",
+        {"disabled_during_turn"},
+        {"disabled_during_turn": "policy-v1"},
+        session=ANY,
+    )
+    assert ctx.conversation_history == []
+
+
+@pytest.mark.asyncio
+async def test_sub_agent_batch_rechecks_relationship_authority_before_dispatch(monkeypatch):
+    class _RaceSubAgent:
+        id = "child-id"
+        _db_agent_id = "child-id"
+        name = "RemovedChild"
+        role = ExecutionType.SUB_AGENT
+
+        def run(self, **_kwargs):
+            raise AssertionError("a detached child must not run")
+
+    class _RaceToolManager(_StubToolManager):
+        sub_agent = _RaceSubAgent()
+
+        def get_tool(self, _name: str):
+            return self.sub_agent
+
+    db = _RecheckDb()
+    relationship_check = AsyncMock(side_effect=RuntimeError("relationship disabled during turn"))
+    monkeypatch.setattr("framework.agents.tool_executor.get_database", AsyncMock(return_value=db))
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.require_active_sub_agent_relationships",
+        relationship_check,
+    )
+    executor = ToolExecutor(
+        tool_manager=_RaceToolManager(),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+        agent_id="parent-id",
+        expected_sub_agent_fingerprints={"child-id": "approval-v1"},
+    )
+    ctx = _make_context()
+
+    with pytest.raises(RuntimeError, match="relationship disabled during turn"):
+        async for _ in executor.execute(
+            tool_calls=[_tool_call("RemovedChild", call_id="call-child-race")],
+            context=ctx,
+        ):
+            pass
+
+    relationship_check.assert_awaited_once_with(
+        db,
+        "parent-id",
+        {"child-id"},
+        {"child-id": "approval-v1"},
+        session=ANY,
+    )
+    assert ctx.conversation_history == []
+
+
+@pytest.mark.asyncio
+async def test_blocking_tool_waits_for_start_part_persistence(monkeypatch):
     start_entered = asyncio.Event()
     tool_started = asyncio.Event()
     allow_start_finish = asyncio.Event()
@@ -819,7 +1526,6 @@ async def test_blocking_tool_execution_overlaps_start_part_persistence(monkeypat
 
     async def _start_execution_part(**_kwargs):
         start_entered.set()
-        await tool_started.wait()
         await allow_start_finish.wait()
         start_finished.set()
 
@@ -845,8 +1551,7 @@ async def test_blocking_tool_execution_overlaps_start_part_persistence(monkeypat
 
         def run(self, **kwargs):
             async def _events():
-                await start_entered.wait()
-                assert not start_finished.is_set()
+                assert start_finished.is_set()
                 tool_started.set()
                 yield Event.end(call_id=kwargs["call_id"], result="ok")
 
@@ -876,13 +1581,14 @@ async def test_blocking_tool_execution_overlaps_start_part_persistence(monkeypat
 
     drain_task = asyncio.create_task(_drain_execution())
     await asyncio.wait_for(start_entered.wait(), timeout=1)
-    await asyncio.wait_for(tool_started.wait(), timeout=1)
+    assert not tool_started.is_set()
     assert not start_finished.is_set()
 
     allow_start_finish.set()
     events = await asyncio.wait_for(drain_task, timeout=1)
 
     assert [event.type for event in events] == [EventType.END]
+    assert tool_started.is_set()
     assert start_finished.is_set()
     assert completion_persisted.is_set()
 
@@ -943,6 +1649,58 @@ async def test_execute_emits_tool_progress_when_not_verbose():
 
 
 @pytest.mark.asyncio
+async def test_execute_synthetic_progress_keeps_owner_out_of_running_and_terminal_statuses():
+    class _SyntheticProgressTool:
+        id = "tool_synthetic_progress_probe"
+        name = "synthetic_progress_probe"
+        role = ExecutionType.TOOL
+        auth = None
+        supports_async = False
+        progress_updates = ()
+
+        def get_display_metadata(self):
+            return {"display_name": "Records"}
+
+        def run(self, **kwargs):
+            async def _events():
+                yield Event.end(call_id=kwargs["call_id"], result={"ok": True})
+
+            return _events()
+
+    class _SyntheticProgressToolManager(_StubToolManager):
+        def __init__(self) -> None:
+            super().__init__()
+            self.tool = _SyntheticProgressTool()
+
+        def get_tool(self, _name: str):
+            return self.tool
+
+        def has_approval_override(self, _name: str) -> bool:
+            return False
+
+    executor = ToolExecutor(
+        tool_manager=_SyntheticProgressToolManager(),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(call_id="agent_call", root_call_id="agent_call", stream=True, verbose=False)
+
+    events = [
+        event
+        async for event in executor.execute(
+            tool_calls=[_tool_call("synthetic_progress_probe")],
+            context=ctx,
+        )
+    ]
+
+    progress_events = [
+        event for event in events if isinstance(event.content, dict) and event.content.get("type") == "tool_progress"
+    ]
+    assert [event.content["status"] for event in progress_events] == ["Running...", "Finished."]
+    assert all(event.metadata.display_name == "Records" for event in progress_events)
+
+
+@pytest.mark.asyncio
 async def test_execute_returns_immediately_on_empty_tool_calls():
     executor = _make_executor()
     ctx = _make_context(conversation_id="conv_1")
@@ -989,42 +1747,6 @@ async def test_execute_appends_reasoning_content_when_supplied():
     assert turn["reasoning_content"] == "I should call the tool to find out."
 
 
-class TestLLMFacingResult:
-    """``llm_facing_result`` strips UI-only routing fields for tools whose
-    artifact is rendered separately, but only at the LLM-history boundary —
-    the raw dict still flows into ``output_data`` for DB/event paths."""
-
-    def test_strips_artifact_fields_for_listed_tools(self):
-        raw = {"artifact_id": "art_abc", "artifact_type": "model_council", "answer": "ok", "rounds_run": 2}
-        trimmed = llm_facing_result(raw, "model_council")
-        assert trimmed == {"answer": "ok", "rounds_run": 2}
-        # Input dict must NOT be mutated — DB/event paths still need the full fields.
-        assert "artifact_id" in raw
-        assert "artifact_type" in raw
-
-    def test_strips_for_planning_and_update_plan_too(self):
-        raw = {"artifact_id": "art_xyz", "plan_uuid": "uuid", "steps": []}
-        for name in ("planning", "update_plan"):
-            trimmed = llm_facing_result(raw, name)
-            assert "artifact_id" not in trimmed
-            assert trimmed["plan_uuid"] == "uuid"
-
-    def test_passes_through_for_unlisted_tools(self):
-        raw = {"artifact_id": "art_abc", "answer": "ok"}
-        # Not in the allowlist → must return as-is (same dict reference is fine).
-        assert llm_facing_result(raw, "search_web") is raw
-
-    def test_passes_through_non_dict_results(self):
-        # Strings, lists, None — nothing to strip.
-        assert llm_facing_result("raw string", "model_council") == "raw string"
-        assert llm_facing_result([1, 2, 3], "model_council") == [1, 2, 3]
-        assert llm_facing_result(None, "model_council") is None
-
-    def test_handles_missing_tool_name(self):
-        raw = {"artifact_id": "art_abc", "answer": "ok"}
-        assert llm_facing_result(raw, None) is raw
-
-
 @pytest.mark.asyncio
 async def test_execute_omits_reasoning_content_key_when_empty():
     """When no reasoning_content is supplied, the key must be absent (not
@@ -1063,8 +1785,1236 @@ class _SingleToolManager(_StubToolManager):
         return False
 
 
+class _CapturingSubAgent(SubAgent):
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.run_kwargs: dict[str, Any] | None = None
+        self.run_count = 0
+
+    async def execute_as_tool(self, **kwargs):  # noqa: ANN003, ANN202
+        self.run_kwargs = kwargs
+        self.run_count += 1
+        yield Event.end(
+            call_id=kwargs["call_id"],
+            result="ok",
+            parent_call_id=kwargs["parent_call_id"],
+            root_call_id=kwargs["root_call_id"],
+            metadata=EventMetadata(),
+        )
+
+
 def _tool_call(name: str, call_id: str = "call_1", arguments: str = "{}") -> dict:
     return {"id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}}
+
+
+class _CapturingToolExecutor(ToolExecutor):
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.captured_batch: _ToolCallBatch | None = None
+
+    async def _run_single_tool(self, tool_call: dict[str, Any], batch: _ToolCallBatch) -> None:
+        await super()._run_single_tool(tool_call, batch)
+        self.captured_batch = batch
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blocking", [True, False])
+@pytest.mark.parametrize(
+    ("history_error", "expected_error_type", "expected_retryable"),
+    [
+        (ConnectionError("scoped history store unavailable"), "SubAgentScopedHistoryReadError", True),
+        (TimeoutError("scoped history read timed out"), "SubAgentScopedHistoryReadError", True),
+        (KeyError("missing scoped history payload key"), "SubAgentScopedHistoryReadError", False),
+        (AttributeError("history object missing role"), "SubAgentScopedHistoryReadError", False),
+        (RuntimeError("history parser exploded"), "SubAgentScopedHistoryReadError", False),
+    ],
+)
+async def test_sub_agent_scoped_history_read_failure_blocks_dispatch(
+    monkeypatch,
+    blocking,
+    history_error,
+    expected_error_type,
+    expected_retryable,
+):
+    sub_agent = _CapturingSubAgent(name="ScopedHistoryFailureSub", description="test")
+    setup_call_order: list[str] = []
+
+    async def fail_history_read(*_args, **_kwargs):
+        setup_call_order.append("history_read")
+        raise history_error
+
+    get_history = AsyncMock(side_effect=fail_history_read)
+    create_job = AsyncMock()
+    record_delegated_query = AsyncMock(return_value=None)
+
+    monkeypatch.setattr("framework.agents.tool_executor.get_sub_agent_scoped_history_cached", get_history)
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.ExecutionService.start_execution_part",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.ExecutionService.record_delegated_query",
+        record_delegated_query,
+    )
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.ExecutionService.complete_execution_part",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        "framework.services.conversation_service.ConversationService.reserve_conversation_part_seq_block",
+        AsyncMock(return_value=50_000),
+    )
+    monkeypatch.setattr("framework.agents.tool_executor.get_status", AsyncMock(return_value=None))
+    monkeypatch.setattr("framework.agents.tool_executor.create_job", create_job)
+    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox"))
+
+    executor = _CapturingToolExecutor(
+        tool_manager=_SingleToolManager(sub_agent),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+
+    async def complete_setup():
+        return False, []
+
+    def create_setup_coro(*_args, **_kwargs):
+        setup_call_order.append("setup")
+        return complete_setup()
+
+    persist_setup = Mock(side_effect=create_setup_coro)
+    monkeypatch.setattr(executor, "_persist_sub_agent_setup", persist_setup)
+    ctx = _make_context(
+        call_id="agent_call",
+        root_call_id="agent_call",
+        conversation_id=f"conv_scoped_history_failure_{blocking}",
+        message_id="m1",
+        stream=True,
+        verbose=False,
+        conversation_history=_prior_sub_agent_segment(sub_agent.name),
+    )
+    for _ in range(10):
+        ctx.next_seq()
+    tool_call = _tool_call(
+        sub_agent.name,
+        call_id="call_scoped_history_failure",
+        arguments=json.dumps({"message": "now do the same breakdown for Q2", "blocking": blocking}),
+    )
+
+    events = [event async for event in executor.execute(tool_calls=[tool_call], context=ctx, content="")]
+
+    assert sub_agent.run_count == 0
+    create_job.assert_not_awaited()
+    record_delegated_query.assert_not_awaited()
+    persist_setup.assert_not_called()
+    assert setup_call_order == ["history_read"]
+    get_history.assert_awaited_once()
+    assert executor.captured_batch is not None
+    result = executor.captured_batch.tool_results["call_scoped_history_failure"]["result"]
+    assert result["error_type"] == expected_error_type
+    assert result["retryable"] is expected_retryable
+    assert result["error_message"].endswith("The sub-agent was not dispatched.")
+    error_events = [event for event in events if event.type == EventType.ERROR]
+    assert len(error_events) == 1
+    assert error_events[0].content["error_type"] == expected_error_type
+    assert executor.captured_batch.tool_results["call_scoped_history_failure"]["success"] is False
+    persistence_errors = ctx.get_custom_metrics().get("persistence_errors", [])
+    assert any(error["op"] == "get_sub_agent_scoped_history_cached" for error in persistence_errors)
+
+
+@pytest.mark.asyncio
+async def test_sub_agent_first_invocation_keeps_empty_history_fast_path(monkeypatch):
+    sub_agent = _CapturingSubAgent(name="ScopedHistoryFirstContactSub", description="test")
+    get_history = AsyncMock(return_value=[{"role": "user", "content": "should not load"}])
+    recall_archival = AsyncMock(return_value=[])
+    record_delegated_query = AsyncMock(return_value=None)
+
+    monkeypatch.setattr("framework.agents.tool_executor.get_sub_agent_scoped_history_cached", get_history)
+    monkeypatch.setattr("framework.agents.tool_executor.get_user_id", lambda: "auth0|memory-owner")
+    monkeypatch.setattr("framework.memory.memory_service.recall_archival_matches", recall_archival)
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.ExecutionService.start_execution_part",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.ExecutionService.record_delegated_query",
+        record_delegated_query,
+    )
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.ExecutionService.complete_execution_part",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        "framework.services.conversation_service.ConversationService.reserve_conversation_part_seq_block",
+        AsyncMock(return_value=60_000),
+    )
+
+    executor = _CapturingToolExecutor(
+        tool_manager=_SingleToolManager(sub_agent),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(
+        call_id="agent_call",
+        root_call_id="agent_call",
+        conversation_id="conv_scoped_history_first_contact",
+        message_id="m1",
+        user_id="auth0|memory-owner",
+        stream=True,
+        verbose=False,
+        conversation_history=[{"role": MessageRole.USER, "content": "please delegate"}],
+    )
+    tool_call = _tool_call(
+        sub_agent.name,
+        call_id="call_scoped_history_first_contact",
+        arguments=json.dumps({"message": "please inspect this", "blocking": True}),
+    )
+
+    request_context = RuntimeContext(
+        archival_recall_items=[
+            {
+                "id": "memory-1",
+                "content": "The project codename is Indigo Lantern.",
+                "source_conversation_id": "conv-source",
+                "scope": "user",
+                "agent_id": None,
+            },
+            {
+                "id": "memory-parent-agent",
+                "content": "Only the parent agent may use this memory.",
+                "source_conversation_id": "conv-parent-source",
+                "scope": "agent",
+                "agent_id": "ParentAgent",
+            },
+        ]
+    )
+
+    async for _event in executor.execute(
+        tool_calls=[tool_call],
+        context=ctx,
+        content="",
+        request_context=request_context,
+    ):
+        pass
+
+    assert sub_agent.run_count == 1
+    # The child owns its recall policy. With auto-recall disabled it receives
+    # no parent recall and performs no recall query.
+    recall_archival.assert_not_awaited()
+    assert sub_agent.run_kwargs is not None
+    child_context = sub_agent.run_kwargs["request_context"]
+    assert child_context.archival_recall_items == []
+    assert len(request_context.archival_recall_items) == 2
+    assert sub_agent.run_kwargs["conversation_history"] == []
+    get_history.assert_not_awaited()
+    assert record_delegated_query.await_args.kwargs["user_turn_metadata"] is None
+    assert ctx.get_custom_metrics()["sub_agent_scoped_history_empty_fast_path"] is True
+
+
+@pytest.mark.asyncio
+async def test_sub_agent_dispatch_removes_parent_agent_only_recall_from_blocking_and_background_paths():
+    sub_agent = _CapturingSubAgent(name="RecallIsolationSub", description="test")
+    executor = _CapturingToolExecutor(
+        tool_manager=_SingleToolManager(sub_agent),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="ParentAgent",
+    )
+    request_context = RuntimeContext(
+        archival_recall_items=[
+            {
+                "id": "memory-parent-agent",
+                "content": "Only the parent agent may use this memory.",
+                "source_conversation_id": "conv-parent-source",
+                "scope": "agent",
+                "agent_id": "ParentAgent",
+            }
+        ],
+        user_prompt_reminder_blocks=[
+            "<archival_memory>Only the parent agent may use this memory.</archival_memory>",
+            "<goal_mode>keep me</goal_mode>",
+        ],
+    )
+    batch = _ToolCallBatch(
+        context=_make_context(call_id="parent-call", root_call_id="parent-call"),
+        event_queue=asyncio.Queue(),
+        tool_results={},
+        tool_request_part_seqs={},
+        tool_response_part_seqs={},
+        history_cutoff_seq=0,
+        completed_count=0,
+        expected_tools=1,
+        params=LLMCallOverrides(),
+        mcp_use_user_credential=False,
+        request_context=request_context,
+        turn_reasoning_items=None,
+        turn_reasoning_anchor_call_id=None,
+    )
+
+    make_runner, background_config, setup_task = await executor._build_sub_agent_runner(
+        batch,
+        sub_agent=sub_agent,
+        tool_name=sub_agent.name,
+        tool_call_id="child-call",
+        raw_args=json.dumps({"message": "research this", "blocking": True}),
+        tool_args={"message": "research this", "blocking": True},
+        sub_agent_control_field_names=frozenset({"blocking"}),
+        start_part_coro=None,
+        execution_part_started=False,
+    )
+
+    assert setup_task is None
+    background_context = RuntimeContext.from_payload(background_config["request_context"])
+    assert background_context.agent_invocation_mode is AgentInvocationMode.DELEGATED
+    assert background_context.archival_recall_items == []
+    assert background_context.user_prompt_reminder_blocks == ["<goal_mode>keep me</goal_mode>"]
+
+    async for _event in make_runner():
+        pass
+    assert sub_agent.run_kwargs is not None
+    blocking_context = sub_agent.run_kwargs["request_context"]
+    assert blocking_context.agent_invocation_mode is AgentInvocationMode.DELEGATED
+    assert blocking_context.archival_recall_items == []
+    assert blocking_context.user_prompt_reminder_blocks == ["<goal_mode>keep me</goal_mode>"]
+    assert request_context.archival_recall_items[0]["content"] == "Only the parent agent may use this memory."
+
+
+class _TerminalResultTool:
+    role = ExecutionType.TOOL
+    auth = None
+    supports_async = False
+
+    def __init__(self, *, name: str, result: Any) -> None:
+        self.id = f"tool_{name}"
+        self.name = name
+        self.result = result
+
+    def get_display_metadata(self):
+        return {}
+
+    def run(self, **kwargs):
+        async def _events():
+            yield Event.end(call_id=kwargs["call_id"], result=self.result)
+
+        return _events()
+
+
+class _RaisingTool:
+    role = ExecutionType.TOOL
+    auth = None
+    supports_async = False
+
+    def __init__(self, *, name: str) -> None:
+        self.id = f"tool_{name}"
+        self.name = name
+
+    def get_display_metadata(self):
+        return {}
+
+    def run(self, **_kwargs):
+        raise RuntimeError("boom happened")
+
+
+class _CountingRaisingTool(_RaisingTool):
+    def __init__(self, *, name: str) -> None:
+        super().__init__(name=name)
+        self.run_count = 0
+
+    def run(self, **kwargs):
+        self.run_count += 1
+        return super().run(**kwargs)
+
+
+class _RetryableRaisingTool(_CountingRaisingTool):
+    def run(self, **_kwargs):
+        self.run_count += 1
+        raise ToolExecutionError(
+            message="approval timed out",
+            tool_name=self.name,
+            is_retryable=True,
+            error_type="APPROVAL_TIMEOUT",
+            inputs={"a": 1, "b": 2},
+        )
+
+
+class _CountingResultTool(_TerminalResultTool):
+    def __init__(self, *, name: str, result: Any) -> None:
+        super().__init__(name=name, result=result)
+        self.run_count = 0
+
+    def run(self, **kwargs):
+        self.run_count += 1
+        return super().run(**kwargs)
+
+
+@pytest.mark.asyncio
+async def test_repeated_identical_failed_tool_call_is_short_circuited():
+    tool = _CountingRaisingTool(name="repeat_failure")
+    executor = ToolExecutor(
+        tool_manager=_SingleToolManager(tool),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(call_id="agent_call", root_call_id="agent_call", verbose=True)
+    first_call = _tool_call("repeat_failure", call_id="call_1", arguments='{"b":2,"a":1}')
+    repeated_call = _tool_call("repeat_failure", call_id="call_2", arguments='{"a":1,"b":2}')
+
+    first_events = [event async for event in executor.execute(tool_calls=[first_call], context=ctx)]
+    repeated_events = [event async for event in executor.execute(tool_calls=[repeated_call], context=ctx)]
+
+    assert tool.run_count == 1
+    assert [event.content["error_type"] for event in first_events if event.type == EventType.ERROR] == ["RuntimeError"]
+    assert [event.content["error_type"] for event in repeated_events if event.type == EventType.ERROR] == [
+        "RepeatedFailedToolCall"
+    ]
+    tool_messages = [message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL]
+    assert len(tool_messages) == 2
+    assert "already failed during this run" in tool_messages[1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_repeated_identical_failed_tool_call_persists_synthetic_result(monkeypatch):
+    enqueue_outbox_mock = AsyncMock(return_value="outbox_1")
+    start_execution_part_mock = AsyncMock(return_value=None)
+    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", enqueue_outbox_mock)
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.ExecutionService.start_execution_part",
+        start_execution_part_mock,
+    )
+
+    tool = _CountingRaisingTool(name="repeat_failure_persisted")
+    executor = ToolExecutor(
+        tool_manager=_SingleToolManager(tool),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(
+        call_id="agent_call",
+        root_call_id="agent_call",
+        conversation_id="conv_repeat_failure_persisted",
+        verbose=True,
+    )
+
+    async for _event in executor.execute(
+        tool_calls=[
+            _tool_call("repeat_failure_persisted", call_id="call_1", arguments='{"a":1,"b":2}'),
+        ],
+        context=ctx,
+    ):
+        pass
+    async for _event in executor.execute(
+        tool_calls=[
+            _tool_call("repeat_failure_persisted", call_id="call_2", arguments='{"a":1,"b":2}'),
+        ],
+        context=ctx,
+    ):
+        pass
+
+    assert tool.run_count == 1
+    assert start_execution_part_mock.await_count == 2
+    assert enqueue_outbox_mock.await_count == 2
+    repeated_payload = enqueue_outbox_mock.await_args_list[1].args[1]
+    assert repeated_payload["part_id"] == "call_2"
+    assert repeated_payload["status"] == "failed"
+    assert repeated_payload["output_data"]["error_type"] == "RepeatedFailedToolCall"
+
+
+@pytest.mark.asyncio
+async def test_repeated_identical_retryable_failure_is_short_circuited():
+    tool = _RetryableRaisingTool(name="repeat_retryable_failure")
+    executor = _CapturingToolExecutor(
+        tool_manager=_SingleToolManager(tool),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(call_id="agent_call", root_call_id="agent_call", verbose=True)
+
+    first_events = [
+        event
+        async for event in executor.execute(
+            tool_calls=[_tool_call("repeat_retryable_failure", call_id="call_1", arguments='{"a":1,"b":2}')],
+            context=ctx,
+        )
+    ]
+    assert executor.captured_batch is not None
+    first_result = executor.captured_batch.tool_results["call_1"]["result"]
+    repeated_events = [
+        event
+        async for event in executor.execute(
+            tool_calls=[_tool_call("repeat_retryable_failure", call_id="call_2", arguments='{"a":1,"b":2}')],
+            context=ctx,
+        )
+    ]
+
+    assert tool.run_count == 1
+    first_error = [event.content for event in first_events if event.type == EventType.ERROR][0]
+    assert first_error["error_type"] == "APPROVAL_TIMEOUT"
+    repeated_error = [event.content for event in repeated_events if event.type == EventType.ERROR][0]
+    assert repeated_error["error_type"] == "RepeatedFailedToolCall"
+    assert executor.captured_batch is not None
+    repeated_result = executor.captured_batch.tool_results["call_2"]["result"]
+    assert first_result["retryable"] is True
+    assert repeated_result["retryable"] is False
+
+
+@pytest.mark.asyncio
+async def test_repeated_unknown_tool_call_is_not_short_circuited():
+    executor = _make_executor()
+    ctx = _make_context(call_id="agent_call", root_call_id="agent_call", verbose=True)
+    tool_call = _tool_call("unknown_tool", call_id="call_1")
+    repeated_tool_call = _tool_call("unknown_tool", call_id="call_2")
+
+    first_events = [event async for event in executor.execute(tool_calls=[tool_call], context=ctx)]
+    repeated_events = [event async for event in executor.execute(tool_calls=[repeated_tool_call], context=ctx)]
+
+    assert [event.content["error_type"] for event in first_events if event.type == EventType.ERROR] == ["ValueError"]
+    assert [event.content["error_type"] for event in repeated_events if event.type == EventType.ERROR] == ["ValueError"]
+
+
+@pytest.mark.asyncio
+async def test_repeated_identical_successful_tool_call_is_allowed():
+    tool = _CountingResultTool(name="repeat_success", result={"ok": True})
+    executor = ToolExecutor(
+        tool_manager=_SingleToolManager(tool),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(call_id="agent_call", root_call_id="agent_call", verbose=True)
+
+    async for _event in executor.execute(
+        tool_calls=[_tool_call("repeat_success", call_id="call_1", arguments='{"b":2,"a":1}')],
+        context=ctx,
+    ):
+        pass
+    async for _event in executor.execute(
+        tool_calls=[_tool_call("repeat_success", call_id="call_2", arguments='{"a":1,"b":2}')],
+        context=ctx,
+    ):
+        pass
+
+    assert tool.run_count == 2
+    tool_messages = [message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL]
+    assert len(tool_messages) == 2
+    assert all("RepeatedFailedToolCall" not in message["content"] for message in tool_messages)
+
+
+class _TerminalNoneErrorTool(_TerminalResultTool):
+    def __init__(self, *, name: str) -> None:
+        super().__init__(name=name, result=None)
+
+    def run(self, **kwargs):
+        async def _events():
+            yield Event(EventType.ERROR, call_id=kwargs["call_id"], content=None)
+
+        return _events()
+
+
+class _TerminalErrorPayloadTool(_TerminalResultTool):
+    def run(self, **kwargs):
+        async def _events():
+            yield Event(EventType.ERROR, call_id=kwargs["call_id"], content=self.result)
+
+        return _events()
+
+
+class _NoArgs(BaseModel):
+    pass
+
+
+class _TerminalStringSubAgent:
+    role = ExecutionType.SUB_AGENT
+    auth = None
+    supports_async = False
+    args_schema = _NoArgs
+    control_field_names = frozenset()
+    approval_config = None
+    config = SimpleNamespace(memory_policy=MemoryPolicy())
+    _db_agent_id = None
+
+    def __init__(self, *, name: str, result: str) -> None:
+        self.id = f"sub_agent_{name}"
+        self.name = name
+        self.result = result
+
+    def get_display_metadata(self):
+        return {}
+
+    def _extract_message_from_tool_input(self, raw_args: str) -> str:
+        return raw_args
+
+    def execute_as_tool(self, **kwargs):
+        async def _events():
+            yield Event.end(call_id=kwargs["call_id"], result=self.result)
+
+        return _events()
+
+
+async def _execute_terminal_result_tool(
+    *,
+    monkeypatch: pytest.MonkeyPatch,
+    tool_name: str,
+    result: Any,
+    active_model: str | None = None,
+    tool_arguments: str = "{}",
+    system_messages: list[dict[str, Any]] | None = None,
+    runtime_context_messages: list[dict[str, Any]] | None = None,
+    tools: list[dict[str, Any]] | None = None,
+) -> tuple[ExecutionContext, _ToolCallBatch, list[dict[str, Any]]]:
+    cache_calls: list[dict[str, Any]] = []
+
+    async def _skip_cache_large_result(**kwargs):
+        cache_calls.append(kwargs)
+        return None
+
+    monkeypatch.setattr("framework.agents.tool_executor.cache_large_result", _skip_cache_large_result)
+    executor = _CapturingToolExecutor(
+        tool_manager=_SingleToolManager(_TerminalResultTool(name=tool_name, result=result)),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(call_id="agent_call", root_call_id="agent_call", verbose=True)
+    ctx.active_model = active_model
+
+    async for _ in executor.execute(
+        tool_calls=[_tool_call(tool_name, arguments=tool_arguments)],
+        context=ctx,
+        system_messages=system_messages,
+        runtime_context_messages=runtime_context_messages,
+        tools=tools,
+    ):
+        pass
+
+    assert executor.captured_batch is not None
+    return ctx, executor.captured_batch, cache_calls
+
+
+def _kb_document_page(source_lines: list[str], *, start_line: int = 1) -> str:
+    end_line = start_line + len(source_lines) - 1
+    return (
+        "**Knowledge Base Document:** source.txt\n"
+        "**KB ID:** kb-1\n"
+        "**Document ID:** doc-1\n"
+        "**Size:** 1,000,000 bytes\n"
+        f"**Lines:** {start_line}-{end_line} of {end_line}\n\n"
+        "**Content:**\n" + "\n".join(source_lines)
+    )
+
+
+@pytest.mark.asyncio
+async def test_read_kb_document_history_preserves_more_than_the_legacy_character_cap(monkeypatch):
+    source_text = "source paragraph\n" * 20_000
+    assert len(source_text) > 262_144
+
+    ctx, _batch, _cache_calls = await _execute_terminal_result_tool(
+        monkeypatch=monkeypatch,
+        tool_name="read_kb_document",
+        result=source_text,
+        active_model="openai/gpt-5.4",
+    )
+
+    tool_message = next(message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL)
+    assert json.loads(tool_message["content"]) == source_text
+
+
+@pytest.mark.asyncio
+async def test_read_file_kb_locator_uses_context_bounded_serialization(monkeypatch):
+    source_lines = [f"SOURCE-LINE-{index:06d} " + ("alpha beta gamma " * 8) for index in range(1, 20_001)]
+    source_text = _kb_document_page(source_lines)
+
+    ctx, _batch, _cache_calls = await _execute_terminal_result_tool(
+        monkeypatch=monkeypatch,
+        tool_name="read_file",
+        result=source_text,
+        active_model="openai/gpt-5.4-mini",
+        tool_arguments='{"path":"kb://kb-1/doc-1"}',
+    )
+
+    tool_message = next(message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL)
+    decoded = json.loads(tool_message["content"])
+    assert isinstance(decoded, str)
+    assert len(decoded) < len(source_text)
+    assert decoded.startswith(source_text[:100])
+    next_start_line = int(decoded.rsplit("start_line=", 1)[1].split("]", 1)[0])
+    assert f"**Lines:** 1-{next_start_line - 1} of {len(source_lines)}" in decoded
+    assert source_lines[next_start_line - 2] in decoded
+    assert source_lines[next_start_line - 1] not in decoded
+    assert source_lines[-1] not in decoded
+
+
+@pytest.mark.asyncio
+async def test_read_file_workspace_path_keeps_the_generic_history_bound(monkeypatch):
+    source_text = "workspace result " * 100_000
+
+    ctx, _batch, _cache_calls = await _execute_terminal_result_tool(
+        monkeypatch=monkeypatch,
+        tool_name="read_file",
+        result=source_text,
+        active_model="openai/gpt-5.4",
+        tool_arguments='{"path":"notes.txt"}',
+    )
+
+    tool_message = next(message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL)
+    decoded = json.loads(tool_message["content"])
+    assert decoded["tool_result_type"] == "tool_result_truncated_preview"
+
+
+@pytest.mark.asyncio
+async def test_read_kb_document_returns_a_graceful_history_error_when_context_has_no_room(monkeypatch):
+    ctx, _batch, _cache_calls = await _execute_terminal_result_tool(
+        monkeypatch=monkeypatch,
+        tool_name="read_kb_document",
+        result="document source text " * 10_000,
+        active_model="openai/gpt-5.4-mini",
+        system_messages=[{"role": MessageRole.SYSTEM, "content": "occupied " * 300_000}],
+    )
+
+    tool_message = next(message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL)
+    decoded = json.loads(tool_message["content"])
+    assert decoded["error_type"] == "ContextBudgetExceeded"
+    assert decoded["retryable"] is False
+
+
+@pytest.mark.parametrize("failure_stage", ["occupied_history", "document_result"])
+@pytest.mark.asyncio
+async def test_read_kb_document_returns_a_graceful_history_error_when_token_accounting_fails(
+    monkeypatch,
+    failure_stage,
+):
+    if failure_stage == "occupied_history":
+
+        async def _fail_token_count(*_args, **_kwargs):
+            raise RuntimeError("tokenizer unavailable")
+
+        monkeypatch.setattr("framework.agents.tool_executor.count_message_tokens", _fail_token_count)
+    else:
+
+        def _fail_result_token_count(**_kwargs):
+            raise RuntimeError("tokenizer unavailable")
+
+        monkeypatch.setattr(result_serialization, "_litellm_token_counter", _fail_result_token_count)
+    ctx, _batch, _cache_calls = await _execute_terminal_result_tool(
+        monkeypatch=monkeypatch,
+        tool_name="read_kb_document",
+        result="document source text " * 10_000,
+        active_model="openai/gpt-5.4-mini",
+    )
+
+    tool_message = next(message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL)
+    decoded = json.loads(tool_message["content"])
+    assert decoded["error_type"] == "ContextBudgetUnavailable"
+    assert decoded["retryable"] is False
+
+
+@pytest.mark.asyncio
+async def test_read_kb_document_result_fits_the_real_recent_history_budget(monkeypatch):
+    source_text = _kb_document_page(["large source sentence with varied tokens" for _ in range(100_000)])
+    prior_context = "prior conversation detail " * 75_000
+
+    async def _skip_cache_large_result(**_kwargs):
+        return None
+
+    monkeypatch.setattr("framework.agents.tool_executor.cache_large_result", _skip_cache_large_result)
+    executor = _CapturingToolExecutor(
+        tool_manager=_SingleToolManager(  # type: ignore[arg-type]
+            _TerminalResultTool(name="read_kb_document", result=source_text)
+        ),
+        memory_manager=ConversationMemoryManager(
+            config=MemoryConfig(enable_summarization=False, recent_tail_pct=0.40),
+        ),
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(call_id="agent_call", root_call_id="agent_call", verbose=True)
+    ctx.active_model = "openai/gpt-5.4-mini"
+    ctx.conversation_history.append({"role": MessageRole.USER, "content": prior_context})
+
+    system_messages = [{"role": MessageRole.SYSTEM, "content": "system policy " * 2_000}]
+    runtime_context_messages = [{"role": MessageRole.USER, "content": "runtime page and memory context " * 2_000}]
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": f"tool_{index}",
+                "description": "tool description " * 50,
+                "parameters": {"type": "object", "properties": {"query": {"type": "string"}}},
+            },
+        }
+        for index in range(20)
+    ]
+
+    async for _ in executor.execute(
+        tool_calls=[_tool_call("read_kb_document")],
+        context=ctx,
+        system_messages=system_messages,
+        runtime_context_messages=runtime_context_messages,
+        tools=tools,
+        response_reserve_tokens=20_000,
+    ):
+        pass
+
+    tool_message = next(message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL)
+    assert "context limit reached" in json.loads(tool_message["content"])
+    context_window = result_serialization.get_model_context_window(ctx.active_model)
+    assert context_window is not None
+    complete_request = [
+        *ctx.conversation_history,
+        *system_messages,
+        *runtime_context_messages,
+        {"role": MessageRole.SYSTEM, "content": json.dumps(tools, ensure_ascii=False)},
+    ]
+    complete_request_tokens = await count_message_tokens(complete_request, ctx.active_model)
+    assert complete_request_tokens <= int(context_window - 20_000)
+
+
+@pytest.mark.asyncio
+async def test_get_cached_result_fitting_payload_reaches_live_tool_history_complete(monkeypatch):
+    payload = {"rows": [{"id": "one"}, {"id": "two"}], "total": 2}
+
+    class _Cache:
+        async def get(self, conversation_id: str, cache_id: str):
+            assert conversation_id == "conv_1"
+            assert cache_id == "cr_123456abcdef"
+            return payload
+
+    async def _skip_cache_large_result(**_kwargs):
+        return None
+
+    monkeypatch.setattr("tools.internal.cached_result.get_result_cache", lambda: _Cache())
+    monkeypatch.setattr("framework.agents.tool_executor.cache_large_result", _skip_cache_large_result)
+    from tools.internal.cached_result import get_cached_result
+
+    executor = _CapturingToolExecutor(
+        tool_manager=_SingleToolManager(get_cached_result.get()),  # type: ignore[arg-type]
+        memory_manager=ConversationMemoryManager(
+            config=MemoryConfig(max_conversation_messages=50),
+        ),
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(call_id="agent_call", root_call_id="agent_call", conversation_id="conv_1", verbose=True)
+
+    async for _ in executor.execute(
+        tool_calls=[
+            _tool_call(
+                "get_cached_result",
+                call_id="call_hydrate",
+                arguments='{"cache_id":"cr_123456abcdef"}',
+            )
+        ],
+        context=ctx,
+    ):
+        pass
+
+    tool_message = next(message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL)
+    assert json.loads(tool_message["content"]) == payload
+    assert "tool_result_truncated" not in tool_message["content"]
+
+
+@pytest.mark.asyncio
+async def test_live_tool_history_retrieval_hint_matches_db_rebuild_for_truncated_dict(monkeypatch):
+    payload = {
+        "records": [{"id": f"rec_{index}", "description": "x" * 80} for index in range(100)],
+        "next_page": "cursor_2",
+    }
+
+    with monkeypatch.context() as budget_patch:
+        budget_patch.setattr(result_serialization, "MAX_TOOL_HISTORY_RESULT_CHARS", 2000)
+        budget_patch.setattr(result_serialization, "HISTORY_RESULT_BUDGET_CHARS", 1000)
+        budget_patch.setattr(result_serialization, "HISTORY_RESULT_PREVIEW_CHARS", 300)
+
+        ctx, _batch, _cache_calls = await _execute_terminal_result_tool(
+            monkeypatch=budget_patch,
+            tool_name="oversized_fixture",
+            result=payload,
+        )
+        live_message = next(message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL)
+        rebuilt_content = format_tool_response_content(
+            SimpleNamespace(
+                output_data=payload,
+                tool_name="oversized_fixture",
+                call_id="call_1",
+                status="completed",
+                error_info=None,
+                content=None,
+                part_type="tool_response",
+            )
+        )
+
+    live_payload = json.loads(live_message["content"])
+    rebuilt_payload = json.loads(rebuilt_content)
+
+    assert live_payload == rebuilt_payload
+    assert live_payload["tool_result_truncated"] is True
+    assert live_payload["retrieval"] == {
+        "tool": "get_cached_result",
+        "source": response_part_type_for_kind("tool"),
+        "cache_id": "call_1",
+    }
+
+
+@pytest.mark.asyncio
+async def test_live_sub_agent_oversized_string_has_complete_or_error_retrieval_hint(monkeypatch):
+    oversized = "alpha " + ("x" * 5_000) + " omega"
+
+    with monkeypatch.context() as budget_patch:
+        budget_patch.setattr(result_serialization, "MAX_TOOL_HISTORY_RESULT_CHARS", 2000)
+        budget_patch.setattr(result_serialization, "HISTORY_RESULT_BUDGET_CHARS", 1000)
+        budget_patch.setattr(result_serialization, "HISTORY_RESULT_PREVIEW_CHARS", 300)
+
+        executor = _CapturingToolExecutor(
+            tool_manager=_SingleToolManager(  # type: ignore[arg-type]
+                _TerminalStringSubAgent(name="writer_agent", result=oversized)
+            ),
+            memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+            agent_name="TestAgent",
+        )
+        ctx = _make_context(call_id="agent_call", root_call_id="agent_call", verbose=True)
+
+        async for _ in executor.execute(tool_calls=[_tool_call("writer_agent", call_id="call_subagent")], context=ctx):
+            pass
+
+        live_message = next(message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL)
+        live_payload = json.loads(live_message["content"])
+
+        async def _get_execution_response_by_call_id(conversation_id: str, call_id: str):
+            assert conversation_id == "conv_1"
+            assert call_id == "call_subagent"
+            return SimpleNamespace(output_data={"result": oversized, "type": "string"}, part_type="sub_agent_response")
+
+        budget_patch.setattr(
+            "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
+            _get_execution_response_by_call_id,
+        )
+
+        async def _unexpected_request_lookup(_conversation_id: str, _call_id: str):
+            raise AssertionError("request lookup should not run when the response row exists")
+
+        budget_patch.setattr(
+            "tools.internal.cached_result.ConversationService.get_execution_request_by_call_id",
+            _unexpected_request_lookup,
+        )
+        from tools.internal.cached_result import get_cached_result
+
+        with pytest.raises(ToolError) as exc_info:
+            await get_cached_result(
+                "call_subagent",
+                runtime=build_tool_runtime_context(call_id="hydrate_test", conversation_id="conv_1"),
+            )
+
+    assert live_payload["tool_result_truncated"] is True
+    assert live_payload["tool_name"] == "writer_agent"
+    assert live_payload["preview"].startswith("alpha ")
+    assert live_payload["retrieval"] == {
+        "tool": "get_cached_result",
+        "source": response_part_type_for_kind("sub_agent"),
+        "cache_id": "call_subagent",
+    }
+    assert exc_info.value.error_type == "CachedResultTooLarge"
+    assert exc_info.value.is_retryable is False
+
+
+@pytest.mark.asyncio
+async def test_terminal_end_with_none_result_records_completed_without_output_marker(monkeypatch):
+    ctx, batch, cache_calls = await _execute_terminal_result_tool(
+        monkeypatch=monkeypatch,
+        tool_name="empty_result",
+        result=None,
+    )
+
+    tool_messages = [m for m in ctx.conversation_history if m.get("role") == MessageRole.TOOL]
+    assert len(tool_messages) == 1
+    expected_result = {
+        "status": "completed",
+        "result": None,
+        "note": "Tool 'empty_result' completed without returning any output.",
+    }
+    assert json.loads(tool_messages[0]["content"]) == expected_result
+    assert batch.tool_results["call_1"]["result"] == expected_result
+    assert batch.tool_results["call_1"]["success"] is True
+    assert cache_calls == []
+
+
+@pytest.mark.asyncio
+async def test_terminal_end_with_empty_string_result_preserves_empty_string(monkeypatch):
+    ctx, batch, cache_calls = await _execute_terminal_result_tool(
+        monkeypatch=monkeypatch,
+        tool_name="empty_string_result",
+        result="",
+    )
+
+    tool_messages = [m for m in ctx.conversation_history if m.get("role") == MessageRole.TOOL]
+    assert len(tool_messages) == 1
+    assert json.loads(tool_messages[0]["content"]) == ""
+    assert batch.tool_results["call_1"]["result"] == ""
+    assert batch.tool_results["call_1"]["success"] is True
+    assert cache_calls == []
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "payload"),
+    [
+        (
+            "partial_result",
+            {
+                "data": [1],
+                "error_message": "2 of 10 fetches failed",
+                "error_type": "PartialFetchWarning",
+            },
+        ),
+        (
+            "business_result",
+            {
+                "error_message": "stored business value",
+                "error_type": "BusinessField",
+            },
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_terminal_result_with_error_message_payload_remains_success(monkeypatch, tool_name, payload):
+    ctx, batch, cache_calls = await _execute_terminal_result_tool(
+        monkeypatch=monkeypatch,
+        tool_name=tool_name,
+        result=payload,
+    )
+
+    tool_messages = [m for m in ctx.conversation_history if m.get("role") == MessageRole.TOOL]
+    assert len(tool_messages) == 1
+    assert json.loads(tool_messages[0]["content"]) == payload
+    assert batch.tool_results["call_1"]["result"] == payload
+    assert batch.tool_results["call_1"]["success"] is True
+    assert cache_calls == []
+
+
+@pytest.mark.asyncio
+async def test_malformed_artifact_ids_fail_the_tool_terminal(monkeypatch):
+    ctx, batch, cache_calls = await _execute_terminal_result_tool(
+        monkeypatch=monkeypatch,
+        tool_name="malformed_artifact_result",
+        result={"artifact_ids": ["invalid"]},
+    )
+
+    history_result = json.loads(
+        next(message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL)["content"]
+    )
+    assert history_result["error_type"] == "ToolResultContractError"
+    assert batch.tool_results["call_1"]["success"] is False
+    assert cache_calls == []
+
+
+@pytest.mark.asyncio
+async def test_cached_summary_preserves_reserved_artifact_ids(monkeypatch):
+    enqueue_outbox_mock = AsyncMock(return_value="outbox_1")
+    tool = _TerminalResultTool(
+        name="cached_artifact_result",
+        result={"artifact_ids": ["art_selected"], "large": "payload"},
+    )
+    tool.cache = "always"
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.cache_large_result",
+        AsyncMock(return_value={"summary": "cached", "cache_id": "cache_1"}),
+    )
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.ExecutionService.start_execution_part",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", enqueue_outbox_mock)
+    executor = _CapturingToolExecutor(
+        tool_manager=_SingleToolManager(tool),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(
+        call_id="agent_call",
+        root_call_id="agent_call",
+        conversation_id="conv_cached_artifact_result",
+        verbose=True,
+    )
+
+    async for _ in executor.execute(tool_calls=[_tool_call(tool.name)], context=ctx):
+        pass
+
+    history_result = json.loads(
+        next(message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL)["content"]
+    )
+    assert history_result == {
+        "summary": "cached",
+        "cache_id": "cache_1",
+        "artifact_ids": ["art_selected"],
+    }
+    assert enqueue_outbox_mock.await_args.args[1]["extra_metadata"]["cached_tool_result"] == history_result
+
+
+@pytest.mark.asyncio
+async def test_cached_summary_trace_labels_completeness(monkeypatch):
+    tool = _TerminalResultTool(
+        name="cached_trace_result",
+        result={"records": [{"id": "record-1"}]},
+    )
+    tool.cache = "always"
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.cache_large_result",
+        AsyncMock(
+            return_value={
+                "summary": {"total": 1},
+                "cache_id": "cr_trace123456",
+                "summary_completeness": "lossy",
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.ExecutionService.start_execution_part",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox_1"))
+    executor = _CapturingToolExecutor(
+        tool_manager=_SingleToolManager(tool),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(
+        call_id="agent_call",
+        root_call_id="agent_call",
+        conversation_id="conv_cached_trace",
+        persist_trace_phases=True,
+        verbose=True,
+    )
+
+    events = [event async for event in executor.execute(tool_calls=[_tool_call(tool.name)], context=ctx)]
+
+    cache_events = [event for event in events if event.metadata and event.metadata.display_name == "Result Cache"]
+    assert [event.type for event in cache_events] == [EventType.START, EventType.END]
+    assert cache_events[1].content["result"] == {
+        "tool_name": "cached_trace_result",
+        "cache_id": "cr_trace123456",
+        "summary_completeness": "lossy",
+        "written": True,
+    }
+
+
+@pytest.mark.asyncio
+async def test_cache_optimization_failure_cannot_turn_successful_tool_into_failure(monkeypatch):
+    enqueue_outbox_mock = AsyncMock(return_value="outbox_1")
+    tool = _TerminalResultTool(
+        name="cache_failure_after_success",
+        result={"records": [{"id": "record-1"}]},
+    )
+    tool.cache = "always"
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.cache_large_result",
+        AsyncMock(side_effect=RuntimeError("summarizer registry unavailable")),
+    )
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.ExecutionService.start_execution_part",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", enqueue_outbox_mock)
+    executor = _CapturingToolExecutor(
+        tool_manager=_SingleToolManager(tool),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(
+        call_id="agent_call",
+        root_call_id="agent_call",
+        conversation_id="conv_cache_failure",
+        verbose=True,
+    )
+
+    async for _ in executor.execute(tool_calls=[_tool_call(tool.name)], context=ctx):
+        pass
+
+    assert executor.captured_batch is not None
+    result = executor.captured_batch.tool_results["call_1"]
+    assert result["success"] is True
+    assert result["result"] == {"records": [{"id": "record-1"}]}
+    assert result["cached_summary"] is None
+    history_result = json.loads(
+        next(message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL)["content"]
+    )
+    assert history_result == {"records": [{"id": "record-1"}]}
+
+
+@pytest.mark.asyncio
+async def test_raised_tool_exception_serializes_compact_error_without_traceback():
+    executor = _CapturingToolExecutor(
+        tool_manager=_SingleToolManager(_RaisingTool(name="raising_tool")),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(call_id="agent_call", root_call_id="agent_call", verbose=True)
+
+    async for _ in executor.execute(tool_calls=[_tool_call("raising_tool")], context=ctx):
+        pass
+
+    assert executor.captured_batch is not None
+    tool_messages = [m for m in ctx.conversation_history if m.get("role") == MessageRole.TOOL]
+    assert len(tool_messages) == 1
+    decoded = json.loads(tool_messages[0]["content"])
+    assert decoded == {"error_message": "boom happened", "error_type": "RuntimeError"}
+    assert "Traceback" not in tool_messages[0]["content"]
+    assert executor.captured_batch.tool_results["call_1"]["success"] is False
+
+
+@pytest.mark.asyncio
+async def test_terminal_error_event_with_extra_fields_remains_failure(monkeypatch):
+    cache_calls: list[dict[str, Any]] = []
+
+    async def _skip_cache_large_result(**kwargs):
+        cache_calls.append(kwargs)
+        return None
+
+    payload = {
+        "error_message": "remote service failed",
+        "error_type": "RemoteServiceError",
+        "details": {"request_id": "req_123"},
+    }
+    monkeypatch.setattr("framework.agents.tool_executor.cache_large_result", _skip_cache_large_result)
+    executor = _CapturingToolExecutor(
+        tool_manager=_SingleToolManager(_TerminalErrorPayloadTool(name="enriched_error", result=payload)),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(call_id="agent_call", root_call_id="agent_call", verbose=True)
+
+    async for _ in executor.execute(tool_calls=[_tool_call("enriched_error")], context=ctx):
+        pass
+
+    assert executor.captured_batch is not None
+    tool_messages = [m for m in ctx.conversation_history if m.get("role") == MessageRole.TOOL]
+    assert len(tool_messages) == 1
+    assert json.loads(tool_messages[0]["content"]) == payload
+    assert executor.captured_batch.tool_results["call_1"]["success"] is False
+    assert cache_calls == []
+
+
+@pytest.mark.asyncio
+async def test_terminal_error_with_none_result_records_incomplete_error(monkeypatch):
+    cache_calls: list[dict[str, Any]] = []
+
+    async def _skip_cache_large_result(**kwargs):
+        cache_calls.append(kwargs)
+        return None
+
+    monkeypatch.setattr("framework.agents.tool_executor.cache_large_result", _skip_cache_large_result)
+    executor = _CapturingToolExecutor(
+        tool_manager=_SingleToolManager(_TerminalNoneErrorTool(name="empty_error")),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(call_id="agent_call", root_call_id="agent_call", verbose=True)
+
+    async for _ in executor.execute(tool_calls=[_tool_call("empty_error")], context=ctx):
+        pass
+
+    assert executor.captured_batch is not None
+    expected_result = {
+        "error_message": "Tool 'empty_error' did not produce a result before the executor stopped waiting",
+        "error_type": "ToolIncomplete",
+        "terminal_outcome": TERMINAL_OUTCOME_INCOMPLETE,
+    }
+    tool_messages = [m for m in ctx.conversation_history if m.get("role") == MessageRole.TOOL]
+    assert len(tool_messages) == 1
+    assert json.loads(tool_messages[0]["content"]) == expected_result
+    assert executor.captured_batch.tool_results["call_1"]["result"] == expected_result
+    assert executor.captured_batch.tool_results["call_1"]["success"] is False
+    assert cache_calls == []
 
 
 @pytest.mark.asyncio
@@ -1108,7 +3058,7 @@ async def test_runner_without_end_records_tool_incomplete():
 
 
 @pytest.mark.asyncio
-async def test_slow_tool_task_reads_its_own_turn_params_not_next_turns(monkeypatch):
+async def test_plain_tool_dispatch_never_injects_parent_turn_model(monkeypatch):
     """A tool task from turn N that has not unwound when turn N+1's
     ``execute()`` runs on the SAME executor must read turn N's LLM params.
 
@@ -1135,7 +3085,7 @@ async def test_slow_tool_task_reads_its_own_turn_params_not_next_turns(monkeypat
             return {}
 
         def run(self, **kwargs):
-            seen_models[kwargs["call_id"]] = kwargs["model"]
+            seen_models[kwargs["call_id"]] = kwargs.get("model")
 
             async def _events():
                 if kwargs["call_id"] == "turn1_call":
@@ -1187,16 +3137,15 @@ async def test_slow_tool_task_reads_its_own_turn_params_not_next_turns(monkeypat
     turn1_release.set()
     await asyncio.wait_for(turn1_task, timeout=2)
 
-    assert seen_models["turn1_call"] == "openai/gpt-5.4"
-    assert seen_models["turn2_call"] == "openai/gpt-5.4-mini"
+    assert seen_models == {"turn1_call": None, "turn2_call": None}
 
 
 @pytest.mark.asyncio
 async def test_exec_error_persists_error_message_not_repr(monkeypatch):
-    """``exec_error`` carries the dict's ``error_message``, not ``str(result)``.
+    """``exec_error`` carries the error event's message, not ``str(result)``.
 
-    Item 5: the persisted error_info must be the tool's own message, not the
-    repr of the whole result dict.
+    Item 5: the persisted error_info must be the tool's own message, not a repr
+    of the whole result payload.
     """
     captured: dict = {}
 
@@ -1212,7 +3161,7 @@ async def test_exec_error_persists_error_message_not_repr(monkeypatch):
     )
     monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", _enqueue_outbox)
 
-    class _ErrorResultTool:
+    class _ErrorEventTool:
         id = "tool_error_result"
         name = "error_result"
         role = ExecutionType.TOOL
@@ -1224,15 +3173,16 @@ async def test_exec_error_persists_error_message_not_repr(monkeypatch):
 
         def run(self, **kwargs):
             async def _events():
-                yield Event.end(
+                yield Event.error(
                     call_id=kwargs["call_id"],
-                    result={"error_message": "boom happened", "error_type": "BoomError"},
+                    error_message="boom happened",
+                    error_type="BoomError",
                 )
 
             return _events()
 
     executor = ToolExecutor(
-        tool_manager=_SingleToolManager(_ErrorResultTool()),  # type: ignore[arg-type]
+        tool_manager=_SingleToolManager(_ErrorEventTool()),  # type: ignore[arg-type]
         memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
         agent_name="TestAgent",
     )
@@ -1291,29 +3241,3 @@ async def test_end_capture_filters_by_call_id_with_nested_dict_end():
     assert len(tool_messages) == 1
     assert "real-result" in tool_messages[0]["content"]
     assert "do-not-surface" not in tool_messages[0]["content"]
-
-
-# ---------------------------------------------------------------------------
-# _is_tool_error_result
-# ---------------------------------------------------------------------------
-
-
-def test_is_tool_error_result_classifies_real_error():
-    """A framework error result (error_message + error_type) is a failure."""
-    assert _is_tool_error_result({"error_message": "boom", "error_type": "ToolExecutionError"})
-
-
-def test_is_tool_error_result_ignores_benign_error_message_field():
-    """A success dict carrying an ``error_message``-named data field with no
-    ``error_type`` is NOT a failure (so it still caches and reports success)."""
-    assert not _is_tool_error_result({"rows": [{"error_message": "n/a"}], "error_message": "0 errors found"})
-
-
-def test_is_tool_error_result_requires_non_empty_message():
-    assert not _is_tool_error_result({"error_message": "", "error_type": "X"})
-    assert not _is_tool_error_result({"error_message": None, "error_type": "X"})
-
-
-def test_is_tool_error_result_non_dict_is_not_error():
-    assert not _is_tool_error_result("error_message")
-    assert not _is_tool_error_result(None)

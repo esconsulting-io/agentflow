@@ -95,7 +95,7 @@ class ResultSource(Enum):
     """
 
     SEMANTIC = "semantic"  # Found via semantic/vector search
-    KEYWORD = "keyword"  # Found via keyword/BM25 search
+    KEYWORD = "keyword"  # Found via lexical full-text search
     BOTH = "both"  # Found in both semantic and keyword results
     FUSED = "fused"  # Result of multi-query RRF fusion
     UNKNOWN = "unknown"  # Fallback when source cannot be determined
@@ -123,7 +123,7 @@ class SearchParams:
 
     # Core parameters
     query: str = ""  # Required for search execution
-    top_k: int = 10  # Number of results to return
+    top_k: int = 10  # Maximum evidence candidates to return
     search_type: SearchType | str = SearchType.HYBRID
     similarity_threshold: float | None = None  # Uses YAML config default if None
 
@@ -144,7 +144,7 @@ class SearchParams:
     conversation_history: list[dict[str, Any]] | None = None
 
     # Result processing
-    enable_mmr: bool = True
+    enable_mmr: bool = True  # Applied only to semantic-only search
     mmr_lambda: float = 0.5
     enable_surrounding_chunks: bool = False
     neighboring_chunks_count: int = 0
@@ -156,9 +156,8 @@ class SearchParams:
     alpha: float = 0.5  # semantic/keyword balance (0=keyword, 1=semantic)
     rrf_k: int = 60
 
-    # Reranking
+    # Reranking (the model itself is pinned in KB config, not per-request)
     rerank: bool | None = None
-    reranker_model: str | None = None
 
     # Multi-vector
     title_alpha: float | None = None

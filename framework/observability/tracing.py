@@ -1,4 +1,4 @@
-"""Thin wrappers around ddtrace that are no-ops when ddtrace is absent or disabled."""
+"""Thin wrappers around ddtrace that are no-ops when tracing is disabled."""
 
 from __future__ import annotations
 
@@ -9,16 +9,16 @@ from typing import Any
 
 from framework.observability._noop import NOOP_SPAN
 
+try:
+    from ddtrace.trace import tracer as _dd_tracer
+except ImportError:
+    _dd_tracer = None
+
 # Module-level tracer: either ddtrace.tracer or None.
 _tracer: Any = None
 
-try:
-    from ddtrace.trace import tracer as _dd_tracer
-
-    if os.environ.get("DD_TRACE_ENABLED", "").lower() == "true":
-        _tracer = _dd_tracer
-except ImportError:
-    pass
+if os.environ.get("DD_TRACE_ENABLED", "").lower() == "true" and _dd_tracer is not None:
+    _tracer = _dd_tracer
 
 _NOOP_SPAN = NOOP_SPAN
 
@@ -33,7 +33,7 @@ def start_span(
 ) -> Generator[Any, None, None]:
     """Context manager wrapping ``ddtrace.tracer.trace()``.
 
-    Returns a no-op context manager when ddtrace is unavailable or disabled.
+    Returns a no-op context manager when tracing is disabled.
     """
     if _tracer is not None:
         with _tracer.trace(

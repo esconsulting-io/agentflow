@@ -1,8 +1,8 @@
 """
 Context writer for persisting system-authored conversation events.
 
-Artifact-specific helpers that format ``<system_events>`` content and delegate
-to ``ConversationService.add_system_event_part``.
+Artifact-specific helpers build registered ``<system_events>`` payloads and
+delegate to the canonical system-event persistence seam.
 """
 
 from __future__ import annotations
@@ -10,9 +10,13 @@ from __future__ import annotations
 from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
-from framework.artifacts.attachment_formats import ARTIFACT_FORMATS
-from framework.prompts.system_context import system_event_block
-from framework.services.conversation_service import ConversationService
+from framework.database.base import ArtifactReviewMarkerProjection
+from framework.database.connection import get_database
+from framework.services.system_events import (
+    OpenArtifactSystemEventAction,
+    SystemEventKind,
+    build_system_event,
+)
 
 ArtifactSystemEventPayload = dict[str, Any]
 
@@ -33,25 +37,14 @@ def _escape_system_event_body(body: str) -> str:
     return xml_escape(body)
 
 
-def _artifact_id_hint(artifact_id: str, artifact_type: str) -> str:
-    """Single-line hint that pairs the artifact id with its reuse contract.
+def _artifact_id_hint(artifact_id: str) -> str:
+    """Single-line hint that pairs the artifact id with a reuse pointer.
 
-    For artifact types that ``save_as_file`` knows how to materialize, name the
-    correct ``save_as_file(ref=..., format=...)`` invocation alongside
-    ``get_cached_result``, with an explicit reuse-not-regenerate directive.
-    For everything else, fall back to the generic ``get_cached_result`` line.
+    The artifact and cached-result prompt blocks own the export/fetch tool
+    contracts; this hint only anchors the id so the agent reuses it instead of
+    regenerating, without naming tools the agent may not have.
     """
-    formats = ARTIFACT_FORMATS.get(artifact_type)
-    if not formats:
-        return f'[artifact_id={artifact_id} - call get_cached_result(cache_id="{artifact_id}") for full content]'
-
-    formats_clause = " or ".join(f'format="{fmt}"' for fmt in sorted(formats))
-    return (
-        f"[artifact_id={artifact_id} - to attach this artifact to an outbound message, "
-        f'call save_as_file(ref="{artifact_id}", {formats_clause}); '
-        f'call get_cached_result(cache_id="{artifact_id}") for the underlying content. '
-        "Reuse this id - do NOT regenerate the artifact.]"
-    )
+    return f"[artifact_id={artifact_id} - reuse this id; export or fetch content per your artifact instructions]"
 
 
 def build_artifact_summary_event_payload(
@@ -62,19 +55,16 @@ def build_artifact_summary_event_payload(
     status: str,
     summary: str,
 ) -> ArtifactSystemEventPayload:
-    part_content = system_event_block(
-        "artifact_summary",
-        _escape_system_event_body(summary),
-        {"id": artifact_id, "type": artifact_type, "status": status},
+    event = build_system_event(
+        kind=SystemEventKind.ARTIFACT_SUMMARY,
+        trigger_display=f"{label} rendered",
+        body=_escape_system_event_body(summary),
+        attrs={"id": artifact_id, "type": artifact_type, "status": status},
     )
     return {
         "part_id": f"ctx_summary_{artifact_id}",
-        "content": part_content,
-        "extra_metadata": {
-            "trigger_type": "artifact_summary",
-            "trigger_display": f"{label} rendered",
-            "show_in_timeline": False,
-        },
+        "content": event.content,
+        "extra_metadata": event.extra_metadata,
     }
 
 
@@ -95,21 +85,29 @@ def build_artifact_action_event_payload(
         # pass ``None`` (or omit the arg) explicitly.
         raise ValueError("unique_suffix must be non-empty when provided")
 
-    part_content = system_event_block(
-        "artifact_action",
-        _escape_system_event_body(summary),
-        {"id": artifact_id, "type": artifact_type, "action": action_name, "at": timestamp},
+    event = build_system_event(
+        kind=SystemEventKind.ARTIFACT_ACTION,
+        trigger_display=f"{label} {action_name}",
+        body=_escape_system_event_body(summary),
+        attrs={"id": artifact_id, "type": artifact_type, "action": action_name, "at": timestamp},
+        metadata={
+            "artifact_id": artifact_id,
+            "artifact_type": artifact_type,
+            "artifact_action": action_name,
+        },
+        internal_action=OpenArtifactSystemEventAction(
+            label="Open artifact",
+            artifact_id=artifact_id,
+            artifact_type=artifact_type,
+        ),
     )
     part_id = f"ctx_action_{artifact_id}_{action_name}"
     if unique_suffix:
         part_id = f"{part_id}_{unique_suffix}"
     return {
         "part_id": part_id,
-        "content": part_content,
-        "extra_metadata": {
-            "trigger_type": "artifact_action",
-            "trigger_display": f"{label} {action_name}",
-        },
+        "content": event.content,
+        "extra_metadata": event.extra_metadata,
     }
 
 
@@ -121,8 +119,10 @@ async def write_artifact_action_part(
     action_name: str,
     timestamp: str | None,
     summary: str,
+    event_limit: int,
+    review_marker_projection: ArtifactReviewMarkerProjection,
     unique_suffix: str | None = None,
-) -> str:
+) -> tuple[str, bool]:
     """Persist a system event with an artifact user-action.
 
     The ``part_id`` is content-addressed so repeat writes upsert in place.
@@ -135,8 +135,7 @@ async def write_artifact_action_part(
     ``ctx_action_{artifact_id}_{action_name}_{unique_suffix}``. The agent
     sees every event in history instead of only the most recent one.
 
-    Returns the resolved ``part_id`` so callers can ack the write without
-    re-deriving the content-addressed id.
+    Returns the resolved ``part_id`` and whether this call created the event.
     """
     payload = build_artifact_action_event_payload(
         artifact_id=artifact_id,
@@ -147,10 +146,13 @@ async def write_artifact_action_part(
         summary=summary,
         unique_suffix=unique_suffix,
     )
-    await ConversationService.add_system_event_part(
+    db = await get_database()
+    created = await db.upsert_artifact_action_and_project_review_marker(
         conversation_id=conversation_id,
-        content=str(payload["content"]),
-        part_id=str(payload["part_id"]),
-        extra_metadata=dict(payload["extra_metadata"]),
+        system_event=payload,
+        artifact_id=artifact_id,
+        action_name=action_name,
+        event_limit=event_limit,
+        review_marker_projection=review_marker_projection,
     )
-    return str(payload["part_id"])
+    return str(payload["part_id"]), created

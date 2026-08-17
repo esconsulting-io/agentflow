@@ -1,18 +1,36 @@
 # pyright: reportCallIssue=false, reportArgumentType=false
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, desc, func, literal, or_, select, true, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from framework.database._postgresql_helpers import _escape_like_pattern, _validate_positive_query_limit
-from framework.database.base import WikiDirectorySummaryData, WikiPageData, WikiPageSummaryData, WikiTreeEntryData
+from framework.database.base import (
+    WikiDirectorySummaryData,
+    WikiDirectoryTreeEntryData,
+    WikiPageData,
+    WikiPageDeleteStatus,
+    WikiPageMoveStatus,
+    WikiPageSummaryData,
+    WikiPageTreeEntryData,
+    WikiPageWriteStatus,
+    WikiTreeEntryData,
+)
 from framework.database.migration_models import WikiPage
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
+
+
+def _next_wiki_updated_at(previous_updated_at: datetime) -> datetime:
+    """Return a CAS token strictly newer than the token it replaces."""
+    try:
+        return max(utc_now_naive(), previous_updated_at + timedelta(microseconds=1))
+    except OverflowError as exc:
+        raise ValueError("updated_at must be earlier than the maximum supported datetime") from exc
 
 
 class _WikiMixin:
@@ -44,7 +62,8 @@ class _WikiMixin:
         self,
         owner_user_id: str,
         *,
-        prefix: str | None = None,
+        prefix: str = "",
+        after_path: str | None = None,
         limit: int,
     ) -> list[WikiPageSummaryData]:
         """List lightweight wiki page metadata, optionally narrowed by path prefix."""
@@ -65,13 +84,21 @@ class _WikiMixin:
                 )
                 if prefix:
                     stmt = stmt.where(WikiPage.path.like(f"{_escape_like_pattern(prefix)}%", escape="\\"))
+                if after_path is not None:
+                    after_root_first = 1 if "/" in after_path else 0
+                    stmt = stmt.where(
+                        or_(
+                            root_first > after_root_first,
+                            and_(root_first == after_root_first, WikiPage.path > after_path),
+                        )
+                    )
                 stmt = stmt.limit(limit)
                 result = await session.execute(stmt)
                 return [
                     WikiPageSummaryData(
                         owner_user_id=row_owner_user_id,
                         path=path,
-                        size_chars=int(size_chars or 0),
+                        size_chars=int(size_chars),
                         created_at=created_at,
                         updated_at=updated_at,
                     )
@@ -79,6 +106,61 @@ class _WikiMixin:
                 ]
         except SQLAlchemyError as e:
             logger.error(f"Failed to list wiki page summaries for {owner_user_id}: {e}")
+            raise
+
+    async def list_relevant_wiki_page_summaries(
+        self,
+        owner_user_id: str,
+        *,
+        terms: list[str],
+        limit: int,
+    ) -> list[WikiPageSummaryData]:
+        """Rank lightweight Wiki page metadata by path and content term overlap."""
+        limit = _validate_positive_query_limit("list_relevant_wiki_page_summaries", limit)
+        if not terms or any(not isinstance(term, str) or not term or term != term.strip() for term in terms):
+            raise ValueError("list_relevant_wiki_page_summaries: terms must contain non-empty strings")
+
+        try:
+            path_matches = []
+            content_matches = []
+            rank = None
+            for term in terms:
+                pattern = f"%{_escape_like_pattern(term)}%"
+                path_match = WikiPage.path.ilike(pattern, escape="\\")
+                content_match = WikiPage.content.ilike(pattern, escape="\\")
+                path_matches.append(path_match)
+                content_matches.append(content_match)
+                term_rank = case((path_match, 4), else_=0) + case((content_match, 1), else_=0)
+                rank = term_rank if rank is None else rank + term_rank
+
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    select(
+                        WikiPage.owner_user_id,
+                        WikiPage.path,
+                        func.char_length(WikiPage.content).label("size_chars"),
+                        WikiPage.created_at,
+                        WikiPage.updated_at,
+                    )
+                    .where(
+                        WikiPage.owner_user_id == owner_user_id,
+                        or_(*path_matches, *content_matches),
+                    )
+                    .order_by(desc(rank), WikiPage.updated_at.desc(), WikiPage.path)
+                    .limit(limit)
+                )
+                return [
+                    WikiPageSummaryData(
+                        owner_user_id=row_owner_user_id,
+                        path=path,
+                        size_chars=int(size_chars),
+                        created_at=created_at,
+                        updated_at=updated_at,
+                    )
+                    for row_owner_user_id, path, size_chars, created_at, updated_at in result.all()
+                ]
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to rank relevant wiki page summaries for {owner_user_id}: {e}")
             raise
 
     async def list_wiki_directory_summaries(
@@ -111,12 +193,13 @@ class _WikiMixin:
         self,
         owner_user_id: str,
         *,
-        prefix: str | None = None,
+        prefix: str = "",
+        after_kind: str | None = None,
+        after_path: str | None = None,
         limit: int,
     ) -> list[WikiTreeEntryData]:
         """List immediate child directories and pages under a wiki prefix."""
         limit = _validate_positive_query_limit("list_wiki_tree_entries", limit)
-        prefix = prefix or ""
         try:
             async with self.async_session_factory() as session:
                 if prefix:
@@ -130,24 +213,27 @@ class _WikiMixin:
                     directory_filter = WikiPage.path.like("%/%")
                     page_filter = WikiPage.path.not_like("%/%")
 
-                directory_name = func.split_part(relative_path, "/", 1).label("name")
-                directory_result = await session.execute(
-                    select(directory_name, func.count(WikiPage.path).label("page_count"))
-                    .where(WikiPage.owner_user_id == owner_user_id, directory_filter)
-                    .group_by(directory_name)
-                    .order_by(directory_name)
-                    .limit(limit)
-                )
-                entries = [
-                    WikiTreeEntryData(
-                        kind="directory",
-                        path=f"{prefix}{name}",
-                        page_count=int(page_count),
+                entries: list[WikiTreeEntryData] = []
+                if after_kind != "page":
+                    directory_name = func.split_part(relative_path, "/", 1).label("name")
+                    directory_stmt = (
+                        select(directory_name, func.count(WikiPage.path).label("page_count"))
+                        .where(WikiPage.owner_user_id == owner_user_id, directory_filter)
+                        .group_by(directory_name)
+                        .order_by(directory_name)
                     )
-                    for name, page_count in directory_result.all()
-                ]
+                    if after_kind == "directory" and after_path is not None:
+                        directory_stmt = directory_stmt.where(directory_name > after_path.removeprefix(prefix))
+                    directory_result = await session.execute(directory_stmt.limit(limit))
+                    entries.extend(
+                        WikiDirectoryTreeEntryData(
+                            path=f"{prefix}{name}",
+                            page_count=int(page_count),
+                        )
+                        for name, page_count in directory_result.all()
+                    )
 
-                page_result = await session.execute(
+                page_stmt = (
                     select(
                         WikiPage.owner_user_id,
                         WikiPage.path,
@@ -157,13 +243,14 @@ class _WikiMixin:
                     )
                     .where(WikiPage.owner_user_id == owner_user_id, page_filter)
                     .order_by(WikiPage.path)
-                    .limit(limit)
                 )
+                if after_kind == "page" and after_path is not None:
+                    page_stmt = page_stmt.where(WikiPage.path > after_path)
+                page_result = await session.execute(page_stmt.limit(limit))
                 entries.extend(
-                    WikiTreeEntryData(
-                        kind="page",
+                    WikiPageTreeEntryData(
                         path=path,
-                        size_chars=int(size_chars or 0),
+                        size_chars=int(size_chars),
                         created_at=created_at,
                         updated_at=updated_at,
                     )
@@ -181,7 +268,8 @@ class _WikiMixin:
         owner_user_id: str,
         query: str,
         *,
-        prefix: str | None = None,
+        prefix: str = "",
+        after_path: str | None = None,
         limit: int,
     ) -> list[WikiPageData]:
         """Return wiki pages whose path or content contains ``query`` case-insensitively."""
@@ -190,6 +278,10 @@ class _WikiMixin:
             raise ValueError("search_wiki_page_candidates: query must be a non-empty string")
         if query != query.strip():
             raise ValueError("search_wiki_page_candidates: query cannot include leading or trailing whitespace")
+        if after_path is not None and (
+            not isinstance(after_path, str) or not after_path or after_path != after_path.strip()
+        ):
+            raise ValueError("search_wiki_page_candidates: after_path must be an exact non-empty string")
         try:
             pattern = f"%{_escape_like_pattern(query)}%"
             async with self.async_session_factory() as session:
@@ -207,6 +299,8 @@ class _WikiMixin:
                 )
                 if prefix:
                     stmt = stmt.where(WikiPage.path.like(f"{_escape_like_pattern(prefix)}%", escape="\\"))
+                if after_path:
+                    stmt = stmt.where(WikiPage.path >= after_path)
                 result = await session.execute(stmt)
                 return [self._wiki_page_to_data(row) for row in result.scalars().all()]
         except SQLAlchemyError as e:
@@ -221,7 +315,7 @@ class _WikiMixin:
         *,
         expected_updated_at: datetime | None = None,
         check_cas: bool = False,
-    ) -> WikiPageData | None:
+    ) -> tuple[WikiPageWriteStatus, WikiPageData | None]:
         """Create or update a wiki page, optionally guarded by ``updated_at`` CAS."""
         try:
             async with self.async_session_factory() as session:
@@ -234,17 +328,18 @@ class _WikiMixin:
                 row = result.scalar_one_or_none()
 
                 if check_cas:
-                    expected_present = expected_updated_at is not None
-                    if (row is not None) != expected_present:
-                        return None
+                    if row is None and expected_updated_at is not None:
+                        return "not_found", None
+                    if row is not None and expected_updated_at is None:
+                        return "exists", None
                     if row is not None and row.updated_at != expected_updated_at:
-                        return None
+                        return "conflict", None
 
-                now = utc_now_naive()
                 if row:
                     row.content = content
-                    row.updated_at = now
+                    row.updated_at = _next_wiki_updated_at(row.updated_at)
                 else:
+                    now = utc_now_naive()
                     row = WikiPage(
                         owner_user_id=owner_user_id,
                         path=path,
@@ -255,10 +350,10 @@ class _WikiMixin:
                     session.add(row)
 
                 await session.commit()
-                return self._wiki_page_to_data(row)
+                return "saved", self._wiki_page_to_data(row)
         except IntegrityError:
             if check_cas and expected_updated_at is None:
-                return None
+                return "exists", None
             raise
         except SQLAlchemyError as e:
             logger.error(f"Failed to upsert wiki page {path} for {owner_user_id}: {e}")
@@ -270,7 +365,7 @@ class _WikiMixin:
         path: str,
         *,
         expected_updated_at: datetime,
-    ) -> bool | None:
+    ) -> WikiPageDeleteStatus:
         """Delete a wiki page guarded by ``updated_at`` CAS."""
         try:
             async with self.async_session_factory() as session:
@@ -282,16 +377,116 @@ class _WikiMixin:
                 result = await session.execute(stmt)
                 row = result.scalar_one_or_none()
                 if row is None:
-                    return False
+                    return "not_found"
                 if row.updated_at != expected_updated_at:
-                    return None
+                    return "conflict"
 
                 await session.delete(row)
                 await session.commit()
-                return True
+                return "deleted"
         except SQLAlchemyError as e:
             logger.error(f"Failed to delete wiki page {path} for {owner_user_id}: {e}")
             raise
+
+    async def move_wiki_page(
+        self,
+        owner_user_id: str,
+        source_path: str,
+        destination_path: str,
+        *,
+        expected_updated_at: datetime,
+    ) -> tuple[WikiPageMoveStatus, WikiPageData | None]:
+        """Atomically move a user-owned wiki page with source CAS and destination exclusion."""
+        try:
+            moved_at = _next_wiki_updated_at(expected_updated_at)
+        except ValueError as exc:
+            raise ValueError("expected_updated_at must be earlier than the maximum supported datetime") from exc
+        source = (
+            select(WikiPage.updated_at)
+            .where(WikiPage.owner_user_id == owner_user_id, WikiPage.path == source_path)
+            .cte("wiki_move_source")
+        )
+        destination = (
+            select(WikiPage.path)
+            .where(WikiPage.owner_user_id == owner_user_id, WikiPage.path == destination_path)
+            .cte("wiki_move_destination")
+        )
+        moved = (
+            update(WikiPage)
+            .where(
+                WikiPage.owner_user_id == owner_user_id,
+                WikiPage.path == source_path,
+                WikiPage.updated_at == expected_updated_at,
+                ~select(destination.c.path).exists(),
+            )
+            .values(path=destination_path, updated_at=moved_at)
+            .returning(
+                WikiPage.owner_user_id,
+                WikiPage.path,
+                WikiPage.content,
+                WikiPage.created_at,
+                WikiPage.updated_at,
+            )
+            .cte("wiki_move_result")
+        )
+        sentinel = select(literal(1).label("value")).cte("wiki_move_sentinel")
+        status_expression = case(
+            (select(moved.c.path).exists(), literal("moved")),
+            (~select(source.c.updated_at).exists(), literal("not_found")),
+            (
+                select(source.c.updated_at).where(source.c.updated_at != expected_updated_at).exists(),
+                literal("conflict"),
+            ),
+            (select(destination.c.path).exists(), literal("collision")),
+            else_=literal("conflict"),
+        )
+        statement = (
+            select(
+                status_expression.label("status"),
+                moved.c.owner_user_id,
+                moved.c.path,
+                moved.c.content,
+                moved.c.created_at,
+                moved.c.updated_at,
+            )
+            .select_from(sentinel)
+            .outerjoin(moved, true())
+        )
+
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(statement)
+                row = result.one()
+                await session.commit()
+        except IntegrityError:
+            return "collision", None
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to move wiki page {source_path} to {destination_path} for {owner_user_id}: {e}")
+            raise
+
+        status = row.status
+        if status == "moved":
+            if any(
+                value is None for value in (row.owner_user_id, row.path, row.content, row.created_at, row.updated_at)
+            ):
+                raise RuntimeError("wiki move returned incomplete page data")
+            return (
+                "moved",
+                WikiPageData(
+                    owner_user_id=row.owner_user_id,
+                    path=row.path,
+                    content=row.content,
+                    created_at=row.created_at,
+                    updated_at=row.updated_at,
+                ),
+            )
+        if status == "not_found":
+            return "not_found", None
+        if status == "conflict":
+            return "conflict", None
+        if status == "collision":
+            return "collision", None
+        raise RuntimeError(f"wiki move returned unsupported status: {status}")
 
     def _wiki_page_to_data(self, row: WikiPage) -> WikiPageData:
         return WikiPageData(

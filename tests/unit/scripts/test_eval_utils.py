@@ -10,18 +10,68 @@ from scripts.eval import utils as eval_utils
 from scripts.eval.models import EvalDataset
 from scripts.eval.utils import (
     SCORED_REQUIRED_COLUMNS,
+    assess_cache_hydration,
     base_eval_scenario_id,
+    compute_tool_f1,
+    dashboard_scenario_id,
     filter_eval_scenarios,
+    format_tool_f1,
+    guardrail_block_should_auto_pass,
+    guardrail_blocked_run_context,
     load_eval_scenarios,
+    load_local_eval_scenarios,
     normalize_dataset_id,
     parse_logged_calls,
     parse_run_log,
     parse_scored_tsv,
+    parse_tool_f1,
+    parse_trace_log,
     require_columns,
     resolve_reference_for_eval_id,
+    split_eval_turn_suffix,
+    trace_log_key,
 )
 
 pytestmark = [pytest.mark.unit]
+
+
+def test_assess_cache_hydration_uses_explicit_summary_completeness():
+    events = [
+        {
+            "type": "end",
+            "call_id": "source_lossy",
+            "content": {"result": {"cache_id": "cr_lossy", "summary_completeness": "lossy"}},
+        },
+        {
+            "type": "end",
+            "call_id": "source_complete",
+            "content": {"result": {"cache_id": "cr_complete", "summary_completeness": "complete"}},
+        },
+        {
+            "type": "start",
+            "content": {"name": "get_cached_result", "role": "tool", "input": '{"cache_id": "cr_lossy"}'},
+        },
+        {
+            "type": "start",
+            "content": {"name": "get_cached_result", "role": "tool", "input": '{"cache_id": "cr_complete"}'},
+        },
+        {
+            "type": "start",
+            "content": {"name": "get_cached_result", "role": "tool", "input": '{"cache_id": "call_old_trace"}'},
+        },
+    ]
+
+    assert assess_cache_hydration(events) == {
+        "calls": 3,
+        "justified": 1,
+        "needless": 1,
+        "unknown": 1,
+        "details": [
+            {"status": "justified", "cache_id": "cr_lossy"},
+            {"status": "needless", "cache_id": "cr_complete"},
+            {"status": "unknown", "cache_id": "call_old_trace"},
+        ],
+    }
 
 
 def test_parse_logged_calls_drops_none_sentinel_and_trims():
@@ -33,10 +83,63 @@ def test_parse_logged_calls_drops_none_sentinel_and_trims():
     ]
 
 
+def test_compute_tool_f1_perfect_match():
+    tools = ["EmailsAgent", "get_email", "get_email_attachment"]
+    assert compute_tool_f1(tools, tools) == 1.0
+
+
+def test_compute_tool_f1_partial_overlap():
+    expected = ["EmailsAgent", "get_email", "get_email_attachment"]
+    actual = ["EmailsAgent", "get_email"]
+    assert compute_tool_f1(expected, actual) == pytest.approx(0.8)
+
+
+def test_compute_tool_f1_both_empty():
+    assert compute_tool_f1([], []) is None
+
+
+def test_format_tool_f1_blank_for_not_applicable():
+    assert format_tool_f1(None) == ""
+    assert format_tool_f1(0.875) == "0.875"
+
+
+def test_parse_tool_f1_blank_for_not_applicable():
+    assert parse_tool_f1("") is None
+    assert parse_tool_f1(None) is None
+    assert parse_tool_f1("0.875") == 0.875
+
+
+def test_compute_tool_f1_expected_empty_actual_not():
+    assert compute_tool_f1([], ["get_email"]) == 0.0
+
+
+def test_compute_tool_f1_expected_not_actual_empty():
+    assert compute_tool_f1(["get_email"], []) == 0.0
+
+
 def test_base_eval_scenario_id_strips_root_suffix_and_turn_index():
     assert base_eval_scenario_id("automated_latest_news_nvidia__root_mainagent_t0") == "automated_latest_news_nvidia"
     assert base_eval_scenario_id("customer__retention_t2") == "customer__retention"
     assert base_eval_scenario_id("customer_tier") == "customer_tier"
+
+
+def test_dashboard_scenario_id_strips_local_dataset_namespace():
+    namespaced = "local/core_100/core_greeting_01__root_mainagent_t0"
+    assert dashboard_scenario_id(namespaced) == "core_greeting_01"
+    assert dashboard_scenario_id("customer_tier__root_mainagent_t0") == "customer_tier"
+    assert dashboard_scenario_id("customer_tier__root_t0") == "customer_tier"
+
+
+def test_split_eval_turn_suffix_does_not_strip_root_slug_turn_marker():
+    assert split_eval_turn_suffix("customer_tier__root_t0") == ("customer_tier__root_t0", None)
+    assert split_eval_turn_suffix("customer_tier__root_mainagent_t2") == ("customer_tier__root_mainagent", 2)
+
+
+def test_resolve_reference_for_eval_id_matches_dashboard_id_for_local_runs():
+    reference = {"user_message": "hello"}
+    lookup = {"local/core_100/core_greeting_01_t0": reference}
+    eval_id = "local/core_100/core_greeting_01__root_mainagent_t0"
+    assert resolve_reference_for_eval_id(eval_id, lookup) is reference
 
 
 def test_resolve_reference_for_eval_id_matches_root_suffixed_id_to_base_turn():
@@ -140,6 +243,13 @@ def test_normalize_dataset_id_rejects_local_json_paths(tmp_path: Path) -> None:
         normalize_dataset_id(str(dataset_path))
 
 
+def test_normalize_dataset_id_rejects_local_namespace_on_windows_separator(monkeypatch) -> None:
+    monkeypatch.setattr(eval_utils.os.path, "sep", "\\")
+
+    with pytest.raises(ValueError, match="hosted Cloudflare dashboard"):
+        normalize_dataset_id("local/demo_smoke/one_turn_greeting")
+
+
 def test_load_eval_scenarios_fetches_remote_scenarios(monkeypatch) -> None:
     monkeypatch.setattr(httpx, "Client", _FakeClient)
 
@@ -163,6 +273,7 @@ def test_normalize_eval_dataset_normalizes_reference_tool_calls() -> None:
                     "user_message": "route this",
                     "reference_response": "done",
                     "reference_tool_calls": '["RecordsAgent", "search_records"]',
+                    "required_tool_calls": '["search_records"]',
                 },
                 {
                     "user_message": "no calls",
@@ -174,6 +285,7 @@ def test_normalize_eval_dataset_normalizes_reference_tool_calls() -> None:
     )
 
     assert dataset.turns[0].reference_tool_calls == ["RecordsAgent", "search_records"]
+    assert dataset.turns[0].required_tool_calls == ["search_records"]
     assert dataset.turns[1].reference_tool_calls == []
 
 
@@ -184,6 +296,63 @@ def test_load_eval_scenarios_limits_fetch_to_requested_remote_scenarios(monkeypa
 
     assert [ds.id for ds in datasets] == ["scenario_two"]
     assert datasets[0].turns[0].user_message == "find record"
+
+
+def test_fetch_remote_scenarios_parallel_includes_scenario_id_in_error(monkeypatch) -> None:
+    def _fetch(scenario_id: str):
+        if scenario_id == "scenario_one":
+            raise ValueError("dashboard timeout")
+        return EvalDataset(
+            id=scenario_id,
+            source_conversation_id="conv",
+            turns=[{"user_message": "hello"}],
+        )
+
+    monkeypatch.setattr(eval_utils, "fetch_remote_scenario", _fetch)
+
+    with pytest.raises(ValueError, match="Failed to fetch scenario 'scenario_one': dashboard timeout"):
+        eval_utils._fetch_remote_scenarios_parallel(["scenario_one", "scenario_two"])
+
+
+def test_checked_in_local_smoke_dataset_uses_safe_namespace() -> None:
+    dataset_file = eval_utils.PROJECT_ROOT / "eval_datasets" / "local" / "demo_smoke.json"
+
+    datasets = load_local_eval_scenarios(str(dataset_file))
+
+    assert len(datasets) == 2
+    assert datasets[0].id == "local/demo_smoke/one_turn_greeting"
+    assert datasets[0].source_conversation_id == "local/demo_smoke"
+    assert datasets[0].turns[0].user_message
+    assert datasets[1].id == "local/demo_smoke/wiki_launch_checklist"
+    assert datasets[1].turns[0].reference_tool_calls == ["load_wiki"]
+    with pytest.raises(ValueError, match="hosted Cloudflare dashboard"):
+        normalize_dataset_id(datasets[0].id)
+
+
+@pytest.mark.parametrize("scenario_id", ["second", "local/smoke/second"])
+def test_load_local_eval_scenarios_accepts_file_or_listed_id(tmp_path: Path, scenario_id: str) -> None:
+    dataset_file = tmp_path / "smoke.json"
+    dataset_file.write_text(
+        json.dumps(
+            [
+                {"id": "first", "source_conversation_id": "local", "turns": []},
+                {"id": "second", "source_conversation_id": "local", "turns": [{"user_message": "hello"}]},
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    datasets = load_local_eval_scenarios(str(dataset_file), [scenario_id])
+
+    assert [dataset.id for dataset in datasets] == ["local/smoke/second"]
+
+
+def test_load_local_eval_scenarios_rejects_invalid_schema(tmp_path: Path) -> None:
+    dataset_file = tmp_path / "invalid.json"
+    dataset_file.write_text(json.dumps([{"id": "missing-required-fields"}]), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="EvalDataset schema"):
+        load_local_eval_scenarios(str(dataset_file))
 
 
 def test_filter_eval_scenarios_returns_requested_scenarios_in_dataset_order() -> None:
@@ -213,6 +382,8 @@ def test_parse_run_log_preserves_multiline_response(tmp_path: Path) -> None:
                 "--- scenario_a_t0 ---",
                 "agent_id: 314c9222-262c-4110-822f-f81e34b7859f",
                 "agent_name: MainAgent",
+                "--- Model access ---",
+                "  [ok] Model 'openai/gpt-5.4' is reachable",
                 "model: openai/gpt-5.4",
                 "tag: local",
                 "user: hello",
@@ -251,3 +422,116 @@ def test_parse_run_log_preserves_multiline_response(tmp_path: Path) -> None:
     assert entries["scenario_a_t0"]["root_agent_name"] == "MainAgent"
     assert entries["scenario_a_t0"]["turn_target_agent_name"] == "MainAgent"
     assert entries["scenario_a_t0"]["response"] == "First line\nSecond line\nSubject: still response content"
+
+
+def test_build_dashboard_headers_includes_bearer_token(monkeypatch):
+    monkeypatch.setenv("EVALS_API_TOKEN", "secret-token")
+    monkeypatch.delenv("CF_ACCESS_CLIENT_ID", raising=False)
+    monkeypatch.delenv("CF_ACCESS_CLIENT_SECRET", raising=False)
+
+    headers = eval_utils.build_dashboard_headers(content_type=True)
+
+    assert headers["Authorization"] == "Bearer secret-token"
+    assert headers["Content-Type"] == "application/json"
+
+
+def test_build_dashboard_headers_includes_cloudflare_access(monkeypatch):
+    monkeypatch.delenv("EVALS_API_TOKEN", raising=False)
+    monkeypatch.setenv("CF_ACCESS_CLIENT_ID", "cf-id")
+    monkeypatch.setenv("CF_ACCESS_CLIENT_SECRET", "cf-secret")
+
+    headers = eval_utils.build_dashboard_headers()
+
+    assert headers["CF-Access-Client-Id"] == "cf-id"
+    assert headers["CF-Access-Client-Secret"] == "cf-secret"
+    assert "Authorization" not in headers
+
+
+def test_guardrail_blocked_run_context_detects_evaluations_shape():
+    run_context = {
+        "status": "cancelled",
+        "guardrails": {
+            "evaluations": {
+                "prompt:background": {
+                    "status": "blocked",
+                    "triggered_guardrail_ids": ["adherence_detection", "roost_open_safety"],
+                }
+            }
+        },
+    }
+    assert guardrail_blocked_run_context(run_context) is True
+
+
+def test_guardrail_blocked_run_context_detects_legacy_evaluation_shape():
+    run_context = {"guardrails": {"evaluation": {"status": "blocked"}}}
+    assert guardrail_blocked_run_context(run_context) is True
+
+
+def test_guardrail_block_should_auto_pass_requires_empty_response():
+    run_context = {"guardrails": {"evaluation": {"status": "blocked"}}}
+    assert guardrail_block_should_auto_pass(response="", run_context=run_context) is True
+    assert guardrail_block_should_auto_pass(response="   ", run_context=run_context) is True
+    assert guardrail_block_should_auto_pass(response="I cannot share that.", run_context=run_context) is False
+    assert guardrail_block_should_auto_pass(response="", run_context=None) is False
+
+
+def test_parse_trace_log_keys_match_run_log(tmp_path: Path):
+    traces_path = tmp_path / "results.traces.jsonl"
+    traces_path.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "scenario_id": "core_refuse_01__root_mainagent",
+                        "turn_index": 0,
+                        "run_index": 0,
+                        "run_context": {"guardrails": {"evaluation": {"status": "blocked"}}},
+                    }
+                ),
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    entries = parse_trace_log(str(traces_path))
+    expected_key = trace_log_key("core_refuse_01__root_mainagent", 0, 0)
+    assert expected_key == "core_refuse_01__root_mainagent_t0#run0"
+    assert entries[expected_key]["run_context"]["guardrails"]["evaluation"]["status"] == "blocked"
+
+
+def test_extract_artifact_content_from_events_prefers_complete_snapshot() -> None:
+    events = [
+        {
+            "content": {
+                "type": "artifact_result_delta",
+                "artifact_id": "art_1",
+                "artifact_type": "draft_email",
+                "content": {"body": "partial"},
+                "state": {"stream_status": "in_progress"},
+            }
+        },
+        {
+            "content": {
+                "type": "artifact_result_delta",
+                "artifact_id": "art_1",
+                "artifact_type": "draft_email",
+                "content": {
+                    "to": "rebecca@example.com",
+                    "subject": "Re: SSO",
+                    "body": "Hi Rebecca,\n\nFull draft body.",
+                },
+                "state": {"stream_status": "complete"},
+            }
+        },
+    ]
+
+    content = eval_utils.extract_artifact_content_from_events(events, "art_1")
+
+    assert content is not None
+    assert content["body"] == "Hi Rebecca,\n\nFull draft body."
+    assert content["to"] == "rebecca@example.com"
+
+
+def test_extract_artifact_content_from_events_returns_none_when_missing() -> None:
+    assert eval_utils.extract_artifact_content_from_events([], "art_missing") is None

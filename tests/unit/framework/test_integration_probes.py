@@ -307,6 +307,16 @@ async def test_simple_probe_sends_credential_on_the_wire(monkeypatch):
     assert client.calls[0]["json"]["model"] == "sonar-pro"
 
 
+@pytest.mark.parametrize("provider_id", ["x_bearer_token", "theirstack", "technologychecker"])
+async def test_provider_probe_user_agent_is_product_neutral(monkeypatch, provider_id):
+    client = _install_client(monkeypatch, response=_FakeResponse(200))
+
+    result = await run_integration_probe(provider_id, {"api_key": _SECRET_MARKER})
+
+    assert result.ok is True
+    assert client.calls[0]["headers"]["User-Agent"] == "AgentFlow IntegrationProbe/1.0"
+
+
 # ---------------------------------------------------------------------------
 # Reddit token handshake
 # ---------------------------------------------------------------------------

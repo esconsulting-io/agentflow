@@ -1,3 +1,8 @@
+from pathlib import Path
+
+import pytest
+
+from framework.extensions.migrations import MigrationPlan, MigrationTarget, extension_migration_schema
 from scripts import db_migrate
 
 
@@ -13,3 +18,63 @@ def test_run_migrations_can_skip_database_only_when_explicit(monkeypatch):
     monkeypatch.setenv("AGENTFLOW_ALLOW_NO_DATABASE", "true")
 
     assert db_migrate.run_migrations() is True
+
+
+def test_run_migrations_executes_the_composed_plan(monkeypatch):
+    plan = MigrationPlan(
+        targets=(
+            MigrationTarget(target_id="core", head="core_head"),
+            MigrationTarget(
+                target_id="customer",
+                head="customer_0001",
+                versions_root=Path("/extension/versions"),
+                version_table_schema=extension_migration_schema("customer"),
+            ),
+        )
+    )
+    calls: list[str] = []
+
+    def run_plan(*, database_url: str):
+        calls.append(database_url)
+        return plan
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@db/customer")
+    monkeypatch.delenv("SKIP_MIGRATIONS", raising=False)
+    monkeypatch.setattr(db_migrate, "run_migration_plan", run_plan)
+
+    assert db_migrate.run_migrations() is True
+    assert calls == ["postgresql://user:pass@db/customer"]
+
+
+def test_migrations_only_mode_blocks_catalog_sync_and_verification(monkeypatch):
+    monkeypatch.setattr(db_migrate, "run_migrations", lambda: True)
+    monkeypatch.setattr(
+        db_migrate,
+        "run_code_sync",
+        lambda: pytest.fail("catalog sync must not run in migrations-only mode"),
+    )
+    monkeypatch.setattr(
+        db_migrate,
+        "verify_database",
+        lambda: pytest.fail("verification must not run in migrations-only mode"),
+    )
+
+    assert db_migrate.main(migrations_only=True) == 0
+
+
+def test_run_code_sync_uses_deploy_safe_catalog_command(monkeypatch):
+    calls: list[list[str]] = []
+
+    def check_call(command, *, cwd, env):
+        calls.append(command)
+        assert cwd == str(db_migrate.project_root)
+        assert env["TENANT"] == "syncly"
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@localhost/syncly")
+    monkeypatch.delenv("TENANT", raising=False)
+    monkeypatch.delenv("SKIP_SEEDING", raising=False)
+    monkeypatch.delenv("SKIP_CODE_SYNC", raising=False)
+    monkeypatch.setattr(db_migrate.subprocess, "check_call", check_call)
+
+    assert db_migrate.run_code_sync() is True
+    assert calls == [[db_migrate.sys.executable, "scripts/sync_system_catalog.py"]]

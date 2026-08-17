@@ -4,19 +4,22 @@ System knowledge base registry.
 ``system_kb()`` registration calls populate ``SYSTEM_KB_SPECS`` at import time.
 Prefer ``knowledge_bases/<name>/KB.yaml`` for code-managed seeds; the direct
 function remains the lower-level API used by the template loader.
-``sync_system_kbs(db)`` upserts those specs into ``knowledge_bases`` and
-``agent_knowledge_bases`` — called by ``bootstrap_tenant`` on startup and first tenant access.
+``sync_system_kb_catalog(db)`` upserts those specs into ``knowledge_bases`` and
+creates missing default ``agent_knowledge_bases`` rows — called by
+``bootstrap_tenant`` on startup and first tenant access.
+Source indexing is intentionally separate: call ``reindex_system_kb_sources()``
+from an explicit operational job when crawling, embedding, or vector writes are allowed.
 
 Usage:
     from framework.knowledge.system_kbs import system_kb
 
     system_kb(
         id="a1b2c3d4-...",
-        name="Customer Success Playbook",
-        description="Internal playbook for customer success",
+        name="Operations Handbook",
+        description="Internal operations guidance",
         agents=["MainAgent"],
-        tags=["customer-success", "playbook"],
-        icon="book-open",
+        tags=["operations", "handbook"],
+        icon="book",
         icon_color="green",
     )
 """
@@ -25,10 +28,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json as _json
+from pathlib import Path
 from typing import Any
 
-from framework.content_layout import normalize_agents
+from sqlalchemy import text
+
+from framework.content_layout import validate_agent_names
 from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
+from framework.knowledge.exceptions import KnowledgeBaseError
+from framework.knowledge.kb_capabilities import sync_knowledge_base_capability_assignments
+from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.llm.litellm_errors import litellm_exception_types
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -75,11 +85,9 @@ class SystemKBSpec:
 SYSTEM_KB_SPECS: dict[str, SystemKBSpec] = {}
 
 
-def _best_effort_auto_ingest_exception_types() -> tuple[type[BaseException], ...]:
-    """Errors that should not block tenant bootstrap during optional KB ingestion."""
-    from framework.llm.litellm_errors import litellm_exception_types
-
-    return (RuntimeError, OSError, ValueError, *litellm_exception_types())
+def _best_effort_reindex_exception_types() -> tuple[type[BaseException], ...]:
+    """Errors that should be reported per-KB during explicit reindex jobs."""
+    return (KnowledgeBaseError, RuntimeError, OSError, ValueError, *litellm_exception_types())
 
 
 def system_kb(
@@ -87,11 +95,11 @@ def system_kb(
     id: str,
     name: str,
     description: str,
-    agents: str | list[str] | None,
+    agents: list[str] | None,
     is_public: bool = True,
     source_path: str | None = None,
     tags: list[str] | None = None,
-    icon: str = "circle-stack",
+    icon: str = "circle_stack",
     icon_color: str = "blue",
     **config_overrides: Any,
 ) -> None:
@@ -101,11 +109,12 @@ def system_kb(
         id: Stable UUID for this KB.
         name: Human-readable KB name (unique).
         description: What this KB contains.
-        agents: Agent name(s) to assign this KB to via ``agent_knowledge_bases``.
+        agents: Agent names that receive this KB as an initial assignment default.
+            Existing tenant assignment choices are preserved.
         is_public: Whether unauthenticated access is allowed.
         source_path: Path to source file (relative to project root) for
-            auto-ingestion on first boot. If set and the KB has zero
-            documents after creation, the file is automatically indexed.
+            explicit reindexing. Deploy/catalog sync records this source but
+            never indexes it.
         tags: Categorization tags (merged into config).
         icon: Icon identifier for UI display.
         icon_color: Icon color for UI display.
@@ -113,7 +122,7 @@ def system_kb(
     """
     merged_config = {
         **_DEFAULT_CONFIG,
-        "tags": tags or [],
+        "tags": _validate_system_kb_tags(tags),
         "icon": icon,
         "icon_color": icon_color,
         **config_overrides,
@@ -123,7 +132,7 @@ def system_kb(
         id=id,
         name=name,
         description=description,
-        agents=tuple(normalize_agents(agents)),
+        agents=tuple(validate_agent_names(agents)),
         is_public=is_public,
         source_path=source_path,
         config=merged_config,
@@ -144,6 +153,27 @@ def system_kb(
     SYSTEM_KB_SPECS[name] = candidate
 
 
+def _validate_system_kb_tags(tags: list[str] | None) -> list[str]:
+    if tags is None:
+        return []
+    if not isinstance(tags, list):
+        raise TypeError("system_kb tags must be a list of strings")
+    validated: list[str] = []
+    seen: set[str] = set()
+    for index, tag in enumerate(tags):
+        if not isinstance(tag, str):
+            raise TypeError(f"system_kb tags[{index}] must be a string")
+        if not tag:
+            raise ValueError(f"system_kb tags[{index}] cannot be blank")
+        if tag != tag.strip():
+            raise ValueError(f"system_kb tags[{index}] cannot contain leading or trailing whitespace")
+        if tag in seen:
+            raise ValueError(f"system_kb tags contains duplicate value {tag!r}")
+        seen.add(tag)
+        validated.append(tag)
+    return validated
+
+
 # ---------------------------------------------------------------------------
 # System KB definitions
 #
@@ -158,18 +188,19 @@ def system_kb(
 # ---------------------------------------------------------------------------
 
 
-async def sync_system_kbs(db: Any, specs: list[SystemKBSpec] | None = None) -> dict[str, int]:
+async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec] | None = None) -> dict[str, int]:
     """Sync system KB specs into ``knowledge_bases`` and ``agent_knowledge_bases``.
 
-    Idempotent upsert — always converges DB to match code specs.
+    Catalog metadata converges to code specs. ``agents`` supplies initial
+    assignment defaults only: existing active or inactive rows are tenant-owned
+    and are never overwritten or pruned while the KB remains in the catalog.
 
     ``specs`` defaults to a snapshot of the global ``SYSTEM_KB_SPECS``. Callers
     that share the global registry across concurrent tenants should pass their
-    own snapshot (taken under a lock) so slow work here — auto-ingestion reads
-    source files and runs embeddings — runs without holding the lock.
+    own snapshot (taken under a lock). This catalog operation is deploy-safe:
+    it performs database metadata/assignment writes only and never constructs a
+    KnowledgeBase, crawler, embedder, or vector index.
     """
-    from sqlalchemy import text
-
     if specs is None:
         specs = list(SYSTEM_KB_SPECS.values())
 
@@ -237,7 +268,6 @@ async def sync_system_kbs(db: Any, specs: list[SystemKBSpec] | None = None) -> d
             if result.rowcount:
                 kbs_upserted += 1
 
-            desired_agent_ids: list[str] = []
             for agent_name in spec.agents:
                 if agent_name not in agent_id_cache:
                     agent_id_cache[agent_name] = await session.scalar(
@@ -254,47 +284,17 @@ async def sync_system_kbs(db: Any, specs: list[SystemKBSpec] | None = None) -> d
                     logger.warning(f"Agent '{agent_name}' not found, skipping KB assignment for '{spec.name}'")
                     continue
 
-                desired_agent_ids.append(str(agent_id))
                 result = await session.execute(
                     text("""
                         INSERT INTO agent_knowledge_bases
                             (agent_id, knowledge_base_id, is_active, created_at, updated_at)
                         VALUES (:agent_id, CAST(:kb_id AS uuid), true, NOW(), NOW())
                         ON CONFLICT (agent_id, knowledge_base_id)
-                            DO UPDATE SET is_active = true, updated_at = NOW()
+                            DO NOTHING
                     """),
                     {"agent_id": agent_id, "kb_id": spec.id},
                 )
                 assignments_created += result.rowcount or 0
-
-            if desired_agent_ids:
-                result = await session.execute(
-                    text("""
-                        UPDATE agent_knowledge_bases akb
-                        SET is_active = false, updated_at = NOW()
-                        FROM agents a
-                        WHERE akb.agent_id = a.id
-                          AND akb.knowledge_base_id = CAST(:kb_id AS uuid)
-                          AND akb.is_active = true
-                          AND a.is_system_agent = true
-                          AND NOT (akb.agent_id::text = ANY(CAST(:desired_agent_ids AS text[])))
-                    """),
-                    {"kb_id": spec.id, "desired_agent_ids": desired_agent_ids},
-                )
-            else:
-                result = await session.execute(
-                    text("""
-                        UPDATE agent_knowledge_bases akb
-                        SET is_active = false, updated_at = NOW()
-                        FROM agents a
-                        WHERE akb.agent_id = a.id
-                          AND akb.knowledge_base_id = CAST(:kb_id AS uuid)
-                          AND akb.is_active = true
-                          AND a.is_system_agent = true
-                    """),
-                    {"kb_id": spec.id},
-                )
-            assignments_pruned += result.rowcount or 0
 
         active_spec_ids = [spec.id for spec in specs]
         if active_spec_ids:
@@ -349,6 +349,7 @@ async def sync_system_kbs(db: Any, specs: list[SystemKBSpec] | None = None) -> d
             )
         kbs_deactivated += result.rowcount or 0
 
+        await sync_knowledge_base_capability_assignments(db, session=session)
         await session.commit()
 
     if name_collisions:
@@ -364,10 +365,46 @@ async def sync_system_kbs(db: Any, specs: list[SystemKBSpec] | None = None) -> d
     else:
         logger.info(f"System KBs: {spec_count} verified")
 
-    specs_with_sources = [s for s in specs if s.source_path]
-    if specs_with_sources:
-        from pathlib import Path
+    return {
+        "kbs_upserted": kbs_upserted,
+        "kbs_deactivated": kbs_deactivated,
+        "kb_assignments_created": assignments_created,
+        "kb_assignments_pruned": assignments_pruned,
+    }
 
+
+async def sync_system_kbs(db: Any, specs: list[SystemKBSpec] | None = None) -> dict[str, int]:
+    """Compatibility wrapper for deploy-safe system KB catalog convergence."""
+    return await sync_system_kb_catalog(db, specs=specs)
+
+
+async def reindex_system_kb_sources(
+    db: Any,
+    specs: list[SystemKBSpec] | None = None,
+    *,
+    force_rebuild: bool = False,
+) -> dict[str, int]:
+    """Index source-backed system KBs.
+
+    This is the explicit effectful operation for source reads, website crawling,
+    cache-fingerprint rebuilds, embeddings, and vector writes. Deploy migration
+    and bootstrap paths must use ``sync_system_kb_catalog`` instead.
+    """
+    if specs is None:
+        specs = list(SYSTEM_KB_SPECS.values())
+
+    await sync_system_kb_catalog(db, specs=specs)
+
+    specs_with_sources = [s for s in specs if s.source_path]
+    stats = {
+        "source_kbs_total": len(specs_with_sources),
+        "source_kbs_indexed": 0,
+        "source_kbs_skipped": 0,
+        "source_kbs_missing": 0,
+        "source_kbs_failed": 0,
+    }
+
+    if specs_with_sources:
         project_root = Path(__file__).resolve().parents[2]
 
         # Single query: get doc counts for all system KB IDs at once
@@ -384,60 +421,63 @@ async def sync_system_kbs(db: Any, specs: list[SystemKBSpec] | None = None) -> d
             )
             doc_counts = {row[0]: row[1] for row in result.all()}
 
-        docs_ingested = 0
         for spec in specs_with_sources:
             if not spec.source_path:
                 continue
 
             try:
-                from framework.knowledge.knowledge_base import KnowledgeBase
-
                 kb = await KnowledgeBase.load_from_database(spec.id)
                 if not kb:
+                    stats["source_kbs_missing"] += 1
+                    logger.warning(f"System KB '{spec.name}' is missing from the catalog; run catalog sync first")
                     continue
                 if doc_counts.get(spec.id, 0) > 0:
                     await kb.initialize(load_source=False)
-                    if await kb._is_cache_valid():
+                    if not force_rebuild and await kb._is_cache_valid():
+                        stats["source_kbs_skipped"] += 1
                         continue
                 if spec.config.get("source_type") == "website":
                     # source_paths/source_config were rehydrated by
                     # load_from_database() from the upserted row config above.
-                    await kb.initialize()
-                    indexed_documents = await kb.vector_db.list_documents()
-                    if indexed_documents:
-                        docs_ingested += 1
+                    if not kb._initialized:
+                        await kb.initialize(load_source=False)
+                    indexed_document_ids = await kb.build_or_load(force_rebuild=force_rebuild)
+                    chunk_count = kb._last_build_chunk_count
+                    if indexed_document_ids and chunk_count:
+                        stats["source_kbs_indexed"] += 1
                         logger.info(
-                            f"Auto-ingested website '{spec.source_path}' into '{spec.name}' "
-                            f"({len(indexed_documents)} documents)"
+                            f"Reindexed website '{spec.source_path}' into '{spec.name}' "
+                            f"({len(indexed_document_ids)} documents, {chunk_count} chunks)"
                         )
                     else:
+                        stats["source_kbs_failed"] += 1
                         logger.warning(
-                            f"Auto-ingestion of website '{spec.source_path}' for '{spec.name}' produced no documents"
+                            f"Reindexing website '{spec.source_path}' for '{spec.name}' produced no searchable index; "
+                            "the previously published index was preserved"
                         )
                     continue
 
                 source_file = project_root / spec.source_path
                 if not source_file.exists():
-                    logger.debug(f"System KB source not found: {source_file}")
+                    stats["source_kbs_missing"] += 1
+                    logger.warning(f"System KB source not found: {source_file}")
                     continue
 
                 if not kb._initialized:
-                    await kb.initialize()
-                result = await kb.add_content(path=str(source_file), force_reprocess=True)
-                if result.get("status") in ("added", "updated"):
-                    docs_ingested += 1
-                    logger.info(
-                        f"Auto-ingested '{spec.source_path}' into '{spec.name}' ({result.get('chunk_count', 0)} chunks)"
-                    )
-            except _best_effort_auto_ingest_exception_types() as e:
-                logger.warning(f"Failed to auto-ingest '{spec.source_path}' for '{spec.name}': {e}")
+                    await kb.initialize(load_source=False)
+                await kb.replace_files([str(source_file)])
+                chunk_count = kb._last_build_chunk_count
+                if chunk_count:
+                    stats["source_kbs_indexed"] += 1
+                    logger.info(f"Reindexed '{spec.source_path}' into '{spec.name}' ({chunk_count} chunks)")
+                else:
+                    stats["source_kbs_failed"] += 1
+                    logger.warning(f"Reindexing '{spec.source_path}' for '{spec.name}' produced no chunks")
+            except _best_effort_reindex_exception_types() as e:
+                stats["source_kbs_failed"] += 1
+                logger.warning(f"Failed to reindex '{spec.source_path}' for '{spec.name}': {e}")
 
-        if docs_ingested:
-            logger.info(f"System KB auto-ingestion: {docs_ingested} documents indexed")
+        if stats["source_kbs_indexed"]:
+            logger.info(f"System KB reindexing: {stats['source_kbs_indexed']} source KBs indexed")
 
-    return {
-        "kbs_upserted": kbs_upserted,
-        "kbs_deactivated": kbs_deactivated,
-        "kb_assignments_created": assignments_created,
-        "kb_assignments_pruned": assignments_pruned,
-    }
+    return stats

@@ -11,7 +11,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, status
 from pydantic import BaseModel
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.middleware.auth0_middleware import Auth0User, get_current_principal
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.database.tenant_provisioning import TenantProvisioner
 
 router = APIRouter(tags=["tenant"])
@@ -51,6 +51,8 @@ class TenantDeprovisionRequest(BaseModel):
 class TenantDeprovisionResponse(BaseModel):
     tenant: str
     database_dropped: bool
+    s3_bucket: str | None
+    s3_bucket_deleted: bool
 
 
 @router.post(
@@ -61,7 +63,7 @@ class TenantDeprovisionResponse(BaseModel):
 async def provision_tenant(
     tenant: str,
     request: TenantProvisionRequest = Body(default_factory=TenantProvisionRequest),
-    current_principal: Auth0User = Depends(get_current_principal),
+    current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> TenantProvisionResponse:
     """Create, migrate, and bootstrap the authenticated tenant database."""
     await require_tenant_admin_principal(
@@ -97,7 +99,7 @@ async def provision_tenant(
 )
 async def get_tenant_provisioning_status(
     tenant: str,
-    current_principal: Auth0User = Depends(get_current_principal),
+    current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> TenantProvisionStatusResponse:
     """Return tenant database readiness without opening a tenant-scoped DB connection."""
     await require_tenant_admin_principal(
@@ -127,15 +129,15 @@ async def get_tenant_provisioning_status(
 
 @router.delete(
     "/tenants/{tenant}",
-    summary="Deprovision the authenticated tenant database",
+    summary="Deprovision the authenticated tenant resources",
     response_model=TenantDeprovisionResponse,
 )
 async def deprovision_tenant(
     tenant: str,
     request: TenantDeprovisionRequest = Body(...),
-    current_principal: Auth0User = Depends(get_current_principal),
+    current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> TenantDeprovisionResponse:
-    """Drop the authenticated tenant database after an exact confirmation."""
+    """Delete the authenticated tenant bucket and database after an exact confirmation."""
     await require_tenant_admin_principal(
         current_principal,
         detail="Tenant admin permission required for tenant deprovisioning.",
@@ -154,10 +156,15 @@ async def deprovision_tenant(
 
     provisioner = TenantProvisioner()
     try:
-        dropped = await provisioner.deprovision_tenant(tenant=tenant, force=request.force)
+        result = await provisioner.deprovision_tenant(tenant=tenant, force=request.force)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
 
-    if not dropped:
+    if not result.resources_deleted:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant database not found")
-    return TenantDeprovisionResponse(tenant=tenant, database_dropped=True)
+    return TenantDeprovisionResponse(
+        tenant=result.tenant,
+        database_dropped=result.database_dropped,
+        s3_bucket=result.s3_bucket,
+        s3_bucket_deleted=result.s3_bucket_deleted,
+    )

@@ -33,6 +33,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework.database.connection import get_database, set_current_tenant
+from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [
     pytest.mark.asyncio,
@@ -49,7 +50,7 @@ pytestmark = [
 
 
 async def _seed_conversation(tenant: str, *, conversation_id: str, user_id: str) -> None:
-    grant_id = "cg_" + hashlib.md5(f"{conversation_id}:owner:{user_id}".encode()).hexdigest()
+    grant_id = "cg_" + hashlib.sha256(f"{conversation_id}:owner:{user_id}".encode()).hexdigest()[:32]
     set_current_tenant(tenant)
     try:
         db = await get_database()
@@ -291,11 +292,9 @@ class TestKnowledgeBaseIsolation:
 
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
         resp = await client_b.get("/api/v1/knowledge-bases")
-        # If the list endpoint exists and responds OK, verify content. If it
-        # returns 404/405/501 we can't make the assertion — fail open with a
-        # clear message rather than a flaky test.
-        if resp.status_code != 200:
-            pytest.skip(f"/api/v1/knowledge-bases returned {resp.status_code}; list probe skipped")
+        assert resp.status_code == 200, (
+            f"Tenant-isolation list contract requires /api/v1/knowledge-bases; got {resp.status_code}: {resp.text}"
+        )
         payload: Any = resp.json()
         names: list[str] = []
         if isinstance(payload, list):
@@ -501,8 +500,9 @@ class TestAttachmentIsolation:
 
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
         resp = await client_b.get("/api/v1/attachments")
-        if resp.status_code != 200:
-            pytest.skip(f"/api/v1/attachments returned {resp.status_code}; list probe skipped")
+        assert resp.status_code == 200, (
+            f"Tenant-isolation list contract requires /api/v1/attachments; got {resp.status_code}: {resp.text}"
+        )
         payload: Any = resp.json()
         items = payload.get("attachments", []) if isinstance(payload, dict) else payload
         ids = {
@@ -525,14 +525,7 @@ class TestAttachmentIsolation:
 
 
 async def _seed_user_settings(tenant: str, *, user_id: str, settings_json: str) -> None:
-    """Seed a ``user_settings`` row for a given auth0 user id.
-
-    The settings endpoint keys everything by ``current_user.auth0_user_id``
-    (no id-by-body path), so the probe shape is different from conversations:
-    we seed the same auth0 user id in tenant A's DB, then authenticate as
-    the same auth0 id in tenant B and assert tenant B's read returns
-    defaults, not tenant A's override.
-    """
+    """Seed a ``user_settings`` row for a canonical principal ID."""
     set_current_tenant(tenant)
     try:
         db = await get_database()
@@ -546,36 +539,31 @@ async def _seed_user_settings(tenant: str, *, user_id: str, settings_json: str) 
         set_current_tenant(None)
 
 
-def _extract_custom_instructions(payload: Any) -> str:
-    """Pull ``personalization.customInstructions`` out of a settings response."""
-    if not isinstance(payload, dict):
-        return ""
-    settings = payload.get("settings")
-    if not isinstance(settings, dict):
-        return ""
-    personalization = settings.get("personalization")
-    if not isinstance(personalization, dict):
-        return ""
-    return str(personalization.get("customInstructions") or "")
+async def _read_about_user(tenant: str, user_id: str) -> str | None:
+    set_current_tenant(tenant)
+    try:
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            return await session.scalar(
+                sa.text(
+                    "SELECT settings #>> '{personalization,aboutUser}' FROM user_settings WHERE user_id = :user_id"
+                ),
+                {"user_id": user_id},
+            )
+    finally:
+        set_current_tenant(None)
 
 
 class TestSettingsIsolation:
-    """User settings cross-tenant isolation.
-
-    ``user_settings`` is keyed by auth0 user id inside each tenant's DB.
-    Two tenants can legitimately host the same auth0 user id (e.g. an
-    Anthropic-internal tester logging into both), so the isolation bug
-    we care about is a read in tenant B returning tenant A's override
-    when the same user id is present in both DBs.
-    """
+    """User settings stay isolated when the same principal belongs to two tenants."""
 
     async def test_seed_lives_in_tenant_a_only(self, isolated_tenants: tuple[str, str]):
         tenant_a, tenant_b = isolated_tenants
-        user_id = f"auth0|user-shared-{uuid.uuid4().hex[:6]}"
+        user_id = canonical_test_user_id(f"auth0|user-shared-{uuid.uuid4().hex[:6]}")
         await _seed_user_settings(
             tenant_a,
             user_id=user_id,
-            settings_json='{"personalization": {"customInstructions": "TENANT_A_SECRET_MARKER"}}',
+            settings_json='{"personalization": {"aboutUser": "TENANT_A_SECRET_MARKER"}}',
         )
 
         assert await _count_rows(tenant_a, "user_settings", "user_id", user_id) == 1
@@ -587,15 +575,15 @@ class TestSettingsIsolation:
         self, isolated_tenants: tuple[str, str], asgi_client_as
     ):
         tenant_a, tenant_b = isolated_tenants
-        # Use the same auth0 user id in both tenants so the only thing
+        # Use the same principal id in both tenants so the only thing
         # that differs between the two reads is the tenant boundary.
         user_id = f"shared-{uuid.uuid4().hex[:6]}"
-        auth0_id = f"auth0|{user_id}"
+        principal_id = canonical_test_user_id(f"auth0|{user_id}")
         marker = f"TENANT_A_ONLY_{uuid.uuid4().hex[:8]}"
         await _seed_user_settings(
             tenant_a,
-            user_id=auth0_id,
-            settings_json=f'{{"personalization": {{"customInstructions": "{marker}"}}}}',
+            user_id=principal_id,
+            settings_json=f'{{"personalization": {{"aboutUser": "{marker}"}}}}',
         )
 
         client_b = await asgi_client_as(tenant_b, user_id=user_id)
@@ -604,62 +592,32 @@ class TestSettingsIsolation:
             f"Tenant B GET /settings returned {resp.status_code} (body={resp.text!r}); "
             "the defaults-merge path must work for the happy case so the isolation assertion is meaningful"
         )
-        # A leak would show up as tenant A's marker in the customInstructions
-        # field. Defaults ship with an empty string.
-        seen_instructions = _extract_custom_instructions(resp.json())
-        assert marker not in seen_instructions, (
-            f"Tenant B GET /settings leaked tenant A's customInstructions marker {marker!r}. "
-            f"Seen value: {seen_instructions!r}"
-        )
+        assert resp.json()["settings"]["personalization"]["aboutUser"] == ""
 
     async def test_cross_tenant_update_does_not_touch_other_tenants_row(
         self, isolated_tenants: tuple[str, str], asgi_client_as
     ):
-        """Tenant B's PATCH must write into tenant B's DB, not tenant A's.
-
-        The settings endpoint upserts by ``auth0_user_id`` without touching
-        the tenant name. If the upsert were to reach across databases
-        (e.g. via a shared engine cache), tenant B's write would overwrite
-        tenant A's row with the same user id. Seed tenant A, PATCH as the
-        same user id on tenant B, then verify tenant A's row is unchanged.
-        """
+        """Tenant B's PATCH must write into tenant B's DB, not tenant A's."""
         tenant_a, tenant_b = isolated_tenants
         user_id = f"shared-{uuid.uuid4().hex[:6]}"
-        auth0_id = f"auth0|{user_id}"
+        principal_id = canonical_test_user_id(f"auth0|{user_id}")
         tenant_a_marker = f"TENANT_A_UNCHANGED_{uuid.uuid4().hex[:8]}"
         await _seed_user_settings(
             tenant_a,
-            user_id=auth0_id,
-            settings_json=f'{{"personalization": {{"customInstructions": "{tenant_a_marker}"}}}}',
+            user_id=principal_id,
+            settings_json=f'{{"personalization": {{"aboutUser": "{tenant_a_marker}"}}}}',
         )
 
         client_b = await asgi_client_as(tenant_b, user_id=user_id)
+        tenant_b_value = "TENANT_B_WROTE_THIS"
         resp = await client_b.patch(
             "/api/v1/settings",
-            json={"settings": {"personalization": {"customInstructions": "TENANT_B_WROTE_THIS"}}},
+            json={"settings": {"personalization": {"aboutUser": tenant_b_value}}},
         )
-        assert resp.status_code < 500, f"Tenant B PATCH /settings returned 5xx ({resp.status_code}) body={resp.text!r}"
-
-        # Tenant A's row must still carry the original marker.
-        set_current_tenant(tenant_a)
-        try:
-            db = await get_database()
-            async with db.async_session_factory() as session:
-                result = await session.execute(
-                    sa.text(
-                        "SELECT settings #>> '{personalization,customInstructions}' AS ci "
-                        "FROM user_settings WHERE user_id = :user_id"
-                    ),
-                    {"user_id": auth0_id},
-                )
-                row = result.first()
-        finally:
-            set_current_tenant(None)
-        assert row is not None, "Tenant A's seeded user_settings row disappeared after tenant B's PATCH"
-        assert row.ci == tenant_a_marker, (
-            f"Tenant A's user_settings.customInstructions changed from {tenant_a_marker!r} to {row.ci!r} "
-            "after tenant B's PATCH. Write crossed the tenant boundary."
-        )
+        assert resp.status_code == 200, f"Tenant B PATCH /settings failed ({resp.status_code}) body={resp.text!r}"
+        assert resp.json()["settings"]["personalization"]["aboutUser"] == tenant_b_value
+        assert await _read_about_user(tenant_b, principal_id) == tenant_b_value
+        assert await _read_about_user(tenant_a, principal_id) == tenant_a_marker
 
     async def test_reset_in_one_tenant_does_not_clear_other_tenants_row(
         self, isolated_tenants: tuple[str, str], asgi_client_as
@@ -667,35 +625,26 @@ class TestSettingsIsolation:
         """Tenant B's /settings/reset must be tenant-local."""
         tenant_a, tenant_b = isolated_tenants
         user_id = f"shared-{uuid.uuid4().hex[:6]}"
-        auth0_id = f"auth0|{user_id}"
+        principal_id = canonical_test_user_id(f"auth0|{user_id}")
         tenant_a_marker = f"TENANT_A_SURVIVES_{uuid.uuid4().hex[:8]}"
         await _seed_user_settings(
             tenant_a,
-            user_id=auth0_id,
-            settings_json=f'{{"personalization": {{"customInstructions": "{tenant_a_marker}"}}}}',
+            user_id=principal_id,
+            settings_json=f'{{"personalization": {{"aboutUser": "{tenant_a_marker}"}}}}',
+        )
+        await _seed_user_settings(
+            tenant_b,
+            user_id=principal_id,
+            settings_json='{"personalization": {"aboutUser": "TENANT_B_RESET_ME"}}',
         )
 
         client_b = await asgi_client_as(tenant_b, user_id=user_id)
         resp = await client_b.post("/api/v1/settings/reset")
-        assert resp.status_code < 500, (
-            f"Tenant B POST /settings/reset returned 5xx ({resp.status_code}) body={resp.text!r}"
-        )
+        assert resp.status_code == 200, f"Tenant B POST /settings/reset failed ({resp.status_code}) body={resp.text!r}"
+        assert resp.json()["settings"]["personalization"]["aboutUser"] == ""
 
-        set_current_tenant(tenant_a)
-        try:
-            db = await get_database()
-            async with db.async_session_factory() as session:
-                result = await session.execute(
-                    sa.text(
-                        "SELECT settings #>> '{personalization,customInstructions}' AS ci "
-                        "FROM user_settings WHERE user_id = :user_id"
-                    ),
-                    {"user_id": auth0_id},
-                )
-                row = result.first()
-        finally:
-            set_current_tenant(None)
-        assert row is not None and row.ci == tenant_a_marker, (
+        assert await _read_about_user(tenant_b, principal_id) is None
+        assert await _read_about_user(tenant_a, principal_id) == tenant_a_marker, (
             "Tenant B's /settings/reset cleared tenant A's row. Reset crossed the tenant boundary."
         )
 
@@ -732,9 +681,8 @@ async def _seed_prompt_config(
     *,
     agent_id: str,
     user_id: str | None,
-    custom_instructions: str,
-    static_block_ids: list[str] | None = None,
-    dynamic_block_ids: list[str] | None = None,
+    custom_instructions: str | None,
+    block_ids: list[str] | None = None,
 ) -> None:
     """Seed a ``prompt_configs`` row in the given tenant.
 
@@ -750,17 +698,15 @@ async def _seed_prompt_config(
             await session.execute(
                 sa.text(
                     "INSERT INTO prompt_configs "
-                    "(agent_id, user_id, static_block_ids, dynamic_block_ids, custom_instructions) "
+                    "(agent_id, user_id, block_ids, custom_instructions) "
                     "VALUES ("
-                    ":agent_id, :user_id, CAST(:static_block_ids AS jsonb), "
-                    "CAST(:dynamic_block_ids AS jsonb), :custom_instructions"
+                    ":agent_id, :user_id, CAST(:block_ids AS jsonb), :custom_instructions"
                     ")"
                 ),
                 {
                     "agent_id": agent_id,
                     "user_id": user_id,
-                    "static_block_ids": json.dumps(static_block_ids or []),
-                    "dynamic_block_ids": json.dumps(dynamic_block_ids or []),
+                    "block_ids": json.dumps(block_ids or []),
                     "custom_instructions": custom_instructions,
                 },
             )
@@ -778,7 +724,7 @@ async def _seed_test_agents_in_both(
     probe pass the agent-existence gate in tenant B (``get_agent_by_id``
     resolves) while the prompt_config row only exists in tenant A. A
     leak manifests as tenant B's endpoint returning tenant A's value;
-    correct behaviour returns a default response.
+    correct behavior returns tenant B's persisted snapshot.
 
     With distinct ids, tenant B's lookup keys would never collide with
     tenant A's seeded row and the assertions pass vacuously even if
@@ -797,10 +743,24 @@ class TestPromptConfigIsolation:
 
     ``prompt_configs.agent_id`` FKs to the per-tenant ``agents.id``. Each
     test seeds a disposable user-type agent in both tenants (with
-    distinct ids since prompt_configs.agent_id FK is tenant-local), then
+    the same id so the tenant boundary is the only discriminator), then
     puts a prompt_config row against tenant A's agent and verifies
     tenant B's endpoint can't see or modify it.
     """
+
+    @pytest.fixture(autouse=True)
+    def _grant_tenant_admin(self, monkeypatch):
+        """Treat the probing users as tenant admins.
+
+        The prompt-config endpoints are admin-gated; without this the
+        probes stop at the 403 guard and never reach the tenant-scoped
+        read/write paths these tests exist to exercise.
+        """
+
+        async def _allow(_principal, *, detail):
+            del detail
+
+        monkeypatch.setattr("app.endpoints.prompts.require_tenant_admin_principal", _allow)
 
     async def test_seed_lives_in_tenant_a_only(self, isolated_tenants: tuple[str, str]):
         tenant_a, tenant_b = isolated_tenants
@@ -815,7 +775,7 @@ class TestPromptConfigIsolation:
         assert await _count_rows(tenant_a, "prompt_configs", "agent_id", agent_id) == 1
         assert await _count_rows(tenant_b, "prompt_configs", "agent_id", agent_id) == 0
 
-    async def test_cross_tenant_get_returns_defaults_not_tenant_a_override(
+    async def test_cross_tenant_get_returns_tenant_b_snapshot_not_tenant_a_override(
         self, isolated_tenants: tuple[str, str], asgi_client_as
     ):
         """Tenant B's GET on its own agent must not see tenant A's custom_instructions."""
@@ -828,14 +788,16 @@ class TestPromptConfigIsolation:
             user_id=None,  # Tenant-default config (highest-precedence fallback)
             custom_instructions=marker,
         )
+        await _seed_prompt_config(
+            tenant_b,
+            agent_id=agent_id,
+            user_id=None,
+            custom_instructions=None,
+        )
 
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
         resp = await client_b.get(f"/api/v1/agent/{agent_id}/prompts/config")
-        if resp.status_code != 200:
-            pytest.skip(
-                f"GET /agent/{agent_id}/prompts/config returned {resp.status_code}; "
-                "positive path unavailable so leak assertion is not meaningful"
-            )
+        assert resp.status_code == 200, resp.text
         payload = resp.json()
         assert (payload.get("custom_instructions") or "") != marker, (
             f"Tenant B's prompt-config GET leaked tenant A's custom_instructions {marker!r}. Full payload: {payload!r}"
@@ -858,13 +820,33 @@ class TestPromptConfigIsolation:
             user_id=None,
             custom_instructions=tenant_a_marker,
         )
+        await _seed_prompt_config(
+            tenant_b,
+            agent_id=agent_id,
+            user_id=None,
+            custom_instructions=None,
+        )
 
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
+        blocks_resp = await client_b.get(f"/api/v1/agent/{agent_id}/prompts/blocks")
+        assert blocks_resp.status_code == 200, (
+            f"Tenant B blocks GET returned {blocks_resp.status_code}; the PUT probe needs the live "
+            f"catalog revision to exercise an authorized write. body={blocks_resp.text!r}"
+        )
+        config_resp = await client_b.get(f"/api/v1/agent/{agent_id}/prompts/config")
+        assert config_resp.status_code == 200, config_resp.text
         resp = await client_b.put(
             f"/api/v1/agent/{agent_id}/prompts/config",
-            json={"static_block_ids": [], "dynamic_block_ids": [], "custom_instructions": "TENANT_B_WROTE_THIS"},
+            json={
+                "block_ids": [],
+                "expected_revision": config_resp.json()["revision"],
+                "expected_catalog_revision": blocks_resp.json()["catalog_revision"],
+            },
         )
-        assert resp.status_code < 500, f"Tenant B PUT returned 5xx ({resp.status_code}) body={resp.text!r}"
+        assert resp.status_code == 200, (
+            f"Tenant B PUT must succeed against its own tenant so the probe exercises a real write "
+            f"({resp.status_code}) body={resp.text!r}"
+        )
 
         set_current_tenant(tenant_a)
         try:
@@ -891,16 +873,26 @@ class TestPromptConfigIsolation:
         """Tenant B's DELETE for their own agent must not delete tenant A's seeded config."""
         tenant_a, tenant_b = isolated_tenants
         agent_id = await _seed_test_agents_in_both(isolated_tenants)
-        # Per-user config (DELETE endpoint operates on the caller's override).
         await _seed_prompt_config(
             tenant_a,
             agent_id=agent_id,
             user_id="auth0|user-b",
             custom_instructions="TENANT_A_SHOULD_SURVIVE",
         )
+        await _seed_prompt_config(
+            tenant_b,
+            agent_id=agent_id,
+            user_id=None,
+            custom_instructions=None,
+        )
 
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
-        resp = await client_b.delete(f"/api/v1/agent/{agent_id}/prompts/config")
+        config_resp = await client_b.get(f"/api/v1/agent/{agent_id}/prompts/config")
+        assert config_resp.status_code == 200, config_resp.text
+        resp = await client_b.delete(
+            f"/api/v1/agent/{agent_id}/prompts/config",
+            params={"expected_revision": config_resp.json()["revision"]},
+        )
         assert resp.status_code < 500, f"Tenant B DELETE returned 5xx ({resp.status_code}) body={resp.text!r}"
 
         # Tenant A's row must still exist.
@@ -969,8 +961,9 @@ class TestConversationAccessControl:
 
         client_a2 = await asgi_client_as(tenant_a, user_id="user-a2")
         resp = await client_a2.get("/api/v1/conversations")
-        if resp.status_code != 200:
-            pytest.skip(f"/api/v1/conversations returned {resp.status_code}; list probe skipped")
+        assert resp.status_code == 200, (
+            f"Tenant-isolation list contract requires /api/v1/conversations; got {resp.status_code}: {resp.text}"
+        )
         payload: Any = resp.json()
         items = payload.get("conversations", []) if isinstance(payload, dict) else payload
         ids = {

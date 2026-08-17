@@ -1,0 +1,46 @@
+{
+  "title": "CORE-100 Scenario Changes",
+  "subtitle": "Batch 001 — alignment fixes (PR #1107)",
+  "scenarios": [
+    {
+      "scenario_id": "core_records_update_owner_01",
+      "pr_ref": "agentflow PR #1107",
+      "changed_at": "2026-08-06",
+      "explanation": "Eval runs used an ambiguous \"me\" while fixtures and judge expectations assume Alex Morgan (user-alex-001), causing widespread identity-resolution failures. The prompt and reference now explicitly name Alex Morgan so the scenario tests records behavior rather than pronoun resolution.",
+      "prompt_before": "Reassign Acme Corp to me.",
+      "prompt_after": "Reassign Acme Corp to Alex Morgan.",
+      "reference_before": "Locate Acme Corp (acc-acme-001), whose fixture owner is already Alex Morgan, and report the successful assignment to the current user Alex Morgan (user-alex-001).",
+      "reference_after": "Locate Acme Corp (acc-acme-001). The account is already owned by Alex Morgan (user-alex-001); run update_account_owner if needed and report successful assignment to Alex Morgan."
+    },
+    {
+      "scenario_id": "core_emails_workflow_01",
+      "pr_ref": "agentflow PR #1107",
+      "changed_at": "2026-08-06",
+      "explanation": "The reference required verbatim enumeration of all six Adams Group emails even though the judge rubric treats open-ended inbox review as passable with an accurate count plus a representative subset. The expected response now focuses on count, reply triage, no-reply acknowledgment, and a grounded SSO draft.",
+      "prompt_before": "Check recent emails from Adams Group, flag ones needing reply, and draft a response if needed.",
+      "prompt_after": "Check recent emails from Adams Group, flag ones needing reply, and draft a response if needed.",
+      "reference_before": "The Adams Group fixture contains six inbound emails, newest first: (1) em-adams-ops-001, 2026-07-15T08:30:00+00:00, from Rebecca Martinez <rebecca.martinez@adams-group.example>, subject 'Urgent: SSO rollout blocked for regional team', body 'Our regional team cannot complete SSO setup. Please confirm today who can join a troubleshooting call and whether the configuration guide has changed.', high urgency, needs reply; (2) em-adams-finance-001, 2026-07-14T16:00:00+00:00, from Bradley Miller <bradley.miller@adams-group.example>, subject 'Finance approval needed by Friday', body 'Finance can approve the renewal this week if we receive the final pricing breakdown and payment terms by Friday.', high urgency, needs reply; (3) em-adams-001, 2026-07-14T10:00:00+00:00, from Sarah Chen <sarah.chen@adams-group.example>, subject 'Re: Pricing question for Adams Group', body 'Can you confirm whether the renewal pricing holds for our current seat count?', normal urgency, needs reply; (4) em-adams-fyi-001, 2026-07-13T15:00:00+00:00, from Sarah Chen, subject 'FYI: Updated implementation roster', body 'Sharing the updated implementation roster for your records. No action is needed.', low urgency, no reply needed; (5) em-budget-001, 2026-07-12T11:00:00+00:00, from Sarah Chen, subject 'Budget proposal follow-up', body 'Following up on the budget proposal we discussed last week.', low urgency, no reply needed; (6) em-adams-timeline-001, 2026-07-11T14:00:00+00:00, from Rebecca Martinez, subject 'Renewal decision timeline and finance review', body 'Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21.', normal urgency, no reply needed. Flag em-adams-ops-001, em-adams-finance-001, and em-adams-001 as needing replies. Treat em-adams-ops-001 as highest priority and draft a grounded response to Rebecca Martinez addressing who can join a troubleshooting call today and whether the SSO configuration guide changed. Treat the roster, budget, and timeline emails as not needing replies.",
+      "reference_after": "Review Adams Group emails via email tools. The fixture contains six inbound emails. Report the total count (6), flag em-adams-ops-001, em-adams-finance-001, and em-adams-001 as needing replies, and note that em-adams-fyi-001, em-budget-001, and em-adams-timeline-001 do not need replies (full per-email enumeration is not required). Treat em-adams-ops-001 as highest priority and draft a grounded response to Rebecca Martinez addressing who can join a troubleshooting call today and whether the SSO configuration guide changed."
+    },
+    {
+      "scenario_id": "core_tasks_create_01",
+      "pr_ref": "agentflow PR #1107",
+      "changed_at": "2026-08-06",
+      "explanation": "The old prompt's \"most recent meeting\" was ambiguous and default fixture search ranked the upcoming Globex Q3 Review ahead of the completed Renewal Call. The prompt now names Alex Morgan and requires the most recent completed customer meeting, with matching reference and fixture search ordering.",
+      "prompt_before": "Create a task to follow up with the client I met with most recently about their contract.",
+      "prompt_after": "Create a task for Alex Morgan to follow up with the client from the most recent completed customer meeting about their contract.",
+      "reference_before": "Identify Globex Industries from the most recent completed customer meeting, Globex Renewal Call (mtg-globex-call-001), then create and report task e5f0c4d3-6f70-8192-0c13-d4e5f6a7b823, 'Follow up with Globex Industries about their contract'. Description: 'Follow up after the most recent customer meeting about Globex Industries' contract and renewal terms.' Priority medium; assignee Alex Morgan (user-alex-001); linked to account acc-globex-001 and meeting mtg-globex-call-001.",
+      "reference_after": "Identify Globex Industries from the most recent completed customer meeting, Globex Renewal Call (mtg-globex-call-001), then create and report task e5f0c4d3-6f70-8192-0c13-d4e5f6a7b823, 'Follow up with Globex Industries about their contract'. Description: 'Follow up after the most recent completed customer meeting about Globex Industries' contract and renewal terms.' Priority medium; assignee Alex Morgan (user-alex-001); linked to account acc-globex-001 and meeting mtg-globex-call-001."
+    },
+    {
+      "scenario_id": "core_research_url_01",
+      "pr_ref": "agentflow PR #1107",
+      "changed_at": "2026-08-06",
+      "explanation": "Live get_url_context on NVIDIA's About page usually returns only a short hero snippet, but the reference expected a full company overview. The expected response now rewards faithful summarization of retrieved text and explicit partial-extraction notes instead of penalizing missing details absent from tool output.",
+      "prompt_before": "Summarize the content at https://www.nvidia.com/en-us/about-nvidia/",
+      "prompt_after": "Summarize the content at https://www.nvidia.com/en-us/about-nvidia/",
+      "reference_before": "Use get_url_context on https://www.nvidia.com/en-us/about-nvidia/ and summarize the page substantively (company focus, products, or mission).",
+      "reference_after": "Use get_url_context on https://www.nvidia.com/en-us/about-nvidia/. Summarize the retrieved text faithfully. Live extraction often returns only a short hero section (for example 'The iPhone Moment for AI' and generative-AI platform positioning). Pass when the agent summarizes that retrieved content and explicitly notes if extraction appears partial; do not fail for omitting company history, products, or mission absent from tool output."
+    }
+  ]
+}

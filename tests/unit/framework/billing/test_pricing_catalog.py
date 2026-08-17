@@ -11,8 +11,10 @@ import pytest
 
 from framework.billing.pricing import PRICING_VERSION, compute_cost, get_pricing_version
 from framework.llm.model_registry import (
+    ModelSpec,
     clear_spec_overrides,
     get_code_model_spec,
+    set_catalog_model_specs,
     set_spec_overrides,
 )
 from tests.utils.known_usage_costs import (
@@ -71,6 +73,38 @@ def test_compute_cost_overlay_applies_to_bare_alias():
         output_tokens=0,
     )
     assert result["input_cost_usd"] == pytest.approx(6.0)
+    assert result["pricing_basis"]["pricing_source"] == "catalog"
+
+
+def test_compute_cost_catalog_discovered_model_stamps_snapshot_id():
+    discovered_id = "openrouter/example/new-model"
+    set_catalog_model_specs(
+        overrides={},
+        discovered={
+            discovered_id: ModelSpec(
+                "Example New Model",
+                131072,
+                "openrouter",
+                cost_per_1k_tokens={"input": 0.001, "output": 0.002, "cached": 0.001, "cache_write": 0.001},
+                released_at="2026-07-04",
+                catalog_source="openrouter",
+            )
+        },
+        snapshot_id=_SNAPSHOT_ID,
+    )
+
+    with pytest.raises(KeyError):
+        get_code_model_spec(discovered_id)
+    result = compute_cost(
+        model_name=discovered_id,
+        input_tokens=1_000_000,
+        output_tokens=1_000_000,
+    )
+
+    assert result["input_cost_usd"] == pytest.approx(1.0)
+    assert result["output_cost_usd"] == pytest.approx(2.0)
+    assert result["pricing_version"] == _SNAPSHOT_ID
+    assert result["pricing_basis"]["pricing_version"] == _SNAPSHOT_ID
     assert result["pricing_basis"]["pricing_source"] == "catalog"
 
 

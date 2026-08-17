@@ -32,7 +32,6 @@ from framework.content_frontmatter import parse_frontmatter
 from framework.content_layout import split_order_prefix
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import (
-    Category,
     PromptBlockRegistration,
     prompt_block_name_context,
     prompt_block_registry,
@@ -42,7 +41,9 @@ logger = get_logger()
 
 _PROMPT_MD = "PROMPT.md"
 _PROMPT_PY = "PROMPT.py"
-_ALLOWED_FRONTMATTER = frozenset(("agents", "order", "category", "description"))
+_ALLOWED_FRONTMATTER = frozenset(
+    ("agents", "roles", "order", "category", "description", "default_enabled", "direct_only")
+)
 _STATIC_SUBDIR = "static"
 _DYNAMIC_SUBDIR = "dynamic"
 
@@ -81,10 +82,19 @@ def discover_prompts(
         subtree = root / subdir
         if not subtree.is_dir():
             continue
+        seen_prefix_orders: dict[int, Path] = {}
         for folder in sorted(subtree.iterdir(), key=lambda p: p.name):
             if not folder.is_dir() or folder.name.startswith("_") or folder.name.startswith("."):
                 continue
             try:
+                _name, prefix_order = split_order_prefix(folder.name)
+                if prefix_order is not None:
+                    existing_folder = seen_prefix_orders.get(prefix_order)
+                    if existing_folder is not None:
+                        raise ValueError(
+                            f"Duplicate prompt folder order prefix {prefix_order}: {existing_folder} and {folder}"
+                        )
+                    seen_prefix_orders[prefix_order] = folder
                 kind, name = _register_folder(folder, expected_file=expected_file, existing_names=existing_names)
             except Exception as exc:  # noqa: BLE001 — want every folder's failure captured
                 result.errors[str(folder)] = str(exc)
@@ -156,10 +166,17 @@ def _register_static_from_md(path: Path, *, name: str, order: int | None) -> Non
             f"(got {type(raw_agents).__name__}). Use ``agents: [MainAgent]`` or "
             "a multi-line list; single-string form is no longer accepted."
         )
-    category: Category = frontmatter.get("category", "context")
-    description = frontmatter.get("description", "") or ""
-    explicit_order = frontmatter.get("order")
-    final_order = explicit_order if explicit_order is not None else order
+    raw_roles = frontmatter.get("roles")
+    if raw_roles is not None and not isinstance(raw_roles, list):
+        raise ValueError(
+            f"{path}: ``roles`` frontmatter field must be a YAML list "
+            f"(got {type(raw_roles).__name__}). Use ``roles: [sub_agent]`` or a multi-line list."
+        )
+    category = _frontmatter_string(frontmatter, "category", path, default="context")
+    description = _frontmatter_string(frontmatter, "description", path, default="")
+    final_order = _frontmatter_order(frontmatter, path, default=order)
+    default_enabled = _frontmatter_bool(frontmatter, "default_enabled", path, default=True)
+    direct_only = _frontmatter_bool(frontmatter, "direct_only", path, default=False)
 
     from framework.prompts.block_registry import static_block
 
@@ -168,9 +185,12 @@ def _register_static_from_md(path: Path, *, name: str, order: int | None) -> Non
             name,
             body,
             agents=raw_agents,
+            roles=raw_roles,
             category=category,
             order=final_order,
             description=description,
+            default_enabled=default_enabled,
+            direct_only=direct_only,
         )
     except (TypeError, ValueError) as exc:
         raise ValueError(f"{path}: {exc}") from exc
@@ -230,6 +250,37 @@ def _validate_frontmatter_keys(metadata: dict[str, Any], path: Path) -> None:
         raise ValueError(
             f"Unexpected frontmatter fields in {path}: {sorted(extras)}. Allowed: {sorted(_ALLOWED_FRONTMATTER)}"
         )
+
+
+def _frontmatter_string(metadata: dict[str, Any], field_name: str, path: Path, *, default: str) -> str:
+    if field_name not in metadata:
+        return default
+    value = metadata[field_name]
+    if not isinstance(value, str):
+        raise ValueError(f"{path}: ``{field_name}`` frontmatter field must be a string")
+    if value != value.strip():
+        raise ValueError(f"{path}: ``{field_name}`` frontmatter field cannot contain leading or trailing whitespace")
+    if not value:
+        raise ValueError(f"{path}: ``{field_name}`` frontmatter field cannot be blank")
+    return value
+
+
+def _frontmatter_bool(metadata: dict[str, Any], field_name: str, path: Path, *, default: bool) -> bool:
+    if field_name not in metadata:
+        return default
+    value = metadata[field_name]
+    if not isinstance(value, bool):
+        raise ValueError(f"{path}: ``{field_name}`` frontmatter field must be a boolean")
+    return value
+
+
+def _frontmatter_order(metadata: dict[str, Any], path: Path, *, default: int | None) -> int | None:
+    if "order" not in metadata:
+        return default
+    value = metadata["order"]
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{path}: ``order`` frontmatter field must be an integer")
+    return value
 
 
 # Exposed for tests and the inspect CLI — fast access without re-scanning.

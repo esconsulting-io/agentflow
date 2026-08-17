@@ -7,13 +7,12 @@ smaller, focused components that each handle a specific responsibility.
 
 import asyncio
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from framework.knowledge.base import Document
 
 if TYPE_CHECKING:
     from framework.knowledge.knowledge_base import KnowledgeBase
-    from framework.knowledge.search_models import SearchType
 from framework.knowledge.constants import RERANKER_EXPANSION_FACTOR
 from framework.knowledge.exceptions import SearchError
 from framework.knowledge.search_models import (
@@ -22,6 +21,7 @@ from framework.knowledge.search_models import (
     SearchParams,
     SearchResponse,
     SearchResult,
+    SearchType,
 )
 from framework.logging.enhanced_logger import get_logger
 
@@ -257,7 +257,6 @@ class SearchExecutor:
     - Generating query embeddings via the KB's embedder
     - Supporting semantic, keyword, and hybrid search modes
     - Applying metadata filters
-    - Handling context window expansion for surrounding chunks
     - Multi-vector search (title embeddings, field embeddings)
 
     Does NOT handle:
@@ -308,11 +307,15 @@ class SearchExecutor:
         search_errors = []
 
         # search_type is already validated/normalized by SearchParams.__post_init__
-        validated_search_type = request.search_type
-        is_keyword_only = getattr(validated_search_type, "value", str(validated_search_type)) == "keyword"
+        validated_search_type = cast(SearchType, request.search_type)
+        is_keyword_only = validated_search_type.value == "keyword"
 
-        # Calculate expanded top_k for better result quality
-        expanded_top_k = request.get_expanded_top_k()
+        # Reranking needs the same candidate expansion that ResultProcessor
+        # preserves; otherwise the executor underfeeds the reranker.
+        reranker_enabled = request.rerank is not False and bool(self.kb.reranker)
+        expanded_top_k = request.get_expanded_top_k(
+            RERANKER_EXPANSION_FACTOR if reranker_enabled else None,
+        )
 
         # Concurrency control for per-query searches
         from framework.knowledge.search_config import get_performance_constant
@@ -461,32 +464,43 @@ class SearchExecutor:
         """Execute a single search operation."""
         threshold = request.similarity_threshold if search_type.value != "keyword" else 0.0
 
-        # Inner per-query timeout reads from the same YAML key as the outer
-        # multi-KB layer (multi_kb_search). Keeping them in sync prevents the
-        # inner ceiling from capping a request whose outer budget was raised.
+        # Per-query-variant budget — deliberately below ``default_search_timeout``
+        # (the ``KnowledgeBase.search`` ceiling) so a slow vector-DB query fails
+        # here with a per-query error instead of the generic outer timeout.
+        # Ladder documented in config/search_defaults.yaml.
         from framework.knowledge.search_config import get_performance_constant
 
-        per_query_timeout = float(get_performance_constant("kb_search_timeout", 120))
+        per_query_timeout = float(get_performance_constant("per_query_search_timeout", 15.0))
 
-        # API verified: PGVectorDB.search() via asyncpg
-        return await asyncio.wait_for(
-            self.kb.vector_db.search(
-                query_embedding=query_embedding,
-                top_k=top_k,
-                threshold=threshold,
+        try:
+            # API verified: PGVectorDB.search() via asyncpg
+            return await asyncio.wait_for(
+                self.kb.vector_db.search(
+                    query_embedding=query_embedding,
+                    top_k=top_k,
+                    threshold=threshold,
+                    query=query,
+                    search_type=search_type.value,
+                    metadata_filters=request.get_enhanced_filters(),
+                    alpha=request.alpha,
+                    rrf_k=request.rrf_k,
+                    freshness_boost=request.freshness_boost,
+                    freshness_half_life_days=request.freshness_half_life_days,
+                    title_alpha=request.title_alpha if request.title_alpha is not None else self.kb.default_title_alpha,
+                    field_alphas=request.field_alphas
+                    if request.field_alphas is not None
+                    else self.kb.default_field_alphas,
+                ),
+                timeout=per_query_timeout,
+            )
+        except asyncio.TimeoutError as e:
+            raise SearchError(
+                message=f"Per-query vector search timed out after {per_query_timeout:g}s",
                 query=query,
                 search_type=search_type.value,
-                context_window=(request.neighboring_chunks_count if request.enable_surrounding_chunks else 0),
-                metadata_filters=request.get_enhanced_filters(),
-                alpha=request.alpha,
-                rrf_k=request.rrf_k,
-                freshness_boost=request.freshness_boost,
-                freshness_half_life_days=request.freshness_half_life_days,
-                title_alpha=request.title_alpha if request.title_alpha is not None else self.kb.default_title_alpha,
-                field_alphas=request.field_alphas if request.field_alphas is not None else self.kb.default_field_alphas,
-            ),
-            timeout=per_query_timeout,
-        )
+                kb_name=self.kb.name,
+                details={"timeout_seconds": per_query_timeout},
+            ) from e
 
 
 class ResultProcessor:
@@ -504,7 +518,8 @@ class ResultProcessor:
     - Query processing (use QueryProcessor)
     - Search execution (use SearchExecutor)
     - MMR (Maximal Marginal Relevance) - handled at KnowledgeBase level
-    - Context window expansion - handled in retrieval tool post-MMR
+    - Context window expansion - handled at the final result stage
+      (KnowledgeBase._search_impl post-MMR; multi-KB search post-fusion)
 
     The ResultProcessor uses Reciprocal Rank Fusion (RRF) to combine results
     from multiple queries, with the k parameter configurable via YAML.
@@ -539,7 +554,7 @@ class ResultProcessor:
             return []
 
         # Step 1: Apply result fusion if multiple queries
-        fused_results = await self._apply_result_fusion(search_results)
+        fused_results = await self._apply_result_fusion(search_results, request)
 
         # Step 2: Sort and limit results
         ranked_results = self._rank_and_limit_results(fused_results, request)
@@ -547,20 +562,19 @@ class ResultProcessor:
         # Step 3: Convert to Document format (baseline)
         documents = self._convert_to_documents(ranked_results, request)
 
-        # Context expansion handled in retrieval tool after MMR
-        # (This simplifies orchestrator and avoids metadata complexity)
-
         if self._should_rerank(request) and documents:
-            from framework.utils.timeout_utils import get_timeout
+            from framework.knowledge.search_config import get_performance_constant
 
             documents = await asyncio.wait_for(
                 self._apply_reranking(documents, processed_query.processed_query, request),
-                timeout=get_timeout("knowledge_reranking"),
+                timeout=float(get_performance_constant("default_reranking_timeout", 15.0)),
             )
 
-        return documents[: request.top_k]
+        # Semantic MMR runs after result processing in KnowledgeBase, so keep
+        # the expanded candidate pool until that stage selects the final top_k.
+        return documents if self._preserve_mmr_candidates(request) else documents[: request.top_k]
 
-    async def _apply_result_fusion(self, results: list[SearchResult]) -> list[SearchResult]:
+    async def _apply_result_fusion(self, results: list[SearchResult], request: SearchParams) -> list[SearchResult]:
         """Apply result fusion for multiple query results using Reciprocal Rank Fusion."""
         if len({r.source_query for r in results}) <= 1:
             # Single query, no fusion needed
@@ -576,7 +590,7 @@ class ResultProcessor:
             query_groups[result.source_query].append((result.document, result.score))
 
         # Use canonical RRF fusion
-        fused_results = fuse_multi_query_results(query_groups)
+        fused_results = fuse_multi_query_results(query_groups, k=request.rrf_k)
 
         # Convert back to SearchResult objects
         return [
@@ -593,12 +607,17 @@ class ResultProcessor:
         # Keep extra results for potential reranking (3x if reranker configured)
         expansion_factor = RERANKER_EXPANSION_FACTOR if self._should_rerank(request) else 1
         limit = request.top_k * expansion_factor
+        if self._preserve_mmr_candidates(request):
+            limit = max(limit, request.get_expanded_top_k())
         return results[:limit]
 
+    @staticmethod
+    def _preserve_mmr_candidates(request: SearchParams) -> bool:
+        search_type = cast(SearchType, request.search_type)
+        return request.enable_mmr and search_type.value == "semantic"
+
     def _should_rerank(self, request: SearchParams) -> bool:
-        if request.rerank is False:
-            return False
-        return bool(self.kb.reranker)
+        return request.rerank is not False and bool(self.kb.reranker)
 
     def _convert_to_documents(self, results: list[SearchResult], request: SearchParams) -> list[Document]:
         """Convert SearchResult objects to final Document format."""
@@ -619,6 +638,8 @@ class ResultProcessor:
         the returned list is not re-sliced here.
         """
         top_n = max(request.top_k, self.kb.reranker_top_n)
+        if self._preserve_mmr_candidates(request):
+            top_n = max(top_n, request.get_expanded_top_k(RERANKER_EXPANSION_FACTOR))
         return await self.kb.reranker.rerank(query, documents, top_n=top_n)
 
 
@@ -670,6 +691,7 @@ class SearchOrchestrator:
         """
         start_time = time.monotonic()
 
+        self._validate_rerank_request(request)
         await self._ensure_initialized()
 
         if request.precomputed_queries is not None:
@@ -714,6 +736,17 @@ class SearchOrchestrator:
             response.add_debug_info("pipeline_processing_skipped", pipeline_skip_meta)
 
         return response
+
+    def _validate_rerank_request(self, request: SearchParams) -> None:
+        if request.rerank is not True or self.kb.reranker:
+            return
+        raise SearchError(
+            message="rerank=True requested but this knowledge base has no configured reranker",
+            query=request.query,
+            search_type=cast(SearchType, request.search_type).value,
+            kb_name=self.kb.name,
+            retryable=False,
+        )
 
     async def _ensure_initialized(self):
         """Ensure the knowledge base is properly initialized."""

@@ -30,7 +30,7 @@ from dataclasses import dataclass
 import httpx
 
 from framework.integrations.alpaca import ALPACA_ACCOUNT_ENDPOINT, ALPACA_DISPLAY_NAME
-from framework.integrations.manifests import get_integration_manifest
+from framework.integrations.manifests import IntegrationProbeBinding, get_integration_manifest
 from framework.integrations.perplexity import PERPLEXITY_SONAR_ENDPOINT, PERPLEXITY_SONAR_MODEL
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
@@ -168,7 +168,7 @@ async def _probe_x_bearer_token(credentials: dict[str, str]) -> ProbeResult:
     bearer_token = credentials["api_key"]
     headers = {
         "Authorization": f"Bearer {bearer_token}",
-        "User-Agent": "Syncly AgentFlow AccountResearch/1.0",
+        "User-Agent": "AgentFlow IntegrationProbe/1.0",
     }
     try:
         async with _new_client() as client:
@@ -243,7 +243,7 @@ async def _probe_theirstack(credentials: dict[str, str]) -> ProbeResult:
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
-        "User-Agent": "Syncly AgentFlow AccountResearch/1.0",
+        "User-Agent": "AgentFlow IntegrationProbe/1.0",
     }
     # limit=1 with a non-matching domain returns 0 jobs -> 0 credits consumed.
     payload = {
@@ -276,7 +276,7 @@ async def _probe_technologychecker(credentials: dict[str, str]) -> ProbeResult:
     api_key = credentials["api_key"]
     headers = {
         "Authorization": f"Bearer {api_key}",
-        "User-Agent": "Syncly AgentFlow AccountResearch/1.0",
+        "User-Agent": "AgentFlow IntegrationProbe/1.0",
     }
     try:
         async with _new_client() as client:
@@ -443,6 +443,29 @@ INTEGRATION_PROBES: dict[str, ProbeFn] = {
     "openweather": _probe_openweather,
     "youtube": _probe_youtube,
 }
+
+
+def register_integration_probe(probe_id: str, probe: ProbeFn) -> None:
+    """Register a customer integration probe without replacing a built-in probe."""
+    IntegrationProbeBinding(probe_id=probe_id)
+    if not callable(probe):
+        raise TypeError("probe must be callable")
+    if probe_id in INTEGRATION_PROBES:
+        raise ValueError(f"Integration probe {probe_id!r} is already registered")
+    INTEGRATION_PROBES[probe_id] = probe
+
+
+def validate_integration_probe_bindings() -> None:
+    """Fail startup when a manifest references a probe that was not registered."""
+    from framework.integrations.manifests import INTEGRATION_MANIFESTS
+
+    missing = {
+        manifest.provider_id: manifest.probe.probe_id
+        for manifest in INTEGRATION_MANIFESTS.values()
+        if manifest.probe is not None and manifest.probe.probe_id not in INTEGRATION_PROBES
+    }
+    if missing:
+        raise ValueError(f"Integration manifests reference unregistered probes: {missing}")
 
 
 async def run_integration_probe(integration_id: str, credentials: dict[str, str]) -> ProbeResult:

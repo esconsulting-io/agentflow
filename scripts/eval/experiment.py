@@ -96,8 +96,16 @@ def main() -> int:
         default=0.7,
         help="Minimum fraction of turns the judge must pass (default 0.7)",
     )
-    parser.add_argument("--judge-model", default=None, help="Override judge model (default from EVAL_JUDGE_MODEL)")
-    parser.add_argument("--model", default=None, help="Model override for the eval run")
+    parser.add_argument(
+        "--judge-model",
+        default=os.environ.get("EVAL_JUDGE_MODEL"),
+        help="Override judge model (default: EVAL_JUDGE_MODEL env or openai/gpt-5.4)",
+    )
+    parser.add_argument(
+        "--model",
+        default=os.environ.get("EVAL_MODEL"),
+        help="Model override for the eval run (default: EVAL_MODEL env or agent config)",
+    )
     parser.add_argument("--base-url", default=None, help="AgentFlow server URL override")
     parser.add_argument("--agent-id", default=None, help="Agent ID override")
     parser.add_argument("--agent-name", default="MainAgent", help="Agent name (resolved if --agent-id not set)")
@@ -117,7 +125,26 @@ def main() -> int:
     parser.add_argument(
         "--history", default=default_eval_history_path(), help="Path to history.tsv for experiment tracking"
     )
+    parser.add_argument(
+        "--concurrency",
+        type=int,
+        default=int(os.environ.get("EVAL_CONCURRENCY", "1")),
+        help="Maximum concurrent scenario replays for the eval run step",
+    )
+    parser.add_argument(
+        "--judge-concurrency",
+        type=int,
+        default=int(os.environ.get("EVAL_JUDGE_CONCURRENCY", "1")),
+        help="Maximum concurrent judge calls for the scoring step",
+    )
     args = parser.parse_args()
+
+    if args.concurrency < 1:
+        print(f"ERROR: --concurrency must be >= 1, got {args.concurrency}", file=sys.stderr)
+        return 2
+    if args.judge_concurrency < 1:
+        print(f"ERROR: --judge-concurrency must be >= 1, got {args.judge_concurrency}", file=sys.stderr)
+        return 2
 
     project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     commit = _resolve_git_commit(project_root)
@@ -144,6 +171,8 @@ def main() -> int:
         print(f"  Scenarios:      {', '.join(args.scenario_id)}")
     print(f"  Baseline tag:   {args.baseline_tag}")
     print(f"  Experiment tag: {args.experiment_tag}")
+    if args.model:
+        print(f"  Model:          {args.model}")
     print(f"  Description:    {args.description or '(none)'}")
     print(f"  Simpler:        {args.simpler}")
     print(f"  Min pass rate:  {args.min_pass_rate}")
@@ -187,6 +216,8 @@ def main() -> int:
         run_cmd.extend(["--m2m-user-id", args.m2m_user_id])
     if args.skip_preflight:
         run_cmd.append("--skip-preflight")
+    if args.concurrency > 1:
+        run_cmd.extend(["--concurrency", str(args.concurrency)])
 
     result = _run_step("Eval Run", run_cmd, project_root)
     if result.returncode != 0:
@@ -211,6 +242,8 @@ def main() -> int:
         judge_cmd.extend(["--judge-model", args.judge_model])
     for scenario_id in args.scenario_id:
         judge_cmd.extend(["--scenario-id", scenario_id])
+    if args.judge_concurrency > 1:
+        judge_cmd.extend(["--concurrency", str(args.judge_concurrency)])
 
     result = _run_step("LLM Judge", judge_cmd, project_root)
     if result.returncode != 0:

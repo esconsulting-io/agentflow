@@ -1,6 +1,6 @@
 """
 Agent decorator for configuring Agent classes with common settings.
-@agent(name="MyAgent", description="...", enable_planning=True, ...)
+@agent(name="MyAgent", description="...", enable_reflection=True, ...)
 """
 
 from collections.abc import Callable
@@ -17,22 +17,17 @@ def agent(
     agent_id: str | None = None,
     name: str | None = None,
     description: str | None = None,
-    system_prompt: str | None = None,
-    role: str | None = None,
-    blocks: list[str] | None = None,
-    block_overrides: dict[str, dict[str, Any]] | None = None,
     llm_config: dict[str, Any] | None = None,
     icon: str | None = None,
     icon_type: str | None = None,
     label: str | None = None,
-    enable_planning: bool = False,
     voice: str | None = None,
     style: str | None = None,
     verbosity: str | None = None,
-    custom_instructions: str | None = None,
     additional_context_for_prompt: dict[str, Any] | None = None,
     enable_reflection: bool = False,
     max_reflection_attempts: int | None = None,
+    reflection_model: str | None = None,
 ) -> Callable:
     """
     Decorator to configure regular Agent classes with common settings.
@@ -61,28 +56,16 @@ def agent(
                 f"Class '{cls.__name__}' inherits from SubAgent. Use @sub_agent decorator instead.",
             )
 
-        from framework.decorators._prompt_assembly import (
-            build_agent_config_kwargs,
-            build_system_prompt_from_decorator,
-        )
-
-        resolved_system_prompt = build_system_prompt_from_decorator(
-            agent_name=agent_name,
-            system_prompt=system_prompt,
-            role=role,
-            blocks=blocks,
-            block_overrides=block_overrides,
-        )
+        from framework.decorators._prompt_assembly import build_agent_config_kwargs
 
         config_kwargs = build_agent_config_kwargs(
             agent_name=agent_name,
             agent_description=agent_description,
-            resolved_system_prompt=resolved_system_prompt,
             icon=icon,
             icon_type=icon_type,
-            enable_planning=enable_planning,
+            label=label,
             enable_reflection=enable_reflection,
-            custom_instructions=custom_instructions,
+            reflection_model=reflection_model,
             additional_context_for_prompt=additional_context_for_prompt,
             llm_config=llm_config,
             max_reflection_attempts=max_reflection_attempts,
@@ -93,7 +76,6 @@ def agent(
         )
 
         cls._agent_config = AgentConfig(**config_kwargs)
-        cls._agent_label = label
 
         return cls
 

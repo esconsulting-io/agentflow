@@ -17,6 +17,7 @@ import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator
 import contextlib
 import copy
+from datetime import datetime
 from enum import Enum
 from functools import cached_property
 import json
@@ -26,7 +27,9 @@ import uuid
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
 from framework.agents.agent import Agent
-from framework.execution.runtime_context import RuntimeContext
+from framework.context.tool_context import get_personalization, set_personalization
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
@@ -39,7 +42,7 @@ from framework.personalization import (
     validate_verbosity,
     validate_voice,
 )
-from framework.tools.clean_validation import get_parameter_schema_clean
+from framework.tools.clean_validation import compact_tool_schema, get_parameter_schema_clean
 from framework.tools.progress import DeclarativeProgressEmitter
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.serialization import safe_json_loads
@@ -67,7 +70,7 @@ def _sub_agent_control_fields() -> dict[str, tuple[Any, Any]]:
             str | None,
             Field(
                 default=None,
-                description="Override the default LLM model for this sub-agent call.",
+                description="Model override.",
             ),
         ),
         "temperature": (
@@ -76,46 +79,42 @@ def _sub_agent_control_fields() -> dict[str, tuple[Any, Any]]:
                 default=None,
                 ge=0.0,
                 le=2.0,
-                description="Override the default temperature for this sub-agent call (value between 0.0 and 2.0).",
+                description="Temperature override.",
             ),
         ),
         "reasoning_effort": (
             str | None,
             Field(
                 default=None,
-                description="Override reasoning effort for models that support it.",
+                description="Reasoning effort override.",
             ),
         ),
         "voice": (
             _VOICE_OPTION_TYPE | None,
             Field(
                 default=None,
-                description=f"Override this sub-agent's response voice. Options: {', '.join(VOICE_OPTIONS)}.",
+                description="Voice override.",
             ),
         ),
         "style": (
             _STYLE_OPTION_TYPE | None,
             Field(
                 default=None,
-                description=f"Override this sub-agent's response structure. Options: {', '.join(STYLE_OPTIONS)}.",
+                description="Structure override.",
             ),
         ),
         "verbosity": (
             _VERBOSITY_OPTION_TYPE | None,
             Field(
                 default=None,
-                description=(
-                    f"Override this sub-agent's response length/detail. Options: {', '.join(VERBOSITY_OPTIONS)}."
-                ),
+                description="Detail level override.",
             ),
         ),
         "blocking": (
             bool,
             Field(
                 default=True,
-                description=(
-                    "Whether to wait for the sub-agent result in the current turn. Set false to run in background."
-                ),
+                description="Wait for the result; false runs in background.",
             ),
         ),
     }
@@ -124,7 +123,7 @@ def _sub_agent_control_fields() -> dict[str, tuple[Any, Any]]:
 class SubAgent(Agent):
     """Sub-agent callable as a tool by parent agents."""
 
-    _default_icon = "users"
+    _default_icon = "group"
 
     # Display-surface parity with ``Tool`` so ``ToolManager._tool_to_api_dict``
     # (and the ``"internal"`` formatter) can use direct attribute access on
@@ -242,7 +241,7 @@ class SubAgent(Agent):
         if isinstance(required, list):
             schema["required"] = [field_name for field_name in required if field_name not in hidden_fields]
 
-        return schema
+        return compact_tool_schema(schema)
 
     @cached_property
     def _tool_definition(self) -> dict[str, Any]:
@@ -297,6 +296,7 @@ class SubAgent(Agent):
         verbosity: str | None = None,
         parent_call_id: str | None = None,
         message_id: str | None = None,
+        user_id: str | None = None,
         conversation_history: list[dict[str, Any]] | None = None,
         call_id: str | None = None,
         root_call_id: str | None = None,
@@ -309,11 +309,17 @@ class SubAgent(Agent):
         presence_penalty: float | None = None,
         max_turns: int | None = None,
         selected_tools: list[str] | None = None,
-        enable_planning: bool | None = None,
         enable_reflection: bool | None = None,
+        response_format: dict[str, Any] | None = None,
+        guardrail_execution_plan: GuardrailExecutionPlan | None = None,
+        prompt_background_job_scheduled: bool = False,
+        guardrail_run_id: str | None = None,
+        guardrail_user_prompt: str | None = None,
         mcp_use_user_credential: bool = False,
+        persist_trace_phases: bool = False,
         request_context: RuntimeContext | None = None,
         initial_seq: int | None = None,
+        user_turn_started_at: datetime | None = None,
         history_preloaded: bool = False,
         skip_initial_pending_injection_check: bool = False,
         is_blocking_sub_agent: bool = False,
@@ -336,6 +342,8 @@ class SubAgent(Agent):
         active_control_fields = self.control_field_names
         if not isinstance(mcp_use_user_credential, bool):
             raise ValueError("mcp_use_user_credential must be a boolean")
+        if type(persist_trace_phases) is not bool:
+            raise ValueError("persist_trace_phases must be a boolean")
         if model is not None and "model" in active_control_fields:
             model = normalize_supported_model_id(model, field_name="sub-agent model override")
         if call_id is None:
@@ -395,7 +403,15 @@ class SubAgent(Agent):
         elif payload_kwargs:
             message = json.dumps({"message": message, **payload_kwargs})
         message = self._extract_message_from_tool_input(message)
-        run_request_context = request_context.copy() if request_context is not None else RuntimeContext()
+        run_request_context = (
+            request_context.copy()
+            if request_context is not None
+            else RuntimeContext(agent_invocation_mode=AgentInvocationMode.DELEGATED)
+        )
+        delegated = run_request_context.agent_invocation_mode is AgentInvocationMode.DELEGATED
+        if delegated:
+            run_request_context.personalization = None
+        previous_personalization = get_personalization() if delegated else None
         response_preference_overrides: dict[str, str] = {}
         if voice is not None and "voice" in active_control_fields:
             voice = validate_voice(voice)
@@ -420,8 +436,10 @@ class SubAgent(Agent):
             "verbose": verbose,
             "conversation_id": conversation_id,
             "message_id": message_id,
+            "user_id": user_id,
             "conversation_history": conversation_history,
             "history_preloaded": history_preloaded,
+            "user_turn_started_at": user_turn_started_at,
             "skip_initial_pending_injection_check": skip_initial_pending_injection_check,
             "is_blocking_sub_agent": is_blocking_sub_agent,
             "initial_seq": initial_seq,
@@ -436,17 +454,31 @@ class SubAgent(Agent):
             "reasoning_summary": reasoning_summary,
             "max_turns": max_turns,
             "selected_tools": selected_tools,
-            "enable_planning": enable_planning,
             "enable_reflection": enable_reflection,
+            "response_format": response_format,
+            "guardrail_execution_plan": guardrail_execution_plan,
+            "prompt_background_job_scheduled": prompt_background_job_scheduled,
+            "guardrail_run_id": guardrail_run_id,
+            "guardrail_user_prompt": guardrail_user_prompt,
             "request_context": run_request_context,
             "blocking": blocking if blocking is not None else True,
             "cancellation_token": cancellation_token,
+            "persist_trace_phases": persist_trace_phases,
             "depth": depth,
         }
         if mcp_use_user_credential:
             run_kwargs["mcp_use_user_credential"] = True
-        async for event in self.run(**run_kwargs):
-            yield event
+        try:
+            if delegated:
+                # Direct callers such as model_council bypass ToolExecutor's
+                # runner wrapper. Enforce the same direct-only profile boundary
+                # here, after validation so cleanup covers every failure path.
+                set_personalization(None)
+            async for event in self.run(**run_kwargs):
+                yield event
+        finally:
+            if delegated:
+                set_personalization(previous_personalization)
 
     async def _do(self, input: Any, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:
         """Override Agent._do to emit declared progress.

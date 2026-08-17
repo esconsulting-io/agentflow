@@ -19,37 +19,10 @@ def _teardown(type_name: str) -> None:
     _EVENT_FOLLOW_UP_ACTIONS.pop(type_name, None)
 
 
-def test_automation_manifest_exposes_backend_actions_and_state_schema():
-    manifest = artifact_manifest("automation")
-
-    assert manifest is not None
-    assert manifest["type"] == "automation"
-    assert manifest["display"] == "Automation"
-    assert manifest["actions"] == ["update", "launch", "pause", "resume", "delete", "run_now"]
-    assert set(manifest["action_metadata"]) == set(manifest["actions"])
-    assert manifest["action_metadata"]["update"] == {
-        "route": "backend",
-        "triggers_follow_up": False,
-        "method": "POST",
-        "path": "/artifacts/{artifact_id}/automation",
-    }
-    assert manifest["preview"] is True
-    assert manifest["routes"]["backend"] == {
-        "update": {"method": "POST", "path": "/artifacts/{artifact_id}/automation"},
-        "launch": {"method": "POST", "path": "/artifacts/{artifact_id}/automation/launch"},
-        "pause": {"method": "POST", "path": "/artifacts/{artifact_id}/automation/pause"},
-        "resume": {"method": "POST", "path": "/artifacts/{artifact_id}/automation/resume"},
-        "delete": {"method": "DELETE", "path": "/artifacts/{artifact_id}/automation"},
-        "run_now": {"method": "POST", "path": "/artifacts/{artifact_id}/automation/run-now"},
-    }
-    assert manifest["state"]["properties"]["last_operation"]["anyOf"][0]["type"] == "string"
-    assert set(manifest["state"]["properties"]["sync_status"]["enum"]) == {"unknown", "syncing", "synced", "error"}
-
-
 def test_artifact_manifests_include_registered_artifacts():
     manifests = {manifest["type"]: manifest for manifest in artifact_manifests()}
 
-    assert "automation" in manifests
+    assert "automation" not in manifests
     assert "draft_agent_automation" not in manifests
     assert "draft_scheduled_task" not in manifests
 
@@ -70,6 +43,7 @@ def test_manifest_exposes_event_action_follow_up_metadata():
     try:
 
         @artifact(
+            description="Test fixture artifact.",
             artifact_type=type_name,
             label="Follow Up Test",
             actions={

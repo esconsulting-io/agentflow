@@ -2,6 +2,8 @@
 persistence, context-loading warnings, and history rebuild for agent chat."""
 
 import asyncio
+from collections.abc import Awaitable, Callable, Mapping
+from datetime import datetime
 import time
 from typing import Any, Literal, NamedTuple
 
@@ -15,14 +17,12 @@ from app.endpoints.shared import (
     ERROR_CODE_ALREADY_PROCESSED,
     ERROR_CODE_SEQ_RESERVATION_EXHAUSTED,
     BaseAgentRequest,
-    _inject_memory_reminders,
+    _add_memory_recall_to_turn,
     conflict_error,
     logger,
     prompt_block_payloads_for_principal,
-    recall_archival_for_memory_policy,
-    recall_conversations_for_memory_policy,
 )
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from config.settings import (
     DEFAULT_RETRIEVAL_SEARCH_TYPE,
     DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
@@ -30,15 +30,31 @@ from config.settings import (
     GOAL_REMINDER_USER_TURN_INTERVAL,
 )
 from framework.context.entity_resolvers import resolve_entities
-from framework.context.tool_context import set_agent_id, set_agent_name
+from framework.context.tool_context import (
+    ensure_request_cache,
+    resolve_interactive_client,
+    set_agent_id,
+    set_agent_name,
+    set_conversation_id,
+    set_conversation_metadata,
+)
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
-from framework.database.base import USER_VISIBLE_CHAT_ORIGIN_TYPES, AttachmentLinkingError, ConversationData
+from framework.database.base import (
+    ATTACHMENT_REFERENCE_IDS_METADATA_KEY,
+    USER_VISIBLE_CHAT_ORIGIN_TYPES,
+    WORKFLOW_CHAT_ORIGIN_TYPE,
+    AttachmentLinkingError,
+    ConversationData,
+    ConversationPartData,
+)
+from framework.database.connection import get_database
+from framework.evals.context import fixture_prompt_catalog_scope
 from framework.execution.attachments import build_user_content
 from framework.execution.request_preparation import _build_request_context, _fetch_user_profile, _load_prompt_configs
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
 from framework.goals.metadata import GOAL_METADATA_ACTIVE_ID_KEY, GOAL_METADATA_ACTIVE_STATUS_KEY
-from framework.goals.models import GoalSnapshot
+from framework.goals.models import GOAL_ACTIVE_STATUSES, GoalSnapshot
 from framework.goals.turn_context import (
     ACTIVE_GOAL_REMINDER_BLOCK_NAME,
     ACTIVE_GOAL_RUNTIME_BLOCK_NAME,
@@ -48,33 +64,46 @@ from framework.goals.turn_context import (
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.knowledge.query_media import build_retrieval_query_text
 from framework.knowledge.search_models import SearchParams
+from framework.memory.auto_recall import (
+    auto_recall_archival_memory,
+    auto_recall_conversations,
+)
+from framework.memory.recall import build_archival_recall_items
+from framework.models.memory_policy import MemoryPolicy
 from framework.observability.metrics import safe_histogram, safe_increment
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.context_aggregation import build_llm_input_with_context_tags, build_turn_input_artifact
 from framework.prompts.context_snapshots import build_context_snapshot_map
 from framework.prompts.db_blocks import (
+    PromptBlockRowsLoadError,
     build_registered_prompt_blocks,
     filter_db_prompt_blocks_for_agent,
     load_db_prompt_blocks,
     registered_prompt_block_overrides,
     runtime_db_prompt_blocks,
 )
+from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.runtime_blocks import (
-    add_system_blocks_to_request_context,
-    add_user_blocks_to_request_context,
+    add_prompt_block_groups_to_request_context,
     build_user_turn_input_with_runtime_context,
     extract_persisted_runtime_user_context_blocks,
+    merge_prompt_block_groups,
     route_configured_registered_prompt_blocks,
     route_prompt_blocks,
 )
 from framework.prompts.system_context import conversation_summary_event
+from framework.prompts.tasks_overview_snapshot import TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY
+from framework.prompts.user_templates import (
+    render_prompt_block_templates,
+    render_runtime_prompt_block_bodies,
+)
 from framework.services import agent_chat_runtime
 from framework.services.conversation_service import (
     SYSTEM_CHAT_ORIGIN_TYPE,
-    WORKFLOW_CHAT_ORIGIN_TYPE,
     ConversationService,
 )
 from framework.services.goal_service import GoalService
+from framework.utils.async_tasks import fire_and_forget
 from framework.vision import get_default_vision_model, supports_vision_model
 from framework.vision.message_formatter import is_vision_file
 from tools.conversations._render import format_conversation_recall_best_effort
@@ -89,6 +118,7 @@ _GATHER_TIMEOUT_KB_SEARCH = 10.0
 
 
 _GATHER_TIMEOUT_CONTEXT_BLOCKS = 8.0
+_SUB_AGENT_PROMPT_BLOCK_WARM_CONCURRENCY = 5
 
 
 _GATHER_TIMEOUT_ARCHIVAL_RECALL = 5.0
@@ -97,21 +127,30 @@ _GATHER_TIMEOUT_ARCHIVAL_RECALL = 5.0
 _GATHER_TIMEOUT_CONVERSATION_RECALL = 5.0
 
 
-# ``format_conversation_recall`` re-hydrates each matched conversation via
-# ``Agent._rebuild_llm_history_from_parts`` (DB read per match). The recall
-# search itself is bounded by ``_GATHER_TIMEOUT_CONVERSATION_RECALL`` above;
-# this bounds the rendering step so a stalled DB connection on the rebuild
-# side can't hang the turn either.
-_FORMAT_TIMEOUT_CONVERSATION_RECALL = 5.0
+_CONVERSATION_START_PROMPT_SNAPSHOT_BLOCKS: dict[str, str] = {
+    TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY: "tasks_overview",
+}
 
 
 _GATHER_TIMEOUT_USER_PROFILE = 5.0
 
-
-_GATHER_TIMEOUT_PROMPT_CONFIGS = 5.0
-
-
 _GATHER_TIMEOUT_AUTO_SKIP_PENDING_QUESTIONS = 2.0
+
+
+# Only mapped preparation steps emit user-visible stream progress. Unmapped timed
+# steps still record metrics, but intentionally stay silent.
+_PREPARATION_PROGRESS_STATUSES = {
+    "history": "Loading conversation...",
+    "attachments": "Reading attachments...",
+    "context_refs": "Resolving context...",
+    "kb_search": "Searching knowledge bases...",
+    "archival_recall": "Checking memory...",
+    "conversation_recall": "Checking related conversations...",
+    "user_profile": "Loading profile...",
+    "prompt_block_rows": "Loading instructions...",
+    "prompt_configs": "Loading prompt configuration...",
+    "prompt_blocks": "Building context...",
+}
 
 
 _CONVERSATION_PART_PKEY_CONSTRAINT = "conversation_parts_pkey"
@@ -181,6 +220,15 @@ async def _with_timeout_tracked(coro, timeout_sec: float, default, label: str) -
         return _GatherOutcome(default, True)
 
 
+async def _with_required_timeout(coro, timeout_sec: float, label: str):
+    """Run a required pre-LLM dependency with a timeout."""
+    try:
+        return await asyncio.wait_for(coro, timeout=timeout_sec)
+    except asyncio.TimeoutError as exc:
+        logger.warning(f"Required pre-LLM task '{label}' timed out after {timeout_sec:.1f}s")
+        raise HTTPException(status_code=504, detail=f"Required preparation step timed out: {label}") from exc
+
+
 async def _cancel_and_drain_tasks(tasks: list[asyncio.Task[Any]]) -> None:
     """Cancel started tasks and observe their results before the caller exits."""
     if not tasks:
@@ -217,9 +265,15 @@ async def _load_child_sub_agents(parent_agent: Any) -> list[tuple[str, Any]]:
     if not sub_agent_ids:
         return []
 
+    load_semaphore = asyncio.Semaphore(_SUB_AGENT_PROMPT_BLOCK_WARM_CONCURRENCY)
+
+    async def _load_one(sub_agent_id: str) -> Any:
+        async with load_semaphore:
+            return await parent_agent.get_sub_agent(sub_agent_id)
+
     results = await _with_timeout(
         asyncio.gather(
-            *(parent_agent.get_sub_agent(sub_agent_id) for sub_agent_id in sub_agent_ids),
+            *(_load_one(sub_agent_id) for sub_agent_id in sub_agent_ids),
             return_exceptions=True,
         ),
         _GATHER_TIMEOUT_CONTEXT_BLOCKS,
@@ -236,6 +290,64 @@ async def _load_child_sub_agents(parent_agent: Any) -> list[tuple[str, Any]]:
     return loaded
 
 
+async def _warm_sub_agent_prompt_blocks(
+    parent_agent: Any,
+    db_prompt_blocks: list[dict[str, Any]],
+    *,
+    eval_fixture_set: str | None,
+) -> None:
+    """Warm the prompt-block registry for this agent's sub-agents.
+
+    A sub-agent cannot reuse the root's prepared blocks — ``for_child_agent``
+    strips them, because a sub-agent has its own assigned set — and nothing
+    prebuilds a context snapshot keyed for it. So the first delegated call
+    builds its blocks inline, serially, inside the tool-call loop. Cold, that
+    build is slow enough that ``_prepare_request_context`` already wraps it in
+    a two-second timeout.
+
+    This runs the preloadable subset of those builds ahead of time so the
+    registry and its Redis-backed invalidation markers are warm by the time the
+    sub-agent is reached. It is deliberately fire-and-forget, and deliberately
+    started *after* preparation has finished its own reads: each tenant has a
+    small connection pool by design, so warming alongside preparation would put
+    background block builders in the same five-slot queue as the reads on the
+    critical path to the first token. A sub-agent cannot be invoked until the
+    root model has returned a tool call, so there is ample time either way.
+
+    If warming has not finished — or fails — the sub-agent builds its blocks
+    exactly as it does today.
+
+    Warming the registry rather than prebuilding snapshots is what keeps that
+    fallback intact: ``_prepare_request_context`` treats a ``None`` snapshot as
+    "the endpoint tried and failed, do not retry", so publishing a snapshot for
+    a build that timed out would leave the sub-agent with *no* blocks at all.
+    """
+    sub_agents = await _load_child_sub_agents(parent_agent)
+    warmup_semaphore = asyncio.Semaphore(_SUB_AGENT_PROMPT_BLOCK_WARM_CONCURRENCY)
+
+    async def _warm_one(sub_agent: Any) -> tuple[Any, list[dict[str, Any]]]:
+        async with warmup_semaphore:
+            return await _build_prompt_block_sources_for_agent(
+                sub_agent,
+                prompt_configs={},
+                preload_only=True,
+                label=f"sub_agent_prompt_block_warm:{sub_agent.name}",
+                db_prompt_blocks=db_prompt_blocks,
+                eval_fixture_set=eval_fixture_set,
+            )
+
+    # ``return_exceptions`` so one sub-agent with a broken prompt-block contract
+    # does not stop its siblings. Report the failures here because gathered
+    # exceptions do not surface to ``fire_and_forget``.
+    results = await asyncio.gather(
+        *(_warm_one(sub_agent) for _sub_agent_id, sub_agent in sub_agents),
+        return_exceptions=True,
+    )
+    for (sub_agent_id, _sub_agent), result in zip(sub_agents, results, strict=False):
+        if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
+            logger.warning(f"Could not warm prompt blocks for sub-agent {sub_agent_id!r}: {result}")
+
+
 async def _build_prompt_block_sources_for_agent(
     agent: Any,
     *,
@@ -243,13 +355,19 @@ async def _build_prompt_block_sources_for_agent(
     preload_only: bool,
     label: str,
     db_prompt_blocks: list[dict[str, Any]] | None = None,
+    eval_fixture_set: str | None = None,
 ) -> tuple[Any, list[dict[str, Any]]]:
     if getattr(agent, "_db_agent_id", None):
         set_agent_id(agent._db_agent_id)
     set_agent_name(agent.name)
     prompt_config = None if preload_only else _prompt_config_for_agent(prompt_configs, agent)
     fallback_db_prompt_blocks = (
-        filter_db_prompt_blocks_for_agent(db_prompt_blocks, agent.name, include_disabled=True)
+        filter_db_prompt_blocks_for_agent(
+            db_prompt_blocks,
+            agent.name,
+            owner_agent_id=getattr(agent, "_db_agent_id", None),
+            include_disabled=True,
+        )
         if db_prompt_blocks is not None
         else []
     )
@@ -258,18 +376,64 @@ async def _build_prompt_block_sources_for_agent(
             "registry": prompt_block_registry,
             "preload_only": preload_only,
             "prompt_config": prompt_config if isinstance(prompt_config, dict) else None,
+            "role": agent.role,
+            "owner_agent_id": getattr(agent, "_db_agent_id", None),
         }
         if db_prompt_blocks is not None:
             build_kwargs["db_prompt_blocks"] = db_prompt_blocks
-        return await _with_timeout(
-            build_registered_prompt_blocks(agent.name, **build_kwargs),
-            _GATHER_TIMEOUT_CONTEXT_BLOCKS,
-            (None, fallback_db_prompt_blocks),
-            label,
-        )
-    except Exception as exc:  # noqa: BLE001 - prompt blocks are non-critical pre-LLM context
+        with fixture_prompt_catalog_scope(eval_fixture_set):
+            return await _with_timeout(
+                build_registered_prompt_blocks(agent.name, **build_kwargs),
+                _GATHER_TIMEOUT_CONTEXT_BLOCKS,
+                (None, fallback_db_prompt_blocks),
+                label,
+            )
+    except (PromptBlockRowsLoadError, PromptBlockContractError):
+        raise
+    except Exception as exc:  # noqa: BLE001 - non-contract block build failures can degrade with a model warning
         logger.warning(f"Prompt block preload failed for agent {agent.name!r}: {exc}")
         return None, fallback_db_prompt_blocks
+
+
+def _conversation_start_prompt_snapshot_metadata(
+    conversation_metadata: dict[str, Any],
+    context_blocks_snapshot: Any,
+) -> dict[str, str]:
+    if not isinstance(context_blocks_snapshot, dict):
+        return {}
+
+    metadata: dict[str, str] = {}
+    tasks_snapshot = context_blocks_snapshot.get(
+        _CONVERSATION_START_PROMPT_SNAPSHOT_BLOCKS[TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY]
+    )
+    if (
+        TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY not in conversation_metadata
+        and isinstance(tasks_snapshot, str)
+        and tasks_snapshot
+        and tasks_snapshot == tasks_snapshot.strip()
+    ):
+        metadata[TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY] = tasks_snapshot
+
+    return metadata
+
+
+async def _persist_conversation_start_prompt_snapshots(
+    *,
+    conversation_id: str,
+    metadata: dict[str, str],
+) -> None:
+    if not metadata:
+        return
+
+    try:
+        await ConversationService.update_conversation(
+            conversation_id,
+            metadata=metadata,
+            return_updated=False,
+        )
+    except Exception as exc:  # noqa: BLE001 - prompt snapshot persistence must not break chat preparation
+        safe_increment("conversation_start_prompt_snapshot_persist_failed")
+        logger.warning(f"Failed to persist conversation-start prompt snapshots: {exc}")
 
 
 async def _persist_user_message(
@@ -280,11 +444,11 @@ async def _persist_user_message(
     seq: int,
     log_label: str,
     root_call_id: str | None = None,
-    enrichment_data: dict[str, Any] | None = None,
+    user_turn_metadata: dict[str, Any] | None = None,
     extra_metadata: dict[str, Any] | None = None,
     turn_input: dict[str, Any] | None = None,
     attachment_ids: list[str] | None = None,
-) -> None:
+) -> ConversationPartData:
     """Persist the raw user message and link attachments."""
     try:
         add_message_kwargs: dict[str, Any] = {
@@ -294,8 +458,8 @@ async def _persist_user_message(
             "part_id": message_id,
             "root_call_id": root_call_id,
         }
-        if enrichment_data is not None:
-            add_message_kwargs["enrichment_data"] = enrichment_data
+        if user_turn_metadata is not None:
+            add_message_kwargs["enrichment_data"] = user_turn_metadata
         if extra_metadata is not None:
             add_message_kwargs["extra_metadata"] = extra_metadata
         if turn_input is not None:
@@ -303,7 +467,7 @@ async def _persist_user_message(
         if attachment_ids:
             add_message_kwargs["attachment_ids"] = attachment_ids
 
-        await ConversationService.add_user_message_part(**add_message_kwargs)
+        return await ConversationService.add_user_message_part(**add_message_kwargs)
     except IntegrityError as e:
         db_sqlstate = sqlstate(e)
         db_constraint = constraint_name(e)
@@ -338,6 +502,53 @@ async def _persist_user_message(
             extra={"conversation_id": conversation_id, "message_id": message_id},
         ) from e
     except AttachmentLinkingError as e:
+        attachment_snapshots = user_turn_metadata.get("attachments") if isinstance(user_turn_metadata, dict) else None
+        snapshot_ids = (
+            [snapshot.get("file_id") for snapshot in attachment_snapshots if isinstance(snapshot, dict)]
+            if isinstance(attachment_snapshots, list)
+            else []
+        )
+        failed_ids = set(e.attachment_ids)
+        already_linked_ids = set(e.already_linked_ids)
+        requested_ids = set(attachment_ids or [])
+        if (
+            failed_ids
+            and failed_ids == already_linked_ids
+            and failed_ids.issubset(requested_ids)
+            and failed_ids.issubset(snapshot_ids)
+        ):
+            reference_metadata = dict(extra_metadata or {})
+            existing_reference_ids = reference_metadata.get(ATTACHMENT_REFERENCE_IDS_METADATA_KEY, [])
+            if not isinstance(existing_reference_ids, list) or not all(
+                isinstance(attachment_id, str) for attachment_id in existing_reference_ids
+            ):
+                raise HTTPException(status_code=400, detail="Invalid attachment reference metadata") from None
+            reference_id_set = {*existing_reference_ids, *already_linked_ids}
+            reference_metadata[ATTACHMENT_REFERENCE_IDS_METADATA_KEY] = [
+                attachment_id for attachment_id in snapshot_ids if attachment_id in reference_id_set
+            ]
+            remaining_attachment_ids = [
+                attachment_id for attachment_id in attachment_ids or [] if attachment_id not in already_linked_ids
+            ]
+            logger.info(
+                f"Persisting previously linked attachments as user message references "
+                f"conversation_id={conversation_id} message_id={message_id} "
+                f"reference_attachment_ids={list(e.already_linked_ids)} "
+                f"link_attachment_ids={remaining_attachment_ids}"
+            )
+            return await _persist_user_message(
+                conversation_id=conversation_id,
+                message_id=message_id,
+                content=content,
+                seq=seq,
+                log_label=log_label,
+                root_call_id=root_call_id,
+                user_turn_metadata=user_turn_metadata,
+                extra_metadata=reference_metadata,
+                turn_input=turn_input,
+                attachment_ids=remaining_attachment_ids or None,
+            )
+
         logger.error(
             f"Failed to link attachments to user message conversation_id={conversation_id} "
             f"message_id={message_id} attachment_ids={list(e.attachment_ids)}"
@@ -361,37 +572,42 @@ async def _reserve_seq_and_persist_user_message(
     content: str,
     log_label: str,
     root_call_id: str | None = None,
-    enrichment_data: dict[str, Any] | None = None,
+    user_turn_metadata: dict[str, Any] | None = None,
     extra_metadata: dict[str, Any] | None = None,
     turn_input: dict[str, Any] | None = None,
     attachment_ids: list[str] | None = None,
-) -> int:
+    reserved_seq_task: asyncio.Task[int] | None = None,
+) -> tuple[int, datetime | None]:
     """Reserve sequence range and persist the user message + link attachments.
 
     Both the seq reservation and the DB write are awaited to guarantee the
     message is persisted before the agent starts processing.
     """
-    initial_seq = (
-        await ConversationService.reserve_conversation_part_seq_block(conversation_id) if conversation_id else 0
-    )
+    if reserved_seq_task is not None:
+        initial_seq = await reserved_seq_task
+    else:
+        initial_seq = (
+            await ConversationService.reserve_conversation_part_seq_block(conversation_id) if conversation_id else 0
+        )
 
     if conversation_id and message_id:
         seq_to_persist = initial_seq
         for attempt in range(1, _USER_MESSAGE_SEQ_COLLISION_MAX_ATTEMPTS + 1):
             try:
-                await _persist_user_message(
+                persisted_part = await _persist_user_message(
                     conversation_id=conversation_id,
                     message_id=message_id,
                     content=content,
                     seq=seq_to_persist,
                     log_label=log_label,
                     root_call_id=root_call_id,
-                    enrichment_data=enrichment_data,
+                    user_turn_metadata=user_turn_metadata,
                     extra_metadata=extra_metadata,
                     turn_input=turn_input,
                     attachment_ids=attachment_ids,
                 )
                 initial_seq = seq_to_persist + 1
+                persisted_started_at = getattr(persisted_part, "started_at", None)
                 break
             except _UserMessageSeqCollision as exc:
                 if attempt >= _USER_MESSAGE_SEQ_COLLISION_MAX_ATTEMPTS:
@@ -427,8 +643,10 @@ async def _reserve_seq_and_persist_user_message(
                     f"recovered_seq={recovered_seq}"
                 )
                 seq_to_persist = recovered_seq
+    else:
+        persisted_started_at = None
 
-    return initial_seq
+    return initial_seq, persisted_started_at
 
 
 def _build_persisted_turn_input(
@@ -437,7 +655,6 @@ def _build_persisted_turn_input(
     request_context: RuntimeContext,
     runtime_prompt_groups: Any,
     registered_prompt_groups: Any | None = None,
-    reminder_blocks: list[str] | None = None,
 ) -> dict[str, Any]:
     """Build hidden replay input for context that is safe to preserve.
 
@@ -446,18 +663,16 @@ def _build_persisted_turn_input(
     rebuilds can show the model the same user-turn context. Controller-owned
     state, such as active goals, stays out of replay and is reloaded fresh.
     """
-    prefixes = list(runtime_prompt_groups.sorted_user_prefixes())
-    reminders = list(runtime_prompt_groups.sorted_user_reminders())
-    if registered_prompt_groups is not None:
-        prefixes.extend(registered_prompt_groups.sorted_user_prefixes())
-        reminders.extend(registered_prompt_groups.sorted_user_reminders())
-    if reminder_blocks:
-        reminders.extend(reminder_blocks)
+    merged_prompt_groups = (
+        merge_prompt_block_groups(runtime_prompt_groups, registered_prompt_groups)
+        if registered_prompt_groups is not None
+        else runtime_prompt_groups
+    )
+    prefixes = list(merged_prompt_groups.sorted_user_prefixes())
     replay_content = build_user_turn_input_with_runtime_context(
         content,
         prefixes=prefixes,
         context_blocks=extract_persisted_runtime_user_context_blocks(request_context),
-        reminders=reminders,
     )
     return build_turn_input_artifact(replay_content)
 
@@ -503,7 +718,6 @@ ContextLoadingWarningCode = Literal[
     "search_failed",
     "search_timeout",
     "prompt_blocks_degraded",
-    "prompt_config_degraded",
 ]
 
 
@@ -526,6 +740,7 @@ class ContextLoadingWarning(NamedTuple):
 
 class ContextResolutionOutcome(NamedTuple):
     entities: list[dict[str, Any]]
+    unavailable: list[dict[str, str]]
     warnings: list[ContextLoadingWarning]
 
 
@@ -534,7 +749,23 @@ class KnowledgeSearchOutcome(NamedTuple):
     warnings: list[ContextLoadingWarning]
 
 
-async def _resolve_context_refs_best_effort(
+def _all_context_refs_unavailable(context_refs: list[dict[str, Any]] | None, reason: str) -> list[dict[str, str]]:
+    """Mark every attached ref unavailable when resolution fails wholesale."""
+    if not isinstance(context_refs, list):
+        return []
+    return [
+        {
+            "system": str(ref.get("ref_system") or ""),
+            "type": str(ref.get("ref_type") or ""),
+            "id": str(ref.get("ref_id") or ""),
+            "reason": reason,
+        }
+        for ref in context_refs
+        if isinstance(ref, dict)
+    ]
+
+
+async def _resolve_context_refs(
     context_refs: list[dict[str, Any]] | None,
     *,
     failure_label: str,
@@ -542,12 +773,14 @@ async def _resolve_context_refs_best_effort(
     requested_count = len(context_refs) if context_refs else None
     try:
         if not context_refs:
-            return ContextResolutionOutcome([], [])
-        return ContextResolutionOutcome(await resolve_entities(context_refs), [])
+            return ContextResolutionOutcome([], [], [])
+        resolution = await resolve_entities(context_refs, db=await get_database())
+        return ContextResolutionOutcome(resolution.entities, resolution.unavailable, [])
     except Exception as e:  # noqa: BLE001 — non-fatal; entity resolution can fail for many reasons
         logger.warning(f"{failure_label} failed (non-fatal): {e}")
         return ContextResolutionOutcome(
             [],
+            _all_context_refs_unavailable(context_refs, "error"),
             [
                 ContextLoadingWarning(
                     source="context_refs",
@@ -592,10 +825,9 @@ async def _search_knowledge_bases_best_effort(
         if search_result.get("results") and search_result["total_results"] > 0:
             return KnowledgeSearchOutcome(search_result, [])
     except HTTPException:
-        # Surface user-facing errors verbatim (e.g. the 409 raised by
-        # `raise_if_any_website_requires_refresh` when a website KB needs a
-        # recrawl). The explicit re-raise keeps the broad `except Exception`
-        # below from swallowing the 409 as a non-fatal warning.
+        # Surface user-facing search errors verbatim. The explicit re-raise
+        # keeps the broad `except Exception` below from swallowing them as a
+        # non-fatal warning.
         raise
     except Exception as e:  # noqa: BLE001 — non-fatal; vector DB can raise varied errors
         # Warn whenever a search fails, regardless of how the KBs were
@@ -656,6 +888,7 @@ def _prepare_enriched_llm_input(
     kb_results: dict[str, Any] | None,
     file_contents: list[dict[str, Any]],
     all_entities: list[dict[str, Any]],
+    unavailable: list[dict[str, str]],
 ) -> tuple[str, dict[str, Any] | None, bool]:
     """Build context-tagged text and choose a vision model when needed."""
     has_images = any(is_vision_file(content) for content in file_contents)
@@ -663,17 +896,18 @@ def _prepare_enriched_llm_input(
         request.model = get_default_vision_model()
 
     llm_input = message if message is not None else request.message
-    enrichment_data: dict[str, Any] | None = None
-    if kb_results or file_contents or all_entities:
+    user_turn_metadata: dict[str, Any] | None = None
+    if kb_results or file_contents or all_entities or unavailable:
         packed = build_llm_input_with_context_tags(
             message=llm_input,
             kb_results=kb_results,
             file_contents=file_contents,
             entities=all_entities,
+            unavailable=unavailable,
         )
         llm_input = packed.llm_input
-        enrichment_data = packed.enrichment_data
-    return llm_input, enrichment_data, has_images
+        user_turn_metadata = packed.enrichment_data
+    return llm_input, user_turn_metadata, has_images
 
 
 def _select_chat_vision_payload_inclusion(
@@ -737,13 +971,13 @@ def _resolve_automated_turn(request: BaseAgentRequest, origin_type: str | None) 
     return origin_type in _MEMORY_SUPPRESSED_BY_DEFAULT_ORIGIN_TYPES
 
 
-def _conversation_has_active_goal_projection(conversation: ConversationData) -> bool:
+def _conversation_has_agent_active_goal(conversation: ConversationData) -> bool:
     metadata = getattr(conversation, "metadata", None)
     if not isinstance(metadata, dict):
         return False
     goal_id = metadata.get(GOAL_METADATA_ACTIVE_ID_KEY)
     status = metadata.get(GOAL_METADATA_ACTIVE_STATUS_KEY)
-    return bool(goal_id) and isinstance(goal_id, str) and bool(status) and isinstance(status, str)
+    return isinstance(goal_id, str) and bool(goal_id) and isinstance(status, str) and status in GOAL_ACTIVE_STATUSES
 
 
 async def _add_active_goal_runtime_prompt_block(
@@ -752,14 +986,23 @@ async def _add_active_goal_runtime_prompt_block(
     conversation_id: str,
 ) -> GoalSnapshot | None:
     """Attach fresh active-goal state to this turn when the conversation has one."""
-    snapshot = await GoalService.get_active_goal(conversation_id)
+    reminder_interval = GOAL_REMINDER_USER_TURN_INTERVAL
+    if reminder_interval > 0:
+        snapshot, visible_message_count = await asyncio.gather(
+            GoalService.get_active_goal(conversation_id),
+            ConversationService.count_visible_root_message_parts(conversation_id),
+        )
+    else:
+        snapshot = await GoalService.get_active_goal(conversation_id)
+        visible_message_count = 0
     if snapshot is None:
         return None
     assert snapshot.goal is not None
 
-    continuations, raw_marker = await asyncio.gather(
+    continuations, raw_marker, drift_flags = await asyncio.gather(
         GoalService.list_continuations(snapshot.goal.id, limit=20),
         ConversationService.get_marker(goal_attention_marker_id(snapshot.goal.id)),
+        GoalService.list_unresolved_drift_flags(snapshot.goal.id),
     )
     marker = visible_goal_attention_marker(
         raw_marker,
@@ -768,13 +1011,15 @@ async def _add_active_goal_runtime_prompt_block(
     )
     include_progress_reminder = await _mark_goal_reminder_if_due(
         snapshot=snapshot,
-        conversation_id=conversation_id,
+        visible_message_count=visible_message_count,
+        interval=reminder_interval,
     )
     add_goal_prompt_blocks(
         request_context,
         snapshot=snapshot,
         attention_marker=marker,
         continuations=continuations,
+        drift_flags=drift_flags,
         include_progress_reminder=include_progress_reminder,
     )
     return snapshot
@@ -807,11 +1052,35 @@ def _clear_goal_runtime_prompt_blocks(request_context: RuntimeContext) -> None:
     request_context.goal_mode_active = False
 
 
-async def _mark_goal_reminder_if_due(*, snapshot: GoalSnapshot, conversation_id: str) -> bool:
-    interval = GOAL_REMINDER_USER_TURN_INTERVAL
+class _PreparedActiveGoal(NamedTuple):
+    snapshot: GoalSnapshot | None
+    duration_ms: float | None
+
+
+async def _prepare_active_goal_review_target(
+    conversation: ConversationData,
+    *,
+    conversation_id: str,
+    surface: str,
+) -> _PreparedActiveGoal:
+    """Prepare the goal snapshot that controls tool visibility and post-run review."""
+    if not _conversation_has_agent_active_goal(conversation):
+        return _PreparedActiveGoal(snapshot=None, duration_ms=None)
+    started_at = time.perf_counter()
+    snapshot = await GoalService.get_active_goal(conversation_id)
+    duration_ms = round((time.perf_counter() - started_at) * 1000, 1)
+    _emit_preparation_timing("active_goal", duration_ms, surface=surface)
+    return _PreparedActiveGoal(snapshot=snapshot, duration_ms=duration_ms)
+
+
+async def _mark_goal_reminder_if_due(
+    *,
+    snapshot: GoalSnapshot,
+    visible_message_count: int,
+    interval: int,
+) -> bool:
     if interval <= 0:
         return False
-    visible_message_count = await ConversationService.count_visible_root_message_parts(conversation_id)
     return await GoalService.try_mark_goal_reminder_injected(
         snapshot.goal.id,
         message_count=visible_message_count + 1,
@@ -830,6 +1099,7 @@ class ChatRunPreparation(NamedTuple):
     initial_seq: int
     active_goal_id: str | None = None
     active_goal_version: int | None = None
+    user_turn_started_at: datetime | None = None
 
 
 def _resolve_checkpoint_window(
@@ -873,7 +1143,7 @@ async def _rebuild_chat_history_for_request(
     conversation_id: str,
     is_new_conversation: bool,
     origin_type: str,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
 ) -> tuple[Any, tuple[str, str] | None, str | None]:
     """Rebuild history and handle regenerate-replaced-at cascades.
 
@@ -912,7 +1182,7 @@ async def _rebuild_chat_history_for_request(
         cancelled_root_call_ids = await cancel_active_runs_for_conversation(
             conversation_id,
             tenant=current_user.tenant_name,
-            user_id=current_user.auth0_user_id,
+            user_id=current_user.user_id,
         )
         if cancelled_root_call_ids:
             logger.info(
@@ -978,6 +1248,7 @@ async def _rebuild_chat_history_for_request(
                 parent_call_id=None,
                 min_seq=checkpoint_min_seq,
                 user_timezone=request.client_timezone,
+                conversation=conversation if checkpoint_min_seq is None and not checkpoint_invalidated else None,
             )
             if summary_text and history is not None:
                 # Synthesized summary carries no DB part seq.
@@ -995,10 +1266,37 @@ async def _rebuild_chat_history_for_request(
     return [], preloaded_last_response, conversation_origin_type
 
 
+async def _build_conversation_recall_body(
+    *,
+    memory_policy: MemoryPolicy,
+    user_id: str,
+    agent_id: str,
+    query: str,
+    exclude_conversation_id: str | None,
+    gather_label: str,
+) -> str | None:
+    matches = await auto_recall_conversations(
+        memory_policy=memory_policy,
+        user_id=user_id,
+        agent_id=agent_id,
+        query=query,
+        exclude_conversation_id=exclude_conversation_id,
+        timeout_sec=_GATHER_TIMEOUT_CONVERSATION_RECALL,
+        label=f"{gather_label} conversation_recall",
+    )
+    return await format_conversation_recall_best_effort(
+        matches,
+        max_total_chars=memory_policy.conversation_max_chars,
+        max_matches=memory_policy.conversation_limit,
+        timeout_sec=_GATHER_TIMEOUT_CONVERSATION_RECALL,
+        label=f"{gather_label} format_conversation_recall",
+    )
+
+
 async def _prepare_agent_chat_run(
     *,
     request: BaseAgentRequest,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     agent: Any,
     request_agent_id: str,
     agent_db_id: str,
@@ -1006,28 +1304,78 @@ async def _prepare_agent_chat_run(
     allowed_kb_ids: Any,
     conversation: ConversationData,
     conversation_id: str,
+    prepared_active_goal: _PreparedActiveGoal | None,
     message_id: str,
     is_new_conversation: bool,
     origin_type: str,
+    origin_metadata: dict[str, Any] | None = None,
     root_call_id: str | None = None,
+    preparation_progress_callback: Callable[[str, str], Awaitable[None]] | None = None,
     gather_label: str = "chat",
     kb_failure_label: str = "Knowledge base search",
     context_refs_failure_label: str = "Context reference resolution",
     log_label: str = "agent",
+    preflight_started_at: float | None = None,
+    preflight_timings_ms: Mapping[str, float] | None = None,
+    eval_fixture_set: str | None = None,
 ) -> ChatRunPreparation:
     """Gather turn context, build agent input, and persist the user message."""
 
     preparation_start = time.perf_counter()
     preparation_timings_ms: dict[str, float] = {}
     model_message = request.message
+    conversation_metadata = conversation.metadata if isinstance(getattr(conversation, "metadata", None), dict) else {}
+    set_conversation_id(conversation_id)
+    set_conversation_metadata(conversation_metadata)
+    ensure_request_cache()
+    emitted_preparation_progress: set[str] = set()
 
     def record_preparation_timing(name: str, started_at: float) -> None:
         duration_ms = round((time.perf_counter() - started_at) * 1000, 1)
         preparation_timings_ms[name] = duration_ms
         _emit_preparation_timing(name, duration_ms, surface=gather_label)
 
+    def log_preparation_progress_failure(name: str, task: asyncio.Task[None]) -> None:
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is None:
+            return
+        logger.error(
+            "Failed to publish chat preparation progress",
+            event="chat_preparation.progress_publish_failed",
+            data={
+                "step": name,
+                "error_type": type(exc).__name__,
+                "error_message": str(exc),
+            },
+            exc_info=(type(exc), exc, exc.__traceback__),
+        )
+
+    if preflight_started_at is not None:
+        # Endpoint receipt -> preparation start: dedup lock, auth, conversation
+        # resolution, replay check, and turn-serialization guard.
+        record_preparation_timing("endpoint_preflight", preflight_started_at)
+    # The endpoint measured each serial step inside that total. Carrying them
+    # here rather than emitting a parallel metric family means they ride the
+    # existing latency-stage pipeline and show up beside the total they sum to.
+    # Steps that did not run for this request are absent, not zero.
+    for step_name, duration_ms in (preflight_timings_ms or {}).items():
+        preparation_timings_ms[f"preflight.{step_name}"] = duration_ms
+
     async def timed_preparation_step(name: str, awaitable):
         step_start = time.perf_counter()
+        if preparation_progress_callback is not None and name not in emitted_preparation_progress:
+            emitted_preparation_progress.add(name)
+            status = _PREPARATION_PROGRESS_STATUSES.get(name)
+            if status is not None:
+                progress_task = asyncio.create_task(
+                    preparation_progress_callback(name, status),
+                    name=f"{gather_label}_{name}_progress",
+                )
+                progress_task.add_done_callback(
+                    lambda task, step_name=name: log_preparation_progress_failure(step_name, task)
+                )
         try:
             return await awaitable
         finally:
@@ -1040,6 +1388,10 @@ async def _prepare_agent_chat_run(
         return name if gather_label == "chat" else f"{gather_label} {name}"
 
     defer_kb_search_until_history = bool(allowed_kb_ids and _effective_enable_query_rewrite(request))
+    seq_reservation_task = create_preparation_task(
+        "seq_reservation",
+        ConversationService.reserve_conversation_part_seq_block(conversation_id),
+    )
 
     async def _auto_skip_pending_questions() -> None:
         """Resolve stale pending-question markers ahead of the history rebuild.
@@ -1055,7 +1407,7 @@ async def _prepare_agent_chat_run(
         await _with_timeout(
             agent_chat_runtime.auto_skip_pending_question_requests(
                 conversation_id=conversation_id,
-                user_id=current_user.auth0_user_id,
+                user_id=current_user.user_id,
             ),
             _GATHER_TIMEOUT_AUTO_SKIP_PENDING_QUESTIONS,
             None,
@@ -1148,13 +1500,14 @@ async def _prepare_agent_chat_run(
     context_refs_task = create_preparation_task(
         "context_refs",
         _with_timeout(
-            _resolve_context_refs_best_effort(
+            _resolve_context_refs(
                 request.context_refs,
                 failure_label=context_refs_failure_label,
             ),
             _GATHER_TIMEOUT_CONTEXT_REFS,
             ContextResolutionOutcome(
                 [],
+                _all_context_refs_unavailable(request.context_refs, "timeout"),
                 [
                     _context_loading_timeout_warning(
                         "context_refs",
@@ -1176,9 +1529,9 @@ async def _prepare_agent_chat_run(
     archival_recall_task = (
         create_preparation_task(
             "archival_recall",
-            recall_archival_for_memory_policy(
+            auto_recall_archival_memory(
                 memory_policy=memory_policy,
-                user_id=current_user.auth0_user_id,
+                user_id=current_user.user_id,
                 message=model_message,
                 agent_id=agent_db_id,
                 timeout_sec=_GATHER_TIMEOUT_ARCHIVAL_RECALL,
@@ -1191,13 +1544,13 @@ async def _prepare_agent_chat_run(
     conversation_recall_task = (
         create_preparation_task(
             "conversation_recall",
-            recall_conversations_for_memory_policy(
+            _build_conversation_recall_body(
                 memory_policy=memory_policy,
-                user_id=current_user.auth0_user_id,
+                user_id=current_user.user_id,
                 agent_id=agent_db_id,
                 query=model_message,
-                timeout_sec=_GATHER_TIMEOUT_CONVERSATION_RECALL,
-                label=f"{gather_label} conversation_recall",
+                exclude_conversation_id=conversation_id,
+                gather_label=gather_label,
             ),
         )
         if memory_policy is not None and memory_policy.conversation_auto_recall
@@ -1205,7 +1558,7 @@ async def _prepare_agent_chat_run(
     )
     user_profile_task = create_preparation_task(
         "user_profile",
-        _with_timeout(_fetch_user_profile(), _GATHER_TIMEOUT_USER_PROFILE, {}, timeout_label("user_profile")),
+        _with_timeout(_fetch_user_profile(), _GATHER_TIMEOUT_USER_PROFILE, None, timeout_label("user_profile")),
     )
     pre_llm_tasks = [
         history_task,
@@ -1220,33 +1573,28 @@ async def _prepare_agent_chat_run(
     recall_tasks = [task for task in (archival_recall_task, conversation_recall_task) if task is not None]
     all_db_prompt_blocks_task = create_preparation_task(
         "prompt_block_rows",
-        _with_timeout_tracked(
+        _with_required_timeout(
             load_db_prompt_blocks(None, include_disabled=True, include_all_dynamic_overrides=False),
             _GATHER_TIMEOUT_CONTEXT_BLOCKS,
-            [],
             timeout_label("prompt_block_rows"),
         ),
     )
     prompt_configs_task = create_preparation_task(
         "prompt_configs",
-        _with_timeout_tracked(
-            _load_prompt_configs(current_user.auth0_user_id),
-            _GATHER_TIMEOUT_PROMPT_CONFIGS,
-            {},
-            "prompt_configs",
-        ),
+        _load_prompt_configs(current_user.user_id),
     )
 
     async def _build_prompt_block_sources_after_dependencies() -> tuple[Any, list[dict[str, Any]]]:
-        prompt_configs_outcome, all_db_prompt_blocks_outcome = await asyncio.gather(
+        loaded_prompt_configs, loaded_db_prompt_blocks = await asyncio.gather(
             prompt_configs_task, all_db_prompt_blocks_task
         )
         return await _build_prompt_block_sources_for_agent(
             agent,
-            prompt_configs=prompt_configs_outcome.value,
+            prompt_configs=loaded_prompt_configs,
             preload_only=False,
             label=timeout_label("prompt_blocks"),
-            db_prompt_blocks=all_db_prompt_blocks_outcome.value,
+            db_prompt_blocks=loaded_db_prompt_blocks,
+            eval_fixture_set=eval_fixture_set,
         )
 
     prompt_blocks_task = create_preparation_task("prompt_blocks", _build_prompt_block_sources_after_dependencies())
@@ -1255,6 +1603,7 @@ async def _prepare_agent_chat_run(
         prompt_configs_task,
         all_db_prompt_blocks_task,
         prompt_blocks_task,
+        seq_reservation_task,
     ]
     gathered = await _gather_or_cancel([*fixed_tasks, *recall_tasks])
     (
@@ -1263,15 +1612,17 @@ async def _prepare_agent_chat_run(
         context_resolution,
         kb_search,
         user_profile,
-        prompt_configs_outcome,
-        all_db_prompt_blocks_outcome,
+        prompt_configs,
+        all_db_prompt_blocks,
         prompt_block_sources,
+        _reserved_seq,
     ) = gathered[: len(fixed_tasks)]
-    archival_recall_results = archival_recall_task.result() if archival_recall_task is not None else None
-    conversation_recall_matches = conversation_recall_task.result() if conversation_recall_task is not None else None
-    prompt_configs = prompt_configs_outcome.value
-    all_db_prompt_blocks = all_db_prompt_blocks_outcome.value
-    prompt_config = _prompt_config_for_agent(prompt_configs, agent)
+    archival_recall_matches = archival_recall_task.result() if archival_recall_task is not None else None
+    conversation_recall_body = conversation_recall_task.result() if conversation_recall_task is not None else None
+    fire_and_forget(
+        _warm_sub_agent_prompt_blocks(agent, all_db_prompt_blocks, eval_fixture_set=eval_fixture_set),  # type: ignore[arg-type]
+        description="sub_agent_prompt_block_warm",
+    )
 
     (
         conversation_history,
@@ -1279,8 +1630,21 @@ async def _prepare_agent_chat_run(
         conversation_origin_type,
     ) = conv_history_result  # type: ignore[misc]
     should_auto_title = _should_auto_title(conversation_origin_type)
-    schedule_memory = not _resolve_automated_turn(request, conversation_origin_type)
+    automated_turn = _resolve_automated_turn(request, conversation_origin_type)
+    schedule_memory = not automated_turn
     context_blocks_snapshot, db_prompt_blocks = prompt_block_sources  # type: ignore[misc]
+    snapshot_metadata = _conversation_start_prompt_snapshot_metadata(
+        conversation_metadata=conversation_metadata,
+        context_blocks_snapshot=context_blocks_snapshot,
+    )
+    if snapshot_metadata:
+        fire_and_forget(
+            _persist_conversation_start_prompt_snapshots(
+                conversation_id=conversation_id,
+                metadata=snapshot_metadata,
+            ),
+            description="conversation-start prompt snapshot persistence",
+        )
     all_entities = context_resolution.entities
     kb_results = kb_search.results
     # The root agent's registered-block snapshot is ``None`` only when the
@@ -1289,20 +1653,12 @@ async def _prepare_agent_chat_run(
     # load that feeds it — as silent system-prompt degradation worth warning
     # the model about, so it doesn't answer as if its full instructions loaded.
     context_loading_warnings = [*context_resolution.warnings, *kb_search.warnings]
-    if context_blocks_snapshot is None or all_db_prompt_blocks_outcome.degraded:
+    if context_blocks_snapshot is None:
         context_loading_warnings.append(
             ContextLoadingWarning(
                 source="system_prompt",
                 code="prompt_blocks_degraded",
                 message="Part of the agent's configured system prompt could not be loaded for this turn.",
-            )
-        )
-    if prompt_configs_outcome.degraded:
-        context_loading_warnings.append(
-            ContextLoadingWarning(
-                source="system_prompt",
-                code="prompt_config_degraded",
-                message="The agent's prompt configuration could not be loaded for this turn.",
             )
         )
     context_snapshot_map = build_context_snapshot_map(
@@ -1314,39 +1670,29 @@ async def _prepare_agent_chat_run(
     if request.attachment_ids and not file_contents:
         raise HTTPException(status_code=400, detail="No valid attachments found")
 
-    llm_input, enrichment_data, has_images = _prepare_enriched_llm_input(
+    llm_input, user_turn_metadata, has_images = _prepare_enriched_llm_input(
         request,
         message=model_message,
         kb_results=kb_results,
         file_contents=file_contents,
         all_entities=all_entities,
+        unavailable=context_resolution.unavailable,
     )
 
-    if request.memory_policy is not None and conversation_recall_matches:
-        step_start = time.perf_counter()
-        conversation_recall_body = await format_conversation_recall_best_effort(
-            conversation_recall_matches,
-            max_total_chars=request.memory_policy.conversation_max_chars,
-            max_matches=request.memory_policy.conversation_limit,
-            timeout_sec=_FORMAT_TIMEOUT_CONVERSATION_RECALL,
-            label=f"{gather_label} format_conversation_recall",
-        )
-        record_preparation_timing("format_conversation_recall", step_start)
-    else:
-        conversation_recall_body = None
-
-    memory_reminder_blocks: list[str] = []
-    enrichment_data = _inject_memory_reminders(
-        archival_recall_results,
+    turn_prompt_reminders: list[str] = []
+    user_turn_metadata = _add_memory_recall_to_turn(
+        archival_recall_matches,
         conversation_recall_body,
-        memory_reminder_blocks,
-        enrichment_data,
+        turn_prompt_reminders,
+        user_turn_metadata,
+        recall_owner_user_id=current_user.user_id,
     )
     context_warning_block = _context_loading_warning_block(context_loading_warnings)
     if context_warning_block is not None:
-        memory_reminder_blocks.append(context_warning_block)
-        enrichment_data = enrichment_data or {}
-        enrichment_data["context_warnings"] = [warning.as_payload() for warning in context_loading_warnings]
+        turn_prompt_reminders.append(context_warning_block)
+        if user_turn_metadata is None:
+            user_turn_metadata = {}
+        user_turn_metadata["context_warnings"] = [warning.as_payload() for warning in context_loading_warnings]
 
     agent_input = build_user_content(
         enriched_text=llm_input,
@@ -1358,7 +1704,6 @@ async def _prepare_agent_chat_run(
     step_start = time.perf_counter()
     request_context = _build_request_context(
         current_user=current_user,
-        agent_name=agent.name,
         user_settings=user_settings,
         client_timezone=request.client_timezone,
         user_profile=user_profile,
@@ -1369,6 +1714,20 @@ async def _prepare_agent_chat_run(
     request_context.knowledge_bases = list(allowed_kb_ids) if allowed_kb_ids is not None else None
     request_context.skills = list(request.skills) if request.skills is not None else None
     request_context.artifacts = list(request.artifacts) if request.artifacts is not None else None
+    request_context.automated = automated_turn
+    request_context.interactive_client = resolve_interactive_client(
+        principal_type=getattr(current_user, "principal_type", "user"),
+        automated=automated_turn,
+        origin_type=conversation_origin_type,
+    )
+    request_context.origin_type = conversation_origin_type
+    request_context.eval_fixture_set = eval_fixture_set
+    if eval_fixture_set is not None:
+        from framework.evals.reference import eval_fixture_operation_reminder
+
+        reminder = eval_fixture_operation_reminder(eval_fixture_set)
+        if reminder is not None:
+            request_context.add_user_prompt_blocks(reminders=[reminder])
     response_preference_overrides = {
         field: value
         for field in ("voice", "style", "verbosity")
@@ -1378,41 +1737,75 @@ async def _prepare_agent_chat_run(
         request_context.set_agent_response_preferences(response_preference_overrides)
     if request.memory_policy:
         request_context.set_memory_policy(request.memory_policy.model_dump())
-    prompt_block_overrides = registered_prompt_block_overrides(all_db_prompt_blocks)
-    if prompt_block_overrides:
-        request_context.set_prompt_block_overrides(prompt_block_overrides)
-    prompt_block_payloads = runtime_db_prompt_blocks(db_prompt_blocks)
+    if archival_recall_matches:
+        request_context.set_archival_recall_items(build_archival_recall_items(archival_recall_matches))
+    raw_prompt_block_overrides = registered_prompt_block_overrides(all_db_prompt_blocks)
+    prompt_block_overrides = render_prompt_block_templates(
+        raw_prompt_block_overrides,
+        agent_name=agent.name,
+        request_context=request_context,
+    )
+    if isinstance(context_blocks_snapshot, dict):
+        for block_name, override in prompt_block_overrides.items():
+            if override.get("type") == "dynamic" and isinstance(override.get("content"), str):
+                context_blocks_snapshot[block_name] = override["content"]
+    if raw_prompt_block_overrides:
+        # The context carries RAW template bodies: each consuming agent
+        # (this root agent here, sub-agents in ``_prepare_request_context``)
+        # renders them exactly once with its own name and values.
+        request_context.set_prompt_block_overrides(raw_prompt_block_overrides)
+    prompt_config_for_agent = _prompt_config_for_agent(prompt_configs, agent)
+    prompt_block_payloads = runtime_db_prompt_blocks(
+        db_prompt_blocks,
+        prompt_config=prompt_config_for_agent,
+    )
+    render_runtime_prompt_block_bodies(
+        prompt_block_payloads,
+        rendered_overrides=prompt_block_overrides,
+        agent_name=agent.name,
+        request_context=request_context,
+    )
     if request.prompt_blocks:
         prompt_block_payloads.extend(
             await prompt_block_payloads_for_principal(request.prompt_blocks, current_principal=current_user)
         )
-    runtime_prompt_groups = route_prompt_blocks(prompt_block_payloads)
+    runtime_prompt_groups = route_prompt_blocks(
+        prompt_block_payloads,
+        ordered_block_ids=(
+            prompt_config_for_agent.get("block_ids") if isinstance(prompt_config_for_agent, dict) else None
+        ),
+    )
     registered_prompt_groups = route_configured_registered_prompt_blocks(
         context_blocks_snapshot,
         agent_name=agent.name,
-        prompt_config=prompt_config if isinstance(prompt_config, dict) else None,
+        role=agent.role,
+        prompt_config=prompt_config_for_agent,
         prompt_block_overrides=prompt_block_overrides,
+        db_prompt_blocks=db_prompt_blocks,
     )
-    add_system_blocks_to_request_context(request_context, runtime_prompt_groups.sorted_system())
-    add_user_blocks_to_request_context(
+    if turn_prompt_reminders:
+        runtime_prompt_groups.add_reminders(turn_prompt_reminders, name_prefix="memory_reminder")
+    prepared_prompt_block_names = add_prompt_block_groups_to_request_context(
         request_context,
-        prefixes=runtime_prompt_groups.sorted_user_prefixes(),
-        reminders=[*runtime_prompt_groups.sorted_user_reminders(), *memory_reminder_blocks],
+        runtime_prompt_groups,
+        registered_prompt_groups,
     )
-    active_goal_snapshot = None
-    if _conversation_has_active_goal_projection(conversation):
-        step_start = time.perf_counter()
-        active_goal_snapshot = await _add_active_goal_runtime_prompt_block(
-            request_context,
+    request_context.set_prepared_runtime_prompt_block_names(prepared_prompt_block_names)
+    if prepared_active_goal is None:
+        prepared_active_goal = await _prepare_active_goal_review_target(
+            conversation,
             conversation_id=conversation_id,
+            surface=gather_label,
         )
-        record_preparation_timing("active_goal", step_start)
+    if prepared_active_goal.duration_ms is not None:
+        preparation_timings_ms["active_goal"] = prepared_active_goal.duration_ms
+    active_goal_snapshot = prepared_active_goal.snapshot
+    request_context.goal_mode_active = active_goal_snapshot is not None
     persisted_turn_input = _build_persisted_turn_input(
         agent_input,
         request_context=request_context,
         runtime_prompt_groups=runtime_prompt_groups,
         registered_prompt_groups=registered_prompt_groups,
-        reminder_blocks=memory_reminder_blocks,
     )
     # Snapshot for the _prepare_request_context cache.
     # None = timed out / failed (mixin skips rebuild); {} = no blocks configured.
@@ -1420,15 +1813,16 @@ async def _prepare_agent_chat_run(
     request_context.set_context_snapshots(context_snapshot_map)
 
     step_start = time.perf_counter()
-    initial_seq = await _reserve_seq_and_persist_user_message(
+    initial_seq, user_turn_started_at = await _reserve_seq_and_persist_user_message(
         conversation_id=conversation_id,
         message_id=message_id,
         content=request.message,
         log_label=log_label,
         root_call_id=root_call_id,
-        enrichment_data=enrichment_data,
+        user_turn_metadata=user_turn_metadata,
         turn_input=persisted_turn_input,
         attachment_ids=request.attachment_ids,
+        reserved_seq_task=seq_reservation_task,
     )
     record_preparation_timing("persist_user_message", step_start)
     record_preparation_timing("total", preparation_start)
@@ -1444,4 +1838,5 @@ async def _prepare_agent_chat_run(
         initial_seq=initial_seq,
         active_goal_id=active_goal_snapshot.goal.id if active_goal_snapshot is not None else None,
         active_goal_version=active_goal_snapshot.goal.version if active_goal_snapshot is not None else None,
+        user_turn_started_at=user_turn_started_at,
     )

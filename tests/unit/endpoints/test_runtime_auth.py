@@ -7,14 +7,21 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 
 from app.endpoints import runtime_auth
-from app.middleware.auth0_middleware import Auth0User, get_current_principal
+from app.endpoints.principal_guards import AGENT_IDENTITY_WRITE_SCOPE, BRANDING_WRITE_SCOPE
+from app.endpoints.shared import BaseAgentRequest
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from config import settings as config_settings
+from framework.execution.scoped_runtime import apply_runtime_effective_resources_to_request
+from framework.identity.principal import PrincipalRef
 from framework.plugins.contracts import AuthPrincipal, ScopeOption, ScopePath, ScopeRef, TenantMapping
 from framework.plugins.registry import plugin_registry
 from framework.services.scoped_config_effective_service import (
     EffectiveConfigSource,
+    EffectiveResourceBinding,
+    EffectiveResourceBindingSource,
     EffectiveScopedConfig,
 )
+from framework.services.scoped_resource_binding_service import ScopedResourceBinding
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -22,6 +29,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 class _FakeRuntimeAuthProvider:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
+        self.scopes = ("agentflow:admin", "agentflow:conversations", "agentflow:agent:chat")
 
     async def authenticate(self, *, token: str | None, headers=None, metadata=None) -> AuthPrincipal | None:
         self.calls.append({"token": token, "headers": dict(headers or {}), "metadata": dict(metadata or {})})
@@ -29,12 +37,13 @@ class _FakeRuntimeAuthProvider:
             return None
         return AuthPrincipal(
             provider="fake",
+            issuer="https://issuer.example",
             subject="runtime|user-1",
             principal_type="user",
-            user_id="runtime|user-1",
+            user_id="plugin-mapped-user-99",
             email="runtime@example.com",
             display_name="Runtime User",
-            scopes=("agentflow:admin", "agentflow:conversations", "agentflow:agent:chat"),
+            scopes=self.scopes,
             metadata={
                 "product_id": "demo-product",
                 "account_id": "demo-account",
@@ -82,9 +91,64 @@ class _FakeScopeResolver:
         return ScopePath(segments=(product, account))
 
 
+def _resource_binding(
+    *,
+    binding_id: str,
+    scope_type: str,
+    scope_id: str,
+    resource_type: str,
+    resource_id: str,
+    binding_action: str,
+    binding_document: dict[str, Any] | None = None,
+) -> ScopedResourceBinding:
+    return ScopedResourceBinding(
+        id=binding_id,
+        provider="fake",
+        scope_type=scope_type,
+        scope_id=scope_id,
+        resource_type=resource_type,
+        resource_id=resource_id,
+        binding_action=binding_action,
+        binding_document=binding_document or {},
+        inheritance_policy="inherit",
+        included_external_scope_ids=[],
+        excluded_external_scope_ids=[],
+        created_at=None,
+        updated_at=None,
+    )
+
+
+def _resource_binding_source(binding: ScopedResourceBinding) -> EffectiveResourceBindingSource:
+    return EffectiveResourceBindingSource(
+        source_type="local" if binding.scope_type == "account" else "inherited",
+        provider=binding.provider,
+        scope_type=binding.scope_type,
+        scope_id=binding.scope_id,
+        resource_type=binding.resource_type,
+        resource_id=binding.resource_id,
+        binding_action=binding.binding_action,
+        binding_document=binding.binding_document,
+        binding_id=binding.id,
+    )
+
+
 class _FakeEffectiveConfigService:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        config: dict[str, Any] | None = None,
+        *,
+        resource_bindings: tuple[ScopedResourceBinding, ...] = (),
+        effective_resource_bindings: tuple[EffectiveResourceBinding, ...] = (),
+        resource_binding_sources: tuple[EffectiveResourceBindingSource, ...] = (),
+    ) -> None:
         self.calls: list[dict[str, Any]] = []
+        self.config = config or {
+            "features": {"runtimeScoped": True},
+            "theme": {"density": "compact"},
+        }
+        self.resource_bindings = resource_bindings
+        self.effective_resource_bindings = effective_resource_bindings
+        self.resource_binding_sources = resource_binding_sources
 
     async def get_effective_config(
         self,
@@ -97,7 +161,7 @@ class _FakeEffectiveConfigService:
         return EffectiveScopedConfig(
             provider=provider,
             path=path,
-            config={"features": {"runtimeScoped": True}, "theme": {"density": "compact"}},
+            config=self.config,
             sources=(
                 EffectiveConfigSource(
                     source_type="tenant_baseline",
@@ -108,9 +172,9 @@ class _FakeEffectiveConfigService:
                     document={},
                 ),
             ),
-            resource_bindings=(),
-            effective_resource_bindings=(),
-            resource_binding_sources=(),
+            resource_bindings=self.resource_bindings,
+            effective_resource_bindings=self.effective_resource_bindings,
+            resource_binding_sources=self.resource_binding_sources,
         )
 
 
@@ -150,13 +214,25 @@ def _test_app(effective_service: _FakeEffectiveConfigService) -> FastAPI:
     app.dependency_overrides[runtime_auth.get_scoped_config_effective_service] = lambda: effective_service
 
     @app.get("/api/v1/probe")
-    async def probe(current_user: Auth0User = Depends(get_current_principal)):
+    async def probe(current_user: AuthenticatedPrincipal = Depends(get_current_principal)):
         return {
             "tenant": current_user.tenant_name,
-            "userId": current_user.auth0_user_id,
+            "userId": current_user.user_id,
             "runtimeProvider": current_user.runtime_provider,
             "accountId": current_user.account_id,
             "context": runtime_auth.runtime_scoped_context_from_principal(current_user),
+        }
+
+    @app.post("/api/v1/probe/chat")
+    async def probe_chat(
+        body: BaseAgentRequest,
+        current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    ):
+        apply_runtime_effective_resources_to_request(body, current_user)
+        return {
+            "knowledgeBases": body.knowledge_bases,
+            "skills": body.skills,
+            "artifacts": body.artifacts,
         }
 
     return app
@@ -183,6 +259,8 @@ async def test_runtime_exchange_issues_scoped_session_for_existing_principal(con
     assert body["accountId"] == "demo-account"
     assert body["capabilities"] == {
         "canManageTenant": True,
+        "canManageBranding": True,
+        "canManageAgentIdentity": True,
         "canChat": True,
         "canUseConversations": True,
     }
@@ -191,6 +269,8 @@ async def test_runtime_exchange_issues_scoped_session_for_existing_principal(con
         "features": {"runtimeScoped": True},
         "theme": {"density": "compact"},
     }
+    assert body["scopedContext"]["effectiveConfigDetail"]["effectiveResourceBindings"] is None
+    assert body["scopedContext"]["effectiveConfigDetail"]["governedResourceTypes"] is None
     assert effective_service.calls == [
         {
             "provider": "fake",
@@ -206,10 +286,169 @@ async def test_runtime_exchange_issues_scoped_session_for_existing_principal(con
     assert probe.status_code == 200, probe.text
     probe_body = probe.json()
     assert probe_body["tenant"] == "runtime_tenant"
-    assert probe_body["userId"] == "runtime|user-1"
+    assert (
+        probe_body["userId"]
+        == PrincipalRef(
+            provider="fake",
+            issuer="https://issuer.example",
+            subject="runtime|user-1",
+            kind="human",
+        ).user_id
+    )
     assert probe_body["runtimeProvider"] == "fake"
     assert probe_body["accountId"] == "demo-account"
     assert probe_body["context"]["effectiveConfig"]["features"]["runtimeScoped"] is True
+
+
+@pytest.mark.asyncio
+async def test_runtime_exchange_projects_effective_resource_policy_into_chat_request(configured_runtime):
+    inherited_kb_add = _resource_binding(
+        binding_id="binding-kb-product",
+        scope_type="product",
+        scope_id="demo-product",
+        resource_type="knowledge_base",
+        resource_id="kb-inherited",
+        binding_action="add",
+        binding_document={"label": "Product KB"},
+    )
+    local_kb_remove = _resource_binding(
+        binding_id="binding-kb-account",
+        scope_type="account",
+        scope_id="demo-account",
+        resource_type="knowledge_base",
+        resource_id="kb-inherited",
+        binding_action="remove",
+    )
+    inherited_skill_add = _resource_binding(
+        binding_id="binding-skill-product",
+        scope_type="product",
+        scope_id="demo-product",
+        resource_type="skill",
+        resource_id="skill-bound",
+        binding_action="add",
+        binding_document={"limits": {"top_k": 8}},
+    )
+    local_skill_override = _resource_binding(
+        binding_id="binding-skill-account",
+        scope_type="account",
+        scope_id="demo-account",
+        resource_type="skill",
+        resource_id="skill-bound",
+        binding_action="override",
+        binding_document={"limits": {"top_k": 3}},
+    )
+    raw_bindings = (inherited_kb_add, inherited_skill_add, local_kb_remove, local_skill_override)
+    effective_service = _FakeEffectiveConfigService(
+        {
+            "resources": {
+                "knowledge_bases": ["kb-from-config"],
+                "skills": ["skill-from-config"],
+                "artifacts": ["artifact-from-config"],
+            }
+        },
+        resource_bindings=raw_bindings,
+        effective_resource_bindings=(
+            EffectiveResourceBinding(
+                resource_type="skill",
+                resource_id="skill-bound",
+                binding_document={"limits": {"top_k": 3}},
+                source_type="local",
+                provider="fake",
+                scope_type="account",
+                scope_id="demo-account",
+                binding_id="binding-skill-account",
+            ),
+        ),
+        resource_binding_sources=tuple(_resource_binding_source(binding) for binding in raw_bindings),
+    )
+    app = _test_app(effective_service)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        exchange = await client.post(
+            "/api/v1/auth/runtime/exchange",
+            json={"token": "external-runtime-token"},
+        )
+        assert exchange.status_code == 200, exchange.text
+        exchange_body = exchange.json()
+        chat_probe = await client.post(
+            "/api/v1/probe/chat",
+            headers={"Authorization": f"Bearer {exchange_body['accessToken']}"},
+            json={
+                "message": "Use the scoped resources.",
+                "message_id": "eabafc90-8845-4c4b-8820-bc8f37fb4751",
+            },
+        )
+
+    detail = exchange_body["scopedContext"]["effectiveConfigDetail"]
+    assert [binding["binding_action"] for binding in detail["resourceBindings"]] == [
+        "add",
+        "add",
+        "remove",
+        "override",
+    ]
+    assert detail["effectiveResourceBindings"] == [
+        {
+            "resource_type": "skill",
+            "resource_id": "skill-bound",
+            "binding_document": {"limits": {"top_k": 3}},
+            "source_type": "local",
+            "provider": "fake",
+            "scope_type": "account",
+            "scope_id": "demo-account",
+            "binding_id": "binding-skill-account",
+        }
+    ]
+    assert detail["governedResourceTypes"] == ["knowledge_base", "skill"]
+    assert chat_probe.status_code == 200, chat_probe.text
+    assert chat_probe.json() == {
+        "knowledgeBases": [],
+        "skills": ["skill-bound"],
+        "artifacts": ["artifact-from-config"],
+    }
+
+
+@pytest.mark.asyncio
+async def test_runtime_exchange_projects_policy_resolving_to_no_resources_as_empty(configured_runtime):
+    remove_binding = _resource_binding(
+        binding_id="binding-kb-account",
+        scope_type="account",
+        scope_id="demo-account",
+        resource_type="knowledge_base",
+        resource_id="kb-inherited",
+        binding_action="remove",
+    )
+    effective_service = _FakeEffectiveConfigService(
+        {"resources": {"knowledge_bases": ["kb-from-config"]}},
+        resource_bindings=(remove_binding,),
+        resource_binding_sources=(_resource_binding_source(remove_binding),),
+    )
+    app = _test_app(effective_service)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/api/v1/auth/runtime/exchange",
+            json={"token": "external-runtime-token"},
+        )
+
+    assert response.status_code == 200, response.text
+    detail = response.json()["scopedContext"]["effectiveConfigDetail"]
+    assert detail["effectiveResourceBindings"] == []
+    assert detail["governedResourceTypes"] == ["knowledge_base"]
+
+
+@pytest.mark.asyncio
+async def test_runtime_exchange_rejects_invalid_effective_settings(configured_runtime):
+    effective_service = _FakeEffectiveConfigService({"settings": {"general": {"showReasoning": "yes"}}})
+    app = _test_app(effective_service)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/api/v1/auth/runtime/exchange",
+            json={"token": "external-runtime-token"},
+        )
+
+    assert response.status_code == 500
+    assert response.json() == {"detail": "Runtime effective config violates the settings contract."}
 
 
 @pytest.mark.asyncio
@@ -253,3 +492,58 @@ async def test_runtime_exchange_accepts_authorization_bearer_token(configured_ru
     assert response.status_code == 200, response.text
     assert response.json()["tenant"] == "runtime_tenant"
     assert configured_runtime.calls[0]["token"] == "external-runtime-token"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scopes", "expected"),
+    [
+        (
+            (BRANDING_WRITE_SCOPE, AGENT_IDENTITY_WRITE_SCOPE),
+            {
+                "canManageTenant": False,
+                "canManageBranding": True,
+                "canManageAgentIdentity": True,
+                "canChat": False,
+                "canUseConversations": False,
+            },
+        ),
+        (
+            ("agentflow:*",),
+            {
+                "canManageTenant": True,
+                "canManageBranding": True,
+                "canManageAgentIdentity": True,
+                "canChat": True,
+                "canUseConversations": True,
+            },
+        ),
+        (
+            ("agentflow:conversations",),
+            {
+                "canManageTenant": False,
+                "canManageBranding": False,
+                "canManageAgentIdentity": False,
+                "canChat": False,
+                "canUseConversations": True,
+            },
+        ),
+    ],
+    ids=["narrow-settings", "wildcard", "ordinary"],
+)
+async def test_runtime_exchange_reports_tenant_setting_capabilities(
+    configured_runtime,
+    scopes: tuple[str, ...],
+    expected: dict[str, bool],
+):
+    configured_runtime.scopes = scopes
+    app = _test_app(_FakeEffectiveConfigService())
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/api/v1/auth/runtime/exchange",
+            json={"token": "external-runtime-token"},
+        )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["capabilities"] == expected

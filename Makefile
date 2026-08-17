@@ -2,7 +2,7 @@
 # AgentFlow Makefile - uv-native developer and Docker workflows
 # =============================================================================
 
-.PHONY: help sync lock check-lock start dev dev-db prod-full stop restart restart-dev logs logs-follow status build build-no-cache clean shell shell-root test test-quick test-ci test-ci-local test-skip-policy test-verbose format lint type-check security db-setup db-migrate db-migrate-all db-migrate-docker db-migrate-main-docker db-check db-reset db-shell db-shell-local db-current db-history db-heads db-upgrade db-downgrade db-new-migration db-seed seed-agents seed-agents-docker seed-tools seed-tools-docker seed-all seed-all-docker sync-code redis-shell s3-create-bucket monitor health doctor debug security-scan update prune backup-volumes
+.PHONY: help sync lock check-lock start dev dev-db prod-full stop restart restart-dev logs logs-follow status build build-no-cache clean shell shell-root test test-quick test-ci test-ci-local test-skip-policy test-graphql-contracts test-verbose coverage format lint type-check security db-setup db-migrate db-migrate-all db-migrate-docker db-migrate-main-docker db-check db-reset db-shell db-shell-local db-current db-history db-heads db-autogenerate-check db-upgrade db-downgrade db-new-migration db-seed sync-code sync-code-docker redis-shell s3-create-bucket monitor health doctor debug security-scan update prune backup-volumes
 
 # Default target
 .DEFAULT_GOAL := help
@@ -59,6 +59,10 @@ dev: ## Start development environment with hot reload
 dev-db: ## Start development environment with database
 	@echo -e "$(BLUE)Starting AgentFlow development with database...$(NC)"
 	@$(SCRIPT_DIR)/docker-start.sh dev --with-db
+
+dev-db-eval: ## Start dev environment with database, no hot reload (for eval runs)
+	@echo -e "$(BLUE)Starting AgentFlow for evals (hot reload disabled)...$(NC)"
+	@UVICORN_RELOAD=false $(SCRIPT_DIR)/docker-start.sh dev --with-db --no-reload
 
 prod-full: ## Start production with bundled database
 	@echo -e "$(BLUE)Starting full production stack...$(NC)"
@@ -126,6 +130,11 @@ test-verbose: ## Run tests with verbose output
 	@echo -e "$(BLUE)Running tests (verbose)...$(NC)"
 	@$(UV_RUN) pytest tests/unit tests/component -m "not slow and not real_api and not live" --no-cov -vv
 
+coverage: ## Run core tests with opt-in coverage reporting
+	@echo -e "$(BLUE)Running core tests with coverage...$(NC)"
+	@$(UV_RUN) pytest tests/unit tests/component -m "not slow and not real_api and not live" \
+		--cov=framework --cov=app --cov=tools --cov-report=term-missing
+
 format: ## Format code with ruff (local)
 	@echo -e "$(BLUE)Formatting code...$(NC)"
 	@$(UV_RUN) ruff format .
@@ -161,7 +170,7 @@ db-migrate-docker: ## Run database migrations inside Docker (all databases)
 	@echo -e "$(BLUE)Running database migrations in Docker...$(NC)"
 	@$(DOCKER_COMPOSE) --profile database up -d postgres
 	@sleep 3
-	@$(DOCKER_COMPOSE) --profile migrate run --rm db-migrate
+	@$(DOCKER_COMPOSE) --profile database --profile migrate run --rm db-migrate
 
 db-migrate-main-docker: ## Run migrations on main database only (Docker)
 	@echo -e "$(BLUE)Running main database migrations in Docker...$(NC)"
@@ -204,6 +213,9 @@ db-heads: ## Show migration heads (detect conflicts)
 		echo -e "$(GREEN)✓ Single head - no conflicts$(NC)"; \
 	fi
 
+db-autogenerate-check: ## Report schema drift without creating or applying a migration
+	@$(PYTHON_BIN) scripts/check_alembic_autogenerate.py
+
 db-upgrade: ## Upgrade database to latest migration
 	@echo -e "$(BLUE)Upgrading database to latest migration...$(NC)"
 	@$(ALEMBIC_CMD) upgrade head
@@ -221,34 +233,15 @@ db-seed: ## Seed database with development data
 	@echo -e "$(BLUE)Seeding database with development data...$(NC)"
 	@$(PYTHON_BIN) scripts/seed-dev-data.py
 
-# System agent and tool seeding
-seed-agents: ## Seed system agents from decorated classes to database
-	@echo -e "$(BLUE)Seeding system agents to database...$(NC)"
-	@$(PYTHON_BIN) scripts/seed_system_agents.py --sync-relationships
+# Code-defined system catalog convergence
+sync-code: ## Sync the complete code-defined system catalog to the current tenant DB
+	@echo -e "$(BLUE)Syncing code-defined system catalog...$(NC)"
+	@$(PYTHON_BIN) scripts/sync_system_catalog.py
 
-seed-agents-docker: ## Seed system agents inside Docker (compose Postgres)
-	@echo -e "$(BLUE)Seeding system agents in Docker...$(NC)"
+sync-code-docker: ## Sync the complete code-defined system catalog inside Docker
+	@echo -e "$(BLUE)Syncing code-defined system catalog in Docker...$(NC)"
 	@$(DOCKER_COMPOSE) --profile database up -d postgres
-	@$(DOCKER_COMPOSE) --profile development run --rm -e DATABASE_URL=$(DOCKER_DATABASE_URL) agentflow-dev uv run --locked python scripts/seed_system_agents.py --sync-relationships
-
-seed-tools: ## Validate and report on system tools
-	@echo -e "$(BLUE)Validating system tools...$(NC)"
-	@$(PYTHON_BIN) scripts/seed_system_tools.py
-
-seed-tools-docker: ## Seed system tools inside Docker (compose Postgres)
-	@echo -e "$(BLUE)Seeding system tools in Docker...$(NC)"
-	@$(DOCKER_COMPOSE) --profile database up -d postgres
-	@$(DOCKER_COMPOSE) --profile development run --rm -e DATABASE_URL=$(DOCKER_DATABASE_URL) agentflow-dev uv run --locked python scripts/seed_system_tools.py
-
-seed-all: seed-agents seed-tools ## Seed all system agents and validate tools
-	@echo -e "$(GREEN)✅ System seeding complete!$(NC)"
-
-seed-all-docker: seed-agents-docker seed-tools-docker ## Seed all system agents/tools inside Docker
-	@echo -e "$(GREEN)✅ Docker system seeding complete!$(NC)"
-
-sync-code: ## Sync code-defined agents/tools to current tenant DB
-	@echo -e "$(BLUE)Syncing code-defined agents/tools...$(NC)"
-	@$(PYTHON_BIN) scripts/seed_system_agents.py
+	@$(DOCKER_COMPOSE) --profile development run --rm -e DATABASE_URL=$(DOCKER_DATABASE_URL) agentflow-dev uv run --locked python scripts/sync_system_catalog.py
 
 redis-shell: ## Access Redis shell
 	@echo -e "$(BLUE)Accessing Redis shell...$(NC)"

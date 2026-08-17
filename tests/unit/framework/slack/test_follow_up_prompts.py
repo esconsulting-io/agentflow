@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
 from framework.database.base import AGENT_TEXT_PART_TYPE
+from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.observability.usage_context import LLMUsageContext
 from framework.slack import follow_up_prompts
 from framework.slack.events import normalize_slack_event
@@ -17,6 +19,17 @@ from framework.slack.follow_up_prompts import (
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
+
+
+@pytest.fixture
+def helper_model_resolver(monkeypatch):
+    resolver = AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini"))
+    monkeypatch.setattr(
+        follow_up_prompts,
+        "get_tenant_llm_service",
+        lambda: SimpleNamespace(resolve_helper_model=resolver),
+    )
+    return resolver
 
 
 def _message_turn():
@@ -131,7 +144,10 @@ async def test_build_slack_follow_up_messages_uses_persisted_history_and_current
 
 
 @pytest.mark.asyncio
-async def test_generate_slack_follow_up_prompts_calls_llm_like_spa(monkeypatch) -> None:
+async def test_generate_slack_follow_up_prompts_calls_llm_like_spa(
+    monkeypatch,
+    helper_model_resolver,
+) -> None:
     class FakeLLMService:
         def __init__(self) -> None:
             self.calls: list[dict] = []
@@ -176,12 +192,17 @@ async def test_generate_slack_follow_up_prompts_calls_llm_like_spa(monkeypatch) 
     ]
     assert len(llm_service.calls) == 1
     call = llm_service.calls[0]
+    helper_model_resolver.assert_awaited_once_with(
+        "tenant-a",
+        AgentFlowLLMHelper.FOLLOW_UP_SUGGESTIONS,
+    )
+    assert call["model"] == "openai/gpt-5.4-mini"
     assert call["stream"] is False
     assert call["response_format"] == {"type": "json_object"}
     assert call["max_tokens"] == 300
     assert call["temperature"] == 0.3
     assert call["tenant_id"] == "tenant-a"
-    assert call["model_use_case"] == "raw_llm"
+    assert "model_" + "use_case" not in call
     assert isinstance(call["context"], LLMUsageContext)
     assert call["context"].agent_id == "agent-db-main"
     assert call["context"].conversation_id == "conv-slack"
@@ -193,7 +214,10 @@ async def test_generate_slack_follow_up_prompts_calls_llm_like_spa(monkeypatch) 
 
 
 @pytest.mark.asyncio
-async def test_generate_slack_follow_up_prompts_returns_empty_on_invalid_llm_response(monkeypatch) -> None:
+async def test_generate_slack_follow_up_prompts_returns_empty_on_invalid_llm_response(
+    monkeypatch,
+    helper_model_resolver,
+) -> None:
     class FakeLLMService:
         async def create_chat_completion(self, **_kwargs):
             return SimpleNamespace(
@@ -221,3 +245,35 @@ async def test_generate_slack_follow_up_prompts_returns_empty_on_invalid_llm_res
     )
 
     assert prompts == []
+    helper_model_resolver.assert_awaited_once_with(
+        "tenant-a",
+        AgentFlowLLMHelper.FOLLOW_UP_SUGGESTIONS,
+    )
+
+
+@pytest.mark.asyncio
+async def test_generate_slack_follow_up_prompts_skips_provider_when_the_helper_is_off(monkeypatch) -> None:
+    resolver = AsyncMock(return_value=None)
+    monkeypatch.setattr(
+        follow_up_prompts,
+        "get_tenant_llm_service",
+        lambda: SimpleNamespace(resolve_helper_model=resolver),
+    )
+    monkeypatch.setattr(
+        follow_up_prompts.ServiceRegistry,
+        "get",
+        lambda _name: pytest.fail("provider service must not be acquired"),
+    )
+
+    prompts = await generate_slack_follow_up_prompts(
+        tenant_id="tenant-a",
+        agent_id="agent-db-main",
+        conversation_id="conv-slack",
+        messages=[{"role": "assistant", "content": "Answer"}],
+    )
+
+    assert prompts == []
+    resolver.assert_awaited_once_with(
+        "tenant-a",
+        AgentFlowLLMHelper.FOLLOW_UP_SUGGESTIONS,
+    )

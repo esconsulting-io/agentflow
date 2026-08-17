@@ -26,25 +26,29 @@ import gzip
 import os
 from pathlib import Path
 import re
-import unicodedata
 import uuid
 
 from framework.content_frontmatter import parse_frontmatter
-from framework.content_layout import normalize_agents, split_order_prefix
+from framework.content_layout import split_order_prefix
 from framework.content_paths import base_skill_roots, extension_skill_roots
+from framework.extensions.contributions import extension_contribution_registry
 from framework.logging.enhanced_logger import get_logger
 from framework.skills.validation import (
-    MAX_DESCRIPTION_LENGTH,
-    MAX_SKILL_NAME_LENGTH,
-    MAX_TAG_LENGTH,
-    MAX_TAGS_PER_SKILL,
-    SKILL_NAME_PATTERN,
-    normalize_skill_tags,
+    validate_skill_description,
+    validate_skill_name,
+    validate_skill_required_tools,
+    validate_skill_tags,
 )
 
 logger = get_logger()
 
-ALLOWED_FRONTMATTER_FIELDS = {"description", "agents", "tags", "enabled_env"}
+ALLOWED_FRONTMATTER_FIELDS = {
+    "description",
+    "agents",
+    "tags",
+    "enabled_env",
+    "required_tools",
+}
 GZIP_SUPPORT_FILE_SUFFIX = ".gz"
 BASE64_GZIP_SUPPORT_FILE_SUFFIX = ".gz.b64"
 _ENV_NAME_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]*$")
@@ -52,6 +56,19 @@ _ENV_NAME_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]*$")
 # Stable namespace so the same skill name always maps to the same UUID
 # across processes and tenants.
 _SKILL_ID_NAMESPACE = uuid.UUID("a3f5e1b2-0000-0000-0000-000000000001")
+
+DEFAULT_NEW_AGENT_SKILL_NAMES: tuple[str, ...] = (
+    "artifact-authoring",
+    "brand",
+    "goal-management",
+    "html-canvas",
+    "html-template-registry",
+    "motion-html-canvas",
+    "podcast-production",
+    "report-preparation",
+    "skill-authoring",
+    "tool-authoring",
+)
 
 
 def skill_id_for(name: str) -> str:
@@ -67,6 +84,7 @@ class SkillDefault:
     body: str
     default_agents: list[str]  # agent class names that should auto-receive this skill
     tags: list[str] = field(default_factory=list)  # kebab-case labels for filtering / grouping
+    required_tools: list[str] = field(default_factory=list)  # callable tools required before this skill is exposed
     enabled_env: str | None = None  # optional env var that must equal "1" for discovery
     files: dict[str, str] = field(default_factory=dict)  # path → content
     is_templated: bool = False  # True when body + files are Jinja templates rendered per-tenant at bootstrap
@@ -155,6 +173,24 @@ def load_skill_defaults(root: Path | None = None, *, strict: bool = False) -> li
     return out
 
 
+def default_skill_ids_for_new_agents() -> list[str]:
+    """Return the ordered skill selection shown when creating an agent."""
+    defaults_by_name = {default.name: default for default in load_skill_defaults()}
+    names = default_new_agent_skill_names()
+    missing = [name for name in names if name not in defaults_by_name]
+    if missing:
+        raise RuntimeError(f"Unknown new-agent skill defaults: {missing}")
+    return [defaults_by_name[name].id for name in names]
+
+
+def default_new_agent_skill_names() -> tuple[str, ...]:
+    """Return core and extension-provided new-agent skill defaults in stable order."""
+    extension_names = extension_contribution_registry.new_agent_skill_defaults()
+    return DEFAULT_NEW_AGENT_SKILL_NAMES + tuple(
+        name for name in extension_names if name not in DEFAULT_NEW_AGENT_SKILL_NAMES
+    )
+
+
 def _scan_skill_root(base: Path, *, strict: bool = False) -> list[SkillDefault]:
     """Walk ``<base>/<name>/SKILL.md`` and return parsed SkillDefaults.
 
@@ -174,7 +210,7 @@ def _scan_skill_root(base: Path, *, strict: bool = False) -> list[SkillDefault]:
         except (ValueError, TypeError) as e:
             if strict:
                 raise
-            logger.warning(f"Skipping invalid skill default at {skill_dir}: {e}")
+            logger.error(f"Skipping invalid skill default at {skill_dir}: {e}")
     return out
 
 
@@ -185,16 +221,17 @@ def _load_one(skill_dir: Path, *, strict: bool = False) -> SkillDefault:
 
     is_templated = skill_md.name.endswith(".j2")
 
-    name, _ = split_order_prefix(unicodedata.normalize("NFKC", skill_dir.name))
+    name, _ = split_order_prefix(skill_dir.name)
     metadata, raw_body = parse_frontmatter(skill_md)
     errors = _validate(metadata, name)
     if errors:
         raise ValueError("; ".join(errors))
 
-    description = str(metadata["description"]).strip()
-    default_agents = normalize_agents(metadata.get("agents"))
-    tags = _normalize_tags(metadata.get("tags"))
-    enabled_env = _normalize_enabled_env(metadata.get("enabled_env"))
+    description = str(metadata["description"])
+    default_agents = _validate_default_agents(metadata.get("agents"))
+    tags = validate_skill_tags(metadata.get("tags", []))
+    required_tools = validate_skill_required_tools(metadata.get("required_tools"))
+    enabled_env = _validated_enabled_env(metadata.get("enabled_env"))
 
     files: dict[str, str] = {}
     for path in sorted(skill_dir.rglob("*")):
@@ -221,6 +258,7 @@ def _load_one(skill_dir: Path, *, strict: bool = False) -> SkillDefault:
         body=raw_body.strip(),
         default_agents=default_agents,
         tags=tags,
+        required_tools=required_tools,
         enabled_env=enabled_env,
         files=files,
         is_templated=is_templated,
@@ -239,19 +277,20 @@ def _read_support_file(path: Path) -> str:
 
 
 def _find_skill_md(skill_dir: Path) -> Path | None:
-    for filename in ("SKILL.md.j2", "skill.md.j2", "SKILL.md", "skill.md"):
-        candidate = skill_dir / filename
-        if candidate.is_file():
-            return candidate
+    # Inspect directory entries by their exact names. Direct ``is_file``
+    # probes accept ``skill.md`` as ``SKILL.md`` on case-insensitive filesystems.
+    files = {path.name: path for path in skill_dir.iterdir() if path.is_file()}
+    for filename in ("SKILL.md.j2", "SKILL.md"):
+        if filename in files:
+            return files[filename]
     return None
 
 
 def _validate(metadata: dict, folder_name: str) -> list[str]:
     """Validate frontmatter and the folder-derived canonical name.
 
-    ``folder_name`` is already NFKC-normalized and prefix-stripped. Rejecting
-    ``name:`` in frontmatter keeps the folder as the single source of truth
-    for the canonical identifier.
+    Rejecting ``name:`` in frontmatter keeps the folder as the single source
+    of truth for the canonical identifier.
     """
     errors: list[str] = []
 
@@ -261,50 +300,34 @@ def _validate(metadata: dict, folder_name: str) -> list[str]:
             f"Unexpected frontmatter fields: {sorted(extras)}. Allowed: {sorted(ALLOWED_FRONTMATTER_FIELDS)}."
         )
 
-    if len(folder_name) > MAX_SKILL_NAME_LENGTH:
-        errors.append(f"Skill folder '{folder_name}' exceeds {MAX_SKILL_NAME_LENGTH} chars")
-    if folder_name != folder_name.lower():
-        errors.append(f"Skill folder '{folder_name}' must be lowercase")
-    if folder_name.startswith("-") or folder_name.endswith("-") or "--" in folder_name:
-        errors.append(f"Invalid hyphen placement in skill folder '{folder_name}'")
-    if not all(c.isalnum() or c == "-" for c in folder_name):
-        errors.append(f"Skill folder '{folder_name}' contains invalid characters")
+    try:
+        validate_skill_name(folder_name)
+    except ValueError as exc:
+        errors.append(str(exc))
 
     description = metadata.get("description")
-    if not isinstance(description, str) or not description.strip():
-        errors.append("Field 'description' must be a non-empty string")
-    elif len(description) > MAX_DESCRIPTION_LENGTH:
-        errors.append(f"Description exceeds {MAX_DESCRIPTION_LENGTH} chars ({len(description)})")
+    try:
+        validate_skill_description(description)
+    except ValueError as exc:
+        errors.append(str(exc))
 
     agents = metadata.get("agents")
-    if agents is not None and not isinstance(agents, str | list):
-        errors.append("Field 'agents' must be a string or list of strings")
-    elif isinstance(agents, list) and not all(isinstance(a, str) and a.strip() for a in agents):
-        errors.append("Field 'agents' must contain only non-empty strings")
+    try:
+        _validate_default_agents(agents)
+    except ValueError as exc:
+        errors.append(str(exc))
 
-    tags = metadata.get("tags")
-    if tags is not None:
-        if not isinstance(tags, list):
-            errors.append("Field 'tags' must be a list of strings")
-        elif not all(isinstance(t, str) and t.strip() for t in tags):
-            errors.append("Field 'tags' must contain only non-empty strings")
-        else:
-            for tag in tags:
-                stripped = tag.strip()
-                if len(stripped) > MAX_TAG_LENGTH:
-                    errors.append(f"Tag '{stripped}' exceeds {MAX_TAG_LENGTH} chars")
-                if not SKILL_NAME_PATTERN.match(stripped):
-                    errors.append(
-                        f"Tag '{stripped}' must be lowercase alphanumeric with single hyphens "
-                        f"(matches {SKILL_NAME_PATTERN.pattern})"
-                    )
-            # Count unique-after-strip so a payload with one duplicate of an
-            # otherwise-valid tag isn't rejected for being one over the cap —
-            # the cap reflects the *effective* tag set, which is what
-            # ``_normalize_tags`` will hand to the loader.
-            unique_stripped = {t.strip() for t in tags}
-            if len(unique_stripped) > MAX_TAGS_PER_SKILL:
-                errors.append(f"Field 'tags' exceeds {MAX_TAGS_PER_SKILL} entries ({len(unique_stripped)})")
+    tags = metadata.get("tags", [])
+    try:
+        validate_skill_tags(tags)
+    except ValueError as exc:
+        errors.append(str(exc))
+
+    required_tools = metadata.get("required_tools")
+    try:
+        validate_skill_required_tools(required_tools)
+    except ValueError as exc:
+        errors.append(str(exc))
 
     enabled_env = metadata.get("enabled_env")
     if enabled_env is not None:
@@ -321,16 +344,26 @@ def _validate(metadata: dict, folder_name: str) -> list[str]:
     return errors
 
 
-def _normalize_tags(raw: object) -> list[str]:
-    """Strip + dedupe tags from validated frontmatter input.
+def _validate_default_agents(raw: object) -> list[str]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("Field 'agents' must be a list of strings")
+    validated: list[str] = []
+    seen: set[str] = set()
+    for index, agent in enumerate(raw):
+        if not isinstance(agent, str) or not agent:
+            raise ValueError("Field 'agents' must contain only non-empty strings")
+        if agent != agent.strip():
+            raise ValueError(f"Agent at index {index} cannot contain leading or trailing whitespace")
+        if agent in seen:
+            raise ValueError(f"Duplicate agent '{agent}'")
+        validated.append(agent)
+        seen.add(agent)
+    return validated
 
-    Only invoked after ``_validate`` accepts the metadata, so this just
-    collapses whitespace and duplicates while preserving declaration order.
-    """
-    return normalize_skill_tags(raw if isinstance(raw, list) else None) or []
 
-
-def _normalize_enabled_env(raw: object) -> str | None:
+def _validated_enabled_env(raw: object) -> str | None:
     return raw if isinstance(raw, str) else None
 
 
@@ -340,4 +373,11 @@ def _skill_enabled(skill: SkillDefault) -> bool:
     return os.getenv(skill.enabled_env) == "1"
 
 
-__all__ = ["SkillDefault", "load_skill_defaults", "skill_id_for"]
+__all__ = [
+    "DEFAULT_NEW_AGENT_SKILL_NAMES",
+    "SkillDefault",
+    "default_skill_ids_for_new_agents",
+    "default_new_agent_skill_names",
+    "load_skill_defaults",
+    "skill_id_for",
+]

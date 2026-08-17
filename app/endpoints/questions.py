@@ -9,7 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, Field
 
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.models.question_models import QuestionPermissionError
 from framework.services.question_manager import get_question_manager
 
@@ -32,7 +32,7 @@ class QuestionResponseRequest(BaseModel):
 async def respond_to_question(
     response_data: QuestionResponseRequest,
     question_id: str = Path(..., description="Question request ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
     """
     Submit answers to a pending structured question request.
@@ -41,7 +41,7 @@ async def respond_to_question(
     try:
         success = await manager.respond_to_question(
             request_id=question_id,
-            responder=current_user.auth0_user_id,
+            responder=current_user.user_id,
             answers=response_data.answers,
         )
     except QuestionPermissionError:
@@ -55,6 +55,6 @@ async def respond_to_question(
     return {
         "success": True,
         "question_id": question_id,
-        "responder": current_user.auth0_user_id,
+        "responder": current_user.user_id,
         "status": "answered",
     }

@@ -9,13 +9,12 @@ focused on configuration, ingestion, and search.
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from framework.logging.enhanced_logger import get_logger
 
 if TYPE_CHECKING:
     from framework.knowledge.knowledge_base import KnowledgeBase
-    from framework.knowledge.search_models import Document
 
 logger = get_logger()
 
@@ -35,13 +34,13 @@ _name_to_id: dict[str, dict[str, str]] = {}
 _INITIALIZE_TIMEOUT_SEC = 30.0
 
 
-async def _initialize_for_registry(knowledge_base: KnowledgeBase) -> None:
+async def _initialize_for_registry(knowledge_base: KnowledgeBase, *, load_source: bool) -> None:
     """Initialize a KB before publishing it through the registry."""
     if not hasattr(knowledge_base, "initialize"):
         return
     try:
         async with asyncio.timeout(_INITIALIZE_TIMEOUT_SEC):
-            await knowledge_base.initialize()
+            await knowledge_base.initialize(load_source=load_source)
     except TimeoutError:
         logger.error(
             f"KB initialize() timed out after {_INITIALIZE_TIMEOUT_SEC}s "
@@ -95,8 +94,14 @@ async def register(knowledge_base: KnowledgeBase, auto_initialize: bool = True) 
     ``initialize()`` successfully.
     """
     if auto_initialize:
-        await _initialize_for_registry(knowledge_base)
+        await _initialize_for_registry(knowledge_base, load_source=True)
 
+    _store(knowledge_base)
+
+
+async def register_runtime(knowledge_base: KnowledgeBase) -> None:
+    """Register a KB with only its connection and search runtime initialized."""
+    await _initialize_for_registry(knowledge_base, load_source=False)
     _store(knowledge_base)
 
 
@@ -107,7 +112,19 @@ async def replace(stale: KnowledgeBase, fresh: KnowledgeBase, auto_initialize: b
     transient refresh problem cannot evict a still-serving KB from the hot path.
     """
     if auto_initialize:
-        await _initialize_for_registry(fresh)
+        await _initialize_for_registry(fresh, load_source=True)
+
+    _publish_replacement(stale, fresh)
+
+
+async def replace_runtime(stale: KnowledgeBase, fresh: KnowledgeBase) -> None:
+    """Publish a refreshed KB after connection-only runtime initialization."""
+    await _initialize_for_registry(fresh, load_source=False)
+    _publish_replacement(stale, fresh)
+
+
+def _publish_replacement(stale: KnowledgeBase, fresh: KnowledgeBase) -> None:
+    """Replace a registered instance after its caller-owned initialization."""
 
     tenant = _tenant_key()
     tenant_kbs = _knowledge_bases.setdefault(tenant, {})
@@ -122,17 +139,36 @@ async def replace(stale: KnowledgeBase, fresh: KnowledgeBase, auto_initialize: b
         tenant_names.pop(stale.name, None)
 
 
-def unregister(kb_id: str, kb_name: str) -> None:
+def unregister(kb_id: str, kb_name: str) -> KnowledgeBase | None:
     """Remove a knowledge base from the tenant-scoped registry."""
     tenant = _tenant_key()
-    _knowledge_bases.get(tenant, {}).pop(kb_id, None)
+    knowledge_base = _knowledge_bases.get(tenant, {}).pop(kb_id, None)
     _name_to_id.get(tenant, {}).pop(kb_name, None)
+    return knowledge_base
 
 
-def get_all() -> list[KnowledgeBase]:
-    """Get all knowledge bases for the current tenant."""
+def unregister_if_current(knowledge_base: KnowledgeBase) -> KnowledgeBase | None:
+    """Remove ``knowledge_base`` only if it is still the registered instance."""
     tenant = _tenant_key()
-    return list(_knowledge_bases.get(tenant, {}).values())
+    tenant_kbs = _knowledge_bases.get(tenant, {})
+    if tenant_kbs.get(knowledge_base.id) is not knowledge_base:
+        return None
+    tenant_kbs.pop(knowledge_base.id, None)
+    tenant_names = _name_to_id.get(tenant, {})
+    if tenant_names.get(knowledge_base.name) == knowledge_base.id:
+        tenant_names.pop(knowledge_base.name, None)
+    return knowledge_base
+
+
+async def evict(kb_id: str, kb_name: str) -> None:
+    """Remove and close a registered knowledge base."""
+    knowledge_base = unregister(kb_id, kb_name)
+    if knowledge_base is None:
+        return
+    try:
+        await knowledge_base.close()
+    except Exception as e:  # noqa: BLE001 — cache eviction must survive cleanup failures
+        logger.warning(f"Failed to close evicted KB {kb_id} ({kb_name}): {e}")
 
 
 def _lookup_by_id(tenant: str, id: str) -> KnowledgeBase | None:
@@ -185,76 +221,3 @@ def clear(global_clear: bool = False) -> None:
         tenant = _tenant_key()
         _knowledge_bases.pop(tenant, None)
         _name_to_id.pop(tenant, None)
-
-
-def count() -> int:
-    """Get the number of registered knowledge bases for the current tenant."""
-    tenant = _tenant_key()
-    return len(_knowledge_bases.get(tenant, {}))
-
-
-def is_registered(name: str) -> bool:
-    """Check if a knowledge base is registered for the current tenant."""
-    tenant = _tenant_key()
-    return name in _name_to_id.get(tenant, {})
-
-
-async def search_all(
-    query: str, exclude_kbs: list[str] | None = None, **search_kwargs: Any
-) -> dict[str, list[Document]]:
-    """Search all registered knowledge bases for the current tenant."""
-    exclude_kbs = exclude_kbs or []
-    results: dict[str, list[Document]] = {}
-
-    search_tasks = []
-    kb_names = []
-
-    tenant = _tenant_key()
-    tenant_kbs = _knowledge_bases.get(tenant, {})
-    for _id, kb in tenant_kbs.items():
-        if kb.name not in exclude_kbs:
-            search_tasks.append(kb.search(query, **search_kwargs))
-            kb_names.append(kb.name)
-
-    if search_tasks:
-        search_results = await asyncio.gather(*search_tasks, return_exceptions=True)
-        for name, result in zip(kb_names, search_results, strict=False):
-            if isinstance(result, Exception):
-                logger.warning(f"Search failed for KB '{name}': {result}")
-                results[name] = []
-            else:
-                results[name] = result
-
-    return results
-
-
-def list_knowledge_bases(search_params: dict[str, str] | None = None) -> list[KnowledgeBase]:
-    """List all knowledge bases with optional filtering."""
-    all_kbs = get_all()
-
-    if not search_params:
-        return all_kbs
-
-    filtered = all_kbs
-
-    if "name" in search_params:
-        name_filter = search_params["name"].lower()
-        filtered = [kb for kb in filtered if name_filter in kb.name.lower()]
-
-    if "description" in search_params:
-        desc_filter = search_params["description"].lower()
-        filtered = [kb for kb in filtered if desc_filter in kb.description.lower()]
-
-    if "tags" in search_params:
-        tag_filters = [tag.strip().lower() for tag in search_params["tags"].split(",")]
-        filtered = [
-            kb
-            for kb in filtered
-            if kb.tags and any(any(tag_filter in kb_tag.lower() for kb_tag in kb.tags) for tag_filter in tag_filters)
-        ]
-
-    if "group" in search_params:
-        group_filter = search_params["group"]
-        filtered = [kb for kb in filtered if kb.group == group_filter]
-
-    return filtered

@@ -11,10 +11,16 @@ from typing import Any
 
 from sqlalchemy import text
 
+from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED
 from framework.agents.agent import Agent
-from framework.database.connection import get_database
+from framework.context.tool_context import ensure_request_cache
+from framework.database.connection import get_current_tenant, get_database
+from framework.models.approval_models import validate_approval_timeout_seconds
 from framework.models.enums import ExecutionType
 from framework.registry import tool_registry
+from framework.services.agent_relationship_authority_service import get_active_sub_agent_relationships
+from framework.services.agent_tool_assignment_service import active_tool_authority, get_active_agent_tool_assignments
+from framework.tools.tool import Tool
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +40,33 @@ class AgentFactory:
     # Mapping of agent name to implementation class
     _implementations: dict[str, type[Agent]] = {}
 
+    @staticmethod
+    async def _resolve_assignment_tools(agent: Agent, tool_names: list[str]) -> list[Tool]:
+        """Resolve one DB-authoritative assignment snapshot to runtime tools."""
+        from framework.integrations.availability import (
+            _required_integration_dependencies_for_tool,
+            filter_required_integration_tools,
+        )
+        from framework.services.tool_service import ToolService, tool_runtime_from_data
+
+        tools = []
+        for tool_name in tool_names:
+            tool = tool_registry.get_tool(tool_name)
+            if tool is None:
+                persisted_tool = await ToolService.get_tool_by_name(tool_name)
+                tool = tool_runtime_from_data(persisted_tool) if persisted_tool is not None else None
+            if tool is None:
+                raise ValueError(
+                    f"Active assignment for tool '{tool_name}' on agent '{agent.name}' has no catalog tool"
+                )
+            tools.append(tool)
+        agent._integration_dependent_tool_names = frozenset(
+            tool.name for tool in tools if _required_integration_dependencies_for_tool(tool)
+        )
+        available_tools = await filter_required_integration_tools(tools, tenant_id=get_current_tenant())
+        agent._active_available_tool_names = frozenset(tool.name for tool in available_tools)
+        return available_tools
+
     @classmethod
     def ensure_implementations_registered(cls) -> None:
         """
@@ -50,6 +83,9 @@ class AgentFactory:
             raise RuntimeError("Failed to import agent implementations bootstrap module 'agents'.") from exc
 
         register_agent_implementations()
+        from framework.extensions import load_configured_extensions
+
+        load_configured_extensions()
         if not cls._implementations:
             raise RuntimeError("Agent implementation bootstrap completed but no implementations were registered.")
 
@@ -199,24 +235,21 @@ class AgentFactory:
             agent._db_agent_id = agent_id
             agent._id = agent_id
 
-            # Initialize to register capability tools
+            # Initialize the runtime container before authoritative assignment hydration.
             agent._ensure_initialized()
             cls._apply_metadata_approval_config(agent_data, agent)
 
-            # Metadata stores selections; agent_tools.is_active is the runtime ceiling.
-            tool_assignments = agent_data.metadata.get("tool_assignments", []) if agent_data.metadata else []
-            enabled_tool_assignments = await cls._enabled_metadata_tool_assignments(db, agent_id, tool_assignments)
+            assignments_by_agent_id = await get_active_agent_tool_assignments(db, [agent_id])
+            assignments = assignments_by_agent_id.get(agent_id)
+            if assignments is None:
+                raise AgentNotFoundError(f"Agent {agent_id} is inactive or missing from the assignment catalog")
+            cls._apply_tool_authority_snapshot(agent, assignments)
+            enabled_tool_assignments = sorted(agent._active_tool_assignment_names)
+
             if enabled_tool_assignments:
-                tenant_state = await tool_registry.get_tenant_state()
-                for tool_name in enabled_tool_assignments:
-                    tool = tool_registry.get_tool(tool_name)
-                    if not tool:
-                        tool = tenant_state.get_user_tool(tool_name)
-                    if tool:
-                        agent.register_tool(tool)
-                        logger.debug(f"Loaded tool '{tool_name}' for user agent '{agent.name}'")
-                    else:
-                        logger.warning(f"Tool '{tool_name}' not found in registry for user agent '{agent.name}'")
+                for tool in await cls._resolve_assignment_tools(agent, enabled_tool_assignments):
+                    agent.register_tool(tool)
+                    logger.debug(f"Loaded tool '{tool.name}' for user agent '{agent.name}'")
 
             await cls._load_tool_catalog_approval_defaults(db, agent, agent_id)
             await cls._load_tool_config_overrides(db, agent, agent_id)
@@ -252,24 +285,18 @@ class AgentFactory:
         if hasattr(agent, "_id"):
             agent._id = agent_id
 
-        # Initialize the agent to register capability tools and decorator-based tools
+        # Initialize the runtime container before authoritative assignment hydration.
         agent._ensure_initialized()
 
-        # Apply tenant-scoped tool configuration:
-        # 1. Remove code-registered user-callable tools the tenant has deactivated (is_active=false).
-        # 2. Preserve built-in capability tools requested by the agent config; capability flags are their gate.
-        # 3. Add tenant-specific tools (DB assignments, user-created tools).
-        effective_tools = [
-            tool
-            for tool in await tool_registry.get_effective_tools_for_agent(agent.name)
-            if not tool_registry.is_capability_tool(tool.name) or tool.name in agent._capability_tool_names
-        ]
-        allowed_tool_names = {t.name for t in effective_tools} | set(agent._capability_tool_names)
+        assignments_by_agent_id = await get_active_agent_tool_assignments(db, [agent_id])
+        assignments = assignments_by_agent_id.get(agent_id)
+        if assignments is None:
+            raise AgentNotFoundError(f"Agent {agent_id} is inactive or missing from the assignment catalog")
+        cls._apply_tool_authority_snapshot(agent, assignments)
 
-        for name in list(agent.tool_manager.tools.keys()):
-            if name not in allowed_tool_names:
-                agent.tool_manager.remove_tool(name)
-
+        # Resolve directly from the DB snapshot captured above. TenantToolState
+        # remains an optional catalog accelerator, never construction authority.
+        effective_tools = await cls._resolve_assignment_tools(agent, sorted(agent._active_tool_assignment_names))
         agent._register_tools(effective_tools)
 
         await cls._load_tool_catalog_approval_defaults(db, agent, agent_id)
@@ -280,6 +307,12 @@ class AgentFactory:
 
         logger.info(f"Created agent '{agent.name}' (ID: {agent_id}) from database")
         return agent
+
+    @staticmethod
+    def _apply_tool_authority_snapshot(agent: Agent, assignments: Any) -> None:
+        """Pin the assignment and agent-version snapshot used by cache validation and dispatch."""
+        agent._active_tool_assignment_names, agent._active_tool_policy_fingerprints = active_tool_authority(assignments)
+        agent._active_agent_updated_at = assignments.agent_updated_at
 
     @classmethod
     async def _load_tool_catalog_approval_defaults(cls, db: Any, agent: Agent, agent_id: str) -> None:
@@ -296,7 +329,7 @@ class AgentFactory:
                     text("""
                         SELECT t.name, t.configuration
                         FROM tools t
-                        JOIN agent_tools at ON at.tool_name = t.name
+                        JOIN agent_tools at ON at.tool_id = t.id
                         WHERE at.agent_id = :agent_id
                           AND at.is_active = true
                           AND t.is_active = true
@@ -305,14 +338,14 @@ class AgentFactory:
                     {"agent_id": agent_id, "tool_names": tool_names},
                 )
                 rows = result.fetchall()
-        except Exception as e:  # noqa: BLE001 — non-critical DB enrichment; assignment overrides load next.
-            logger.warning(f"Failed to load tool catalog approval defaults for agent {agent_id}: {e}")
-            return
+        except Exception as e:  # noqa: BLE001 — policy hydration must fail closed on infrastructure errors.
+            logger.error(f"Failed to load tool catalog approval defaults for agent {agent_id}: {e}")
+            raise RuntimeError(f"Could not hydrate tool catalog approval policy for agent '{agent_id}'") from e
 
         for row in rows:
             tool_name = str(row.name)
             try:
-                cfg = row.configuration or {}
+                cfg = {} if row.configuration is None else row.configuration
                 if not isinstance(cfg, dict):
                     raise ValueError("tool catalog configuration must be an object")
                 if "require_approval" not in cfg:
@@ -321,11 +354,7 @@ class AgentFactory:
                 if not isinstance(require_approval, bool):
                     raise ValueError("require_approval must be a boolean")
                 if require_approval:
-                    timeout = cfg.get("approval_timeout", 300)
-                    if timeout is None:
-                        timeout = 300
-                    if isinstance(timeout, bool) or not isinstance(timeout, int):
-                        raise ValueError("approval_timeout must be an integer")
+                    timeout = validate_approval_timeout_seconds(cfg.get("approval_timeout"))
                     agent.tool_manager.set_approval_override(
                         tool_name, ApprovalConfig(enabled=True, timeout_seconds=timeout)
                     )
@@ -344,9 +373,9 @@ class AgentFactory:
 
         try:
             tool_configs = await db.get_agent_tool_configs(agent_id)
-        except Exception as e:  # noqa: BLE001 — non-critical DB enrichment; don't block agent creation
-            logger.warning(f"Failed to load tool configs for agent {agent_id}: {e}")
-            return
+        except Exception as e:  # noqa: BLE001 — policy hydration must fail closed on infrastructure errors.
+            logger.error(f"Failed to load tool configs for agent {agent_id}: {e}")
+            raise RuntimeError(f"Could not hydrate assigned tool policy for agent '{agent_id}'") from e
 
         for tool_name, cfg in tool_configs.items():
             try:
@@ -357,11 +386,7 @@ class AgentFactory:
                     if not isinstance(require_approval, bool):
                         raise ValueError("require_approval must be a boolean")
                     if require_approval:
-                        timeout = cfg.get("approval_timeout", 300)
-                        if timeout is None:
-                            timeout = 300
-                        if isinstance(timeout, bool) or not isinstance(timeout, int):
-                            raise ValueError("approval_timeout must be an integer")
+                        timeout = validate_approval_timeout_seconds(cfg.get("approval_timeout"))
                         agent.tool_manager.set_approval_override(
                             tool_name, ApprovalConfig(enabled=True, timeout_seconds=timeout)
                         )
@@ -381,31 +406,11 @@ class AgentFactory:
                     f"Disabled tool '{tool_name}' for agent {agent_id} because its assignment config is invalid: {e}"
                 )
 
-    @classmethod
-    async def _enabled_metadata_tool_assignments(
-        cls,
-        db: Any,
-        agent_id: str,
-        tool_assignments: list[str],
-    ) -> list[str]:
-        if not tool_assignments:
-            return []
-
-        async with db.async_session_factory() as session:
-            result = await session.execute(
-                text(
-                    "SELECT tool_name, is_active FROM agent_tools "
-                    "WHERE agent_id = :agent_id AND tool_name = ANY(:tool_names)"
-                ),
-                {"agent_id": agent_id, "tool_names": tool_assignments},
-            )
-            assignment_states = {str(row[0]): bool(row[1]) for row in result.fetchall()}
-
-        return [tool_name for tool_name in tool_assignments if assignment_states.get(tool_name) is True]
-
     @staticmethod
     def _apply_metadata_approval_config(agent_data: Any, agent: Agent) -> None:
-        metadata = agent_data.metadata or {}
+        metadata = {} if agent_data.metadata is None else agent_data.metadata
+        if not isinstance(metadata, dict):
+            raise ValueError("agents.metadata must be an object or null")
         if "require_approval" not in metadata:
             return
         require_approval = metadata["require_approval"]
@@ -417,28 +422,14 @@ class AgentFactory:
 
         from framework.models.approval_models import ApprovalConfig
 
-        agent.approval_config = ApprovalConfig(enabled=True, timeout_seconds=300)
+        agent.approval_config = ApprovalConfig(enabled=True)
 
     @classmethod
     async def _load_agent_knowledge_bases(cls, db: Any, agent: Agent, agent_id: str) -> None:
         """Load knowledge base associations from the agent_knowledge_bases junction table."""
-        try:
-            async with db.async_session_factory() as session:
-                result = await session.execute(
-                    text(
-                        "SELECT knowledge_base_id::text FROM agent_knowledge_bases "
-                        "WHERE agent_id = :agent_id AND is_active = true"
-                    ),
-                    {"agent_id": agent_id},
-                )
-                kb_ids = [row[0] for row in result.fetchall()]
-
-            if kb_ids:
-                agent._registered_knowledge_bases = kb_ids
-                logger.debug(f"Loaded {len(kb_ids)} knowledge bases for agent '{agent.name}'")
-
-        except (ConnectionError, RuntimeError, OSError) as e:
-            logger.debug(f"Could not load KBs for agent {agent_id}: {e}")
+        kb_ids = await db.get_knowledge_bases(agent_id)
+        agent._registered_knowledge_bases = kb_ids
+        logger.debug(f"Loaded {len(kb_ids)} knowledge bases for agent '{agent.name}'")
 
     @classmethod
     async def _load_sub_agents(
@@ -461,13 +452,20 @@ class AgentFactory:
         children already attached to *this* parent.
         """
         try:
-            async with db.async_session_factory() as session:
-                result = await session.execute(
-                    text("SELECT child_id FROM agent_subagents WHERE parent_id = :parent_id AND is_active = true"),
-                    {"parent_id": parent_id},
-                )
-                child_ids = [str(row[0]) for row in result.fetchall()]
+            child_rows = (await get_active_sub_agent_relationships(db, [parent_id])).get(parent_id, ())
+            parent_agent._active_sub_agent_fingerprints = {
+                relationship.child_id: relationship.fingerprint for relationship in child_rows
+            }
 
+            if not child_rows:
+                return
+
+            available_child_rows = await cls._filter_available_sub_agents(
+                parent_agent,
+                [(relationship.child_id, relationship.child_name) for relationship in child_rows],
+            )
+            child_ids = [child_id for child_id, _child_name in available_child_rows]
+            parent_agent._active_available_sub_agent_ids = frozenset(child_ids)
             if not child_ids:
                 return
 
@@ -506,32 +504,14 @@ class AgentFactory:
                     )
                     for cid in to_load
                 ),
-                return_exceptions=True,
             )
-            for child_id, sub_agent in zip(to_load, results, strict=False):
-                if isinstance(sub_agent, Exception):
-                    logger.error(f"Failed to load sub-agent {child_id}: {sub_agent}")
-                    continue
+            for child_id, sub_agent in zip(to_load, results, strict=True):
                 loaded_by_child_id[child_id] = sub_agent
 
             for child_id in child_ids:
-                sub_agent = loaded_by_child_id.get(child_id)
-                if sub_agent is None:
-                    continue
+                sub_agent = loaded_by_child_id[child_id]
                 sub_agent = cls._parent_scoped_sub_agent(parent_agent, sub_agent)
                 if not parent_agent.tool_manager.has_tool_id(child_id):
-                    # ``has_tool_id`` only guards the id space; a distinct child
-                    # id can still collide on name, which ``register_sub_agent``
-                    # rejects with ValueError. Skip the colliding child with a
-                    # warning — consistent with how a failed per-child build is
-                    # skipped above — instead of letting one bad child abort the
-                    # entire parent build through the broad ``except`` below.
-                    if sub_agent.name in parent_agent.tool_manager.tools:
-                        logger.warning(
-                            f"Skipping sub-agent {child_id}: name '{sub_agent.name}' already "
-                            f"registered on '{parent_agent.name}'"
-                        )
-                        continue
                     parent_agent.register_sub_agent(sub_agent)
                 parent_agent._sub_agents_cache[child_id] = sub_agent
                 logger.debug(f"Registered sub-agent '{sub_agent.name}' as tool for '{parent_agent.name}'")
@@ -539,6 +519,40 @@ class AgentFactory:
         except Exception as e:
             logger.error(f"Could not load sub-agents for agent {parent_id}: {e}")
             raise
+
+    @classmethod
+    async def _filter_available_sub_agents(
+        cls,
+        parent_agent: Agent,
+        child_rows: list[tuple[str, str]],
+    ) -> list[tuple[str, str]]:
+        if not AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED:
+            return child_rows
+
+        from framework.integrations.availability import agent_available_for_integrations
+
+        tenant_id = get_current_tenant()
+        ensure_request_cache()
+        availability_checks = await asyncio.gather(
+            *(
+                agent_available_for_integrations(
+                    child_name,
+                    parent_agent_name=parent_agent.name,
+                    tenant_id=tenant_id,
+                )
+                for _child_id, child_name in child_rows
+            )
+        )
+        available_rows: list[tuple[str, str]] = []
+        for (child_id, child_name), is_available in zip(child_rows, availability_checks, strict=True):
+            if is_available:
+                available_rows.append((child_id, child_name))
+                continue
+            logger.info(
+                f"Skipping sub-agent '{child_name}' for '{parent_agent.name}' because a required integration "
+                "is not configured"
+            )
+        return available_rows
 
     @classmethod
     def _parent_scoped_sub_agent(cls, parent_agent: Agent, sub_agent: Agent) -> Agent:
@@ -563,6 +577,15 @@ class AgentFactory:
             parent_agent_id=parent_id,
         )
         scoped._db_agent_id = sub_agent._db_agent_id
+        scoped._tool_assignment_agent_id = parent_id
+        scoped._tool_assignment_policy_fingerprints = parent_agent._active_tool_policy_fingerprints
+        scoped._active_tool_assignment_names = sub_agent._active_tool_assignment_names
+        scoped._active_tool_policy_fingerprints = sub_agent._active_tool_policy_fingerprints
+        scoped._active_agent_updated_at = sub_agent._active_agent_updated_at
+        scoped._active_sub_agent_fingerprints = sub_agent._active_sub_agent_fingerprints
+        scoped._active_available_tool_names = sub_agent._active_available_tool_names
+        scoped._integration_dependent_tool_names = sub_agent._integration_dependent_tool_names
+        scoped._active_available_sub_agent_ids = sub_agent._active_available_sub_agent_ids
         scoped._id = sub_agent.id
         scoped._registered_knowledge_bases = list(sub_agent._registered_knowledge_bases)
         scoped._ensure_initialized()
@@ -614,6 +637,20 @@ class AgentFactory:
             True if registered, False otherwise
         """
         return agent_name in cls._implementations
+
+    @classmethod
+    def inherits_parent_tools(cls, agent_name: str) -> bool:
+        """Return whether the agent's implementation class inherits its parent's tools.
+
+        Agents flagged this way (e.g. ``DefaultSubAgent``) carry no tools of
+        their own — they expose the dispatching parent's plain-tool scope — so
+        they are unusable as a conversation root. Only code-based system agents
+        can set the flag; user-created sub-agents have no implementation class
+        and always return ``False``.
+        """
+        cls.ensure_implementations_registered()
+        impl_class = cls._implementations.get(agent_name)
+        return bool(getattr(impl_class, "_inherit_parent_tools", False))
 
     @classmethod
     def clear_registrations(cls) -> None:

@@ -4,8 +4,10 @@ import asyncio
 import random
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
+from framework.artifacts.markers import ARTIFACT_ID_PATTERN
+from framework.artifacts.specs import ARTIFACT_TYPE_MAX_LENGTH, ARTIFACT_TYPE_PATTERN
 from framework.logging.enhanced_logger import get_logger
 
 if TYPE_CHECKING:
@@ -27,12 +29,6 @@ LIVE_STREAM_CONTENT_TYPES = frozenset(
         ARTIFACT_RESULT_DELTA_CONTENT_TYPE,
     }
 )
-_LIVE_STREAM_LABELS = {
-    TOOL_PROGRESS_CONTENT_TYPE: "progress",
-    TOOL_RESULT_DELTA_CONTENT_TYPE: "result delta",
-    ARTIFACT_PROGRESS_CONTENT_TYPE: "artifact progress",
-    ARTIFACT_RESULT_DELTA_CONTENT_TYPE: "artifact result delta",
-}
 
 
 class ToolProgress(BaseModel):
@@ -58,26 +54,38 @@ class ToolResultDelta(BaseModel):
     type: Literal["tool_result_delta"] = TOOL_RESULT_DELTA_CONTENT_TYPE
 
 
-class ArtifactProgress(BaseModel):
-    """Structured progress payload for durable artifact generation."""
+class _ArtifactLivePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
 
-    model_config = ConfigDict(extra="allow")
+
+class ArtifactProgress(_ArtifactLivePayload):
+    """Structured progress payload for updating durable artifact state.
+
+    This does not present the artifact. A tool's ordinary terminal result
+    returns ``artifact_ids`` for the agent to consider presenting.
+    """
 
     type: Literal["artifact_progress"] = ARTIFACT_PROGRESS_CONTENT_TYPE
-    artifact_id: str
-    artifact_type: str
+    artifact_id: str = Field(pattern=ARTIFACT_ID_PATTERN.pattern)
+    artifact_type: str = Field(pattern=ARTIFACT_TYPE_PATTERN.pattern, max_length=ARTIFACT_TYPE_MAX_LENGTH)
     phase: str
     status: str | None = None
 
 
-class ArtifactResultDelta(BaseModel):
-    """Structured partial result emitted for a durable artifact."""
-
-    model_config = ConfigDict(extra="allow")
+class ArtifactResultDelta(_ArtifactLivePayload):
+    """Structured partial result used to keep a durable artifact cache current."""
 
     type: Literal["artifact_result_delta"] = ARTIFACT_RESULT_DELTA_CONTENT_TYPE
-    artifact_id: str
-    artifact_type: str
+    artifact_id: str = Field(pattern=ARTIFACT_ID_PATTERN.pattern)
+    artifact_type: str = Field(pattern=ARTIFACT_TYPE_PATTERN.pattern, max_length=ARTIFACT_TYPE_MAX_LENGTH)
+    conversation_id: str = Field(min_length=1)
+    content: dict[str, Any]
+    state: dict[str, Any] | None = None
+    preview: dict[str, Any] | None = None
+    created_by_part_id: str | None = None
+    updated_by_part_id: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
 
 
 def _payload_type(payload: Any) -> str | None:
@@ -91,21 +99,43 @@ def get_live_stream_content_type(payload: Any) -> str | None:
     return payload_type if payload_type in LIVE_STREAM_CONTENT_TYPES else None
 
 
+def validate_live_stream_content_type(payload: Any) -> str | None:
+    """Validate a newly emitted live payload and return its content type."""
+    payload_type = get_live_stream_content_type(payload)
+    if payload_type == ARTIFACT_PROGRESS_CONTENT_TYPE:
+        ArtifactProgress.model_validate(payload)
+    elif payload_type == ARTIFACT_RESULT_DELTA_CONTENT_TYPE:
+        ArtifactResultDelta.model_validate(payload)
+    return payload_type
+
+
 def is_live_stream_content_type(content_type: Any) -> bool:
     """Return True when ``content_type`` is one of the live stream channels."""
     return isinstance(content_type, str) and content_type in LIVE_STREAM_CONTENT_TYPES
 
 
-async def _persist_live_stream_delta(
+async def persist_live_stream_delta(
     output_data: dict[str, Any],
     *,
     content_type: str,
     call_id: str | None,
     conversation_id: str | None,
     tool_name: str | None = None,
-    label: str,
 ) -> bool:
-    """Persist the latest live payload for a running tool request row."""
+    """Persist a supported live stream delta for replay from the execution timeline."""
+    label = (
+        "progress"
+        if content_type == TOOL_PROGRESS_CONTENT_TYPE
+        else "result delta"
+        if content_type == TOOL_RESULT_DELTA_CONTENT_TYPE
+        else "artifact progress"
+        if content_type == ARTIFACT_PROGRESS_CONTENT_TYPE
+        else "artifact result delta"
+        if content_type == ARTIFACT_RESULT_DELTA_CONTENT_TYPE
+        else None
+    )
+    if label is None:
+        return False
     if not call_id or not conversation_id:
         return False
 
@@ -127,45 +157,6 @@ async def _persist_live_stream_delta(
             },
         )
         return False
-
-
-async def persist_live_stream_delta(
-    output_data: dict[str, Any],
-    *,
-    content_type: str,
-    call_id: str | None,
-    conversation_id: str | None,
-    tool_name: str | None = None,
-) -> bool:
-    """Persist a supported live stream delta for replay from the execution timeline."""
-    label = _LIVE_STREAM_LABELS.get(content_type)
-    if label is None:
-        return False
-    return await _persist_live_stream_delta(
-        output_data,
-        content_type=content_type,
-        call_id=call_id,
-        conversation_id=conversation_id,
-        tool_name=tool_name,
-        label=label,
-    )
-
-
-async def report_tool_result_delta(
-    output_data: dict[str, Any],
-    *,
-    call_id: str | None,
-    conversation_id: str | None,
-    tool_name: str | None = None,
-) -> bool:
-    """Persist the latest live result delta for a running tool request row."""
-    return await persist_live_stream_delta(
-        output_data,
-        content_type=TOOL_RESULT_DELTA_CONTENT_TYPE,
-        call_id=call_id,
-        conversation_id=conversation_id,
-        tool_name=tool_name,
-    )
 
 
 class DeclarativeProgressEmitter:

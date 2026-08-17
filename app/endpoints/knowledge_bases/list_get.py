@@ -1,4 +1,3 @@
-import asyncio
 from typing import Any
 
 from fastapi import Depends, Path, Query  # type: ignore
@@ -7,6 +6,7 @@ from sqlalchemy import text
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.file_metadata import (
     derive_document_file_type,
+    derive_document_viewer_media_type,
     first_document_metadata_int,
     get_document_filename,
     resolve_document_size_bytes,
@@ -16,8 +16,16 @@ from app.endpoints.knowledge_bases.helpers import (
     get_authorized_kb_from_database,
     knowledge_base_access_predicate,
 )
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentResponse
+from app.endpoints.principal_guards import require_tenant_admin_principal
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database.connection import get_database
+from framework.knowledge.document_source import (
+    build_knowledge_base_viewer_locator,
+    document_viewer_is_addressable,
+    resolve_document_source_type,
+)
+from framework.utils.file_utils import get_file_metadata
 
 LEGACY_ESTIMATED_CHARS_PER_CHUNK = 500
 
@@ -47,16 +55,27 @@ def _estimate_document_characters(doc: dict, *, size_bytes: int) -> int:
 
 @router.get("")
 async def list_knowledge_bases(
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    include_unavailable: bool = Query(False, description="Include globally unavailable knowledge bases"),
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
     search: str | None = Query(None, max_length=255),
 ):
+    if include_unavailable:
+        await require_tenant_admin_principal(
+            current_user,
+            detail="Tenant admin permission required to list unavailable knowledge bases.",
+        )
     db = await get_database()
     async with db.async_session_factory() as session:
         where_clause = "WHERE k.is_active = true"
+        if not include_unavailable:
+            where_clause += " AND k.available = true"
         params: dict[str, object] = {"limit": limit, "offset": offset}
-        access_clause, access_params = await knowledge_base_access_predicate(current_user)
+        if include_unavailable:
+            access_clause, access_params = "", {}
+        else:
+            access_clause, access_params = await knowledge_base_access_predicate(current_user)
         where_clause += access_clause
         params.update(access_params)
         if search:
@@ -68,6 +87,9 @@ async def list_knowledge_bases(
             where_clause += " AND (k.name ILIKE :search OR k.description ILIKE :search)"
             params["search"] = f"%{escaped_search}%"
         result = await session.execute(
+            # ``where_clause`` is assembled only from fixed SQL fragments above;
+            # user search text is bound through ``:search``.
+            # codeql[py/sql-injection]
             text(
                 f"""
                 SELECT
@@ -80,6 +102,7 @@ async def list_knowledge_bases(
                     k.created_at,
                     k.updated_at,
                     k.enrichment_completed_at,
+                    k.available,
                     COUNT(d.id) AS chunk_count,
                     COUNT(DISTINCT d.document_id) AS document_count
                 FROM knowledge_bases k
@@ -87,7 +110,8 @@ async def list_knowledge_bases(
                 {where_clause}
                 GROUP BY
                     k.id, k.name, k.description, k.config, k.is_public,
-                    k.created_by_user_id, k.created_at, k.updated_at, k.enrichment_completed_at
+                    k.created_by_user_id, k.created_at, k.updated_at,
+                    k.enrichment_completed_at, k.available
                 ORDER BY k.created_at DESC
                 LIMIT :limit OFFSET :offset
                 """
@@ -113,9 +137,12 @@ def _serialize_catalog_row(row: Any) -> dict:
     source_type = config.get("source_type")
     chunk_count = int(row["chunk_count"] or 0)
     document_count = int(row["document_count"] or 0)
-    website_cfg = (config.get("source_config") or {}).get("website") or {}
+    source_config = config.get("source_config") or {}
+    website_cfg = source_config.get("website") or {}
     processing_status = website_cfg.get("processing_status") if source_type == "website" else "completed"
     processing_error = website_cfg.get("processing_error")
+    searchable_index_fingerprint = website_cfg.get("searchable_index_fingerprint")
+    searchable_index_version = website_cfg.get("searchable_index_version")
     return {
         "id": row["id"],
         "name": row["name"],
@@ -146,6 +173,11 @@ def _serialize_catalog_row(row: Any) -> dict:
         "source_config": config.get("source_config"),
         "processing_status": processing_status,
         "processing_error": processing_error,
+        "requires_refresh": bool(website_cfg.get("needs_refresh")) if source_type == "website" else False,
+        "refresh_required_settings": list(website_cfg.get("refresh_required_settings") or []),
+        "requires_reindex": bool(source_config.get("needs_reindex")),
+        "searchable_index_fingerprint": searchable_index_fingerprint,
+        "searchable_index_version": searchable_index_version,
         "file_count": document_count,
         "document_count": document_count,
         "chunk_count": chunk_count,
@@ -156,6 +188,7 @@ def _serialize_catalog_row(row: Any) -> dict:
         ),
         "is_public": row["is_public"],
         "created_by_user_id": row["created_by_user_id"],
+        "available": bool(row["available"]),
         "capabilities": {
             "search_types": ["semantic", "keyword", "hybrid"],
             "features": {
@@ -172,7 +205,7 @@ def _serialize_catalog_row(row: Any) -> dict:
 
 
 @router.get("/{id}")
-async def get_knowledge_base(id: str = Path(...), current_user: Auth0User = Depends(get_current_user)):
+async def get_knowledge_base(id: str = Path(...), current_user: AuthenticatedPrincipal = Depends(get_current_user)):
     kb = await get_authorized_kb_from_database(id, current_user)
     await ensure_kb_connected(kb)
     kb_info = kb.to_dict()
@@ -189,8 +222,15 @@ async def get_knowledge_base(id: str = Path(...), current_user: Auth0User = Depe
                 size_bytes = resolve_document_size_bytes(doc)
                 filepath = doc.get("source_file") or doc.get("document_id") or filename
                 document_id = doc.get("document_id") or filepath
+                document_metadata = {**doc, "source_file": filepath, "document_id": document_id}
+                viewer_locator = (
+                    build_knowledge_base_viewer_locator(str(kb.id), str(document_id))
+                    if document_viewer_is_addressable(document_metadata, default_source_type=kb.source_type)
+                    else None
+                )
                 file_data = {
                     "filename": filename,
+                    "display_name": filename,
                     "filepath": filepath,
                     "document_id": document_id,
                     "s3_key": doc.get("s3_key"),
@@ -199,13 +239,21 @@ async def get_knowledge_base(id: str = Path(...), current_user: Auth0User = Depe
                     "size_bytes": size_bytes,
                     "file_type": derive_document_file_type(
                         filename,
-                        doc,
+                        document_metadata,
+                        default_source_type=kb.source_type,
+                    ),
+                    "media_type": derive_document_viewer_media_type(
+                        filename,
+                        document_metadata,
                         default_source_type=kb.source_type,
                     ),
                 }
-                source_type = doc.get("source_type") or kb.source_type
+                if viewer_locator is not None:
+                    file_data["viewer_locator"] = viewer_locator
+                source_type = resolve_document_source_type(document_metadata, default_source_type=kb.source_type)
                 if source_type:
                     file_data["source_type"] = source_type
+                KnowledgeBaseDocumentResponse.model_validate(file_data)
                 files_data.append(file_data)
                 total_characters += _estimate_document_characters(
                     doc,
@@ -214,19 +262,41 @@ async def get_knowledge_base(id: str = Path(...), current_user: Auth0User = Depe
         except (RuntimeError, OSError) as e:
             logger.error(f"Error getting files from PGVector for KB '{id}': {e}", exc_info=True)
     else:
-        from framework.utils.file_utils import get_file_metadata
-
-        file_results = await asyncio.gather(
-            *(get_file_metadata(fp) for fp in kb.source_paths),
-            return_exceptions=True,
-        )
-        for file_path, file_result in zip(kb.source_paths, file_results, strict=True):
-            if isinstance(file_result, Exception):
-                logger.warning(f"Could not get file info for '{file_path}': {file_result}")
-            else:
-                files_data.append(file_result)
-                size_bytes = file_result.get("size_bytes", 0)
-                total_characters += size_bytes
+        for file_path in kb.source_paths:
+            try:
+                file_result = get_file_metadata(file_path)
+            except OSError as e:
+                logger.warning(f"Could not get file info for '{file_path}': {e}")
+                continue
+            size_bytes = file_result.get("size_bytes", 0)
+            source_file = str(file_result.get("filepath") or file_path)
+            document_id = str(file_result.get("document_id") or source_file)
+            document_metadata = {**file_result, "source_file": source_file, "document_id": document_id}
+            filename = get_document_filename(document_metadata)
+            file_result = {
+                **file_result,
+                "filename": filename,
+                "display_name": filename,
+                "document_id": document_id,
+                "file_type": derive_document_file_type(
+                    filename,
+                    document_metadata,
+                    default_source_type=kb.source_type,
+                ),
+                "media_type": derive_document_viewer_media_type(
+                    filename,
+                    document_metadata,
+                    default_source_type=kb.source_type,
+                ),
+            }
+            if document_viewer_is_addressable(document_metadata, default_source_type=kb.source_type):
+                file_result["viewer_locator"] = build_knowledge_base_viewer_locator(str(kb.id), document_id)
+            source_type = resolve_document_source_type(document_metadata, default_source_type=kb.source_type)
+            if source_type:
+                file_result["source_type"] = source_type
+            KnowledgeBaseDocumentResponse.model_validate(file_result)
+            files_data.append(file_result)
+            total_characters += size_bytes
 
     total_chunks = kb_stats["total_chunks"]
     db = await get_database()

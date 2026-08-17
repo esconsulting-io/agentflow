@@ -40,14 +40,12 @@ class TestAgentInitialization:
         agent = Agent(
             name="FullTestAgent",
             description="A fully configured test agent",
-            enable_planning=True,
             enable_reflection=True,
         )
 
         assert agent.name == "FullTestAgent"
         assert agent.description == "A fully configured test agent"
         # Fix: Access capabilities through config
-        assert agent.config.enable_planning is True
         assert agent.config.enable_reflection is True
 
     def test_agent_initialization_with_llm_service(self, isolated_service_registry):  # noqa: ARG002
@@ -59,6 +57,23 @@ class TestAgentInitialization:
 
         # Verify agent uses the registered service
         assert agent.llm_service is mock_llm
+
+    def test_service_factory_creates_real_agent(self):
+        """The shared factory should instantiate the current Agent base class."""
+        agent = TestServiceFactory.create_test_agent(
+            name="FactoryAgent",
+            description="Factory-created agent",
+            enable_reflection=True,
+            llm_config={"model": "openai/gpt-5.4-mini", "temperature": 0.2},
+        )
+
+        assert isinstance(agent, Agent)
+        assert agent.name == "FactoryAgent"
+        assert agent.description == "Factory-created agent"
+        assert agent.config.enable_reflection is True
+        assert agent.config.llm_config["model"] == "openai/gpt-5.4-mini"
+        assert agent.config.llm_config["temperature"] == 0.2
+        assert agent.llm_service is ServiceRegistry.get("llm_service")
 
     def test_agent_preserves_name_from_override_config(self, full_test_environment):  # noqa: ARG002
         """Explicit AgentConfig name must not be replaced by class-name fallback."""
@@ -128,7 +143,7 @@ class TestAgentToolManagement:
         # Test tool listing
         tools = agent.list_tools()
         assert len(tools) > 0
-        assert "listable_tool" in tools
+        assert tool_instance.name in tools
 
 
 class TestAgentSubAgentManagement:
@@ -169,18 +184,18 @@ class TestAgentSubAgentManagement:
 class TestAgentCapabilities:
     """Test agent capability management."""
 
-    def test_multiple_capabilities(self, full_test_environment):  # noqa: ARG002
-        """Test enabling multiple capabilities."""
+    def test_reflection_capability(self, full_test_environment):  # noqa: ARG002
+        """Reflection stays flag-gated and internal instead of becoming an LLM tool."""
         agent = Agent(
             name="TestAgent",
-            enable_planning=True,
             enable_reflection=True,
         )
+        agent._ensure_initialized()
 
-        # Verify all capabilities are enabled
         capabilities = agent.get_capabilities()
-        assert capabilities["planning"] is True
         assert capabilities["reflection"] is True
+        assert agent.tool_manager.get_tool("reflection") is None
+        assert all(tool["function"]["name"] != "reflection" for tool in agent.tool_definitions)
 
 
 class TestAgentErrorHandling:
@@ -274,65 +289,3 @@ class TestAgentConfiguration:
     def test_non_object_llm_config_is_rejected(self, full_test_environment):  # noqa: ARG002
         with pytest.raises(ValueError, match="llm_config must be an object"):
             Agent(name="TestAgent", llm_config="")
-
-    def test_system_prompt_configuration(self, full_test_environment):  # noqa: ARG002
-        """Test system prompt configuration."""
-        custom_prompt = "You are a helpful test assistant."
-        agent = Agent(name="TestAgent", system_prompt=custom_prompt)
-
-        assert agent.config.system_prompt == custom_prompt
-
-
-class TestToolRegistrationPropagatesErrors:
-    """Pin the W3.1b contract: tool registration failures raise, they don't warn-and-continue."""
-
-    def test_register_capability_tools_raises_when_registry_rejects(
-        self,
-        full_test_environment,  # noqa: ARG002
-        monkeypatch,
-    ):
-        """``_register_capability_tools`` must propagate registry errors."""
-        from framework.registry import tool_registry
-
-        def _boom() -> dict:
-            raise RuntimeError("registry down")
-
-        monkeypatch.setattr(tool_registry, "get_capability_tools", _boom)
-
-        agent = Agent(name="CapRaiseAgent", enable_planning=True)
-        with pytest.raises(RuntimeError, match="registry down"):
-            agent._register_capability_tools()
-
-    def test_register_agent_specific_tools_raises_when_registry_rejects(
-        self,
-        full_test_environment,  # noqa: ARG002
-        monkeypatch,
-    ):
-        """``_register_agent_specific_tools`` must propagate registry errors."""
-        from framework.registry import tool_registry
-
-        def _boom(_name: str) -> list:
-            raise RuntimeError("registry down")
-
-        monkeypatch.setattr(tool_registry, "get_code_tools_for_agent", _boom)
-
-        agent = Agent(name="SpecificRaiseAgent")
-        with pytest.raises(RuntimeError, match="registry down"):
-            agent._register_agent_specific_tools()
-
-    def test_reload_tools_from_registry_raises_instead_of_returning_zero(
-        self,
-        full_test_environment,  # noqa: ARG002
-        monkeypatch,
-    ):
-        """``reload_tools_from_registry`` must raise, not return 0, on registry failure."""
-        from framework.registry import tool_registry
-
-        def _boom(_name: str) -> list:
-            raise RuntimeError("registry down")
-
-        monkeypatch.setattr(tool_registry, "get_code_tools_for_agent", _boom)
-
-        agent = Agent(name="ReloadRaiseAgent")
-        with pytest.raises(RuntimeError, match="registry down"):
-            agent.reload_tools_from_registry()

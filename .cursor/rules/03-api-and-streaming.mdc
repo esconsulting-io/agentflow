@@ -24,9 +24,6 @@ app/endpoints/
   attachments.py         # File attachment handling
   approval.py            # Tool approval workflows
   s3_management.py       # S3 storage operations
-  email_ai_drafting.py   # AI drafting endpoints under /emails (draft-reply, draft-email)
-  emails.py              # Email endpoints (send/draft/query + GraphQL helpers)
-  meetings.py            # Meeting endpoints
   tasks.py               # Task endpoints
   questions.py           # Question endpoints
   settings.py            # Settings endpoints
@@ -71,7 +68,7 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
 - **Prompts**: `/api/v1/agent/{agent_id}/prompts/*`, `/api/v1/prompt-blocks/*`
 - **Capabilities**: `/api/v1/agent/{agent_id}/capability/*`
 - **Manifest**: `/api/v1/agents/{name}/manifest`
-- **Service routes**: `/api/v1/{admin/budget,admin/usage,approvals,attachments,activity,batches,brand-profile,cancel,conversations,documents,emails,files,knowledge-bases,llm,meetings,memory,questions,s3,settings,skills,tasks,tenant,artifacts,artifact-types}/*`
+- **Service routes**: `/api/v1/{admin/budget,admin/usage,approvals,attachments,activity,batches,brand-profile,cancel,conversations,documents,files,knowledge-bases,llm,memory,questions,s3,settings,skills,tasks,tenant,artifacts,artifact-types}/*`
 
 **Machine/third-party (fixed paths, NOT under `/api/v1`):**
 - `/internal/evals/*`, `/internal/llm/*`, `/internal/scheduled-tasks/*` — server-to-server contracts
@@ -139,20 +136,25 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
   even on early middleware/handler failures.
 - KB search request models use strict validation: unknown fields are rejected, `filters_sql` is rejected in favor
   of `metadata_filters`, and `alpha` / `vector_weight` / `keyword_weight` must describe the same hybrid weights.
-- Website knowledge bases whose source config has `needs_refresh` are rejected with HTTP `409` before REST search,
-  agent-scoped KB search, or chat-time retrieval runs.
+- Retrieval is source-neutral: an active, available knowledge base remains searchable from its last published index
+  while website-source refresh state is queued, running, or failed. Initial source ingestion stays inactive until it
+  publishes searchable chunks, so catalog and search paths never need a website-specific availability gate.
 
 ## Tenant Brand APIs
 - `/api/v1/brand-profile` exposes the singleton structured brand profile (`company_name`, `overview`,
   `colors`, `color_blends`, `color_usage_rules`, `typography`, `hierarchy`, `social_links`, `company_links`,
-  `hero_image_url`, and `design_tokens`); `GET` requires a user and `PUT` requires tenant-admin scope.
+  `hero_image_url`, and `design_tokens`); `GET` requires a user and `PUT` requires
+  `agentflow:branding:write` or tenant-admin authority.
 - `/api/v1/brand-profile/regenerate` synchronously re-scrapes `tenant_config.website_url`, runs SSRF-safe extraction,
-  and overwrites the profile; it returns `409` when no website URL is set, `400` for unsafe URLs, and `502` for
-  upstream fetch/parser failures.
-- `/api/v1/brand-profile/reset` clears the editable profile fields without touching tenant brand asset URLs.
+  and overwrites the profile; it requires `agentflow:branding:write` or tenant-admin authority and returns `409`
+  when no website URL is set, `400` for unsafe URLs, and `502` for upstream fetch/parser failures.
+- `/api/v1/brand-profile/reset` requires `agentflow:branding:write` or tenant-admin authority and clears the
+  editable profile fields without touching tenant brand asset URLs.
 - `/api/v1/tenant/brand-assets` reads or partially updates `website_url`, `favicon_url`, `logo_url`, and `icon_url`;
-  writes require tenant-admin scope, normalize bare hostnames to HTTPS, validate URLs with the shared SSRF guard, and
-  can trigger brand-skill re-rendering / website autofill.
+  writes require `agentflow:branding:write` or tenant-admin authority, normalize bare hostnames to HTTPS, validate
+  URLs with the shared SSRF guard, and can trigger brand-skill re-rendering / website autofill.
+- `/api/v1/tenant/agents/{id}/display-name` writes require `agentflow:agent-identity:write` or tenant-admin
+  authority. Display-name reads retain their authenticated-user behavior.
 - The managed `brand` skill is edited through the brand profile and brand-assets APIs; direct skill CRUD for
   `brand` returns `409`.
 
@@ -192,6 +194,7 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
   via `migration_models.active_parts_filter()`; cost/usage telemetry rows are unaffected. The
   endpoint returns `404` / `400` / `409` on missing or already-superseded targets; concurrent
   regenerate races on the same conversation serialize at the row lock and the loser receives `409`.
+  Assistant rows following a visible user row expose its exact part id as `request_user_part_id`.
 
 ## Memory Recall & Per-Turn Enrichment
 - `MemoryPolicy` (`app/endpoints/shared.py`) is the per-request policy that controls automatic memory and
@@ -200,7 +203,7 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
   `archival_limit: int` (default `10`, range 1–50), `conversation_limit: int` (default `1`, range 1–5),
   `conversation_max_chars: int` (default `3000`, range 500–12000), and `include_user_core` /
   `include_agent_core` (both default `True`). The legacy `archival_mode` enum and `archival_min_score` field
-  were retired; tool availability for `recall_memory` is governed solely by `@tool(agent=[])` on the function,
+  were retired; tool availability for `recall_memory` is governed solely by active `agent_tools` assignments,
   not by the policy.
 - `recall_archival_for_memory_policy(...)` and `recall_conversations_for_memory_policy(...)` are best-effort
   helpers that the chat endpoint runs in parallel through `asyncio.gather`: both fall through to `None` when
@@ -219,8 +222,8 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
   semantics and stopword-only-query guards are identical across recall paths. Archival match unit is the
   whole `memory_blocks` row (one per `(owner_user_id, subject_type, subject_id, block_type)`), not per-line
   snippets.
-- `recall_memory` / `search_past_conversations` / `read_conversation` are registered cross-agent
-  (`@tool(agent=[])`) and rely on per-`(agent, user)` filtering at the service layer.
+- `recall_memory` / `search_past_conversations` / `read_conversation` rely on per-`(agent, user)` filtering at the
+  service layer. Their bundled assignments are declared by the consuming agents in `agents/tool_defaults.py`.
   `search_past_conversations` returns a single plain string (no `{"context": ...}` wrapper) and rejects
   empty/whitespace queries with `ToolError`. `read_conversation` is the paginated drill-in companion: it
   validates both `conversation.user_id == get_user_id()` and `conversation.agent_id == get_agent_id()` and
@@ -244,12 +247,13 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
   bubbling as `500`.
 
 ## Request Caps
-- `app/endpoints/shared.py` exposes two list-size guards on `BaseAgentRequest`-shaped models:
-  `REQUEST_ID_LIST_MAX_ITEMS = 50` (the default for `attachment_ids`, `knowledge_bases`, `skills`,
-  `artifacts`, etc.) and `SELECTED_TOOLS_MAX_ITEMS = 1000` (just for `selected_tools`, sized for
-  MainAgent's full tool + sub-agent surface plus headroom).
-- The journey webhook normalizer in `framework/utils/tool_selection.py` enforces the same
-  `SELECTED_TOOLS_MAX_ITEMS` cap so the webhook path can't bypass it.
+- `app/endpoints/shared.py` uses `REQUEST_ID_LIST_MAX_ITEMS = 50` for `attachment_ids`, `knowledge_bases`, `skills`,
+  `artifacts`, and other bounded resource lists.
+- `framework/agent_request_options.py` owns the shared `selected_tools` validator and its
+  `AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS = 1000` cap. Both chat requests and workflow Agent Request options preserve
+  the same three states: omitted or `null` uses the full assigned catalog, `[]` disables tools for that run, and a
+  non-empty list requests an assigned subset. Selecting `planning` also includes its assigned `update_plan` lifecycle
+  companion; this is the only framework-added tool in an explicit selection.
 
 ## LLM Budget & Usage Admin APIs
 - `/api/v1/admin/budget` returns and updates the tenant monthly LLM budget override; `null` means inherit `LLM_BUDGET_PER_TENANT`.
@@ -272,11 +276,11 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
   and delete via `invalidate_tenant_cache`.
 - `/api/v1/llm/config/model-options` and `/api/v1/llm/config/test-key` cover BYO LLM model discovery and key
   validation; external API key entries do not appear in BYO model option responses.
-- Tenant-admin scope errors across `/api/v1/llm/*`, `/api/v1/admin/*`, `/api/v1/brand-profile`,
-  `/api/v1/tenant/brand-assets`, `/api/v1/agents/{id}/skills`, and `/api/v1/agents/{id}/artifact-types` use the
-  consistent detail string `"Tenant admin permission required"` (the gate is a Syncly users-table
-  `permissionType` lookup, not a JWT scope). The lookup endpoint is
-  `GRAPHQL_DEFAULT_URL`; `SYNCLY_CORE_GRAPHQL_URL` is no longer read.
+- Tenant-admin scope errors across `/api/v1/llm/*`, `/api/v1/admin/*`,
+  `/api/v1/agents/{id}/skills`, and `/api/v1/agents/{id}/artifact-types` use the
+  consistent detail string `"Tenant admin permission required"`. User and machine
+  principals must carry the signed `agentflow:admin` permission; the gate performs
+  no request-time integrator control-plane lookup.
 
 ## Cancellation
 - Cooperative cancellation with `call_id` propagation

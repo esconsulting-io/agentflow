@@ -14,10 +14,10 @@ the original response to the retrying client — we just prevent the
 second LLM call from firing while the first is still processing.
 
 The lock is keyed on ``(tenant_id, conversation_id, message_id)`` so
-every scope is correctly isolated. It uses Redis ``SET NX EX`` for
-atomic cluster-wide acquisition with a TTL. When Redis is unavailable,
-falls back to a per-process in-memory lock — correct for a single
-worker, best-effort for multi-worker deployments without Redis.
+every scope is correctly isolated. It uses Redis ``SET NX PX`` for
+atomic cluster-wide acquisition with a TTL. Local locking is used only
+when Redis is not configured. A configured Redis failure is surfaced
+instead of risking duplicate execution across workers.
 
 The TTL is deliberately short (30 s): long enough that most client
 retries land inside the window and get properly deduped, short enough
@@ -47,24 +47,38 @@ Usage
 
 from __future__ import annotations
 
+import asyncio
 from collections import OrderedDict
 from contextvars import ContextVar
 from dataclasses import dataclass
+import math
 import time
 from typing import Any
 import uuid
 
+from config import settings as config_settings
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
 _REQUEST_LOCK_TTL_SEC = 30  # Default lock lifetime
+_REQUEST_LOCK_REDIS_TIMEOUT_SECONDS = 1.0
 _FALLBACK_MAX_ENTRIES = 10_000
+REQUEST_LOCK_RETRY_AFTER_SECONDS = 1
+REQUEST_LOCK_UNAVAILABLE_MESSAGE = "Request coordination is temporarily unavailable. Retry shortly."
 
-# In-process fallback when Redis is unavailable. Values are
+# In-process lock used only when Redis is not configured. Values are
 # ``(expires_at_monotonic, owner_token)``.
 _local_locks: OrderedDict[str, tuple[float, str]] = OrderedDict()
 _current_lock_tokens: ContextVar[dict[str, str] | None] = ContextVar("request_dedup_lock_tokens", default=None)
+
+
+class RequestLockUnavailable(RuntimeError):
+    """Raised when a configured request-lock backend cannot confirm ownership."""
+
+    def __init__(self, *, retry_after_seconds: int = REQUEST_LOCK_RETRY_AFTER_SECONDS) -> None:
+        self.retry_after_seconds = retry_after_seconds
+        super().__init__(REQUEST_LOCK_UNAVAILABLE_MESSAGE)
 
 
 def _build_key(tenant_id: str | None, conversation_id: str, message_id: str) -> str:
@@ -112,7 +126,7 @@ def get_request_lock_owner_token(
     return _current_lock_token(_build_key(tenant_id, conversation_id, message_id))
 
 
-def _local_acquire(key: str, ttl_sec: float, owner_token: str | None = None) -> bool:
+def _local_acquire(key: str, ttl_sec: float) -> bool:
     """Acquire a lock in the per-process fallback map.
 
     Returns True when the lock is newly acquired, False when another
@@ -144,7 +158,7 @@ def _local_acquire(key: str, ttl_sec: float, owner_token: str | None = None) -> 
     while len(_local_locks) >= _FALLBACK_MAX_ENTRIES:
         _local_locks.popitem(last=False)
 
-    token = owner_token or _new_owner_token()
+    token = _new_owner_token()
     _local_locks[key] = (now + ttl_sec, token)
     _remember_lock_token(key, token)
     return True
@@ -160,25 +174,14 @@ def _local_release(key: str, owner_token: str | None = None) -> None:
     _forget_lock_token(key, token)
 
 
-def _local_mirror(key: str, ttl_sec: float, owner_token: str | None = None) -> None:
-    """Unconditionally write an entry to the local fallback map.
-
-    Used by ``try_acquire_request_lock`` to mirror a successful Redis
-    acquire so a subsequent retry during a mid-request Redis outage
-    still sees the in-flight state locally. Unlike ``_local_acquire``,
-    this never rejects on existing state — Redis is authoritative for
-    cluster-wide acquisition, so the local mirror must always match.
-    """
-    now = time.monotonic()
-    # Pop first so the re-insert lands at the tail, preserving the
-    # "entries ordered by expiry" invariant the cleanup scan depends on.
-    _local_locks.pop(key, None)
-    # Bounded growth: drop oldest entry if we're at the cap.
-    while len(_local_locks) >= _FALLBACK_MAX_ENTRIES:
-        _local_locks.popitem(last=False)
-    token = owner_token or _new_owner_token()
-    _local_locks[key] = (now + ttl_sec, token)
-    _remember_lock_token(key, token)
+async def _compare_and_delete_redis_lock(redis_client: Any, key: str, owner_token: str) -> None:
+    async with asyncio.timeout(_REQUEST_LOCK_REDIS_TIMEOUT_SECONDS):
+        await redis_client.eval(
+            "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+            1,
+            key,
+            owner_token,
+        )
 
 
 async def try_acquire_request_lock(
@@ -194,13 +197,12 @@ async def try_acquire_request_lock(
     False when a duplicate request is already in flight and the caller
     should reject with HTTP 409.
 
-    Redis ``SET NX EX`` is used when available for atomic cluster-wide
-    acquisition. Falls back to a per-process lock dict when Redis is
-    unavailable — correct for a single worker, best-effort for
-    multi-worker deployments without Redis.
+    Redis ``SET NX PX`` is used when configured for atomic cluster-wide
+    acquisition. A configured Redis error raises
+    :class:`RequestLockUnavailable` because the command may have reached
+    Redis even when its response did not reach this process.
 
-    Any Redis error falls through to local acquisition so cache
-    infrastructure failures don't block valid requests.
+    A per-process lock is used only when Redis is not configured.
     """
     if not conversation_id or not message_id:
         # Missing IDs can't be deduped — let the caller proceed and
@@ -208,7 +210,14 @@ async def try_acquire_request_lock(
         return True
 
     key = _build_key(tenant_id, conversation_id, message_id)
-    redis_client = await _get_redis()
+    try:
+        redis_client = await _get_redis()
+    except Exception as exc:
+        if config_settings.REDIS_URL:
+            raise RequestLockUnavailable from exc
+        redis_client = None
+    if redis_client is None and config_settings.REDIS_URL:
+        raise RequestLockUnavailable
     if redis_client is not None:
         # Use ``PX`` (millisecond expiry) so sub-second TTLs — which
         # real callers won't pass but tests do, and ``ttl_sec`` is
@@ -222,25 +231,28 @@ async def try_acquire_request_lock(
             # SET key value NX PX ttl — atomic "set if not exists with TTL".
             # The value is this request's owner token so release can do a
             # compare-and-delete and only ever drop its OWN lock.
-            acquired = await redis_client.set(key, owner_token, px=ttl_ms, nx=True)
+            async with asyncio.timeout(_REQUEST_LOCK_REDIS_TIMEOUT_SECONDS):
+                acquired = await redis_client.set(key, owner_token, px=ttl_ms, nx=True)
             if acquired:
-                # Mirror the Redis acquire into the local map so a
-                # subsequent retry that lands during a mid-request Redis
-                # outage still sees the in-flight state — otherwise a
-                # retry whose Redis SET raises falls through to
-                # ``_local_acquire`` against an empty map and acquires
-                # the lock again, allowing a duplicate LLM call.
-                # Uses ``_local_mirror`` (not ``_local_acquire``) so Redis
-                # stays authoritative and we never reject on stale local
-                # state.
-                _local_mirror(key, ttl_sec, owner_token=owner_token)
+                _remember_lock_token(key, owner_token)
                 _emit_metric("acquired", "redis")
                 return True
             _emit_metric("duplicate", "redis")
             return False
-        except Exception as e:  # noqa: BLE001 — tolerate Redis hiccups
+        except asyncio.CancelledError:
+            try:
+                await _compare_and_delete_redis_lock(redis_client, key, owner_token)
+            except Exception as cleanup_error:  # noqa: BLE001 — the Redis TTL remains the cancellation backstop.
+                logger.warning(f"Request-dedup: cancelled acquire cleanup failed ({key}): {cleanup_error}")
+            raise
+        except Exception as e:
             logger.warning(f"Request-dedup: Redis acquire failed ({key}): {e}")
-            # Fall through to local acquire so we still give SOME protection.
+            try:
+                await _compare_and_delete_redis_lock(redis_client, key, owner_token)
+            except Exception as cleanup_error:  # noqa: BLE001 — an unconfirmed lock must report its full TTL.
+                logger.warning(f"Request-dedup: Redis ambiguous acquire cleanup failed ({key}): {cleanup_error}")
+                raise RequestLockUnavailable(retry_after_seconds=max(1, math.ceil(ttl_sec))) from e
+            raise RequestLockUnavailable from e
 
     acquired = _local_acquire(key, ttl_sec)
     _emit_metric("acquired" if acquired else "duplicate", "local")
@@ -266,23 +278,19 @@ async def release_request_lock(
         return
     key = _build_key(tenant_id, conversation_id, message_id)
     token = owner_token or _current_lock_token(key)
-    redis_client = await _get_redis()
-    if redis_client is not None:
-        try:
-            if token:
+    try:
+        redis_client = await _get_redis()
+        if redis_client is not None and token:
+            try:
                 # Compare-and-delete: only drop the key if its value is
                 # still THIS request's token. Without the guard, a late
                 # or retried release could delete a *different* in-flight
                 # request's lock (lost mutual exclusion → double-process).
-                await redis_client.eval(
-                    "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
-                    1,
-                    key,
-                    token,
-                )
-        except Exception as e:  # noqa: BLE001 — tolerate Redis hiccups
-            logger.debug(f"Request-dedup: Redis release failed ({key}): {e}")
-    _local_release(key, owner_token=token)
+                await _compare_and_delete_redis_lock(redis_client, key, token)
+            except Exception as e:  # noqa: BLE001 — tolerate Redis hiccups
+                logger.debug(f"Request-dedup: Redis release failed ({key}): {e}")
+    finally:
+        _local_release(key, owner_token=token)
 
 
 @dataclass

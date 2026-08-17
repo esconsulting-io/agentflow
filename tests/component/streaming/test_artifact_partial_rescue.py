@@ -123,53 +123,53 @@ class TestRescueOnException:
         captured = _install_artifact_fakes(monkeypatch, artifact_id="art_rescue_exc_001")
 
         # Open the artifact and stream half of the content.
-        opening = await middleware.process_chunk("Here is a draft: <draft_email>")
+        opening = await middleware.process_chunk("Here is a report: <report>")
         assert opening == (
-            "Here is a draft: "
+            "Here is a report: "
             + artifact_marker(
-                artifact_type="draft_email",
+                artifact_type="report",
                 artifact_id="art_rescue_exc_001",
                 stream_status="in_progress",
                 has_renderable_payload=False,
             )
         )
 
-        # First parseable field: closed <subject>. The progress-marker path
+        # First parseable field: closed <title>. The progress-marker path
         # already persists this, so the draft is not lost purely by progress.
         # The progress write is fire-and-forget; drain it before asserting.
-        await middleware.process_chunk("<subject>Quarterly update</subject>")
+        await middleware.process_chunk("<title>Quarterly update</title>")
         await middleware._await_partial_artifact_write()
         assert middleware.in_tag is True
-        assert captured["content_updates"], "progress marker should have persisted <subject>"
-        assert captured["content_updates"][-1]["content"].get("subject") == "Quarterly update"
+        assert captured["content_updates"], "progress marker should have persisted <title>"
+        assert captured["content_updates"][-1]["content"].get("title") == "Quarterly update"
 
-        # More content arrives but the <body> field is left unclosed, then the
-        # caller hits an error before the close tag of <draft_email> arrives.
-        await middleware.process_chunk("<body>Partial body text")
+        # More content arrives but the <content> field is left unclosed, then the
+        # caller hits an error before the close tag of <report> arrives.
+        await middleware.process_chunk("<content>Partial report text")
         exc = RuntimeError(
             "upstream connection dropped api_key=provider-secret-value Authorization: Bearer raw-provider-token"
         )
         rescued = await middleware.rescue_on_exception(exc)
 
         expected_error_marker = artifact_marker(
-            artifact_type="draft_email",
+            artifact_type="report",
             artifact_id="art_rescue_exc_001",
             stream_status="error",
             has_renderable_payload=False,
         )
 
         assert rescued == expected_error_marker
-        assert "<draft_email>" not in rescued
-        assert "<subject>Quarterly update</subject>" not in rescued
-        assert "<body>Partial body text" not in rescued
+        assert "<report>" not in rescued
+        assert "<title>Quarterly update</title>" not in rescued
+        assert "<content>Partial report text" not in rescued
 
-        # Whatever the partial parser could recover (here: the closed <subject>
+        # Whatever the partial parser could recover (here: the closed <title>
         # field) is persisted again during rescue so the draft survives even
         # when an upstream exception preempts the normal finalize path.
         assert captured["content_updates"], "rescue should persist partial fields"
         last_update = captured["content_updates"][-1]
         assert last_update["artifact_id"] == "art_rescue_exc_001"
-        assert last_update["content"].get("subject") == "Quarterly update"
+        assert last_update["content"].get("title") == "Quarterly update"
 
         # State transitions to error and records the failure reason.
         error_states = [u for u in captured["state_updates"] if u["state"].get("stream_status") == "error"]
@@ -238,31 +238,31 @@ class TestRescueOnStreamEnd:
     ):
         captured = _install_artifact_fakes(monkeypatch, artifact_id="art_rescue_flush_001")
 
-        await middleware.process_chunk("Draft begins: <draft_email>")
-        # Closed <subject> field followed by an unclosed <body> — mirrors a
+        await middleware.process_chunk("Report begins: <report>")
+        # Closed <title> field followed by an unclosed <content> — mirrors a
         # real stream that dies between two fields.
-        await middleware.process_chunk("<subject>Finalized subject</subject>")
-        await middleware.process_chunk("<body>Partially written body")
+        await middleware.process_chunk("<title>Finalized title</title>")
+        await middleware.process_chunk("<content>Partially written report")
         assert middleware.in_tag is True
 
         flushed = await middleware.flush()
 
         expected_error_marker = artifact_marker(
-            artifact_type="draft_email",
+            artifact_type="report",
             artifact_id="art_rescue_flush_001",
             stream_status="error",
             has_renderable_payload=False,
         )
 
         assert flushed == expected_error_marker
-        assert "<draft_email>" not in flushed
-        assert "<body>Partially written body" not in flushed
+        assert "<report>" not in flushed
+        assert "<content>Partially written report" not in flushed
 
-        # The draft was persisted with the parseable subject field so the user
+        # The report was persisted with the parseable title field so the user
         # can recover it from the artifact record.
         assert captured["content_updates"], "partial content should be persisted on flush"
         last_update = captured["content_updates"][-1]
-        assert last_update["content"].get("subject") == "Finalized subject"
+        assert last_update["content"].get("title") == "Finalized title"
 
         # Error state records the flush-specific failure reason.
         error_states = [u for u in captured["state_updates"] if u["state"].get("stream_status") == "error"]
@@ -324,12 +324,12 @@ class TestRescueOnBufferOverflow:
         # a future rename silently skipping this test).
         assert MAX_BUFFER_SIZE == 512 * 1024
 
-        await middleware.process_chunk("Before <draft_email>")
+        await middleware.process_chunk("Before <report>")
         overflow_payload = "x" * 128
         overflow = await middleware.process_chunk(overflow_payload)
 
         expected_error_marker = artifact_marker(
-            artifact_type="draft_email",
+            artifact_type="report",
             artifact_id="art_rescue_overflow_001",
             stream_status="error",
             has_renderable_payload=False,
@@ -362,7 +362,7 @@ class TestRescueOnBufferOverflow:
             record_warning,
         )
 
-        await middleware.process_chunk("Before <draft_email>")
+        await middleware.process_chunk("Before <report>")
         await middleware.process_chunk("xxxx")
         await middleware.process_chunk("xxxxx")
         await middleware.process_chunk("xxxxx")

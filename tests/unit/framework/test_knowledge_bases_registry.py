@@ -48,8 +48,8 @@ class _Db:
         return _SessionContext(self.session)
 
 
-def _row(kb_id: str, name: str) -> SimpleNamespace:
-    return SimpleNamespace(id=kb_id, name=name, description=None)
+def _row(kb_id: str, name: str, *, available: bool = True) -> SimpleNamespace:
+    return SimpleNamespace(id=kb_id, name=name, description=None, available=available)
 
 
 @pytest.mark.asyncio
@@ -61,9 +61,19 @@ async def test_agent_kb_registry_internal_listing_is_not_read_filtered():
 
     assert [kb.id for kb in result] == ["private-kb"]
     query = str(session.statements[0])
+    assert "kb.available = true" in query
     assert "is_public" not in query
     assert "created_by_user_id" not in query
     assert session.params[0] == {"agent_id": "agent-db-id"}
+
+
+@pytest.mark.asyncio
+async def test_agent_kb_registry_preserves_availability_value():
+    session = _Session([_row("disabled-kb", "Disabled KB", available=False)])
+
+    result = await registry.list_knowledge_bases(db=_Db(session), agent_id="agent-db-id")
+
+    assert result[0].available is False
 
 
 @pytest.mark.asyncio
@@ -78,8 +88,27 @@ async def test_agent_kb_registry_user_facing_listing_applies_read_filter():
     )
 
     query = str(session.statements[0])
+    assert "kb.available = true" in query
     assert "kb.is_public = true OR kb.created_by_user_id = :user_id" in query
     assert session.params[0] == {"agent_id": "agent-db-id", "user_id": "auth0|reader"}
+
+
+@pytest.mark.asyncio
+async def test_agent_kb_registry_admin_listing_with_read_policy_is_unfiltered():
+    session = _Session([_row("private-kb", "Private KB")])
+
+    await registry.list_knowledge_bases(
+        db=_Db(session),
+        agent_id="agent-db-id",
+        user_id="auth0|admin",
+        include_private=True,
+        enforce_read_policy=True,
+    )
+
+    query = str(session.statements[0])
+    assert "is_public" not in query
+    assert "created_by_user_id" not in query
+    assert session.params[0] == {"agent_id": "agent-db-id"}
 
 
 @pytest.mark.asyncio
@@ -94,6 +123,7 @@ async def test_agent_kb_registry_user_facing_listing_without_user_context_is_pub
     )
 
     query = str(session.statements[0])
+    assert "kb.available = true" in query
     assert "AND kb.is_public = true" in query
     assert "created_by_user_id" not in query
     assert session.params[0] == {"agent_id": "agent-db-id"}

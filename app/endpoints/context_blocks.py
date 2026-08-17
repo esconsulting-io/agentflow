@@ -12,8 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.endpoints.knowledge_base_scope import resolve_requested_agent_knowledge_base_scope
 from app.endpoints.request_context import set_request_tool_context
 from app.endpoints.shared import get_agent_by_id, logger
-from app.middleware.auth0_middleware import Auth0User, get_current_user, security
-from config.settings import MAIN_AGENT_NAME
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
 from framework.agents.agent import Agent
 from framework.context.tool_context import (
     set_agent_id,
@@ -22,6 +21,7 @@ from framework.context.tool_context import (
     set_knowledge_bases,
     set_personalization,
     set_skills,
+    set_tools,
 )
 from framework.execution.request_preparation import _extract_personalization, _load_user_settings
 from framework.prompts.block_registry import PromptBlockRegistration, prompt_block_is_preloadable, prompt_block_registry
@@ -102,6 +102,7 @@ def _registration_metadata(
         "description": reg.description,
         "category": reg.category,
         "agents": prompt_block_agents(reg, override),
+        "roles": list(reg.roles),
         "ttl": prompt_block_ttl(reg, override),
         "order": prompt_block_order(reg, override),
         "configurable": reg.configurable,
@@ -202,19 +203,23 @@ def _non_preloadable_block_statuses(
 async def _bind_context_block_runtime(
     *,
     agent: Agent,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     credentials: HTTPAuthorizationCredentials | None,
     request: ContextBlocksBuildRequest,
 ) -> None:
     await set_request_tool_context(current_user=current_user, credentials=credentials)
-    user_settings = await _load_user_settings(current_user.auth0_user_id)
-    personalization_data = _extract_personalization(user_settings) if agent.name == MAIN_AGENT_NAME else None
+    user_settings = await _load_user_settings(current_user.user_id)
+    personalization_data = _extract_personalization(user_settings)
     if personalization_data is not None:
         set_personalization(personalization_data)
 
     if agent._db_agent_id:
         set_agent_id(agent._db_agent_id)
     set_agent_name(agent.name)
+    # Bind the agent's enabled tool catalog so tool-gated blocks render exactly
+    # as the live prompt does; the preview carries no per-request tool selection,
+    # so this mirrors the live ``selected_tools=None`` resolution.
+    set_tools(agent.resolve_selected_tool_names(None))
     if request.skills is not None:
         set_skills(request.skills)
     if request.artifacts is not None:
@@ -245,7 +250,6 @@ async def _build_one_block(
         rendered = await asyncio.wait_for(
             prompt_block_registry.build_blocks(
                 agent_name,
-                block_type="dynamic",
                 names=[registration.name],
                 metadata_overrides=prompt_block_overrides,
                 raise_on_error=True,
@@ -324,7 +328,7 @@ def _overall_status(blocks: list[dict[str, Any]]) -> str:
 async def _build_context_blocks_response(
     *,
     agent_id: str,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     credentials: HTTPAuthorizationCredentials | None,
     request: ContextBlocksBuildRequest,
     preload_only: bool = False,
@@ -401,7 +405,10 @@ async def list_context_blocks(
     prompt_block_overrides = dynamic_prompt_block_overrides(
         await load_db_prompt_blocks(agent.name, include_disabled=True)
     )
-    registrations = _session_registrations(agent.name, prompt_block_overrides=prompt_block_overrides)
+    registrations = _session_registrations(
+        agent.name,
+        prompt_block_overrides=prompt_block_overrides,
+    )
     return {
         "agent_id": id,
         "agent_name": agent.name,
@@ -421,7 +428,7 @@ async def list_context_blocks(
 @router.post("/{id}/context/blocks/build", summary="Build Context Blocks")
 async def build_context_blocks(
     id: str = Path(..., description="The agent ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
     request: ContextBlocksBuildRequest = Body(default_factory=ContextBlocksBuildRequest),
 ):
@@ -442,14 +449,20 @@ async def build_context_blocks(
     "/{id}/context/preload",
     summary="Preload Context Blocks",
     operation_id="preload_agent_context_blocks",
+    deprecated=True,
 )
 async def preload_context_blocks(
     id: str = Path(..., description="The agent ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
     request: ContextBlocksBuildRequest = Body(default_factory=ContextBlocksBuildRequest),
 ):
-    """Preload cacheable conversation context blocks for an agent with per-block status."""
+    """Preload cacheable conversation context blocks for an agent with per-block status.
+
+    Deprecated: the chat path warms these itself now. No caller exists in the
+    SPA or the API, in either repo's history — but that is not proof no deployed
+    client calls it, so it is deprecated rather than deleted.
+    """
     return await _build_context_blocks_response(
         agent_id=id,
         current_user=current_user,

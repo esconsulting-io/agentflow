@@ -1,0 +1,26 @@
+[
+  {
+    "id": "one_turn_greeting",
+    "source_conversation_id": "local_demo_smoke",
+    "agent": "MainAgent",
+    "turns": [
+      {
+        "user_message": "Hello! Please reply with a brief, friendly greeting.",
+        "reference_response": "",
+        "reference_tool_calls": []
+      }
+    ]
+  },
+  {
+    "id": "wiki_launch_checklist",
+    "source_conversation_id": "local_demo_smoke_wiki",
+    "agent": "MainAgent",
+    "turns": [
+      {
+        "user_message": "Read the wiki page projects/launch.md and briefly summarize the launch checklist.",
+        "reference_response": "The launch checklist is to finalize release notes, run an accessibility smoke test, and publish the customer announcement.",
+        "reference_tool_calls": ["load_wiki"]
+      }
+    ]
+  }
+]

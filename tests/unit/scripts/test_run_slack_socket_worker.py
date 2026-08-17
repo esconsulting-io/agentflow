@@ -1,8 +1,10 @@
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
+from framework.services.slack_integration_service import SlackAppNotConfiguredError
 from scripts import run_slack_socket_worker
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -24,7 +26,7 @@ def test_resolve_app_token_rejects_legacy_settings_fallback(monkeypatch):
     monkeypatch.setenv("SLACK_APP_TOKEN", "  xapp-legacy  ")
 
     with pytest.raises(
-        run_slack_socket_worker.SlackSocketTenantConfigError,
+        run_slack_socket_worker.SlackSocketTenantDormantError,
         match="Slack Socket Mode app token is not configured for tenant 'tenant_a'",
     ):
         run_slack_socket_worker._resolve_app_token(
@@ -37,7 +39,7 @@ def test_resolve_app_token_requires_a_configured_token(monkeypatch):
     monkeypatch.delenv("SLACK_APP_TOKEN", raising=False)
 
     with pytest.raises(
-        run_slack_socket_worker.SlackSocketTenantConfigError,
+        run_slack_socket_worker.SlackSocketTenantDormantError,
         match="Slack Socket Mode app token is not configured for tenant 'tenant_a'",
     ):
         run_slack_socket_worker._resolve_app_token(
@@ -46,8 +48,8 @@ def test_resolve_app_token_requires_a_configured_token(monkeypatch):
         )
 
 
-def test_discover_socket_mode_tenants_uses_standard_tenant_resolver(monkeypatch):
-    monkeypatch.setattr(run_slack_socket_worker, "resolve_tenants", lambda: ["tenant_a", "tenant_b"])
+def test_discover_socket_mode_tenants_uses_business_tenant_resolver(monkeypatch):
+    monkeypatch.setattr(run_slack_socket_worker, "resolve_business_tenants", lambda: ["tenant_a", "tenant_b"])
 
     assert run_slack_socket_worker._discover_socket_mode_tenants() == ["tenant_a", "tenant_b"]
 
@@ -89,13 +91,110 @@ async def test_load_tenant_socket_tokens_requires_enabled_installation():
             return []
 
     with pytest.raises(
-        run_slack_socket_worker.SlackSocketTenantConfigError,
+        run_slack_socket_worker.SlackSocketTenantDormantError,
         match="Slack app is not installed for tenant 'tenant_a'",
     ):
         await run_slack_socket_worker._load_tenant_socket_tokens(
             tenant_id="tenant_a",
             integration_service=FakeIntegrationService(),
         )
+
+
+@pytest.mark.asyncio
+async def test_load_tenant_socket_tokens_treats_missing_app_credentials_as_dormant():
+    class FakeIntegrationService:
+        async def get_app_credentials(self, *, tenant_id):
+            raise SlackAppNotConfiguredError("Slack app credentials are not configured for this tenant.")
+
+    with pytest.raises(
+        run_slack_socket_worker.SlackSocketTenantDormantError,
+        match="Slack app credentials are not configured for this tenant",
+    ):
+        await run_slack_socket_worker._load_tenant_socket_tokens(
+            tenant_id="tenant_a",
+            integration_service=FakeIntegrationService(),
+        )
+
+
+@pytest.mark.asyncio
+async def test_run_tenant_socket_worker_backoffs_dormant_tenants_and_logs_once(monkeypatch):
+    attempts = 0
+    sleep_delays: list[int] = []
+    mock_logger = Mock()
+
+    async def fake_load_tenant_socket_tokens(*, tenant_id, integration_service):
+        nonlocal attempts
+        attempts += 1
+        if attempts <= 2:
+            raise run_slack_socket_worker.SlackSocketTenantDormantError("Slack app credentials are not configured.")
+        return run_slack_socket_worker.SlackSocketTenantTokens(
+            app_token="xapp-tenant",
+            bot_token="xoxb-tenant",
+            slack_team_id="T123",
+        )
+
+    async def fake_sleep(delay):
+        sleep_delays.append(delay)
+
+    async def fake_run_bolt_socket_mode_worker(**_kwargs):
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(run_slack_socket_worker, "_load_tenant_socket_tokens", fake_load_tenant_socket_tokens)
+    monkeypatch.setattr(run_slack_socket_worker, "run_bolt_socket_mode_worker", fake_run_bolt_socket_mode_worker)
+    monkeypatch.setattr(run_slack_socket_worker.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(run_slack_socket_worker, "logger", mock_logger)
+    monkeypatch.setattr(run_slack_socket_worker.settings, "SLACK_SOCKET_MODE_TENANT_DISCOVERY_INTERVAL_SECONDS", 47)
+
+    with pytest.raises(asyncio.CancelledError):
+        await run_slack_socket_worker._run_tenant_socket_worker(
+            tenant_id="tenant_a",
+            integration_service=object(),
+            dispatcher=object(),
+        )
+
+    assert attempts == 3
+    assert sleep_delays == [47, 47]
+    dormant_logs = [
+        call
+        for call in mock_logger.info.call_args_list
+        if call.kwargs.get("event") == "slack_socket_worker_tenant_dormant"
+    ]
+    assert len(dormant_logs) == 1
+    assert any(
+        call.kwargs.get("event") == "slack_socket_worker_tenant_start" for call in mock_logger.info.call_args_list
+    )
+
+
+@pytest.mark.asyncio
+async def test_run_tenant_socket_worker_retries_invalid_configuration_at_reconnect_delay(monkeypatch):
+    mock_logger = Mock()
+
+    async def fake_load_tenant_socket_tokens(*, tenant_id, integration_service):
+        raise run_slack_socket_worker.SlackSocketTenantConfigError("Slack app credential could not be decrypted.")
+
+    async def cancel_after_warning(_delay):
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(run_slack_socket_worker, "_load_tenant_socket_tokens", fake_load_tenant_socket_tokens)
+    monkeypatch.setattr(run_slack_socket_worker.asyncio, "sleep", cancel_after_warning)
+    monkeypatch.setattr(run_slack_socket_worker, "logger", mock_logger)
+
+    with pytest.raises(asyncio.CancelledError):
+        await run_slack_socket_worker._run_tenant_socket_worker(
+            tenant_id="tenant_a",
+            integration_service=object(),
+            dispatcher=object(),
+        )
+
+    mock_logger.warning.assert_called_once_with(
+        "Slack Socket Mode tenant configuration is incomplete; retrying",
+        event="slack_socket_worker_tenant_config_missing",
+        data={
+            "tenant_id": "tenant_a",
+            "reason": "Slack app credential could not be decrypted.",
+            "retry_delay_seconds": run_slack_socket_worker.settings.SLACK_SOCKET_MODE_RECONNECT_DELAY_SECONDS,
+        },
+    )
 
 
 @pytest.mark.asyncio
@@ -126,6 +225,88 @@ async def test_run_tenant_socket_worker_passes_tenant_bot_token(monkeypatch):
 
     assert captured["app_token"] == "xapp-tenant"
     assert captured["bot_token"] == "xoxb-tenant"
+
+
+@pytest.mark.asyncio
+async def test_run_tenant_socket_worker_logs_dormant_state_once_and_activates_without_restart(monkeypatch):
+    attempts = 0
+    sleep_delays: list[int] = []
+    mock_logger = Mock()
+
+    async def fake_load_tenant_socket_tokens(*, tenant_id, integration_service):
+        nonlocal attempts
+        attempts += 1
+        if attempts <= 2:
+            raise run_slack_socket_worker.SlackSocketTenantDormantError("Slack app credentials are not configured.")
+        return run_slack_socket_worker.SlackSocketTenantTokens(
+            app_token="xapp-tenant",
+            bot_token="xoxb-tenant",
+            slack_team_id="T123",
+        )
+
+    async def fake_sleep(delay):
+        sleep_delays.append(delay)
+
+    async def fake_run_bolt_socket_mode_worker(**_kwargs):
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(run_slack_socket_worker, "_load_tenant_socket_tokens", fake_load_tenant_socket_tokens)
+    monkeypatch.setattr(run_slack_socket_worker, "run_bolt_socket_mode_worker", fake_run_bolt_socket_mode_worker)
+    monkeypatch.setattr(run_slack_socket_worker.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(run_slack_socket_worker, "logger", mock_logger)
+    monkeypatch.setattr(run_slack_socket_worker.settings, "SLACK_SOCKET_MODE_TENANT_DISCOVERY_INTERVAL_SECONDS", 47)
+
+    with pytest.raises(asyncio.CancelledError):
+        await run_slack_socket_worker._run_tenant_socket_worker(
+            tenant_id="tenant_a",
+            integration_service=object(),
+            dispatcher=object(),
+        )
+
+    assert attempts == 3
+    assert sleep_delays == [47, 47]
+    mock_logger.warning.assert_not_called()
+    dormant_logs = [
+        call
+        for call in mock_logger.info.call_args_list
+        if call.kwargs.get("event") == "slack_socket_worker_tenant_dormant"
+    ]
+    assert len(dormant_logs) == 1
+    assert any(
+        call.kwargs.get("event") == "slack_socket_worker_tenant_start" for call in mock_logger.info.call_args_list
+    )
+
+
+@pytest.mark.asyncio
+async def test_run_tenant_socket_worker_keeps_invalid_configuration_as_warning(monkeypatch):
+    mock_logger = Mock()
+
+    async def fake_load_tenant_socket_tokens(*, tenant_id, integration_service):
+        raise run_slack_socket_worker.SlackSocketTenantConfigError("Slack app credential could not be decrypted.")
+
+    async def cancel_after_warning(_delay):
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(run_slack_socket_worker, "_load_tenant_socket_tokens", fake_load_tenant_socket_tokens)
+    monkeypatch.setattr(run_slack_socket_worker.asyncio, "sleep", cancel_after_warning)
+    monkeypatch.setattr(run_slack_socket_worker, "logger", mock_logger)
+
+    with pytest.raises(asyncio.CancelledError):
+        await run_slack_socket_worker._run_tenant_socket_worker(
+            tenant_id="tenant_a",
+            integration_service=object(),
+            dispatcher=object(),
+        )
+
+    mock_logger.warning.assert_called_once_with(
+        "Slack Socket Mode tenant configuration is incomplete; retrying",
+        event="slack_socket_worker_tenant_config_missing",
+        data={
+            "tenant_id": "tenant_a",
+            "reason": "Slack app credential could not be decrypted.",
+            "retry_delay_seconds": run_slack_socket_worker.settings.SLACK_SOCKET_MODE_RECONNECT_DELAY_SECONDS,
+        },
+    )
 
 
 @pytest.mark.asyncio

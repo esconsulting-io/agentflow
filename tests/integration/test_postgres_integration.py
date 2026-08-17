@@ -2,7 +2,6 @@
 Integration tests for PostgreSQL database backend.
 
 These tests validate the complete PostgreSQL integration including:
-- Database connection and initialization
 - Agent persistence and retrieval
 - Conversation and message storage
 - Tool call tracking
@@ -33,7 +32,6 @@ def _build_test_agent_config(name_prefix: str = "TestIntegrationAgent") -> Agent
         name=f"{name_prefix}-{suffix}",
         description="Agent for integration testing",
         icon="test",
-        tool_count=0,
         sub_agent_count=0,
         llm_config={"model": "openai/gpt-5.4-mini", "temperature": 0.7},
         created_at=_utc_now_naive(),
@@ -43,22 +41,9 @@ def _build_test_agent_config(name_prefix: str = "TestIntegrationAgent") -> Agent
 
 
 @pytest.mark.integration
-@pytest.mark.slow
-@pytest.mark.skipif(
-    not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-    reason="DATABASE_URL or TENANT not set",
-)
+@pytest.mark.usefixtures("requires_database")
 class TestPostgreSQLIntegration:
     """Integration tests for PostgreSQL database functionality."""
-
-    @pytest.mark.asyncio
-    async def test_database_connection(self):
-        """Test basic database connection and health check."""
-        db = await get_database()
-        assert db is not None, "Database should be initialized"
-
-        health = await db.health_check()
-        assert health is True, "Database should be healthy"
 
     @pytest.mark.asyncio
     async def test_agent_persistence_crud(self):
@@ -85,11 +70,10 @@ class TestPostgreSQLIntegration:
         assert retrieved_by_name.id == test_agent.id
 
         # Test update
-        updates = {"description": "Updated description", "tool_count": 5}
+        updates = {"description": "Updated description"}
         updated_agent = await db.update_agent(test_agent.id, updates)
         assert updated_agent is not None
         assert updated_agent.description == "Updated description"
-        assert updated_agent.tool_count == 5
 
         # Cleanup
         await db.delete_agent(test_agent.id)
@@ -327,14 +311,14 @@ class TestPostgreSQLIntegration:
                 conv = await ConversationService.create_conversation(
                     title=f"Search Test {i}",
                     agent_id=test_agent.id,
-                    user_id="test-user-a",
+                    owner_user_id="test-user-a",
                 )
                 conv_ids.append(conv.id)
 
             conv_other = await ConversationService.create_conversation(
                 title="Search Test Other User",
                 agent_id=test_agent.id,
-                user_id="test-user-b",
+                owner_user_id="test-user-b",
             )
             conv_ids.append(conv_other.id)
 
@@ -353,7 +337,7 @@ class TestPostgreSQLIntegration:
                 user_id="test-user-a",
             )
             assert len(scoped_results) >= 3
-            assert all(conv.user_id == "test-user-a" for conv in scoped_results)
+            assert all(conv.owner_user_id == "test-user-a" for conv in scoped_results)
 
         finally:
             for conv_id in conv_ids:

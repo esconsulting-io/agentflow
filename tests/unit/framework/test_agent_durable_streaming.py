@@ -1,14 +1,25 @@
 import asyncio
+import enum
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.agents._models import ChatTurnPayload, ChatTurnResult
-from framework.agents.agent import Agent, _segment_part_id
+from framework.agents._models import (
+    ChatTurnPayload,
+    ChatTurnResult,
+    LLMCallOverrides,
+    RuntimeContextInvariants,
+    TurnOutcome,
+    TurnState,
+    _RunState,
+)
+from framework.agents.agent import Agent, _finish_reason_value, _segment_part_id
 from framework.cancellation import OperationCancelled
-from framework.llm.litellm_service import StreamIdleTimeout
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.llm.litellm_service import LiteLLMService, StreamIdleTimeout
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
+from framework.services.artifact_service import ArtifactPresentationContractError
 from framework.services.outbox_handlers import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.streaming.artifact_middleware import ArtifactMiddleware
 from framework.utils.event_collection import collect_events_to_json
@@ -32,6 +43,7 @@ def _terminal_payload(
     thinking_blocks: list | None = None,
     reasoning_items: dict | None = None,
     streamed_artifact_ids: list | None = None,
+    stream_diagnostics: dict | None = None,
 ) -> ChatTurnPayload:
     return ChatTurnPayload(
         final_response=final_response,
@@ -40,7 +52,190 @@ def _terminal_payload(
         thinking_blocks=thinking_blocks,
         reasoning_items=reasoning_items,
         streamed_artifact_ids=streamed_artifact_ids or [],
+        stream_diagnostics=stream_diagnostics,
     )
+
+
+def _content_chunk(text: str, finish_reason: object | None = None):
+    return SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=text), finish_reason=finish_reason)])
+
+
+def _tool_call_chunk(
+    *,
+    call_id: str | None,
+    name: str | None = None,
+    arguments: str | None = None,
+    index: int | None = 0,
+    finish_reason: object | None = None,
+    extra_tool_calls: list[SimpleNamespace] | None = None,
+):
+    tool_calls = [
+        SimpleNamespace(
+            index=index,
+            id=call_id,
+            function=SimpleNamespace(name=name, arguments=arguments),
+        )
+    ]
+    if extra_tool_calls:
+        tool_calls.extend(extra_tool_calls)
+    return SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                delta=SimpleNamespace(tool_calls=tool_calls),
+                finish_reason=finish_reason,
+            )
+        ]
+    )
+
+
+def _tool_call_delta(
+    *,
+    call_id: str | None,
+    name: str | None = None,
+    arguments: str | None = None,
+    index: int | None = 0,
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        index=index,
+        id=call_id,
+        function=SimpleNamespace(name=name, arguments=arguments),
+    )
+
+
+class _NoopResponseChain:
+    def prepare_metadata(self) -> dict:
+        return {}
+
+    async def record(self, _metadata: dict) -> None:
+        return None
+
+
+def _run_state_for_finish_reason() -> _RunState:
+    return _RunState(
+        request_context=RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT),
+        response_chain=_NoopResponseChain(),
+        executor=SimpleNamespace(),
+        params=LLMCallOverrides(model="openai/gpt-5.4"),
+        system_messages=[],
+        tools=[],
+        injection_invariants=RuntimeContextInvariants(),
+        max_turns=3,
+        max_reflection_attempts=0,
+        effective_reflection=False,
+        original_user_content="Please answer.",
+        reflection_history=[],
+        turn_state=TurnState(),
+        llmobs_handle=None,
+        execution_start=0.0,
+    )
+
+
+class _FinishReasonEnum(enum.Enum):
+    LENGTH = "length"
+
+
+class _NumericFinishReasonEnum(enum.Enum):
+    CODE = 1
+
+
+@pytest.mark.parametrize("raw_finish_reason", [1, _NumericFinishReasonEnum.CODE])
+def test_finish_reason_value_rejects_unexpected_types(raw_finish_reason):
+    with pytest.raises(TypeError, match="finish_reason"):
+        _finish_reason_value(raw_finish_reason)
+
+
+def test_finish_reason_value_treats_empty_string_as_absent():
+    assert _finish_reason_value("") is None
+
+
+class _FinishReasonLLMService:
+    def __init__(self, finish_reason: object, *, intermediate_finish_reason: object | None = None) -> None:
+        self.finish_reason = finish_reason
+        self.intermediate_finish_reason = intermediate_finish_reason
+
+    async def create_response(self, **_kwargs):
+        async def _stream():
+            yield _content_chunk("Partial ", finish_reason=self.intermediate_finish_reason)
+            yield _content_chunk("answer")
+            yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(), finish_reason=self.finish_reason)])
+
+        return _stream()
+
+
+class _ToolCallDeltaOnlyLLMService:
+    def __init__(self, chunks: list[SimpleNamespace] | None = None) -> None:
+        self.chunks = chunks or [
+            _tool_call_chunk(call_id="call_lookup", name="lookup", arguments='{"query":'),
+            _tool_call_chunk(call_id="call_lookup", arguments='"status"}'),
+            SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(), finish_reason="tool_calls")]),
+        ]
+
+    async def create_response(self, **_kwargs):
+        async def _stream():
+            for chunk in self.chunks:
+                yield chunk
+
+        return _stream()
+
+
+class _ResponsesIncompleteLLMService:
+    async def create_response(self, **kwargs):
+        # This deliberately uses the real Responses adapter: the acceptance
+        # contract is that response.incomplete maps to finish_reason="length"
+        # before the agent decides whether the accepted final answer truncated.
+        async def _responses_stream():
+            yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="Partial ")
+            yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="answer")
+            yield SimpleNamespace(
+                type="response.incomplete",
+                response=SimpleNamespace(id="resp_incomplete", output=[]),
+            )
+
+        return LiteLLMService()._adapt_responses_stream(
+            _responses_stream(),
+            kwargs["response_metadata"],
+            model=kwargs["model"],
+        )
+
+
+async def _run_finish_reason_turn(monkeypatch, llm_service):
+    agent = Agent(
+        name="FinishReasonAgent",
+        llm_service=llm_service,
+        llm_config={"model": "openai/gpt-5.4", "temperature": 0.0},
+    )
+    context = ExecutionContext(
+        call_id="call_finish_reason",
+        root_call_id="call_finish_reason",
+        conversation_id="conv_finish_reason",
+        message_id="message_finish_reason",
+        conversation_history=[{"role": "user", "content": "Please answer."}],
+    )
+    captured_metadata: dict = {}
+
+    async def _fake_complete_or_record_turn_text(**kwargs):
+        captured_metadata.update(kwargs.get("extra_metadata") or {})
+
+    monkeypatch.setattr(agent, "_record_agent_reasoning_segment_safe", AsyncMock())
+    monkeypatch.setattr(agent, "_complete_or_record_turn_text", _fake_complete_or_record_turn_text)
+    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", AsyncMock())
+    monkeypatch.setattr(
+        "framework.agents.agent.ExecutionService.checkpoint_assistant_message_state",
+        AsyncMock(return_value=True),
+    )
+
+    events: list[Event] = []
+    outcome: TurnOutcome | None = None
+    async for event, maybe_outcome in agent._run_turn(
+        context=context,
+        run_state=_run_state_for_finish_reason(),
+        conversation_part_ids_appended_as_continuations=set(),
+    ):
+        if event is not None:
+            events.append(event)
+        if maybe_outcome is not None:
+            outcome = maybe_outcome
+    return events, outcome, captured_metadata, context
 
 
 def test_live_stream_metadata_marks_live_output_without_mutating_base():
@@ -52,6 +247,308 @@ def test_live_stream_metadata_marks_live_output_without_mutating_base():
     assert metadata.display_name == "MainAgent"
     assert metadata.additional_data == {"existing": True, "live_output": True}
     assert base.additional_data == {"existing": True}
+
+
+def test_preparing_tool_call_events_skip_malformed_function_names():
+    agent = Agent(
+        name="ToolPreparingAgent",
+        llm_service=_ToolCallDeltaOnlyLLMService(),
+        llm_config={"model": "openai/gpt-5.4", "temperature": 0.0},
+    )
+    context = ExecutionContext(call_id="call_tool_prepare_bad_name", root_call_id="call_tool_prepare_bad_name")
+
+    events = agent._preparing_tool_call_events(
+        context=context,
+        tool_calls_buffer={
+            "index:0": {"id": "call_bad_type", "type": "function", "function": {"name": 123, "arguments": ""}},
+            "index:1": {"id": "call_blank", "type": "function", "function": {"name": " ", "arguments": ""}},
+        },
+        buffer_keys=["index:0", "index:1"],
+        emitted_tool_call_ids=set(),
+    )
+
+    assert events == []
+
+
+@pytest.mark.asyncio
+async def test_sse_tool_call_deltas_emit_preparing_progress_before_stream_completes():
+    agent = Agent(
+        name="ToolPreparingAgent",
+        llm_service=_ToolCallDeltaOnlyLLMService(),
+        llm_config={"model": "openai/gpt-5.4", "temperature": 0.0},
+    )
+    context = ExecutionContext(
+        call_id="call_tool_prepare",
+        root_call_id="call_tool_prepare",
+        message_id="message_tool_prepare",
+        conversation_history=[{"role": "user", "content": "Look this up."}],
+    )
+
+    events: list[Event] = []
+    async for event, payload in agent.chat(
+        messages=context.conversation_history,
+        context=context,
+        response_chain=_NoopResponseChain(),
+        tools=[],
+    ):
+        if event is not None:
+            events.append(event)
+        if payload is not None:
+            assert payload.tool_calls == [
+                {
+                    "id": "call_lookup",
+                    "type": "function",
+                    "function": {"name": "lookup", "arguments": '{"query":"status"}'},
+                }
+            ]
+
+    async def _event_stream():
+        for event in events:
+            yield event
+
+    public_events = await collect_events_to_json(_event_stream(), include_trace_phases=True)
+    progress_events = [
+        event
+        for event in public_events
+        if isinstance(event.get("content"), dict)
+        and event["content"].get("type") == "tool_progress"
+        and event["content"].get("phase") == "preparing"
+    ]
+    assert len(progress_events) == 1
+    assert progress_events[0]["call_id"] == "call_lookup"
+    assert progress_events[0]["content"] == {
+        "type": "tool_progress",
+        "phase": "preparing",
+        "status": "Preparing...",
+    }
+    assert progress_events[0]["metadata"]["content_type"] == "tool_progress"
+    assert progress_events[0]["metadata"]["display_name"] == "lookup"
+
+    preparing_index = public_events.index(progress_events[0])
+    stream_end_index = next(
+        index
+        for index, event in enumerate(public_events)
+        if event["type"] == "end"
+        and event.get("metadata", {}).get("trace_phase") is True
+        and event["metadata"].get("phase_name") == "stream_model_response"
+    )
+    assert preparing_index < stream_end_index
+
+
+@pytest.mark.asyncio
+async def test_sse_tool_call_preparing_progress_dedupes_interleaved_delta_orders():
+    chunks = [
+        _tool_call_chunk(
+            call_id="call_lookup",
+            arguments="{",
+            index=0,
+            extra_tool_calls=[
+                _tool_call_delta(call_id=None, name="late_tool", arguments="{", index=2),
+            ],
+        ),
+        _tool_call_chunk(
+            call_id="call_lookup",
+            name="lookup",
+            arguments='"query":',
+            index=0,
+            extra_tool_calls=[
+                _tool_call_delta(call_id="call_email", name="send_email", arguments="{", index=1),
+                _tool_call_delta(call_id="call_late", arguments='"value":', index=2),
+            ],
+        ),
+        _tool_call_chunk(
+            call_id="call_lookup",
+            arguments='"status"}',
+            index=0,
+            extra_tool_calls=[
+                _tool_call_delta(call_id="call_email", arguments='"body":"hello"}', index=1),
+                _tool_call_delta(call_id="call_late", arguments='"done"}', index=2),
+            ],
+        ),
+        SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(), finish_reason="tool_calls")]),
+    ]
+    agent = Agent(
+        name="ToolPreparingAgent",
+        llm_service=_ToolCallDeltaOnlyLLMService(chunks),
+        llm_config={"model": "openai/gpt-5.4", "temperature": 0.0},
+    )
+    context = ExecutionContext(
+        call_id="call_tool_prepare_interleaved",
+        root_call_id="call_tool_prepare_interleaved",
+        message_id="message_tool_prepare_interleaved",
+        conversation_history=[{"role": "user", "content": "Use several tools."}],
+    )
+
+    events: list[Event] = []
+    payload_tool_calls: list[dict] | None = None
+    async for event, payload in agent.chat(
+        messages=context.conversation_history,
+        context=context,
+        response_chain=_NoopResponseChain(),
+        tools=[],
+    ):
+        if event is not None:
+            events.append(event)
+        if payload is not None:
+            payload_tool_calls = payload.tool_calls
+
+    async def _event_stream():
+        for event in events:
+            yield event
+
+    public_events = await collect_events_to_json(_event_stream())
+    progress_events = [
+        event
+        for event in public_events
+        if isinstance(event.get("content"), dict)
+        and event["content"].get("type") == "tool_progress"
+        and event["content"].get("phase") == "preparing"
+    ]
+    progress_by_call_id = {event["call_id"]: event["content"] for event in progress_events}
+    assert progress_by_call_id == {
+        "call_lookup": {"type": "tool_progress", "phase": "preparing", "status": "Preparing..."},
+        "call_late": {"type": "tool_progress", "phase": "preparing", "status": "Preparing..."},
+        "call_email": {"type": "tool_progress", "phase": "preparing", "status": "Preparing..."},
+    }
+    payload_by_call_id = {tool_call["id"]: tool_call for tool_call in payload_tool_calls or []}
+    assert payload_by_call_id == {
+        "call_lookup": {
+            "id": "call_lookup",
+            "type": "function",
+            "function": {"name": "lookup", "arguments": '{"query":"status"}'},
+        },
+        "call_late": {
+            "id": "call_late",
+            "type": "function",
+            "function": {"name": "late_tool", "arguments": '{"value":"done"}'},
+        },
+        "call_email": {
+            "id": "call_email",
+            "type": "function",
+            "function": {"name": "send_email", "arguments": '{"body":"hello"}'},
+        },
+    }
+
+
+@pytest.mark.parametrize("finish_reason", ["length", _FinishReasonEnum.LENGTH])
+@pytest.mark.asyncio
+async def test_length_finish_reason_marks_accepted_final_response(monkeypatch, finish_reason):
+    events, outcome, captured_metadata, context = await _run_finish_reason_turn(
+        monkeypatch,
+        _FinishReasonLLMService(finish_reason),
+    )
+
+    assert outcome == TurnOutcome.COMPLETED
+    assert captured_metadata["final_response"] is True
+    assert captured_metadata["truncated"] is True
+    assert context.get_custom_metrics()["llm_finish_reason_counts"] == {"length": 1}
+    assert context.get_custom_metrics()["last_llm_finish_reason"] == "length"
+    assert context.get_custom_metrics()["final_llm_finish_reason"] == "length"
+    assert context.get_custom_metrics()["final_response_truncated"] is True
+    status_events = [
+        event
+        for event in events
+        if event.type == EventType.REFINEMENT
+        and isinstance(event.content, dict)
+        and event.content.get("status") == "response_length_limit_reached"
+    ]
+    assert len(status_events) == 1
+    assert status_events[0].content == {
+        "status": "response_length_limit_reached",
+        "finish_reason": "length",
+        "truncated": True,
+        "call_id": "call_finish_reason",
+        "conversation_id": "conv_finish_reason",
+    }
+    assert status_events[0].metadata.content_type == "json"
+    assert status_events[0].metadata.show_in_timeline is False
+    assert status_events[0].metadata.additional_data == status_events[0].content
+    status_index = events.index(status_events[0])
+    visible_delta_indexes = [
+        index for index, event in enumerate(events) if event.type == EventType.DELTA and isinstance(event.content, str)
+    ]
+    assert visible_delta_indexes
+    assert status_index > max(visible_delta_indexes)
+    persist_start_index = next(
+        index
+        for index, event in enumerate(events)
+        if event.type == EventType.START
+        and isinstance(event.content, dict)
+        and event.content.get("name") == "persist_final_response"
+    )
+    persist_end_index = next(
+        index
+        for index, event in enumerate(events)
+        if event.type == EventType.END and event.metadata.additional_data.get("phase_name") == "persist_final_response"
+    )
+    assert persist_start_index < status_index < persist_end_index
+
+
+@pytest.mark.asyncio
+async def test_stop_finish_reason_does_not_mark_truncation(monkeypatch):
+    events, outcome, captured_metadata, context = await _run_finish_reason_turn(
+        monkeypatch,
+        _FinishReasonLLMService("stop"),
+    )
+
+    assert outcome == TurnOutcome.COMPLETED
+    assert captured_metadata["final_response"] is True
+    assert "truncated" not in captured_metadata
+    assert context.get_custom_metrics()["llm_finish_reason_counts"] == {"stop": 1}
+    assert context.get_custom_metrics()["last_llm_finish_reason"] == "stop"
+    assert context.get_custom_metrics()["final_llm_finish_reason"] == "stop"
+    assert context.get_custom_metrics()["final_response_truncated"] is False
+    assert not [
+        event
+        for event in events
+        if event.type == EventType.REFINEMENT
+        and isinstance(event.content, dict)
+        and event.content.get("status") == "response_length_limit_reached"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_terminal_finish_reason_overrides_mid_stream_value(monkeypatch):
+    events, outcome, captured_metadata, context = await _run_finish_reason_turn(
+        monkeypatch,
+        _FinishReasonLLMService("stop", intermediate_finish_reason="length"),
+    )
+
+    assert outcome == TurnOutcome.COMPLETED
+    assert captured_metadata["final_response"] is True
+    assert "truncated" not in captured_metadata
+    assert context.get_custom_metrics()["llm_finish_reason_counts"] == {"stop": 1}
+    assert context.get_custom_metrics()["final_llm_finish_reason"] == "stop"
+    assert context.get_custom_metrics()["final_response_truncated"] is False
+    assert not [
+        event
+        for event in events
+        if event.type == EventType.REFINEMENT
+        and isinstance(event.content, dict)
+        and event.content.get("status") == "response_length_limit_reached"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_responses_incomplete_marks_accepted_final_response(monkeypatch):
+    events, outcome, captured_metadata, context = await _run_finish_reason_turn(
+        monkeypatch,
+        _ResponsesIncompleteLLMService(),
+    )
+
+    assert outcome == TurnOutcome.COMPLETED
+    assert captured_metadata["final_response"] is True
+    assert captured_metadata["truncated"] is True
+    assert context.get_custom_metrics()["llm_finish_reason_counts"] == {"length": 1}
+    assert context.get_custom_metrics()["final_llm_finish_reason"] == "length"
+    assert context.get_custom_metrics()["final_response_truncated"] is True
+    assert [
+        event
+        for event in events
+        if event.type == EventType.REFINEMENT
+        and isinstance(event.content, dict)
+        and event.content.get("status") == "response_length_limit_reached"
+    ]
 
 
 @pytest.mark.asyncio
@@ -112,6 +609,103 @@ async def test_process_chat_turn_coalesces_small_visible_delta_checkpoints(monke
     assert checkpoint.await_args.kwargs["stream_state"] == "streaming"
     assert context.assistant_message_state_part_id == durable_part_id
     assert context.assistant_message_state == "streaming"
+
+
+@pytest.mark.asyncio
+async def test_process_chat_turn_passes_refreshed_system_messages_to_chat(monkeypatch):
+    agent = Agent(name="DurableAgent")
+    context = ExecutionContext(
+        call_id="call_1",
+        root_call_id="call_1",
+        conversation_id="conv_1",
+        message_id="message_1",
+    )
+    request_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
+    original_messages = [{"role": "system", "content": "old prompt"}]
+    refreshed_messages = [{"role": "system", "content": "current prompt"}]
+    refresh = AsyncMock(return_value=refreshed_messages)
+    captured: dict[str, object] = {}
+
+    async def fake_chat(**kwargs):
+        captured["system_messages"] = kwargs["system_messages"]
+        yield None, _terminal_payload(final_response="done")
+
+    monkeypatch.setattr(agent, "_refresh_user_memory_for_model_call", refresh)
+    monkeypatch.setattr(agent, "chat", fake_chat)
+
+    async for _event, _result in agent._process_chat_turn(
+        context,
+        request_context=request_context,
+        system_messages=original_messages,
+        durable_stream=False,
+    ):
+        pass
+
+    assert captured["system_messages"] is refreshed_messages
+    refresh.assert_awaited_once_with(
+        request_context=request_context,
+        system_messages=original_messages,
+        response_chain=None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_process_chat_turn_yields_first_delta_before_durable_begin_finishes(monkeypatch):
+    agent = Agent(name="DurableAgent")
+    context = ExecutionContext(
+        call_id="call_1",
+        root_call_id="call_1",
+        conversation_id="conv_1",
+        message_id="message_1",
+    )
+    begin_started = asyncio.Event()
+    allow_begin_finish = asyncio.Event()
+    begin_finished = False
+
+    async def fake_chat(**_kwargs):
+        yield Event.delta(call_id="call_1", content="hel", root_call_id="call_1", seq=3), None
+        yield Event.delta(call_id="call_1", content="lo", root_call_id="call_1", seq=4), None
+        yield None, _terminal_payload(final_response="hello")
+
+    async def enqueue(_handler_name, _payload):
+        nonlocal begin_finished
+        begin_started.set()
+        await allow_begin_finish.wait()
+        begin_finished = True
+
+    checkpoint = AsyncMock()
+    monkeypatch.setattr(agent, "chat", fake_chat)
+    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", enqueue)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
+
+    stream = agent._process_chat_turn(context)
+    try:
+        first_event, first_result = await asyncio.wait_for(stream.__anext__(), timeout=0.5)
+
+        assert first_result is None
+        assert first_event is not None
+        assert first_event.content == "hel"
+        await asyncio.wait_for(begin_started.wait(), timeout=0.5)
+        assert begin_finished is False
+        checkpoint.assert_not_awaited()
+
+        allow_begin_finish.set()
+        remaining_events = []
+        result = None
+        async for event, maybe_result in stream:
+            if event is not None:
+                remaining_events.append(event)
+            if maybe_result is not None:
+                result = maybe_result
+    finally:
+        await stream.aclose()
+
+    assert [event.content for event in remaining_events if isinstance(event.content, str)] == ["lo"]
+    assert result is not None
+    assert result.content == "hello"
+    assert begin_finished is True
+    checkpoint.assert_awaited_once()
+    assert checkpoint.await_args.kwargs["content"] == "hello"
 
 
 @pytest.mark.asyncio
@@ -184,6 +778,7 @@ async def test_process_chat_turn_emits_reasoning_and_text_trace_phases(monkeypat
         root_call_id="call_1",
         conversation_id="conv_1",
         message_id="message_1",
+        persist_trace_phases=True,
     )
 
     async def fake_chat(**_kwargs):
@@ -239,6 +834,7 @@ async def test_process_chat_turn_consumes_terminal_payload_fields(monkeypatch):
     tool_calls = [{"id": "call_a", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}]
     thinking_blocks = [{"type": "thinking", "thinking": "step", "signature": "sig"}]
     reasoning_items = {"items": [{"id": "ri_1"}]}
+    stream_diagnostics = {"stream_model_response": {"provider_chunk_count": 1}}
 
     async def fake_chat(**_kwargs):
         yield Event.delta(call_id="call_1", content="Ans", root_call_id="call_1", seq=2), None
@@ -251,6 +847,7 @@ async def test_process_chat_turn_consumes_terminal_payload_fields(monkeypatch):
                 thinking_blocks=thinking_blocks,
                 reasoning_items=reasoning_items,
                 streamed_artifact_ids=["art_1", "art_2"],
+                stream_diagnostics=stream_diagnostics,
             ),
         )
 
@@ -278,6 +875,7 @@ async def test_process_chat_turn_consumes_terminal_payload_fields(monkeypatch):
     assert result.thinking_blocks == thinking_blocks
     assert result.reasoning_items == reasoning_items
     assert result.streamed_artifact_ids == ["art_1", "art_2"]
+    assert result.stream_diagnostics == stream_diagnostics
     # Divergence repair appended the missing suffix ("Ans" streamed, "Answer." final).
     assert result.content == "Answer."
     assert "".join(e.content for e in events if isinstance(e.content, str)) == "Answer."
@@ -456,6 +1054,38 @@ async def test_nested_chat_final_payload_preserves_artifact_marker_for_parent(mo
     assert visible_text == f"Before {marker} after"
     assert final_payload.final_response == f"Before {marker} after"
     assert marker in visible_text
+
+
+@pytest.mark.asyncio
+async def test_chat_propagates_artifact_presentation_contract_errors(monkeypatch):
+    class _RejectingArtifactMiddleware:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        async def process_chunk(self, _content: str) -> str:
+            raise ArtifactPresentationContractError("artifact is not reusable in this conversation")
+
+    agent = Agent(
+        name="ArtifactAgent",
+        llm_service=MockLLMService(responses=['<artifact ref="art_foreign" />']),
+    )
+    context = ExecutionContext(
+        call_id="call_artifact_contract",
+        root_call_id="call_artifact_contract",
+        conversation_id="conv_artifact_contract",
+    )
+    monkeypatch.setattr("framework.agents.agent.ArtifactMiddleware", _RejectingArtifactMiddleware)
+
+    emitted_text: list[str] = []
+    with pytest.raises(ArtifactPresentationContractError, match="not reusable"):
+        async for event, _payload in agent.chat(
+            messages=[{"role": "user", "content": "show the artifact"}],
+            context=context,
+        ):
+            if event is not None and event.type == EventType.DELTA and isinstance(event.content, str):
+                emitted_text.append(event.content)
+
+    assert '<artifact ref="art_foreign" />' not in "".join(emitted_text)
 
 
 @pytest.mark.asyncio
@@ -1078,10 +1708,6 @@ async def test_streamed_reasoning_overridden_by_terminal_payload_summary(monkeyp
     assert result.reasoning == "Polished summary."
 
 
-def _content_chunk(text: str):
-    return SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=text), finish_reason=None)])
-
-
 class _InterruptingStream:
     def __init__(self, exc: BaseException):
         self._exc = exc
@@ -1192,15 +1818,13 @@ async def test_streaming_artifact_finalize_failure_can_still_emit_error_marker(m
 
     middleware = ArtifactMiddleware(conversation_id="conv_finalize", message_id="msg_finalize")
     middleware.in_tag = True
-    middleware.tag_type = "draft_email"
-    middleware.tag_start = "<draft_email>"
+    middleware.tag_type = "report"
+    middleware.tag_start = "<report>"
     middleware.active_artifact_id = "art_finalize"
     middleware.current_artifact_stream_status = "executing"
 
     with pytest.raises(RuntimeError, match="db write failed"):
-        await middleware._finalize_streaming_artifact(
-            "<draft_email><to>a@example.com</to><subject>Hi</subject><body>Hello</body></draft_email>"
-        )
+        await middleware._finalize_streaming_artifact("<report><title>Hi</title><content>Hello</content></report>")
 
     assert middleware.current_artifact_stream_status == "executing"
 
@@ -1228,12 +1852,12 @@ async def test_streaming_progress_skips_full_partial_parse_between_byte_interval
 
     middleware = ArtifactMiddleware(conversation_id="conv_partial_parse", message_id="msg_partial_parse")
     middleware.in_tag = True
-    middleware.tag_type = "draft_email"
-    middleware.tag_start = "<draft_email>"
+    middleware.tag_type = "report"
+    middleware.tag_start = "<report>"
     middleware.active_artifact_id = "art_partial_parse"
     middleware.current_artifact_stream_status = "executing"
     middleware.artifact_execution_marked = True
-    middleware.buffer = "<draft_email><subject>Hi"
+    middleware.buffer = "<report><title>Hi"
 
     def fake_parse(_artifact_type: str, _artifact_xml: str) -> dict:
         nonlocal parse_calls

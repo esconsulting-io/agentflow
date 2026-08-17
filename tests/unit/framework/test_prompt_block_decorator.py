@@ -39,6 +39,52 @@ def test_decorator_infers_name_from_function_when_missing():
     assert reg.agents == ["MainAgent"]
 
 
+def test_omitted_agents_target_every_agent_block_lookup():
+    from framework.models.enums import ExecutionType
+    from framework.prompts.agent_blocks import get_agent_blocks
+    from framework.prompts.block_registry import prompt_block, prompt_block_registry, static_block
+    from framework.prompts.metadata_overrides import prompt_block_targets_agent
+
+    static_block("shared_static_block", "Shared static.", order=1)
+
+    @prompt_block(name="shared_dynamic_block")
+    async def render() -> str:
+        return "Shared dynamic."
+
+    static_reg = prompt_block_registry.get_block("shared_static_block")
+    dynamic_reg = prompt_block_registry.get_block("shared_dynamic_block")
+
+    assert static_reg is not None
+    assert dynamic_reg is not None
+    assert static_reg.agents == []
+    assert dynamic_reg.agents == []
+    assert prompt_block_targets_agent(static_reg, "MainAgent", None) is True
+    assert prompt_block_targets_agent(dynamic_reg, "RecordsAgent", None) is True
+    assert "shared_static_block" in get_agent_blocks("MainAgent", role=ExecutionType.AGENT)
+    assert "shared_static_block" in get_agent_blocks("RecordsAgent", role=ExecutionType.SUB_AGENT)
+
+
+def test_dynamic_prompt_block_rejects_roles_targeting():
+    from framework.prompts.block_registry import PromptBlockRegistration
+
+    async def _builder() -> str:
+        return "content"
+
+    with pytest.raises(ValueError, match="cannot declare roles targeting"):
+        PromptBlockRegistration(name="role_targeted_dynamic_probe", roles=["sub_agent"], builder=_builder)
+
+
+def test_role_targeted_prompt_block_requires_role():
+    from framework.prompts.agent_targets import prompt_block_targets_runtime_agent
+    from framework.prompts.block_registry import PromptBlockRegistration
+    from framework.prompts.errors import PromptBlockContractError
+
+    reg = PromptBlockRegistration(name="role_targeted_probe", roles=["sub_agent"])
+
+    with pytest.raises(PromptBlockContractError, match="role is required"):
+        prompt_block_targets_runtime_agent(reg, agent_name="PromptContextProbeAgent")
+
+
 def test_decorator_rejects_empty_name():
     from framework.prompts.block_registry import prompt_block
 
@@ -59,15 +105,11 @@ def test_decorator_accepts_none_name_as_infer_from_function():
     assert prompt_block_registry.get_block("inferred_none_block") is not None
 
 
-def test_name_is_trimmed():
-    from framework.prompts.block_registry import prompt_block, prompt_block_registry
+def test_decorator_rejects_padded_name():
+    from framework.prompts.block_registry import prompt_block
 
-    @prompt_block(name="  padded_block  ", agents=None)
-    async def render() -> str:
-        return ""
-
-    assert prompt_block_registry.get_block("padded_block") is not None
-    assert prompt_block_registry.get_block("  padded_block  ") is None
+    with pytest.raises(ValueError, match="cannot contain leading or trailing whitespace"):
+        prompt_block(name="  padded_block  ", agents=None)
 
 
 def test_decorator_rejects_sync_builder():
@@ -128,7 +170,7 @@ def test_decorator_preserves_agent_cache_scope():
 def test_prompt_block_rejects_string_agents_form():
     from framework.prompts.block_registry import prompt_block
 
-    with pytest.raises(TypeError, match="must be list"):
+    with pytest.raises(ValueError, match="must be list"):
 
         @prompt_block(name="string_agents_block", agents="MainAgent")  # type: ignore[arg-type]
         async def render() -> str:
@@ -138,5 +180,5 @@ def test_prompt_block_rejects_string_agents_form():
 def test_static_block_rejects_string_agents_form():
     from framework.prompts.block_registry import static_block
 
-    with pytest.raises(TypeError, match="must be list"):
+    with pytest.raises(ValueError, match="must be list"):
         static_block("string_static_block", "body", agents="MainAgent")  # type: ignore[arg-type]

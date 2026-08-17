@@ -1,6 +1,8 @@
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.sub_agent import SubAgent
+from framework.artifacts import ProgressPhrase
 from framework.decorators import sub_agent
+from framework.prompts.block_registry import static_block
 
 DEFAULT_SUB_AGENT_ICON = "cpu_chip"
 
@@ -17,25 +19,41 @@ Execution rules:
 - Return concise, decision-ready results with any caveats the parent needs to know."""
 
 
+static_block(
+    "default_sub_agent_role",
+    DEFAULT_SUB_AGENT_ROLE,
+    agents=["DefaultSubAgent"],
+    category="core",
+    order=20,
+    description="DefaultSubAgent operational role.",
+)
+
+
 @sub_agent(
     agent_id="bb51bde8-27ee-42fe-bf31-477315067b8f",
+    name="DefaultSubAgent",
     parents=[
         MAIN_AGENT_NAME,
         "ResearchAgent",
-        "RecordsAgent",
-        "EmailsAgent",
-        "TasksAgent",
-        "MeetingsAgent",
-        "SnowflakeAgent",
         "SlackAgent",
     ],
-    description="Handles general delegated work that does not require a specialized sub-agent.",
-    role=DEFAULT_SUB_AGENT_ROLE,
+    description=(
+        "Delegate general multi-step work only when no specialized sub-agent fits and the task benefits from a scoped "
+        "worker. Prefer specialized sub-agents for domain work and direct tools for single bounded calls."
+    ),
     icon=DEFAULT_SUB_AGENT_ICON,
     icon_type="heroicon",
     label="Default Sub-Agent",
     verbosity="low",
     require_approval=False,
+    progress_updates=(
+        ProgressPhrase(phase="scope", status="Reading the delegated task..."),
+        ProgressPhrase(phase="plan", status="Planning the next step..."),
+        ProgressPhrase(phase="tools", status="Checking available tools..."),
+        ProgressPhrase(phase="work", status="Working through the request..."),
+        ProgressPhrase(phase="verify", status="Checking the result..."),
+        ProgressPhrase(phase="summarize", status="Summarizing the delegated work..."),
+    ),
 )
 class DefaultSubAgent(SubAgent):
     """General-purpose delegated worker with parent-scoped plain tools."""

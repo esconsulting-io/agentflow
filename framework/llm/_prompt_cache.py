@@ -6,15 +6,15 @@ stays focused on dispatch/streaming/accounting:
 
 - **Anthropic cache breakpoints.** ``cache_control`` markers on the longest
   stable prefixes — system prompt (``_apply_anthropic_prompt_cache``, honouring
-  the cross-user ``SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY`` sidecar), tool
-  definitions (``_apply_anthropic_tool_cache``), and prior conversation history
-  with an intermediate lookback anchor (``_apply_anthropic_history_cache``).
-  Anthropic allows at most four breakpoints per request; these three families
-  plus the intermediate history anchor are exactly that budget.
+  the cross-user / tenant-static ``SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY`` sidecar),
+  tool definitions (``_apply_anthropic_tool_cache``), and prior conversation
+  history with an intermediate lookback anchor when the system prompt has not
+  already spent the spare breakpoint (``_apply_anthropic_history_cache``).
+  Anthropic allows at most four breakpoints per request.
 - **OpenAI prompt_cache_key.** ``_openai_prompt_cache_key`` derives the stable
   routing key OpenAI uses for its automatic prompt cache.
 - **TTL.** ``_effective_anthropic_cache_ttl`` / ``_cache_control_marker`` resolve
-  the 5m (default) vs 1h ephemeral marker from ``ANTHROPIC_CACHE_TTL``.
+  the per-breakpoint 5m vs 1h ephemeral marker from ``ANTHROPIC_CACHE_TTL``.
 - **Cost pricing.** ``_cache_write_ttl_for_pricing`` reports the cache-write TTL
   that affects Anthropic billing.
 - **Metrics.** ``_emit_anthropic_cache_metric`` emits bounded-cardinality
@@ -33,11 +33,11 @@ import contextlib
 import hashlib
 import os
 import re
-from typing import Any
+from typing import Any, Mapping, Sequence
 
 from framework.llm.model_registry import get_model_provider, get_model_spec
 from framework.llm.utils import extract_provider
-from framework.models.enums import SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY
+from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY
 
 
 def _supports_anthropic_prompt_cache(model_name: str | None) -> bool:
@@ -130,37 +130,60 @@ def _emit_anthropic_cache_metric(
             )
 
 
-# Anthropic prompt-cache TTL: 5m by default, 1h via opt-in. 5m writes cost
-# 1.25x base vs 1h's 2x, and stay warm off reads inside active sub-5-minute
-# sessions; 1h only helps across pauses longer than 5 minutes. Toggle via
-# ANTHROPIC_CACHE_TTL.
+# Anthropic prompt-cache TTL defaults by breakpoint:
+#
+# * stable, tenant-shareable prefixes (system prompt and tool schemas) default
+#   to 1h so interactive pauses longer than 5 minutes still reuse the expensive
+#   static prefill;
+# * sliding conversation-history breakpoints default to 5m because their write
+#   position churns per conversation turn and is rarely tenant-shareable.
+#
+# ANTHROPIC_CACHE_TTL remains a static-prefix deployment override for
+# experiments/rollback. ANTHROPIC_HISTORY_CACHE_TTL exists only for explicit
+# history-breakpoint experiments; the legacy env no longer lengthens the
+# sliding breakpoints by accident.
 _VALID_ANTHROPIC_CACHE_TTLS: frozenset[str] = frozenset({"5m", "1h"})
+_DEFAULT_STATIC_ANTHROPIC_CACHE_TTL = "1h"
+_DEFAULT_HISTORY_ANTHROPIC_CACHE_TTL = "5m"
+_STATIC_ANTHROPIC_CACHE_TTL_ENV = "ANTHROPIC_CACHE_TTL"
+_HISTORY_ANTHROPIC_CACHE_TTL_ENV = "ANTHROPIC_HISTORY_CACHE_TTL"
 
 
-def _effective_anthropic_cache_ttl() -> str:
+def _effective_anthropic_cache_ttl(
+    default_ttl: str = _DEFAULT_STATIC_ANTHROPIC_CACHE_TTL,
+    *,
+    env_var: str = _STATIC_ANTHROPIC_CACHE_TTL_ENV,
+) -> str:
     """Return the Anthropic prompt-cache TTL AgentFlow will send.
 
-    Defaults to 5m when unset; ``ANTHROPIC_CACHE_TTL=1h`` opts into the long
-    TTL. A set-but-unrecognized value fails loud rather than silently
-    reverting, so an ops typo can't quietly change cache cost — matching the
-    sibling ``_prior_turn_cache_min_turns``.
+    Defaults to the caller's breakpoint class when unset: 1h for stable
+    system/tools prefixes, 5m for sliding history breakpoints. A set-but-
+    unrecognized value fails loud rather than silently reverting, so an ops
+    typo can't quietly change cache cost — matching the sibling
+    ``_prior_turn_cache_min_turns``.
     """
-    raw = os.environ.get("ANTHROPIC_CACHE_TTL", "").strip().lower()
+    if default_ttl not in _VALID_ANTHROPIC_CACHE_TTLS:
+        raise ValueError(f"default_ttl={default_ttl!r} is not supported (valid: {sorted(_VALID_ANTHROPIC_CACHE_TTLS)})")
+    raw = os.environ.get(env_var, "").strip().lower()
     if not raw:
-        return "5m"
+        return default_ttl
     if raw not in _VALID_ANTHROPIC_CACHE_TTLS:
-        raise ValueError(f"ANTHROPIC_CACHE_TTL={raw!r} is not supported (valid: {sorted(_VALID_ANTHROPIC_CACHE_TTLS)})")
+        raise ValueError(f"{env_var}={raw!r} is not supported (valid: {sorted(_VALID_ANTHROPIC_CACHE_TTLS)})")
     return raw
 
 
-def _cache_control_marker() -> dict[str, Any]:
+def _cache_control_marker(
+    default_ttl: str = _DEFAULT_STATIC_ANTHROPIC_CACHE_TTL,
+    *,
+    env_var: str = _STATIC_ANTHROPIC_CACHE_TTL_ENV,
+) -> dict[str, Any]:
     """Build the Anthropic ``cache_control`` marker, honouring
-    ANTHROPIC_CACHE_TTL (default 5m, opt into 1h via ANTHROPIC_CACHE_TTL=1h).
+    ANTHROPIC_CACHE_TTL plus the caller's breakpoint-class default.
     Env is read each call so deployments can rotate without restart and tests
     can monkeypatch; cost is one os.environ.get. A set-but-unrecognized value
     raises ``ValueError`` (see :func:`_effective_anthropic_cache_ttl`).
     """
-    if _effective_anthropic_cache_ttl() == "5m":
+    if _effective_anthropic_cache_ttl(default_ttl, env_var=env_var) == "5m":
         return {"type": "ephemeral"}
     return {"type": "ephemeral", "ttl": "1h"}
 
@@ -185,15 +208,13 @@ def _openai_prompt_cache_key(
     model: str,
     tenant_id: str | None,
     agent_name: str | None,
-    model_use_case: str | None,
 ) -> str | None:
     if extract_provider(model) != "openai":
         return None
     tenant_key = hashlib.blake2s(tenant_id.encode("utf-8"), digest_size=5).hexdigest() if tenant_id else "no-tenant"
     model_part = _prompt_cache_key_part(model.rsplit("/", 1)[-1], fallback="model", max_len=18)
     agent_part = _prompt_cache_key_part(agent_name, fallback="agent", max_len=14)
-    use_case_part = _prompt_cache_key_part(model_use_case, fallback="chat", max_len=12)
-    return f"af:{tenant_key}:{model_part}:{agent_part}:{use_case_part}"
+    return f"af:{tenant_key}:{model_part}:{agent_part}"
 
 
 def _is_message_user_role(msg: dict[str, Any]) -> bool:
@@ -219,7 +240,12 @@ def _is_message_tool_role(msg: dict[str, Any]) -> bool:
     return msg.get("type") == "function_call_output"
 
 
-def _mark_content_parts_for_cache(content: Any) -> Any:
+def _mark_content_parts_for_cache(
+    content: Any,
+    *,
+    default_ttl: str = _DEFAULT_STATIC_ANTHROPIC_CACHE_TTL,
+    ttl_env_var: str = _STATIC_ANTHROPIC_CACHE_TTL_ENV,
+) -> Any:
     """Return a content value with a ``cache_control`` marker on the last
     text-like part, converting a bare string into a single text part.
 
@@ -233,14 +259,20 @@ def _mark_content_parts_for_cache(content: Any) -> Any:
     if isinstance(content, str):
         if not content.strip():
             return content
-        return [{"type": "text", "text": content, "cache_control": _cache_control_marker()}]
+        return [
+            {
+                "type": "text",
+                "text": content,
+                "cache_control": _cache_control_marker(default_ttl, env_var=ttl_env_var),
+            }
+        ]
 
     if isinstance(content, list):
         new_parts: list[Any] = []
         marked = False
         for part in reversed(content):
             if not marked and isinstance(part, dict) and part.get("type") in ("text", "input_text"):
-                new_parts.append({**part, "cache_control": _cache_control_marker()})
+                new_parts.append({**part, "cache_control": _cache_control_marker(default_ttl, env_var=ttl_env_var)})
                 marked = True
                 continue
             new_parts.append(part)
@@ -270,6 +302,57 @@ def _content_already_cache_marked(content: Any) -> bool:
         if part.get("type") in ("text", "input_text") and "cache_control" in part:
             return True
     return False
+
+
+def _count_cache_control_markers(content: Any) -> int:
+    if not isinstance(content, list):
+        return 0
+    return sum(
+        1
+        for part in content
+        if isinstance(part, dict) and part.get("type") in ("text", "input_text") and "cache_control" in part
+    )
+
+
+def _valid_system_cache_offsets(raw_offsets: Any, content: Any) -> list[int]:
+    if isinstance(raw_offsets, int):
+        offsets = [raw_offsets]
+    elif isinstance(raw_offsets, (list, tuple)):
+        offsets = list(raw_offsets)
+    else:
+        return []
+    if not isinstance(content, str):
+        return []
+
+    # Offsets are exact character split points. Sorting makes the split order
+    # strictly increasing, and exact duplicates are the only duplicate form:
+    # "near duplicates" are distinct prefixes and must remain distinct.
+    valid_offsets = sorted(offset for offset in offsets if isinstance(offset, int) and 0 < offset < len(content))
+    deduped_offsets: list[int] = []
+    for offset in valid_offsets:
+        if not deduped_offsets or deduped_offsets[-1] != offset:
+            deduped_offsets.append(offset)
+    return deduped_offsets
+
+
+def _first_system_developer_breakpoint_count(messages: Sequence[Mapping[str, Any]]) -> int:
+    """Return breakpoint count for the single front system/developer prompt.
+
+    ``_apply_anthropic_prompt_cache`` only marks the first system/developer
+    message. Later system/developer-shaped internal messages are not part of
+    the provider front prompt budget here.
+    """
+    for msg in messages:
+        role = msg.get("role")
+        role_str = role.value if hasattr(role, "value") else str(role) if role is not None else ""
+        if role_str not in ("system", "developer"):
+            continue
+
+        marker_count = _count_cache_control_markers(msg.get("content"))
+        if marker_count:
+            return marker_count
+        return len(_valid_system_cache_offsets(msg.get(SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY), msg.get("content")))
+    return 0
 
 
 def _count_message_content_blocks(msg: dict[str, Any]) -> int:
@@ -319,6 +402,86 @@ def _count_user_turns(messages: list[dict[str, Any]]) -> int:
     history eligible for the prior-turn breakpoint.
     """
     return sum(1 for msg in messages if _is_message_user_role(msg))
+
+
+def _is_active_turn_runtime_context_message(msg: dict[str, Any]) -> bool:
+    return msg.get(ACTIVE_TURN_RUNTIME_CONTEXT_KEY) is True
+
+
+def _tool_request_ids(msg: dict[str, Any]) -> set[str]:
+    ids: set[str] = set()
+    tool_calls = msg.get("tool_calls")
+    if isinstance(tool_calls, list):
+        for tool_call in tool_calls:
+            if isinstance(tool_call, dict) and isinstance(tool_call.get("id"), str):
+                ids.add(tool_call["id"])
+    if msg.get("type") == "function_call":
+        call_id = msg.get("call_id")
+        if isinstance(call_id, str):
+            ids.add(call_id)
+
+    content = msg.get("content")
+    if isinstance(content, list):
+        for part in content:
+            if not isinstance(part, dict) or part.get("type") not in {"tool_use", "function_call"}:
+                continue
+            part_id = part.get("id") or part.get("call_id")
+            if isinstance(part_id, str):
+                ids.add(part_id)
+    return ids
+
+
+def _tool_result_id(msg: dict[str, Any]) -> str | None:
+    if not _is_message_tool_role(msg):
+        return None
+    for key in ("tool_call_id", "call_id"):
+        value = msg.get(key)
+        if isinstance(value, str):
+            return value
+    return None
+
+
+def _latest_completed_tool_result_index_after_latest_user(messages: list[dict[str, Any]]) -> int | None:
+    """Return the latest tool result that matches a request in the active turn.
+
+    The prior-turn min-turn gate protects short chats from speculative
+    cross-turn cache writes. A tool loop is different: the next Anthropic
+    request reuses the same prefix seconds later inside the same user turn,
+    so the history breakpoint pays back immediately even on the first turn. We
+    match tool result ids to earlier tool request ids so an incomplete trailing
+    request cannot make an unrelated earlier result look like the latest stable
+    prefix.
+    """
+    latest_user_idx: int | None = None
+    for message_idx in reversed(range(len(messages))):
+        if _is_message_user_role(messages[message_idx]):
+            latest_user_idx = message_idx
+            break
+    if latest_user_idx is None or latest_user_idx == len(messages) - 1:
+        return None
+
+    last_stable_idx = len(messages) - 1
+    while last_stable_idx > latest_user_idx and _is_active_turn_runtime_context_message(messages[last_stable_idx]):
+        last_stable_idx -= 1
+    if last_stable_idx == latest_user_idx:
+        return None
+
+    pending_tool_request_ids: set[str] = set()
+    latest_completed_idx: int | None = None
+    for tool_idx, msg in enumerate(messages[latest_user_idx + 1 : last_stable_idx + 1], start=latest_user_idx + 1):
+        pending_tool_request_ids.update(_tool_request_ids(msg))
+        result_id = _tool_result_id(msg)
+        if result_id is None:
+            continue
+        if result_id in pending_tool_request_ids:
+            pending_tool_request_ids.remove(result_id)
+            latest_completed_idx = tool_idx
+
+    if pending_tool_request_ids:
+        return None
+    if latest_completed_idx != last_stable_idx:
+        return None
+    return latest_completed_idx
 
 
 _PRIOR_TURN_CACHE_TRUTHY: frozenset[str] = frozenset({"1", "true", "yes", "on"})
@@ -431,12 +594,11 @@ def _apply_anthropic_prompt_cache(messages: list[dict[str, Any]], model_name: st
 
     - When the first system/developer message carries a
       ``SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY`` sidecar, split its string content
-      at that character offset into two text parts and place ``cache_control``
-      on the FIRST (agent-static) part only. The prompt mixin sets the offset at
-      the end of the agent-static prefix (base system prompt + custom
-      instructions), identical across every user of an agent, so the cached
-      prefix is cross-user-shareable while per-user identity/preferences in the
-      second part stay outside it.
+      at that character offset, or tuple of offsets, and place ``cache_control``
+      on each stable prefix part. The prompt mixin sets offsets at the end of
+      the agent-static prefix and, when present, the tenant-static catalog
+      prefix, so those cached prefixes are shareable while per-user
+      identity/preferences/memory stay outside them.
     - Without the sidecar (single-segment system prompt), the whole content is
       wrapped in one text part and marked.
 
@@ -444,11 +606,11 @@ def _apply_anthropic_prompt_cache(messages: list[dict[str, Any]], model_name: st
     every branch; callers also run an unconditional strip pass so non-Anthropic
     dispatch (where this helper is a no-op) never forwards it to a provider.
 
-    Anthropic supports up to 4 breakpoints total. Other breakpoints layer
-    in via dedicated helpers: tool definitions via
-    ``_apply_anthropic_tool_cache``, prior conversation turns (and the
-    intermediate lookback-window anchor) via ``_apply_anthropic_history_cache``
-    (opt-in). Each lives or dies on its own measurable hit rate.
+    Anthropic supports up to 4 breakpoints total. Other breakpoints layer in via
+    dedicated helpers: tool definitions via ``_apply_anthropic_tool_cache`` and
+    prior conversation turns via ``_apply_anthropic_history_cache``. When the
+    system prompt uses two markers, history keeps the prior-turn marker and
+    trades away the intermediate lookback anchor.
 
     The returned list is a shallow copy with the system/developer entry
     replaced if caching applied; other entries keep their original dict
@@ -469,14 +631,19 @@ def _apply_anthropic_prompt_cache(messages: list[dict[str, Any]], model_name: st
             updated.append(msg)
             continue
         content = msg.get("content")
-        offset = msg.get(SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY)
-        if isinstance(offset, int) and isinstance(content, str):
-            # Split at the agent-static/session-static boundary; cache_control on
-            # the agent-static prefix only so it caches across users.
-            marked_content: Any = [
-                {"type": "text", "text": content[:offset], "cache_control": _cache_control_marker()},
-                {"type": "text", "text": content[offset:]},
-            ]
+        # Split points must be applied in ascending byte order; duplicates are
+        # dropped because they would create empty marked text parts without
+        # adding cache coverage.
+        offsets = _valid_system_cache_offsets(msg.get(SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY), content)
+        if offsets and isinstance(content, str):
+            marked_content: Any = []
+            start = 0
+            for offset in offsets:
+                marked_content.append(
+                    {"type": "text", "text": content[start:offset], "cache_control": _cache_control_marker()}
+                )
+                start = offset
+            marked_content.append({"type": "text", "text": content[start:]})
         else:
             marked_content = _mark_content_parts_for_cache(content)
             if marked_content is content:
@@ -607,24 +774,25 @@ def _apply_anthropic_history_cache(
     Breakpoint budget
     -----------------
     Anthropic allows at most **4** ``cache_control`` breakpoints per request.
-    This pass places at most two (prior-turn + intermediate); together with the
-    system-prompt breakpoint (``_apply_anthropic_prompt_cache``) and the
-    tool-definition breakpoint (``_apply_anthropic_tool_cache``) that is exactly
-    the budget. The intermediate walk stops at the front (already-marked system)
-    breakpoint and at message index 0, so it can never cross the system
-    breakpoint, mark the same message twice, or exceed the budget.
+    This pass places at most two (prior-turn + intermediate). When the system
+    prompt already carries both agent-static and tenant-static breakpoints, this
+    pass spends only the prior-turn breakpoint so the tool-definition breakpoint
+    (``_apply_anthropic_tool_cache``) still fits inside the budget. The
+    intermediate walk stops at the front (already-marked system) breakpoint and
+    at message index 0, so it can never cross the system breakpoint or mark the
+    same message twice.
 
     Gating and no-ops
     -----------------
     Returns the input unchanged for non-Anthropic models, conversations shorter
     than 3 messages, when ``_prior_turn_cache_enabled`` is off, when the
     conversation has fewer than ``_prior_turn_cache_min_turns`` completed user
-    turns, and when no markable non-user content distinct from the system
-    breakpoint exists. The "only place the intermediate when stable history
-    exceeds 20 blocks" rule falls out of the single walk: if the front
-    breakpoint (or index 0) is reached before 18 blocks accumulate, the front's
-    own 20-block lookback already reaches the prior-turn breakpoint and no
-    intermediate is placed.
+    turns and is not inside an active tool loop, and when no markable non-user
+    content distinct from the system breakpoint exists. The "only place the
+    intermediate when stable history exceeds 20 blocks" rule falls out of the
+    single walk: if the front breakpoint (or index 0) is reached before 18
+    blocks accumulate, the front's own 20-block lookback already reaches the
+    prior-turn breakpoint and no intermediate is placed.
 
     The returned list is a shallow copy with only the marked messages replaced
     by new dicts; the caller's list and message dicts are never mutated.
@@ -633,41 +801,77 @@ def _apply_anthropic_history_cache(
         return messages
     if not _prior_turn_cache_enabled():
         return messages
-    if _count_user_turns(messages) < _prior_turn_cache_min_turns():
+    latest_tool_result_idx = _latest_completed_tool_result_index_after_latest_user(messages)
+    if _count_user_turns(messages) < _prior_turn_cache_min_turns() and latest_tool_result_idx is None:
         return messages
+    system_breakpoints = _first_system_developer_breakpoint_count(messages)
+    # Tool caching currently spends exactly one Anthropic breakpoint. If
+    # _apply_anthropic_tool_cache ever marks multiple tool entries, revisit
+    # this budget before allowing two system plus one history breakpoint.
+    max_history_breakpoints = 1 if system_breakpoints >= 2 else 2
 
-    # Skip the trailing active turn once: the trailing user message(s) plus any
-    # tool-result tail are the new input and must not be cached.
-    idx = len(messages) - 1
-    while idx >= 0 and (_is_message_user_role(messages[idx]) or _is_message_tool_role(messages[idx])):
-        idx -= 1
-
-    # Prior-turn breakpoint: continue back, skipping user messages and the
-    # already-marked system breakpoint, and mark the first markable non-user
-    # message. Skipping already-marked content avoids re-placing on the slot
-    # ``_apply_anthropic_prompt_cache`` owns (Anthropic treats a second mark at
-    # the same position as one breakpoint — a wasted slot).
+    # Prior-turn breakpoint. In an active tool loop, place it directly on the
+    # latest matched tool result so the next iteration reads everything through
+    # that result from cache. For ordinary multi-turn chat, skip the trailing
+    # active user/tool tail, then walk backward to the last stable non-user
+    # message before the active turn. Skipping already-marked content avoids
+    # re-placing on the slot ``_apply_anthropic_prompt_cache`` owns (Anthropic
+    # treats a second mark at the same position as one breakpoint — a wasted
+    # slot).
     prior_turn_idx: int | None = None
     prior_turn_content: Any = None
-    while idx >= 0:
-        target = messages[idx]
-        if _is_message_user_role(target):
+    intermediate_walk_start_idx: int | None = None
+    if latest_tool_result_idx is not None:
+        content = messages[latest_tool_result_idx].get("content")
+        intermediate_walk_start_idx = latest_tool_result_idx
+        if not _content_already_cache_marked(content):
+            marked = _mark_content_parts_for_cache(
+                content,
+                default_ttl=_DEFAULT_HISTORY_ANTHROPIC_CACHE_TTL,
+                ttl_env_var=_HISTORY_ANTHROPIC_CACHE_TTL_ENV,
+            )
+            if marked is not content:
+                prior_turn_idx = latest_tool_result_idx
+                prior_turn_content = marked
+    else:
+        idx = len(messages) - 1
+        while idx >= 0 and (
+            _is_message_user_role(messages[idx])
+            or _is_message_tool_role(messages[idx])
+            or _is_active_turn_runtime_context_message(messages[idx])
+        ):
             idx -= 1
-            continue
-        content = target.get("content")
-        if _content_already_cache_marked(content):
-            idx -= 1
-            continue
-        marked = _mark_content_parts_for_cache(content)
-        if marked is not content:
-            prior_turn_idx = idx
-            prior_turn_content = marked
-            break
-        idx -= 1
 
-    if prior_turn_idx is None:
+        while idx >= 0:
+            target = messages[idx]
+            if _is_message_user_role(target):
+                idx -= 1
+                continue
+            content = target.get("content")
+            if _content_already_cache_marked(content):
+                idx -= 1
+                continue
+            marked = _mark_content_parts_for_cache(
+                content,
+                default_ttl=_DEFAULT_HISTORY_ANTHROPIC_CACHE_TTL,
+                ttl_env_var=_HISTORY_ANTHROPIC_CACHE_TTL_ENV,
+            )
+            if marked is not content:
+                prior_turn_idx = idx
+                prior_turn_content = marked
+                intermediate_walk_start_idx = idx
+                break
+            idx -= 1
+
+    if intermediate_walk_start_idx is None:
         # No markable non-user content distinct from the system breakpoint.
         return messages
+    if max_history_breakpoints <= 1:
+        if prior_turn_idx is None:
+            return messages
+        updated = list(messages)
+        updated[prior_turn_idx] = {**messages[prior_turn_idx], "content": prior_turn_content}
+        return updated
 
     # Intermediate breakpoint: keep stepping back from the prior-turn position,
     # accumulating the content-block distance of each message stepped over.
@@ -680,7 +884,7 @@ def _apply_anthropic_history_cache(
     intermediate_idx: int | None = None
     intermediate_content: Any = None
     distance = 0
-    m = prior_turn_idx - 1
+    m = intermediate_walk_start_idx - 1
     while m >= 0:
         candidate = messages[m]
         candidate_content = candidate.get("content")
@@ -691,15 +895,23 @@ def _apply_anthropic_history_cache(
         if distance > _HISTORY_LOOKBACK_BLOCKS:
             break
         if distance >= _HISTORY_INTERMEDIATE_BACK_BLOCKS and not _is_message_user_role(candidate):
-            marked = _mark_content_parts_for_cache(candidate_content)
+            marked = _mark_content_parts_for_cache(
+                candidate_content,
+                default_ttl=_DEFAULT_HISTORY_ANTHROPIC_CACHE_TTL,
+                ttl_env_var=_HISTORY_ANTHROPIC_CACHE_TTL_ENV,
+            )
             if marked is not candidate_content:
                 intermediate_idx = m
                 intermediate_content = marked
                 break
         m -= 1
 
+    if prior_turn_idx is None and intermediate_idx is None:
+        return messages
+
     updated = list(messages)
-    updated[prior_turn_idx] = {**messages[prior_turn_idx], "content": prior_turn_content}
+    if prior_turn_idx is not None:
+        updated[prior_turn_idx] = {**messages[prior_turn_idx], "content": prior_turn_content}
     if intermediate_idx is not None:
         updated[intermediate_idx] = {**messages[intermediate_idx], "content": intermediate_content}
     return updated

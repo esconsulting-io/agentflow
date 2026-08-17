@@ -9,7 +9,7 @@ from config.settings import MAIN_AGENT_NAME
 from framework.database.base import SLACK_THREAD_ORIGIN_TYPE
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event, EventType, is_reasoning_content_type
-from framework.slack.block_kit import could_be_slack_block_kit_payload_prefix, render_slack_response
+from framework.slack.block_kit import render_slack_response, should_buffer_slack_block_kit_payload_prefix
 from framework.slack.events import SlackTurn
 from framework.slack.interactive import (
     INTERRUPTED_NOTICE_TEXT,
@@ -133,7 +133,7 @@ class SlackAgentBridge:
                     if block_render_candidate:
                         pending_render_parts.append(delta)
                         pending_text = "".join(pending_render_parts)
-                        if could_be_slack_block_kit_payload_prefix(pending_text):
+                        if should_buffer_slack_block_kit_payload_prefix(pending_text):
                             continue
                         block_render_candidate = False
                         await sink.append(pending_text)

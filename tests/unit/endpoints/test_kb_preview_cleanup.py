@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 from pathlib import Path
+from types import SimpleNamespace
 
 from fastapi import UploadFile
 import pytest
@@ -9,6 +10,38 @@ import pytest
 from app.endpoints.knowledge_bases import preview
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.mark.asyncio
+async def test_preview_surfaces_extraction_failure_instead_of_silent_empty_chunks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _NoLLM:
+        @staticmethod
+        def get(*_args: object, **_kwargs: object) -> object:
+            raise ValueError("LLM suggestions disabled in test")
+
+    monkeypatch.setattr(preview, "ServiceRegistry", _NoLLM)
+
+    payload = await preview.preview_knowledge_base(
+        files=[UploadFile(file=io.BytesIO(b"this is not a spreadsheet"), filename="bad.xlsx")],
+        chunk_size=800,
+        overlap_percentage=0.15,
+        chunk_overlap=None,
+        chunking_strategy=None,
+        enable_llm_enrichment=False,
+        kb_metadata=None,
+        max_files=3,
+        max_chunks_per_file=5,
+        stream=False,
+        flatten=False,
+        current_user=SimpleNamespace(tenant_name="tenant-a"),
+    )
+
+    file_result = payload["preview"]["files"][0]
+    assert file_result["chunks"] == []
+    assert file_result["error"]
+    assert any("bad.xlsx" in warning for warning in payload["preview"]["warnings"])
 
 
 @pytest.mark.asyncio

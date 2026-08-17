@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 from dataclasses import dataclass
 from typing import Any
 
@@ -31,22 +32,24 @@ from framework.mcp.token_refresh import (
     oauth_token_needs_refresh,
     refresh_oauth_credential,
 )
+from framework.models.approval_models import ApprovalConfig, validate_approval_timeout_seconds
 from framework.models.executable import ExecutionContext
 from framework.security.redaction import redact_text, redact_value
 from framework.tools.clean_validation import parse_tool_input_to_args
+from framework.tools.runtime_context import ToolRuntimeContext
 from framework.tools.tool import (
     _UNSET,
-    FRAMEWORK_SCHEMA_EXCLUDED_PARAM_NAMES,
     RESERVED_TOOL_EXECUTION_PARAM_NAMES,
+    RESERVED_TOOL_PARAM_NAMES,
     Tool,
     _Sentinel,
-    _strip_framework_injected_params_from_schema,
+    _strip_reserved_params_from_schema,
 )
 
 
 async def _mcp_runtime_placeholder() -> None:
     """Never called; McpTool overrides the execution hook."""
-    raise RuntimeError("McpTool executes through _execute_with_retry")
+    raise RuntimeError("McpTool executes through _execute_live_with_retry")
 
 
 @dataclass(frozen=True)
@@ -74,15 +77,15 @@ class McpTool(Tool):
         mcp_config: McpToolConfiguration | dict[str, Any],
         label: str | None = None,
         require_approval: bool = True,
-        approval_timeout: int = 300,
+        approval_timeout: int | None = None,
         tags: list[str] | None = None,
         group: str | None = "MCP",
-        icon: str | None = "plug",
+        icon: str | None = "plug-2",
         icon_type: str | None = None,
         icon_color: str | None = None,
         icon_variant: str | None = None,
         animation_type: str | None = None,
-        source_type: str | None = "mcp",
+        timeline_source: str | None = "mcp",
         show_in_timeline: bool = True,
         show_in_panel: bool = False,
         evictable: bool = False,
@@ -92,16 +95,16 @@ class McpTool(Tool):
         execution_timeout: float = 30.0,
         client: StreamableHttpMcpClient | None = None,
     ) -> None:
-        from framework.models.approval_models import ApprovalConfig
-
         if (
             isinstance(execution_timeout, bool)
             or not isinstance(execution_timeout, int | float)
             or execution_timeout <= 0
         ):
             raise ValueError("MCP execution_timeout must be a positive number")
-        if isinstance(approval_timeout, bool) or not isinstance(approval_timeout, int):
-            raise ValueError("MCP approval_timeout must be an integer")
+        approval_timeout = validate_approval_timeout_seconds(
+            approval_timeout,
+            field_name="MCP approval_timeout",
+        )
         if isinstance(mcp_config, McpToolConfiguration):
             self.mcp_config = mcp_config
         else:
@@ -110,12 +113,11 @@ class McpTool(Tool):
             timeout_seconds=float(execution_timeout),
             read_timeout_seconds=float(execution_timeout),
         )
-        approval_config = (
-            ApprovalConfig(enabled=True, timeout_seconds=approval_timeout, auto_approve_after_success=0)
-            if require_approval
-            else None
+        approval_config = ApprovalConfig(enabled=True, timeout_seconds=approval_timeout) if require_approval else None
+        self._mcp_input_schema = _strip_reserved_params_from_schema(
+            self.mcp_config.input_schema,
+            reserved_param_names=RESERVED_TOOL_PARAM_NAMES,
         )
-        self._mcp_input_schema = _strip_framework_injected_params_from_schema(self.mcp_config.input_schema)
         super().__init__(
             name=name,
             description=description or "",
@@ -132,7 +134,8 @@ class McpTool(Tool):
             secure_execution=False,
             execution_timeout=execution_timeout,
             approval_config=approval_config,
-            source_type=source_type,
+            timeline_source=timeline_source,
+            source="mcp_server",
             show_in_timeline=show_in_timeline,
             show_in_panel=show_in_panel,
             evictable=evictable,
@@ -142,13 +145,23 @@ class McpTool(Tool):
             args_schema=self._mcp_input_schema,
             timeout=float(execution_timeout),
         )
-        self.persistent_tool_type = "mcp"
 
-    def _parse_and_validate_input(self, input: str | dict[str, Any]) -> dict[str, Any]:
+    def _fixture_arguments(self, validated_args: dict[str, Any]) -> dict[str, Any]:
+        """Hydrate MCP defaults from its JSON Schema, not the no-arg placeholder."""
+        fixture_arguments = dict(validated_args)
+        properties = self._mcp_input_schema.get("properties")
+        if not isinstance(properties, dict):
+            return fixture_arguments
+        for name, property_schema in properties.items():
+            if name not in fixture_arguments and isinstance(property_schema, dict) and "default" in property_schema:
+                fixture_arguments[name] = copy.deepcopy(property_schema["default"])
+        return fixture_arguments
+
+    def _parse_and_validate_input(self, input: str | dict[str, Any], **kwargs: Any) -> dict[str, Any]:
         args = dict(parse_tool_input_to_args(tool_name=self.name, raw_input=input))
-        for param_name in FRAMEWORK_SCHEMA_EXCLUDED_PARAM_NAMES:
+        for param_name in RESERVED_TOOL_PARAM_NAMES:
             args.pop(param_name, None)
-        validated_args = super()._parse_and_validate_input(args)
+        validated_args = super()._parse_and_validate_input(args, **kwargs)
         schema = self._mcp_input_schema
         validator_cls = validator_for(schema)
         validator_cls.check_schema(schema)
@@ -179,23 +192,14 @@ class McpTool(Tool):
             raise McpCredentialError(f"MCP server '{server.name}' is not active")
         return server
 
-    @staticmethod
-    def _explicit_user_credential_requested(runtime_kwargs: dict[str, Any] | None) -> bool:
-        if runtime_kwargs is None or "mcp_use_user_credential" not in runtime_kwargs:
-            return False
-        value = runtime_kwargs["mcp_use_user_credential"]
-        if not isinstance(value, bool):
-            raise McpCredentialError("mcp_use_user_credential must be a boolean")
-        return value
-
     async def _resolve_credential_context(
         self,
         *,
         server: McpServerRecord,
         context: ExecutionContext,
-        runtime_kwargs: dict[str, Any] | None,
+        runtime: ToolRuntimeContext,
     ) -> _ResolvedCredentialContext:
-        explicit_user_credential = self._explicit_user_credential_requested(runtime_kwargs)
+        explicit_user_credential = runtime.client.mcp_use_user_credential
         credential_scope = choose_credential_scope(
             policy=self.mcp_config.credential_scope_policy,
             explicit_user_credential=explicit_user_credential,
@@ -204,7 +208,8 @@ class McpTool(Tool):
             credential_scope=credential_scope,
             allowed_credential_scopes=server.allowed_credential_scopes,
         )
-        if credential_scope == "user" and not context.user_id:
+        user_id = runtime.identity.user_id
+        if credential_scope == "user" and not user_id:
             raise McpCredentialError("User-scoped MCP credentials require a runtime user_id")
 
         from framework.mcp.service import McpService
@@ -212,7 +217,7 @@ class McpTool(Tool):
         credential = await McpService.get_runtime_credential(
             server_id=server.id,
             credential_scope=credential_scope,
-            user_id=context.user_id if credential_scope == "user" else None,
+            user_id=user_id if credential_scope == "user" else None,
         )
         if credential is None:
             raise McpCredentialError(f"MCP {credential_scope} credential is not configured for server '{server.name}'")
@@ -309,11 +314,11 @@ class McpTool(Tool):
                 details={"output": redact_value(structured)},
             ) from exc
 
-    async def _execute_with_retry(
+    async def _execute_live_with_retry(
         self,
         validated_args: dict[str, Any],
         context: ExecutionContext,
-        runtime_kwargs: dict[str, Any] | None = None,
+        runtime: ToolRuntimeContext,
         execution_timeout_override: float | None | _Sentinel = _UNSET,
     ) -> Any:
         if self.mcp_config.catalog_status != "active":
@@ -330,9 +335,7 @@ class McpTool(Tool):
 
             async def _execute_mcp_call() -> Any:
                 server = await self._resolve_server()
-                resolved = await self._resolve_credential_context(
-                    server=server, context=context, runtime_kwargs=runtime_kwargs
-                )
+                resolved = await self._resolve_credential_context(server=server, context=context, runtime=runtime)
                 try:
                     result = await self._mcp_client.call_tool(
                         server.endpoint_url,

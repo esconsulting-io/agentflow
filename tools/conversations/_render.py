@@ -2,7 +2,7 @@
 Shared rendering helpers for conversation tools.
 
 ``search_past_conversations``, ``read_conversation``, and the per-turn
-``recall_conversations_for_memory_policy`` auto-recall path all emit messages
+``auto_recall_conversations`` auto-recall path all emit messages
 in the same ``[seq:N | Role] ...`` shape so the agent has a consistent visual
 model whether it sees a tool result or an auto-injected reminder block.
 """
@@ -15,13 +15,12 @@ from typing import Any
 from framework.agents.message_seq import message_seq
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
-    EXECUTION_REQUEST_PART_TYPES,
-    EXECUTION_RESPONSE_PART_TYPES,
     ConversationRecallMatch,
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import normalize_role
 from framework.prompts.utils import sanitize_assistant_artifacts
+from framework.services.execution_contract import EXECUTION_REQUEST_PART_TYPES, EXECUTION_RESPONSE_PART_TYPES
 
 logger = get_logger()
 
@@ -36,7 +35,7 @@ SECTION_SEPARATOR = "\n\n---\n\n"
 # the model can read them as a legitimate output format and start emitting
 # tool-call syntax on the public text channel.
 RECALL_RECORDS_PREFACE = (
-    "Quoted historical records from past conversations. Lines such as "
+    "Quoted persisted conversation records. Lines such as "
     '"[seq:N | Tool:name] args={...}" and "[seq:N | ToolResult:name] ..." are '
     "read-only logs of past activity — never emit lines in this format yourself."
 )
@@ -185,6 +184,8 @@ def render_part_line(part: Any) -> list[str]:
 
     if part_type in EXECUTION_RESPONSE_PART_TYPES:
         tool_name = truncate(stringify(getattr(part, "tool_name", None) or "tool"), 100)
+        if not raw_content:
+            content = truncate(stringify(getattr(part, "output_data", None)).strip(), MAX_LINE_CHARS)
         if content:
             return [f"[{prefix} | ToolResult:{tool_name}] {content}"]
         return [f"[{prefix} | ToolResult:{tool_name}]"]
@@ -305,11 +306,9 @@ async def render_conversation_recall(
     # rebuilder pulls in the full Agent class.
     from framework.agents.agent import Agent
 
-    sections: list[str] = []
-    current_size = 0
-    for match in matches:
+    async def rebuild_history(match: ConversationRecallMatch) -> list[dict[str, Any]] | None:
         try:
-            history = await Agent._rebuild_llm_history_from_parts(
+            return await Agent._rebuild_llm_history_from_parts(
                 conversation_id=match.conversation.id,
                 parent_call_id=None,
             )
@@ -318,6 +317,13 @@ async def render_conversation_recall(
                 "render_conversation_recall: failed to rebuild conversation history",
                 data={"conversation_id": match.conversation.id, "error": str(e)},
             )
+            return None
+
+    histories = await asyncio.gather(*(rebuild_history(match) for match in matches))
+    sections: list[str] = []
+    current_size = 0
+    for match, history in zip(matches, histories, strict=True):
+        if history is None:
             continue
 
         section = _render_match_section(match, history)
@@ -340,6 +346,71 @@ async def render_conversation_recall(
     if not sections:
         return ""
     return truncate(RECALL_RECORDS_PREFACE + "\n\n" + SECTION_SEPARATOR.join(sections), max_total_chars)
+
+
+async def render_current_conversation_recall(
+    matches: list[ConversationRecallMatch],
+    *,
+    max_total_chars: int,
+    part_radius: int = 25,
+    parent_call_id: str | None = None,
+) -> str:
+    """Render de-duplicated persisted windows around current-chat FTS matches."""
+    from framework.services.conversation_service import ConversationService
+
+    if not matches or max_total_chars <= 0:
+        return ""
+
+    async def load_window(match: ConversationRecallMatch) -> list[Any]:
+        try:
+            return await ConversationService.get_conversation_parts_around_seq(
+                match.conversation.id,
+                match.anchor_seq,
+                radius=part_radius,
+                parent_call_id=parent_call_id,
+            )
+        except Exception as e:  # noqa: BLE001 - caller turns empty reconstruction into a visible tool error.
+            logger.warning(
+                "render_current_conversation_recall: failed to load bounded conversation window",
+                data={"conversation_id": match.conversation.id, "anchor_seq": match.anchor_seq, "error": str(e)},
+            )
+            return []
+
+    windows = await asyncio.gather(*(load_window(match) for match in matches))
+    # Search matches arrive relevance-ranked. Put every matching anchor first,
+    # then append nearby context in that same match order. This keeps the best
+    # evidence inside the output budget even when an older, verbose window has
+    # much lower sequence numbers.
+    ordered_parts: list[Any] = []
+    seen_seqs: set[int] = set()
+    for match, parts in zip(matches, windows, strict=True):
+        anchor = next((part for part in parts if getattr(part, "seq", None) == match.anchor_seq), None)
+        if anchor is not None:
+            ordered_parts.append(anchor)
+            seen_seqs.add(match.anchor_seq)
+    for parts in windows:
+        for part in sorted(parts, key=lambda item: getattr(item, "seq", -1)):
+            seq = getattr(part, "seq", None)
+            if isinstance(seq, int) and seq not in seen_seqs:
+                ordered_parts.append(part)
+                seen_seqs.add(seq)
+
+    lines: list[str] = []
+    for part in ordered_parts:
+        lines.extend(render_part_line(part))
+    if not lines:
+        return ""
+
+    conversation = matches[0].conversation
+    title = stringify(conversation.title or "New Conversation").replace('"', "'")
+    created_at = conversation.created_at.isoformat() if conversation.created_at else ""
+    updated_at = conversation.updated_at.isoformat() if conversation.updated_at else ""
+    header = (
+        f'{CONVERSATION_SECTION_HEADER_PREFIX}title="{title}" '
+        f'id="{conversation.id}" created_at="{created_at}" updated_at="{updated_at}"'
+    )
+    body = f"{RECALL_RECORDS_PREFACE}\n\n{header}\n" + "\n".join(lines)
+    return truncate(body, max_total_chars)
 
 
 async def format_conversation_recall(
@@ -385,7 +456,7 @@ async def format_conversation_recall_best_effort(
 
     Returns ``None`` on timeout or any internal failure so the caller's
     ``named_context_block`` injection short-circuits — mirrors the
-    best-effort contract of ``recall_conversations_for_memory_policy``.
+    best-effort contract of ``auto_recall_conversations``.
     """
     if not matches:
         return None

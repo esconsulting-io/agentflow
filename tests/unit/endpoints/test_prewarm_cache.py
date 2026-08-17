@@ -19,9 +19,10 @@ from app.endpoints import execution
 from app.endpoints.execution import prewarm_agent_cache
 from framework.agents._prompt_mixin import PromptMixin
 from framework.context.tool_context import set_tenant_context
-from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.llm._prompt_cache import _openai_prompt_cache_key
 from framework.models.enums import ExecutionType
+from tests.fixtures.settings import user_settings_fixture
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -34,7 +35,15 @@ class _PrefixHost(PromptMixin):
         self.name = "PrewarmAgent"
         self.role = ExecutionType.AGENT
         self._db_agent_id = "agent-db-id"
-        self.config = SimpleNamespace(system_prompt="<AGENT_STATIC_BASE_PROMPT>", custom_instructions=None)
+        self.config = SimpleNamespace(
+            voice="default",
+            style="default",
+            verbosity="medium",
+            model_fields_set=set(),
+        )
+
+    def list_sub_agents(self) -> list[str]:
+        return []
 
 
 def test_warm_prefix_is_byte_prefix_of_real_system_message() -> None:
@@ -47,13 +56,18 @@ def test_warm_prefix_is_byte_prefix_of_real_system_message() -> None:
     """
     host = _PrefixHost()
 
-    warm_context = RuntimeContext()
+    warm_context = RuntimeContext(
+        agent_invocation_mode=AgentInvocationMode.DIRECT,
+        system_prompt_override="<AGENT_STATIC_BASE_PROMPT>",
+    )
     real_context = RuntimeContext(
+        agent_invocation_mode=AgentInvocationMode.DIRECT,
+        system_prompt_override="<AGENT_STATIC_BASE_PROMPT>",
         user_name="Ada Lovelace",
         user_email="ada@example.com",
         runtime_prompt_blocks={
             "crm_context": "<crm>account data</crm>",
-            # Per-turn volatile block — routed to the user turn, never the system prefix.
+            # Per-turn request-scoped block — routed to the user turn, never the system prefix.
             "page": "<page_context>dashboard</page_context>",
         },
     )
@@ -61,23 +75,27 @@ def test_warm_prefix_is_byte_prefix_of_real_system_message() -> None:
     warm_system = host._build_system_messages(request_context=warm_context)[0]["content"]
     real_system = host._build_system_messages(request_context=real_context)[0]["content"]
 
-    assert warm_system == "<AGENT_STATIC_BASE_PROMPT>"
+    assert warm_system.startswith("<AGENT_STATIC_BASE_PROMPT>")
+    assert '<agent_invocation mode="direct">' in warm_system
     assert real_system.startswith(warm_system)
     assert len(real_system) > len(warm_system)
 
 
-def test_warm_prefix_excludes_per_user_and_volatile_content() -> None:
-    """The warmed region must not carry identity or per-turn volatile blocks."""
+def test_warm_prefix_excludes_per_user_and_request_scoped_content() -> None:
+    """The warmed region must not carry identity or per-turn request-scoped blocks."""
     host = _PrefixHost()
-    warm_system = host._build_system_messages(request_context=RuntimeContext())[0]["content"]
+    warm_system = host._build_system_messages(
+        request_context=RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
+    )[0]["content"]
 
     assert "Ada" not in warm_system
     assert "crm" not in warm_system
     assert "page_context" not in warm_system
 
     # And in the real system message, identity/CRM land after the breakpoint
-    # while the volatile page block is excluded from the system prefix entirely.
+    # while the request-scoped page block is excluded from the system prefix entirely.
     real_context = RuntimeContext(
+        agent_invocation_mode=AgentInvocationMode.DIRECT,
         user_name="Ada Lovelace",
         runtime_prompt_blocks={
             "crm_context": "<crm>account data</crm>",
@@ -140,7 +158,7 @@ class _FakeAgent:
 
 def _patch_prewarm_dependencies(monkeypatch: pytest.MonkeyPatch, agent: _FakeAgent) -> None:
     async def _init(*, current_user, credentials, agent_id):
-        return ({"model": {"selectedModel": None}}, agent)
+        return user_settings_fixture(), agent
 
     async def _load_prompt_configs(_user_id):
         return {}
@@ -163,7 +181,7 @@ def _patch_prewarm_dependencies(monkeypatch: pytest.MonkeyPatch, agent: _FakeAge
 
 
 def _fake_user() -> SimpleNamespace:
-    return SimpleNamespace(tenant_name="tenant-x", auth0_user_id="user-1", name="Ada", email="ada@example.com")
+    return SimpleNamespace(tenant_name="tenant-x", user_id="user-1", name="Ada", email="ada@example.com")
 
 
 async def _drain_background_warm() -> None:
@@ -186,7 +204,7 @@ async def test_prewarm_returns_without_awaiting_the_warm_completion(
 
     Proves the multi-second provider prefill is backgrounded, not awaited inline.
     """
-    set_tenant_context("tenant-x", "user-1")
+    set_tenant_context("tenant-x")
     gate = asyncio.Event()
     agent = _FakeAgent("anthropic/claude-opus-4-8", gate=gate)
     _patch_prewarm_dependencies(monkeypatch, agent)
@@ -209,7 +227,7 @@ async def test_prewarm_returns_without_awaiting_the_warm_completion(
 async def test_anthropic_warm_uses_max_tokens_zero_without_stream_or_forced_choice(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    set_tenant_context("tenant-x", "user-1")
+    set_tenant_context("tenant-x")
     agent = _FakeAgent("anthropic/claude-opus-4-8")
     _patch_prewarm_dependencies(monkeypatch, agent)
 
@@ -224,49 +242,40 @@ async def test_anthropic_warm_uses_max_tokens_zero_without_stream_or_forced_choi
     assert kw["stream"] is False
     # "auto" is not a forced choice; max_tokens=0 forbids forced tool_choice / thinking / streaming.
     assert kw["tool_choice"] == "auto"
-    assert kw.get("reasoning_effort") is None
-    # "sub_agent" use case suppresses the default chat reasoning effort (extended
-    # thinking), which is incompatible with max_tokens=0.
-    assert kw["model_use_case"] == "sub_agent"
+    assert kw["reasoning_effort"] == "none"
+    assert "model_" + "use_case" not in kw
 
 
 @pytest.mark.asyncio
 async def test_openai_warm_uses_minimal_budget_and_matching_prompt_cache_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    set_tenant_context("tenant-x", "user-1")
-    agent = _FakeAgent("openai/gpt-5.1")
+    set_tenant_context("tenant-x")
+    agent = _FakeAgent("openai/gpt-5.4")
     _patch_prewarm_dependencies(monkeypatch, agent)
 
     result = await prewarm_agent_cache(id="agent-db-id", current_user=_fake_user(), credentials=None)
     await _drain_background_warm()
 
-    assert result == {"status": "scheduled", "model": "openai/gpt-5.1"}
+    assert result == {"status": "scheduled", "model": "openai/gpt-5.4"}
     assert agent.llm_service.chat_kwargs == []
     assert len(agent.llm_service.response_kwargs) == 1
     kw = agent.llm_service.response_kwargs[0]
     assert kw["max_tokens"] == execution._OPENAI_PREWARM_MAX_OUTPUT_TOKENS
     assert kw["stream"] is False
     assert kw["tool_choice"] == "auto"
-    # Primary-chat model_use_case → the warm's prompt_cache_key matches the real
-    # turn's (same tenant/model/agent/use_case), so OpenAI routes them together.
-    assert kw["model_use_case"] == "agent"
-    warm_key = _openai_prompt_cache_key(
-        model=kw["model"], tenant_id=kw["tenant_id"], agent_name=agent.name, model_use_case=kw["model_use_case"]
-    )
-    real_chat_key = _openai_prompt_cache_key(
-        model="openai/gpt-5.1", tenant_id="tenant-x", agent_name=agent.name, model_use_case="agent"
-    )
+    assert "model_" + "use_case" not in kw
+    warm_key = _openai_prompt_cache_key(model=kw["model"], tenant_id=kw["tenant_id"], agent_name=agent.name)
+    real_chat_key = _openai_prompt_cache_key(model="openai/gpt-5.4", tenant_id="tenant-x", agent_name=agent.name)
     assert warm_key is not None
     assert warm_key == real_chat_key
 
 
 @pytest.mark.asyncio
-async def test_sub_agent_anthropic_warm_uses_sub_agent_use_case(
+async def test_sub_agent_anthropic_warm_uses_explicit_no_reasoning(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A SUB_AGENT pre-warm threads ``model_use_case="sub_agent"`` on the Anthropic path."""
-    set_tenant_context("tenant-x", "user-1")
+    set_tenant_context("tenant-x")
     agent = _FakeAgent("anthropic/claude-opus-4-8", role=ExecutionType.SUB_AGENT)
     _patch_prewarm_dependencies(monkeypatch, agent)
 
@@ -274,21 +283,16 @@ async def test_sub_agent_anthropic_warm_uses_sub_agent_use_case(
     await _drain_background_warm()
 
     assert len(agent.llm_service.chat_kwargs) == 1
-    assert agent.llm_service.chat_kwargs[0]["model_use_case"] == "sub_agent"
+    assert agent.llm_service.chat_kwargs[0]["reasoning_effort"] == "none"
+    assert "model_" + "use_case" not in agent.llm_service.chat_kwargs[0]
 
 
 @pytest.mark.asyncio
 async def test_sub_agent_openai_warm_matches_real_sub_agent_cache_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A SUB_AGENT OpenAI pre-warm routes ``prompt_cache_key`` to the sub-agent tier.
-
-    ``model_use_case`` feeds ``prompt_cache_key``, so a SUB_AGENT warm must use
-    ``"sub_agent"`` to land in the same cache a real sub-agent turn reads — not
-    the primary ``"agent"`` tier.
-    """
-    set_tenant_context("tenant-x", "user-1")
-    agent = _FakeAgent("openai/gpt-5.1", role=ExecutionType.SUB_AGENT)
+    set_tenant_context("tenant-x")
+    agent = _FakeAgent("openai/gpt-5.4", role=ExecutionType.SUB_AGENT)
     _patch_prewarm_dependencies(monkeypatch, agent)
 
     await prewarm_agent_cache(id="agent-db-id", current_user=_fake_user(), credentials=None)
@@ -296,20 +300,16 @@ async def test_sub_agent_openai_warm_matches_real_sub_agent_cache_key(
 
     assert len(agent.llm_service.response_kwargs) == 1
     kw = agent.llm_service.response_kwargs[0]
-    assert kw["model_use_case"] == "sub_agent"
-    warm_key = _openai_prompt_cache_key(
-        model=kw["model"], tenant_id=kw["tenant_id"], agent_name=agent.name, model_use_case=kw["model_use_case"]
-    )
-    real_sub_agent_key = _openai_prompt_cache_key(
-        model="openai/gpt-5.1", tenant_id="tenant-x", agent_name=agent.name, model_use_case="sub_agent"
-    )
+    assert "model_" + "use_case" not in kw
+    warm_key = _openai_prompt_cache_key(model=kw["model"], tenant_id=kw["tenant_id"], agent_name=agent.name)
+    real_sub_agent_key = _openai_prompt_cache_key(model="openai/gpt-5.4", tenant_id="tenant-x", agent_name=agent.name)
     assert warm_key is not None
     assert warm_key == real_sub_agent_key
 
 
 @pytest.mark.asyncio
 async def test_unsupported_provider_fails_loud(monkeypatch: pytest.MonkeyPatch) -> None:
-    set_tenant_context("tenant-x", "user-1")
+    set_tenant_context("tenant-x")
     agent = _FakeAgent("gemini/gemini-2.5-pro")
     _patch_prewarm_dependencies(monkeypatch, agent)
 

@@ -43,37 +43,10 @@ class SlackHttpDispatcher:
         self._team_tenant_cache: dict[str, str] = {}
 
     async def enqueue_event_callback(self, payload: dict[str, Any], tenant_id: str | None = None) -> None:
-        slack_team_id = event_callback_team_id(payload)
-        if slack_team_id is None:
-            logger.warning("Ignoring Slack event callback without team_id", event="slack_http_missing_team")
+        validated = await self._validated_event_callback(payload, tenant_id=tenant_id)
+        if validated is None:
             return
-
-        turn = normalize_slack_event(payload)
-        if turn is None:
-            return
-        if turn.team_id != slack_team_id:
-            logger.warning(
-                "Ignoring Slack event callback with mismatched team identity",
-                event="slack_http_team_mismatch",
-                data={"payload_team_id": slack_team_id, "turn_team_id": turn.team_id},
-            )
-            return
-        if turn.event_id is None:
-            logger.warning(
-                "Ignoring Slack event callback without event_id",
-                event="slack_http_missing_event_id",
-                data={"slack_team_id": slack_team_id, "route": turn.route},
-            )
-            return
-
-        resolved_tenant_id = await self._resolve_tenant_id(slack_team_id, tenant_id=tenant_id)
-        if resolved_tenant_id is None:
-            logger.warning(
-                "Ignoring Slack event callback for uninstalled workspace",
-                event="slack_http_installation_not_found",
-                data={"slack_team_id": slack_team_id, "event_id": turn.event_id, "tenant_id": tenant_id},
-            )
-            return
+        _, resolved_tenant_id = validated
 
         await _enqueue_slack_callback(
             HANDLER_SLACK_EVENT_CALLBACK,
@@ -82,37 +55,10 @@ class SlackHttpDispatcher:
         )
 
     async def dispatch_event_callback(self, payload: dict[str, Any], tenant_id: str | None = None) -> None:
-        slack_team_id = event_callback_team_id(payload)
-        if slack_team_id is None:
-            logger.warning("Ignoring Slack event callback without team_id", event="slack_http_missing_team")
+        validated = await self._validated_event_callback(payload, tenant_id=tenant_id)
+        if validated is None:
             return
-
-        turn = normalize_slack_event(payload)
-        if turn is None:
-            return
-        if turn.team_id != slack_team_id:
-            logger.warning(
-                "Ignoring Slack event callback with mismatched team identity",
-                event="slack_http_team_mismatch",
-                data={"payload_team_id": slack_team_id, "turn_team_id": turn.team_id},
-            )
-            return
-        if turn.event_id is None:
-            logger.warning(
-                "Ignoring Slack event callback without event_id",
-                event="slack_http_missing_event_id",
-                data={"slack_team_id": slack_team_id, "route": turn.route},
-            )
-            return
-
-        resolved_tenant_id = await self._resolve_tenant_id(slack_team_id, tenant_id=tenant_id)
-        if resolved_tenant_id is None:
-            logger.warning(
-                "Ignoring Slack event callback for uninstalled workspace",
-                event="slack_http_installation_not_found",
-                data={"slack_team_id": slack_team_id, "event_id": turn.event_id, "tenant_id": tenant_id},
-            )
-            return
+        turn, resolved_tenant_id = validated
 
         await self.dispatch_turn(
             tenant_id=resolved_tenant_id,
@@ -123,33 +69,10 @@ class SlackHttpDispatcher:
         )
 
     async def enqueue_interactivity(self, payload: dict[str, Any], tenant_id: str | None = None) -> None:
-        slack_team_id = interactivity_team_id(payload)
-        if slack_team_id is None:
-            logger.warning(
-                "Ignoring Slack interactivity payload without team.id",
-                event="slack_http_action_missing_team",
-            )
+        validated = await self._validated_interactivity(payload, tenant_id=tenant_id)
+        if validated is None:
             return
-
-        action = normalize_regenerate_action(payload)
-        if action is None:
-            return
-        if action.target.team_id != slack_team_id:
-            logger.warning(
-                "Ignoring Slack interactivity payload with mismatched team identity",
-                event="slack_http_action_team_mismatch",
-                data={"payload_team_id": slack_team_id, "target_team_id": action.target.team_id},
-            )
-            return
-
-        resolved_tenant_id = await self._resolve_tenant_id(slack_team_id, tenant_id=tenant_id)
-        if resolved_tenant_id is None:
-            logger.warning(
-                "Ignoring Slack interactivity payload for uninstalled workspace",
-                event="slack_http_action_installation_not_found",
-                data={"slack_team_id": slack_team_id, "tenant_id": tenant_id},
-            )
-            return
+        _, resolved_tenant_id = validated
 
         await _enqueue_slack_callback(
             HANDLER_SLACK_INTERACTIVITY,
@@ -158,6 +81,59 @@ class SlackHttpDispatcher:
         )
 
     async def dispatch_interactivity(self, payload: dict[str, Any], tenant_id: str | None = None) -> None:
+        validated = await self._validated_interactivity(payload, tenant_id=tenant_id)
+        if validated is None:
+            return
+        action, resolved_tenant_id = validated
+
+        await self.dispatch_regenerate_action(tenant_id=resolved_tenant_id, action=action)
+
+    async def _validated_event_callback(
+        self,
+        payload: dict[str, Any],
+        *,
+        tenant_id: str | None,
+    ) -> tuple[SlackTurn, str] | None:
+        slack_team_id = event_callback_team_id(payload)
+        if slack_team_id is None:
+            logger.warning("Ignoring Slack event callback without team_id", event="slack_http_missing_team")
+            return
+
+        turn = normalize_slack_event(payload)
+        if turn is None:
+            return
+        if turn.team_id != slack_team_id:
+            logger.warning(
+                "Ignoring Slack event callback with mismatched team identity",
+                event="slack_http_team_mismatch",
+                data={"payload_team_id": slack_team_id, "turn_team_id": turn.team_id},
+            )
+            return
+        if turn.event_id is None:
+            logger.warning(
+                "Ignoring Slack event callback without event_id",
+                event="slack_http_missing_event_id",
+                data={"slack_team_id": slack_team_id, "route": turn.route},
+            )
+            return
+
+        resolved_tenant_id = await self._resolve_tenant_id(slack_team_id, tenant_id=tenant_id)
+        if resolved_tenant_id is None:
+            logger.warning(
+                "Ignoring Slack event callback for uninstalled workspace",
+                event="slack_http_installation_not_found",
+                data={"slack_team_id": slack_team_id, "event_id": turn.event_id, "tenant_id": tenant_id},
+            )
+            return
+
+        return turn, resolved_tenant_id
+
+    async def _validated_interactivity(
+        self,
+        payload: dict[str, Any],
+        *,
+        tenant_id: str | None,
+    ) -> tuple[SlackRegenerateAction, str] | None:
         slack_team_id = interactivity_team_id(payload)
         if slack_team_id is None:
             logger.warning(
@@ -186,7 +162,7 @@ class SlackHttpDispatcher:
             )
             return
 
-        await self.dispatch_regenerate_action(tenant_id=resolved_tenant_id, action=action)
+        return action, resolved_tenant_id
 
     async def dispatch_turn(
         self,

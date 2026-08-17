@@ -1,6 +1,15 @@
 from typing import Any
 
-from framework.artifacts import artifact
+from framework.artifacts import ContentEditAction, artifact
+from tools.internal.plan_contract import DraftPlanContent, describe_user_plan_step_delta
+
+
+def _describe_plan_edit(previous: dict[str, Any], updated: dict[str, Any]) -> str | None:
+    previous_steps = previous.get("steps")
+    updated_steps = updated.get("steps")
+    if not isinstance(previous_steps, list) or not isinstance(updated_steps, list):
+        return None
+    return describe_user_plan_step_delta(previous_steps, updated_steps)
 
 
 @artifact(
@@ -8,20 +17,31 @@ from framework.artifacts import artifact
     label="Plan",
     icon="checklist",
     in_progress_status="Planning",
-    description="A multi-step plan the agent has produced for review.",
-    auto_open="on_output",
+    content_schema=DraftPlanContent,
+    content_edit_action=ContentEditAction(summarizer=_describe_plan_edit),
+    description="A multi-step plan for user review, produced by the planning capability tool; the model never authors its XML.",
+    auto_open="on_complete",
     supports_streaming=False,
+    llm_authored=False,
+    new_agent_order=30,
     progress_update_interval_bytes=24,
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
+    """
+    **Plan:** Do not emit `<draft_plan>` directly. This artifact is produced only by the planning capability's private
+    stream after the agent decides to create a user-reviewable plan.
+
+    Use the planning capability path for plans; do not hand-author plan XML, JSON, or cache refs in assistant text.
+    """
     # The planning capability privately streams strict JSON through the shared
     # artifact middleware. The main agent is not taught to author this tag.
-    steps = content.get("steps", [])
+    raw_steps = content.get("steps", [])
+    steps = [step for step in raw_steps if isinstance(step, dict)] if isinstance(raw_steps, list) else []
     title = content.get("title") or content.get("original_query") or "Plan"
-    step_count = len(steps)
     return {
         "title": title,
-        "subtitle": f"{step_count} step{'s' if step_count != 1 else ''}" if step_count else None,
-        "step_count": step_count,
-        "step_names": [s.get("content", "?") for s in steps if isinstance(s, dict)][:5],
+        "step_count": len(steps),
+        "steps": [
+            f"[{step.get('status', 'unknown')}] {step.get('id', '?')}: {step.get('content', '?')}" for step in steps
+        ],
     }

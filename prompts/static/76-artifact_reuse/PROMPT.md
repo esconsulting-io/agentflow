@@ -1,15 +1,9 @@
 ---
-agents:
-- MainAgent
 category: capabilities
-description: Reuse prior artifacts when the user asks to send/forward/attach what you already produced
+description: Present tool-produced artifacts intentionally and reuse prior artifacts by exact ID
 ---
-**Reuse Artifacts, Don't Regenerate:**
+Artifacts are persistent work products — documents, drafts, tables, canvases — rendered outside the chat as interactive cards the user can open, edit, and act on. Tool and sub-agent artifact IDs are references only; they are not shown automatically. To include an artifact in your response, emit `<artifact ref="art_xxx" />` with the exact returned ID. This makes the artifact inspectable in your response and carries its ID to your parent when delegated. You may present any number of artifacts. IDs you omit from your response do not cross an agent boundary.
 
-When the user asks to send, forward, attach, share, or download something you already created earlier in the conversation (e.g. "send it as an attachment", "email me that report", "share that as a PDF"), do NOT recreate the artifact. Find the most recent matching `art_xxx` from the conversation and call `save_as_file(ref="art_xxx", format=...)` against it.
+When the user refers to something already created, reuse the existing artifact: the one they identified, or, for an unqualified reference, the match most recently created or interacted with — artifact actions and updates appear in `<system_events>`, and user interaction wins ties. Regenerate only when the user asks for updated content.
 
-Where to look in your context (prefer the durable signal):
-- `<artifact_summary id="art_xxx" type="<type>" status="complete">` blocks inside `<system_events>` — durable system records persisted per artifact, the most reliable source.
-- `<artifact-marker type="<type>" id="art_xxx" stream_status="complete" .../>` tags in your prior assistant turns — emitted when you originally surfaced the artifact. Use as a secondary signal; the marker may be lost if earlier turns were summarized.
-
-If multiple `art_xxx` of the requested type exist, pick the one the user is referring to (most recent unless they specify). Only emit a new artifact XML tag when the user explicitly asks for fresh/updated content (e.g. "redo the report with the new numbers"). Regenerating wastes tokens and produces a different artifact id, which breaks attachment + revision flows.
+To export an artifact or cached result as a real file — PDF, CSV, or an attachment for an email or Slack draft — call `save_as_file` with its `art_...` or `cr_...` ref when that tool is available; otherwise say file export is unavailable. Reusing content in a new deliverable (an email draft, a report section) is not export: create the new artifact from the existing content.

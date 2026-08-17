@@ -10,26 +10,58 @@ attach/detach via the ``agent_artifacts`` junction. Layout parallels
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import replace
 import re
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 from sqlalchemy.exc import IntegrityError
 
 from app.endpoints.control_plane_permissions import require_artifact_scope_for_machine
 from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.endpoints.shared import MessageResponse, ResourceAvailabilityUpdate, _resolve_agent_db_id, get_agent_by_id
-from app.middleware.auth0_middleware import Auth0User, get_current_user
-from config.settings import MAIN_AGENT_NAME
-from framework.artifacts import Artifact, get_all_schemas, get_artifact, get_event_actions, list_artifacts
+from app.endpoints.shared import (
+    MessageResponse,
+    _resolve_agent_db_id,
+    attach_agent_resource_with_required_tools,
+    detach_agent_resource,
+    get_agent_by_id,
+    invalidate_tenant_runtime_caches,
+)
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.artifacts import (
+    Artifact,
+    get_all_schemas,
+    get_artifact,
+    get_event_actions,
+    invalidate_agent_artifact_names,
+    list_artifacts,
+)
 from framework.artifacts.action_metadata import resolve_artifact_action_surface
-from framework.artifacts.defaults import get_artifact_runtime_config
+from framework.artifacts.custom_renderer import (
+    CUSTOM_ARTIFACT_DRAFT_TYPE,
+    CustomArtifactDefinition,
+)
+from framework.artifacts.defaults import default_artifact_ids_for_new_agents, get_artifact_runtime_config
+from framework.artifacts.legacy_custom_renderer import (
+    LegacyCustomArtifactDefinition,
+    build_legacy_custom_artifact_teaching_prompt,
+)
 from framework.artifacts.manifest import artifact_manifests
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
+from framework.database.base import ArtifactReviewMarkerProjection
 from framework.database.connection import get_database
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
-from framework.services.conversation_service import ConversationService
+from framework.services.access_control_service import require_conversation_access
+from framework.services.artifact_review_markers import artifact_review_marker_projection
+from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL, INTERNAL_ARTIFACT_TYPES
+from framework.services.custom_artifact_service import (
+    CustomArtifactDraftInvalidError,
+    CustomArtifactDraftNotFoundError,
+    build_custom_artifact_mdx_teaching_prompt,
+    finalize_custom_artifact_draft,
+)
 from framework.streaming.artifact_parsers import invalidate_tenant_artifact_type_cache
 
 
@@ -39,24 +71,27 @@ def _invalidate_artifact_catalog_caches(tenant_name: str) -> None:
 
     The streaming cache (``invalidate_tenant_artifact_type_cache``) keeps the
     artifact parser state fresh; the prompt block cache drives the
-    ``<available_artifacts>`` catalog the LLM sees. Mutations to tenant
-    artifact types must bust both across every user in the tenant (not just
-    the caller) to avoid up-to-5-minute staleness on either path.
+    ``<available_artifacts>`` catalog the LLM sees; the agent artifact-name
+    cache drives the artifact names each agent may author. Mutations to tenant
+    artifact types must bust all three across every user in the tenant (not
+    just the caller) to avoid stale catalog or authoring state.
     """
     invalidate_tenant_artifact_type_cache(tenant_name)
     invalidate_tenant_prompt_block_cache(tenant_name)
+    invalidate_agent_artifact_names(tenant_name)
 
 
 router = APIRouter(tags=["artifact-types"])
+_DEFAULT_NEW_AGENT_ARTIFACT_IDS = frozenset(default_artifact_ids_for_new_agents())
 
 
-async def _require_artifact_type_admin(current_user: Auth0User) -> None:
+async def _require_artifact_type_admin(current_user: AuthenticatedPrincipal) -> None:
     await require_tenant_admin_principal(
         current_user, detail="Tenant admin permission required for artifact type changes."
     )
 
 
-async def _require_artifact_type_write(current_user: Auth0User) -> None:
+async def _require_artifact_type_write(current_user: AuthenticatedPrincipal) -> None:
     await _require_artifact_type_admin(current_user)
     require_artifact_scope_for_machine(current_user, "artifacts:write")
 
@@ -66,8 +101,9 @@ async def _require_artifact_type_write(current_user: Auth0User) -> None:
 # summarizer registry (_SUMMARIZERS["my_type"]). Underscores keep both
 # uses clean; hyphens would force tag quoting and block Python identifier
 # pairing.
-_NAME_PATTERN = r"^[a-z0-9_]+$"
-ArtifactDisplayMode = Literal["panel", "canvas", "inline"]
+_ARTIFACT_NAME_PATTERN = r"^[a-z_][a-z0-9_]*$"
+_ACTION_NAME_PATTERN = r"^[a-z0-9_]+$"
+ArtifactDisplayMode = Literal["panel", "inline"]
 
 
 def _is_custom_artifact(spec: Artifact) -> bool:
@@ -83,10 +119,12 @@ def _guard_editable_artifact(spec: Artifact) -> None:
 
 
 class ArtifactTypeCreateRequest(BaseModel):
-    name: str = Field(min_length=1, max_length=64, pattern=_NAME_PATTERN)
-    description: str = Field(min_length=1, max_length=1024)
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=64, pattern=_ARTIFACT_NAME_PATTERN)
+    description: str = Field(min_length=1, max_length=1024, pattern=r"\S")
     body: str = ""  # teaching prompt
-    label: str = Field(min_length=1, max_length=255)
+    label: str = Field(min_length=1, max_length=255, pattern=r"\S")
     icon: str = Field(default="sparkles", min_length=1, max_length=100)
     default_status: str = Field(default="Draft", min_length=1, max_length=64)
     in_progress_status: str = Field(default="", max_length=64)
@@ -96,12 +134,16 @@ class ArtifactTypeCreateRequest(BaseModel):
     supports_streaming: bool = True
     display_mode: ArtifactDisplayMode = "panel"
     summarizer_name: str | None = Field(default=None, max_length=64)
+    mdx_source: str | None = Field(default=None, min_length=1, max_length=65536)
+    example_data: dict[str, JsonValue] | None = None
 
 
 class ArtifactTypeUpdateRequest(BaseModel):
-    description: str | None = Field(default=None, max_length=1024)
+    model_config = ConfigDict(extra="forbid")
+
+    description: str | None = Field(default=None, min_length=1, max_length=1024, pattern=r"\S")
     body: str | None = None
-    label: str | None = Field(default=None, max_length=255)
+    label: str | None = Field(default=None, min_length=1, max_length=255, pattern=r"\S")
     icon: str | None = Field(default=None, min_length=1, max_length=100)
     default_status: str | None = Field(default=None, min_length=1, max_length=64)
     in_progress_status: str | None = Field(default=None, max_length=64)
@@ -111,14 +153,14 @@ class ArtifactTypeUpdateRequest(BaseModel):
     supports_streaming: bool | None = None
     display_mode: ArtifactDisplayMode | None = None
     summarizer_name: str | None = Field(default=None, max_length=64)
+    mdx_source: str | None = Field(default=None, min_length=1, max_length=65536)
+    example_data: dict[str, JsonValue] | None = None
 
 
-class ArtifactTypeAvailabilityUpdate(ResourceAvailabilityUpdate):
-    pass
+class ArtifactTypeAvailabilityUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
 
-
-class ArtifactTypeRegistrationUpdate(ResourceAvailabilityUpdate):
-    pass
+    available: bool = Field(strict=True)
 
 
 def _spec_to_dict(spec: Artifact, *, agents: list[str], include_body: bool = False) -> dict:
@@ -147,16 +189,20 @@ def _spec_to_dict(spec: Artifact, *, agents: list[str], include_body: bool = Fal
         "stream_progress": runtime_config["stream_progress"],
         "stream_result": runtime_config["stream_result"],
         "summarizer_name": spec.summarizer_name,
-        "available": spec.is_available,
-        "available_in_catalog": spec.is_available_in_catalog,
-        "registered_to_agent": spec.is_registered_to_agent,
-        "origin": "custom" if custom else "system",
+        "render_spec": spec.render_spec,
+        "example_content": spec.example_content,
+        "mdx_source": spec.mdx_source,
+        "example_data": spec.example_data,
+        "available": spec.available,
+        "archived": not spec.is_active,
+        "origin": "user" if custom else "system",
         "editable": custom,
         "managed": False,
         "created_by_user_id": spec.created_by_user_id,
         "created_at": spec.created_at,
         "updated_at": spec.updated_at,
         "agents": agents,
+        "default_for_new_agent": spec.id in _DEFAULT_NEW_AGENT_ARTIFACT_IDS,
     }
     if include_body:
         result["body"] = spec.body
@@ -171,29 +217,6 @@ async def _spec_with_agents(db, spec: Artifact, *, include_body: bool = False) -
     return _spec_to_dict(spec, agents=agents_map.get(spec.id, []), include_body=include_body)
 
 
-def _is_main_agent(agent) -> bool:
-    return getattr(agent, "name", None) == MAIN_AGENT_NAME
-
-
-def _guard_main_agent_artifact_assignment(agent) -> None:
-    if _is_main_agent(agent):
-        raise HTTPException(
-            status_code=409,
-            detail=f"Artifact types must remain registered to {MAIN_AGENT_NAME}.",
-        )
-
-
-async def _get_main_agent_db_id(db) -> str:
-    agent = await db.get_agent_by_name(MAIN_AGENT_NAME)
-    agent_id = getattr(agent, "id", None)
-    if not isinstance(agent_id, str) or not agent_id:
-        raise HTTPException(
-            status_code=500,
-            detail=f"{MAIN_AGENT_NAME} is missing from the tenant agent catalog.",
-        )
-    return agent_id
-
-
 def _validate_review_metadata(
     *,
     artifact_name: str,
@@ -201,12 +224,12 @@ def _validate_review_metadata(
     requires_review: bool,
     review_resolves_on: list[str] | tuple[str, ...],
 ) -> None:
-    malformed_actions = sorted(name for name in actions if re.fullmatch(_NAME_PATTERN, name) is None)
+    malformed_actions = sorted(name for name in actions if re.fullmatch(_ACTION_NAME_PATTERN, name) is None)
     if malformed_actions:
         raise HTTPException(
             status_code=400,
             detail=(
-                f"Artifact type '{artifact_name}' actions entries must match {_NAME_PATTERN}: "
+                f"Artifact type '{artifact_name}' actions entries must match {_ACTION_NAME_PATTERN}: "
                 f"{', '.join(malformed_actions)}"
             ),
         )
@@ -223,12 +246,14 @@ def _validate_review_metadata(
             detail=f"Artifact type '{artifact_name}' cannot declare review_resolves_on unless requires_review is true.",
         )
 
-    malformed_resolvers = sorted(name for name in set(resolver_names) if re.fullmatch(_NAME_PATTERN, name) is None)
+    malformed_resolvers = sorted(
+        name for name in set(resolver_names) if re.fullmatch(_ACTION_NAME_PATTERN, name) is None
+    )
     if malformed_resolvers:
         raise HTTPException(
             status_code=400,
             detail=(
-                f"Artifact type '{artifact_name}' review_resolves_on entries must match {_NAME_PATTERN}: "
+                f"Artifact type '{artifact_name}' review_resolves_on entries must match {_ACTION_NAME_PATTERN}: "
                 f"{', '.join(malformed_resolvers)}"
             ),
         )
@@ -245,15 +270,57 @@ def _validate_review_metadata(
         )
 
 
+def _validate_mdx_definition(
+    *,
+    mdx_source: str | None,
+    example_data: dict[str, JsonValue] | None,
+) -> CustomArtifactDefinition:
+    if mdx_source is None or example_data is None:
+        raise HTTPException(status_code=400, detail="mdx_source and example_data must be provided together.")
+    try:
+        return CustomArtifactDefinition.model_validate(
+            {
+                "mdx": {"source": mdx_source, "catalog_id": "basic"},
+                "example_data": example_data,
+            }
+        )
+    except (ValidationError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid custom artifact definition: {exc}") from exc
+
+
+def _reject_incompatible_mdx_create_fields(request: ArtifactTypeCreateRequest) -> None:
+    incompatible = {
+        field
+        for field, invalid in {
+            "body": bool(request.body),
+            "actions": bool(request.actions),
+            "requires_review": request.requires_review,
+            "review_resolves_on": bool(request.review_resolves_on),
+            "supports_streaming": "supports_streaming" in request.model_fields_set and request.supports_streaming,
+            "summarizer_name": request.summarizer_name is not None,
+        }.items()
+        if invalid
+    }
+    if incompatible:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Custom MDX artifact fields are catalog-managed: {', '.join(sorted(incompatible))}.",
+        )
+
+
 @router.get("/artifact-types", summary="List All Artifact Types")
 async def get_artifact_types(
-    include_disabled: Annotated[bool, Query(description="Include globally disabled artifact types")] = False,
-    current_user: Auth0User = Depends(get_current_user),
+    include_unavailable: Annotated[bool, Query(description="Include globally unavailable artifact types")] = False,
+    include_archived: Annotated[bool, Query(description="Include archived artifact types")] = False,
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
-    if include_disabled:
+    if include_unavailable or include_archived:
         await _require_artifact_type_admin(current_user)
     db = await get_database()
-    specs = await list_artifacts(db=db, include_disabled=include_disabled)
+    if include_archived:
+        specs = await list_artifacts(db=db, include_unavailable=True, include_archived=True)
+    else:
+        specs = await list_artifacts(db=db, include_unavailable=include_unavailable)
     agents_map = await db.get_agent_names_by_artifact([s.id for s in specs])
     return [_spec_to_dict(s, agents=agents_map.get(s.id, [])) for s in specs]
 
@@ -303,13 +370,19 @@ async def get_artifact_type_manifests() -> list[dict]:
 )
 async def get_artifact_type_details(
     id_or_name: str = Path(..., description="Artifact id or name"),
-    include_disabled: Annotated[bool, Query(description="Allow reading a globally disabled artifact type")] = False,
-    current_user: Auth0User = Depends(get_current_user),
+    include_unavailable: Annotated[
+        bool, Query(description="Allow reading a globally unavailable artifact type")
+    ] = False,
+    include_archived: Annotated[bool, Query(description="Allow reading an archived artifact type")] = False,
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
-    if include_disabled:
+    if include_archived:
         await _require_artifact_type_admin(current_user)
     db = await get_database()
-    spec = await get_artifact(db, id_or_name, include_disabled=include_disabled)
+    if include_archived:
+        spec = await get_artifact(db, id_or_name, include_unavailable=True, include_archived=True)
+    else:
+        spec = await get_artifact(db, id_or_name, include_unavailable=include_unavailable)
     if spec is None:
         raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found")
     return await _spec_with_agents(db, spec, include_body=True)
@@ -318,11 +391,16 @@ async def get_artifact_type_details(
 @router.post("/artifact-types", summary="Create Tenant Artifact Type")
 async def create_artifact_type(
     request: ArtifactTypeCreateRequest,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     await _require_artifact_type_write(current_user)
+    if request.name in INTERNAL_ARTIFACT_TYPES:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Artifact type '{request.name}' is reserved for internal use.",
+        )
     db = await get_database()
-    if await get_artifact(db, request.name, include_disabled=True) is not None:
+    if await get_artifact(db, request.name, include_unavailable=True) is not None:
         raise HTTPException(status_code=409, detail=f"Artifact type '{request.name}' already exists.")
     _validate_review_metadata(
         artifact_name=request.name,
@@ -330,13 +408,26 @@ async def create_artifact_type(
         requires_review=request.requires_review,
         review_resolves_on=request.review_resolves_on,
     )
-    main_agent_id = await _get_main_agent_db_id(db)
+    definition: CustomArtifactDefinition | None = None
+    if request.mdx_source is not None or request.example_data is not None:
+        _reject_incompatible_mdx_create_fields(request)
+        definition = _validate_mdx_definition(
+            mdx_source=request.mdx_source,
+            example_data=request.example_data,
+        )
+    body = request.body
+    if definition is not None:
+        body = build_custom_artifact_mdx_teaching_prompt(
+            name=request.name,
+            label=request.label,
+            description=request.description,
+            example_data=dict(definition.example_data),
+        )
     try:
-        row = await db.create_db_artifact_assigned_to_agent(
-            agent_id=main_agent_id,
+        row = await db.create_db_artifact(
             name=request.name,
             description=request.description,
-            body=request.body,
+            body=body,
             label=request.label,
             icon=request.icon,
             default_status=request.default_status,
@@ -344,22 +435,54 @@ async def create_artifact_type(
             actions=request.actions,
             requires_review=request.requires_review,
             review_resolves_on=request.review_resolves_on,
-            supports_streaming=request.supports_streaming,
+            supports_streaming=False if definition is not None else request.supports_streaming,
             display_mode=request.display_mode,
             summarizer_name=request.summarizer_name,
-            created_by_user_id=current_user.auth0_user_id,
+            mdx_source=definition.mdx.source if definition is not None else None,
+            example_data=dict(definition.example_data) if definition is not None else None,
+            created_by_user_id=current_user.user_id,
+            available=True,
         )
     except IntegrityError as exc:
         if sqlstate(exc) != PG_UNIQUE_VIOLATION:
             raise
         raise HTTPException(
             status_code=409,
-            detail=f"Artifact type '{request.name}' already exists or was previously deleted.",
+            detail=f"Artifact type '{request.name}' already exists or is archived.",
         ) from exc
-    spec = await get_artifact(db, row["id"], include_disabled=True)
+    spec = await get_artifact(db, row["id"], include_unavailable=True)
     if spec is None:
         raise HTTPException(status_code=500, detail="Created row not found")
     _invalidate_artifact_catalog_caches(current_user.tenant_name)
+    return await _spec_with_agents(db, spec, include_body=True)
+
+
+@router.post("/artifact-types/from-draft/{draft_id}", summary="Save Custom Artifact Draft")
+async def create_artifact_type_from_draft(
+    draft_id: str = Path(..., description="Custom artifact draft instance id"),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+):
+    await _require_artifact_type_write(current_user)
+    db = await get_database()
+    draft = await db.get_artifact(draft_id)
+    if draft is None or draft.artifact_type != CUSTOM_ARTIFACT_DRAFT_TYPE:
+        raise HTTPException(status_code=404, detail="Custom artifact draft not found.")
+    await require_conversation_access(
+        draft.conversation_id,
+        current_user.user_id,
+        required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
+    )
+    try:
+        artifact_id = await finalize_custom_artifact_draft(draft_id, user_id=current_user.user_id)
+    except CustomArtifactDraftNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Custom artifact draft not found.") from exc
+    except CustomArtifactDraftInvalidError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    _invalidate_artifact_catalog_caches(current_user.tenant_name)
+    spec = await get_artifact(db, str(artifact_id), include_unavailable=True)
+    if spec is None:
+        raise HTTPException(status_code=500, detail="Saved custom artifact not found.")
     return await _spec_with_agents(db, spec, include_body=True)
 
 
@@ -367,14 +490,40 @@ async def create_artifact_type(
 async def update_artifact_type(
     request: ArtifactTypeUpdateRequest,
     id_or_name: str = Path(..., description="Artifact id or name"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     await _require_artifact_type_write(current_user)
     db = await get_database()
-    spec = await get_artifact(db, id_or_name, include_disabled=True)
+    spec = await get_artifact(db, id_or_name, include_unavailable=True)
     if spec is None:
         raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found.")
     _guard_editable_artifact(spec)
+    is_legacy_renderer = spec.render_spec is not None
+    is_mdx_renderer = spec.mdx_source is not None
+    if is_legacy_renderer:
+        unsupported_fields = request.model_fields_set - {"label", "description"}
+        if unsupported_fields:
+            raise HTTPException(
+                status_code=409,
+                detail="Legacy custom artifact renderers are preserved; only label and description can be edited.",
+            )
+    if is_mdx_renderer:
+        unsupported_fields = request.model_fields_set - {
+            "label",
+            "description",
+            "mdx_source",
+            "example_data",
+        }
+        if unsupported_fields:
+            raise HTTPException(
+                status_code=409,
+                detail="Custom MDX artifacts allow only label, description, mdx_source, and example_data updates.",
+            )
+    elif request.model_fields_set.intersection({"mdx_source", "example_data"}):
+        raise HTTPException(
+            status_code=409,
+            detail="An existing artifact type cannot be converted to an MDX renderer in place.",
+        )
     next_requires_review = request.requires_review if request.requires_review is not None else spec.requires_review
     if request.review_resolves_on is not None:
         next_review_resolves_on = request.review_resolves_on
@@ -391,72 +540,162 @@ async def update_artifact_type(
         requires_review=next_requires_review,
         review_resolves_on=next_review_resolves_on,
     )
+    body_update = request.body
+    mdx_source_update: str | None = None
+    example_data_update: dict[str, JsonValue] | None = None
+    if is_legacy_renderer and (request.label is not None or request.description is not None):
+        definition = LegacyCustomArtifactDefinition.model_validate(
+            {
+                "render_spec": spec.render_spec,
+                "example_content": spec.example_content,
+            }
+        )
+        body_update = build_legacy_custom_artifact_teaching_prompt(
+            name=spec.name,
+            label=request.label if request.label is not None else spec.label,
+            description=request.description if request.description is not None else spec.description,
+            render_spec=definition.render_spec,
+            example_content=dict(definition.example_content),
+        )
+    elif is_mdx_renderer:
+        effective_source = request.mdx_source if "mdx_source" in request.model_fields_set else spec.mdx_source
+        effective_data = request.example_data if "example_data" in request.model_fields_set else spec.example_data
+        definition = _validate_mdx_definition(mdx_source=effective_source, example_data=effective_data)
+        mdx_source_update = definition.mdx.source
+        example_data_update = dict(definition.example_data)
+        body_update = build_custom_artifact_mdx_teaching_prompt(
+            name=spec.name,
+            label=request.label if request.label is not None else spec.label,
+            description=request.description if request.description is not None else spec.description,
+            example_data=example_data_update,
+        )
+
+    artifact_updates = {
+        "description": request.description,
+        "body": body_update,
+        "label": request.label,
+        "icon": request.icon,
+        "default_status": request.default_status,
+        "in_progress_status": request.in_progress_status,
+        "actions": request.actions,
+        "requires_review": request.requires_review,
+        "review_resolves_on": review_resolves_on_update,
+        "supports_streaming": False if is_legacy_renderer or is_mdx_renderer else request.supports_streaming,
+        "display_mode": request.display_mode,
+        "summarizer_name": request.summarizer_name,
+        "mdx_source": mdx_source_update,
+        "example_data": example_data_update,
+    }
+    review_projection_fields = {
+        "requires_review",
+        "review_resolves_on",
+        "label",
+        "summarizer_name",
+    }
+    review_marker_projection_factory: (
+        Callable[
+            [dict[str, Any]],
+            ArtifactReviewMarkerProjection,
+        ]
+        | None
+    ) = None
+    if request.model_fields_set.intersection(review_projection_fields):
+
+        def _projection_from_updated_row(row: dict[str, Any]) -> ArtifactReviewMarkerProjection:
+            updated_spec = replace(
+                spec,
+                label=row["label"],
+                requires_review=row["requires_review"],
+                review_resolves_on=tuple(row["review_resolves_on"]),
+                summarizer_name=row["summarizer_name"],
+                updated_at=row["updated_at"],
+            )
+            return artifact_review_marker_projection(updated_spec, allow_missing_resolved=True)
+
+        review_marker_projection_factory = _projection_from_updated_row
     row = await db.update_db_artifact(
         spec.id,
-        description=request.description,
-        body=request.body,
-        label=request.label,
-        icon=request.icon,
-        default_status=request.default_status,
-        in_progress_status=request.in_progress_status,
-        actions=request.actions,
-        requires_review=request.requires_review,
-        review_resolves_on=review_resolves_on_update,
-        supports_streaming=request.supports_streaming,
-        display_mode=request.display_mode,
-        summarizer_name=request.summarizer_name,
+        spec.name,
+        review_marker_projection_factory,
+        **artifact_updates,
     )
     if not row:
         raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found.")
-    if spec.requires_review and not next_requires_review:
-        await ConversationService.resolve_artifact_review_markers(spec.name)
     _invalidate_artifact_catalog_caches(current_user.tenant_name)
-    fresh = await get_artifact(db, spec.id, include_disabled=True)
-    return await _spec_with_agents(db, fresh or spec, include_body=True)
+    fresh = await get_artifact(db, spec.id, include_unavailable=True)
+    if fresh is None:
+        raise HTTPException(status_code=500, detail="Updated artifact type not found")
+    return await _spec_with_agents(db, fresh, include_body=True)
 
 
-@router.delete(
-    "/artifact-types/{id_or_name}",
-    summary="Delete Tenant Artifact Type",
+@router.post(
+    "/artifact-types/{id_or_name}/archive",
+    summary="Archive Tenant Artifact Type",
     response_model=MessageResponse,
 )
-async def delete_artifact_type(
+async def archive_artifact_type(
     id_or_name: str = Path(..., description="Artifact id or name"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     await _require_artifact_type_write(current_user)
     db = await get_database()
-    spec = await get_artifact(db, id_or_name, include_disabled=True)
+    spec = await get_artifact(db, id_or_name, include_unavailable=True, include_archived=True)
     if spec is None:
         raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found.")
     _guard_editable_artifact(spec)
-    # ``delete_db_artifact`` deactivates agent_artifacts rows before the
-    # catalog row is soft-deleted, including the mandatory MainAgent link.
-    deleted = await db.delete_db_artifact(spec.id)
-    if not deleted:
+    if not spec.is_active:
+        return MessageResponse(message=f"Artifact type '{spec.name}' archived.")
+    archived = await db.archive_db_artifact(spec.id, spec.name)
+    if not archived:
         raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found.")
-    await ConversationService.resolve_artifact_review_markers(spec.name)
     _invalidate_artifact_catalog_caches(current_user.tenant_name)
-    return MessageResponse(message=f"Artifact type '{spec.name}' deleted.")
+    await invalidate_tenant_runtime_caches(tools=False, operation="artifact type archival")
+    return MessageResponse(message=f"Artifact type '{spec.name}' archived.")
 
 
-@router.patch("/artifact-types/{id_or_name}/enabled", summary="Set Artifact Type Availability")
-async def update_artifact_type_availability(
-    request: ArtifactTypeAvailabilityUpdate,
+@router.post(
+    "/artifact-types/{id_or_name}/restore",
+    summary="Restore Tenant Artifact Type",
+    response_model=MessageResponse,
+)
+async def restore_artifact_type(
     id_or_name: str = Path(..., description="Artifact id or name"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     await _require_artifact_type_write(current_user)
     db = await get_database()
-    spec = await get_artifact(db, id_or_name, include_disabled=True)
+    spec = await get_artifact(db, id_or_name, include_unavailable=True, include_archived=True)
+    if spec is None or spec.is_active:
+        raise HTTPException(status_code=404, detail=f"Archived artifact type '{id_or_name}' not found.")
+    _guard_editable_artifact(spec)
+    restored = await db.restore_db_artifact(spec.id)
+    if restored is None:
+        raise HTTPException(status_code=404, detail=f"Archived artifact type '{id_or_name}' not found.")
+    _invalidate_artifact_catalog_caches(current_user.tenant_name)
+    await invalidate_tenant_runtime_caches(tools=False, operation="artifact type restoration")
+    return MessageResponse(message=f"Artifact type '{spec.name}' restored.")
+
+
+@router.patch("/artifact-types/{id_or_name}/availability", summary="Set Artifact Type Availability")
+async def update_artifact_type_availability(
+    request: ArtifactTypeAvailabilityUpdate,
+    id_or_name: str = Path(..., description="Artifact id or name"),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+):
+    await _require_artifact_type_write(current_user)
+    db = await get_database()
+    spec = await get_artifact(db, id_or_name, include_unavailable=True)
     if spec is None:
         raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found.")
-    row = await db.set_db_artifact_available(spec.id, request.enabled)
+    row = await db.set_db_artifact_available(spec.id, request.available)
     if not row:
         raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found.")
     _invalidate_artifact_catalog_caches(current_user.tenant_name)
-    fresh = await get_artifact(db, spec.id, include_disabled=True)
-    return await _spec_with_agents(db, fresh or spec, include_body=True)
+    await invalidate_tenant_runtime_caches(tools=False, operation="artifact type availability update")
+    fresh = await get_artifact(db, spec.id, include_unavailable=True)
+    if fresh is None:
+        raise HTTPException(status_code=500, detail="Updated artifact type not found")
+    return await _spec_with_agents(db, fresh, include_body=True)
 
 
 @router.get(
@@ -465,15 +704,17 @@ async def update_artifact_type_availability(
 )
 async def get_agent_artifacts(
     id: str = Path(..., description="The agent ID"),
-    include_disabled: Annotated[bool, Query(description="Include disabled agent-artifact assignments")] = False,
-    current_user: Auth0User = Depends(get_current_user),
+    include_unavailable: Annotated[
+        bool, Query(description="Include assigned artifacts that are globally unavailable")
+    ] = False,
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
-    if include_disabled:
+    if include_unavailable:
         await _require_artifact_type_admin(current_user)
     agent = await get_agent_by_id(id)
     db = await get_database()
     agent_db_id = _resolve_agent_db_id(agent, id)
-    specs = await list_artifacts(db=db, agent_id=agent_db_id, include_disabled=include_disabled)
+    specs = await list_artifacts(db=db, agent_id=agent_db_id, include_unavailable=include_unavailable)
     agents_map = await db.get_agent_names_by_artifact([s.id for s in specs])
     return [_spec_to_dict(s, agents=agents_map.get(s.id, [])) for s in specs]
 
@@ -486,67 +727,29 @@ async def get_agent_artifacts(
 async def attach_artifact_to_agent(
     id: str = Path(..., description="The agent ID"),
     artifact_id: str = Path(..., description="Artifact type ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     await _require_artifact_type_write(current_user)
     agent = await get_agent_by_id(id)
     db = await get_database()
-    spec = await get_artifact(db, artifact_id, include_disabled=True)
+    spec = await get_artifact(db, artifact_id, include_unavailable=True)
     if spec is None:
         raise HTTPException(status_code=404, detail=f"Artifact type '{artifact_id}' not found")
-    if not spec.is_available_in_catalog:
+    if not spec.available:
         raise HTTPException(
             status_code=409,
-            detail=f"Artifact type '{spec.name}' is unavailable in the catalog and cannot be registered to an agent",
+            detail=f"Artifact type '{spec.name}' is unavailable and cannot be assigned to an agent",
         )
-    # MainAgent is the root artifact catalog owner: every available artifact
-    # type may be attached to it, but detach/disable paths below keep that
-    # registration from being accidentally removed.
-    await db.assign_artifact(_resolve_agent_db_id(agent, id), spec.id)
+    agent_db_id = _resolve_agent_db_id(agent, id)
+    await attach_agent_resource_with_required_tools(
+        db,
+        agent_db_id,
+        resource_type="artifact",
+        resource_id=spec.id,
+        operation="artifact attachment",
+    )
     _invalidate_artifact_catalog_caches(current_user.tenant_name)
     return MessageResponse(message=f"Artifact type '{artifact_id}' attached to agent '{id}'")
-
-
-@router.patch(
-    "/agents/{id}/artifacts/{artifact_id}/enabled",
-    summary="Set Agent Artifact Type Registration",
-)
-async def update_agent_artifact_registration(
-    request: ArtifactTypeRegistrationUpdate,
-    id: str = Path(..., description="The agent ID"),
-    artifact_id: str = Path(..., description="Artifact type ID"),
-    current_user: Auth0User = Depends(get_current_user),
-):
-    await _require_artifact_type_write(current_user)
-    agent = await get_agent_by_id(id)
-    db = await get_database()
-    spec = await get_artifact(db, artifact_id, include_disabled=True)
-    if spec is None:
-        raise HTTPException(status_code=404, detail=f"Artifact type '{artifact_id}' not found")
-    if request.enabled and not spec.is_available_in_catalog:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Artifact type '{spec.name}' is unavailable in the catalog and cannot be registered to an agent",
-        )
-    if not request.enabled:
-        _guard_main_agent_artifact_assignment(agent)
-    agent_db_id = _resolve_agent_db_id(agent, id)
-    if request.enabled:
-        await db.assign_artifact(agent_db_id, spec.id)
-    else:
-        removed = await db.unassign_artifact(agent_db_id, spec.id)
-        if not removed:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Artifact type '{artifact_id}' not assigned to agent '{id}'",
-            )
-    _invalidate_artifact_catalog_caches(current_user.tenant_name)
-    specs = await list_artifacts(db=db, agent_id=agent_db_id, include_disabled=True)
-    updated = next((item for item in specs if item.id == spec.id), None)
-    if updated is None:
-        raise HTTPException(status_code=500, detail="Updated artifact type assignment not found")
-    agents_map = await db.get_agent_names_by_artifact([updated.id])
-    return _spec_to_dict(updated, agents=agents_map.get(updated.id, []))
 
 
 @router.delete(
@@ -557,20 +760,20 @@ async def update_agent_artifact_registration(
 async def detach_artifact_from_agent(
     id: str = Path(..., description="The agent ID"),
     artifact_id: str = Path(..., description="Artifact type ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     await _require_artifact_type_write(current_user)
     agent = await get_agent_by_id(id)
     db = await get_database()
-    spec = await get_artifact(db, artifact_id, include_disabled=True)
+    spec = await get_artifact(db, artifact_id, include_unavailable=True)
     if spec is None:
         raise HTTPException(status_code=404, detail=f"Artifact type '{artifact_id}' not found")
-    _guard_main_agent_artifact_assignment(agent)
-    removed = await db.unassign_artifact(_resolve_agent_db_id(agent, id), spec.id)
-    if not removed:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Artifact type '{artifact_id}' not assigned to agent '{id}'",
-        )
+    agent_db_id = _resolve_agent_db_id(agent, id)
+    await detach_agent_resource(
+        agent_db_id,
+        unassign=lambda: db.unassign_artifact(agent_db_id, spec.id),
+        not_assigned_detail=f"Artifact type '{artifact_id}' not assigned to agent '{id}'",
+        operation="artifact detachment",
+    )
     _invalidate_artifact_catalog_caches(current_user.tenant_name)
     return MessageResponse(message=f"Artifact type '{artifact_id}' detached from agent '{id}'")

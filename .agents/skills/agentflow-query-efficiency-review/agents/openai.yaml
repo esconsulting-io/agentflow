@@ -1,0 +1,4 @@
+interface:
+  display_name: "AgentFlow Query Efficiency Review"
+  short_description: "Prevent request-path query fan-out"
+  default_prompt: "Use $agentflow-query-efficiency-review to review this AgentFlow change for N+1 queries, repeated I/O, and request-path amplification."

@@ -17,13 +17,15 @@ from framework.services.tool_service import (
 _EXPECTED_METADATA_OBJECT_SQL = (
     "CASE WHEN jsonb_typeof(extra_metadata) = 'object' THEN extra_metadata ELSE '{}'::jsonb END"
 )
+_JS_FUNCTION = "export function custom_lookup(query) { return { query }; }"
 
 
 class _FakeResult:
-    def __init__(self, *, rowcount: int = 1, scalar_value: int | None = None, row=None) -> None:  # noqa: ANN001
+    def __init__(self, *, rowcount: int = 1, scalar_value: int | None = None, row=None, rows=None) -> None:  # noqa: ANN001
         self.rowcount = rowcount
         self._scalar_value = scalar_value
         self._row = row
+        self._rows = rows or []
 
     def scalar(self) -> int | None:
         return self._scalar_value
@@ -31,11 +33,15 @@ class _FakeResult:
     def fetchone(self):  # noqa: ANN201
         return self._row
 
+    def fetchall(self):  # noqa: ANN201
+        return self._rows
+
 
 class _FakeSession:
-    def __init__(self, *, active_assignment_count: int = 0, select_row=None, update_row=None) -> None:  # noqa: ANN001
+    def __init__(self, *, active_assignment_count: int = 0, select_row=None, select_rows=None, update_row=None) -> None:  # noqa: ANN001
         self.active_assignment_count = active_assignment_count
         self.select_row = select_row
+        self.select_rows = select_rows or []
         self.update_row = update_row
         self.executions: list[tuple[str, dict[str, object]]] = []
         self.commits = 0
@@ -50,8 +56,12 @@ class _FakeSession:
     async def execute(self, statement, params: dict[str, object] | None = None) -> _FakeResult:  # noqa: ANN001
         sql = str(statement)
         self.executions.append((sql, dict(params or {})))
+        if "SELECT name FROM tools WHERE id = :tool_id" in sql:
+            return _FakeResult(row=SimpleNamespace(name="custom_lookup"))
         if "SELECT * FROM tools WHERE id = :tool_id" in sql:
             return _FakeResult(row=self.select_row)
+        if "WHERE id = ANY" in sql:
+            return _FakeResult(rows=self.select_rows)
         if "COUNT(*) FROM agent_tools" in sql:
             return _FakeResult(scalar_value=self.active_assignment_count)
         if "SET configuration = CAST(:configuration AS jsonb)" in sql:
@@ -73,15 +83,20 @@ class _FakeDB:
         return self.session
 
 
-def _tool_data(*, is_system_tool: bool = False, version: int = 1) -> ToolData:
+def _tool_data(*, source: str = "custom", version: int = 1) -> ToolData:
     return ToolData(
         id="tool-1",
         created_by_user_id="auth0|user",
         name="custom_lookup",
         description="Lookup a thing",
-        function_code="def custom_lookup():\n    return {'ok': True}\n",
-        configuration={"secure_execution": True, "credentials": {"existing": "value"}},
-        is_system_tool=is_system_tool,
+        function_code=_JS_FUNCTION,
+        configuration={
+            "secure_execution": True,
+            "sandbox_mode": "deno",
+            "export_name": "custom_lookup",
+            "credentials": {"existing": "value"},
+        },
+        source=source,
         metadata={"version": version},
     )
 
@@ -92,15 +107,28 @@ def _tool_row(*, configuration: dict[str, object] | None = None, metadata: dict[
         created_by_user_id="auth0|user",
         name="custom_lookup",
         description="Lookup a thing",
-        function_code="def custom_lookup():\n    return {'ok': True}\n",
+        function_code=_JS_FUNCTION,
         configuration=configuration or {},
-        is_system_tool=False,
-        tool_type="custom",
+        source="custom",
         created_at=None,
         updated_at=None,
         is_active=True,
         extra_metadata=metadata or {},
     )
+
+
+@pytest.mark.asyncio
+async def test_list_tools_by_ids_uses_one_query_and_preserves_requested_order(monkeypatch):
+    first = _tool_row()
+    second = SimpleNamespace(**(vars(first) | {"id": "tool-2", "name": "second_lookup"}))
+    session = _FakeSession(select_rows=[first, second])
+    monkeypatch.setattr(tool_service, "get_database", AsyncMock(return_value=_FakeDB(session)))
+
+    tools = await ToolService.list_tools_by_ids(["tool-2", "tool-1"])
+
+    assert [tool.id for tool in tools] == ["tool-2", "tool-1"]
+    assert len(session.executions) == 1
+    assert session.executions[0][1] == {"tool_ids": ["tool-2", "tool-1"]}
 
 
 @pytest.mark.asyncio
@@ -117,11 +145,11 @@ async def test_create_tool_persists_user_tool_with_encrypted_credentials(monkeyp
     monkeypatch.setattr(ToolService, "_save_tool", _save_tool)
 
     created = await ToolService.create_tool(
-        agent_id="agent-1",
         user_id="auth0|user",
         name="custom_lookup",
         description="Lookup a thing",
-        function_code="def custom_lookup():\n    return {'ok': True}\n",
+        function_code=_JS_FUNCTION,
+        export_name="custom_lookup",
         credentials={"api_key": "secret"},
         integration_dependencies=[{"provider_id": "perplexity", "capability": "web_search"}],
         require_approval=True,
@@ -129,7 +157,7 @@ async def test_create_tool_persists_user_tool_with_encrypted_credentials(monkeyp
     )
 
     assert saved_tools == [created]
-    assert created.is_system_tool is False
+    assert created.source == "custom"
     assert created.created_by_user_id == "auth0|user"
     assert created.configuration["credentials"] == {"encrypted": {"api_key": "secret"}}
     assert created.configuration["integration_dependencies"] == [
@@ -145,7 +173,6 @@ async def test_create_tool_persists_user_tool_with_encrypted_credentials(monkeyp
     assert created.metadata == {
         "ui_created": True,
         "created_via": "api",
-        "created_for_agent": "agent-1",
         "version": 1,
     }
 
@@ -165,11 +192,11 @@ async def test_create_tool_canonicalizes_omitted_integration_dependencies(
     monkeypatch.setattr(ToolService, "_save_tool", _save_tool)
 
     created = await ToolService.create_tool(
-        agent_id="agent-1",
         user_id="auth0|user",
         name="custom_lookup",
         description="Lookup a thing",
-        function_code="def custom_lookup():\n    return {'ok': True}\n",
+        function_code=_JS_FUNCTION,
+        export_name="custom_lookup",
     )
 
     assert saved_tools == [created]
@@ -185,11 +212,11 @@ async def test_create_tool_rejects_reserved_blocking_before_persistence(monkeypa
 
     with pytest.raises(ValueError, match="parameter 'blocking' is reserved"):
         await ToolService.create_tool(
-            agent_id="agent-1",
             user_id="auth0|user",
             name="custom_lookup",
             description="Lookup a thing",
-            function_code="def custom_lookup(query):\n    return query\n",
+            function_code="export function custom_lookup(query, blocking) { return { query, blocking }; }",
+            export_name="custom_lookup",
             args_schema={
                 "type": "object",
                 "properties": {"query": {"type": "string"}, "blocking": {"type": "boolean"}},
@@ -221,7 +248,9 @@ async def test_update_tool_encrypts_credentials_and_checks_expected_version(
 
     assert result == updated
     assert fake_session.commits == 1
-    sql, params = fake_session.executions[0]
+    sql, params = next(
+        (sql, params) for sql, params in fake_session.executions if "COALESCE((extra_metadata->>'version')::int" in sql
+    )
     assert "COALESCE((extra_metadata->>'version')::int, 1) = :expected_version" in sql
     assert params["expected_version"] == 3
     assert params["description"] is None
@@ -247,7 +276,9 @@ async def test_update_tool_persists_integration_dependencies(monkeypatch: pytest
     )
 
     assert result == updated
-    _, params = fake_session.executions[0]
+    _, params = next(
+        (sql, params) for sql, params in fake_session.executions if "COALESCE((extra_metadata->>'version')::int" in sql
+    )
     assert json.loads(params["configuration"])["integration_dependencies"] == [
         {
             "provider_id": "openweather",
@@ -267,7 +298,13 @@ async def test_update_tool_rejects_reserved_blocking_before_database_update(monk
     with pytest.raises(ValueError, match="parameter 'blocking' is reserved"):
         await ToolService.update_tool(
             "tool-1",
-            function_code="def custom_lookup(blocking):\n    return blocking\n",
+            function_code="export function custom_lookup(blocking) { return blocking; }",
+            configuration_patch={
+                "args_schema": {
+                    "type": "object",
+                    "properties": {"blocking": {"type": "boolean"}},
+                }
+            },
             expected_version=2,
         )
 
@@ -289,7 +326,7 @@ async def test_update_tool_rejects_stale_expected_version(monkeypatch: pytest.Mo
 @pytest.mark.asyncio
 async def test_update_tool_rejects_system_tools(monkeypatch: pytest.MonkeyPatch) -> None:
     get_database = AsyncMock()
-    monkeypatch.setattr(ToolService, "get_tool", AsyncMock(return_value=_tool_data(is_system_tool=True)))
+    monkeypatch.setattr(ToolService, "get_tool", AsyncMock(return_value=_tool_data(source="system")))
     monkeypatch.setattr(tool_service, "get_database", get_database)
 
     with pytest.raises(PermissionError, match="Cannot edit system tools"):
@@ -306,7 +343,7 @@ async def test_set_tool_active_marks_reversible_global_disabled_state(monkeypatc
 
     assert await ToolService.set_tool_active("tool-1", False) is None
 
-    sql, params = fake_session.executions[0]
+    sql, params = next((sql, params) for sql, params in fake_session.executions if "jsonb_set" in sql)
     assert "jsonb_set" in sql
     assert _EXPECTED_METADATA_OBJECT_SQL in sql
     assert "COALESCE(extra_metadata, '{}'::jsonb)" not in sql
@@ -325,7 +362,7 @@ async def test_set_tool_active_clears_reversible_global_disabled_state(monkeypat
 
     assert await ToolService.set_tool_active("tool-1", True) is None
 
-    sql, params = fake_session.executions[0]
+    sql, params = next((sql, params) for sql, params in fake_session.executions if "UPDATE tools" in sql)
     assert f"({_EXPECTED_METADATA_OBJECT_SQL}) - 'inactive_reason'" in sql
     assert "COALESCE(extra_metadata, '{}'::jsonb)" not in sql
     assert params["deleted_reason"] == TOOL_INACTIVE_REASON_DELETED
@@ -367,8 +404,10 @@ async def test_set_tool_approval_config_updates_catalog_configuration(monkeypatc
         "approval_timeout": 180,
     }
     assert fake_session.commits == 1
-    select_sql, select_params = fake_session.executions[0]
-    update_sql, update_params = fake_session.executions[1]
+    select_sql, select_params = next(
+        (sql, params) for sql, params in fake_session.executions if "SELECT * FROM tools WHERE id = :tool_id" in sql
+    )
+    update_sql, update_params = next((sql, params) for sql, params in fake_session.executions if "UPDATE tools" in sql)
     assert "SELECT * FROM tools WHERE id = :tool_id" in select_sql
     assert select_params["tool_id"] == "tool-1"
     assert "UPDATE tools" in update_sql
@@ -392,10 +431,12 @@ async def test_delete_tool_soft_deletes_unassigned_user_tool(monkeypatch: pytest
 
     sql_statements = [sql for sql, _params in fake_session.executions]
     assert any("pg_advisory_xact_lock" in sql for sql in sql_statements)
-    assert any("UPDATE tools" in sql and "is_system_tool = false" in sql for sql in sql_statements)
+    assert any("UPDATE tools" in sql and "source <> 'system'" in sql for sql in sql_statements)
     assert any(_EXPECTED_METADATA_OBJECT_SQL in sql for sql in sql_statements)
     assert all("COALESCE(extra_metadata, '{}'::jsonb)" not in sql for sql in sql_statements)
     assert any("UPDATE agent_tools" in sql for sql in sql_statements)
+    assignment_update_sql = next(sql for sql in sql_statements if "UPDATE agent_tools" in sql)
+    assert "assignment_source" not in assignment_update_sql
     tool_update_params = next(params for sql, params in fake_session.executions if "UPDATE tools" in sql)
     assert tool_update_params["inactive_reason"] == TOOL_INACTIVE_REASON_DELETED
     assert fake_session.commits == 1
@@ -404,7 +445,7 @@ async def test_delete_tool_soft_deletes_unassigned_user_tool(monkeypatch: pytest
 @pytest.mark.asyncio
 async def test_delete_tool_rejects_system_tools(monkeypatch: pytest.MonkeyPatch) -> None:
     get_database = AsyncMock()
-    monkeypatch.setattr(ToolService, "get_tool", AsyncMock(return_value=_tool_data(is_system_tool=True)))
+    monkeypatch.setattr(ToolService, "get_tool", AsyncMock(return_value=_tool_data(source="system")))
     monkeypatch.setattr(tool_service, "get_database", get_database)
 
     with pytest.raises(PermissionError, match="Cannot delete system tools"):

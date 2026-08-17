@@ -304,6 +304,73 @@ def test_root_scoped_interaction_projection_replays_in_main_assistant_timeline(e
     assert all(m.get("id") != "approval_visible" for m in messages)
 
 
+@pytest.mark.parametrize(
+    "event_type",
+    ["approval_required", "question_required"],
+)
+@pytest.mark.parametrize("background", [False, True])
+def test_pending_interaction_replays_before_root_transcript_exists(event_type, background):
+    interaction_id = f"{event_type}_1"
+    parts = [
+        _part(part_id="user_1", part_type="user", seq=1, content="Continue when I respond."),
+        _part(
+            part_id="interaction_visible",
+            part_type=AGENT_TEXT_PART_TYPE,
+            seq=2,
+            content="",
+            call_id=ROOT_CALL_ID,
+            parent_call_id=ROOT_CALL_ID,
+            root_call_id=ROOT_CALL_ID,
+            extra_metadata={
+                "interaction_event_type": event_type,
+                "interaction_payload": {"id": interaction_id},
+                "background": background,
+            },
+        ),
+    ]
+
+    builder = TimelineBuilder(parts, metrics=[])
+    messages = builder.build()
+
+    assert [message.get("role") for message in messages] == ["user", "assistant"]
+    assistant = messages[-1]
+    interaction = next(event for event in assistant["unifiedEvents"] if event.get("type") == event_type)
+    assert interaction["call_id"] == ROOT_CALL_ID
+    assert interaction["parent_call_id"] is None
+    assert interaction["root_call_id"] == ROOT_CALL_ID
+    assert interaction["content"] == {"id": interaction_id}
+    assert interaction["metadata"]["show_prompt_to_user"] is True
+    assert not any(event.get("type") == "end" for event in assistant["unifiedEvents"])
+    assert assistant["content"] == ""
+    assert assistant["feedback_part_id"] is None
+    assert assistant["feedback_enabled"] is False
+    assert assistant["request_user_part_id"] == "user_1"
+    assert builder.visible_assistant_part_ids() == set()
+
+
+def test_terminal_interaction_does_not_anchor_without_a_persisted_request():
+    parts = [
+        _part(part_id="user_1", part_type="user", seq=1, content="Continue when I respond."),
+        _part(
+            part_id="interaction_terminal",
+            part_type=AGENT_TEXT_PART_TYPE,
+            seq=2,
+            content="",
+            call_id=ROOT_CALL_ID,
+            parent_call_id=ROOT_CALL_ID,
+            root_call_id=ROOT_CALL_ID,
+            extra_metadata={
+                "interaction_event_type": "approval_approved",
+                "interaction_payload": {"id": "approval_1"},
+            },
+        ),
+    ]
+
+    messages = TimelineBuilder(parts, metrics=[]).build()
+
+    assert [message.get("role") for message in messages] == ["user"]
+
+
 def test_interaction_event_type_warns_for_malformed_metadata(monkeypatch):
     warnings: list[dict[str, object]] = []
 
