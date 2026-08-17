@@ -11,6 +11,7 @@ import pytest
 from framework.database.connection import get_database
 
 EXPECTED_CORE_AGENTS = {
+    "ArtifactAuthorAgent": "5b1f3a7c-9d2e-4e62-9a31-7f7b9d4a1c20",
     "MainAgent": "314c9222-262c-4110-822f-f81e34b7859f",
     "ResearchAgent": "3f26857d-3c31-46ee-aabb-c48cc1738f95",
     "ModelCouncilAgent": "c0dec0de-dead-beef-cafe-5ed1c0de0001",
@@ -30,99 +31,28 @@ class TestAgentDatabaseSync:
     """Test suite for agent database synchronization."""
 
     @pytest.mark.asyncio
-    async def test_default_agents_exist_in_database(self):
-        """Verify all expected system agents exist in database with their decorator-supplied IDs."""
+    async def test_system_agent_catalog_and_lookup_contract(self):
+        """Verify the exact core catalog and both persisted lookup paths."""
         db = await get_database()
         assert db is not None, "Database should be configured"
 
-        # Get all agents from database
-        agents = await db.list_agents()
-        agent_map = {agent.name: agent.id for agent in agents}
+        agents = await db.list_agents(limit=None)
+        system_agent_ids = {agent.name: agent.id for agent in agents if agent.is_system_agent}
+        assert system_agent_ids == EXPECTED_CORE_AGENTS
 
-        # Verify each expected agent exists with correct ID
         for name, expected_id in EXPECTED_CORE_AGENTS.items():
-            assert name in agent_map, f"Agent '{name}' should exist in database"
-            assert agent_map[name] == expected_id, (
-                f"Agent '{name}' should have ID '{expected_id}', but has '{agent_map[name]}'"
-            )
-
-    @pytest.mark.asyncio
-    async def test_all_default_agents_present(self):
-        """Verify every declared system agent is present in the database."""
-        db = await get_database()
-        agents = await db.list_agents()
-
-        agent_names = {agent.name for agent in agents}
-
-        for expected_name in EXPECTED_CORE_AGENTS:
-            assert expected_name in agent_names, f"{expected_name} should be in database"
+            by_name = await db.get_agent_by_name(name)
+            by_id = await db.get_agent(expected_id)
+            assert by_name is not None, f"System agent '{name}' is missing from name lookup"
+            assert by_id is not None, f"System agent '{name}' is missing from ID lookup"
+            assert (by_name.name, by_name.id, by_name.is_system_agent) == (name, expected_id, True)
+            assert (by_id.name, by_id.id, by_id.is_system_agent) == (name, expected_id, True)
 
     @pytest.mark.asyncio
     async def test_extension_owned_agents_are_not_seeded_by_core(self):
         """Verify core convergence removes system rows for extension-owned agents."""
         db = await get_database()
-        agents = await db.list_agents()
+        agents = await db.list_agents(limit=None, active_only=False)
 
         seeded_extension_agents = EXTENSION_OWNED_AGENTS & {agent.name for agent in agents}
         assert not seeded_extension_agents, f"Extension-owned agents seeded by core: {seeded_extension_agents}"
-
-    @pytest.mark.asyncio
-    async def test_agent_ids_are_stable(self):
-        """
-        Verify agent IDs don't change across database queries.
-
-        This ensures the migration properly set up stable IDs.
-        """
-        db = await get_database()
-
-        # Query agents twice
-        agents_first = await db.list_agents()
-        agents_second = await db.list_agents()
-
-        # Build ID maps
-        ids_first = {agent.name: agent.id for agent in agents_first}
-        ids_second = {agent.name: agent.id for agent in agents_second}
-
-        # IDs should be identical across queries
-        assert ids_first == ids_second, "Agent IDs should be stable across queries"
-
-    @pytest.mark.asyncio
-    async def test_agent_retrieval_by_name(self):
-        """Test retrieving agents by name returns correct IDs."""
-        db = await get_database()
-
-        for name, expected_id in EXPECTED_CORE_AGENTS.items():
-            agent = await db.get_agent_by_name(name)
-
-            # Agent might not exist if migration hasn't run
-            if agent:
-                assert agent.id == expected_id, f"{name} should have ID {expected_id}, got {agent.id}"
-                assert agent.name == name
-
-    @pytest.mark.asyncio
-    async def test_agent_retrieval_by_id(self):
-        """Test retrieving agents by ID returns correct names."""
-        db = await get_database()
-
-        for name, agent_id in EXPECTED_CORE_AGENTS.items():
-            agent = await db.get_agent(agent_id)
-
-            # Agent might not exist if migration hasn't run
-            if agent:
-                assert agent.name == name, f"Agent {agent_id} should be named {name}, got {agent.name}"
-                assert agent.id == agent_id
-
-    @pytest.mark.asyncio
-    async def test_seeded_agents_present_after_bootstrap(self):
-        """Verify catalog convergence populated every declared system agent."""
-        db = await get_database()
-        agents = await db.list_agents()
-
-        expected = set(EXPECTED_CORE_AGENTS)
-        assert len(agents) >= len(expected), (
-            f"Should have at least {len(expected)} system agents, found {len(agents)}. Did you run `make sync-code`?"
-        )
-
-        agent_names = {agent.name for agent in agents}
-        missing = expected - agent_names
-        assert not missing, f"Missing system agents: {missing}. Run `make sync-code`."

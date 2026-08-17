@@ -23,7 +23,7 @@ Coverage matrix:
    clears the integration-dep registry + invalidates both caches.
 8. Import rejects the retired ``target_agent_ids`` field, with no rows persisted.
 9. ``POST /management/agents/{invalid_id}/tools`` -> 404 from
-   ``get_agent_by_id``, no ``agent_tools`` row.
+   ``_resolve_persisted_agent_db_id``, no ``agent_tools`` row.
 10. Direct JavaScript registration assigns the tool to the target agent and
     executes it through the production direct-tool endpoint.
 11. Parametrized JSDoc args-schema parsing: string/number/string[]/Record/
@@ -41,6 +41,7 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
+from app import asgi
 from app.asgi import app
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
 from config.settings import MAIN_AGENT_NAME
@@ -729,18 +730,36 @@ async def test_import_module_rejects_retired_target_agent_ids(
 
 async def test_register_tool_to_invalid_agent_id_returns_404(
     admin_client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     bogus_agent_id = str(uuid.uuid4())
+    request_id = f"req-{uuid.uuid4()}"
+    detail = f"Agent with ID '{bogus_agent_id}' not found"
     payload = {
         "name": "itk_wrong_agent_target",
         "description": "Tool targeted at a nonexistent agent id.",
-        "function_code": "def itk_wrong_agent_target() -> dict:\n    return {'ok': True}\n",
+        "function_code": "export function itk_wrong_agent_target() { return { ok: true }; }",
         "secure_execution": True,
     }
 
-    response = await admin_client.post(f"/api/v1/agent/{bogus_agent_id}/tools", json=payload)
+    monkeypatch.setenv("AGENTFLOW_STRUCTURED_ERRORS", "true")
+    asgi._structured_errors_enabled.cache_clear()
+    try:
+        response = await admin_client.post(
+            f"/api/v1/agent/{bogus_agent_id}/tools",
+            json=payload,
+            headers={"X-Request-ID": request_id},
+        )
+    finally:
+        asgi._structured_errors_enabled.cache_clear()
 
-    assert response.status_code in (404, 409, 422, 500), response.text
+    assert response.status_code == 404, response.text
+    assert response.json() == {
+        "code": "not_found",
+        "message": detail,
+        "request_id": request_id,
+        "detail": detail,
+    }
 
     db = await get_database()
     async with db.async_session_factory() as session:
@@ -753,7 +772,7 @@ async def test_register_tool_to_invalid_agent_id_returns_404(
             ),
             {"agent_id": bogus_agent_id},
         )
-        count = int(result.scalar() or 0)
+        count = int(result.scalar_one())
         assert count == 0, f"agent_tools must not exist for {bogus_agent_id}; got {count}"
 
 

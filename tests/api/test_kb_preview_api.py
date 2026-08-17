@@ -59,21 +59,32 @@ def test_preview_with_plain_files():
     resp = client.post("/api/v1/knowledge-bases/preview", files=files, data=data)
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert "preview" in body
-    assert "files" in body["preview"]
-    assert isinstance(body["preview"]["files"], list)
     assert "suggestions" in body
-    # New enriched payload
     assert "supported_strategies" in body["preview"]
     assert isinstance(body["preview"]["supported_strategies"], list)
-    assert "metrics" in body["preview"]
-    assert "total_files_sampled" in body["preview"]["metrics"]
-    assert "total_sampled_chunks" in body["preview"]["metrics"]
-    # Per-file metrics present
-    if body["preview"]["files"]:
-        f0 = body["preview"]["files"][0]
-        assert "metrics" in f0
-        assert "sampled_chunks" in f0["metrics"]
+    assert body["preview"]["metrics"] == {
+        "total_files_sampled": 2,
+        "total_sampled_chunks": 2,
+    }
+
+    preview_files = {file_result["original_name"]: file_result for file_result in body["preview"]["files"]}
+    assert set(preview_files) == {"doc1.txt", "doc2.md"}
+    assert preview_files["doc1.txt"]["error"] is None
+    assert preview_files["doc1.txt"]["metrics"] == {
+        "sampled_chunks": 1,
+        "approx_word_count": 0,
+        "approx_token_count": 9,
+        "approx_character_count": 36,
+        "estimated_total_chunks": 1,
+    }
+    assert preview_files["doc2.md"]["error"] is None
+    assert preview_files["doc2.md"]["metrics"] == {
+        "sampled_chunks": 1,
+        "approx_word_count": 0,
+        "approx_token_count": 7,
+        "approx_character_count": 27,
+        "estimated_total_chunks": 1,
+    }
 
 
 def test_preview_with_zip():
