@@ -98,10 +98,7 @@ def test_registered_tool_descriptions_do_not_encode_permission_or_approval_polic
     from framework.registry import tool_registry
     from framework.tools.discovery import import_tool_modules
 
-    discovered_modules = {
-        *import_tool_modules("tools").loaded_modules,
-        *import_tool_modules("demos").loaded_modules,
-    }
+    discovered_modules = set(import_tool_modules("tools").loaded_modules)
     production_tools = [
         tool
         for tool in tool_registry.list_all_tools()

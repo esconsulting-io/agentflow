@@ -53,15 +53,15 @@ def test_agent_bootstrap_persists_response_defaults():
 
 def test_agent_bootstrap_persists_display_label_metadata():
     agent_data = _build_agent_data(
-        "AtScaleAgent",
+        "AnalyticsAgent",
         {
             "description": "test",
-            "label": "AtScale",
+            "label": "Analytics",
             "icon_color": "blue",
         },
     )
 
-    assert agent_data["metadata"]["label"] == "AtScale"
+    assert agent_data["metadata"]["label"] == "Analytics"
     assert agent_data["metadata"]["icon_color"] == "blue"
 
 
@@ -85,10 +85,10 @@ def test_agent_bootstrap_merges_display_metadata_without_dropping_existing_keys(
         }
 
     agent_data = _build_agent_data(
-        "AtScaleAgent",
+        "AnalyticsAgent",
         {
             "description": "test",
-            "label": "AtScale",
+            "label": "Analytics",
             "icon_color": "blue",
         },
     )
@@ -97,6 +97,6 @@ def test_agent_bootstrap_merges_display_metadata_without_dropping_existing_keys(
 
     assert agent_data["metadata"] == {
         "animation_type": "pulse",
-        "label": "AtScale",
+        "label": "Analytics",
         "icon_color": "blue",
     }

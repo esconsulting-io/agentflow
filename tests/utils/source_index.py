@@ -11,7 +11,6 @@ _PYTHON_SOURCE_ROOTS = (
     "app",
     "artifacts",
     "content_packs",
-    "demos",
     "framework",
     "tools",
 )

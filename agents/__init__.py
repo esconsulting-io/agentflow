@@ -2,7 +2,6 @@
 
 import importlib
 import inspect
-import os
 import pkgutil
 import sys
 
@@ -79,10 +78,3 @@ def _discover_agent_implementations() -> tuple[type, ...]:
 
 
 __all__ = ["register_agent_implementations"]
-
-
-# Demo agents — registered only when explicitly enabled via env var.
-if os.getenv("ATSCALE_DEMO_ENABLED") == "1":
-    from demos.atscale_bmw import register_demo  # noqa: E402
-
-    register_demo()

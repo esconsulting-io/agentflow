@@ -781,19 +781,13 @@ class TestShippedSkillsHaveTags:
         assert "create_html_canvas" in skill.body
         assert "create_motion_html_canvas" in skill.body
 
-    def test_tool_specific_skills_keep_absence_paths(self, monkeypatch):
-        monkeypatch.setenv("ATSCALE_DEMO_ENABLED", "1")
+    def test_tool_specific_skills_keep_absence_paths(self):
         from framework.skills.defaults import _default_skills_root, load_skill_defaults
 
         by_name = {skill.name: skill for skill in load_skill_defaults(root=_default_skills_root(), strict=True)}
 
         assert "if `html_canvas` is in the artifact catalog" in by_name["html-canvas"].body
         assert "if `motion_html_canvas` is in the artifact catalog" in by_name["motion-html-canvas"].body
-        body = by_name["atscale-bmw-plant-health-check"].body
-        assert (
-            "requires `execute_atscale_query`, `validate_atscale_query`, `forecast_plant_metrics`, `search_web`" in body
-        )
-        assert "do not produce a partial report" in body
 
     def test_customer_agent_playbooks_are_not_shipped_as_on_demand_skills(self):
         from framework.skills.defaults import _default_skills_root, load_skill_defaults

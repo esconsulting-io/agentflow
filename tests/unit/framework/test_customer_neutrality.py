@@ -14,11 +14,17 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
     "module_name",
     [
         "clients.xplor_contracts",
+        "demos.atscale_bmw",
         "demos.xplor_mariana_tek",
     ],
 )
-def test_core_distribution_does_not_ship_xplor_customer_modules(module_name: str) -> None:
-    assert find_spec(module_name) is None
+def test_core_distribution_does_not_ship_customer_modules(module_name: str) -> None:
+    try:
+        module_spec = find_spec(module_name)
+    except ModuleNotFoundError:
+        module_spec = None
+
+    assert module_spec is None
 
 
 def test_core_skill_catalog_does_not_ship_xplor_customer_content(monkeypatch: pytest.MonkeyPatch) -> None:

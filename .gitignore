@@ -158,7 +158,4 @@ results.tsv
 scored_results.tsv
 results*.log
 
-# AtScale BMW demo: seed CSVs are generated on first LocalAtScaleClient init
-# (deterministic generator at demos/atscale_bmw/seed_data/generate_bmw_seed.py)
-demos/atscale_bmw/seed_data/*.csv
 docker-compose.override.yml

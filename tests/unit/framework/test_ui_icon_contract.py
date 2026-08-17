@@ -18,7 +18,6 @@ BUILTIN_UI_ICON_KEYS = frozenset(
         "agentic-playbook",
         "artificial-intelligence",
         "article",
-        "atscale",
         "aws_s3",
         "beaker",
         "bell_alert",
@@ -108,7 +107,7 @@ BUILTIN_UI_ICON_KEYS = frozenset(
 )
 
 _ROOT = Path(__file__).resolve().parents[3]
-_PYTHON_ICON_ROOTS = ("agents", "app", "artifacts", "content_packs", "demos", "framework", "tools")
+_PYTHON_ICON_ROOTS = ("agents", "app", "artifacts", "content_packs", "framework", "tools")
 _YAML_ICON_ROOTS = ("content_packs", "knowledge_bases")
 _YAML_ICON_PATTERN = re.compile(r"^\s*icon:\s*[\"']?([^\"'\s#]+)")
 

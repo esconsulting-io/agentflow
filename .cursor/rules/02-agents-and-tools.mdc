@@ -142,21 +142,8 @@ backed by `artifacts/warehouse_query_result/ARTIFACT.py` and assigned to both Ma
 Tenant-specific schema guidance for custom fields (`cf_*`), custom metrics (`cm_*`), generated analytics views,
 scaled metrics, Hotglue source tables, and zero-copy/data-share objects lives in
 `skills/snowflake-tenant-data-model/SKILL.md`. Shared building blocks (`ValidationResult`, `ValidationIssue`,
-statement-type tuples, AST helpers) live in `framework/services/sql_validator_base.py` so per-warehouse
-validators (Snowflake plus the AtScale demo) layer scope rules on top of one base.
-
-### Demos (env-gated agents)
-Partner demo agents live under `demos/<demo_name>/` and are imported only when their env var is set. The discovery
-loop in `agents/__init__.py` ends with an explicit `if os.getenv("ATSCALE_DEMO_ENABLED") == "1": import
-demos.atscale_bmw`, and the demo package's `__init__.py` fails loud (`RuntimeError`) when
-`settings.ENVIRONMENT` is `production` / `prod` / `prod-next` so production cannot accidentally load it (staging
-is intentionally allowed for demo deploys). The side-effect import registers the demo's `@tool` functions plus
-`AtScaleAgent` via `AgentFactory.register_implementation("AtScaleAgent", AtScaleAgent)`; without the env flag the
-tool registry and agent factory never see those entries. `demos/atscale_bmw/` ships a DuckDB-backed mock AtScale
-client, a SQL validator that reuses `framework/services/sql_validator_base.py`, and an `execute_atscale_query`
-streaming tool whose results are summarised into the `warehouse_query_result` artifact (the artifact's
-`register_cached_tool` wiring lives in `artifacts/warehouse_query_result/ARTIFACT.py` and silently no-ops when
-`AtScaleAgent` is not registered).
+statement-type tuples, and AST helpers) live in `framework/services/sql_validator_base.py` so warehouse validators
+can layer provider-specific scope rules on top of one base.
 
 ## @tool Decorator
 

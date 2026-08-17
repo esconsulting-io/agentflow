@@ -4,7 +4,6 @@ KB_UI_ICON_KEYS = frozenset(
     {
         "agentic-playbook",
         "article",
-        "atscale",
         "aws_s3",
         "beaker",
         "bell_alert",

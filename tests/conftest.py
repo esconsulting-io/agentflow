@@ -384,8 +384,8 @@ def _clear_agent_artifact_name_cache():
 def _restore_artifact_defaults():
     """Restore ``_DEFAULTS`` to the pristine discovered baseline after every test.
 
-    Tests legitimately register transient artifact types, and both the AtScale
-    demo grants and the stream-middleware helpers mutate real ``ArtifactDefault``
+    Tests legitimately register transient artifact types, and stream-middleware
+    helpers mutate real ``ArtifactDefault``
     entries in place (``default_agents.append(...)``, ``supports_streaming = ...``)
     or pop them outright. Without a restore, that state leaks into whichever test
     runs next in the same worker, so an assertion on ``_DEFAULTS[...]`` fails only
