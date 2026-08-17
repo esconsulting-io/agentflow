@@ -25,7 +25,6 @@ pytestmark = [
     pytest.mark.core,
     pytest.mark.critical,
     pytest.mark.mock_only,
-    pytest.mark.slow,
 ]
 
 
@@ -134,8 +133,8 @@ class TestTokenAwareChunker:
         # Verify the token ceiling is respected
         assert chunks
         for chunk in chunks:
-            if chunk.token_count:
-                assert chunk.token_count <= token_aware_config.max_tokens_per_chunk
+            assert chunk.token_count is not None
+            assert 0 < chunk.token_count <= token_aware_config.max_tokens_per_chunk
 
 
 class TestQualityMetrics:
@@ -250,7 +249,3 @@ class TestEdgeCases:
         chunks = chunker.chunk_text(long_text)
 
         assert len(chunks) > 1  # Should be split despite being one sentence
-
-
-if __name__ == "__main__":
-    pytest.main([__file__])
