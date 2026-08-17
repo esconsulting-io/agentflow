@@ -1,0 +1,4 @@
+interface:
+  display_name: "High-Signal Test Charter"
+  short_description: "Decide which tests deserve to exist"
+  default_prompt: "Use $agentflow-test-charter to review this change and keep only tests with unique, exact regression value."
