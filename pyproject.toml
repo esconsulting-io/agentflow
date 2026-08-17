@@ -44,7 +44,7 @@ dependencies = [
     "jiter>=0.14.0",
     "chonkie[semantic]==1.7.0",
     "langchain_text_splitters",
-    "litellm==1.84.0",
+    "litellm==1.84.10",
     "markdown>=3.5",
     "model2vec==0.8.2",
     "jsonschema[format-nongpl]>=4.23.0",
