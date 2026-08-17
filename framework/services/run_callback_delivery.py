@@ -30,7 +30,12 @@ from typing import Any
 
 import aiohttp
 
-from framework.knowledge.sources.url_safety import PublicNetworkResolver, UnsafeUrlError, assert_url_fetch_allowed
+from framework.knowledge.sources.url_safety import (
+    PublicNetworkResolver,
+    UnsafeUrlError,
+    UrlHostResolutionError,
+    assert_url_fetch_allowed,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.services.outbox_service import register_outbox_handler
@@ -113,9 +118,10 @@ async def deliver_run_callback(payload: dict[str, Any]) -> None:
     """Outbox handler: POST a run's terminal outcome to its registered callback.
 
     Raises to let the outbox worker retry on a transient delivery failure.
-    Returns without delivering when the destination is not safe to reach — an
-    unreachable host is worth retrying, but a URL that resolves somewhere it
-    should not is not going to become safe on the next attempt.
+    Returns without delivering when the destination is not safe to reach — a
+    URL that resolves somewhere it should not is not going to become safe on
+    the next attempt. A host DNS simply failed to answer for is the opposite
+    case and is re-raised, so the outbox retries it.
     """
     url = require_non_empty_str(payload.get("callback_url"), "callback_url")
     secret = require_non_empty_str(payload.get("callback_secret"), "callback_secret")
@@ -125,6 +131,15 @@ async def deliver_run_callback(payload: dict[str, Any]) -> None:
 
     try:
         safe_url = await assert_url_fetch_allowed(url)
+    except UrlHostResolutionError:
+        # Deliberately not swallowed with its sibling below. DNS not answering
+        # says nothing about whether the destination is allowed — it is the one
+        # rejection here that is usually gone by the next attempt. Dropping the
+        # delivery for it would mean a momentary resolver blip silently costs a
+        # parked caller its entire deadline, which is the worst failure this
+        # feature has. Let the outbox retry it.
+        safe_increment("run_callback.url_unresolved")
+        raise
     except UnsafeUrlError as exc:
         # Counted, not just logged. This is a total, permanent, silent failure
         # of the feature — the row is deleted rather than retried, and the
@@ -154,6 +169,12 @@ async def deliver_run_callback(payload: dict[str, Any]) -> None:
         )
         safe_increment("run_callback.permanently_rejected")
         return
+    except UrlHostResolutionError:
+        # Same split as above, for the connect-time resolver: the destination
+        # is re-resolved through PublicNetworkResolver when the socket opens,
+        # so a blip can land here rather than at the pre-flight check.
+        safe_increment("run_callback.url_unresolved")
+        raise
     except UnsafeUrlError as exc:
         logger.error(
             "Run callback delivery rejected",
