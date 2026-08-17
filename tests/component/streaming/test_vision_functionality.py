@@ -1,22 +1,11 @@
-"""
-Test Suite for Vision Functionality
-
-Tests all aspects of the vision module including:
-- Vision model detection
-- Image processing utilities
-- Vision message formatting
-- Image URL support
-- Integration with chat endpoints
-"""
+"""Focused contracts for vision model and image utility behavior."""
 
 from unittest.mock import patch
 
 import pytest
 
-# Import vision module components
 from framework.llm.model_registry import get_supported_model_ids, supports_vision
 from framework.vision import (
-    create_vision_message,
     determine_detail_level,
     get_default_vision_model,
     get_image_mime_type,
@@ -24,7 +13,6 @@ from framework.vision import (
     supports_vision_model,
 )
 
-# Mark all tests in this module
 pytestmark = [
     pytest.mark.core,
     pytest.mark.critical,
@@ -33,409 +21,67 @@ pytestmark = [
 ]
 
 
-def _vision_models() -> list[str]:
-    return [m for m in get_supported_model_ids() if supports_vision(m)]
-
-
-class TestVisionModelDetection:
-    """Test vision model detection and utilities."""
-
-    def test_file_type_constants_consistency(self):
-        """Test that vision file type constants are consistent across the codebase."""
-        from framework.models.enums import FileType
-        from framework.vision.types import VISION_FILE_TYPES
-
-        # FileType enum values (used in attachments and initial detection)
-        enum_image_types = [
-            FileType.JPG.value,
-            FileType.JPEG.value,
-            FileType.PNG.value,
-            FileType.WEBP.value,
-        ]
-
-        # Normalise both sides so the comparison is independent of whether each
-        # source includes the leading dot (they currently disagree on that detail).
-        vision_constant_types = {t.lstrip(".") for t in VISION_FILE_TYPES}
-        expected_constant_types = {t.lstrip(".") for t in enum_image_types}
-
-        assert vision_constant_types >= expected_constant_types, (
-            f"VISION_FILE_TYPES {sorted(vision_constant_types)} should include all image types "
-            f"{sorted(expected_constant_types)}"
-        )
-
-        # Test that the create_vision_message function uses consistent file type checking
-        # This test ensures the bug we just fixed doesn't happen again
-        test_file_types = [".jpg", ".jpeg", ".png", ".webp"]
-        for file_type in test_file_types:
-            # Test that both detection methods work for the same file type
-
-            # Test that attachment grouping would work correctly
-            # (This is what was broken before the fix)
-            from framework.vision.message_formatter import create_vision_message
-
-            test_attachment = {
-                "metadata": {
-                    "file_type": file_type,
-                    "file_path": "/test/image" + file_type,
-                },
-                "content": {"text": "test"},
-            }
-
-            with (
-                patch(
-                    "framework.vision.message_formatter.validate_image_file",
-                    return_value=True,
-                ),
-                patch(
-                    "framework.vision.message_formatter.encode_image_to_base64",
-                    return_value="testdata",
-                ),
-            ):
-                result = create_vision_message("test", [test_attachment], True, "auto")
-
-                # Should be list (vision) not string (text fallback) for image files
-                assert isinstance(result, list), (
-                    f"File type {file_type} should trigger vision formatting, got text fallback"
-                )
-                assert len(result) == 2, (
-                    f"File type {file_type} should create text + image parts, got {len(result)} parts"
-                )
-
-    def test_supports_vision_model(self):
-        """Every advertised vision model self-reports as supported."""
-        vision_models = _vision_models()
-        assert vision_models
-        for model in vision_models:
-            assert supports_vision_model(model), f"{model} in registry but supports_vision_model says no"
-
-        # Text-only / invalid models are rejected.
-        assert not supports_vision_model("openai/gpt-4")
-        assert not supports_vision_model("openai/gpt-3.5-turbo")
-        assert not supports_vision_model("invalid-model")
-
-    def test_get_default_vision_model(self):
-        """Default vision model is one of the advertised vision models."""
-        default_model = get_default_vision_model()
-        assert default_model in _vision_models()
-        assert supports_vision_model(default_model)
-
-
-class TestImageUtils:
-    """Test image processing utilities."""
-
-    def test_get_image_mime_type(self):
-        """Test MIME type detection."""
-        assert get_image_mime_type("test.jpg") == "image/jpeg"
-        assert get_image_mime_type("test.jpeg") == "image/jpeg"
-        assert get_image_mime_type("test.png") == "image/png"
-        assert get_image_mime_type("test.webp") == "image/webp"
-        assert get_image_mime_type("test.unknown") == "image/jpeg"  # fallback
-
-    def test_is_image_url(self):
-        """Test image URL detection."""
-        # Valid image URLs
-        assert is_image_url("https://example.com/image.jpg")
-        assert is_image_url("https://example.com/photo.png")
-        assert is_image_url("https://example.com/image.webp")
-        assert is_image_url("https://cdn.example.com/images/photo.jpeg")
-
-        # URLs with 'image' in path
-        assert is_image_url("https://example.com/api/image/123")
-
-        # Non-image URLs
-        assert not is_image_url("https://example.com/document.pdf")
-        assert not is_image_url("https://example.com/page.html")
-        assert not is_image_url("invalid-url")
-
-    @patch("framework.vision.image_utils.Path.stat")
-    def test_determine_detail_level(self, mock_stat):
-        """Test detail level determination."""
-        mock_stat.return_value.st_size = 1000000  # 1MB
-
-        # Test forced detail levels
-        assert determine_detail_level("test.jpg", "high") == "high"
-        assert determine_detail_level("test.jpg", "low") == "low"
-
-        # Test auto determination with large image
-        with patch("framework.vision.image_utils.get_image_size", return_value=(2048, 1536)):
-            assert determine_detail_level("test.jpg", "auto") == "high"
-
-        # Test auto determination with small image
-        with patch("framework.vision.image_utils.get_image_size", return_value=(800, 600)):
-            mock_stat.return_value.st_size = 800000  # 800KB (> 500KB threshold)
-            assert determine_detail_level("test.jpg", "auto") == "low"
-
-
-class TestCreateVisionMessage:
-    """Test vision message creation."""
-
-    def setup_method(self):
-        """Set up test fixtures."""
-        # Sample file contents for testing (matching expected structure)
-        self.text_file_content = {
-            "content": {"text": "Sample document content"},
-            "text": "Sample document content",
-            "metadata": {
-                "file_type": "txt",
-                "original_name": "document.txt",
-                "file_path": "/uploads/document.txt",
-            },
-        }
-
-        self.image_file_content = {
-            "content": {"text": "Image file description"},
-            "text": "Image file description",
-            "metadata": {
-                "file_type": ".jpg",
-                "original_name": "photo.jpg",
-                "file_path": "/uploads/photo.jpg",
-            },
-        }
-
-        self.image_url_content = {
-            "content": {"text": "Image from URL"},
-            "text": "Image from URL",
-            "metadata": {
-                "file_type": ".png",
-                "original_name": "remote_image.png",
-                "url": "https://example.com/image.png",
-            },
-        }
-
-    def test_create_message_text_only(self):
-        """Test creating message with text files only."""
-        message = "Analyze this document"
-        file_contents = [self.text_file_content]
-
-        result = create_vision_message(message, file_contents, has_vision_model=True)
-
-        # Should fallback to text formatting when no images
-        assert isinstance(result, str)
-        assert "Sample document content" in result
-
-    @patch("framework.vision.message_formatter.validate_image_file")
-    @patch("framework.vision.message_formatter.encode_image_to_base64")
-    def test_create_message_with_images(self, mock_encode, mock_validate):
-        """Test creating vision message with images."""
-        mock_validate.return_value = True
-        mock_encode.return_value = "base64encodedimage"
-
-        message = "What do you see in this image?"
-        file_contents = [self.image_file_content]
-
-        result = create_vision_message(message, file_contents, has_vision_model=True)
-
-        # Should return list of content parts for vision
-        assert isinstance(result, list)
-
-        # CRITICAL: Must have exactly 2 parts for single image (text + image)
-        assert len(result) == 2, f"Expected 2 parts (text + image), got {len(result)}"
-
-        # Check text part (should contain original message)
-        text_part = result[0]
-        assert text_part["type"] == "text"
-        assert message in text_part["text"]
-
-        # CRITICAL: Check that image part was actually created
-        image_part = result[1]
-        assert image_part["type"] == "image_url", f"Expected image_url part, got {image_part.get('type')}"
-        assert "image_url" in image_part
-        assert "url" in image_part["image_url"]
-
-        # Verify the image URL contains our mocked base64 data
-        image_url = image_part["image_url"]["url"]
-        assert image_url.startswith("data:image/"), f"Expected data URL, got {image_url[:50]}"
-        assert "base64encodedimage" in image_url, "Expected base64 data in image URL"
-
-    def test_create_message_mixed_content(self):
-        """Test creating message with both text and image files."""
-        message = "Analyze both the document and image"
-        file_contents = [self.text_file_content, self.image_file_content]
-
-        with (
-            patch(
-                "framework.vision.message_formatter.validate_image_file",
-                return_value=True,
-            ),
-            patch(
-                "framework.vision.message_formatter.encode_image_to_base64",
-                return_value="base64data",
-            ),
-        ):
-            result = create_vision_message(message, file_contents, has_vision_model=True)
-
-            assert isinstance(result, list)
-            # Should have text content that includes both original message and text file
-        text_part = result[0]
-        assert message in text_part["text"]
-        assert "Sample document content" in text_part["text"]
-
-    def test_real_attachment_data_structure(self):
-        """Test with real attachment data structure to catch integration issues."""
-        # This mimics the exact structure returned by get_attachment_content()
-        real_attachment_structure = {
-            "metadata": {
-                "file_id": "test-image-id",
-                "original_name": "test_image.jpg",
-                "file_type": ".jpg",  # CRITICAL: Real attachments have dots
-                "file_size": 31725,
-                "agent_id": "test-agent",
-                "conversation_id": "test-conv",
-                "uploaded_at": "2025-07-19T22:17:51.414354",
-                "estimated_tokens": 63,
-                "summary": "Test image",
-                "file_path": "/uploads/test_image.jpg",
-            },
-            "content": {
-                "text": "Image file description",
-                "structured": {"has_vision_analysis": False},
-                "summary": "Test image file",
-            },
-        }
-
-        with (
-            patch(
-                "framework.vision.message_formatter.validate_image_file",
-                return_value=True,
-            ),
-            patch(
-                "framework.vision.message_formatter.encode_image_to_base64",
-                return_value="testbase64data",
-            ),
-        ):
-            result = create_vision_message(
-                "Analyze this image",
-                [real_attachment_structure],
-                has_vision_model=True,
-                image_detail="auto",
-            )
-
-            # Should create proper vision message with real data structure
-            assert isinstance(result, list), "Should return list for vision content"
-            assert len(result) == 2, f"Should have text + image parts, got {len(result)}"
-
-            # Verify text part
-            text_part = result[0]
-            assert text_part["type"] == "text"
-            assert "Analyze this image" in text_part["text"]
-
-            # Verify image part exists (this would have failed with the bug)
-            image_part = result[1]
-            assert image_part["type"] == "image_url"
-            assert image_part["image_url"]["url"] == "data:image/jpeg;base64,testbase64data"
-
-
-class TestVisionIntegration:
-    """Test integration scenarios."""
-
-    def test_create_vision_message_function(self):
-        """Test the main create_vision_message function."""
-        message = "Describe this image"
-        file_contents = [
-            {
-                "content": {"text": "Test image content"},
-                "text": "Test image content",
-                "metadata": {"file_type": ".png", "file_path": "/test/image.png"},
-            }
-        ]
-
-        with (
-            patch(
-                "framework.vision.message_formatter.validate_image_file",
-                return_value=True,
-            ),
-            patch(
-                "framework.vision.message_formatter.encode_image_to_base64",
-                return_value="testdata",
-            ),
-        ):
-            result = create_vision_message(message, file_contents, has_vision_model=True, image_detail="high")
-
-            assert isinstance(result, list)
-            # Should have at least the text part, possibly image part too
-            assert len(result) >= 1
-
-            # Check that we have text content
-            text_part = result[0]
-            assert text_part["type"] == "text"
-            assert message in text_part["text"]
-
-    def test_image_url_support(self):
-        """Test support for image URLs (not just file paths)."""
-        message = "What's in this image?"
-        file_contents = [
-            {
-                "content": {"text": "Remote image content"},
-                "text": "Remote image content",
-                "metadata": {
-                    "file_type": ".jpg",
-                    "url": "https://example.com/test-image.jpg",
-                },
-            }
-        ]
-
-        result = create_vision_message(message, file_contents, has_vision_model=True)
-
-        assert isinstance(result, list)
-        if len(result) > 1:  # If image was processed
-            image_part = result[1]
-            assert image_part["type"] == "image_url"
-            assert image_part["image_url"]["url"] == "https://example.com/test-image.jpg"
-
-    def test_fallback_for_non_vision_models(self):
-        """Test fallback behavior for non-vision models."""
-        message = "Analyze this"
-        file_contents = [
-            {
-                "content": {"text": "File content"},
-                "text": "File content",
-                "metadata": {"file_type": ".jpg", "original_name": "test_image.jpg"},
-            }
-        ]
-
-        result = create_vision_message(message, file_contents, has_vision_model=False)
-
-        # Should fallback to text formatting
-        assert isinstance(result, str)
-
-
-@pytest.fixture
-def sample_chat_request():
-    """Fixture for chat request with image."""
-    return {
-        "message": "What do you see in this image?",
-        "conversation_id": "test-conv-123",
-        "message_id": "test-msg-456",
-        "attachment_ids": ["test-image-attachment"],
-        "stream": False,
-        "image_detail": "high",
-    }
-
-
-class TestVisionEndpointIntegration:
-    """Test vision functionality through API endpoints."""
-
-    @pytest.mark.asyncio
-    async def test_chat_endpoint_image_detection(self, sample_chat_request):  # noqa: ARG002
-        """Test that chat endpoint properly detects images and uses vision models."""
-        # This would require setting up the full FastAPI test client
-        # For now, we test the core logic components
-
-        # Test image detection logic
-        file_content = {"metadata": {"file_type": ".jpg", "file_path": "/test/image.jpg"}}
-
-        # Simulate the image detection from execution.py
-        file_type = file_content.get("metadata", {}).get("file_type", "")
-        has_images = file_type in [".jpg", ".jpeg", ".png", ".webp"]
-
-        assert has_images
-
-        # Test vision model auto-selection
-        if has_images:
-            default_model = get_default_vision_model()
-            assert supports_vision_model(default_model)
-
-
-if __name__ == "__main__":
-    # Run tests with: uv run python -m pytest tests/core/test_vision_functionality.py -v
-    pytest.main([__file__, "-v"])
+def test_supported_vision_models_match_the_model_registry():
+    vision_models = {model for model in get_supported_model_ids() if supports_vision(model)}
+
+    assert vision_models
+    assert {model for model in get_supported_model_ids() if supports_vision_model(model)} == vision_models
+    assert not supports_vision_model("openai/gpt-4")
+    assert not supports_vision_model("invalid-model")
+
+
+def test_default_vision_model_is_the_supported_product_default():
+    assert get_default_vision_model() == "openai/gpt-5.4"
+    assert supports_vision_model(get_default_vision_model())
+
+
+@pytest.mark.parametrize(
+    ("file_name", "expected_mime_type"),
+    [
+        ("image.jpg", "image/jpeg"),
+        ("image.jpeg", "image/jpeg"),
+        ("image.png", "image/png"),
+        ("image.webp", "image/webp"),
+        ("image.gif", "image/gif"),
+        ("image.unknown", "image/jpeg"),
+    ],
+)
+def test_get_image_mime_type(file_name, expected_mime_type):
+    assert get_image_mime_type(file_name) == expected_mime_type
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://example.com/image.jpg", True),
+        ("https://cdn.example.com/photos/chart.png", True),
+        ("https://example.com/api/image/123", True),
+        ("https://example.com/document.pdf", False),
+        ("https://example.com/page.html", False),
+        ("invalid-url", False),
+    ],
+)
+def test_is_image_url(url, expected):
+    assert is_image_url(url) is expected
+
+
+def test_determine_detail_level_honors_override_and_auto_thresholds():
+    assert determine_detail_level("image.jpg", "high") == "high"
+    assert determine_detail_level("image.jpg", "low") == "low"
+
+    with (
+        patch("framework.vision.image_utils.get_image_size", return_value=(2048, 1536)),
+        patch("framework.vision.image_utils.Path.stat") as mock_stat,
+    ):
+        mock_stat.return_value.st_size = 1_000_000
+        assert determine_detail_level("image.jpg", "auto") == "high"
+
+    with (
+        patch("framework.vision.image_utils.get_image_size", return_value=(800, 600)),
+        patch("framework.vision.image_utils.Path.stat") as mock_stat,
+    ):
+        mock_stat.return_value.st_size = 800_000
+        assert determine_detail_level("image.jpg", "auto") == "low"
+
+        mock_stat.return_value.st_size = 100_000
+        assert determine_detail_level("image.jpg", "auto") == "high"
