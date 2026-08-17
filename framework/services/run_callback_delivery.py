@@ -229,6 +229,16 @@ async def enqueue_run_completion_callback(
     if callback is None:
         return False
 
+    # Validated only once a callback is known to be registered, not on the way
+    # in. ``conversation_runs.message_id`` is legitimately null for runs the
+    # framework starts itself (goal follow-ups and the like), and those never
+    # register a callback — checking earlier would reject a perfectly normal
+    # run. Once we are about to deliver, though, it is load-bearing: receivers
+    # correlate the callback back to whatever they parked using this value, so
+    # a null here breaks correlation at the receiver rather than here. Raise
+    # instead of shipping ``"message_id": null`` and letting them discover it.
+    delivered_message_id = require_non_empty_str(message_id, "message_id")
+
     await enqueue_outbox(
         RUN_CALLBACK_HANDLER,
         {
@@ -237,7 +247,7 @@ async def enqueue_run_completion_callback(
             "body": {
                 "run_id": run_id,
                 "conversation_id": conversation_id,
-                "message_id": message_id,
+                "message_id": delivered_message_id,
                 "run_status": run_status,
             },
         },
