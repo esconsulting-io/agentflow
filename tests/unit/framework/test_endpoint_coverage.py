@@ -1456,7 +1456,3 @@ class TestToolInfoSerialization:
         assert info.supports_async is False
         assert info.source == "system"
         assert [(agent.id, agent.name) for agent in info.agents] == [("agent-123", "DummyAgent")]
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])

@@ -25,9 +25,13 @@ from tests.fixtures.artifact_contracts import MINIMAL_CONTENT_BY_TYPE
 load_artifact_defaults()
 
 
-def _artifact_types_with_summarizers() -> list[str]:
-    """Artifact types that currently have a registered summarizer."""
-    return sorted(artifact_type for artifact_type in _DEFAULTS if artifact_type in _SUMMARIZERS)
+def _registered_summarizer_contracts():
+    """Capture each discovered summarizer callable before test-order mutations."""
+    return [
+        pytest.param(artifact_type, _SUMMARIZERS[artifact_type], id=artifact_type)
+        for artifact_type in sorted(_DEFAULTS)
+        if artifact_type in _SUMMARIZERS
+    ]
 
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
@@ -95,19 +99,19 @@ def test_every_registered_artifact_produces_valid_preview(artifact_type: str):
     assert isinstance(preview["title"], str) and preview["title"].strip()
 
 
-@pytest.mark.parametrize("artifact_type", _artifact_types_with_summarizers())
-def test_every_registered_artifact_handles_empty_content(artifact_type: str):
+@pytest.mark.parametrize(("artifact_type", "summarizer"), _registered_summarizer_contracts())
+def test_every_registered_artifact_handles_empty_content(artifact_type: str, summarizer, monkeypatch):
     """Empty-content contract: feeding ``{}`` to every summarizer must still
     produce a valid preview. This is where ``draft_email``'s former "To ?"
     dead-branch would have surfaced; an always-truthy placeholder like
     ``title="?"`` technically satisfies ``validate_preview`` but is still
     an anti-pattern the summarizer author should notice here.
 
-    Demo-only artifacts (for example ``atscale_cube_overview``) register and
-    unregister during other unit tests; skip when a type lost its summarizer.
+    Each parametrized case owns the exact callable captured during collection,
+    so another test cannot turn the contract into a runtime skip by mutating
+    the process-global registry.
     """
-    if artifact_type not in _SUMMARIZERS:
-        pytest.skip(f"Summarizer for {artifact_type!r} is not registered in this test session")
+    monkeypatch.setitem(_SUMMARIZERS, artifact_type, summarizer)
     preview = compute_artifact_preview(artifact_type, {})
     assert preview is not None, f"{artifact_type!r} summarizer returned falsy for empty content"
     assert "title" in preview

@@ -369,8 +369,3 @@ class TestSubAgentJSONStreaming:
 
 # Integration test markers
 pytestmark = [pytest.mark.integration, pytest.mark.sub_agents, pytest.mark.streaming]
-
-
-if __name__ == "__main__":
-    # Allow running this test file directly
-    pytest.main([__file__, "-v", "--tb=short"])

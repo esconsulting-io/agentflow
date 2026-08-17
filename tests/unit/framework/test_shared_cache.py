@@ -17,11 +17,13 @@ Covers:
 from __future__ import annotations
 
 import asyncio
-import time
+from collections.abc import Callable
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from framework.utils import shared_cache as shared_cache_module
 from framework.utils.shared_cache import (
     SharedCache,
     _emit_metric,
@@ -48,27 +50,31 @@ def _no_redis(monkeypatch):
     yield
 
 
+@pytest.fixture()
+def _monotonic_clock(monkeypatch: pytest.MonkeyPatch) -> Callable[[float], None]:
+    now = 0.0
+
+    def monotonic() -> float:
+        return now
+
+    def advance(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr(shared_cache_module, "time", SimpleNamespace(monotonic=monotonic))
+    return advance
+
+
 # ---------------------------------------------------------------------------
 # _InProcessTTLLRU
 # ---------------------------------------------------------------------------
 
 
-def test_in_process_cache_hit_returns_value():
-    cache = _InProcessTTLLRU(max_size=3, ttl_sec=60)
-    cache.set("a", 1)
-    assert cache.get("a") == 1
-
-
-def test_in_process_cache_miss_returns_none():
-    cache = _InProcessTTLLRU(max_size=3, ttl_sec=60)
-    assert cache.get("missing") is None
-
-
-def test_in_process_cache_ttl_expiry():
+def test_in_process_cache_ttl_expiry(_monotonic_clock: Callable[[float], None]):
     cache = _InProcessTTLLRU(max_size=3, ttl_sec=0.05)
     cache.set("a", 1)
     assert cache.get("a") == 1
-    time.sleep(0.08)
+    _monotonic_clock(0.08)
     assert cache.get("a") is None
 
 
@@ -88,8 +94,12 @@ def test_in_process_cache_lru_eviction():
 def test_in_process_cache_overwrite_updates_value_and_position():
     cache = _InProcessTTLLRU(max_size=3, ttl_sec=60)
     cache.set("a", 1)
+    cache.set("b", 2)
+    cache.set("c", 3)
     cache.set("a", 99)
+    cache.set("d", 4)
     assert cache.get("a") == 99
+    assert cache.get("b") is None
 
 
 # ---------------------------------------------------------------------------

@@ -581,7 +581,3 @@ class TestPromptValidation:
         assert details["content"] == "Tenant role."
         assert details["description"] == "DB role"
         assert details["order"] == 10
-
-
-if __name__ == "__main__":
-    pytest.main([__file__])
