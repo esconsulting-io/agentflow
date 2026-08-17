@@ -708,6 +708,13 @@ AGENTFLOW_SHARED_INTEGRATION_ACTIONS_ENABLED = _env_bool(
     "AGENTFLOW_SHARED_INTEGRATION_ACTIONS_ENABLED",
     default=False,
 )
+# Run-completion callbacks are delivered over https because the body carries
+# conversation and run identifiers. Local development frequently has no TLS
+# terminator in front of the receiver, so plaintext http is available behind an
+# explicit flag rather than by inferring intent from ENVIRONMENT — a deployment
+# that accidentally looks like development must not silently downgrade a
+# customer's callback to cleartext.
+AGENTFLOW_ALLOW_INSECURE_CALLBACK_URL = _env_bool("AGENTFLOW_ALLOW_INSECURE_CALLBACK_URL", default=False)
 KB_CREATION_OPERATIONS_ENABLED = _env_bool("KB_CREATION_OPERATIONS_ENABLED", default=False)
 # Development-only deterministic sales dataset tools for data-bound view verification.
 AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED = _env_bool("AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED", default=False)
@@ -1071,6 +1078,7 @@ __all__ = [
     "AGENTFLOW_STRICT_DISCOVERY",
     "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED",
     "AGENTFLOW_SHARED_INTEGRATION_ACTIONS_ENABLED",
+    "AGENTFLOW_ALLOW_INSECURE_CALLBACK_URL",
     "KB_CREATION_OPERATIONS_ENABLED",
     "AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED",
     "AGENTFLOW_DATA_VIEW_FIXTURE_TTL_SECONDS",

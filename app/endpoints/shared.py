@@ -4,7 +4,6 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 import json
-import os
 import re
 from typing import Annotated, Any, Literal, Self, cast
 from urllib.parse import urlparse
@@ -34,6 +33,7 @@ from app.endpoints.principal_guards import (
 from app.endpoints.sse_event_shapes import conversation_recovery_stream_url
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.knowledge_bases import RetrievalOptions
+from config import settings as settings_module
 from framework.agent_request_options import (
     AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
     SELECTED_TOOLS_FIELD_DESCRIPTION,
@@ -379,12 +379,15 @@ def _validate_callback_url(url: str) -> None:
     Scheme is restricted to https because the body carries conversation and run
     identifiers; plaintext http is allowed only where explicitly enabled for
     local development.
+
+    The flag is read off the settings module at call time rather than bound at
+    import, so a deployment that changes it does not need this module reloaded
+    and tests can exercise both schemes without process-level env mutation.
     """
     parsed = urlparse(url)
     if not parsed.hostname:
         raise ValueError("'callback_url' must be an absolute URL with a host")
-    allow_insecure = os.getenv("AGENTFLOW_ALLOW_INSECURE_CALLBACK_URL", "").strip().lower() == "true"
-    allowed_schemes = {"https", "http"} if allow_insecure else {"https"}
+    allowed_schemes = {"https", "http"} if settings_module.AGENTFLOW_ALLOW_INSECURE_CALLBACK_URL else {"https"}
     if parsed.scheme not in allowed_schemes:
         raise ValueError(f"'callback_url' scheme must be one of: {', '.join(sorted(allowed_schemes))}")
     if parsed.username or parsed.password:
