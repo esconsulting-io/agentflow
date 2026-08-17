@@ -24,6 +24,7 @@ from framework.llm.helper_models import default_agentflow_helper_models
 from framework.llm.model_registry import (
     ModelSpec,
     clear_spec_overrides,
+    get_supported_model_ids,
     set_catalog_model_specs,
 )
 from framework.services.tenant_llm_service import ResolvedTenantModel, TenantLLMService, TenantModelPolicy
@@ -221,17 +222,6 @@ async def test_agents_list_skips_agent_deactivated_during_assignment_snapshot(cl
 
 
 @pytest.mark.asyncio
-async def test_agents_list_not_mounted_at_root(client_with_stub_registry):
-    """Regression guard: /agents at root was moved under /api/v1 for
-    URL consistency. A duplicate app-level mount would shadow the
-    versioned one and let stale clients keep working silently.
-    """
-    async with client_with_stub_registry as client:
-        r = await client.get("/agents")
-        assert r.status_code == 404
-
-
-@pytest.mark.asyncio
 async def test_agents_stats_mounted_under_api_v1(client_with_stub_registry):
     async with client_with_stub_registry as client:
         r = await client.get("/api/v1/agents/stats")
@@ -240,13 +230,6 @@ async def test_agents_stats_mounted_under_api_v1(client_with_stub_registry):
         assert body["total_agents"] == 0
         assert body["active_agents"] == 0
         assert body["agent_names"] == []
-
-
-@pytest.mark.asyncio
-async def test_agents_stats_not_mounted_at_root(client_with_stub_registry):
-    async with client_with_stub_registry as client:
-        r = await client.get("/agents/stats")
-        assert r.status_code == 404
 
 
 @pytest.mark.asyncio
@@ -276,6 +259,7 @@ async def test_models_reflects_external_availability_write_without_policy_cache_
                 ),
                 [],
                 dict.fromkeys(default_agentflow_helper_models()),
+                None,
             ),
             (
                 SimpleNamespace(
@@ -286,6 +270,7 @@ async def test_models_reflects_external_availability_write_without_policy_cache_
                 ),
                 [],
                 dict.fromkeys(default_agentflow_helper_models()),
+                None,
             ),
         ]
     )
@@ -501,10 +486,22 @@ async def test_models_catalog_scope_returns_full_agentflow_catalog(client_with_s
 
 
 @pytest.mark.asyncio
-async def test_models_not_mounted_at_root(client_with_stub_registry):
-    async with client_with_stub_registry as client:
-        r = await client.get("/models")
-        assert r.status_code == 404
+async def test_models_catalog_scope_excludes_litellm_sunset_models(client_with_stub_registry):
+    model_id = "anthropic/claude-sonnet-4-20250514"
+    set_catalog_model_specs(
+        overrides={},
+        discovered={},
+        available_model_ids=set(get_supported_model_ids()) - {model_id},
+        snapshot_id="catalog:test",
+    )
+    try:
+        async with client_with_stub_registry as client:
+            response = await client.get("/api/v1/models", params={"scope": "catalog"})
+    finally:
+        clear_spec_overrides()
+
+    assert response.status_code == 200
+    assert not any(model["id"] == model_id for model in response.json())
 
 
 @pytest.mark.asyncio

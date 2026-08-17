@@ -178,7 +178,7 @@ class EnhancedJSONFormatter(logging.Formatter):
         except (json.JSONDecodeError, KeyError, TypeError) as e:
             fallback_log = log_data.copy()
             fallback_log["logging_error"] = f"Failed to dump log record to JSON: {e}"
-            fallback_log["message"] = record.getMessage()
+            fallback_log["message"] = _redact_for_logging(record.getMessage())
             if "data" in fallback_log:
                 fallback_log["data"] = f"<data serialization failed: {type(fallback_log.get('data'))}>"
             return json.dumps(fallback_log, default=str, ensure_ascii=False)
@@ -383,9 +383,16 @@ class EnhancedLogger:
             "message_id": message_id or message_id_var.get(None),
             "call_id": call_id or call_id_var.get(None),
         }
-        extra_context = {k: v for k, v in extra_context.items() if v is not None}
+        extra_context = _redact_for_logging({k: v for k, v in extra_context.items() if v is not None})
+        safe_message = _redact_for_logging(msg)
 
-        self.logger.log(level, msg, exc_info=exc_info, extra=extra_context, stacklevel=2)
+        self.logger.log(
+            level,
+            safe_message,
+            exc_info=exc_info,
+            extra=extra_context,
+            stacklevel=2,
+        )
 
     def debug(
         self,

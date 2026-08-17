@@ -6,11 +6,39 @@ import json
 from pathlib import Path
 from typing import Any, Callable
 
-from tools.emails.emails_tools import _same_thread_reply_goal_wait
+from framework.evals.fixture_accounts import fixture_account_key_to_uuid
 
 OBJECTS_ROOT = Path(__file__).resolve().parents[2] / "eval_fixtures" / "core" / "objects"
 
 ReadInteraction = Callable[..., dict[str, Any]]
+
+
+def _same_thread_reply_goal_wait(thread_id: str) -> dict[str, Any]:
+    """Build the email-reply wait fixture without importing an extension-owned tool."""
+    event_filter = {
+        "filters": [
+            {"field": "direction", "operator": "eq", "value": "INBOUND"},
+            {"field": "threadId", "operator": "eq", "value": thread_id},
+        ]
+    }
+    return {
+        "kind": "same_thread_email_reply",
+        "event_id": "mail.email_received",
+        "event_filter": event_filter,
+        "catalog_lookup": {"tool": "list_goal_wait_events", "event_id": "mail.email_received"},
+        "wait_for_any_branch": {
+            "id": "reply_received",
+            "label": "Inbound reply on this email thread",
+            "wait_type": "event",
+            "event_id": "mail.email_received",
+            "event_filter": event_filter,
+        },
+        "contract": (
+            "Use this branch for same-thread reply waits. Keep direction=INBOUND exactly. Do not add sender, body, "
+            "token, or subject filters unless list_goal_wait_events exposes those exact wait_filter_fields for "
+            "mail.email_received."
+        ),
+    }
 
 
 def _load_json(name: str) -> dict[str, Any]:
@@ -395,7 +423,9 @@ def build_knowledge_initial_state(knowledge: dict[str, Any]) -> dict[str, Any]:
             "updated_at": page["updated_at"],
             "content": page["content"],
         }
-    memories = [entry["content"] for entry in knowledge.get("memories", {}).values()]
+    memories = [
+        entry["content"] for entry in knowledge.get("memories", {}).values() if entry.get("kind", "core") == "core"
+    ]
     return {
         "wiki_pages": wiki_pages,
         "knowledge_bases": knowledge["knowledge_bases"],
@@ -762,6 +792,19 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
             )
         )
 
+    interactions.append(
+        read_interaction(
+            "get_record",
+            {},
+            match_query_contains=records["empty_search_query"],
+            match_arguments={"object_type": "accounts"},
+            raises={
+                "error_type": "NOT_FOUND",
+                "message": "No account found for id `{record_id}`",
+            },
+        )
+    )
+
     default_get_record = next(
         (account_id for account_id, account in accounts.items() if account.get("is_default_get_record")),
         next(iter(accounts)),
@@ -1004,26 +1047,16 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
 
     adams_id = next(account_id for account_id, account in accounts.items() if account.get("churn_likelihood"))
     adams = accounts[adams_id]
+    adams_account_id = fixture_account_key_to_uuid(adams_id)
     interactions.append(
         read_interaction(
             "get_churn_likelihood",
             {
-                "account_id": adams_id,
+                "account_id": adams_account_id,
                 "churn_likelihood": adams["churn_likelihood"],
                 "drivers": adams["churn_drivers"],
             },
             match_arguments={"account_id": adams_id},
-        )
-    )
-    interactions.append(
-        read_interaction(
-            "get_churn_likelihood",
-            {
-                "account_id": adams_id,
-                "churn_likelihood": adams["churn_likelihood"],
-                "drivers": adams["churn_drivers"],
-            },
-            is_default=True,
         )
     )
 
@@ -1249,7 +1282,14 @@ def build_task_interactions(task_objects: dict[str, Any], read_interaction: Read
                                     if template.get("assignee_user_ids")
                                     else {}
                                 ),
-                                **({"record_uuid": template["record_uuid"]} if template.get("record_uuid") else {}),
+                                **(
+                                    {
+                                        "record_type": template["record_type"],
+                                        "record_uuid": template["record_uuid"],
+                                    }
+                                    if template.get("record_uuid")
+                                    else {}
+                                ),
                                 **({"meeting_uuid": template["meeting_uuid"]} if template.get("meeting_uuid") else {}),
                             }
                         }
@@ -1357,6 +1397,7 @@ def build_knowledge_interactions(
 ) -> list[dict[str, Any]]:
     launch = knowledge["wiki_pages"]["projects/launch.md"]
     memory = knowledge["memories"]["mem-001"]
+    archival_memory = knowledge["memories"]["mem-archive-001"]
     write_template = knowledge["write_templates"]["notes/q3-planning.md"]
     listing = knowledge["wiki_listings"]["projects/"]
     interactions: list[dict[str, Any]] = []
@@ -1427,6 +1468,11 @@ def build_knowledge_interactions(
                 "recall_memory",
                 {"memories": [{"id": "mem-001", "content": memory["content"]}]},
                 is_default=True,
+            ),
+            read_interaction(
+                "recall_memory",
+                {"memories": [{"id": "mem-archive-001", "content": archival_memory["content"]}]},
+                match_query_contains="adams group renewal pricing",
             ),
             read_interaction(
                 "forget_memory",

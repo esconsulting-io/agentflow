@@ -31,6 +31,7 @@ import uuid
 from framework.content_frontmatter import parse_frontmatter
 from framework.content_layout import split_order_prefix
 from framework.content_paths import base_skill_roots, extension_skill_roots
+from framework.extensions.contributions import extension_contribution_registry
 from framework.logging.enhanced_logger import get_logger
 from framework.skills.validation import (
     validate_skill_description,
@@ -57,11 +58,8 @@ _ENV_NAME_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]*$")
 _SKILL_ID_NAMESPACE = uuid.UUID("a3f5e1b2-0000-0000-0000-000000000001")
 
 DEFAULT_NEW_AGENT_SKILL_NAMES: tuple[str, ...] = (
-    "account-magazine",
     "artifact-authoring",
     "brand",
-    "customer-communications-playbook",
-    "email-drafting",
     "goal-management",
     "html-canvas",
     "html-template-registry",
@@ -69,7 +67,7 @@ DEFAULT_NEW_AGENT_SKILL_NAMES: tuple[str, ...] = (
     "podcast-production",
     "report-preparation",
     "skill-authoring",
-    "workflow-authoring",
+    "tool-authoring",
 )
 
 
@@ -178,10 +176,19 @@ def load_skill_defaults(root: Path | None = None, *, strict: bool = False) -> li
 def default_skill_ids_for_new_agents() -> list[str]:
     """Return the ordered skill selection shown when creating an agent."""
     defaults_by_name = {default.name: default for default in load_skill_defaults()}
-    missing = [name for name in DEFAULT_NEW_AGENT_SKILL_NAMES if name not in defaults_by_name]
+    names = default_new_agent_skill_names()
+    missing = [name for name in names if name not in defaults_by_name]
     if missing:
         raise RuntimeError(f"Unknown new-agent skill defaults: {missing}")
-    return [defaults_by_name[name].id for name in DEFAULT_NEW_AGENT_SKILL_NAMES]
+    return [defaults_by_name[name].id for name in names]
+
+
+def default_new_agent_skill_names() -> tuple[str, ...]:
+    """Return core and extension-provided new-agent skill defaults in stable order."""
+    extension_names = extension_contribution_registry.new_agent_skill_defaults()
+    return DEFAULT_NEW_AGENT_SKILL_NAMES + tuple(
+        name for name in extension_names if name not in DEFAULT_NEW_AGENT_SKILL_NAMES
+    )
 
 
 def _scan_skill_root(base: Path, *, strict: bool = False) -> list[SkillDefault]:
@@ -370,6 +377,7 @@ __all__ = [
     "DEFAULT_NEW_AGENT_SKILL_NAMES",
     "SkillDefault",
     "default_skill_ids_for_new_agents",
+    "default_new_agent_skill_names",
     "load_skill_defaults",
     "skill_id_for",
 ]

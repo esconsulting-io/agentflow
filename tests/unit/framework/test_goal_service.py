@@ -13,6 +13,7 @@ from framework.goals.conversation_markers import (
     goal_attention_marker_kind,
     goal_user_attention_marker_kind,
 )
+from framework.goals.metadata import GOAL_JOURNAL_METADATA_KEY
 from framework.goals.models import (
     GOAL_JOURNAL_MAX_CHARS,
     GoalCheckpoint,
@@ -137,7 +138,7 @@ def _snapshot(status: str = "waiting") -> GoalSnapshot:
     return GoalSnapshot(goal=_goal().model_copy(update={"status": status}))
 
 
-async def test_conversation_service_rejects_goal_projection_metadata_before_db(
+async def test_conversation_service_rejects_goal_summary_metadata_before_db(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def _get_database() -> object:
@@ -227,7 +228,7 @@ async def test_update_goal_journal_does_not_overwrite_current_summary(
     async def _append_event(*_args: object, **_kwargs: object) -> int:
         return 42
 
-    async def _project_conversation_goal_snapshot(*_args: object, **_kwargs: object) -> None:
+    async def _refresh_conversation_goal_summary(*_args: object, **_kwargs: object) -> None:
         return None
 
     async def _project_goal_attention_marker(*_args: object, **kwargs: Any) -> None:
@@ -245,8 +246,8 @@ async def test_update_goal_journal_does_not_overwrite_current_summary(
     monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
     monkeypatch.setattr(
         GoalService,
-        "_project_conversation_goal_snapshot",
-        staticmethod(_project_conversation_goal_snapshot),
+        "_refresh_conversation_goal_summary",
+        staticmethod(_refresh_conversation_goal_summary),
     )
     monkeypatch.setattr(GoalService, "_project_goal_attention_marker", staticmethod(_project_goal_attention_marker))
     monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
@@ -316,7 +317,7 @@ async def test_update_goal_details_updates_definition_and_records_event(
         calls.append(("append_event", kwargs))
         return 43
 
-    async def _project_conversation_goal_snapshot(_session: _Session, **kwargs: Any) -> None:
+    async def _refresh_conversation_goal_summary(_session: _Session, **kwargs: Any) -> None:
         calls.append(("project_conversation_goal_snapshot", kwargs))
 
     async def _project_goal_attention_marker(_session: _Session, **kwargs: Any) -> None:
@@ -335,8 +336,8 @@ async def test_update_goal_details_updates_definition_and_records_event(
     monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
     monkeypatch.setattr(
         GoalService,
-        "_project_conversation_goal_snapshot",
-        staticmethod(_project_conversation_goal_snapshot),
+        "_refresh_conversation_goal_summary",
+        staticmethod(_refresh_conversation_goal_summary),
     )
     monkeypatch.setattr(GoalService, "_project_goal_attention_marker", staticmethod(_project_goal_attention_marker))
     monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
@@ -507,7 +508,7 @@ async def test_pause_then_resume_cancels_wait_and_enqueues_one_reassessment(
         calls.append(("append_event", kwargs))
         return 8
 
-    async def _project_conversation_goal_snapshot(_session: _Session, **kwargs: Any) -> None:
+    async def _refresh_conversation_goal_summary(_session: _Session, **kwargs: Any) -> None:
         calls.append(("project_conversation_goal_snapshot", kwargs))
 
     async def _project_goal_attention_marker(_session: _Session, **kwargs: Any) -> None:
@@ -529,8 +530,8 @@ async def test_pause_then_resume_cancels_wait_and_enqueues_one_reassessment(
     monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
     monkeypatch.setattr(
         GoalService,
-        "_project_conversation_goal_snapshot",
-        staticmethod(_project_conversation_goal_snapshot),
+        "_refresh_conversation_goal_summary",
+        staticmethod(_refresh_conversation_goal_summary),
     )
     monkeypatch.setattr(GoalService, "_project_goal_attention_marker", staticmethod(_project_goal_attention_marker))
     monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
@@ -633,7 +634,7 @@ async def test_reopen_conversation_goal_enqueues_one_progress_reassessment(
     )
     monkeypatch.setattr(GoalService, "_reopen_goal_run", staticmethod(_reopen_goal_run))
     monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
-    monkeypatch.setattr(GoalService, "_project_conversation_goal_snapshot", staticmethod(_no_op))
+    monkeypatch.setattr(GoalService, "_refresh_conversation_goal_summary", staticmethod(_no_op))
     monkeypatch.setattr(GoalService, "_project_goal_attention_marker", staticmethod(_no_op))
     monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
     monkeypatch.setattr(
@@ -999,7 +1000,7 @@ async def test_record_checkpoint_keeps_active_continuations_open_after_success(
         assert _session is session
         return 42
 
-    async def _project_conversation_goal_snapshot(*_args: object, **_kwargs: object) -> None:
+    async def _refresh_conversation_goal_summary(*_args: object, **_kwargs: object) -> None:
         return None
 
     async def _close_open_continuations(_session: _Session, **_kwargs: Any) -> None:
@@ -1026,8 +1027,8 @@ async def test_record_checkpoint_keeps_active_continuations_open_after_success(
     monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
     monkeypatch.setattr(
         GoalService,
-        "_project_conversation_goal_snapshot",
-        staticmethod(_project_conversation_goal_snapshot),
+        "_refresh_conversation_goal_summary",
+        staticmethod(_refresh_conversation_goal_summary),
     )
     monkeypatch.setattr(GoalService, "_close_open_continuations", staticmethod(_close_open_continuations))
     monkeypatch.setattr(GoalService, "_project_goal_attention_marker", staticmethod(_project_goal_attention_marker))
@@ -1079,7 +1080,7 @@ async def test_record_cancel_checkpoint_closes_continuations_and_records_user_ev
         calls.append(("append_event", kwargs))
         return 42
 
-    async def _project_conversation_goal_snapshot(_session: _Session, **kwargs: Any) -> None:
+    async def _refresh_conversation_goal_summary(_session: _Session, **kwargs: Any) -> None:
         calls.append(("project_conversation_goal_snapshot", kwargs))
 
     async def _close_open_continuations(_session: _Session, **kwargs: Any) -> list[GoalContinuationData]:
@@ -1110,8 +1111,8 @@ async def test_record_cancel_checkpoint_closes_continuations_and_records_user_ev
     monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
     monkeypatch.setattr(
         GoalService,
-        "_project_conversation_goal_snapshot",
-        staticmethod(_project_conversation_goal_snapshot),
+        "_refresh_conversation_goal_summary",
+        staticmethod(_refresh_conversation_goal_summary),
     )
     monkeypatch.setattr(GoalService, "_close_open_continuations", staticmethod(_close_open_continuations))
     monkeypatch.setattr(GoalService, "_project_goal_attention_marker", staticmethod(_project_goal_attention_marker))
@@ -1183,7 +1184,7 @@ async def test_record_checkpoint_wait_keeps_active_continuation_open(
         append_calls.append(kwargs)
         return 42
 
-    async def _project_conversation_goal_snapshot(*_args: object, **_kwargs: object) -> None:
+    async def _refresh_conversation_goal_summary(*_args: object, **_kwargs: object) -> None:
         return None
 
     async def _close_open_continuations(*_args: object, **_kwargs: object) -> None:
@@ -1205,8 +1206,8 @@ async def test_record_checkpoint_wait_keeps_active_continuation_open(
     monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
     monkeypatch.setattr(
         GoalService,
-        "_project_conversation_goal_snapshot",
-        staticmethod(_project_conversation_goal_snapshot),
+        "_refresh_conversation_goal_summary",
+        staticmethod(_refresh_conversation_goal_summary),
     )
     monkeypatch.setattr(GoalService, "_close_open_continuations", staticmethod(_close_open_continuations))
     monkeypatch.setattr(GoalService, "_project_goal_attention_marker", staticmethod(_project_goal_attention_marker))
@@ -1262,7 +1263,7 @@ async def test_record_checkpoint_ask_user_persists_review_contract_and_projects_
         append_calls.append(kwargs)
         return 42
 
-    async def _project_conversation_goal_snapshot(*_args: object, **_kwargs: object) -> None:
+    async def _refresh_conversation_goal_summary(*_args: object, **_kwargs: object) -> None:
         return None
 
     async def _close_open_continuations(_session: _Session, **_kwargs: Any) -> None:
@@ -1286,8 +1287,8 @@ async def test_record_checkpoint_ask_user_persists_review_contract_and_projects_
     monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
     monkeypatch.setattr(
         GoalService,
-        "_project_conversation_goal_snapshot",
-        staticmethod(_project_conversation_goal_snapshot),
+        "_refresh_conversation_goal_summary",
+        staticmethod(_refresh_conversation_goal_summary),
     )
     monkeypatch.setattr(GoalService, "_close_open_continuations", staticmethod(_close_open_continuations))
     monkeypatch.setattr(GoalService, "_project_goal_attention_marker", staticmethod(_project_goal_attention_marker))
@@ -1360,7 +1361,7 @@ async def test_record_checkpoint_adds_goal_completed_event_before_stream_notific
         assert _session is session
         return 42
 
-    async def _project_conversation_goal_snapshot(*_args: object, **_kwargs: object) -> None:
+    async def _refresh_conversation_goal_summary(*_args: object, **_kwargs: object) -> None:
         return None
 
     async def _close_open_continuations(_session: _Session, **kwargs: Any) -> None:
@@ -1390,8 +1391,8 @@ async def test_record_checkpoint_adds_goal_completed_event_before_stream_notific
     monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
     monkeypatch.setattr(
         GoalService,
-        "_project_conversation_goal_snapshot",
-        staticmethod(_project_conversation_goal_snapshot),
+        "_refresh_conversation_goal_summary",
+        staticmethod(_refresh_conversation_goal_summary),
     )
     monkeypatch.setattr(GoalService, "_close_open_continuations", staticmethod(_close_open_continuations))
     monkeypatch.setattr(GoalService, "_project_goal_attention_marker", staticmethod(_project_goal_attention_marker))
@@ -1461,7 +1462,7 @@ async def test_add_goal_completed_system_event_includes_duration_and_summary(
     )
 
 
-async def test_archive_conversation_goal_clears_projection_without_remembering_last_goal(
+async def test_archive_conversation_goal_clears_summary_without_remembering_last_goal(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     session = _Session()
@@ -1472,7 +1473,7 @@ async def test_archive_conversation_goal_clears_projection_without_remembering_l
         }
     )
     snapshot = _snapshot().model_copy(update={"goal": archived_goal})
-    projection_calls: list[dict[str, Any]] = []
+    summary_refresh_calls: list[dict[str, Any]] = []
     notifications: list[tuple[str, bool]] = []
 
     async def _get_database() -> _Db:
@@ -1498,9 +1499,9 @@ async def test_archive_conversation_goal_clears_projection_without_remembering_l
         assert kwargs["event_type"] == "archived"
         return 43
 
-    async def _project_conversation_goal_snapshot(_session: _Session, **kwargs: Any) -> None:
+    async def _refresh_conversation_goal_summary(_session: _Session, **kwargs: Any) -> None:
         assert _session is session
-        projection_calls.append(kwargs)
+        summary_refresh_calls.append(kwargs)
 
     async def _project_goal_attention_marker(_session: _Session, **kwargs: Any) -> None:
         assert _session is session
@@ -1527,15 +1528,15 @@ async def test_archive_conversation_goal_clears_projection_without_remembering_l
     monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
     monkeypatch.setattr(
         GoalService,
-        "_project_conversation_goal_snapshot",
-        staticmethod(_project_conversation_goal_snapshot),
+        "_refresh_conversation_goal_summary",
+        staticmethod(_refresh_conversation_goal_summary),
     )
     monkeypatch.setattr(GoalService, "_project_goal_attention_marker", staticmethod(_project_goal_attention_marker))
     monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
 
     assert await GoalService.archive_conversation_goal("conv_1", user_id="auth0|user") is snapshot
 
-    assert projection_calls == [
+    assert summary_refresh_calls == [
         {
             "conversation_id": "conv_1",
             "goal_id": "goal_1",
@@ -1543,7 +1544,6 @@ async def test_archive_conversation_goal_clears_projection_without_remembering_l
             "version": 4,
             "event_sequence": 43,
             "now": _now(),
-            "active": False,
             "remember_as_last": False,
         }
     ]
@@ -1551,7 +1551,7 @@ async def test_archive_conversation_goal_clears_projection_without_remembering_l
     assert notifications == [("conv_1", True)]
 
 
-async def test_archive_conversation_goal_raises_when_projection_has_no_conversation_row(
+async def test_archive_conversation_goal_raises_when_summary_has_no_conversation_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     session = _Session()
@@ -1576,7 +1576,7 @@ async def test_archive_conversation_goal_raises_when_projection_has_no_conversat
     async def _append_event(*_args: object, **_kwargs: object) -> int:
         return 43
 
-    async def _project_conversation_goal_snapshot(*_args: object, **_kwargs: object) -> None:
+    async def _refresh_conversation_goal_summary(*_args: object, **_kwargs: object) -> None:
         raise GoalServiceError("Conversation conv_missing not found while projecting goal goal_1")
 
     async def _notify(_conversation_id: str) -> None:
@@ -1596,8 +1596,8 @@ async def test_archive_conversation_goal_raises_when_projection_has_no_conversat
     monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
     monkeypatch.setattr(
         GoalService,
-        "_project_conversation_goal_snapshot",
-        staticmethod(_project_conversation_goal_snapshot),
+        "_refresh_conversation_goal_summary",
+        staticmethod(_refresh_conversation_goal_summary),
     )
 
     with pytest.raises(GoalServiceError, match="Conversation conv_missing not found"):
@@ -1607,13 +1607,13 @@ async def test_archive_conversation_goal_raises_when_projection_has_no_conversat
     assert notified is False
 
 
-async def test_record_continuation_request_records_callback_and_projects_goal(
+async def test_record_continuation_request_records_callback_and_refreshes_goal_summary(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     session = _Session()
     snapshot = _snapshot()
     append_calls: list[dict[str, Any]] = []
-    projection_calls: list[dict[str, Any]] = []
+    summary_refresh_calls: list[dict[str, Any]] = []
     notifications: list[tuple[str, bool]] = []
 
     async def _get_database() -> _Db:
@@ -1652,9 +1652,9 @@ async def test_record_continuation_request_records_callback_and_projects_goal(
         assert kwargs["now"] == _now()
         return 43
 
-    async def _project_conversation_goal_snapshot(_session: _Session, **kwargs: Any) -> None:
+    async def _refresh_conversation_goal_summary(_session: _Session, **kwargs: Any) -> None:
         assert _session is session
-        projection_calls.append(kwargs)
+        summary_refresh_calls.append(kwargs)
 
     async def _fetch_snapshot(_session: _Session, goal_id: str) -> object:
         assert _session is session
@@ -1687,8 +1687,8 @@ async def test_record_continuation_request_records_callback_and_projects_goal(
     )
     monkeypatch.setattr(
         GoalService,
-        "_project_conversation_goal_snapshot",
-        staticmethod(_project_conversation_goal_snapshot),
+        "_refresh_conversation_goal_summary",
+        staticmethod(_refresh_conversation_goal_summary),
     )
     monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
 
@@ -1739,7 +1739,7 @@ async def test_record_continuation_request_records_callback_and_projects_goal(
             "now": _now(),
         }
     ]
-    assert projection_calls == [
+    assert summary_refresh_calls == [
         {
             "conversation_id": "conv_1",
             "goal_id": "goal_1",
@@ -1753,13 +1753,16 @@ async def test_record_continuation_request_records_callback_and_projects_goal(
     assert notifications == [("conv_1", True)]
 
 
-async def test_record_continuation_request_projects_ignored_events_for_panel_refresh(
+@pytest.mark.parametrize(("archived_at", "expect_summary_refresh"), [(None, True), (_now(), False)])
+async def test_record_continuation_request_refreshes_only_visible_goal_summary(
     monkeypatch: pytest.MonkeyPatch,
+    archived_at: datetime | None,
+    expect_summary_refresh: bool,
 ) -> None:
     session = _Session()
     snapshot = _snapshot()
     append_calls: list[dict[str, Any]] = []
-    projection_calls: list[dict[str, Any]] = []
+    summary_refresh_calls: list[dict[str, Any]] = []
 
     async def _get_database() -> _Db:
         return _Db(session)
@@ -1772,7 +1775,7 @@ async def test_record_continuation_request_projects_ignored_events_for_panel_ref
     async def _fetch_goal_for_update(_session: _Session, goal_id: str) -> GoalRunData:
         assert _session is session
         assert goal_id == "goal_1"
-        return _goal(version=3).model_copy(update={"status": "waiting"})
+        return _goal(version=3).model_copy(update={"status": "waiting", "archived_at": archived_at})
 
     async def _fetch_event_by_idempotency_key(*_args: object, **_kwargs: object) -> None:
         return None
@@ -1785,9 +1788,9 @@ async def test_record_continuation_request_projects_ignored_events_for_panel_ref
     async def _mark_continuation_completed(*_args: object, **_kwargs: object) -> GoalContinuationData:
         raise AssertionError("ignored continuation requests must not close the continuation again")
 
-    async def _project_conversation_goal_snapshot(_session: _Session, **kwargs: Any) -> None:
+    async def _refresh_conversation_goal_summary(_session: _Session, **kwargs: Any) -> None:
         assert _session is session
-        projection_calls.append(kwargs)
+        summary_refresh_calls.append(kwargs)
 
     async def _fetch_snapshot(_session: _Session, goal_id: str) -> object:
         assert _session is session
@@ -1811,8 +1814,8 @@ async def test_record_continuation_request_projects_ignored_events_for_panel_ref
     monkeypatch.setattr(GoalService, "_mark_continuation_completed", staticmethod(_mark_continuation_completed))
     monkeypatch.setattr(
         GoalService,
-        "_project_conversation_goal_snapshot",
-        staticmethod(_project_conversation_goal_snapshot),
+        "_refresh_conversation_goal_summary",
+        staticmethod(_refresh_conversation_goal_summary),
     )
     monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
 
@@ -1832,6 +1835,7 @@ async def test_record_continuation_request_projects_ignored_events_for_panel_ref
     assert result.event_type == "continuation_ignored"
     assert result.should_run_follow_up is False
     assert result.continuation_status == "completed"
+    expected_reason = "goal_is_archived" if archived_at is not None else "continuation_is_closed"
     assert append_calls == [
         {
             "event_type": "continuation_ignored",
@@ -1848,13 +1852,13 @@ async def test_record_continuation_request_projects_ignored_events_for_panel_ref
             "payload": {
                 "continuation_id": "gcont_1",
                 "summary": "Duplicate callback after completion",
-                "reason": "continuation_is_closed",
+                "reason": expected_reason,
             },
             "evidence": [],
             "now": _now(),
         }
     ]
-    assert projection_calls == [
+    expected_summary_refresh = [
         {
             "conversation_id": "conv_1",
             "goal_id": "goal_1",
@@ -1864,6 +1868,7 @@ async def test_record_continuation_request_projects_ignored_events_for_panel_ref
             "now": _now(),
         }
     ]
+    assert summary_refresh_calls == (expected_summary_refresh if expect_summary_refresh else [])
     assert session.committed is True
 
 
@@ -1901,7 +1906,7 @@ async def test_record_continuation_request_accepts_active_continuation_armed_at_
     async def _append_continuation_closed_event(*_args: object, **_kwargs: object) -> int:
         return 45
 
-    async def _project_conversation_goal_snapshot(*_args: object, **_kwargs: object) -> None:
+    async def _refresh_conversation_goal_summary(*_args: object, **_kwargs: object) -> None:
         return None
 
     async def _fetch_snapshot(_session: _Session, goal_id: str) -> object:
@@ -1931,8 +1936,8 @@ async def test_record_continuation_request_accepts_active_continuation_armed_at_
     )
     monkeypatch.setattr(
         GoalService,
-        "_project_conversation_goal_snapshot",
-        staticmethod(_project_conversation_goal_snapshot),
+        "_refresh_conversation_goal_summary",
+        staticmethod(_refresh_conversation_goal_summary),
     )
     monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
 
@@ -1982,7 +1987,7 @@ async def test_record_continuation_request_ignores_workflow_run_mismatch(
     async def _mark_continuation_completed(*_args: object, **_kwargs: object) -> GoalContinuationData:
         raise AssertionError("mismatched callbacks must not complete the continuation")
 
-    async def _project_conversation_goal_snapshot(*_args: object, **_kwargs: object) -> None:
+    async def _refresh_conversation_goal_summary(*_args: object, **_kwargs: object) -> None:
         return None
 
     async def _fetch_snapshot(_session: _Session, goal_id: str) -> object:
@@ -2007,8 +2012,8 @@ async def test_record_continuation_request_ignores_workflow_run_mismatch(
     monkeypatch.setattr(GoalService, "_mark_continuation_completed", staticmethod(_mark_continuation_completed))
     monkeypatch.setattr(
         GoalService,
-        "_project_conversation_goal_snapshot",
-        staticmethod(_project_conversation_goal_snapshot),
+        "_refresh_conversation_goal_summary",
+        staticmethod(_refresh_conversation_goal_summary),
     )
     monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
 
@@ -2080,7 +2085,7 @@ async def test_close_continuation_marks_one_active_continuation_failed(
 ) -> None:
     session = _Session()
     append_calls: list[dict[str, Any]] = []
-    projection_calls: list[dict[str, Any]] = []
+    summary_refresh_calls: list[dict[str, Any]] = []
     cancel_calls: list[dict[str, str]] = []
 
     async def _get_database() -> _Db:
@@ -2106,18 +2111,18 @@ async def test_close_continuation_marks_one_active_continuation_failed(
         append_calls.append(kwargs)
         return 46
 
-    async def _project_conversation_goal_snapshot(_session: _Session, **kwargs: Any) -> None:
+    async def _refresh_conversation_goal_summary(_session: _Session, **kwargs: Any) -> None:
         assert _session is session
-        projection_calls.append(kwargs)
+        summary_refresh_calls.append(kwargs)
 
-    async def _cancel_goal_workflow_instance_best_effort(**kwargs: str) -> None:
+    async def _cancel_goal_external_wait_best_effort(**kwargs: str) -> None:
         cancel_calls.append(kwargs)
 
     monkeypatch.setattr(goal_service_module, "utc_now_naive", _now)
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(
-        "framework.services.goal_workflow_cancellation.cancel_goal_workflow_instance_best_effort",
-        _cancel_goal_workflow_instance_best_effort,
+        "framework.services.goal_workflow_cancellation.cancel_goal_external_wait_best_effort",
+        _cancel_goal_external_wait_best_effort,
     )
     monkeypatch.setattr(GoalService, "_fetch_continuation_for_update", staticmethod(_fetch_continuation_for_update))
     monkeypatch.setattr(GoalService, "_close_continuation", staticmethod(_close_continuation))
@@ -2125,8 +2130,8 @@ async def test_close_continuation_marks_one_active_continuation_failed(
     monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
     monkeypatch.setattr(
         GoalService,
-        "_project_conversation_goal_snapshot",
-        staticmethod(_project_conversation_goal_snapshot),
+        "_refresh_conversation_goal_summary",
+        staticmethod(_refresh_conversation_goal_summary),
     )
 
     result = await GoalService.close_continuation(
@@ -2157,7 +2162,7 @@ async def test_close_continuation_marks_one_active_continuation_failed(
             "now": _now(),
         }
     ]
-    assert projection_calls == [
+    assert summary_refresh_calls == [
         {
             "conversation_id": "conv_1",
             "goal_id": "goal_1",
@@ -2173,12 +2178,12 @@ async def test_close_continuation_marks_one_active_continuation_failed(
     ]
 
 
-async def test_complete_continuation_projects_closed_event_for_panel_refresh(
+async def test_complete_continuation_refreshes_goal_summary_for_panel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     session = _Session()
     append_calls: list[dict[str, Any]] = []
-    projection_calls: list[dict[str, Any]] = []
+    summary_refresh_calls: list[dict[str, Any]] = []
 
     async def _get_database() -> _Db:
         return _Db(session)
@@ -2203,9 +2208,9 @@ async def test_complete_continuation_projects_closed_event_for_panel_refresh(
         append_calls.append(kwargs)
         return 47
 
-    async def _project_conversation_goal_snapshot(_session: _Session, **kwargs: Any) -> None:
+    async def _refresh_conversation_goal_summary(_session: _Session, **kwargs: Any) -> None:
         assert _session is session
-        projection_calls.append(kwargs)
+        summary_refresh_calls.append(kwargs)
 
     monkeypatch.setattr(goal_service_module, "utc_now_naive", _now)
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
@@ -2215,8 +2220,8 @@ async def test_complete_continuation_projects_closed_event_for_panel_refresh(
     monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
     monkeypatch.setattr(
         GoalService,
-        "_project_conversation_goal_snapshot",
-        staticmethod(_project_conversation_goal_snapshot),
+        "_refresh_conversation_goal_summary",
+        staticmethod(_refresh_conversation_goal_summary),
     )
 
     result = await GoalService.complete_continuation(
@@ -2245,7 +2250,7 @@ async def test_complete_continuation_projects_closed_event_for_panel_refresh(
             "now": _now(),
         }
     ]
-    assert projection_calls == [
+    assert summary_refresh_calls == [
         {
             "conversation_id": "conv_1",
             "goal_id": "goal_1",
@@ -2321,7 +2326,7 @@ async def test_record_continuation_request_duplicate_event_returns_existing_reco
 ) -> None:
     session = _Session()
     snapshot = _snapshot()
-    projection_calls: list[dict[str, Any]] = []
+    summary_refresh_calls: list[dict[str, Any]] = []
     notifications: list[tuple[str, bool]] = []
 
     async def _get_database() -> _Db:
@@ -2381,9 +2386,9 @@ async def test_record_continuation_request_duplicate_event_returns_existing_reco
         assert kwargs["now"] == _now()
         return 8
 
-    async def _project_conversation_goal_snapshot(_session: _Session, **kwargs: Any) -> None:
+    async def _refresh_conversation_goal_summary(_session: _Session, **kwargs: Any) -> None:
         assert _session is session
-        projection_calls.append(kwargs)
+        summary_refresh_calls.append(kwargs)
 
     async def _fetch_snapshot(_session: _Session, goal_id: str) -> object:
         assert _session is session
@@ -2416,8 +2421,8 @@ async def test_record_continuation_request_duplicate_event_returns_existing_reco
     )
     monkeypatch.setattr(
         GoalService,
-        "_project_conversation_goal_snapshot",
-        staticmethod(_project_conversation_goal_snapshot),
+        "_refresh_conversation_goal_summary",
+        staticmethod(_refresh_conversation_goal_summary),
     )
     monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
 
@@ -2444,7 +2449,7 @@ async def test_record_continuation_request_duplicate_event_returns_existing_reco
     assert result.actor_id == "stored_run_1"
     assert result.metadata == {"message_id": "stored_msg_1"}
     assert result.continuation_status == "completed"
-    assert projection_calls == [
+    assert summary_refresh_calls == [
         {
             "conversation_id": "conv_1",
             "goal_id": "goal_1",
@@ -2950,6 +2955,27 @@ class _UpdateGoalSession:
         return _UpdateGoalResult(self.row)
 
 
+async def test_update_goal_run_rejects_journal_metadata_before_db() -> None:
+    session = _UpdateGoalSession({})
+
+    with pytest.raises(
+        GoalServiceError,
+        match="checkpoint metadata cannot include reserved key 'goal_journal'",
+    ):
+        await GoalService._update_goal_run(
+            session,
+            goal=_goal(version=3),
+            status="in_progress",
+            version=4,
+            summary="Checkpoint",
+            status_message=None,
+            metadata={GOAL_JOURNAL_METADATA_KEY: "Bypass the journal tool."},
+            now=_now(),
+        )
+
+    assert session.sql is None
+
+
 async def test_update_goal_run_persists_current_status_message() -> None:
     row = {
         "id": "goal_1",
@@ -3073,10 +3099,10 @@ class _MarkerProjectionSession:
         return _MarkerProjectionResult(self.rowcount)
 
 
-async def test_project_terminal_conversation_snapshot_preserves_newer_active_goal_projection() -> None:
+async def test_refresh_terminal_conversation_goal_summary_preserves_newer_open_goal() -> None:
     session = _MarkerProjectionSession()
 
-    await GoalService._project_conversation_goal_snapshot(
+    await GoalService._refresh_conversation_goal_summary(
         session,
         conversation_id="conv_1",
         goal_id="goal_old",
@@ -3102,30 +3128,10 @@ async def test_project_terminal_conversation_snapshot_preserves_newer_active_goa
     }
 
 
-async def test_project_paused_conversation_snapshot_clears_active_goal_projection() -> None:
+async def test_refresh_archived_conversation_goal_summary_clears_goal_fields() -> None:
     session = _MarkerProjectionSession()
 
-    await GoalService._project_conversation_goal_snapshot(
-        session,
-        conversation_id="conv_1",
-        goal_id="goal_1",
-        status="paused",
-        version=4,
-        event_sequence=8,
-        now=_now(),
-    )
-
-    sql, params = session.executes[0]
-    assert "active_goal_id" in sql
-    assert "last_goal_id" in sql
-    assert "jsonb_build_object" in sql
-    assert params["status"] == "paused"
-
-
-async def test_project_archived_conversation_snapshot_clears_goal_projection() -> None:
-    session = _MarkerProjectionSession()
-
-    await GoalService._project_conversation_goal_snapshot(
+    await GoalService._refresh_conversation_goal_summary(
         session,
         conversation_id="conv_1",
         goal_id="goal_1",
@@ -3133,7 +3139,6 @@ async def test_project_archived_conversation_snapshot_clears_goal_projection() -
         version=4,
         event_sequence=8,
         now=_now(),
-        active=False,
         remember_as_last=False,
     )
 
@@ -3151,11 +3156,11 @@ async def test_project_archived_conversation_snapshot_clears_goal_projection() -
     }
 
 
-async def test_project_conversation_snapshot_raises_when_no_conversation_row_matches() -> None:
+async def test_refresh_conversation_goal_summary_raises_when_conversation_is_missing() -> None:
     session = _MarkerProjectionSession(rowcount=0)
 
     with pytest.raises(GoalServiceError, match="Conversation conv_missing not found"):
-        await GoalService._project_conversation_goal_snapshot(
+        await GoalService._refresh_conversation_goal_summary(
             session,
             conversation_id="conv_missing",
             goal_id="goal_1",

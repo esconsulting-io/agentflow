@@ -69,6 +69,12 @@ class _ToolkitDbSessionMixin:
     def async_session_factory(self):
         return _NoopAsyncSession()
 
+    async def assign_tool_to_agent(self, agent_id, tool_id, *, session):
+        assert agent_id == "agent-1"
+        assert tool_id == "tool-1"
+        assert isinstance(session, _NoopAsyncSession)
+        return True
+
 
 @pytest.fixture(autouse=True)
 def _clear_customer_tool_deps() -> None:
@@ -199,6 +205,7 @@ async def test_import_customer_toolkit_persists_deno_tools(monkeypatch: pytest.M
     result = await module.import_customer_toolkit(
         tenant_id="tenant-a",
         user_id="user-1",
+        agent_id="agent-1",
         source=_SAMPLE_SOURCE,
         module_name="acme-tools",
     )
@@ -328,6 +335,7 @@ async def test_import_customer_toolkit_revives_uninstalled_tool(monkeypatch: pyt
     result = await module.import_customer_toolkit(
         tenant_id="tenant-a",
         user_id="user-1",
+        agent_id="agent-1",
         source=_SAMPLE_SOURCE,
         module_name="acme-tools",
     )

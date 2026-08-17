@@ -25,8 +25,6 @@ def _register_framework_prompts() -> None:
     # blocks (registered at agent-module import time via ``static_block``).
     discover_prompts(default_prompt_root(), raise_on_failure=True)
     import agents.default_sub_agent  # noqa: F401
-    import agents.emails_agent  # noqa: F401
-    import agents.records_agent  # noqa: F401
     import agents.slack_agent  # noqa: F401
 
 
@@ -40,18 +38,19 @@ def test_main_agent_role_renders_from_the_shared_role_block() -> None:
     ("agent_name", "role_block", "role_text"),
     [
         ("SlackAgent", "slack_role", "focused Slack assistant"),
-        ("RecordsAgent", "records_role", "precise records assistant"),
-        ("EmailsAgent", "emails_role", "expert email assistant"),
         ("DefaultSubAgent", "default_sub_agent_role", "DefaultSubAgent"),
     ],
 )
-def test_builtin_sub_agent_role_leads_its_default_blocks_only_prompt(
+def test_builtin_sub_agent_role_renders_in_its_default_blocks_only_prompt(
     agent_name: str, role_block: str, role_text: str
 ) -> None:
-    # The per-agent role block is selected first in that agent's default
-    # composition (agent_instructions lane).
+    # The per-agent role block is part of that agent's default composition.
+    # The shared human-facing blocks (soul first, order 10) are all-agents now,
+    # so they precede the per-agent role block; the runtime suppresses them at
+    # DELEGATED invocation position.
     default_blocks = get_agent_blocks(agent_name, role=ExecutionType.SUB_AGENT)
-    assert default_blocks[0] == role_block
+    assert default_blocks[0] == "soul"
+    assert role_block in default_blocks
 
     prompt = build_prompt(agent_name=agent_name, role=ExecutionType.SUB_AGENT).prompt
     assert f"<{role_block}>" in prompt

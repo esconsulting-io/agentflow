@@ -45,7 +45,7 @@ async def test_create_sub_agent_persists_exact_artifact_selection() -> None:
     try:
         db = await get_database()
         parent_id = await _first_active_parent_agent_id(db)
-        selected = artifact_id_for("draft_email")
+        selected = artifact_id_for("report")
         cases = (
             ("defaults", list(_DEFAULT_ARTIFACT_IDS), _DEFAULT_ARTIFACT_IDS),
             ("subset", [selected], {selected}),

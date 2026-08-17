@@ -60,6 +60,10 @@ dev-db: ## Start development environment with database
 	@echo -e "$(BLUE)Starting AgentFlow development with database...$(NC)"
 	@$(SCRIPT_DIR)/docker-start.sh dev --with-db
 
+dev-db-eval: ## Start dev environment with database, no hot reload (for eval runs)
+	@echo -e "$(BLUE)Starting AgentFlow for evals (hot reload disabled)...$(NC)"
+	@UVICORN_RELOAD=false $(SCRIPT_DIR)/docker-start.sh dev --with-db --no-reload
+
 prod-full: ## Start production with bundled database
 	@echo -e "$(BLUE)Starting full production stack...$(NC)"
 	@$(SCRIPT_DIR)/docker-start.sh start
@@ -121,10 +125,6 @@ test-ci-local: ## Run the same CI test command locally (requires local services)
 test-skip-policy: ## Enforce unconditional pytest skip decorator allowlist
 	@echo -e "$(BLUE)Checking skip policy...$(NC)"
 	@$(PYTHON_BIN) scripts/check_unconditional_test_skips.py
-
-test-graphql-contracts: ## Validate local GraphQL documents against the Syncly API schema
-	@printf "$(BLUE)Checking GraphQL contracts...$(NC)\n"
-	@$(PYTHON_BIN) scripts/validate_graphql_contracts.py
 
 test-verbose: ## Run tests with verbose output
 	@echo -e "$(BLUE)Running tests (verbose)...$(NC)"

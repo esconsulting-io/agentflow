@@ -5,7 +5,12 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from framework.database.base import MemoryData, MemoryDedupProbeData, MemoryMutationData
+from framework.database.base import (
+    MemoryData,
+    MemoryMutationData,
+    memory_prompt_line,
+    memory_prompt_line_length,
+)
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.embedding import embed_memory_contents, embed_memory_query
@@ -23,7 +28,6 @@ MEMORY_SCOPES: frozenset[str] = frozenset({"user", "agent"})
 MEMORY_CONTENT_LIMITS: dict[MemoryKind, int] = {"core": 4000, "archival": 4000}
 MAX_MEMORY_CONTENT_CHARS = max(MEMORY_CONTENT_LIMITS.values())
 MAX_MEMORY_QUERY_CHARS = 500
-CORE_MEMORY_PROMPT_MAX_CHARS = 12000
 MAX_MEMORY_OPERATIONS = 20
 
 # Write-time archival dedup floor. An archival ``add`` whose embedding is at
@@ -140,59 +144,6 @@ async def _embed_archival_content(content: str, kind: MemoryKind) -> list[float]
     return (await embed_memory_contents([content]))[0]
 
 
-async def _dedup_archival_add_target(
-    user_id: str,
-    *,
-    scope: Scope,
-    agent_id: str | None,
-    content_embedding: list[float],
-    excluded_ids: frozenset[str] = frozenset(),
-) -> str | None:
-    """Return the id of a near-duplicate archival row to update in place, else None.
-
-    Compares ``content_embedding`` against existing non-deleted archival rows in
-    the SAME (owner, scope, agent) and returns the nearest row's id when its
-    cosine similarity clears ``ARCHIVAL_DEDUP_COSINE_THRESHOLD``. ``excluded_ids``
-    are rows already targeted by other operations in the same batch — never
-    redirect onto them (avoids two writes to one row). DB errors propagate.
-
-    Dedup is a best-effort backstop, not a uniqueness guarantee: the probe and
-    the follow-up write are separate transactions, so between them
-    (1) the redirect target can be DELETED (both callers fall back to a fresh
-        insert rather than dropping the fact),
-    (2) the target can be concurrently UPDATED — the redirect write then clobbers
-        that update last-writer-wins; bounded because both contents are
-        >= ARCHIVAL_DEDUP_COSINE_THRESHOLD (0.92) similar, and the next
-        consolidation pass reconciles them, and
-    (3) two concurrent near-identical adds can each MISS the other and skip the
-        merge.
-    The high threshold keeps any missed/clobbered pair near-identical, and the
-    next consolidation pass re-merges it.
-    """
-    db = await get_database()
-    nearest = await db.find_nearest_archival(user_id, scope=scope, agent_id=agent_id, query_embedding=content_embedding)
-    if nearest is None:
-        return None
-    nearest_id, similarity = nearest
-    if similarity >= ARCHIVAL_DEDUP_COSINE_THRESHOLD and nearest_id not in excluded_ids:
-        # Emit on every redirect so dedup frequency and similarity are auditable
-        # in production (the redirect otherwise rewrites an add into an update
-        # with no other visible signal).
-        logger.info(
-            "archival add deduplicated onto existing row",
-            event="memory_archival_dedup_redirect",
-            data={
-                "user_id": user_id,
-                "scope": scope,
-                "agent_id": agent_id,
-                "target_id": nearest_id,
-                "similarity": round(similarity, 4),
-            },
-        )
-        return nearest_id
-    return None
-
-
 async def create_memory(
     user_id: str,
     content: str,
@@ -212,28 +163,6 @@ async def create_memory(
         raise ValueError("valid_until is only supported for archival memory")
     content_embedding = await _embed_archival_content(content, checked_kind)
     db = await get_database()
-    if checked_kind == "archival":
-        assert content_embedding is not None
-        target_id = await _dedup_archival_add_target(
-            user_id, scope=checked_scope, agent_id=agent_id, content_embedding=content_embedding
-        )
-        if target_id is not None:
-            # Near-duplicate of an existing row: replace it in place. ``None`` here
-            # means it was deleted between the probe and the write — fall through
-            # to a fresh insert rather than silently dropping the fact.
-            updated = await db.update_memory(
-                user_id,
-                target_id,
-                content=content,
-                kind=checked_kind,
-                content_embedding=content_embedding,
-                source_conversation_id=source_conversation_id,
-                valid_until=stored_valid_until,
-                set_valid_until=True,
-            )
-            if updated is not None:
-                _invalidate_memory_prompt_cache(user_id)
-                return updated
     result = await db.create_memory(
         user_id,
         checked_scope,
@@ -243,6 +172,7 @@ async def create_memory(
         content_embedding=content_embedding,
         source_conversation_id=source_conversation_id,
         valid_until=stored_valid_until,
+        archival_dedup_threshold=(ARCHIVAL_DEDUP_COSINE_THRESHOLD if checked_kind == "archival" else None),
     )
     _invalidate_memory_prompt_cache(user_id)
     return result
@@ -404,22 +334,36 @@ async def select_archival_candidates(
     )
 
 
-def format_memory_contents(memories: list[MemoryData], *, max_chars: int | None = None) -> str:
-    """Render memory rows as a compact prompt list."""
+def format_memory_contents_with_rows(
+    memories: list[MemoryData], *, max_chars: int | None = None
+) -> tuple[str, list[MemoryData]]:
+    """Render memory rows as a compact prompt list, returning the rows included.
+
+    The included rows are the ones whose complete content appears in the
+    rendered text. Rows are never partially rendered: an oversized row is
+    omitted so the caller can disclose it explicitly.
+    """
     lines: list[str] = []
+    included: list[MemoryData] = []
     used_chars = 0
     for memory in memories:
         content = memory.content.strip()
-        line = content if content.startswith("- ") else f"- {content}"
+        line = memory_prompt_line(content)
         if max_chars is not None:
             separator_chars = 1 if lines else 0
-            if used_chars + separator_chars + len(line) > max_chars:
-                if not lines and max_chars > 0:
-                    lines.append(line[:max_chars].rstrip())
-                break
-            used_chars += separator_chars + len(line)
+            line_length = memory_prompt_line_length(content)
+            if used_chars + separator_chars + line_length > max_chars:
+                continue
+            used_chars += separator_chars + line_length
         lines.append(line)
-    return "\n".join(lines)
+        included.append(memory)
+    return "\n".join(lines), included
+
+
+def format_memory_contents(memories: list[MemoryData], *, max_chars: int | None = None) -> str:
+    """Render memory rows as a compact prompt list."""
+    rendered, _included = format_memory_contents_with_rows(memories, max_chars=max_chars)
+    return rendered
 
 
 async def apply_memory_operations(
@@ -502,69 +446,27 @@ async def apply_memory_operations(
         vectors = await embed_memory_contents(archival_contents)
         embeddings_by_index = dict(zip(archival_indices, vectors, strict=True))
 
-    # Write-time dedup (G7): an archival ``add`` near-identical to an existing
-    # archival row in its scope is rewritten as an update of that row, so the
-    # bounded sleep-time candidate set can't grow silent duplicates. Probe in
-    # operation order; reserve each chosen target (plus rows explicitly touched
-    # above) so two adds never collapse onto the same EXISTING row. This does not
-    # cover two near-identical NOVEL adds in one batch that match no existing row:
-    # each probes clean, both insert, and the next consolidation pass re-merges
-    # them.
-    dedup_probes = [
-        MemoryDedupProbeData(
-            operation_index=index,
-            scope=operations[index].scope,
-            agent_id=operations[index].agent_id,
-            query_embedding=embeddings_by_index[index],
-        )
-        for index in archival_indices
-        if operations[index].action == "add"
-    ]
-    nearest_by_index = await db.find_nearest_archival_batch(user_id, dedup_probes) if dedup_probes else {}
-
-    dedup_targets: dict[int, str] = {}
-    reserved_ids = set(touched_ids)
-    for index in (probe.operation_index for probe in dedup_probes):
-        operation = operations[index]
-        nearest = nearest_by_index.get(index)
-        if nearest is None:
-            continue
-        target_id, similarity = nearest
-        if similarity < ARCHIVAL_DEDUP_COSINE_THRESHOLD or target_id in reserved_ids:
-            continue
-        dedup_targets[index] = target_id
-        reserved_ids.add(target_id)
-        logger.info(
-            "archival add deduplicated onto existing row",
-            event="memory_archival_dedup_redirect",
-            data={
-                "user_id": user_id,
-                "scope": operation.scope,
-                "agent_id": operation.agent_id,
-                "target_id": target_id,
-                "similarity": round(similarity, 4),
-            },
-        )
-
     mutations: list[MemoryMutationData] = []
     for index, (operation, canonical_id) in enumerate(zip(operations, canonical_ids, strict=True)):
-        redirect_id = dedup_targets.get(index)
         mutations.append(
             MemoryMutationData(
-                action="update" if redirect_id is not None else operation.action,
-                id=redirect_id if redirect_id is not None else canonical_id,
+                action=operation.action,
+                id=canonical_id,
                 scope=operation.scope,
                 agent_id=operation.agent_id,
                 kind=operation.kind,
                 content=operation.content,
                 source_conversation_id=(source_conversation_id if operation.action in {"add", "update"} else None),
                 valid_until=operation.valid_until,
-                set_valid_until=operation.set_valid_until or redirect_id is not None,
+                set_valid_until=operation.set_valid_until,
                 content_embedding=embeddings_by_index.get(index),
-                dedup_redirect=redirect_id is not None,
             )
         )
-    operation_results = await db.apply_memory_operations(user_id, mutations)
+    operation_results = await db.apply_memory_operations(
+        user_id,
+        mutations,
+        archival_dedup_threshold=ARCHIVAL_DEDUP_COSINE_THRESHOLD,
+    )
     _invalidate_memory_prompt_cache(user_id)
     return operation_results
 
@@ -633,7 +535,7 @@ async def recall_archival_matches(
     # the returned matches already carry a trusted shape — return them directly.
     return await db.recall_archival_memories(
         user_id,
-        query,
+        search_text,
         agent_id=agent_id,
         limit=limit,
         min_score=min_score,

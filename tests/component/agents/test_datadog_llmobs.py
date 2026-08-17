@@ -718,7 +718,7 @@ class _CapabilityMixinHost:
         from framework.agents.agent import Agent
 
         self.name = "TestAgent"
-        self.config = SimpleNamespace(reflection_model=DEFAULT_REFLECTION_LLM_MODEL)
+        self.config = SimpleNamespace(reflection_model=DEFAULT_REFLECTION_LLM_MODEL, reflection_criteria=None)
         self._registered_knowledge_bases: list[str] = []
         self.reflection_tool = _FakeCapabilityTool("reflection")
         self.tool_manager = _FakeCapabilityToolManager(

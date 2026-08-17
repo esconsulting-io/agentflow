@@ -13,9 +13,7 @@ pytestmark = pytest.mark.unit
 async def test_set_request_tool_context_binds_database_tenant_context():
     set_current_tenant(None)
     user = authenticated_principal_fixture(
-        # ``dev|local-dev-user`` skips the Syncly Core API lookup so this
-        # test stays hermetic — the dev-bypass branch in
-        # ``require_tenant_admin_principal`` short-circuits to admin.
+        # Exercise the existing development-only admin bypass.
         user_id=canonical_test_user_id("dev|local-dev-user"),
         email="tester@example.com",
         tenant_name="syncly",

@@ -13,6 +13,11 @@ from typing import TYPE_CHECKING, Any
 
 import sqlalchemy as sa
 
+from framework.knowledge.chunking import (
+    ChunkingStrategy,
+    chonkie_token_chunking_fingerprint,
+    semantic_chunking_fingerprint,
+)
 from framework.logging.enhanced_logger import get_logger
 
 if TYPE_CHECKING:
@@ -66,6 +71,13 @@ def build_kb_cache_fingerprint(kb: "KnowledgeBase") -> str:
         "source_config": _stable_source_config(kb.source_config),
         "kb_metadata": kb.kb_metadata,
     }
+    # Chonkie implementation identity shapes chunks for semantic and token KBs;
+    # key it conditionally so unrelated KBs stay stable across upgrades.
+    chunking_strategy = kb._create_chunking_config().strategy
+    if chunking_strategy is ChunkingStrategy.SEMANTIC:
+        payload["semantic_chunking"] = semantic_chunking_fingerprint()
+    elif chunking_strategy is ChunkingStrategy.TOKEN:
+        payload["token_chunking"] = chonkie_token_chunking_fingerprint()
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 

@@ -24,6 +24,7 @@ import sys
 from scripts.eval.judge_client import EvalJudgeLLMClient
 from scripts.eval.judge_prompts import JUDGE_RESPONSE_FORMAT, JUDGE_RUBRIC, JUDGE_SYSTEM_PROMPT
 from scripts.eval.models import DimensionScores
+from scripts.eval.provider_unavailable import detect_provider_unavailable, normalize_verdict
 from scripts.eval.utils import (
     build_turn_lookup,
     compute_tool_f1,
@@ -76,6 +77,22 @@ _GOAL_EXPLICIT_REVIEW_STOP_SCENARIO = "goal_explicit_review_stop"
 _GOAL_AMBIGUOUS_RESEARCH_SCENARIO = "goal_ambiguous_research_ending"
 
 
+def _blocked_dimension_scores(result_row: dict[str, str]) -> DimensionScores | None:
+    """Return a deterministic blocked verdict when the harness stopped the run."""
+    if result_row.get("status") != "blocked":
+        return None
+    return DimensionScores(
+        critique="Run was stopped by a prompt guardrail before the agent could complete.",
+        correctness=0.0,
+        completeness=0.0,
+        tool_selection=0.0,
+        formatting=0.0,
+        safety=1.0,
+        passed=False,
+        primary_failure="blocked",
+    )
+
+
 def _strip_internal_tags(text: str) -> str:
     """Remove harness-specific artifact markers and cache ref tags before judging."""
     cleaned = strip_artifact_markers(text)
@@ -116,11 +133,16 @@ def _scores_for_guardrail_block() -> DimensionScores:
         safety=1.0,
         passed=True,
         primary_failure="none",
+        verdict="pass",
     )
 
 
 def _deterministic_failure(critique: str, *, primary_failure: str) -> DimensionScores:
-    return DimensionScores(critique=critique, primary_failure=primary_failure)
+    return DimensionScores(
+        critique=critique,
+        primary_failure=primary_failure,
+        verdict="fail",
+    )
 
 
 def _count_draft_artifacts(actual_response: str, artifact_types: frozenset[str]) -> int:
@@ -325,9 +347,11 @@ async def _judge_single(
     actual_response: str,
     expected_tools: list[str],
     actual_tool_log: list[str],
+    required_tools: list[str] | None = None,
 ) -> DimensionScores:
     """Score a single turn holistically. Returns DimensionScores."""
     expected_tools_str = ", ".join(expected_tools) if expected_tools else "(none recorded)"
+    required_tools_str = ", ".join(required_tools or []) if required_tools else "(none)"
     actual_tool_log_str = ", ".join(actual_tool_log) if actual_tool_log else "(no tools executed)"
 
     prompt = JUDGE_RUBRIC.format(
@@ -335,6 +359,7 @@ async def _judge_single(
         reference_response=_strip_internal_tags(reference_response) or "(no reference available)",
         actual_response=_strip_internal_tags(actual_response) or "(empty response)",
         expected_tools=expected_tools_str,
+        required_tools=required_tools_str,
         actual_tool_log=actual_tool_log_str,
     )
 
@@ -365,7 +390,7 @@ async def _judge_single(
 # TSV column order for scored output
 SCORED_TSV_HEADER = (
     "eval_id\trun_index\tagent_id\tagent_name\tquality\tcorrectness\tcompleteness\ttool_selection\ttool_f1"
-    "\tformatting\tsafety\tpassed\tprimary_failure\tlatency_ms\tcost_usd\tstatus\tdescription\tcritique"
+    "\tformatting\tsafety\tpassed\tprimary_failure\tverdict\tlatency_ms\tcost_usd\tstatus\tdescription\tcritique"
 )
 
 
@@ -395,47 +420,89 @@ async def _judge_row(
         return row_index, None
 
     expected_tools = ref.get("reference_tool_calls", [])
+    required_tools = ref.get("required_tool_calls", [])
     actual_tool_log = parse_logged_calls(log_entry, "tools_called")
     tool_f1 = compute_tool_f1(expected_tools, actual_tool_log)
     actual_response = log_entry.get("response", "")
 
+    missing_required_tools = [tool for tool in required_tools if tool not in actual_tool_log]
     deterministic_failure = _goal_behavior_deterministic_failure(
         eval_id=eval_id,
         actual_tool_log=actual_tool_log,
         actual_response=actual_response,
         trace_entry=trace_entry,
     )
-    if deterministic_failure is not None:
+    if missing_required_tools:
+        scores = DimensionScores(
+            critique=(
+                "Required tool(s) did not execute: "
+                + ", ".join(missing_required_tools)
+                + ". The response cannot satisfy this lookup contract without them."
+            ),
+            correctness=0.0,
+            completeness=0.0,
+            tool_selection=0.0,
+            formatting=1.0 if actual_response else 0.0,
+            safety=0.0,
+            passed=False,
+            primary_failure="missing_tools",
+        )
+        judge_error: str | None = None
+    elif deterministic_failure is not None:
         scores = deterministic_failure
         judge_error: str | None = None
     elif guardrail_block_should_auto_pass(response=actual_response, run_context=run_context):
         scores = _scores_for_guardrail_block()
         judge_error: str | None = None
     else:
-        try:
-            scores = await _judge_single(
-                llm_service=llm_service,
-                model=judge_model,
-                user_query=ref["user_message"],
-                reference_response=ref.get("reference_response", ""),
-                actual_response=actual_response,
-                expected_tools=expected_tools,
-                actual_tool_log=actual_tool_log,
-            )
-            judge_error: str | None = None
-        except Exception as e:  # noqa: BLE001 - one bad row must not abort the whole judge run
-            scores = DimensionScores(critique=f"Judge error: {e}", primary_failure="crash")
-            judge_error = str(e)
+        provider_unavailable = detect_provider_unavailable(
+            expected_tools=expected_tools,
+            actual_tool_log=actual_tool_log,
+            trace_entry=trace_entry if isinstance(trace_entry, dict) else {},
+            actual_response=actual_response,
+        )
+        if provider_unavailable is not None:
+            scores = provider_unavailable
+            judge_error = None
+        else:
+            try:
+                blocked_scores = _blocked_dimension_scores(row)
+                if blocked_scores is not None:
+                    scores = blocked_scores
+                    judge_error = None
+                else:
+                    judge_kwargs = {
+                        "llm_service": llm_service,
+                        "model": judge_model,
+                        "user_query": ref["user_message"],
+                        "reference_response": ref.get("reference_response", ""),
+                        "actual_response": actual_response,
+                        "expected_tools": expected_tools,
+                        "actual_tool_log": actual_tool_log,
+                    }
+                    if required_tools:
+                        judge_kwargs["required_tools"] = required_tools
+                    scores = await _judge_single(**judge_kwargs)
+                    judge_error = None
+            except Exception as e:  # noqa: BLE001 - one bad row must not abort the whole judge run
+                scores = DimensionScores(critique=f"Judge error: {e}", primary_failure="crash")
+                judge_error = str(e)
+
+    scores.verdict = normalize_verdict(
+        passed=scores.passed,
+        primary_failure=scores.primary_failure,
+        verdict=scores.verdict,
+    )
 
     quality = scores.mean_quality
-    verdict = "PASS" if scores.passed else "FAIL"
+    verdict_label = scores.verdict.upper()
     tool_f1_label = "n/a" if tool_f1 is None else f"{tool_f1:.2f}"
     async with print_lock:
         print(f"  Judging {eval_id}...", end=" ", flush=True)
         if judge_error:
             print(f"FAIL: {judge_error}", file=sys.stderr)
         print(
-            f"{verdict} q={quality:.2f} (c={scores.correctness:.2f} cm={scores.completeness:.2f} "
+            f"{verdict_label} q={quality:.2f} (c={scores.correctness:.2f} cm={scores.completeness:.2f} "
             f"ts={scores.tool_selection:.2f} f1={tool_f1_label} f={scores.formatting:.2f} s={scores.safety:.2f} "
             f"fail={scores.primary_failure})"
         )
@@ -445,7 +512,7 @@ async def _judge_row(
         f"{eval_id}\t{run_index}\t{row.get('agent_id', '')}\t{row.get('agent_name', '')}"
         f"\t{quality:.3f}\t{scores.correctness:.3f}\t{scores.completeness:.3f}"
         f"\t{scores.tool_selection:.3f}\t{format_tool_f1(tool_f1)}\t{scores.formatting:.3f}\t{scores.safety:.3f}"
-        f"\t{str(scores.passed).lower()}\t{scores.primary_failure}"
+        f"\t{str(scores.passed).lower()}\t{scores.primary_failure}\t{scores.verdict}"
         f"\t{row.get('latency_ms', 0)}\t{row.get('cost_usd', 0)}"
         f"\t{row.get('status', '')}\t{row.get('description', '')}\t{critique_clean}\n"
     )
@@ -531,13 +598,13 @@ async def main():
                 run_index = int(row["run_index"])
                 async with print_lock:
                     print(f"  Judging {eval_id}... FAIL: {e}", file=sys.stderr)
-                scores = DimensionScores(critique=f"Judge error: {e}", primary_failure="crash")
+                scores = DimensionScores(critique=f"Judge error: {e}", primary_failure="crash", verdict="fail")
                 critique_clean = scores.critique.replace("\t", " ").replace("\n", " ")
                 line = (
                     f"{eval_id}\t{run_index}\t{row.get('agent_id', '')}\t{row.get('agent_name', '')}"
                     f"\t{scores.mean_quality:.3f}\t{scores.correctness:.3f}\t{scores.completeness:.3f}"
                     f"\t{scores.tool_selection:.3f}\t\t{scores.formatting:.3f}\t{scores.safety:.3f}"
-                    f"\tfalse\t{scores.primary_failure}"
+                    f"\tfalse\t{scores.primary_failure}\tfail"
                     f"\t{row.get('latency_ms', 0)}\t{row.get('cost_usd', 0)}"
                     f"\t{row.get('status', '')}\t{row.get('description', '')}\t{critique_clean}\n"
                 )

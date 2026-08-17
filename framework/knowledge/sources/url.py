@@ -1,12 +1,11 @@
 from collections.abc import AsyncGenerator
-import logging
 
 import aiohttp
 from aiohttp import TCPConnector
 from bs4 import BeautifulSoup
 
 from framework.knowledge.base import BaseKnowledgeSource, Document
-from framework.knowledge.chunking import ChunkingConfig, DocumentSplitter
+from framework.knowledge.chunking import ChunkingConfig
 from framework.knowledge.sources.html_text import extract_html_text
 from framework.knowledge.sources.url_safety import (
     PublicNetworkResolver,
@@ -14,8 +13,11 @@ from framework.knowledge.sources.url_safety import (
     fetch_text_with_safe_redirects,
     parse_http_url,
 )
+from framework.logging.enhanced_logger import get_logger
 
-logger = logging.getLogger(__name__)
+# Framework logger: the bare stdlib module logger has no handler under the
+# app's logging config, so its records never reach output.
+logger = get_logger()
 
 
 class UrlKnowledgeSource(BaseKnowledgeSource):
@@ -31,10 +33,7 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
         kb_metadata: dict | None = None,
     ):
         self.urls = [parse_http_url(url).geturl() for url in urls]
-        self.enrichment_schema = enrichment_schema
-        self.kb_metadata = kb_metadata or {}
-        self.chunking_config = chunking_config
-        self.chunker = DocumentSplitter.create_chunker(chunking_config)
+        self._initialize_source(chunking_config, enrichment_schema, kb_metadata)
 
     async def _fetch_url_content(self, session: aiohttp.ClientSession, url: str) -> tuple[str, dict]:
         """Fetches content from a URL and returns text with metadata."""
@@ -112,17 +111,18 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
                         logger.warning(f"No text content found at URL {url}. Skipping.")
                         continue
 
-                    # Prepare metadata for chunking
+                    # Prepare metadata for chunking. Pass the extracted page
+                    # metadata through except per-fetch bookkeeping, which
+                    # stays in the fetch layer (same contract as website.py).
                     chunking_metadata = {
                         "source_file": url,
                         "source_type": "html",
                         "url": url,
-                        **url_metadata,  # Include URL-specific metadata
+                        **{k: v for k, v in url_metadata.items() if k not in {"status_code", "html_extraction"}},
                     }
 
                     # Merge user-supplied metadata
-                    if self.kb_metadata:
-                        chunking_metadata.update(self.kb_metadata)
+                    chunking_metadata.update(self.kb_metadata)
 
                     urls_to_process.append(
                         {
@@ -151,10 +151,13 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
                 source_file = url_data["url"]
                 self._record_source_document(source_file, url_data["content"])
 
-                # Split content into enhanced chunks
+                # Split content into enhanced chunks. file_path=None: URLs are
+                # not files, and running the file metadata extractor on one
+                # yields junk (file_size 0, empty keywords clobbering the
+                # page's keywords meta tag) — same contract as website.py.
                 enhanced_chunks = await self.chunker.chunk_text_with_metadata(
                     url_data["content"],
-                    source_file,
+                    None,
                     {**url_data["metadata"], "source_file": source_file},
                     enable_llm_enrichment=False,
                 )

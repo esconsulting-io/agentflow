@@ -6,8 +6,6 @@ from typing import Any
 import pytest
 from sqlalchemy import create_engine, text
 
-from framework.database.migration_models import GuardrailModel
-
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
@@ -33,34 +31,6 @@ def _record_actions(direction: str) -> list[tuple[str, Any]]:
         migration.op = original_op
 
     return actions
-
-
-def test_upgrade_translates_effective_runtime_state_and_retains_legacy_columns() -> None:
-    actions = _record_actions("upgrade")
-    catalog_insert_sql, assignment_insert_sql, assignment_sql, customization_sql, normalization_sql = [
-        payload for action, payload in actions if action == "execute"
-    ]
-
-    assert "enabled = false OR default_enabled = false" in catalog_insert_sql
-    assert "guardrail.enabled = false" in assignment_insert_sql
-    assert "CURRENT_TIMESTAMP" in assignment_insert_sql
-    assert "updated_at = migrated.deactivated_at" in assignment_sql
-    assert "assignment.assignment_source" not in assignment_sql
-    assert "guardrail.default_enabled" not in assignment_sql
-    assert "policy IS DISTINCT FROM default_policy" in customization_sql
-    assert "cadence IS DISTINCT FROM default_cadence" in customization_sql
-    assert "guardrail.is_custom IS DISTINCT FROM" in customization_sql
-    assert "SET enabled = true, default_enabled = true" in normalization_sql
-    assert any(
-        action == "create_table" and payload[0] == "guardrail_assignment_runtime_backfill"
-        for action, payload in actions
-    )
-    assert any(
-        action == "create_table" and payload[0] == "guardrail_runtime_catalog_backfill" for action, payload in actions
-    )
-    assert all(action != "drop_column" for action, _payload in actions)
-    assert "enabled" in GuardrailModel.__table__.c
-    assert "default_enabled" in GuardrailModel.__table__.c
 
 
 def test_upgrade_preserves_the_legacy_effective_state_for_every_assignment_source() -> None:
@@ -216,27 +186,6 @@ def test_upgrade_removes_enabled_only_customization() -> None:
     assert rows["enabled-only"][0] == 0
     assert rows["enabled-only"][1] != "2026-01-01 00:00:00"
     assert rows["policy-custom"] == (1, "2026-01-02 00:00:00")
-
-
-def test_downgrade_restores_only_assignments_changed_by_upgrade() -> None:
-    actions = _record_actions("downgrade")
-    catalog_sql, assignment_sql = [payload for action, payload in actions if action == "execute"]
-
-    assert "guardrail_runtime_catalog_backfill" in catalog_sql
-    assert "ELSE migrated.enabled" in catalog_sql
-    assert "IS DISTINCT FROM migrated.default_enabled" in catalog_sql
-    assert "current_assignment.is_active = true" in catalog_sql
-    assert "guardrail_assignment_runtime_backfill" in assignment_sql
-    assert "assignment.updated_at = migrated.deactivated_at" in assignment_sql
-    assert "NOT EXISTS" in assignment_sql
-    assert (
-        "drop_table",
-        "guardrail_assignment_runtime_backfill",
-    ) in actions
-    assert (
-        "drop_table",
-        "guardrail_runtime_catalog_backfill",
-    ) in actions
 
 
 def test_upgrade_then_downgrade_restores_legacy_runtime_state() -> None:

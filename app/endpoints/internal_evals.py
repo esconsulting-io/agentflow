@@ -1,10 +1,11 @@
 """Internal eval endpoints for agent chat and agent listing."""
 
-from typing import Any, Literal
+from typing import Any
 
 from fastapi import Depends, Header, HTTPException, Path, Query
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
+from starlette.requests import Request as StarletteRequest
 
 from app.endpoints.execution import _chat_with_agent_impl, internal_router
 from app.endpoints.principal_guards import (
@@ -14,11 +15,14 @@ from app.endpoints.principal_guards import (
 )
 from app.endpoints.shared import BaseAgentRequest, get_agent_registry
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
+from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
 from app.schemas.internal_evals import EvalGoalTurnRequest, EvalGoalTurnResponse
 from framework.agents.display_name import resolve_agent_display_name
 from framework.batch.job_store import get_status, parse_metadata_dict
 from framework.batch.processor import process_goal_continuation_follow_up_job, process_goal_timer_job
+from framework.evals.builtin_fixture_sets import register_builtin_eval_fixture_sets
 from framework.evals.context import fixture_scope
+from framework.extensions.eval_fixture_sets import eval_fixture_set_registry
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_continuation_jobs import goal_continuation_follow_up_job_id
 from framework.services.goal_continuation_runner import (
@@ -39,6 +43,15 @@ class EvalConversationRunContextResponse(BaseModel):
     conversation_id: str
     status: str
     guardrails: dict[str, Any] | None = None
+
+
+def _validate_fixture_set_header(fixture_set: str | None) -> str | None:
+    if fixture_set is None:
+        return None
+    register_builtin_eval_fixture_sets()
+    if eval_fixture_set_registry.get(fixture_set) is None:
+        raise HTTPException(status_code=422, detail=f"Unknown eval fixture set {fixture_set!r}.")
+    return fixture_set
 
 
 @internal_router.get("/runs/{run_id}", response_model=EvalConversationRunContextResponse)
@@ -73,12 +86,11 @@ async def get_eval_conversation_run_context(
 @internal_router.post("/{id}/chat")
 async def chat_with_agent_internal(
     request: BaseAgentRequest,
+    http_request: StarletteRequest = None,  # type: ignore[assignment]
     id: str = Path(..., description="The agent ID"),
     current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
-    fixture_set: Literal["demo", "core", "misdirection"] | None = Header(
-        default=None, alias="X-AgentFlow-Eval-Fixture-Set"
-    ),
+    fixture_set: str | None = Header(default=None, alias="X-AgentFlow-Eval-Fixture-Set"),
 ):
     """Execute an agent chat turn for internal evaluators using machine auth."""
     require_scoped_machine_principal(
@@ -86,6 +98,7 @@ async def chat_with_agent_internal(
         required_scope=MACHINE_EVAL_CHAT_SCOPE,
         detail="Internal eval chat endpoint requires a machine principal.",
     )
+    fixture_set = _validate_fixture_set_header(fixture_set)
     return await _chat_with_agent_impl(
         request=request,
         id=id,
@@ -93,6 +106,9 @@ async def chat_with_agent_internal(
         credentials=credentials,
         machine_scope_overrides=(MACHINE_EVAL_CHAT_SCOPE,),
         eval_fixture_set=fixture_set,
+        request_started_at=(
+            http_request.scope.get(REQUEST_RECEIVED_AT_SCOPE_KEY) if http_request is not None else None
+        ),
     )
 
 
@@ -101,9 +117,7 @@ async def run_goal_turn_internal(
     request: EvalGoalTurnRequest,
     id: str = Path(..., description="The root agent ID"),
     current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
-    fixture_set: Literal["demo", "core", "misdirection"] | None = Header(
-        default=None, alias="X-AgentFlow-Eval-Fixture-Set"
-    ),
+    fixture_set: str | None = Header(default=None, alias="X-AgentFlow-Eval-Fixture-Set"),
 ) -> EvalGoalTurnResponse:
     """Run one fixture-backed unattended goal turn through its production driver."""
     require_scoped_machine_principal(
@@ -111,6 +125,7 @@ async def run_goal_turn_internal(
         required_scope=MACHINE_EVAL_CHAT_SCOPE,
         detail="Internal eval goal turn endpoint requires a machine principal.",
     )
+    fixture_set = _validate_fixture_set_header(fixture_set)
     if fixture_set is None:
         raise HTTPException(status_code=400, detail="Internal eval goal turns require a fixture set.")
 

@@ -72,17 +72,11 @@ class _FakeS3Service:
             raise FileNotFoundError(f"missing fake S3 object: {s3_key}")
         return self._contents[s3_key]
 
-    async def upload_kb_file(
-        self,
-        *,
-        kb_id: str,
-        local_file_path: str,
-        original_filename: str,
-    ) -> tuple[str, str]:
-        s3_key = f"knowledge_bases/{kb_id}/{original_filename}"
+    async def upload_kb_file(self, *, kb_id: str, local_file_path: str) -> str:
+        s3_key = f"knowledge_bases/{kb_id}/{Path(local_file_path).name}"
         self._contents[s3_key] = Path(local_file_path).read_bytes()
         self.uploads.append(s3_key)
-        return s3_key, "test-etag"
+        return s3_key
 
 
 @pytest.fixture
@@ -301,7 +295,7 @@ async def test_mixed_file_creation_persists_every_uploaded_source(
 ) -> None:
     from framework.database.connection import get_database, set_current_tenant
     from framework.database.migration_models import Agent, AgentKnowledgeBases, KBDocumentModel, KnowledgeBaseModel
-    from framework.knowledge import creation_runtime, kb_registry
+    from framework.knowledge import creation_runtime, kb_registry, knowledge_base
     from framework.knowledge.base import BaseEmbedder
     from framework.services import s3_service
     from framework.utils.file_utils import determine_source_type
@@ -342,14 +336,14 @@ async def test_mixed_file_creation_persists_every_uploaded_source(
     )
     kb._embedder = _DeterministicEmbedder()
     fake_s3 = _FakeS3Service({})
-    monkeypatch.setattr(creation_runtime, "get_s3_service", lambda _tenant: fake_s3)
     monkeypatch.setattr(s3_service, "get_s3_service", lambda _tenant: fake_s3)
+    monkeypatch.setattr(knowledge_base, "get_s3_service", lambda _tenant: fake_s3)
 
     set_current_tenant("syncly")
     db = await get_database()
     agent_id = f"mixed-file-agent-{uuid.uuid4().hex[:8]}"
     try:
-        result = await creation_runtime.process_and_index_kb(kb, source_paths, "pgvector", "syncly")
+        indexed_documents = await creation_runtime.process_and_index_kb(kb)
         async with db.async_session_factory() as session:
             session.add(Agent(id=agent_id, name=agent_id, description="mixed-file creation regression"))
             session.add(
@@ -371,8 +365,10 @@ async def test_mixed_file_creation_persists_every_uploaded_source(
             ).all()
 
         persisted_extensions = {Path(row.source_file).suffix for row in rows}
-        assert result["files_uploaded"] == 5
-        assert len(rows) == 5
+        assert len(indexed_documents) == 5
+        assert len(fake_s3.uploads) == len(set(fake_s3.uploads)) == 5
+        # One document per source; large sources legitimately persist multiple chunk rows.
+        assert len({row.document_id for row in rows}) == 5
         assert persisted_extensions == {".pdf", ".docx", ".xlsx", ".pptx", ".txt"}
 
         await creation_runtime.register_kb_in_registry(kb, strict=True)
@@ -410,6 +406,7 @@ async def test_read_file_kb_uri_missing_document_raises_tool_error(seeded_kb_wit
     with pytest.raises(ToolError) as exc_info:
         await read_file(f"kb://{fixture['kb_id']}/nonexistent")
     assert _AUTH_REFUSAL_MESSAGE in str(exc_info.value)
+    assert exc_info.value.error_type == "NOT_FOUND"
 
 
 async def test_read_file_kb_uri_refuses_unassigned_kb(seeded_kb_with_fake_s3):
@@ -455,9 +452,10 @@ async def test_read_file_kb_uri_refuses_unassigned_kb(seeded_kb_with_fake_s3):
     try:
         with pytest.raises(ToolError) as exc_info:
             await read_file(f"kb://{other_kb_uuid}/{other_document_id}")
-        # Identical wording to the missing-document case proves the LLM
+        # Identical lead wording to the missing-document case proves the LLM
         # can't distinguish "unauthorized" from "not present".
-        assert str(exc_info.value).endswith(f": {_AUTH_REFUSAL_MESSAGE}")
+        assert _AUTH_REFUSAL_MESSAGE in str(exc_info.value)
+        assert exc_info.value.error_type == "NOT_FOUND"
         # And no S3 fetch happened — the auth gate refused before download.
         assert fixture["fake_s3"].downloads == []
     finally:
@@ -547,7 +545,8 @@ async def test_read_file_kb_uri_refuses_unreadable_kb(monkeypatch):
     try:
         with pytest.raises(ToolError) as exc_info:
             await read_file(f"kb://{kb_uuid}/{document_id}")
-        assert str(exc_info.value).endswith(f": {_AUTH_REFUSAL_MESSAGE}")
+        assert _AUTH_REFUSAL_MESSAGE in str(exc_info.value)
+        assert exc_info.value.error_type == "NOT_FOUND"
         assert fake_s3.downloads == []
     finally:
         clear_context()

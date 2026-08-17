@@ -41,7 +41,7 @@ async def build_review_marker_projection(
         database,
         artifact_type,
         include_unavailable=True,
-        include_deleted_renderer=True,
+        include_archived=True,
     )
     if spec is None:
         raise RuntimeError(f"Artifact type {artifact_type!r} is missing from the catalog")

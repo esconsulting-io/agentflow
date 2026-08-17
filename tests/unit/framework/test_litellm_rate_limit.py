@@ -227,7 +227,7 @@ async def test_redis_reservation_retries_same_lease_after_lost_response(monkeypa
 
 
 async def test_budget_requires_shared_redis(monkeypatch):
-    with pytest.raises(RuntimeError, match="Redis is required for budget enforcement"):
+    with pytest.raises(litellm_service.BudgetEnforcementUnavailable, match="REDIS_URL"):
         await litellm_service._reserve_budget_amount(
             litellm_service._budget_key("tenant-a"), cap=100.0, recorded_spend=0.0
         )
@@ -235,5 +235,49 @@ async def test_budget_requires_shared_redis(monkeypatch):
 
 async def test_configured_rate_limit_requires_shared_redis(monkeypatch):
     monkeypatch.setattr(litellm_service, "LLM_RATE_LIMIT_RPM_PER_TENANT", 1)
-    with pytest.raises(RuntimeError, match="Redis is required for budget enforcement"):
+    with pytest.raises(litellm_service.BudgetEnforcementUnavailable, match="REDIS_URL"):
         await check_llm_rate_limit("tenant-a")
+
+
+def _prepare_stream_span(response_metadata: dict, name: str) -> dict:
+    spans = response_metadata["_trace_diagnostics"]["prepare_model_stream"]["spans"]
+    matches = [span for span in spans if span["name"] == name]
+    assert len(matches) == 1, f"expected exactly one {name!r} span, got {[span['name'] for span in spans]}"
+    return matches[0]
+
+
+async def test_rate_limit_reservation_is_traced_on_both_the_admit_and_the_block_path(monkeypatch):
+    """``rate_limit_reservation`` is a contention probe: it reads 0ms whenever
+    no limit is configured (``_check_llm_rate_limit_for_user`` returns without
+    touching Redis), and it is the only per-request record of how long the
+    shared RPM allocation took to acquire once a limit *is* configured. It
+    therefore has to survive both outcomes — admitted and rejected — because a
+    probe that disappears exactly when the limiter bites is worthless.
+    """
+    redis = _RateLimitRedis()
+    monkeypatch.setattr(litellm_service, "_get_budget_redis", lambda: redis)
+    monkeypatch.setattr(litellm_service, "LLM_RATE_LIMIT_RPM_PER_TENANT", 1)
+    monkeypatch.setattr(
+        litellm_service,
+        "_reserve_tenant_and_user_budget",
+        AsyncMock(return_value=_BudgetReservationBundle()),
+    )
+
+    admitted: dict = {}
+    await check_and_reserve_tenant_capacity("tenant-a", response_metadata=admitted)
+
+    admitted_span = _prepare_stream_span(admitted, "rate_limit_reservation")
+    assert admitted_span["input"]["tenant_limit_enabled"] is True
+    assert admitted_span["result"]["reserved"] is True
+    assert admitted_span["success"] is True
+    assert admitted_span["duration_ms"] >= 0
+
+    # Second request in the same window exceeds the tenant's RPM of 1.
+    blocked: dict = {}
+    with pytest.raises(LLMRateLimitExceeded):
+        await check_and_reserve_tenant_capacity("tenant-a", response_metadata=blocked)
+
+    blocked_span = _prepare_stream_span(blocked, "rate_limit_reservation")
+    assert blocked_span["success"] is False
+    assert blocked_span["error_type"] == "LLMRateLimitExceeded"
+    assert blocked_span["result"] == {}

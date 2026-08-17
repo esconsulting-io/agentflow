@@ -27,6 +27,7 @@ import uuid
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
 from framework.agents.agent import Agent
+from framework.context.tool_context import get_personalization, set_personalization
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.llm.model_registry import normalize_supported_model_id
@@ -41,7 +42,7 @@ from framework.personalization import (
     validate_verbosity,
     validate_voice,
 )
-from framework.tools.clean_validation import get_parameter_schema_clean
+from framework.tools.clean_validation import compact_tool_schema, get_parameter_schema_clean
 from framework.tools.progress import DeclarativeProgressEmitter
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.serialization import safe_json_loads
@@ -240,7 +241,7 @@ class SubAgent(Agent):
         if isinstance(required, list):
             schema["required"] = [field_name for field_name in required if field_name not in hidden_fields]
 
-        return schema
+        return compact_tool_schema(schema)
 
     @cached_property
     def _tool_definition(self) -> dict[str, Any]:
@@ -407,6 +408,10 @@ class SubAgent(Agent):
             if request_context is not None
             else RuntimeContext(agent_invocation_mode=AgentInvocationMode.DELEGATED)
         )
+        delegated = run_request_context.agent_invocation_mode is AgentInvocationMode.DELEGATED
+        if delegated:
+            run_request_context.personalization = None
+        previous_personalization = get_personalization() if delegated else None
         response_preference_overrides: dict[str, str] = {}
         if voice is not None and "voice" in active_control_fields:
             voice = validate_voice(voice)
@@ -463,8 +468,17 @@ class SubAgent(Agent):
         }
         if mcp_use_user_credential:
             run_kwargs["mcp_use_user_credential"] = True
-        async for event in self.run(**run_kwargs):
-            yield event
+        try:
+            if delegated:
+                # Direct callers such as model_council bypass ToolExecutor's
+                # runner wrapper. Enforce the same direct-only profile boundary
+                # here, after validation so cleanup covers every failure path.
+                set_personalization(None)
+            async for event in self.run(**run_kwargs):
+                yield event
+        finally:
+            if delegated:
+                set_personalization(previous_personalization)
 
     async def _do(self, input: Any, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:
         """Override Agent._do to emit declared progress.

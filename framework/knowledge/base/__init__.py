@@ -1,15 +1,20 @@
 """Knowledge framework base classes."""
 
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass
-import logging
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from framework.knowledge.base.document import Document as Document
+from framework.logging.enhanced_logger import get_logger
 
-logger = logging.getLogger(__name__)
+if TYPE_CHECKING:
+    from framework.knowledge.chunking import ChunkingConfig
+
+logger = get_logger()
 
 
 @dataclass(frozen=True)
@@ -30,6 +35,19 @@ class SourceDocumentUnavailableError(RuntimeError):
 
 
 class BaseKnowledgeSource(ABC):
+    def _initialize_source(
+        self,
+        chunking_config: ChunkingConfig,
+        enrichment_schema: Any | None = None,
+        kb_metadata: dict | None = None,
+    ) -> None:
+        from framework.knowledge.chunking import DocumentSplitter
+
+        self.enrichment_schema = enrichment_schema
+        self.kb_metadata = kb_metadata or {}
+        self.chunking_config = chunking_config
+        self.chunker = DocumentSplitter.create_chunker(chunking_config)
+
     def _reset_source_documents(self) -> None:
         self._source_documents: dict[str, SourceDocument] = {}
 
@@ -86,8 +104,9 @@ class BaseKnowledgeSource(ABC):
 
         Skips when no enrichment schema is configured or there are no items.
         Per-item failures log a warning and leave that item's metadata unchanged.
-        Batch-level failures (network, transport) log a warning and leave all items unchanged so
-        chunking can proceed.
+        A wholesale failure — the processor's whole-batch call raising after its own
+        retries — propagates and fails the build: enrichment was explicitly configured,
+        so a build with zero enrichment must not complete silently.
 
         Args:
             items_to_process: list of dicts each carrying at least content + identifier + metadata.
@@ -110,21 +129,17 @@ class BaseKnowledgeSource(ABC):
 
         context_builder = build_context or _default_context
 
-        try:
-            from framework.knowledge.enrichment import EnrichmentProcessor
+        from framework.knowledge.enrichment import EnrichmentProcessor
 
-            processor = EnrichmentProcessor(self.enrichment_schema)
-            batch_items = [(item[content_key], context_builder(item)) for item in items_to_process]
-            enrichment_results = await processor.enrich_batch(batch_items)
+        processor = EnrichmentProcessor(self.enrichment_schema)
+        batch_items = [(item[content_key], context_builder(item)) for item in items_to_process]
+        enrichment_results = await processor.enrich_batch(batch_items)
 
-            for item, result in zip(items_to_process, enrichment_results, strict=False):
-                if result["success"]:
-                    item[metadata_key].update(result["metadata"])
-                else:
-                    logger.warning(f"Enrichment failed for {item.get(identifier_key)}: {result.get('warnings', [])}")
-
-        except Exception as e:  # noqa: BLE001 — LLM enrichment; skip batch on failure so chunking still runs
-            logger.warning(f"Batch enrichment failed, skipping: {e}")
+        for item, result in zip(items_to_process, enrichment_results, strict=True):
+            if result["success"]:
+                item[metadata_key].update(result["metadata"])
+            else:
+                logger.warning(f"Enrichment failed for {item.get(identifier_key)}: {result.get('warnings', [])}")
 
 
 class BaseEmbedder(ABC):

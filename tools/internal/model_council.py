@@ -90,6 +90,9 @@ from tools.internal._model_council_prompts import (
     render_persona_header,
 )
 from tools.internal._model_panel_artifacts import (
+    _require_panel_deliberation_style,
+    _require_panel_int_bound,
+    _require_panel_question,
     complete_model_panel_artifact,
     mark_model_panel_state,
     model_panel_progress,
@@ -180,31 +183,6 @@ JudgmentTypeSelection = Annotated[
 
 # Persist streamed synthesis at most every N characters to avoid DB thrashing.
 _SYNTHESIS_UPDATE_STRIDE = 80
-
-
-def _require_question(question: str) -> str:
-    if not isinstance(question, str) or not question.strip():
-        raise ToolError("question is required.", tool_name="model_council")
-    return question.strip()
-
-
-def _require_int_bound(value: int, *, field_name: str, lo: int, hi: int) -> int:
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise ToolError(f"{field_name} must be an integer.", tool_name="model_council")
-    if value < lo or value > hi:
-        raise ToolError(f"{field_name} must be between {lo} and {hi}.", tool_name="model_council")
-    return value
-
-
-def _require_deliberation_style(value: str) -> str:
-    if not isinstance(value, str) or value not in DELIBERATION_STYLES:
-        allowed = ", ".join(DELIBERATION_STYLES)
-        raise ToolError(
-            f"deliberation_style must be one of: {allowed}.",
-            tool_name="model_council",
-            error_type="INVALID_DELIBERATION_STYLE",
-        )
-    return value
 
 
 def _require_judgment_type(value: Any) -> list[str]:
@@ -1612,16 +1590,33 @@ async def model_council(
     Returns:
         The Chair's synthesis plus ``artifact_ids`` containing the full persisted transcript.
     """
-    question = _require_question(question)
-    council_size = _require_int_bound(
+    question = _require_panel_question(question, tool_name="model_council")
+    council_size = _require_panel_int_bound(
         council_size,
         field_name="council_size",
         lo=_COUNCIL_SIZE_MIN,
         hi=_COUNCIL_SIZE_MAX,
+        tool_name="model_council",
     )
-    rounds = _require_int_bound(rounds, field_name="rounds", lo=_ROUNDS_MIN, hi=_ROUNDS_MAX)
-    max_turns = _require_int_bound(max_turns, field_name="max_turns", lo=_MAX_TURNS_MIN, hi=_MAX_TURNS_MAX)
-    deliberation_style = _require_deliberation_style(deliberation_style)
+    rounds = _require_panel_int_bound(
+        rounds,
+        field_name="rounds",
+        lo=_ROUNDS_MIN,
+        hi=_ROUNDS_MAX,
+        tool_name="model_council",
+    )
+    max_turns = _require_panel_int_bound(
+        max_turns,
+        field_name="max_turns",
+        lo=_MAX_TURNS_MIN,
+        hi=_MAX_TURNS_MAX,
+        tool_name="model_council",
+    )
+    deliberation_style = _require_panel_deliberation_style(
+        deliberation_style,
+        deliberation_styles=DELIBERATION_STYLES,
+        tool_name="model_council",
+    )
     judgment_type = _require_judgment_type(judgment_type)
     if orchestration_mode not in ORCHESTRATION_MODES:
         raise ToolError(

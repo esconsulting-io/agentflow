@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 import contextlib
+from datetime import datetime
 from typing import Any
 
 from framework.cancellation import OperationCancelled, await_with_cancellation
@@ -38,6 +39,8 @@ from framework.services.execution_contract import (
     validate_terminal_outcome,
     validate_terminal_outcome_status,
 )
+from framework.services.execution_service import ExecutionService
+from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
 APPROVAL_PENDING_HEARTBEAT_SECONDS = 25
@@ -215,6 +218,38 @@ def _approval_pending_event(
     )
 
 
+async def _restamp_execution_start_after_approval(
+    *,
+    context: ExecutionContext,
+    part_id: str,
+    approval_requested_at: datetime,
+) -> None:
+    """Move the gated execution row's start from dispatch to approval resolution.
+
+    Persistence is a projection of the run, so a failure here is recorded and
+    swallowed. The gate sits between the approver's answer and the terminal
+    approval event, so an exception escaping this call would abandon the
+    generator and drop the approval/denial the caller is waiting on — losing
+    the decision entirely to fix a timestamp. The driver layer also raises
+    outside SQLAlchemy's wrapping (a bad tenant surfaces a raw
+    ``asyncpg.InvalidCatalogNameError``), so the catch is deliberately broad
+    and always logged.
+    """
+    if not context.conversation_id:
+        return
+    try:
+        await ExecutionService.begin_approved_execution_part(
+            part_id,
+            started_at=utc_now_naive(),
+            approval_requested_at=approval_requested_at,
+        )
+    except Exception as e:  # noqa: BLE001 — a trace-row correction must never break an approval gate
+        logger.warning(
+            f"Failed to restamp execution start after approval (part_id={part_id!r}): {e}",
+            data={"call_id": part_id, "conversation_id": context.conversation_id},
+        )
+
+
 async def handle_executable_approval_workflow(
     *,
     tool_id: str,
@@ -283,6 +318,10 @@ async def handle_executable_approval_workflow(
     escalation_task: asyncio.Task[bool] | None = None
     heartbeat_task: asyncio.Task[None] | None = None
     response_task: asyncio.Task[ApprovalResponse] | None = None
+    # The wait starts here, before the approver is even told. Everything until
+    # the response resolves is human think-time sitting inside the execution
+    # row's ``started_at``.
+    approval_requested_at = utc_now_naive()
     try:
         yield Event(
             type=EventType.APPROVAL_REQUIRED,
@@ -369,6 +408,16 @@ async def handle_executable_approval_workflow(
                 await response_task
         with contextlib.suppress(Exception):
             await mgr.cleanup_request(approval_request.id)
+
+    # The gate is resolved and the work — if any — begins now. Every caller
+    # wrote its execution request row before reaching this helper, so the row's
+    # ``started_at`` is dispatch time and its ``duration_ms`` would otherwise
+    # bill the approver's think-time to the executable.
+    await _restamp_execution_start_after_approval(
+        context=context,
+        part_id=event_call_id,
+        approval_requested_at=approval_requested_at,
+    )
 
     if response.status == ApprovalStatus.DENIED:
         yield Event(

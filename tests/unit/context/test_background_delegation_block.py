@@ -48,10 +48,6 @@ async def test_omitted_when_no_tenant_or_user(monkeypatch):
 
 async def test_omitted_when_no_internal_token(monkeypatch):
     monkeypatch.delenv("INTERNAL_API_TOKEN", raising=False)
-    monkeypatch.setattr(
-        "framework.services.graphql_client._get_local_api_env_path",
-        lambda: None,
-    )
     set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"))
     with pytest.raises(PromptBlockEmpty):
         await background_delegation_mod.render()
@@ -61,15 +57,42 @@ async def test_present_when_tenant_user_token_and_tool_bound(monkeypatch):
     monkeypatch.setenv("INTERNAL_API_TOKEN", "internal-token")
     _assign_background_tool(monkeypatch)
     set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"))
-    set_tools(["get_sub_agent_progress"])
+    set_tools(["get_sub_agent_progress", "message_sub_agent", "stop_sub_agent"])
     result = await background_delegation_mod.render()
     assert "blocking by default" in result
     assert "get_sub_agent_progress" in result
-    assert "message_sub_agent" in result
+    assert "Use message_sub_agent for new constraints or corrections." in result
+    assert (
+        "Cancel a task only if it is duplicate, obsolete, explicitly superseded, or clearly stalled—meaning "
+        "get_sub_agent_progress shows no progress well beyond the expected duration of the current step. "
+        "Do not redispatch a task while an active child is already handling it." in result
+    )
     assert "background work is the only outstanding work" in result
     assert "do not call sleep, schedule a heartbeat, or re-dispatch" in result
     assert "result is persisted and a completion follow-up wakes you automatically" in result
     assert "if the user returns before that follow-up appears" in result
+
+
+async def test_messaging_and_cancel_sentences_require_their_tools(monkeypatch):
+    monkeypatch.setenv("INTERNAL_API_TOKEN", "internal-token")
+    _assign_background_tool(monkeypatch)
+    set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"))
+
+    set_tools(["get_sub_agent_progress"])
+    progress_only = await background_delegation_mod.render()
+    assert "Before interrupting, use get_sub_agent_progress." in progress_only
+    assert "message_sub_agent" not in progress_only
+    assert "Cancel a task" not in progress_only
+
+    set_tools(["get_sub_agent_progress", "message_sub_agent"])
+    with_messaging = await background_delegation_mod.render()
+    assert "Use message_sub_agent for new constraints or corrections." in with_messaging
+    assert "Cancel a task" not in with_messaging
+
+    set_tools(["get_sub_agent_progress", "stop_sub_agent"])
+    with_cancel = await background_delegation_mod.render()
+    assert "message_sub_agent" not in with_cancel
+    assert "Cancel a task only if it is duplicate, obsolete, explicitly superseded, or clearly stalled" in with_cancel
 
 
 async def test_present_when_tools_unbound(monkeypatch):
@@ -103,12 +126,16 @@ async def test_scope_key_agrees_with_render_guard(monkeypatch):
     assert reg.scope_key is not None
 
     set_tools([])
-    assert reg.scope_key() == "get_sub_agent_progress:disabled"
+    assert reg.scope_key() == "get_sub_agent_progress:disabled|message_sub_agent:disabled|stop_sub_agent:disabled"
     with pytest.raises(SkipPromptBlockCache):
         await background_delegation_mod.render()
 
     set_tools(["get_sub_agent_progress"])
-    assert reg.scope_key() == "get_sub_agent_progress:enabled"
+    assert reg.scope_key() == "get_sub_agent_progress:enabled|message_sub_agent:disabled|stop_sub_agent:disabled"
+    assert "blocking by default" in await background_delegation_mod.render()
+
+    set_tools(["get_sub_agent_progress", "message_sub_agent", "stop_sub_agent"])
+    assert reg.scope_key() == "get_sub_agent_progress:enabled|message_sub_agent:enabled|stop_sub_agent:enabled"
     assert "blocking by default" in await background_delegation_mod.render()
 
 
@@ -130,7 +157,7 @@ async def test_warm_enabled_cache_does_not_leak_when_tool_is_disabled(monkeypatc
     ):
         set_tools(None)
         preloaded = await registry.build_blocks("MainAgent", names=["background_delegation"])
-        set_tools(["get_sub_agent_progress"])
+        set_tools(["get_sub_agent_progress", "message_sub_agent", "stop_sub_agent"])
         enabled = await registry.build_blocks("MainAgent", names=["background_delegation"])
         set_tools([])
         disabled = await registry.build_blocks("MainAgent", names=["background_delegation"])
@@ -138,11 +165,11 @@ async def test_warm_enabled_cache_does_not_leak_when_tool_is_disabled(monkeypatc
     assert preloaded == enabled
     assert "background_delegation" in enabled
     assert disabled == {}
-    # Cache isolation: the unbound preload and the enabled request share the
-    # enabled-scoped entry; the disabled request computes a distinct key and
+    # Cache isolation: the unbound preload and the all-enabled request share the
+    # all-enabled-scoped entry; the disabled request computes a distinct key and
     # writes nothing (SkipPromptBlockCache), so no disabled-scoped entry exists.
     cached_scope_keys = [key.scope_key for key in registry._cache]
-    assert cached_scope_keys == ["get_sub_agent_progress:enabled"]
+    assert cached_scope_keys == ["get_sub_agent_progress:enabled|message_sub_agent:enabled|stop_sub_agent:enabled"]
 
 
 async def test_omitted_when_background_tool_is_not_assigned_to_agent(monkeypatch):

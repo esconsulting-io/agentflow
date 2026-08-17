@@ -230,7 +230,7 @@ def _script_prompt(
     safe_style = truncate_artifact_text(style_instruction, _STYLE_INSTRUCTION_CHAR_LIMIT)
     title_line = f"\nRequested title: {safe_title}" if safe_title else ""
     style_line = f"\nStyle instruction: {safe_style}" if safe_style else ""
-    return f"""Write a concise two-host podcast episode script for a generated Syncly audio artifact.
+    return f"""Write a concise two-host podcast episode script for a generated AgentFlow audio artifact.
 
 Return strict JSON with:
 - title: short episode title

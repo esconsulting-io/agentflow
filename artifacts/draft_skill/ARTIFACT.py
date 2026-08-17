@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, StrictBool
 
 from framework.artifacts import ContentEditAction, StateAction, artifact
 from framework.artifacts.state_models import ArtifactStreamStatus
@@ -16,6 +16,7 @@ class DraftSkillState(BaseModel):
     created: bool = False
     created_at: str | None = None
     skill_id: str | None = None
+    assigned: StrictBool = False
     discarded: bool = False
     discarded_at: str | None = None
 
@@ -46,6 +47,7 @@ def describe_user_skill_edit(previous: dict[str, Any], updated: dict[str, Any]) 
     supports_streaming=False,
     auto_open="on_output",
     display_mode="panel",
+    new_agent_order=40,
     agent=["MainAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

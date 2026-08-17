@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -18,35 +17,6 @@ ArtifactActionRoute = Literal["state", "event", "backend"]
 BackendActionMode = Literal["append", "replace"]
 BackendRouteMetadata = dict[str, dict[str, Any]]
 ARTIFACT_REVIEW_APPROVAL_SOURCE = "artifact_review"
-
-_BACKEND_ACTION_ROUTE_METADATA: dict[str, BackendRouteMetadata] = {
-    "crm_batch_change": {
-        "apply": {"method": "POST", "path": "/artifacts/{artifact_id}/crm-batch-change/apply"},
-        "discard": {"method": "POST", "path": "/artifacts/{artifact_id}/review/discard"},
-    },
-    "crm_change": {
-        "apply": {"method": "POST", "path": "/artifacts/{artifact_id}/crm-change/apply"},
-        "discard": {"method": "POST", "path": "/artifacts/{artifact_id}/review/discard"},
-    },
-    "draft_custom_field": {
-        "create": {"method": "POST", "path": "/artifacts/{artifact_id}/custom-field/create"},
-        "discard": {"method": "POST", "path": "/artifacts/{artifact_id}/review/discard"},
-    },
-    "draft_meeting_invite": {
-        "schedule": {"method": "POST", "path": "/artifacts/{artifact_id}/schedule-meeting"},
-    },
-    "automation": {
-        "update": {"method": "POST", "path": "/artifacts/{artifact_id}/automation"},
-        "launch": {"method": "POST", "path": "/artifacts/{artifact_id}/automation/launch"},
-        "pause": {"method": "POST", "path": "/artifacts/{artifact_id}/automation/pause"},
-        "resume": {"method": "POST", "path": "/artifacts/{artifact_id}/automation/resume"},
-        "run_now": {"method": "POST", "path": "/artifacts/{artifact_id}/automation/run-now"},
-        "delete": {"method": "DELETE", "path": "/artifacts/{artifact_id}/automation"},
-    },
-    "podcast_episode": {
-        "regenerate": {"method": "POST", "path": "/artifacts/{artifact_id}/podcast-episode/regenerate"},
-    },
-}
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,7 +105,13 @@ def _append_once(items: list[str], item: str) -> None:
 
 def backend_action_route_metadata_for(type_name: str) -> BackendRouteMetadata:
     """Return client-facing backend action route metadata for a registered artifact type."""
-    return deepcopy(_BACKEND_ACTION_ROUTE_METADATA.get(type_name, {}))
+    default = get_artifact_default(type_name)
+    if default is None:
+        return {}
+    return {
+        action_name: {"method": route.method, "path": route.path}
+        for action_name, route in default.backend_action_routes.items()
+    }
 
 
 __all__ = [

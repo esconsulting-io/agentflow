@@ -8,7 +8,6 @@ from app.endpoints import (  # noqa: F401
     direct_runs as _direct_runs,
     internal_evals as _internal_evals,
 )
-from app.endpoints.activity import router as activity_router
 from app.endpoints.admin import router as admin_router
 from app.endpoints.admin_scopes import router as admin_scopes_router
 from app.endpoints.agent_guardrails import router as agent_guardrails_router
@@ -26,8 +25,6 @@ from app.endpoints.conversations import (
     router as conversations_router,
 )
 from app.endpoints.document_viewer import router as document_viewer_router
-from app.endpoints.email_ai_drafting import router as email_ai_drafting_router
-from app.endpoints.emails import router as emails_router
 from app.endpoints.execution import internal_router as internal_execution_router, router as execution_router
 from app.endpoints.files import router as files_router
 from app.endpoints.goal_continuations import router as goal_continuations_internal_router
@@ -44,14 +41,13 @@ from app.endpoints.meta import router as meta_router
 from app.endpoints.model_catalog import router as model_catalog_router
 from app.endpoints.prompt_blocks import router as prompt_blocks_router
 from app.endpoints.prompts import router as prompts_router
-from app.endpoints.recommendations import router as recommendations_router
 from app.endpoints.runtime_auth import router as runtime_auth_router
+from app.endpoints.scheduled_jobs import router as scheduled_jobs_internal_router
 from app.endpoints.settings import router as settings_router
 from app.endpoints.skills import router as skills_router
 from app.endpoints.slack_admin import router as slack_admin_router
 from app.endpoints.slack_events import router as slack_events_router
 from app.endpoints.subagents import router as subagents_router
-from app.endpoints.tasks import router as tasks_router
 from app.endpoints.tenant_provisioning import router as tenant_provisioning_router
 from app.endpoints.tenant_settings import router as tenant_settings_router
 from app.endpoints.toolkits import router as toolkits_router
@@ -79,21 +75,17 @@ __all__ = [
     "kb_creation_operations_router",
     "cancellation_router",
     "attachments_router",
-    "activity_router",
     "universal_attachments_router",
     "agent_conversations_router",
     "conversations_router",
-    "email_ai_drafting_router",
-    "emails_router",
     "prompts_router",
     "prompt_blocks_router",
-    "recommendations_router",
     "runtime_auth_router",
+    "scheduled_jobs_internal_router",
     "settings_router",
     "slack_admin_router",
     "slack_events_router",
     "subagents_router",
-    "tasks_router",
     "tenant_provisioning_router",
     "usage_router",
     "llm_router",

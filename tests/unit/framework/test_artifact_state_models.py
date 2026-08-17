@@ -1,111 +1,26 @@
 from __future__ import annotations
 
+from pydantic import ValidationError
 import pytest
 
-from framework.artifacts import ArtifactStateValidationError, normalize_artifact_state
+from framework.artifacts import get_content_schema, normalize_artifact_state
 from framework.artifacts.defaults import load_artifact_defaults
-from framework.artifacts.state_models import AutomationArtifactState
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 
 load_artifact_defaults()
 
 
-def test_automation_artifact_state_accepts_current_contract():
-    state = AutomationArtifactState.model_validate(
-        {
-            "last_operation": "pause",
-            "last_operation_at": "2026-06-05T12:00:00+00:00",
-            "launched": False,
-            "paused": True,
-            "deleted": False,
-            "sync_status": "synced",
-            "last_error": None,
-        }
-    )
-
-    assert state.last_operation == "pause"
-    assert state.paused is True
-    assert state.sync_status == "synced"
-
-
-def test_automation_artifact_state_rejects_loose_values():
-    for state in (
-        {"last_operation": " pause"},
-        {"last_operation_at": "2026-06-05T12:00:00+00:00 "},
-        {"launched": "true"},
-        {"paused": 0},
-        {"sync_status": "done"},
-    ):
-        with pytest.raises(ValueError):
-            AutomationArtifactState.model_validate(state)
-
-
-def test_automation_artifact_state_persists_blank_last_error_as_none():
-    for blank in ("", "   ", "\t\n "):
-        state = AutomationArtifactState.model_validate({"last_error": blank})
-        assert state.last_error is None
-
-
-def test_automation_artifact_state_preserves_padded_last_error_text():
-    state = AutomationArtifactState.model_validate({"last_error": " timeout "})
-    assert state.last_error == " timeout "
-
-
-def test_normalize_artifact_state_persists_error_state_with_blank_last_error():
-    normalized = normalize_artifact_state(
-        "automation",
-        {
-            "last_operation": "create",
-            "launched": False,
-            "paused": False,
-            "deleted": False,
-            "sync_status": "error",
-            "last_error": "",
-        },
-    )
-
-    assert normalized["sync_status"] == "error"
-    assert normalized["last_error"] is None
-
-
-def test_normalize_artifact_state_applies_registered_automation_state_schema():
-    normalized = normalize_artifact_state(
-        "automation",
-        {
-            "last_operation": "launch",
-            "launched": True,
-            "paused": False,
-            "deleted": False,
-            "sync_status": "synced",
-        },
-    )
-
-    assert normalized["last_operation"] == "launch"
-    assert normalized["launched"] is True
-    assert normalized["sync_status"] == "synced"
-
-
-def test_normalize_artifact_state_rejects_unknown_automation_state_fields():
-    with pytest.raises(ArtifactStateValidationError) as exc_info:
-        normalize_artifact_state("automation", {"frontend_panel_width": "wide"})
-
-    assert exc_info.value.type_name == "automation"
-    assert exc_info.value.errors[0]["loc"] == ("frontend_panel_width",)
-
-
-def test_normalize_artifact_state_raises_typed_automation_validation_error():
-    with pytest.raises(ArtifactStateValidationError) as exc_info:
-        normalize_artifact_state("automation", {"last_operation": " padded"})
-
-    assert exc_info.value.type_name == "automation"
-    assert exc_info.value.errors[0]["loc"] == ("last_operation",)
-
-
 def test_draft_skill_state_accepts_stream_completion():
     normalized = normalize_artifact_state("draft_skill", {"stream_status": "complete"})
 
     assert normalized["stream_status"] == "complete"
+
+
+def test_draft_skill_state_accepts_assignment():
+    normalized = normalize_artifact_state("draft_skill", {"assigned": True})
+
+    assert normalized["assigned"] is True
 
 
 def test_draft_artifact_renderer_state_accepts_saved_artifact():
@@ -120,3 +35,76 @@ def test_draft_artifact_renderer_state_accepts_saved_artifact():
 
     assert normalized["saved"] is True
     assert normalized["saved_artifact_id"] == "11111111-2222-3333-4444-555555555555"
+
+
+def test_draft_artifact_renderer_state_accepts_assignment():
+    normalized = normalize_artifact_state("draft_artifact_renderer", {"assigned": True})
+
+    assert normalized["assigned"] is True
+
+
+def test_draft_tool_state_accepts_created_tool():
+    normalized = normalize_artifact_state(
+        "draft_tool",
+        {
+            "created": True,
+            "created_at": "2026-07-15T12:00:00+00:00",
+            "tool_id": "tool-1",
+            "assigned": True,
+        },
+    )
+
+    assert normalized["created"] is True
+    assert normalized["tool_id"] == "tool-1"
+    assert normalized["assigned"] is True
+
+
+@pytest.mark.parametrize("artifact_type", ["draft_skill", "draft_artifact_renderer"])
+def test_draft_states_persist_assignment(artifact_type: str):
+    normalized = normalize_artifact_state(artifact_type, {"assigned": True})
+
+    assert normalized["assigned"] is True
+
+
+def test_draft_tool_content_requires_the_deno_javascript_contract():
+    content = {
+        "name": "lookup_account",
+        "description": "Return an account handoff.",
+        "function_code": "export function lookup_account(account_name) { return { account_name }; }",
+        "args_schema": {
+            "type": "object",
+            "properties": {"account_name": {"type": "string"}},
+            "required": ["account_name"],
+        },
+        "tags": [],
+        "group": None,
+        "require_approval": False,
+        "sandbox_mode": "deno",
+        "export_name": "lookup_account",
+    }
+
+    schema = get_content_schema("draft_tool")
+    assert schema is not None
+    normalized = schema.model_validate(content).model_dump()
+    assert normalized["sandbox_mode"] == "deno"
+    assert normalized["export_name"] == "lookup_account"
+
+
+def test_draft_tool_content_rejects_python_function_code():
+    schema = get_content_schema("draft_tool")
+    assert schema is not None
+
+    with pytest.raises(ValidationError):
+        schema.model_validate(
+            {
+                "name": "lookup_account",
+                "description": "Return an account handoff.",
+                "function_code": 'def lookup_account(account_name):\n    return {"account_name": account_name}',
+                "args_schema": {"type": "object", "properties": {}},
+                "tags": [],
+                "group": None,
+                "require_approval": False,
+                "sandbox_mode": "deno",
+                "export_name": "lookup_account",
+            },
+        )

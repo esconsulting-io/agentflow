@@ -20,12 +20,12 @@ from pydantic import BaseModel, Field
 
 from framework import ToolRuntimeContext
 from framework.artifacts.attachment_formats import (
-    ARTIFACT_DEFAULT_FORMAT,
-    ARTIFACT_FORMATS,
     CACHE_FORMATS,
-    HTML_ARTIFACT_TYPES,
+    artifact_default_export_format,
+    artifact_export_formats,
     artifact_source_tag,
     cache_source_tag,
+    exportable_artifact_types,
 )
 from framework.artifacts.defaults import get_artifact_default
 from framework.attachments import get_attachment_metadata, ingest_bytes
@@ -53,7 +53,7 @@ _MAX_TABULAR_EXPORT_CELLS = 500000
 
 def infer_default_format(artifact_type: str) -> str | None:
     """Return the canonical default format for an artifact type, or None if unknown."""
-    return ARTIFACT_DEFAULT_FORMAT.get(artifact_type)
+    return artifact_default_export_format(artifact_type)
 
 
 def _fallback_title(artifact_type: str, *, default: str | None = None) -> str:
@@ -93,7 +93,7 @@ def _clean_title(raw: Any, fallback: str) -> str:
 # distinct so cleanup tooling can pick which class to sweep.
 def _source_tag(ref_prefix: str, artifact_type: str | None, fmt: str) -> str:
     if ref_prefix == "art_":
-        if not artifact_type or artifact_type not in ARTIFACT_FORMATS:
+        if not artifact_type or not artifact_export_formats(artifact_type):
             raise ToolError(
                 f"No source tag wired for artifact_type {artifact_type!r}.",
                 tool_name=_TOOL_NAME,
@@ -333,10 +333,11 @@ async def _build_from_artifact(
         raise ToolError(f"Artifact '{artifact_id}' not found.", tool_name=_TOOL_NAME)
 
     artifact_type = artifact.artifact_type
-    allowed = ARTIFACT_FORMATS.get(artifact_type)
-    if allowed is None:
+    allowed = artifact_export_formats(artifact_type)
+    if not allowed:
         raise ToolError(
-            f"Artifact type '{artifact_type}' cannot be saved as a file. Supported types: {sorted(ARTIFACT_FORMATS)}.",
+            f"Artifact type '{artifact_type}' cannot be saved as a file. "
+            f"Supported types: {list(exportable_artifact_types())}.",
             tool_name=_TOOL_NAME,
         )
     if fmt not in allowed:
@@ -353,7 +354,7 @@ async def _build_from_artifact(
             bytes_, name, ctype = await _build_report_pdf(content, tenant=tenant, conversation_id=conversation_id)
         else:
             bytes_, name, ctype = await _build_report_docx(content, tenant=tenant, conversation_id=conversation_id)
-    elif artifact_type in HTML_ARTIFACT_TYPES:
+    elif fmt == "html":
         bytes_, name, ctype = _build_html_artifact(content, fallback_title=_fallback_title(artifact_type))
     elif artifact_type in {"records_table", "warehouse_query_result"}:
         bytes_, name, ctype = await asyncio.to_thread(
@@ -363,7 +364,7 @@ async def _build_from_artifact(
             fallback_title=_clean_title(content.get("title"), _fallback_title(artifact_type)),
         )
     else:
-        # Defensive — ARTIFACT_FORMATS and the branches above must stay in sync.
+        # Defensive — the declared export policy and materializers must stay in sync.
         raise ToolError(f"No file builder wired for artifact_type '{artifact_type}'.", tool_name=_TOOL_NAME)
 
     return bytes_, name, ctype, artifact_type

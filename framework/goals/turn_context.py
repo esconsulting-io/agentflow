@@ -134,6 +134,8 @@ def goal_action_instruction_lines() -> list[str]:
         "update_goal_journal for compact working memory, update_goal_criteria for success-criteria changes, "
         "checkpoint_goal for progress/evidence/user-attention/block/cancel states, and complete_goal only with "
         "completion-grade evidence.",
+        "The goal journal and criteria are your plan. Do not create separate plan artifacts for goal work; revise "
+        "the journal (`update_goal_journal`) and criteria instead.",
         "After material progress, evidence, user-attention requests, blocker discovery, criteria changes, journal "
         "changes, or completion, persist the right goal state before ending. No system records progress for you. "
         "If you don't persist it with goal tools, it did not happen. Every "

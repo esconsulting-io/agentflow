@@ -148,7 +148,7 @@ async def test_replay_turn_uses_internal_eval_endpoint_for_m2m_mode():
     assert client.last_stream["url"] == "https://agent.next.syncly-dev.net/internal/evals/agent-123/chat"
     assert client.last_stream["json"]["stream"] is True
     assert client.last_stream["json"]["client_timezone"] == "UTC"
-    assert "debug" not in client.last_stream["json"]
+    assert client.last_stream["json"]["debug"] is True
     assert client.last_stream["headers"]["Authorization"] == "Bearer m2m-token"
     assert client.last_stream["headers"][run_module.SNC_TENANT_HEADER] == "syncly"
     assert client.last_stream["headers"][run_module.SNC_USERID_HEADER] == "auth0|runner"
@@ -299,7 +299,7 @@ async def test_replay_turn_captures_full_event_stream_and_server_conversation_id
     )
 
     assert "conversation_id" not in client.streams[0]["json"]
-    assert "debug" not in client.streams[0]["json"]
+    assert client.streams[0]["json"]["debug"] is True
     assert result.conversation_id == "server-conv"
     assert result.message_id.startswith("eval_msg_")
     assert result.events == raw_events

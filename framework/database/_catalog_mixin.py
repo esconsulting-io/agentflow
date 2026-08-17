@@ -17,7 +17,8 @@ logger = get_logger()
 _DB_ARTIFACT_COLUMNS = (
     "id::text, name, description, body, label, icon, default_status, "
     "in_progress_status, actions, requires_review, review_resolves_on, "
-    "supports_streaming, display_mode, summarizer_name, render_spec, example_content, available, "
+    "supports_streaming, display_mode, summarizer_name, render_spec, example_content, mdx_source, example_data, "
+    "available, is_active, "
     "created_by_user_id, created_at, updated_at"
 )
 
@@ -392,6 +393,8 @@ class _ContentCatalogMixin:
         summarizer_name: str | None = None,
         render_spec: dict[str, Any] | None = None,
         example_content: dict[str, Any] | None = None,
+        mdx_source: str | None = None,
+        example_data: dict[str, Any] | None = None,
         created_by_user_id: str | None = None,
         available: bool = True,
     ) -> dict[str, Any]:
@@ -418,11 +421,21 @@ class _ContentCatalogMixin:
                         "summarizer_name": summarizer_name,
                         "render_spec": json.dumps(render_spec) if render_spec is not None else None,
                         "example_content": json.dumps(example_content) if example_content is not None else None,
+                        "mdx_source": mdx_source,
+                        "example_data": json.dumps(example_data) if example_data is not None else None,
                         "created_by_user_id": created_by_user_id,
                         "available": available,
                         "is_active": True,
                     },
-                    jsonb_fields=frozenset({"actions", "review_resolves_on", "render_spec", "example_content"}),
+                    jsonb_fields=frozenset(
+                        {
+                            "actions",
+                            "review_resolves_on",
+                            "render_spec",
+                            "example_content",
+                            "example_data",
+                        }
+                    ),
                     update_fields=frozenset(
                         {
                             "name",
@@ -440,6 +453,8 @@ class _ContentCatalogMixin:
                             "summarizer_name",
                             "render_spec",
                             "example_content",
+                            "mdx_source",
+                            "example_data",
                             "is_active",
                         }
                     ),
@@ -638,24 +653,27 @@ class _ContentCatalogMixin:
         id: str | None = None,
         name: str | None = None,
         include_unavailable: bool = False,
+        include_archived: bool = False,
     ) -> dict[str, Any] | None:
         if not (id or name):
             raise ValueError("get_db_artifact requires id= or name=")
         try:
             async with self.async_session_factory() as session:
                 availability_filter = "" if include_unavailable else " AND available = true"
+                active_filter = "" if include_archived else " AND is_active = true"
                 if id:
                     result = await session.execute(
                         text(
                             f"SELECT {_DB_ARTIFACT_COLUMNS} FROM artifacts "
-                            "WHERE id = CAST(:id AS uuid) AND is_active = true" + availability_filter
+                            "WHERE id = CAST(:id AS uuid)" + active_filter + availability_filter
                         ),
                         {"id": id},
                     )
                 else:
                     result = await session.execute(
                         text(
-                            f"SELECT {_DB_ARTIFACT_COLUMNS} FROM artifacts WHERE name = :name AND is_active = true"
+                            f"SELECT {_DB_ARTIFACT_COLUMNS} FROM artifacts WHERE name = :name"
+                            + active_filter
                             + availability_filter
                         ),
                         {"name": name},
@@ -666,16 +684,22 @@ class _ContentCatalogMixin:
             logger.error(f"Failed to get artifact ({id=}, {name=}): {e}")
             raise
 
-    async def list_db_artifacts(self, *, include_unavailable: bool = False) -> list[dict[str, Any]]:
+    async def list_db_artifacts(
+        self,
+        *,
+        include_unavailable: bool = False,
+        include_archived: bool = False,
+    ) -> list[dict[str, Any]]:
         try:
             async with self.async_session_factory() as session:
-                availability_filter = "" if include_unavailable else " AND available = true"
+                filters: list[str] = []
+                if not include_archived:
+                    filters.append("is_active = true")
+                if not include_unavailable:
+                    filters.append("available = true")
+                where_clause = f" WHERE {' AND '.join(filters)}" if filters else ""
                 result = await session.execute(
-                    text(
-                        f"SELECT {_DB_ARTIFACT_COLUMNS} FROM artifacts WHERE is_active = true"
-                        + availability_filter
-                        + " ORDER BY name"
-                    )
+                    text(f"SELECT {_DB_ARTIFACT_COLUMNS} FROM artifacts{where_clause} ORDER BY name")
                 )
                 return [dict(row._mapping) for row in result.fetchall()]
         except SQLAlchemyError as e:
@@ -700,6 +724,8 @@ class _ContentCatalogMixin:
         summarizer_name: str | None = None,
         render_spec: dict[str, Any] | None = None,
         example_content: dict[str, Any] | None = None,
+        mdx_source: str | None = None,
+        example_data: dict[str, Any] | None = None,
         created_by_user_id: str | None,
         available: bool,
     ) -> dict[str, Any]:
@@ -720,6 +746,8 @@ class _ContentCatalogMixin:
             summarizer_name=summarizer_name,
             render_spec=render_spec,
             example_content=example_content,
+            mdx_source=mdx_source,
+            example_data=example_data,
             created_by_user_id=created_by_user_id,
             available=available,
         )
@@ -743,6 +771,8 @@ class _ContentCatalogMixin:
         summarizer_name: str | None = None,
         render_spec: dict[str, Any] | None = None,
         example_content: dict[str, Any] | None = None,
+        mdx_source: str | None = None,
+        example_data: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         sets: list[str] = []
         params: dict[str, Any] = {"id": artifact_id}
@@ -788,6 +818,12 @@ class _ContentCatalogMixin:
         if example_content is not None:
             sets.append("example_content = CAST(:example_content AS jsonb)")
             params["example_content"] = json.dumps(example_content)
+        if mdx_source is not None:
+            sets.append("mdx_source = :mdx_source")
+            params["mdx_source"] = mdx_source
+        if example_data is not None:
+            sets.append("example_data = CAST(:example_data AS jsonb)")
+            params["example_data"] = json.dumps(example_data)
         if not sets:
             result = await session.execute(
                 text(
@@ -812,37 +848,43 @@ class _ContentCatalogMixin:
         return dict(row) if row else None
 
     @staticmethod
-    async def _delete_db_artifact_in_session(
+    async def _archive_db_artifact_in_session(
         session: AsyncSession,
         artifact_id: str,
-    ) -> tuple[bool, int]:
+    ) -> bool:
         result = await session.execute(
             text(
                 """
-                WITH deleted_artifact AS (
-                    UPDATE artifacts
-                    SET is_active = false,
-                        updated_at = CURRENT_TIMESTAMP
-                    WHERE id = CAST(:id AS uuid)
-                        AND is_active = true
-                    RETURNING id
-                ),
-                deactivated_assignments AS (
-                    UPDATE agent_artifacts
-                    SET is_active = false,
-                        updated_at = CURRENT_TIMESTAMP
-                    WHERE artifact_id IN (SELECT id FROM deleted_artifact)
-                    RETURNING artifact_id
-                )
-                SELECT
-                    EXISTS(SELECT 1 FROM deleted_artifact) AS deleted,
-                    (SELECT COUNT(*) FROM deactivated_assignments) AS deactivated_assignments;
+                UPDATE artifacts
+                SET is_active = false,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = CAST(:id AS uuid)
+                    AND is_active = true
+                RETURNING id;
                 """
             ),
             {"id": artifact_id},
         )
-        row = result.one()
-        return bool(row.deleted), int(row.deactivated_assignments)
+        return result.first() is not None
+
+    async def restore_db_artifact(self, artifact_id: str) -> dict[str, Any] | None:
+        """Restore an archived artifact definition while retaining its assignments."""
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    text(
+                        "UPDATE artifacts SET is_active = true, updated_at = CURRENT_TIMESTAMP "
+                        "WHERE id = CAST(:id AS uuid) AND is_active = false "
+                        f"RETURNING {_DB_ARTIFACT_COLUMNS}"
+                    ),
+                    {"id": artifact_id},
+                )
+                row = result.mappings().first()
+                await session.commit()
+                return dict(row) if row else None
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to restore artifact {artifact_id!r}: {e}")
+            raise
 
     async def set_db_artifact_available(self, artifact_id: str, available: bool) -> dict[str, Any] | None:
         try:

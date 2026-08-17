@@ -193,7 +193,7 @@ async def test_principal_tenant_binding_resolves_cached_result():
 @pytest.mark.asyncio
 async def test_art_prefix_round_trips_artifact():
     base_ts = utc_now_naive()
-    artifact_content = {"to": "alice@example.com", "subject": "hi", "body": "hello"}
+    artifact_content = {"title": "Quarterly update", "content": "All systems are operating normally."}
     conv = await ConversationService.create_conversation(
         title="art round trip",
     )
@@ -208,13 +208,13 @@ async def test_art_prefix_round_trips_artifact():
                 part_type="agent_text",
                 seq=1,
                 call_id="root_1",
-                content="drafting email",
+                content="drafting report",
                 started_at=base_ts,
             )
         )
         artifact = await ArtifactService.create_artifact(
             conversation_id=conversation_id,
-            artifact_type="draft_email",
+            artifact_type="report",
             content=artifact_content,
             created_by_part_id="p_a1",
         )

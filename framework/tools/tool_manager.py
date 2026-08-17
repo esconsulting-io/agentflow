@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import asyncio
 import copy
 import re
 from typing import TYPE_CHECKING, Any
 
-from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.integrations.tool_dependencies import integration_dependency_payload
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
@@ -207,6 +205,38 @@ class ToolManager:
             tool=tool_name,
         )
 
+    def replace_tool(self, tool_instance: Executable) -> None:
+        """Replace a tool by name or ID, restoring the old tool if registration fails."""
+        existing = self._tools_by_name.get(tool_instance.name) or self._tools_by_id.get(
+            getattr(tool_instance, "id", None)
+        )
+        if existing is None:
+            self.register_tool(tool_instance)
+            return
+
+        approval_override_present = existing.name in self._approval_overrides
+        approval_override = self._approval_overrides.get(existing.name)
+        timeout_override_present = existing.name in self._execution_timeout_overrides
+        timeout_override = self._execution_timeout_overrides.get(existing.name)
+        self.remove_tool(existing.name)
+        try:
+            self.register_tool(tool_instance)
+        except Exception:
+            self._tools_by_id[existing.id] = existing
+            self._tools_by_name[existing.name] = existing
+            if approval_override_present:
+                self._approval_overrides[existing.name] = approval_override
+            if timeout_override_present:
+                self._execution_timeout_overrides[existing.name] = timeout_override
+            self._tools_cache = None
+            self._llm_tool_name_map = None
+            self._llm_tool_name_aliases = None
+            raise
+        if approval_override_present:
+            self._approval_overrides[tool_instance.name] = approval_override
+        if timeout_override_present:
+            self._execution_timeout_overrides[tool_instance.name] = timeout_override
+
     def list_tools(self, format: str = "openai") -> list[Any]:
         """List available tools in the specified format.
 
@@ -216,50 +246,6 @@ class ToolManager:
         if format == "openai":
             return self.get_openai_tools()
         return self._format_tools(list(self._tools_by_id.values()), format=format)
-
-    async def list_agents(self, format: str = "internal", agent_registry: Any | None = None) -> list[Any]:
-        """
-        Lists available sub-agents from the provided agent registry.
-
-        This method intentionally does not import the FastAPI app layer. Callers that need
-        sub-agent listings should pass an agent registry instance (e.g., from the app layer).
-        """
-        if agent_registry is None:
-            sub_agents: list[Any] = []
-        else:
-            try:
-                agent_configs = await agent_registry.list_active_agents()
-                loaded_agents = await asyncio.gather(
-                    *(agent_registry.get_agent_by_id(cfg.id, use_cache=True) for cfg in agent_configs),
-                    return_exceptions=True,
-                )
-                sub_agents = []
-                for cfg, agent in zip(agent_configs, loaded_agents, strict=False):
-                    if isinstance(agent, BaseException):
-                        if not isinstance(agent, Exception):
-                            raise agent
-                        logger.warning(f"Skipping sub-agent '{cfg.id}' for '{self.agent_name}': {agent}")
-                        continue
-                    if agent is not None and getattr(agent, "name", None) != self.agent_name:
-                        sub_agents.append(agent)
-            except (AgentRegistryUnavailable, ValueError, TypeError, RuntimeError) as e:
-                logger.warning(f"Failed to load sub-agent list for '{self.agent_name}': {e}", exc_info=True)
-                sub_agents = []
-
-        if format == "internal":
-            return [
-                {
-                    "name": agent.name,
-                    "description": getattr(agent, "description", None),
-                    "icon": getattr(agent, "icon", None),
-                    "tool_count": len(agent.tool_manager.list_tools()),
-                }
-                for agent in sub_agents
-            ]
-        elif format == "names":
-            return [agent.name for agent in sub_agents]
-        else:
-            raise ValueError(f"Unsupported format for list_agents: {format}")
 
     def get_tool(self, tool_name: str) -> Executable | None:
         """Retrieves a registered tool or sub-agent by name."""

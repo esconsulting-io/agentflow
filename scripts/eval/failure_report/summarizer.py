@@ -25,10 +25,7 @@ You receive:
 Review every model's outcome. Identify why failures happen and how successful runs differ.
 Return ONLY valid JSON with this shape:
 {
-  "issue_summary": "2-4 sentences describing the core failure pattern for this scenario",
-  "failure_modes": ["primary_failure labels or themes seen across failing models"],
-  "success_pattern": "1-2 sentences on what successful models did differently, or empty string if none passed",
-  "actionable_fix": "1 sentence suggesting what to improve in the agent, tools, or eval"
+  "issue_summary": "2-4 sentences describing the core failure pattern for this scenario"
 }
 """
 

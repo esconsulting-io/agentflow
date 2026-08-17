@@ -11,9 +11,11 @@ import pytest
 
 from app.endpoints import management
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.tools.sandbox.deno_argv import deno_executable_ready
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.component, pytest.mark.regression]
+requires_deno = pytest.mark.skipif(not deno_executable_ready(), reason="Deno executable is not installed")
 
 
 def _current_user() -> AuthenticatedPrincipal:
@@ -53,7 +55,8 @@ def _app(current_user: AuthenticatedPrincipal | None = None) -> FastAPI:
     return app
 
 
-def test_tool_generation_requires_admin_and_excludes_approval_from_authoring_contract() -> None:
+@requires_deno
+def test_tool_generation_requires_admin_and_returns_js_contract() -> None:
     client = TestClient(_app())
     llm_service = SimpleNamespace(
         create_chat_completion=AsyncMock(
@@ -61,7 +64,13 @@ def test_tool_generation_requires_admin_and_excludes_approval_from_authoring_con
                 choices=[
                     SimpleNamespace(
                         message=SimpleNamespace(
-                            content="def lookup(query: str) -> str:\n    return query",
+                            content=(
+                                "/**\n"
+                                " * @description Look up a value.\n"
+                                " * @param query - Search text.\n"
+                                " */\n"
+                                "export function lookup(query) { return query; }"
+                            ),
                         )
                     )
                 ]
@@ -102,9 +111,19 @@ def test_tool_generation_requires_admin_and_excludes_approval_from_authoring_con
     assert accepted.status_code == 200
     response_payload = accepted.json()
     assert "require_approval" not in response_payload
-    assert response_payload["function_code"] == "def lookup(query: str) -> str:\n    return query"
+    assert response_payload["function_code"] == (
+        "/**\n"
+        " * @description Look up a value.\n"
+        " * @param query - Search text.\n"
+        " */\n"
+        "export function lookup(query) { return query; }"
+    )
     assert response_payload["name"] == "lookup"
+    assert response_payload["export_name"] == "lookup"
     assert response_payload["args_schema"]["type"] == "object"
-    assert response_payload["args_schema"]["properties"]["query"] == {"type": "string"}
+    assert response_payload["args_schema"]["properties"]["query"] == {
+        "type": "string",
+        "description": "Search text.",
+    }
     assert response_payload["args_schema"]["required"] == ["query"]
     llm_service.create_chat_completion.assert_awaited_once()

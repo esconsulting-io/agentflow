@@ -35,8 +35,8 @@ def _runtime_agent(prompt_chips: list[PromptChip] | None) -> SimpleNamespace:
 
 
 def test_main_agent_config_response_exposes_effective_chips_and_source() -> None:
-    inherited = _build_agent_config_response(_runtime_agent(None), [], [], [], _assignments())
-    disabled = _build_agent_config_response(_runtime_agent([]), [], [], [], _assignments())
+    inherited = _build_agent_config_response(_runtime_agent(None), [], [], [], [], _assignments())
+    disabled = _build_agent_config_response(_runtime_agent([]), [], [], [], [], _assignments())
 
     assert inherited.prompt_chips == list(DEFAULT_PROMPT_CHIPS)
     assert inherited.prompt_chips_source == "default"
@@ -117,7 +117,7 @@ async def test_sub_agent_responses_expose_effective_chips_and_source() -> None:
         updated_at=now,
     )
 
-    response = await _build_sub_agent_response(agent, [], [], [], _assignments(), tenant_override=None)
+    response = await _build_sub_agent_response(agent, [], [], [], [], _assignments(), tenant_override=None)
 
     assert response.prompt_chips == []
     assert response.prompt_chips_source == "agent_override"

@@ -43,6 +43,19 @@ async def test_attachment_access_rejects_unassigned_attachment_for_other_user() 
     assert exc_info.value.status_code == 404
 
 
+@pytest.mark.parametrize("conversation_id", [None, "", 123, " conv-1 "])
+async def test_attachment_access_uses_uploader_for_noncanonical_conversation_metadata(
+    conversation_id: object,
+) -> None:
+    await attachment_access.require_attachment_access(
+        {
+            "conversation_id": conversation_id,
+            "uploaded_by_user_id": canonical_test_user_id("auth0|owner"),
+        },
+        _user(),
+    )
+
+
 async def test_attachment_access_does_not_use_immutable_metadata_conversation() -> None:
     with pytest.raises(HTTPException) as exc_info:
         await attachment_access.require_attachment_access(
@@ -59,7 +72,7 @@ async def test_attachment_access_does_not_use_immutable_metadata_conversation() 
 async def test_attachment_access_delegates_linked_conversation_access(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = []
 
-    async def _require_conversation_access(conversation_id: str, user_id: str | None = None) -> None:
+    async def _require_conversation_access(conversation_id: str, user_id: str) -> None:
         calls.append((conversation_id, user_id))
 
     monkeypatch.setattr(attachment_access, "require_conversation_access", _require_conversation_access)
@@ -120,7 +133,7 @@ async def test_attachment_access_rejects_unscoped_machine_principal_without_conv
 
 
 async def test_attachment_filter_drops_invisible_rows(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _require_conversation_access(conversation_id: str, user_id: str | None = None) -> None:  # noqa: ARG001
+    async def _require_conversation_access(conversation_id: str, user_id: str) -> None:  # noqa: ARG001
         if conversation_id == "conv-denied":
             raise HTTPException(status_code=404, detail="Conversation not found")
 

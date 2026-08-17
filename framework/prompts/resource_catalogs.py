@@ -5,25 +5,26 @@ from __future__ import annotations
 from collections.abc import Sequence
 from html import escape
 
-from framework.artifacts import NON_LLM_AUTHORED_ARTIFACT_TYPES, Artifact
+from framework.artifacts import Artifact, is_llm_authored_artifact_type
 from framework.knowledge_bases import KnowledgeBase
 from framework.prompts.block_registry import PromptBlockEmpty
 from framework.skills import Skill
 
 _SKILL_INSTRUCTION = (
-    "This is a closed catalog of playbooks you may load with load_skill. "
-    "Copy skill_name exactly from a <name> below; each name is a kebab-case identifier. "
-    "Do not invent skill names from the agent title, company/account names, "
-    "user topics, or tool names. If nothing below matches the task, skip "
-    "load_skill and use tools or knowledge bases instead."
+    "The following skills provide specialized instructions for specific tasks. "
+    "When a task matches a skill's description, call load_skill with that skill's exact <name> "
+    "to load its full instructions. "
+    "Use only names listed below; do not invent names from the agent title, account names, "
+    "topics, or tools. If nothing matches, skip load_skill and continue with tools or knowledge bases."
 )
 
 _ARTIFACT_INSTRUCTION = (
     "These are the artifact types you can emit; each entry is a one-line summary. "
-    "When an entry tells you to load the spec, you MUST call "
-    'load_artifact_spec(artifact_type="<name>") before emitting that type for the first time '
-    "in a conversation: these are authored-XML types (drafts, report, tables, canvases, magazine) "
-    "whose exact tag contract you cannot guess, and a malformed tag is rejected. "
+    "Before emitting any authored-XML type for the first time in a conversation, you MUST call "
+    'load_artifact_spec(artifact_type="<name>") with the exact catalog name; '
+    "never infer its tag body from the summary. "
+    "These authored-XML types (drafts, report, tables, canvases, magazine) have exact contracts "
+    "and malformed tags are rejected. "
     "Types you surface with a self-closing ref tag after a tool returns a cache_id, and tool-driven "
     "types, need no spec load — their summary plus your cached-results instructions already cover them; "
     "still call load_artifact_spec if you are genuinely unsure of a tag's schema."
@@ -46,7 +47,7 @@ def render_skill_catalog(skills: Sequence[Skill]) -> str:
 
 
 def render_artifact_catalog(artifacts: Sequence[Artifact]) -> str:
-    visible = [artifact for artifact in artifacts if artifact.name not in NON_LLM_AUTHORED_ARTIFACT_TYPES]
+    visible = [artifact for artifact in artifacts if is_llm_authored_artifact_type(artifact.name)]
     if not visible:
         raise PromptBlockEmpty()
     lines = ["<available_artifacts>", f"  <instructions>{escape(_ARTIFACT_INSTRUCTION)}</instructions>"]
@@ -55,7 +56,6 @@ def render_artifact_catalog(artifacts: Sequence[Artifact]) -> str:
             (
                 "  <artifact>",
                 f"    <name>{escape(artifact.name)}</name>",
-                f"    <label>{escape(artifact.label)}</label>",
                 f"    <description>{escape(artifact.description)}</description>",
                 "  </artifact>",
             )
@@ -82,7 +82,7 @@ def render_knowledge_base_catalog(catalog: Sequence[KnowledgeBase], *, include_d
             "<knowledge_base_full_doc_access>"
             "Each chunk returned by `retrieval` includes a percent-encoded `source` field like "
             "`kb://<kb_id>/<document_id>`. To fetch the FULL source document for a chunk "
-            'that lacks context, call `read_kb_document("kb://<kb_id>/<document_id>")`.'
+            "that lacks context, call `read_kb_document` with that `source` verbatim."
             "</knowledge_base_full_doc_access>"
         )
     return "\n".join(lines)

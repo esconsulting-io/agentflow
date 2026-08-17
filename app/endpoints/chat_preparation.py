@@ -2,7 +2,7 @@
 persistence, context-loading warnings, and history rebuild for agent chat."""
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime
 import time
 from typing import Any, Literal, NamedTuple
@@ -40,6 +40,7 @@ from framework.context.tool_context import (
 )
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.base import (
+    ATTACHMENT_REFERENCE_IDS_METADATA_KEY,
     USER_VISIBLE_CHAT_ORIGIN_TYPES,
     WORKFLOW_CHAT_ORIGIN_TYPE,
     AttachmentLinkingError,
@@ -53,7 +54,7 @@ from framework.execution.request_preparation import _build_request_context, _fet
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
 from framework.goals.metadata import GOAL_METADATA_ACTIVE_ID_KEY, GOAL_METADATA_ACTIVE_STATUS_KEY
-from framework.goals.models import GoalSnapshot
+from framework.goals.models import GOAL_ACTIVE_STATUSES, GoalSnapshot
 from framework.goals.turn_context import (
     ACTIVE_GOAL_REMINDER_BLOCK_NAME,
     ACTIVE_GOAL_RUNTIME_BLOCK_NAME,
@@ -92,13 +93,6 @@ from framework.prompts.runtime_blocks import (
 )
 from framework.prompts.system_context import conversation_summary_event
 from framework.prompts.tasks_overview_snapshot import TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY
-from framework.prompts.user_memory_snapshot import (
-    USER_MEMORY_SNAPSHOT_ANCHOR_UPDATED_AT_METADATA_KEY,
-    USER_MEMORY_SNAPSHOT_METADATA_KEY,
-    USER_MEMORY_SNAPSHOT_SCOPE_METADATA_KEY,
-    memory_policy_scope_key,
-    rendered_user_memory_snapshot_metadata,
-)
 from framework.prompts.user_templates import (
     render_prompt_block_templates,
     render_runtime_prompt_block_bodies,
@@ -124,6 +118,7 @@ _GATHER_TIMEOUT_KB_SEARCH = 10.0
 
 
 _GATHER_TIMEOUT_CONTEXT_BLOCKS = 8.0
+_SUB_AGENT_PROMPT_BLOCK_WARM_CONCURRENCY = 5
 
 
 _GATHER_TIMEOUT_ARCHIVAL_RECALL = 5.0
@@ -134,7 +129,6 @@ _GATHER_TIMEOUT_CONVERSATION_RECALL = 5.0
 
 _CONVERSATION_START_PROMPT_SNAPSHOT_BLOCKS: dict[str, str] = {
     TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY: "tasks_overview",
-    USER_MEMORY_SNAPSHOT_METADATA_KEY: "user_memory",
 }
 
 
@@ -157,22 +151,6 @@ _PREPARATION_PROGRESS_STATUSES = {
     "prompt_configs": "Loading prompt configuration...",
     "prompt_blocks": "Building context...",
 }
-
-
-def _conversation_metadata_has_complete_user_memory_snapshot(conversation_metadata: dict[str, Any]) -> bool:
-    snapshot = conversation_metadata.get(USER_MEMORY_SNAPSHOT_METADATA_KEY)
-    if not isinstance(snapshot, str) or not snapshot or snapshot != snapshot.strip():
-        return False
-    if conversation_metadata.get(USER_MEMORY_SNAPSHOT_SCOPE_METADATA_KEY) != memory_policy_scope_key():
-        return False
-    anchor_updated_at = conversation_metadata.get(USER_MEMORY_SNAPSHOT_ANCHOR_UPDATED_AT_METADATA_KEY)
-    if not isinstance(anchor_updated_at, str) or not anchor_updated_at:
-        return False
-    try:
-        datetime.fromisoformat(anchor_updated_at)
-    except ValueError:
-        return False
-    return True
 
 
 _CONVERSATION_PART_PKEY_CONSTRAINT = "conversation_parts_pkey"
@@ -287,9 +265,15 @@ async def _load_child_sub_agents(parent_agent: Any) -> list[tuple[str, Any]]:
     if not sub_agent_ids:
         return []
 
+    load_semaphore = asyncio.Semaphore(_SUB_AGENT_PROMPT_BLOCK_WARM_CONCURRENCY)
+
+    async def _load_one(sub_agent_id: str) -> Any:
+        async with load_semaphore:
+            return await parent_agent.get_sub_agent(sub_agent_id)
+
     results = await _with_timeout(
         asyncio.gather(
-            *(parent_agent.get_sub_agent(sub_agent_id) for sub_agent_id in sub_agent_ids),
+            *(_load_one(sub_agent_id) for sub_agent_id in sub_agent_ids),
             return_exceptions=True,
         ),
         _GATHER_TIMEOUT_CONTEXT_BLOCKS,
@@ -304,6 +288,64 @@ async def _load_child_sub_agents(parent_agent: Any) -> list[tuple[str, Any]]:
         if result is not None:
             loaded.append((sub_agent_id, result))
     return loaded
+
+
+async def _warm_sub_agent_prompt_blocks(
+    parent_agent: Any,
+    db_prompt_blocks: list[dict[str, Any]],
+    *,
+    eval_fixture_set: str | None,
+) -> None:
+    """Warm the prompt-block registry for this agent's sub-agents.
+
+    A sub-agent cannot reuse the root's prepared blocks — ``for_child_agent``
+    strips them, because a sub-agent has its own assigned set — and nothing
+    prebuilds a context snapshot keyed for it. So the first delegated call
+    builds its blocks inline, serially, inside the tool-call loop. Cold, that
+    build is slow enough that ``_prepare_request_context`` already wraps it in
+    a two-second timeout.
+
+    This runs the preloadable subset of those builds ahead of time so the
+    registry and its Redis-backed invalidation markers are warm by the time the
+    sub-agent is reached. It is deliberately fire-and-forget, and deliberately
+    started *after* preparation has finished its own reads: each tenant has a
+    small connection pool by design, so warming alongside preparation would put
+    background block builders in the same five-slot queue as the reads on the
+    critical path to the first token. A sub-agent cannot be invoked until the
+    root model has returned a tool call, so there is ample time either way.
+
+    If warming has not finished — or fails — the sub-agent builds its blocks
+    exactly as it does today.
+
+    Warming the registry rather than prebuilding snapshots is what keeps that
+    fallback intact: ``_prepare_request_context`` treats a ``None`` snapshot as
+    "the endpoint tried and failed, do not retry", so publishing a snapshot for
+    a build that timed out would leave the sub-agent with *no* blocks at all.
+    """
+    sub_agents = await _load_child_sub_agents(parent_agent)
+    warmup_semaphore = asyncio.Semaphore(_SUB_AGENT_PROMPT_BLOCK_WARM_CONCURRENCY)
+
+    async def _warm_one(sub_agent: Any) -> tuple[Any, list[dict[str, Any]]]:
+        async with warmup_semaphore:
+            return await _build_prompt_block_sources_for_agent(
+                sub_agent,
+                prompt_configs={},
+                preload_only=True,
+                label=f"sub_agent_prompt_block_warm:{sub_agent.name}",
+                db_prompt_blocks=db_prompt_blocks,
+                eval_fixture_set=eval_fixture_set,
+            )
+
+    # ``return_exceptions`` so one sub-agent with a broken prompt-block contract
+    # does not stop its siblings. Report the failures here because gathered
+    # exceptions do not surface to ``fire_and_forget``.
+    results = await asyncio.gather(
+        *(_warm_one(sub_agent) for _sub_agent_id, sub_agent in sub_agents),
+        return_exceptions=True,
+    )
+    for (sub_agent_id, _sub_agent), result in zip(sub_agents, results, strict=False):
+        if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
+            logger.warning(f"Could not warm prompt blocks for sub-agent {sub_agent_id!r}: {result}")
 
 
 async def _build_prompt_block_sources_for_agent(
@@ -371,20 +413,6 @@ def _conversation_start_prompt_snapshot_metadata(
         and tasks_snapshot == tasks_snapshot.strip()
     ):
         metadata[TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY] = tasks_snapshot
-
-    memory_snapshot = context_blocks_snapshot.get(
-        _CONVERSATION_START_PROMPT_SNAPSHOT_BLOCKS[USER_MEMORY_SNAPSHOT_METADATA_KEY]
-    )
-    rendered_memory_metadata = rendered_user_memory_snapshot_metadata()
-    if (
-        not _conversation_metadata_has_complete_user_memory_snapshot(conversation_metadata)
-        and isinstance(memory_snapshot, str)
-        and memory_snapshot
-        and memory_snapshot == memory_snapshot.strip()
-        and rendered_memory_metadata
-    ):
-        metadata[USER_MEMORY_SNAPSHOT_METADATA_KEY] = memory_snapshot
-        metadata.update(rendered_memory_metadata)
 
     return metadata
 
@@ -474,6 +502,53 @@ async def _persist_user_message(
             extra={"conversation_id": conversation_id, "message_id": message_id},
         ) from e
     except AttachmentLinkingError as e:
+        attachment_snapshots = user_turn_metadata.get("attachments") if isinstance(user_turn_metadata, dict) else None
+        snapshot_ids = (
+            [snapshot.get("file_id") for snapshot in attachment_snapshots if isinstance(snapshot, dict)]
+            if isinstance(attachment_snapshots, list)
+            else []
+        )
+        failed_ids = set(e.attachment_ids)
+        already_linked_ids = set(e.already_linked_ids)
+        requested_ids = set(attachment_ids or [])
+        if (
+            failed_ids
+            and failed_ids == already_linked_ids
+            and failed_ids.issubset(requested_ids)
+            and failed_ids.issubset(snapshot_ids)
+        ):
+            reference_metadata = dict(extra_metadata or {})
+            existing_reference_ids = reference_metadata.get(ATTACHMENT_REFERENCE_IDS_METADATA_KEY, [])
+            if not isinstance(existing_reference_ids, list) or not all(
+                isinstance(attachment_id, str) for attachment_id in existing_reference_ids
+            ):
+                raise HTTPException(status_code=400, detail="Invalid attachment reference metadata") from None
+            reference_id_set = {*existing_reference_ids, *already_linked_ids}
+            reference_metadata[ATTACHMENT_REFERENCE_IDS_METADATA_KEY] = [
+                attachment_id for attachment_id in snapshot_ids if attachment_id in reference_id_set
+            ]
+            remaining_attachment_ids = [
+                attachment_id for attachment_id in attachment_ids or [] if attachment_id not in already_linked_ids
+            ]
+            logger.info(
+                f"Persisting previously linked attachments as user message references "
+                f"conversation_id={conversation_id} message_id={message_id} "
+                f"reference_attachment_ids={list(e.already_linked_ids)} "
+                f"link_attachment_ids={remaining_attachment_ids}"
+            )
+            return await _persist_user_message(
+                conversation_id=conversation_id,
+                message_id=message_id,
+                content=content,
+                seq=seq,
+                log_label=log_label,
+                root_call_id=root_call_id,
+                user_turn_metadata=user_turn_metadata,
+                extra_metadata=reference_metadata,
+                turn_input=turn_input,
+                attachment_ids=remaining_attachment_ids or None,
+            )
+
         logger.error(
             f"Failed to link attachments to user message conversation_id={conversation_id} "
             f"message_id={message_id} attachment_ids={list(e.attachment_ids)}"
@@ -580,7 +655,6 @@ def _build_persisted_turn_input(
     request_context: RuntimeContext,
     runtime_prompt_groups: Any,
     registered_prompt_groups: Any | None = None,
-    reminder_blocks: list[str] | None = None,
 ) -> dict[str, Any]:
     """Build hidden replay input for context that is safe to preserve.
 
@@ -595,14 +669,10 @@ def _build_persisted_turn_input(
         else runtime_prompt_groups
     )
     prefixes = list(merged_prompt_groups.sorted_user_prefixes())
-    reminders = list(merged_prompt_groups.sorted_user_reminders())
-    if reminder_blocks:
-        reminders.extend(reminder_blocks)
     replay_content = build_user_turn_input_with_runtime_context(
         content,
         prefixes=prefixes,
         context_blocks=extract_persisted_runtime_user_context_blocks(request_context),
-        reminders=reminders,
     )
     return build_turn_input_artifact(replay_content)
 
@@ -670,6 +740,7 @@ class ContextLoadingWarning(NamedTuple):
 
 class ContextResolutionOutcome(NamedTuple):
     entities: list[dict[str, Any]]
+    unavailable: list[dict[str, str]]
     warnings: list[ContextLoadingWarning]
 
 
@@ -678,7 +749,23 @@ class KnowledgeSearchOutcome(NamedTuple):
     warnings: list[ContextLoadingWarning]
 
 
-async def _resolve_context_refs_best_effort(
+def _all_context_refs_unavailable(context_refs: list[dict[str, Any]] | None, reason: str) -> list[dict[str, str]]:
+    """Mark every attached ref unavailable when resolution fails wholesale."""
+    if not isinstance(context_refs, list):
+        return []
+    return [
+        {
+            "system": str(ref.get("ref_system") or ""),
+            "type": str(ref.get("ref_type") or ""),
+            "id": str(ref.get("ref_id") or ""),
+            "reason": reason,
+        }
+        for ref in context_refs
+        if isinstance(ref, dict)
+    ]
+
+
+async def _resolve_context_refs(
     context_refs: list[dict[str, Any]] | None,
     *,
     failure_label: str,
@@ -686,12 +773,14 @@ async def _resolve_context_refs_best_effort(
     requested_count = len(context_refs) if context_refs else None
     try:
         if not context_refs:
-            return ContextResolutionOutcome([], [])
-        return ContextResolutionOutcome(await resolve_entities(context_refs, db=await get_database()), [])
+            return ContextResolutionOutcome([], [], [])
+        resolution = await resolve_entities(context_refs, db=await get_database())
+        return ContextResolutionOutcome(resolution.entities, resolution.unavailable, [])
     except Exception as e:  # noqa: BLE001 — non-fatal; entity resolution can fail for many reasons
         logger.warning(f"{failure_label} failed (non-fatal): {e}")
         return ContextResolutionOutcome(
             [],
+            _all_context_refs_unavailable(context_refs, "error"),
             [
                 ContextLoadingWarning(
                     source="context_refs",
@@ -799,6 +888,7 @@ def _prepare_enriched_llm_input(
     kb_results: dict[str, Any] | None,
     file_contents: list[dict[str, Any]],
     all_entities: list[dict[str, Any]],
+    unavailable: list[dict[str, str]],
 ) -> tuple[str, dict[str, Any] | None, bool]:
     """Build context-tagged text and choose a vision model when needed."""
     has_images = any(is_vision_file(content) for content in file_contents)
@@ -807,12 +897,13 @@ def _prepare_enriched_llm_input(
 
     llm_input = message if message is not None else request.message
     user_turn_metadata: dict[str, Any] | None = None
-    if kb_results or file_contents or all_entities:
+    if kb_results or file_contents or all_entities or unavailable:
         packed = build_llm_input_with_context_tags(
             message=llm_input,
             kb_results=kb_results,
             file_contents=file_contents,
             entities=all_entities,
+            unavailable=unavailable,
         )
         llm_input = packed.llm_input
         user_turn_metadata = packed.enrichment_data
@@ -880,13 +971,13 @@ def _resolve_automated_turn(request: BaseAgentRequest, origin_type: str | None) 
     return origin_type in _MEMORY_SUPPRESSED_BY_DEFAULT_ORIGIN_TYPES
 
 
-def _conversation_has_active_goal_projection(conversation: ConversationData) -> bool:
+def _conversation_has_agent_active_goal(conversation: ConversationData) -> bool:
     metadata = getattr(conversation, "metadata", None)
     if not isinstance(metadata, dict):
         return False
     goal_id = metadata.get(GOAL_METADATA_ACTIVE_ID_KEY)
     status = metadata.get(GOAL_METADATA_ACTIVE_STATUS_KEY)
-    return bool(goal_id) and isinstance(goal_id, str) and bool(status) and isinstance(status, str)
+    return isinstance(goal_id, str) and bool(goal_id) and isinstance(status, str) and status in GOAL_ACTIVE_STATUSES
 
 
 async def _add_active_goal_runtime_prompt_block(
@@ -973,7 +1064,7 @@ async def _prepare_active_goal_review_target(
     surface: str,
 ) -> _PreparedActiveGoal:
     """Prepare the goal snapshot that controls tool visibility and post-run review."""
-    if not _conversation_has_active_goal_projection(conversation):
+    if not _conversation_has_agent_active_goal(conversation):
         return _PreparedActiveGoal(snapshot=None, duration_ms=None)
     started_at = time.perf_counter()
     snapshot = await GoalService.get_active_goal(conversation_id)
@@ -1225,6 +1316,7 @@ async def _prepare_agent_chat_run(
     context_refs_failure_label: str = "Context reference resolution",
     log_label: str = "agent",
     preflight_started_at: float | None = None,
+    preflight_timings_ms: Mapping[str, float] | None = None,
     eval_fixture_set: str | None = None,
 ) -> ChatRunPreparation:
     """Gather turn context, build agent input, and persist the user message."""
@@ -1264,6 +1356,12 @@ async def _prepare_agent_chat_run(
         # Endpoint receipt -> preparation start: dedup lock, auth, conversation
         # resolution, replay check, and turn-serialization guard.
         record_preparation_timing("endpoint_preflight", preflight_started_at)
+    # The endpoint measured each serial step inside that total. Carrying them
+    # here rather than emitting a parallel metric family means they ride the
+    # existing latency-stage pipeline and show up beside the total they sum to.
+    # Steps that did not run for this request are absent, not zero.
+    for step_name, duration_ms in (preflight_timings_ms or {}).items():
+        preparation_timings_ms[f"preflight.{step_name}"] = duration_ms
 
     async def timed_preparation_step(name: str, awaitable):
         step_start = time.perf_counter()
@@ -1402,13 +1500,14 @@ async def _prepare_agent_chat_run(
     context_refs_task = create_preparation_task(
         "context_refs",
         _with_timeout(
-            _resolve_context_refs_best_effort(
+            _resolve_context_refs(
                 request.context_refs,
                 failure_label=context_refs_failure_label,
             ),
             _GATHER_TIMEOUT_CONTEXT_REFS,
             ContextResolutionOutcome(
                 [],
+                _all_context_refs_unavailable(request.context_refs, "timeout"),
                 [
                     _context_loading_timeout_warning(
                         "context_refs",
@@ -1459,7 +1558,7 @@ async def _prepare_agent_chat_run(
     )
     user_profile_task = create_preparation_task(
         "user_profile",
-        _with_timeout(_fetch_user_profile(), _GATHER_TIMEOUT_USER_PROFILE, {}, timeout_label("user_profile")),
+        _with_timeout(_fetch_user_profile(), _GATHER_TIMEOUT_USER_PROFILE, None, timeout_label("user_profile")),
     )
     pre_llm_tasks = [
         history_task,
@@ -1520,6 +1619,10 @@ async def _prepare_agent_chat_run(
     ) = gathered[: len(fixed_tasks)]
     archival_recall_matches = archival_recall_task.result() if archival_recall_task is not None else None
     conversation_recall_body = conversation_recall_task.result() if conversation_recall_task is not None else None
+    fire_and_forget(
+        _warm_sub_agent_prompt_blocks(agent, all_db_prompt_blocks, eval_fixture_set=eval_fixture_set),  # type: ignore[arg-type]
+        description="sub_agent_prompt_block_warm",
+    )
 
     (
         conversation_history,
@@ -1573,6 +1676,7 @@ async def _prepare_agent_chat_run(
         kb_results=kb_results,
         file_contents=file_contents,
         all_entities=all_entities,
+        unavailable=context_resolution.unavailable,
     )
 
     turn_prompt_reminders: list[str] = []

@@ -82,18 +82,19 @@ def test_approval_request_defaults_match_runtime_contract():
 async def test_question_manager_blocks_non_owner_response():
     manager = QuestionManager()
     request = _build_question_request(user_id="owner_user")
-    future = asyncio.get_running_loop().create_future()
-    manager.pending_requests[request.id] = request
-    manager.response_futures[request.id] = future
+    future = manager.register_request(request, timeout_seconds=30)
 
-    with pytest.raises(QuestionPermissionError):
-        await manager.respond_to_question(
-            request_id=request.id,
-            responder="other_user",
-            answers={"q1": "a"},
-        )
+    try:
+        with pytest.raises(QuestionPermissionError):
+            await manager.respond_to_question(
+                request_id=request.id,
+                responder="other_user",
+                answers={"q1": "a"},
+            )
 
-    assert not future.done()
+        assert not future.done()
+    finally:
+        await manager.cancel_request(request.id)
 
 
 @pytest.mark.asyncio
@@ -124,9 +125,7 @@ async def test_approval_manager_allows_owner_response():
 async def test_question_manager_allows_owner_response():
     manager = QuestionManager()
     request = _build_question_request(user_id="owner_user")
-    future = asyncio.get_running_loop().create_future()
-    manager.pending_requests[request.id] = request
-    manager.response_futures[request.id] = future
+    future = manager.register_request(request, timeout_seconds=30)
 
     success = await manager.respond_to_question(
         request_id=request.id,

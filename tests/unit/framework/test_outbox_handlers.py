@@ -11,6 +11,7 @@ which silently returned False in production.
 
 from __future__ import annotations
 
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -36,8 +37,6 @@ from framework.services.outbox_handlers import (
     _goal_progress_after_artifact_action,
     _outbox_aware_datetime,
     _outbox_naive_datetime,
-    _outbox_usage_cost,
-    _outbox_usage_int,
     _record_agent_text_segment,
     _record_llm_usage,
     _trigger_background_follow_up,
@@ -232,21 +231,6 @@ async def test_background_follow_up_handler_rejects_non_bool_success() -> None:
                 "trigger_display": "Background tool completed",
             }
         )
-
-
-def test_llm_usage_numeric_helpers_reject_bool_and_negative_values() -> None:
-    assert _outbox_usage_int(None, "input_tokens") == 0
-    assert _outbox_usage_cost(None, "total_cost_usd") == 0.0
-    assert _outbox_usage_int(3, "input_tokens") == 3
-    assert _outbox_usage_cost(0.25, "total_cost_usd") == 0.25
-
-    for value in (True, 1.2, -1):
-        with pytest.raises(ValueError):
-            _outbox_usage_int(value, "input_tokens")
-
-    for value in (False, "0.25", -0.01):
-        with pytest.raises(ValueError):
-            _outbox_usage_cost(value, "total_cost_usd")
 
 
 @pytest.mark.asyncio
@@ -675,7 +659,7 @@ async def test_record_llm_usage_binds_aware_created_at() -> None:
         {
             "usage_event_key": "evt-1",
             "tenant_name": "tenant",
-            "principal_type": "user",
+            "principal_type": "human",
             "provider": "anthropic",
             "model_name": "claude",
             "pricing_version": "v1",
@@ -689,3 +673,52 @@ async def test_record_llm_usage_binds_aware_created_at() -> None:
     assert bound.tzinfo is not None
     assert bound.utcoffset() == timedelta(0)
     assert bound == datetime(2026, 7, 7, 13, 0, 0, tzinfo=timezone.utc)
+
+
+@pytest.mark.asyncio
+async def test_complete_execution_part_handler_forwards_the_executor_stamped_completion(monkeypatch) -> None:
+    """A tool's ``completed_at`` is when the tool finished, not when this worker applied the row.
+
+    The write is outboxed, so the gap between the two is queue lag. Letting
+    ``complete_execution_part`` stamp its own ``utc_now_naive()`` folded that lag
+    into the row's ``duration_ms``, making the one number a reader would trust
+    for "how long did this tool take" wrong by however backed up the outbox was.
+    """
+    captured: dict[str, object] = {}
+
+    async def _complete(**kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(
+        "framework.services.outbox_handlers.ExecutionService.complete_execution_part",
+        _complete,
+    )
+
+    await _complete_execution_part(
+        {
+            "part_id": "call_1",
+            "output_data": {"ok": True},
+            "status": "completed",
+            "completed_at": "2026-08-08T12:00:00+00:00",
+        }
+    )
+
+    assert captured["completed_at"] == datetime(2026, 8, 8, 12, 0, 0)
+
+
+@pytest.mark.asyncio
+async def test_complete_execution_part_handler_tolerates_a_payload_without_a_completion_time(monkeypatch) -> None:
+    """Rows already sitting in the outbox from before this field existed still apply."""
+    captured: dict[str, object] = {}
+
+    async def _complete(**kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(
+        "framework.services.outbox_handlers.ExecutionService.complete_execution_part",
+        _complete,
+    )
+
+    await _complete_execution_part({"part_id": "call_1", "status": "completed"})
+
+    assert captured["completed_at"] is None

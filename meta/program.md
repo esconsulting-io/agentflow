@@ -90,14 +90,14 @@ canonical name):
 **Dynamic blocks** (`prompts/dynamic/<name>/PROMPT.py` with `@prompt_block` on an
 async render function; the folder name is the canonical block name):
 - `crm_context/`, `crm_field_mappings/` -- CRM user/org context via GraphQL
-- `company_context/` -- Tenant company name + overview from the brand profile (assigned per agent; MainAgent + user-created by default)
+- `company_context/` -- Tenant company name, website, and overview from brand settings (assigned per agent; MainAgent + user-created by default)
 - `available_knowledge_bases/` -- XML catalog of KBs the agent can search
 - `available_artifacts/` -- XML catalog of artifact types the agent can emit
 - `available_skills/` -- XML catalog of skills the agent can load on demand
 - `available_wiki/` -- Compact map of the user's synthesized memory pages
 - `background_delegation/` -- Background sub-agent delegation guidance for the orchestrator
 - `tasks_overview/` -- Outstanding/overdue task counts
-- `user_memory/`, `about_user/` -- Stored profile + user identity context
+- `user_memory/` -- Stored profile context; About You identity fields hydrate the direct-only `<current_user>` block
 
 ### 2.3 Skills
 
@@ -209,13 +209,13 @@ parameter schemas, return types. These are core implementation, not configuratio
 
 | Agent | File | Tools |
 |-------|------|-------|
-| MainAgent | `tools/basic/*.py`, `tools/internal/*.py`, `tools/research/account_research/*.py` | calculator, file ops, planning, reflection, retrieval, account_summary, company_news, send_email, send_slack_message, create_meeting, create_task, create_linear_issue |
+| MainAgent | `tools/basic/*.py`, `tools/internal/*.py`, `tools/research/account_research/*.py` | calculator, file ops, planning, reflection, retrieval, account_summary, company_news, send_email, create_meeting, create_task, create_linear_issue |
 | EmailsAgent | `tools/emails/emails_tools.py` | emails, get_email, email_threads, manage_email, get_thread_participants |
 | MeetingsAgent | `tools/meetings/meetings_tools.py` | search_meetings, check_availability, update_meeting, delete_meeting, get_transcript, get_transcript_summary |
 | RecordsAgent | `tools/records/records_tools.py` | search_records, list_records, get_record, get_record_fields, update_record_field, create_record, update_record, delete_record |
 | TasksAgent | `tools/tasks/tasks_tools.py` | get_task, update_task, delete_task, toggle_task, list_tasks |
 | ResearchAgent | `tools/research/search_web.py`, `tools/research/deep_research.py` | search_web, deep_research |
-| SlackAgent | `tools/slack/slack_tools.py` | list_slack_channels, find_slack_users, get_slack_channel_history, get_slack_thread_replies, search_slack_messages (the `send_slack_*` write tools in this file are scoped to MainAgent) |
+| SlackAgent | Native Slack runtime in `framework/slack/` and `app/slack_runtime.py`; customer tools are extension-owned | tenant Slack HTTP/events/socket execution; installed extensions may contribute Slack search and action tools |
 | SnowflakeAgent | `tools/snowflake/snowflake_tools.py` | list_schemas, search_tables, describe_table, validate_sql, execute_sql |
 | Multi-agent | `tools/records/entity_information_tools.py` | get_contact_information, get_account_information, get_opportunity_information (shared: Records, Emails, Meetings) |
 

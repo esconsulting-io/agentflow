@@ -162,6 +162,23 @@ result = {"ok": True}
         )
 
 
+@pytest.mark.parametrize(
+    "code",
+    [
+        'import os\nresult = {"cwd": os.getcwd()}',
+        'import numpy as np\nimport os\nresult = {"cwd": os.getcwd()}',
+        'import importlib\nos = importlib.import_module("os")',
+        'exec("result = 1")',
+        'open("/tmp/python_analysis_escape", "w")',
+    ],
+)
+def test_python_analysis_rejects_filesystem_and_dynamic_execution_escape_patterns(code: str, monkeypatch):
+    monkeypatch.setattr(python_analysis_module, "SecureExecutor", _FakeSecureExecutor)
+
+    with pytest.raises(ToolError, match="not allowed|unsafe"):
+        python_analysis_module.python_analysis(code=code)
+
+
 def test_python_analysis_redacts_and_bounds_executor_output(monkeypatch):
     class _SecretOutputExecutor:
         def __init__(self, timeout, mode):

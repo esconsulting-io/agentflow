@@ -15,9 +15,11 @@ from framework.services.settings_service import SETTINGS_SECTION_MODELS, Setting
 from framework.services.tenant_llm_service import TenantModelPolicy
 
 _MODEL_ACCESS_KEYS = ("modelAccess", "model_access", "llm", "models")
+_EFFECTIVE_RESOURCE_BINDINGS_KEY = "effectiveResourceBindings"
 _RESOURCE_BINDINGS_KEY = "resourceBindings"
 _RESOURCE_BINDINGS_SNAKE_KEY = "resource_bindings"
 _EFFECTIVE_CONFIG_DETAIL_KEY = "effectiveConfigDetail"
+_GOVERNED_RESOURCE_TYPES_KEY = "governedResourceTypes"
 _RESOURCES_KEY = "resources"
 _SETTINGS_KEY = "settings"
 _NOOP_RUNTIME_PROVIDERS = frozenset(("", "default", "noop", "none"))
@@ -170,7 +172,8 @@ def runtime_effective_resources(principal: Any) -> ScopedRuntimeResources:
 
     effective_config = getattr(principal, "runtime_effective_config", None)
     config_resources = _resources_document(effective_config if isinstance(effective_config, dict) else {})
-    binding_resources = _resources_from_bindings(_effective_resource_bindings(principal))
+    effective_bindings, governed_resource_types = _effective_resource_binding_projection(principal)
+    binding_resources = _resources_from_bindings(effective_bindings, governed_resource_types)
 
     return ScopedRuntimeResources(
         knowledge_bases=binding_resources.knowledge_bases
@@ -226,20 +229,68 @@ def _resources_document(effective_config: dict[str, Any]) -> ScopedRuntimeResour
     )
 
 
-def _effective_resource_bindings(principal: Any) -> list[dict[str, Any]]:
+def _effective_resource_binding_projection(
+    principal: Any,
+) -> tuple[list[dict[str, Any]] | None, set[str] | None]:
     runtime_context = getattr(principal, "runtime_context", None)
     if not isinstance(runtime_context, dict):
-        return []
+        return None, None
     detail = runtime_context.get(_EFFECTIVE_CONFIG_DETAIL_KEY)
     if not isinstance(detail, dict):
-        return []
-    bindings = detail.get(_RESOURCE_BINDINGS_KEY) or detail.get(_RESOURCE_BINDINGS_SNAKE_KEY)
-    if not isinstance(bindings, list):
-        return []
-    return [binding for binding in bindings if isinstance(binding, dict)]
+        return None, None
+
+    if _EFFECTIVE_RESOURCE_BINDINGS_KEY in detail:
+        bindings = detail[_EFFECTIVE_RESOURCE_BINDINGS_KEY]
+        if bindings is None:
+            return None, None
+        governed_resource_types = detail.get(_GOVERNED_RESOURCE_TYPES_KEY)
+        if not isinstance(bindings, list) or not isinstance(governed_resource_types, list):
+            return [], set(_RESOURCE_FIELD_BY_TYPE)
+        return (
+            [binding for binding in bindings if isinstance(binding, dict)],
+            {_normalize_resource_type(resource_type) for resource_type in governed_resource_types},
+        )
+
+    return _legacy_effective_resource_binding_projection(detail)
 
 
-def _resources_from_bindings(bindings: list[dict[str, Any]]) -> ScopedRuntimeResources:
+def _legacy_effective_resource_binding_projection(
+    detail: dict[str, Any],
+) -> tuple[list[dict[str, Any]] | None, set[str] | None]:
+    """Safely reduce bindings from runtime tokens issued before the effective projection existed."""
+    bindings = detail.get(_RESOURCE_BINDINGS_KEY)
+    if bindings is None:
+        bindings = detail.get(_RESOURCE_BINDINGS_SNAKE_KEY)
+    if not isinstance(bindings, list) or not bindings:
+        return None, None
+
+    governed_resource_types: set[str] = set()
+    effective: dict[tuple[str, str], dict[str, Any]] = {}
+    for binding in bindings:
+        if not isinstance(binding, dict):
+            continue
+        resource_type = _normalize_resource_type(binding.get("resource_type") or binding.get("resourceType"))
+        resource_id = binding.get("resource_id") or binding.get("resourceId")
+        if not resource_type or not isinstance(resource_id, str) or not resource_id:
+            continue
+        governed_resource_types.add(resource_type)
+        key = (resource_type, resource_id)
+        action = binding.get("binding_action") or binding.get("bindingAction")
+        if action == "remove":
+            effective.pop(key, None)
+        elif action in {"add", "override"}:
+            effective[key] = binding
+
+    return list(effective.values()), governed_resource_types
+
+
+def _resources_from_bindings(
+    bindings: list[dict[str, Any]] | None,
+    governed_resource_types: set[str] | None,
+) -> ScopedRuntimeResources:
+    if bindings is None or governed_resource_types is None:
+        return ScopedRuntimeResources()
+
     grouped: dict[str, list[str]] = {"knowledge_bases": [], "skills": [], "artifacts": []}
     for binding in bindings:
         resource_type = _normalize_resource_type(binding.get("resource_type") or binding.get("resourceType"))
@@ -249,10 +300,15 @@ def _resources_from_bindings(bindings: list[dict[str, Any]]) -> ScopedRuntimeRes
         resource_id = binding.get("resource_id") or binding.get("resourceId")
         if isinstance(resource_id, str) and resource_id and resource_id not in grouped[field]:
             grouped[field].append(resource_id)
+    governed_fields = {
+        field
+        for resource_type in governed_resource_types
+        if (field := _RESOURCE_FIELD_BY_TYPE.get(_normalize_resource_type(resource_type))) is not None
+    }
     return ScopedRuntimeResources(
-        knowledge_bases=grouped["knowledge_bases"] or None,
-        skills=grouped["skills"] or None,
-        artifacts=grouped["artifacts"] or None,
+        knowledge_bases=grouped["knowledge_bases"] if "knowledge_bases" in governed_fields else None,
+        skills=grouped["skills"] if "skills" in governed_fields else None,
+        artifacts=grouped["artifacts"] if "artifacts" in governed_fields else None,
     )
 
 

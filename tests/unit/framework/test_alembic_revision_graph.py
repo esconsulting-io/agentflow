@@ -6,6 +6,9 @@ _DATABASE_TELEMETRY_REVISION = "0148_database_query_telemetry"
 _ARTIFACT_REVIEW_MERGE_REVISION = "0149_merge_artifact_review_heads"
 _PROMPT_CHIP_ICON_REVISION = "0147_prompt_chip_icons"
 _PROMPT_CHIP_ICON_MERGE_REVISION = "0150_merge_prompt_chip_icon_heads"
+_LEGACY_MONTHLY_SPEND_REVISION = "0182_llm_monthly_spend"
+_CURRENT_ABOUT_USER_REVISION = "0182_move_about_user_into_current_user"
+_MEMORY_METADATA_REVISION = "0183_remove_legacy_user_memory_snapshot_metadata"
 
 
 def _script_directory() -> ScriptDirectory:
@@ -86,3 +89,20 @@ def test_merge_revisions_do_not_reference_ancestor_and_descendant() -> None:
             assert parent not in other_parent_ancestors, (
                 f"{revision.revision} lists {parent} as a merge parent, but it is an ancestor of another parent"
             )
+
+
+def test_reused_0182_revision_remains_an_upgrade_path_for_legacy_databases() -> None:
+    script = _script_directory()
+    memory_metadata_revision = script.get_revision(_MEMORY_METADATA_REVISION)
+
+    assert _down_revisions(memory_metadata_revision) == (
+        _CURRENT_ABOUT_USER_REVISION,
+        _LEGACY_MONTHLY_SPEND_REVISION,
+    )
+    assert [
+        step.revision.revision
+        for step in script._upgrade_revs(_MEMORY_METADATA_REVISION, _LEGACY_MONTHLY_SPEND_REVISION)
+    ] == [
+        _CURRENT_ABOUT_USER_REVISION,
+        _MEMORY_METADATA_REVISION,
+    ]

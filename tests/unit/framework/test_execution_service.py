@@ -157,6 +157,7 @@ async def test_log_execution_metrics_agent_warns_on_missing_primaries(mock_db, c
 
     handler = _ListHandler()
     target = logging.getLogger("agent_framework")
+    prior_level = target.level
     target.addHandler(handler)
     target.setLevel(logging.WARNING)
     try:
@@ -172,6 +173,7 @@ async def test_log_execution_metrics_agent_warns_on_missing_primaries(mock_db, c
         assert any("Missing primary custom metrics" in rec.getMessage() for rec in handler.records)
     finally:
         target.removeHandler(handler)
+        target.setLevel(prior_level)
 
 
 @pytest.mark.asyncio

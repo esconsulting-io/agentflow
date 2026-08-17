@@ -14,17 +14,38 @@ from framework.execution.scoped_runtime import (
 )
 from framework.services.tenant_llm_service import TenantModelPolicy
 
+_UNSET = object()
+
 
 def _principal(
     *,
     scope_path: list[dict] | None = None,
     effective_config: dict | None = None,
     resource_bindings: list[dict] | None = None,
+    effective_resource_bindings: list[dict] | None | object = _UNSET,
+    governed_resource_types: list[str] | None | object = _UNSET,
 ):
+    raw_bindings = list(resource_bindings or [])
     effective_config_detail = {
         "provider": "external",
-        "resourceBindings": list(resource_bindings or []),
+        "resourceBindings": raw_bindings,
     }
+    if effective_resource_bindings is _UNSET:
+        effective_resource_bindings = raw_bindings if raw_bindings else None
+    if governed_resource_types is _UNSET:
+        governed_resource_types = (
+            sorted(
+                {
+                    binding.get("resource_type") or binding.get("resourceType")
+                    for binding in raw_bindings
+                    if binding.get("resource_type") or binding.get("resourceType")
+                }
+            )
+            if raw_bindings
+            else None
+        )
+    effective_config_detail["effectiveResourceBindings"] = effective_resource_bindings
+    effective_config_detail["governedResourceTypes"] = governed_resource_types
     return SimpleNamespace(
         runtime_provider="external",
         runtime_scope_path=list(scope_path or []),
@@ -184,6 +205,65 @@ def test_runtime_scoped_resources_fall_back_to_effective_config_resources() -> N
     assert resources.knowledge_bases == []
     assert resources.skills == ["brand"]
     assert resources.artifacts is None
+
+
+def test_runtime_scoped_resources_preserve_empty_policy_by_type_and_leave_other_types_unaffected() -> None:
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "account", "scopeId": "account-1"}],
+        effective_config={
+            "resources": {
+                "knowledge_bases": ["kb-from-config"],
+                "skills": ["skill-from-config"],
+                "artifacts": ["artifact-from-config"],
+            }
+        },
+        resource_bindings=[
+            {"resource_type": "knowledge_base", "resource_id": "kb-inherited", "binding_action": "add"},
+            {"resource_type": "knowledge_base", "resource_id": "kb-inherited", "binding_action": "remove"},
+            {"resource_type": "skill", "resource_id": "skill-bound", "binding_action": "override"},
+        ],
+        effective_resource_bindings=[
+            {
+                "resource_type": "skill",
+                "resource_id": "skill-bound",
+                "source_type": "local",
+            }
+        ],
+        governed_resource_types=["knowledge_base", "skill"],
+    )
+
+    resources = runtime_effective_resources(principal)
+
+    assert resources.knowledge_bases == []
+    assert resources.skills == ["skill-bound"]
+    assert resources.artifacts == ["artifact-from-config"]
+
+
+def test_runtime_scoped_resources_fall_back_only_when_no_binding_policy_exists() -> None:
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "account", "scopeId": "account-1"}],
+        effective_config={"resources": {"knowledge_bases": ["kb-from-config"]}},
+        effective_resource_bindings=None,
+        governed_resource_types=None,
+    )
+
+    assert runtime_effective_resources(principal).knowledge_bases == ["kb-from-config"]
+
+
+def test_runtime_scoped_resources_safely_reduce_legacy_short_lived_token_bindings() -> None:
+    principal = _principal(
+        scope_path=[{"provider": "external", "scopeType": "account", "scopeId": "account-1"}],
+        effective_config={"resources": {"knowledge_bases": ["kb-from-config"]}},
+        resource_bindings=[
+            {"resource_type": "knowledge_base", "resource_id": "kb-inherited", "binding_action": "add"},
+            {"resource_type": "knowledge_base", "resource_id": "kb-inherited", "binding_action": "remove"},
+        ],
+    )
+    detail = principal.runtime_context["effectiveConfigDetail"]
+    detail.pop("effectiveResourceBindings")
+    detail.pop("governedResourceTypes")
+
+    assert runtime_effective_resources(principal).knowledge_bases == []
 
 
 def test_runtime_scoped_config_is_noop_for_default_provider() -> None:

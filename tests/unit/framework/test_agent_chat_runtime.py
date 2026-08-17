@@ -10,7 +10,10 @@ import pytest
 
 from framework.models.executable import Event, EventMetadata, EventType
 from framework.services import agent_chat_runtime
-from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, TERMINAL_OUTCOME_USER_STOPPED
+from framework.services.execution_contract import (
+    TERMINAL_OUTCOME_INCOMPLETE,
+    TERMINAL_OUTCOME_USER_STOPPED,
+)
 from framework.utils import request_dedup as request_dedup_module
 from framework.utils.request_dedup import RequestLockLease
 

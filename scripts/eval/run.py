@@ -38,6 +38,7 @@ import asyncio
 from dataclasses import dataclass, field
 import json
 import os
+from pathlib import Path
 import re
 import sys
 import time
@@ -52,6 +53,8 @@ from app.schemas.internal_evals import EvalGoalTurnResponse
 from framework.evals.dispatcher import get_fixture_initial_state_value
 from scripts.eval.models import EvalDataset, EvalRunResult
 from scripts.eval.utils import (
+    assess_cache_hydration,
+    extract_artifact_content_from_events,
     extract_artifact_marker_refs,
     list_remote_scenarios,
     load_eval_scenarios,
@@ -69,6 +72,8 @@ DEFAULT_AGENT_SCOPE = os.environ.get("EVAL_AGENT_SCOPE", "roots")
 DEFAULT_AUTH_MODE = os.environ.get("EVAL_AUTH_MODE", "auto")
 DEFAULT_CONCURRENCY = int(os.environ.get("EVAL_CONCURRENCY", "1"))
 DEFAULT_TURN_TIMEOUT_S = float(os.environ.get("EVAL_TURN_TIMEOUT_S", "600"))
+DEFAULT_SERVER_WAIT_S = float(os.environ.get("EVAL_SERVER_WAIT_SECONDS", "120"))
+SERVER_CHECK_INTERVAL_S = 2.0
 DEFAULT_CLIENT_TIMEZONE = os.environ.get("EVAL_CLIENT_TIMEZONE", "UTC")
 SNC_TENANT_HEADER = "snc-tenant"
 SNC_USERID_HEADER = "snc-userid"
@@ -578,9 +583,38 @@ async def _check_server(client: httpx.AsyncClient, base_url: str) -> bool:
     except httpx.ConnectError:
         print(f"  {_FAIL} Agentflow server: connection refused at {base_url}")
         return False
+    except httpx.TimeoutException:
+        print(f"  {_FAIL} Agentflow server: health check timed out at {base_url}")
+        return False
+    except httpx.HTTPError as exc:
+        print(f"  {_FAIL} Agentflow server: {exc}")
+        return False
     except (OSError, ValueError) as exc:
         print(f"  {_FAIL} Agentflow server: {exc}")
         return False
+
+
+async def _wait_for_server(
+    client: httpx.AsyncClient,
+    base_url: str,
+    *,
+    timeout_s: float,
+    print_lock: asyncio.Lock | None = None,
+) -> bool:
+    """Poll /health until the server recovers or timeout_s elapses."""
+    deadline = time.monotonic() + max(timeout_s, 0.0)
+    while time.monotonic() < deadline:
+        if await _check_server(client, base_url):
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        sleep_for = min(SERVER_CHECK_INTERVAL_S, remaining)
+        if print_lock is not None:
+            async with print_lock:
+                print(f"  {_WARN} Waiting for AgentFlow at {base_url} ({remaining:.0f}s left)...")
+        await asyncio.sleep(sleep_for)
+    return False
 
 
 async def _check_graphql(auth: EvalRequestAuth) -> bool:
@@ -743,6 +777,11 @@ async def run_preflight(client: httpx.AsyncClient, base_url: str, auth: EvalRequ
     return all_hard
 
 
+def _tsv_cell(value: str) -> str:
+    """Make a string safe to embed in a single TSV field."""
+    return value.replace("\t", " ").replace("\n", " ").replace("\r", " ")
+
+
 def _write_tsv_header(path: str) -> None:
     with open(path, "w", encoding="utf-8") as f:
         f.write(
@@ -751,20 +790,66 @@ def _write_tsv_header(path: str) -> None:
         )
 
 
+def _eval_run_id_for_item(item: _ReplayWorkItem) -> str:
+    root_slug = _slugify(item.root_target.name)
+    return f"{item.dataset.id}__root_{root_slug}"
+
+
+def _completed_turn_counts(results_path: str) -> dict[str, int]:
+    path = Path(results_path)
+    if not path.is_file():
+        return {}
+    counts: dict[str, int] = {}
+    with path.open("r", encoding="utf-8") as handle:
+        header = handle.readline()
+        if not header:
+            return {}
+        for line in handle:
+            eval_id = line.split("\t", 1)[0].strip()
+            if not eval_id:
+                continue
+            base_id = re.sub(r"_t\d+$", "", eval_id)
+            counts[base_id] = counts.get(base_id, 0) + 1
+    return counts
+
+
+def _work_item_is_complete(item: _ReplayWorkItem, completed_turns: dict[str, int]) -> bool:
+    eval_run_id = _eval_run_id_for_item(item)
+    return completed_turns.get(eval_run_id, 0) >= len(item.dataset.turns)
+
+
+def _prepare_output_files(
+    *,
+    results_path: str,
+    run_log_path: str,
+    trace_jsonl_path: str,
+    resume: bool,
+) -> None:
+    if resume and Path(results_path).is_file() and Path(results_path).stat().st_size > 0:
+        Path(run_log_path).touch(exist_ok=True)
+        Path(trace_jsonl_path).touch(exist_ok=True)
+        return
+    _write_tsv_header(results_path)
+    with open(run_log_path, "w", encoding="utf-8"):
+        pass
+    with open(trace_jsonl_path, "w", encoding="utf-8"):
+        pass
+
+
 def _append_tsv_row(path: str, result: EvalRunResult, description: str) -> None:
     with open(path, "a", encoding="utf-8") as f:
         f.write(
             f"{result.eval_id}_t{result.turn_index}\t"
             f"{result.run_index}\t"
             f"{result.agent_id}\t"
-            f"{(result.agent_name or '').replace(chr(9), ' ')}\t"
+            f"{_tsv_cell(result.agent_name or '')}\t"
             f"0.000\t"
             f"{result.latency_ms:.0f}\t"
             f"{result.cost_usd:.6f}\t"
             f"{result.status}\t"
-            f"{description}\t"
-            f"{(result.root_agent_name or '').replace(chr(9), ' ')}\t"
-            f"{(result.turn_target_agent_name or '').replace(chr(9), ' ')}\t"
+            f"{_tsv_cell(description)}\t"
+            f"{_tsv_cell(result.root_agent_name or '')}\t"
+            f"{_tsv_cell(result.turn_target_agent_name or '')}\t"
             f"{','.join(result.sub_agent_calls) or '-'}\t"
             f"{','.join(result.task_calls) or '-'}\n"
         )
@@ -837,6 +922,7 @@ def _trace_record(result: EvalRunResult) -> dict:
         "sub_agent_calls": result.sub_agent_calls,
         "task_calls": result.task_calls,
         "events": result.events,
+        "cache_hydration": assess_cache_hydration(result.events),
     }
     if result.conversation_run_id:
         record["conversation_run_id"] = result.conversation_run_id
@@ -873,6 +959,17 @@ def _enforce_conversation_continuity(result: EvalRunResult, *, has_followup_turn
     return False
 
 
+def _artifact_content_is_usable(artifact_type: str, content: dict) -> bool:
+    """Return True when fetched artifact content has enough fields to summarize."""
+    if artifact_type == "draft_email":
+        return bool(content.get("body") or content.get("to") or content.get("subject"))
+    if artifact_type == "draft_task":
+        return bool(content.get("title") or content.get("description"))
+    if artifact_type == "draft_meeting_invite":
+        return bool(content.get("title") or content.get("start_time"))
+    return any(value not in (None, "", {}, []) for value in content.values())
+
+
 def _summarize_artifact_content(artifact_type: str, content: dict) -> str:
     """Build a human-readable summary from artifact content for eval scoring."""
     if artifact_type == "draft_email":
@@ -882,10 +979,7 @@ def _summarize_artifact_content(artifact_type: str, content: dict) -> str:
         if content.get("subject"):
             parts.append(f"Subject: {content['subject']}")
         if content.get("body"):
-            body = content["body"]
-            if len(body) > 500:
-                body = body[:500] + "..."
-            parts.append(f"Body: {body}")
+            parts.append(f"Body: {content['body']}")
         return "[Email Draft]\n" + "\n".join(parts) if parts else "[Email Draft] (empty)"
 
     if artifact_type == "draft_task":
@@ -921,6 +1015,8 @@ async def _fetch_artifact_summaries(
     base_url: str,
     text: str,
     headers: dict[str, str],
+    *,
+    events: list[dict] | None = None,
 ) -> str:
     """Extract artifact IDs from response text, fetch their content, and return a readable summary."""
     artifact_refs = extract_artifact_marker_refs(text)
@@ -929,14 +1025,30 @@ async def _fetch_artifact_summaries(
 
     summaries: list[str] = []
     for artifact_type, artifact_id in artifact_refs:
+        content: dict | None = None
+        fetch_failed = False
         try:
             resp = await client.get(f"{base_url}/api/v1/artifacts/{artifact_id}", headers=headers, timeout=10.0)
             if resp.status_code == 200:
-                data = resp.json()
-                content = data.get("content", {})
-                summaries.append(_summarize_artifact_content(artifact_type, content))
+                fetched = resp.json().get("content", {})
+                if isinstance(fetched, dict) and _artifact_content_is_usable(artifact_type, fetched):
+                    content = fetched
+            else:
+                fetch_failed = True
         except (httpx.HTTPError, KeyError, ValueError):
+            fetch_failed = True
+
+        if content is None and events:
+            streamed = extract_artifact_content_from_events(events, artifact_id)
+            if isinstance(streamed, dict) and _artifact_content_is_usable(artifact_type, streamed):
+                content = streamed
+
+        if content is not None:
+            summaries.append(_summarize_artifact_content(artifact_type, content))
+        elif fetch_failed:
             summaries.append(f"[{artifact_type}] (fetch failed)")
+        else:
+            summaries.append(_summarize_artifact_content(artifact_type, {}))
 
     prose = strip_artifact_markers(text)
     parts = [prose] if prose else []
@@ -971,6 +1083,9 @@ async def _replay_turn(
         "message_id": message_id,
         "stream": True,
         "verbose": True,
+        # Eval runs are trace investigations, so persist the exact AgentFlow
+        # request payload even when the provider returns an error or empty turn.
+        "debug": True,
     }
     normalized_timezone = client_timezone.strip() if isinstance(client_timezone, str) else ""
     if normalized_timezone:
@@ -996,6 +1111,7 @@ async def _replay_turn(
     total_cost = 0.0
     model_used = model or ""
     error_msg: str | None = None
+    blocked = False
     events: list[dict] = []
     returned_conversation_id = conversation_id
 
@@ -1058,7 +1174,9 @@ async def _replay_turn(
                             content = content or {}
                             if isinstance(content, dict):
                                 result = content.get("result", "")
-                                if isinstance(result, str) and result:
+                                if isinstance(result, dict) and result.get("terminal_outcome") == "blocked":
+                                    blocked = True
+                                elif isinstance(result, str) and result:
                                     response_text = result
                                 tokens_in = content.get("input_tokens", 0) or 0
                                 tokens_out = content.get("output_tokens", 0) or 0
@@ -1089,7 +1207,13 @@ async def _replay_turn(
         import contextlib
 
         with contextlib.suppress(Exception):
-            response_text = await _fetch_artifact_summaries(client, base_url, response_text, headers)
+            response_text = await _fetch_artifact_summaries(
+                client,
+                base_url,
+                response_text,
+                headers,
+                events=events,
+            )
 
     elapsed_ms = (time.perf_counter() - start) * 1000
 
@@ -1114,8 +1238,8 @@ async def _replay_turn(
         tokens_out=tokens_out,
         model=model_used,
         tag=tag,
-        status="crash" if (error_msg and not response_text) else tag,
-        error=error_msg,
+        status="blocked" if blocked else "crash" if (error_msg and not response_text) else tag,
+        error="blocked" if blocked else error_msg,
         conversation_id=returned_conversation_id,
         message_id=message_id,
         events=events,
@@ -1573,10 +1697,26 @@ async def _replay_work_item(
             return _ReplayWorkResult(skipped=True)
 
         if not await _check_server(client, args.base_url):
-            abort_event.set()
             async with print_lock:
-                print(f"\n  {_FAIL} Server unreachable — aborting remaining scenarios.")
-            return _ReplayWorkResult(skipped=True)
+                print(
+                    f"\n  {_WARN} Server unreachable — waiting up to "
+                    f"{args.server_wait_seconds:.0f}s for AgentFlow to recover..."
+                )
+            if not await _wait_for_server(
+                client,
+                args.base_url,
+                timeout_s=args.server_wait_seconds,
+                print_lock=print_lock,
+            ):
+                abort_event.set()
+                async with print_lock:
+                    print(
+                        f"\n  {_FAIL} Server still unreachable after "
+                        f"{args.server_wait_seconds:.0f}s — aborting remaining scenarios."
+                    )
+                return _ReplayWorkResult(skipped=True)
+            async with print_lock:
+                print(f"  {_PASS} Server recovered — resuming replay.")
 
         async with abort_state.lock:
             abort_state.consecutive_instant_failures = 0
@@ -1649,7 +1789,7 @@ async def _replay_work_item(
                 has_followup_turn=turn_index + 1 < len(dataset.turns),
             )
 
-            description = f"{turn.user_message[:60].replace(chr(9), ' ')} - {args.tag}"
+            description = f"{_tsv_cell(turn.user_message[:60])} - {args.tag}"
             async with write_lock:
                 _append_tsv_row(args.output, result, description)
                 _append_run_log(run_log_path, result)
@@ -1816,6 +1956,20 @@ def _build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_TURN_TIMEOUT_S,
         help=(f"Per-turn SSE timeout in seconds (default: EVAL_TURN_TIMEOUT_S env or {DEFAULT_TURN_TIMEOUT_S:g})"),
     )
+    parser.add_argument(
+        "--server-wait-seconds",
+        type=float,
+        default=DEFAULT_SERVER_WAIT_S,
+        help=(
+            "When AgentFlow restarts mid-replay, wait this long for /health to recover "
+            f"(default: EVAL_SERVER_WAIT_SECONDS env or {DEFAULT_SERVER_WAIT_S:g})"
+        ),
+    )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Skip scenarios already present in --output and append new rows (for retry after partial runs)",
+    )
     return parser
 
 
@@ -1873,11 +2027,12 @@ async def main():
 
     run_log_path = _run_log_path_for_results(args.output)
     trace_jsonl_path = _trace_path_for_results(args.output)
-    _write_tsv_header(args.output)
-    with open(run_log_path, "w", encoding="utf-8"):
-        pass
-    with open(trace_jsonl_path, "w", encoding="utf-8"):
-        pass
+    _prepare_output_files(
+        results_path=args.output,
+        run_log_path=run_log_path,
+        trace_jsonl_path=trace_jsonl_path,
+        resume=args.resume,
+    )
 
     async with httpx.AsyncClient() as client:
         try:
@@ -1945,13 +2100,26 @@ async def main():
                         )
                     )
 
+        completed_turns = _completed_turn_counts(args.output) if args.resume else {}
+        if completed_turns:
+            before = len(work_items)
+            work_items = [item for item in work_items if not _work_item_is_complete(item, completed_turns)]
+            skipped = before - len(work_items)
+            if skipped:
+                print(f"Resume: skipping {skipped} scenario(s) already in {args.output}")
+
+        if not work_items:
+            print(f"\nDone: 0 turns (all scenarios already present in {args.output})")
+            print(f"Results: {args.output}")
+            return
+
         semaphore = asyncio.Semaphore(args.concurrency)
         write_lock = asyncio.Lock()
         print_lock = asyncio.Lock()
         abort_event = asyncio.Event()
         abort_state = _RunAbortState()
 
-        work_results = await asyncio.gather(
+        raw_results = await asyncio.gather(
             *[
                 _replay_work_item(
                     client=client,
@@ -1969,8 +2137,17 @@ async def main():
                     abort_state=abort_state,
                 )
                 for item in work_items
-            ]
+            ],
+            return_exceptions=True,
         )
+
+        work_results: list[_ReplayWorkResult] = []
+        for item, result in zip(work_items, raw_results, strict=True):
+            if isinstance(result, BaseException):
+                print(f"  {_FAIL} Replay failed for {item.dataset.id}: {result}")
+                work_results.append(_ReplayWorkResult(total_errors=1))
+                continue
+            work_results.append(result)
 
         total_turns = sum(result.total_turns for result in work_results)
         total_errors = sum(result.total_errors for result in work_results)

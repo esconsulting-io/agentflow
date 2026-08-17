@@ -60,12 +60,7 @@ from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.slow,
     pytest.mark.asyncio,
-    pytest.mark.skipif(
-        not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-        reason="DATABASE_URL or TENANT required for live workflow-chat contract tests",
-    ),
 ]
 
 _TEST_RUN_ID = uuid.uuid4().hex[:8]
@@ -78,7 +73,7 @@ _STREAM_POLL_INTERVAL_SEC = 0.2
 
 
 @pytest.fixture(autouse=True)
-async def _fresh_db_instance():
+async def _fresh_db_instance(requires_database):
     await close_database()
     yield
 
@@ -109,6 +104,7 @@ async def _seeded_agent(_fresh_db_instance):
 async def _create_in_flight_workflow_conversation(
     *,
     visibility: str = "tenant",
+    agent_id: str = _AGENT_ID,
 ) -> dict[str, str]:
     """Persist exactly what a journey kickoff commits before its run starts:
 
@@ -127,7 +123,7 @@ async def _create_in_flight_workflow_conversation(
         origin_type="workflow_chat",
         origin_id=origin_id,
         title="New Conversation",
-        agent_id=_AGENT_ID,
+        agent_id=agent_id,
         metadata={"auto_created": True},
         origin_metadata={"surface": "journey"},
         access_grants=access_grants,
@@ -141,7 +137,7 @@ async def _create_in_flight_workflow_conversation(
         message_id=message_id,
         root_call_id=root_call_id,
         user_id=_OWNER_USER_ID,
-        agent_id=_AGENT_ID,
+        agent_id=agent_id,
         stream=False,
         origin_type="workflow_chat",
     )
@@ -270,7 +266,13 @@ async def _wait_for_assistant_content(
     while True:
         event = await _next_event(queue)
         assert event["type"] in {"conversation_snapshot", "conversation_update"}
-        for message in _assistant_messages(event["content"]):
+        content_payload = event["content"]
+        messages = (
+            content_payload["messages"]
+            if event["type"] == "conversation_snapshot"
+            else content_payload["delta"]["messages"]
+        )
+        for message in messages:
             if content in (message.get("content") or ""):
                 return message
 
@@ -467,7 +469,12 @@ async def test_follow_up_turn_access_owner_editor_tenant_viewer():
     from framework.agents.database_registry import DatabaseBackedRegistry
 
     db = await get_database()
-    seeded = await _create_in_flight_workflow_conversation(visibility="tenant")
+    main_agent_row = await db.get_agent_by_name("MainAgent")
+    assert main_agent_row is not None
+    seeded = await _create_in_flight_workflow_conversation(
+        visibility="tenant",
+        agent_id=main_agent_row.id,
+    )
     conversation_id = seeded["conversation_id"]
 
     app = FastAPI()
@@ -475,7 +482,10 @@ async def test_follow_up_turn_access_owner_editor_tenant_viewer():
 
     # get_agent_by_id resolves through the registry the app lifespan installs;
     # this test app has no lifespan, so install one for its duration.
-    previous_registry = shared_endpoint._agent_registry
+    try:
+        previous_registry = shared_endpoint.get_agent_registry()
+    except RuntimeError:
+        previous_registry = None
     shared_endpoint.set_agent_registry(DatabaseBackedRegistry())
 
     async def _viewer_machine_principal() -> AuthenticatedPrincipal:
@@ -509,12 +519,8 @@ async def test_follow_up_turn_access_owner_editor_tenant_viewer():
             is True
         )
 
-        # The editor check in _resolve_or_create_conversation fires before the
-        # agent-scope check, so the system MainAgent (always present after
-        # tenant bootstrap) exercises the real denial without reaching agent
-        # scope or LLM work.
-        main_agent_row = await db.get_agent_by_name("MainAgent")
-        assert main_agent_row is not None
+        # The conversation belongs to MainAgent, so a 404 here is the viewer's
+        # editor-access denial rather than an unrelated agent mismatch.
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
             response = await client.post(
@@ -528,7 +534,7 @@ async def test_follow_up_turn_access_owner_editor_tenant_viewer():
                 },
             )
         assert response.status_code == 404
-        assert response.json()["detail"] == "Conversation not found"
+        assert response.json()["detail"] == f"Conversation {conversation_id} not found."
     finally:
         shared_endpoint.set_agent_registry(previous_registry)
         await db.delete_conversation(conversation_id)

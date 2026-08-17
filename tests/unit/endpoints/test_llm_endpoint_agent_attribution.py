@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import types
 from typing import Any
+from unittest.mock import Mock
 
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
@@ -30,11 +31,10 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 @pytest.fixture(autouse=True)
 def _isolate_endpoint_state(monkeypatch: pytest.MonkeyPatch):
-    async def _acquire_sse_slot(**_kwargs: object) -> bool:
-        return True
+    async def _acquire_sse_slot(**_kwargs: object):
+        return Mock()
 
     monkeypatch.setattr(llm_endpoint, "try_acquire_sse_slot", _acquire_sse_slot)
-    monkeypatch.setattr(llm_endpoint, "release_sse_slot", lambda: None)
     clear_context()
     yield
     clear_context()

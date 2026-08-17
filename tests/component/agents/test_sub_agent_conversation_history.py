@@ -404,11 +404,11 @@ async def test_rebuild_user_content_passthrough():
 async def test_rebuild_user_prefers_persisted_text_turn_input():
     """Replay should prefer the persisted model-visible text over raw user content."""
     enriched_input = (
-        "<system_context>\n"
+        "<turn_context>\n"
         '<resolved_mention system="salesforce" type="Account" id="001" name="Adams Group">\n'
         "Summary\n"
         "</resolved_mention>\n"
-        "</system_context>\n\n"
+        "</turn_context>\n\n"
         "What about Adams Group?"
     )
     parts = [
@@ -752,7 +752,7 @@ async def test_rebuild_history_replays_system_event_parts():
         _make_part("user", "Show me the report", 0),
         _make_part(
             "system_event",
-            "<system_context><artifact_action>Report viewed</artifact_action></system_context>",
+            "<system_events><artifact_action>Report viewed</artifact_action></system_events>",
             1,
         ),
         _make_part("agent_text", "Done.", 2, call_id="a1"),

@@ -55,7 +55,6 @@ async def resolve_dynamic_mention_entities(refs: list[dict[str, Any]]) -> list[d
                 return await hydrate_mention_context(
                     definition,
                     ref_id=ref_id,
-                    ref_name=_exact_ref_string(ref.get("label")),
                     ref=ref,
                 )
         except MentionProviderError as exc:

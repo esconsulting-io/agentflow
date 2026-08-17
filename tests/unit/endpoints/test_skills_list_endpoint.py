@@ -157,17 +157,14 @@ async def test_list_endpoint_populates_agents_per_skill(monkeypatch: pytest.Monk
     assert response[0]["agents"] == ["AccountAgent"]
     assert response[1]["agents"] == []
     assert response[2]["agents"] == ["MainAgent", "ResearchAgent"]
-    assert [item["default_for_new_agent"] for item in response] == [True, False, False]
+    assert [item["default_for_new_agent"] for item in response] == [False, False, False]
 
 
 @pytest.mark.asyncio
 async def test_list_endpoint_marks_the_exact_new_agent_skill_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     expected = (
-        "account-magazine",
         "artifact-authoring",
         "brand",
-        "customer-communications-playbook",
-        "email-drafting",
         "goal-management",
         "html-canvas",
         "html-template-registry",
@@ -175,7 +172,7 @@ async def test_list_endpoint_marks_the_exact_new_agent_skill_defaults(monkeypatc
         "podcast-production",
         "report-preparation",
         "skill-authoring",
-        "workflow-authoring",
+        "tool-authoring",
     )
     assert expected == DEFAULT_NEW_AGENT_SKILL_NAMES
     assert default_skill_ids_for_new_agents() == [skill_id_for(name) for name in expected]

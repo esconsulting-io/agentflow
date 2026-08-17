@@ -413,7 +413,7 @@ def test_streaming_text_signature_detects_same_length_content_replacements():
     )
 
 
-def test_conversation_summary_payload_exposes_active_goal_projection():
+def test_conversation_summary_payload_exposes_open_goal_summary():
     conversation = _make_conversation(
         metadata={
             GOAL_METADATA_ACTIVE_ID_KEY: "goal_1",
@@ -430,7 +430,7 @@ def test_conversation_summary_payload_exposes_active_goal_projection():
     assert payload["active_goal_version"] == 3
 
 
-def test_conversation_summary_payload_does_not_treat_paused_goal_as_active():
+def test_conversation_summary_payload_treats_paused_goal_as_open():
     conversation = _make_conversation(
         metadata={
             GOAL_METADATA_ACTIVE_ID_KEY: "goal_1",
@@ -441,10 +441,10 @@ def test_conversation_summary_payload_does_not_treat_paused_goal_as_active():
 
     payload = conversations._conversation_summary_payload(conversation)
 
-    assert payload["has_active_goal"] is False
-    assert payload["active_goal_id"] is None
-    assert payload["active_goal_status"] is None
-    assert payload["active_goal_version"] is None
+    assert payload["has_active_goal"] is True
+    assert payload["active_goal_id"] == "goal_1"
+    assert payload["active_goal_status"] == "paused"
+    assert payload["active_goal_version"] == 3
 
 
 def _make_run(
@@ -1900,12 +1900,13 @@ async def test_conversation_stream_waits_for_pending_guardrail_replacement():
 
 
 @pytest.mark.asyncio
-async def test_conversation_stream_events_waits_for_active_goal_projection_before_completing():
+@pytest.mark.parametrize("goal_status", ["in_progress", "paused"])
+async def test_conversation_stream_events_waits_for_open_goal_before_completing(goal_status: str):
     active_goal_conv = _make_conversation(
         conversation_id="conv_stream_goal_watch",
         metadata={
             GOAL_METADATA_ACTIVE_ID_KEY: "goal_1",
-            GOAL_METADATA_ACTIVE_STATUS_KEY: "in_progress",
+            GOAL_METADATA_ACTIVE_STATUS_KEY: goal_status,
             GOAL_METADATA_ACTIVE_VERSION_KEY: 1,
         },
         replay_version=1,
@@ -1989,12 +1990,12 @@ async def test_conversation_stream_events_waits_for_active_goal_projection_befor
 
 
 @pytest.mark.asyncio
-async def test_conversation_stream_events_does_not_wait_for_inactive_goal_projection():
+async def test_conversation_stream_events_does_not_wait_for_terminal_goal_summary():
     conv = _make_conversation(
         conversation_id="conv_stream_inactive_goal_watch",
         metadata={
             GOAL_METADATA_ACTIVE_ID_KEY: "goal_1",
-            GOAL_METADATA_ACTIVE_STATUS_KEY: "paused",
+            GOAL_METADATA_ACTIVE_STATUS_KEY: "cancelled",
             GOAL_METADATA_ACTIVE_VERSION_KEY: 1,
         },
     )
@@ -2003,7 +2004,7 @@ async def test_conversation_stream_events_does_not_wait_for_inactive_goal_projec
         conversation_id="conv_stream_inactive_goal_watch",
         part_type="user",
         seq=0,
-        content="Pause the goal",
+        content="Cancel the goal",
     )
     run = _make_run(conversation_id="conv_stream_inactive_goal_watch", status="completed")
     mock_db = AsyncMock()
@@ -2976,6 +2977,7 @@ async def test_conversation_stream_events_detects_feedback_only_updates():
 @pytest.mark.asyncio
 async def test_stream_conversation_updates_uses_detached_sse_response():
     response = object()
+    lease = Mock()
     create_sse_response_mock = Mock(return_value=response)
     stream_events_mock = Mock()
     snapshot = {
@@ -2997,7 +2999,7 @@ async def test_stream_conversation_updates_uses_detached_sse_response():
             "_build_conversation_stream_snapshot",
             new=build_snapshot_mock,
         ),
-        patch.object(conversations, "try_acquire_sse_slot", new=AsyncMock(return_value=True)),
+        patch.object(conversations, "try_acquire_sse_slot", new=AsyncMock(return_value=lease)),
         patch.object(conversations, "_conversation_stream_events", new=stream_events_mock),
         patch.object(conversations, "create_sse_response", new=create_sse_response_mock),
     ):
@@ -3023,6 +3025,7 @@ async def test_stream_conversation_updates_uses_detached_sse_response():
     )
     create_sse_response_mock.assert_called_once()
     assert create_sse_response_mock.call_args.kwargs["cancel_on_disconnect"] is False
+    assert create_sse_response_mock.call_args.kwargs["sse_lease"] is lease
 
 
 @pytest.mark.asyncio
@@ -3059,11 +3062,12 @@ async def test_stream_conversation_updates_scopes_sse_slot_by_tenant_and_user():
     per-user distributed caps are enforced — not silently degraded to
     global-only acquisition."""
     captured: dict[str, str] = {}
+    lease = Mock()
 
-    async def _acquire(*, tenant_id: str, user_id: str) -> bool:
+    async def _acquire(*, tenant_id: str, user_id: str):
         captured["tenant_id"] = tenant_id
         captured["user_id"] = user_id
-        return True
+        return lease
 
     snapshot = {"is_active": False, "cursor": {"max_seq": 0}}
 
@@ -3104,7 +3108,7 @@ async def test_stream_conversation_updates_rejects_before_building_snapshot_when
             "_build_conversation_stream_snapshot",
             new=build_snapshot_mock,
         ),
-        patch.object(conversations, "try_acquire_sse_slot", new=AsyncMock(return_value=False)),
+        patch.object(conversations, "try_acquire_sse_slot", new=AsyncMock(return_value=None)),
         pytest.raises(HTTPException) as exc_info,
     ):
         await conversations.stream_conversation_updates(
@@ -4460,6 +4464,7 @@ def test_get_conversation_goal_overview_returns_panel_ready_latest_goal():
         "created_by_user_id": canonical_test_user_id("auth0|user_test"),
         "current_summary": "Drafted the invite and need a confirmation before sending.",
         "current_status_message": "Approve the calendar invite before I send it.",
+        "journal": None,
         "deadline_at": None,
         "created_at": "2026-06-18T12:00:00+00:00",
         "updated_at": "2026-06-18T12:00:00+00:00",

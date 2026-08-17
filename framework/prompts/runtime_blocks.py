@@ -26,7 +26,7 @@ from framework.prompts.metadata_overrides import (
     validate_prompt_block_overrides,
 )
 from framework.prompts.runtime_block_names import ACTIVE_GOAL_RUNTIME_BLOCK_NAME
-from framework.prompts.system_context import wrap_system_context, wrap_system_reminders
+from framework.prompts.system_context import wrap_system_reminders, wrap_turn_context
 
 logger = get_logger()
 
@@ -35,8 +35,8 @@ logger = get_logger()
 # Only replay-safe, user-turn-local context belongs in the persisted subset.
 # Mutable catalog/controller state such as wiki counts and active goals is
 # reloaded fresh instead of being baked into historical turn input. Task counts
-# and core memory are conversation-start snapshots and remain in the
-# session/system context instead.
+# remain conversation-start snapshots; core memory is rendered live in the
+# session/system context and is never persisted into historical turn input.
 PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS: tuple[str, ...] = ("page", "selection")
 RUNTIME_USER_CONTEXT_BLOCK_KEYS: tuple[str, ...] = (
     *PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS,
@@ -486,13 +486,13 @@ def compose_user_content_with_runtime_context(
     """Compose user-visible text with hidden current-turn runtime context."""
     prefix_parts = _validate_block_list(prefixes, "prefixes")
     prefix_block = "\n\n".join(prefix_parts)
-    system_context_parts = _validate_block_list(context_blocks, "context_blocks")
+    turn_context_parts = _validate_block_list(context_blocks, "context_blocks")
     system_reminder_parts = _validate_block_list(reminders, "reminders")
     updated = content
     if prefix_block:
         updated = prepend_to_user_content(updated, prefix_block)
-    if system_context_parts:
-        updated = append_to_user_content(updated, wrap_system_context("\n\n".join(system_context_parts)))
+    if turn_context_parts:
+        updated = append_to_user_content(updated, wrap_turn_context("\n\n".join(turn_context_parts)))
     if system_reminder_parts:
         updated = append_to_user_content(updated, wrap_system_reminders("\n\n".join(system_reminder_parts)))
     return updated
@@ -503,7 +503,6 @@ def build_user_turn_input_with_runtime_context(
     *,
     prefixes: list[str] | None = None,
     context_blocks: list[str] | None = None,
-    reminders: list[str] | None = None,
 ) -> Any:
     """Compose the hidden replay input for a user turn.
 
@@ -515,7 +514,6 @@ def build_user_turn_input_with_runtime_context(
         content,
         prefixes=prefixes,
         context_blocks=context_blocks,
-        reminders=reminders,
     )
 
 

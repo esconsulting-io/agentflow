@@ -30,7 +30,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import declarative_base, deferred, relationship as orm_relationship
 from sqlalchemy.sql import func
 
-from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_REFLECTION_ATTEMPTS, DEFAULT_REFLECTION_LLM_MODEL
+from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_REFLECTION_ATTEMPTS
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     VISIBILITY_SUPPRESSING_FLAGS,
@@ -116,7 +116,8 @@ class Agent(Base):
     prompt_chips = Column(JSONB(none_as_null=True), nullable=True)
     enable_reflection = Column(Boolean, default=False, nullable=False)
     max_reflection_attempts = Column(Integer, default=DEFAULT_MAX_REFLECTION_ATTEMPTS, nullable=False)
-    reflection_model = Column(String(255), default=DEFAULT_REFLECTION_LLM_MODEL, nullable=False)
+    reflection_model = Column(String(255), nullable=True, default=None)
+    reflection_criteria = Column(Text, nullable=True)
     max_conversation_messages = Column(Integer, default=50, nullable=False)
     keep_messages = Column(Integer, default=5, nullable=False)
     extra_metadata = Column(JSON)
@@ -1193,8 +1194,10 @@ class ArtifactModel(Base):
     supports_streaming = Column(Boolean, nullable=False, server_default=sa.text("true"))
     display_mode = Column(String(32), nullable=False, server_default="panel")
     summarizer_name = Column(String(64), nullable=True)
-    render_spec = Column(postgresql.JSONB, nullable=True)
-    example_content = Column(postgresql.JSONB, nullable=True)
+    render_spec = Column(postgresql.JSONB(none_as_null=True), nullable=True)
+    example_content = Column(postgresql.JSONB(none_as_null=True), nullable=True)
+    mdx_source = Column(Text, nullable=True)
+    example_data = Column(postgresql.JSONB(none_as_null=True), nullable=True)
     created_by_user_id = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
@@ -1210,6 +1213,18 @@ class ArtifactModel(Base):
         sa.CheckConstraint(
             "render_spec IS NULL OR supports_streaming = false",
             name="ck_artifacts_render_spec_no_streaming",
+        ),
+        sa.CheckConstraint(
+            "(mdx_source IS NULL) = (example_data IS NULL)",
+            name="ck_artifacts_mdx_example_pair",
+        ),
+        sa.CheckConstraint(
+            "mdx_source IS NULL OR supports_streaming = false",
+            name="ck_artifacts_mdx_no_streaming",
+        ),
+        sa.CheckConstraint(
+            "NOT (render_spec IS NOT NULL AND mdx_source IS NOT NULL)",
+            name="ck_artifacts_one_definition",
         ),
         Index("idx_artifacts_available_active", "available", "is_active"),
         Index("idx_artifacts_is_active", "is_active"),
@@ -1665,6 +1680,7 @@ class TenantConfigModel(Base):
         server_default=sa.text(f"'{json.dumps(default_agentflow_helper_models())}'::jsonb"),
     )
     service_tier = Column(String(32), nullable=True)
+    default_reflection_model = Column(String(255), nullable=True)
     website_url = Column(String(2048), nullable=True)
     favicon_url = Column(String(2048), nullable=True)
     logo_url = Column(String(2048), nullable=True)
@@ -2094,18 +2110,34 @@ class AgentArtifacts(Base):
 class AgentGuardrails(Base):
     """Agent guardrail assignments (many-to-many).
 
-    Mirrors ``AgentArtifacts``. The junction owns assignment only; effective
-    evaluator configuration lives on the guardrail catalog row.
+    The row is also the per-agent guardrail instance. Assignment snapshots the
+    catalog values here; runtime and agent editing never resolve live catalog
+    configuration.
     """
 
     __tablename__ = "agent_guardrails"
 
     agent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
     guardrail_id = Column(
-        postgresql.UUID(as_uuid=True), ForeignKey("guardrails.id", ondelete="CASCADE"), primary_key=True
+        postgresql.UUID(as_uuid=True), ForeignKey("guardrails.id", ondelete="RESTRICT"), primary_key=True
     )
+    instance_id = Column(postgresql.UUID(as_uuid=True), nullable=False, unique=True)
+    guardrail_slug = Column(String(64), nullable=False)
+    label = Column(Text, nullable=False)
+    description = Column(Text, nullable=False)
+    stage = Column(String(16), nullable=False)
+    execution_mode = Column(String(16), nullable=False)
+    evaluator_type = Column(String(16), nullable=False)
+    policy = Column(Text, nullable=True)
+    model = Column(String(128), nullable=True)
+    allowed_models = Column(postgresql.JSONB, nullable=False)
+    config = Column(postgresql.JSONB, nullable=False)
+    replacement_message = Column(Text, nullable=False)
+    cadence = Column(String(32), nullable=False)
     is_active = Column(Boolean, server_default=sa.text("true"), nullable=False)
     assignment_source = Column(String(32), server_default="user", nullable=False)
+    created_by_user_id = Column(String(255), nullable=True)
+    updated_by_user_id = Column(String(255), nullable=True)
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
     updated_at = Column(DateTime, server_default=func.now(), nullable=False)
 
@@ -2113,6 +2145,27 @@ class AgentGuardrails(Base):
         CheckConstraint(
             "assignment_source IN ('system_default', 'user')",
             name="check_agent_guardrails_assignment_source",
+        ),
+        CheckConstraint("stage IN ('prompt', 'response')", name="check_agent_guardrails_stage"),
+        CheckConstraint(
+            "execution_mode IN ('blocking', 'background')",
+            name="check_agent_guardrails_execution_mode",
+        ),
+        CheckConstraint(
+            "evaluator_type IN ('llm', 'deterministic')",
+            name="check_agent_guardrails_evaluator_type",
+        ),
+        CheckConstraint(
+            "cadence IN ('every_turn', 'first_message')",
+            name="check_agent_guardrails_cadence",
+        ),
+        CheckConstraint(
+            "jsonb_typeof(allowed_models) = 'array'",
+            name="check_agent_guardrails_allowed_models_array",
+        ),
+        CheckConstraint(
+            "jsonb_typeof(config) = 'object'",
+            name="check_agent_guardrails_config_object",
         ),
         Index("idx_agent_guardrails_agent", "agent_id"),
         Index("idx_agent_guardrails_guardrail", "guardrail_id"),
@@ -2166,7 +2219,7 @@ class LLMConfigurationModel(Base):
     uuid = Column(String(36), unique=True, nullable=False)
     provider = Column(String(50), nullable=False)  # Enum handled by migration
     encrypted_api_key = Column(Text, nullable=True)
-    key_source = Column(String(50), nullable=False, server_default="syncly")  # Enum handled by migration
+    key_source = Column(String(50), nullable=False, server_default="platform")  # Enum handled by migration
     model_preferences = Column(JSONB, nullable=True)
     allowed_models = Column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
     key_last_four = Column(String(16), nullable=True)
@@ -2505,6 +2558,12 @@ class BatchJob(Base):
     heartbeat_at = Column(DateTime(timezone=True), nullable=True)
     failed_attempts = Column(Integer, nullable=False, server_default=sa.text("0"))
     abandonment_reason = Column(Text, nullable=True)
+    provider_poll_token = Column(sa.Uuid(), nullable=True)
+    provider_poll_generation = Column(sa.BigInteger(), nullable=False, server_default=sa.text("0"))
+    provider_poll_started_at = Column(DateTime(timezone=True), nullable=True)
+    provider_poll_owner_id = Column(Text, nullable=True)
+    provider_poll_lease_expires_at = Column(DateTime(timezone=True), nullable=True)
+    provider_poll_heartbeat_at = Column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         Index("idx_batch_jobs_status", "status"),
@@ -2516,6 +2575,19 @@ class BatchJob(Base):
         ),
         CheckConstraint("failed_attempts >= 0", name="ck_batch_jobs_failed_attempts_non_negative"),
         CheckConstraint("claim_generation >= 0", name="ck_batch_jobs_claim_generation_non_negative"),
+        CheckConstraint(
+            "provider_poll_generation >= 0",
+            name="ck_batch_jobs_provider_poll_generation_non_negative",
+        ),
+        CheckConstraint(
+            "(provider_poll_token IS NULL AND provider_poll_started_at IS NULL "
+            "AND provider_poll_owner_id IS NULL AND provider_poll_lease_expires_at IS NULL "
+            "AND provider_poll_heartbeat_at IS NULL) OR "
+            "(provider_poll_token IS NOT NULL AND provider_poll_started_at IS NOT NULL "
+            "AND provider_poll_owner_id IS NOT NULL AND provider_poll_owner_id <> '' "
+            "AND provider_poll_lease_expires_at IS NOT NULL AND provider_poll_heartbeat_at IS NOT NULL)",
+            name="ck_batch_jobs_provider_poll_claim_complete",
+        ),
         CheckConstraint(
             "(status = 'processing' AND claim_token IS NOT NULL AND claim_started_at IS NOT NULL "
             "AND claim_owner_id IS NOT NULL AND claim_owner_id <> '' "
@@ -2531,6 +2603,13 @@ class BatchJob(Base):
             sa.text("(metadata->>'idempotency_key')"),
             unique=True,
             postgresql_where=sa.text("metadata->>'idempotency_key' IS NOT NULL"),
+        ),
+        Index(
+            "idx_batch_jobs_provider_poll_available",
+            sa.text("(metadata->>'tenant_id')"),
+            "provider_poll_lease_expires_at",
+            "created_at",
+            postgresql_where=sa.text("status = 'submitted' AND metadata ? 'provider_batch'"),
         ),
         Index(
             "idx_batch_jobs_tenant_status_created_at",
@@ -2636,7 +2715,7 @@ class LLMRequestBlob(Base):
 
 
 class LLMRequestSnapshot(Base):
-    """Hash-only assembled request snapshot linked by usage event key."""
+    """Assembled request snapshot linked by usage event key."""
 
     __tablename__ = "llm_request_snapshots"
 
@@ -2645,6 +2724,8 @@ class LLMRequestSnapshot(Base):
     system_hash = Column(postgresql.BYTEA, nullable=False)
     tools_hash = Column(postgresql.BYTEA, nullable=True)
     messages_hash = Column(postgresql.BYTEA, nullable=False)
+    rebuild_hash_matched_at_capture = Column(Boolean, nullable=True)
+    history_scope = Column(Text, nullable=True)
     params = Column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 

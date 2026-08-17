@@ -1,28 +1,9 @@
-"""Reusable principal guard helpers for endpoint modules.
-
-Tenant-admin identity has two trusted sources:
-
-- AgentFlow Auth user-exchange tokens carry signed scopes. A user-exchange
-  token with ``agentflow:admin`` is authoritative for standalone AgentFlow
-  tenants such as Honeycomb apps.
-- Legacy user tokens still resolve admin status through Syncly Core API's
-  ``{ me { permissionType } }`` GraphQL query.
-
-Machine principals (M2M client-credentials tokens) also use the explicit
-``agentflow:admin`` scope check because service accounts do not have a
-product user row.
-"""
+"""Reusable token-authoritative principal guard helpers for endpoint modules."""
 
 from fastapi import HTTPException, status
 
-from app.middleware.auth0_middleware import (
-    AuthenticatedPrincipal,
-    is_delegated_user_exchange_principal,
-)
-import config.settings as config_settings
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from config.settings import settings
-from framework.plugins.defaults import SYNCLY_ADMIN_PROVIDER_ID
-from framework.services.syncly_user_service import get_user_permission_type
 
 MACHINE_CONVERSATIONS_SCOPE = "agentflow:conversations"
 MACHINE_CONVERSATIONS_ALL_SCOPE = "agentflow:conversations:all"
@@ -35,18 +16,18 @@ MACHINE_EVAL_AGENTS_SCOPE = "agentflow:evals:agents"
 MACHINE_LLM_KEY_RESOLVE_SCOPE = "agentflow:llm-key:resolve"
 MACHINE_GOAL_CONTINUATIONS_REQUEST_SCOPE = "agentflow:goals:continuations:request"
 MACHINE_RECOMMENDATIONS_GENERATE_SCOPE = "agentflow:recommendations:generate"
+MACHINE_SCHEDULED_JOBS_SCOPE = "agentflow:scheduled-jobs"
 MACHINE_TENANT_ADMIN_SCOPE = "agentflow:admin"
 BRANDING_WRITE_SCOPE = "agentflow:branding:write"
 AGENT_IDENTITY_WRITE_SCOPE = "agentflow:agent-identity:write"
 
 # Local-dev convenience: the bypass user from ``_get_dev_user`` has no Auth0
-# token, so we can't call the Core API on its behalf. Treat it as admin so
+# token. Treat it as admin so
 # admin-gated routes work in dev / integration tests without spinning up
-# the full Auth0 + Core API stack. **Only honored when DEV_AUTH_BYPASS is
+# the full Auth0 stack. **Only honored when DEV_AUTH_BYPASS is
 # explicitly enabled** — otherwise an Auth0-issued token whose ``sub`` is
 # coincidentally ``dev|local-dev-user`` (e.g. via a custom database
-# connection) would bypass the Core API lookup and inherit tenant-admin in
-# production.
+# connection) would inherit tenant-admin in production.
 _DEV_BYPASS_USER_ID = "dev|local-dev-user"
 
 
@@ -163,24 +144,16 @@ def _user_has_tenant_admin_scope(current_principal: AuthenticatedPrincipal) -> b
     )
 
 
-def _tenant_name_for_admin_lookup(current_principal: AuthenticatedPrincipal) -> str:
-    return (
-        getattr(current_principal, "admin_tenant_name", None) or getattr(current_principal, "tenant_name", None) or ""
-    )
-
-
 async def require_tenant_admin_principal(current_principal: AuthenticatedPrincipal, *, detail: str) -> None:
     """Fail closed unless the caller may administer tenant-level settings.
 
-    AgentFlow Auth user-exchange tokens authorize directly from the signed
-    ``agentflow:admin`` scope. Legacy user principals are looked up against
-    the Syncly product ``users`` table via the Core API
-    (``permissionType == "admin"``). Machine principals (M2M) use the same
-    explicit ``agentflow:admin`` scope check because service accounts do not
-    have a User row.
+    User and machine principals authorize exclusively from the signed
+    ``agentflow:admin`` permission. Integrators map their native roles into
+    AgentFlow permissions at token issuance; request-time authorization never
+    calls an integrator control plane.
 
     Local-dev bypass: the ``dev|local-dev-user`` mock principal is treated
-    as admin so integration tests don't need a Core API mock for every
+    as admin so integration tests don't need a signed Auth0 token for every
     admin-gated endpoint.
     """
     principal_type = getattr(current_principal, "principal_type", None)
@@ -193,27 +166,9 @@ async def require_tenant_admin_principal(current_principal: AuthenticatedPrincip
     if principal_type != "user":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
 
-    if _user_has_tenant_admin_scope(current_principal):
+    if _user_has_tenant_admin_scope(current_principal) or is_dev_bypass_principal(current_principal):
         return
-
-    if is_delegated_user_exchange_principal(current_principal):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
-
-    if is_dev_bypass_principal(current_principal):
-        return
-
-    if config_settings.AGENTFLOW_ADMIN_AUTH_PROVIDER != SYNCLY_ADMIN_PROVIDER_ID:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
-
-    if current_principal.identity.provider != "auth0":
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
-
-    permission_type = await get_user_permission_type(
-        auth0_user_id=current_principal.identity.subject,
-        tenant_name=_tenant_name_for_admin_lookup(current_principal),
-    )
-    if permission_type != "admin":
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
 
 
 async def require_tenant_scope_or_admin_principal(

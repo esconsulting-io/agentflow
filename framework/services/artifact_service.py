@@ -14,16 +14,23 @@ import json
 from typing import Any, Sequence
 import uuid
 
-from framework.artifacts.catalog import get_artifact
+from framework.artifacts import get_artifact
 from framework.artifacts.context_writer import (
     _artifact_id_hint,
     build_artifact_action_event_payload,
     build_artifact_summary_event_payload,
 )
-from framework.artifacts.custom_renderer import CustomArtifactRenderSpec, validate_custom_artifact_content
-from framework.artifacts.defaults import get_artifact_default
+from framework.artifacts.custom_renderer import (
+    validate_custom_artifact_runtime_data,
+)
+from framework.artifacts.defaults import (
+    artifact_server_managed_content_keys,
+    artifact_server_managed_state_keys,
+    get_artifact_default,
+)
 from framework.artifacts.html_safety import HtmlValidationError, validate_html_canvas_document
 from framework.artifacts.json_contract import json_values_equal
+from framework.artifacts.legacy_custom_renderer import validate_legacy_custom_artifact_content
 from framework.artifacts.specs import (
     ArtifactContentValidationError,
     ArtifactStateValidationError,
@@ -115,80 +122,6 @@ _SERVER_MANAGED_STATE_KEYS = frozenset(
         "stream_status",
     }
 )
-_SERVER_MANAGED_STATE_KEYS_BY_TYPE: dict[str, frozenset[str]] = {
-    "crm_batch_change": frozenset({"batch_result"}),
-    "draft_artifact_renderer": frozenset(
-        {
-            "saved",
-            "saved_at",
-            "saved_artifact_id",
-        }
-    ),
-    "draft_linear_issue": frozenset(
-        {
-            "created",
-            "created_at",
-            "issue_id",
-            "issue_identifier",
-            "issue_url",
-        }
-    ),
-    "automation": frozenset(
-        {
-            "last_operation",
-            "last_operation_at",
-            "launched",
-            "paused",
-            "deleted",
-            "sync_status",
-            "last_error",
-        }
-    ),
-    "crm_change": frozenset(
-        {
-            "applied_record_id",
-            "writeback_status",
-            "writeback_target_crms",
-        }
-    ),
-    "draft_custom_field": frozenset(
-        {
-            "created_field_id",
-            "created_field_name",
-            "warehouse_synced",
-        }
-    ),
-}
-_SERVER_MANAGED_CONTENT_KEYS_BY_TYPE: dict[str, frozenset[str]] = {
-    "automation": frozenset(
-        {
-            "journeyUuid",
-            "name",
-            "status",
-            "metadata",
-            "workflowType",
-            "objectType",
-            "triggers",
-            "graphSummary",
-            "route",
-            "nextRun",
-            "lastRun",
-            "lastError",
-            "activeVersion",
-            "deleted",
-        }
-    ),
-    "podcast_episode": frozenset(
-        {
-            "audio_content_type",
-            "audio_file_id",
-            "audio_filename",
-            "duration_seconds",
-            "script_model",
-            "size_bytes",
-        }
-    ),
-}
 
 
 class ArtifactStatePermissionError(ValueError):
@@ -214,7 +147,7 @@ class ArtifactContentPermissionError(ValueError):
 def _reject_server_managed_user_state(artifact_type: str, state: dict[str, Any]) -> None:
     managed_keys = (
         _SERVER_MANAGED_STATE_KEYS
-        | _SERVER_MANAGED_STATE_KEYS_BY_TYPE.get(artifact_type, frozenset())
+        | artifact_server_managed_state_keys(artifact_type)
         | artifact_tool_action_managed_state_keys(artifact_type)
     )
     forbidden = sorted(managed_keys.intersection(state))
@@ -249,7 +182,7 @@ def _preserve_server_managed_content(
         )
         raise ArtifactContentPermissionError(artifact_type, changed_keys)
 
-    managed_keys = _SERVER_MANAGED_CONTENT_KEYS_BY_TYPE.get(artifact_type, frozenset())
+    managed_keys = artifact_server_managed_content_keys(artifact_type)
     if not managed_keys:
         return next_content
 
@@ -296,30 +229,38 @@ async def _validate_content_for_persistence(db: Any, artifact_type: str, content
         db,
         artifact_type,
         include_unavailable=True,
-        include_deleted_renderer=True,
+        include_archived=True,
     )
-    if spec is None or spec.render_spec is None:
+    if spec is None:
         return content
     try:
-        render_spec = CustomArtifactRenderSpec.model_validate(spec.render_spec)
-        validate_custom_artifact_content(render_spec, content)
+        if spec.mdx_source is not None and spec.example_data is not None:
+            validate_custom_artifact_runtime_data(spec.example_data, content)
+        elif spec.render_spec is not None:
+            validate_legacy_custom_artifact_content(spec.render_spec, content)
     except ValueError as exc:
         raise ArtifactContentValidationError(
             artifact_type,
-            [{"loc": ("content",), "msg": str(exc), "type": "value_error.custom_artifact_content"}],
+            [
+                {
+                    "loc": ("content",),
+                    "msg": str(exc),
+                    "type": "value_error.custom_artifact",
+                    "input": content,
+                }
+            ],
         ) from exc
     return content
 
 
 async def _load_artifact_context_spec(db: Any, artifact_type: str) -> tuple[Any | None, Any | None]:
-    from framework.artifacts import get_artifact
     from framework.artifacts.summarizers import get_summarizer
 
     spec = await get_artifact(
         db,
         artifact_type,
         include_unavailable=True,
-        include_deleted_renderer=True,
+        include_archived=True,
     )
     if not spec:
         return None, None
@@ -341,7 +282,7 @@ def _build_artifact_summary_events_from_spec(
     if not summary_dict:
         return []
 
-    summary = f"{_artifact_id_hint(artifact.id, artifact.artifact_type)}\n{_serialize_replay_summary(summary_dict)}"
+    summary = f"{_artifact_id_hint(artifact.id)}\n{_serialize_replay_summary(summary_dict)}"
     return [
         build_artifact_summary_event_payload(
             artifact_id=artifact.id,
@@ -1301,9 +1242,7 @@ class ArtifactService:
             current_state,
         )
         normalized_content = await _validate_content_for_persistence(db, artifact.artifact_type, safe_content)
-        server_managed_content_keys = tuple(
-            _SERVER_MANAGED_CONTENT_KEYS_BY_TYPE.get(artifact.artifact_type, frozenset())
-        )
+        server_managed_content_keys = tuple(artifact_server_managed_content_keys(artifact.artifact_type))
         spec, summarizer = await _load_artifact_context_spec(db, artifact.artifact_type)
 
         async def _build_locked_system_events(

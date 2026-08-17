@@ -3,12 +3,6 @@
 from __future__ import annotations
 
 MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
-    "draft_email": {"to": "a@b.com", "subject": "Hi", "body": "body"},
-    "draft_meeting_invite": {
-        "name": "Kickoff",
-        "startDateTime": "2026-01-01T00:00:00Z",
-        "endDateTime": "2026-01-01T01:00:00Z",
-    },
     "draft_slack_message": {"channel": "#general", "text": "hello"},
     "draft_linear_issue": {"version": 1, "title": "Investigate churn risk"},
     "draft_skill": {
@@ -18,101 +12,50 @@ MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
         "tags": [],
         "files": [],
     },
+    "draft_tool": {
+        "name": "lookup_account",
+        "description": "Return a compact account handoff.",
+        "function_code": (
+            "/**\n"
+            " * @description Return account details.\n"
+            " * @param account_name - Account name.\n"
+            " */\n"
+            "export function lookup_account(account_name) {\n"
+            "  return { account_name };\n"
+            "}\n"
+        ),
+        "args_schema": {
+            "type": "object",
+            "properties": {"account_name": {"type": "string"}},
+            "required": ["account_name"],
+        },
+        "tags": [],
+        "group": "General",
+        "require_approval": False,
+        "sandbox_mode": "deno",
+        "export_name": "lookup_account",
+    },
     "draft_artifact_renderer": {
-        "render_spec": {
-            "version": 1,
-            "sections": [
-                {
-                    "key": "overview",
-                    "title": "Overview",
-                    "fields": [
-                        {
-                            "key": "health",
-                            "label": "Health",
-                            "kind": "status",
-                            "options": [
-                                {"value": "healthy", "label": "Healthy", "tone": "positive"},
-                                {"value": "at_risk", "label": "At risk", "tone": "warning"},
-                            ],
-                        },
-                        {"key": "summary", "label": "Summary", "kind": "text"},
-                    ],
-                }
-            ],
+        "mdx": {
+            "catalog_id": "basic",
+            "source": (
+                "@surface account-snapshot catalog=basic\n\n"
+                "@data\n"
+                '{"renewal_value":240000}\n\n'
+                "@root\n"
+                '<Column id="root">\n'
+                '  <Text id="renewal_value">{{/renewal_value}}</Text>\n'
+                "</Column>"
+            ),
         },
-        "example_content": {
-            "health": "healthy",
-            "summary": "Account is healthy.",
-        },
+        "example_data": {"renewal_value": 240000},
     },
     "draft_task": {"name": "Follow up"},
-    "crm_change": {
-        "operation": "update",
-        "object_type": "accounts",
-        "record_id": "acct-123",
-        "record_name": "Acme",
-        "changes": [
-            {
-                "field": "status",
-                "field_id": "field-status",
-                "label": "Status",
-                "field_type": "text",
-                "old_value": "Inactive",
-                "new_value": "Active",
-            }
-        ],
-    },
-    "crm_batch_change": {
-        "operation": "update",
-        "object_type": "accounts",
-        "records": [
-            {
-                "record_id": "acct-123",
-                "record_name": "Acme",
-                "changes": [
-                    {
-                        "field": "status",
-                        "field_id": "field-status",
-                        "label": "Status",
-                        "field_type": "text",
-                        "old_value": "Inactive",
-                        "new_value": "Active",
-                    }
-                ],
-            },
-            {
-                "record_id": "acct-456",
-                "record_name": "Beta",
-                "changes": [
-                    {
-                        "field": "status",
-                        "field_id": "field-status",
-                        "label": "Status",
-                        "field_type": "text",
-                        "old_value": "Inactive",
-                        "new_value": "Active",
-                    }
-                ],
-            },
-        ],
-    },
-    "draft_custom_field": {
-        "object_type": "accounts",
-        "label": "Sponsor Status",
-        "field_type": "picklist",
-        "options": ["Identified", "Engaged"],
-    },
     "crm_batch_result": {
         "operation": "update",
         "object_type": "contacts",
         "summary": {"requested": 1, "succeeded": 1, "failed": 0},
         "results": [{"index": 0, "ok": True, "id": "contact-123", "name": "Maria Chen"}],
-    },
-    "automation": {
-        "journeyUuid": "journey-123",
-        "name": "Hourly check-in",
-        "status": "ACTIVE",
-        "metadata": {"automation": {"source": {"type": "conversation", "id": "conv_123"}}},
     },
     "draft_plan": {
         "version": 1,

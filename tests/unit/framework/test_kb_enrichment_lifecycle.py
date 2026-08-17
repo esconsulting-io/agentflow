@@ -20,8 +20,13 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from framework.knowledge import base
 from framework.knowledge.base import Document
-from framework.knowledge.knowledge_base import KnowledgeBase, _document_id_for_source_identity
+from framework.knowledge.knowledge_base import (
+    KnowledgeBase,
+    _document_id_for_source_identity,
+    _source_path_is_represented,
+)
 from framework.knowledge.metadata_extractor import DocumentMetadata, MetadataExtractor
 
 
@@ -120,6 +125,13 @@ async def test_metadata_extractor_runs_llm_when_summary_missing(monkeypatch: pyt
 
 def _kb() -> KnowledgeBase:
     return KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
+
+
+def test_cache_completeness_only_treats_zip_paths_as_archive_prefixes() -> None:
+    indexed = {"reports!/quarterly.txt", "archive.zip!/quarterly.txt"}
+
+    assert not _source_path_is_represented("reports!", indexed)
+    assert _source_path_is_represented("archive.zip", indexed)
 
 
 @pytest.mark.asyncio
@@ -435,10 +447,16 @@ async def test_apply_batch_enrichment_skips_when_no_schema(monkeypatch: pytest.M
 
 
 @pytest.mark.asyncio
-async def test_apply_batch_enrichment_swallows_processor_exception(
+async def test_apply_batch_enrichment_propagates_wholesale_failure(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Batch-level exception logs a warning and lets chunking proceed."""
+    """A whole-batch processor exception propagates and fails the source's ``load()``.
+
+    Replaces the retired swallow-and-warn assertion, which was vacuous as a guard:
+    it certified that a build "succeeds" with zero enrichment (while
+    ``enrichment_completed_at`` still gets stamped) after the processor's own
+    3x retry had already given up — pinning the silent-failure bug itself.
+    """
     items = [{"path": "/tmp/a.pdf", "content": "alpha", "metadata": {"file_size": 1}}]
 
     class FailingProcessor:
@@ -451,12 +469,82 @@ async def test_apply_batch_enrichment_swallows_processor_exception(
     monkeypatch.setattr("framework.knowledge.enrichment.EnrichmentProcessor", FailingProcessor, raising=False)
 
     source = _FakeSource(enrichment_schema=MagicMock())
-    with caplog.at_level("WARNING", logger="framework.knowledge.base"):
+    # The module logs through the framework EnhancedLogger, whose stdlib logger
+    # does not propagate to root — attach the capture handler to it directly.
+    emitting_logger = base.logger.logger
+    emitting_logger.addHandler(caplog.handler)
+    try:
+        with pytest.raises(RuntimeError, match="transport blew up mid-batch"):
+            await source._apply_batch_enrichment(items)
+    finally:
+        emitting_logger.removeHandler(caplog.handler)
+
+    # No partial metadata write on the way out.
+    assert items[0]["metadata"] == {"file_size": 1}
+
+
+# ---------------------------------------------------------------------------
+# ``EnrichmentSchema.max_content_length`` is enforced at prompt-build time
+# ---------------------------------------------------------------------------
+
+
+def test_build_operation_config_truncates_content_to_max_content_length() -> None:
+    """Content beyond ``max_content_length`` chars is cut and marked; short content is untouched."""
+    from framework.knowledge.enrichment import EnrichmentProcessor
+    from framework.knowledge.enrichment.models import EnrichmentField, EnrichmentSchema, EnrichmentType
+
+    schema = EnrichmentSchema(
+        fields=[EnrichmentField(name="topic", type=EnrichmentType.SUMMARY)],
+        max_content_length=100,
+    )
+    long_content = "x" * 100 + "OVERFLOW"
+
+    config = EnrichmentProcessor(schema)._build_operation_config(
+        [(long_content, {"filename": "a.pdf"}), ("short", None)], None
+    )
+
+    # Truncated content carries an explicit marker so the LLM knows the text is cut off.
+    assert config.items[0].payload["content"] == "x" * 100 + "\n[content truncated]"
+    # Context still rides alongside the truncated content.
+    assert config.items[0].payload["filename"] == "a.pdf"
+    # Content within the limit is passed through verbatim — no marker.
+    assert config.items[1].payload["content"] == "short"
+
+
+@pytest.mark.asyncio
+async def test_apply_batch_enrichment_rejects_misaligned_results(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A processor returning fewer results than items raises instead of silently dropping items.
+
+    ``enrich_batch`` guarantees one result per item; a length mismatch means results
+    can no longer be attributed to items, so metadata merging must not proceed.
+    """
+    items = [
+        {"path": "/tmp/a.pdf", "content": "alpha", "metadata": {"file_size": 1}},
+        {"path": "/tmp/b.pdf", "content": "beta", "metadata": {"file_size": 2}},
+    ]
+
+    class MisalignedProcessor:
+        def __init__(self, schema):
+            self.schema = schema
+
+        async def enrich_batch(self, _batch_items):
+            return [{"success": True, "metadata": {"topic": "alpha"}}]
+
+    monkeypatch.setattr("framework.knowledge.enrichment.EnrichmentProcessor", MisalignedProcessor, raising=False)
+
+    source = _FakeSource(enrichment_schema=MagicMock())
+    with pytest.raises(ValueError, match="zip"):
         await source._apply_batch_enrichment(items)
 
-    # Original metadata preserved verbatim — no partial write from the failing batch.
-    assert items[0]["metadata"] == {"file_size": 1}
-    assert any("Batch enrichment failed" in record.message for record in caplog.records)
+
+def test_enrichment_schema_ignores_retired_include_context_key() -> None:
+    """Persisted KB configs and old clients may still send ``include_context``;
+    the retired no-op key is ignored, not rejected."""
+    from framework.knowledge.enrichment.models import EnrichmentSchema
+
+    schema = EnrichmentSchema.from_dict({"fields": [{"name": "t", "type": "summary"}], "include_context": True})
+
+    assert not hasattr(schema, "include_context")
 
 
 # ---------------------------------------------------------------------------
@@ -693,12 +781,11 @@ async def test_save_to_database_marks_kb_as_persisted_only_after_commit(monkeypa
         def async_session_factory(self) -> SessionContext:
             return SessionContext(self.session)
 
-    from framework.database import connection as connection_module
-    from framework.services import s3_service as s3_service_module
+    from framework.knowledge import knowledge_base as knowledge_base_module
 
     committed_session = Session()
-    monkeypatch.setattr(connection_module, "get_database", AsyncMock(return_value=Database(committed_session)))
-    monkeypatch.setattr(s3_service_module, "get_tenant_s3_bucket_name", lambda tenant: f"bucket-{tenant}")
+    monkeypatch.setattr(knowledge_base_module, "get_database", AsyncMock(return_value=Database(committed_session)))
+    monkeypatch.setattr(knowledge_base_module, "get_tenant_s3_bucket_name", lambda tenant: f"bucket-{tenant}")
 
     kb = KnowledgeBase(name="persisted", description="test", tenant="tenant-a")
     await kb.save_to_database()
@@ -709,7 +796,7 @@ async def test_save_to_database_marks_kb_as_persisted_only_after_commit(monkeypa
     assert len(committed_session.added) == 1
 
     failed_session = Session(commit_error=RuntimeError("commit failed"))
-    monkeypatch.setattr(connection_module, "get_database", AsyncMock(return_value=Database(failed_session)))
+    monkeypatch.setattr(knowledge_base_module, "get_database", AsyncMock(return_value=Database(failed_session)))
     failed_kb = KnowledgeBase(name="transient", description="test", tenant="tenant-a")
 
     with pytest.raises(RuntimeError, match="commit failed"):
@@ -797,7 +884,7 @@ async def test_build_or_load_does_not_mark_enrichment_complete_without_documents
     monkeypatch.setattr(kb, "_create_source", lambda: EmptySource())
     monkeypatch.setattr(kb, "_create_vector_db", lambda: MagicMock())
     mark_completed = AsyncMock()
-    monkeypatch.setattr("framework.knowledge.kb_persistence.mark_enrichment_completed", mark_completed)
+    monkeypatch.setattr("framework.knowledge.knowledge_base.mark_enrichment_completed", mark_completed)
 
     assert await kb.build_or_load() == set()
     assert kb.enrichment_completed_at is None
@@ -831,7 +918,7 @@ async def test_build_or_load_marks_enrichment_complete_after_documents(
     monkeypatch.setattr(kb, "_create_vector_db", lambda: fake_vector_db)
     monkeypatch.setattr(kb, "_upload_local_source_object", AsyncMock(return_value="knowledge_bases/kb/source.txt"))
     monkeypatch.setattr(KnowledgeBase, "embedder", property(lambda _self: fake_embedder))
-    monkeypatch.setattr("framework.knowledge.kb_persistence.mark_enrichment_completed", mark_completed)
+    monkeypatch.setattr("framework.knowledge.knowledge_base.mark_enrichment_completed", mark_completed)
 
     assert await kb.build_or_load() == {_document_id_for_source_identity(str(source_path))}
     assert kb.enrichment_completed_at is not None
@@ -967,7 +1054,7 @@ async def test_build_or_load_ignores_enrichment_timestamp_persistence_failure(
     monkeypatch.setattr(kb, "_create_vector_db", lambda: fake_vector_db)
     monkeypatch.setattr(kb, "_upload_local_source_object", AsyncMock(return_value="knowledge_bases/kb/source.txt"))
     monkeypatch.setattr(KnowledgeBase, "embedder", property(lambda _self: fake_embedder))
-    monkeypatch.setattr("framework.knowledge.kb_persistence.mark_enrichment_completed", mark_completed)
+    monkeypatch.setattr("framework.knowledge.knowledge_base.mark_enrichment_completed", mark_completed)
 
     assert await kb.build_or_load() == {_document_id_for_source_identity(str(source_path))}
     assert kb.enrichment_completed_at is not None
@@ -1032,6 +1119,10 @@ async def test_build_or_load_persists_website_extraction_before_vector_write(mon
     assert fake_vector_db.add_document_chunks.await_args.kwargs["s3_key"] == (
         "knowledge_bases/kb-id/website-document.txt"
     )
+    persisted_key = fake_vector_db.add_document_chunks.await_args.kwargs["s3_key"]
+    assert "://" not in persisted_key
+    assert "https://" not in persisted_key
+    assert persisted_key == upload_source.return_value
 
 
 @pytest.mark.asyncio
@@ -1040,13 +1131,13 @@ async def test_upload_source_bytes_returns_authoritative_s3_key(monkeypatch: pyt
     kb = KnowledgeBase(name="kb", description="test", tenant="tenant-a")
     kb._db_backed = True
     fake_s3 = MagicMock()
-    fake_s3.upload_bytes = AsyncMock(return_value="knowledge_bases/kb-id/source.txt")
+    fake_s3.upload_bytes = AsyncMock(return_value=f"knowledge_bases/{kb.id}/source.txt")
 
-    monkeypatch.setattr("framework.services.s3_service.get_s3_service", lambda _tenant: fake_s3)
+    monkeypatch.setattr("framework.knowledge.knowledge_base.get_s3_service", lambda _tenant: fake_s3)
 
     s3_key = await kb._upload_source_bytes("source content", filename="source.txt", content_type="text/plain")
 
-    assert s3_key == "knowledge_bases/kb-id/source.txt"
+    assert s3_key == f"knowledge_bases/{kb.id}/source.txt"
     fake_s3.upload_bytes.assert_awaited_once_with(
         b"source content",
         "knowledge_bases",
@@ -1057,16 +1148,151 @@ async def test_upload_source_bytes_returns_authoritative_s3_key(monkeypatch: pyt
     )
 
 
+# ---------------------------------------------------------------------------
+# ``_is_cache_valid`` completeness: every configured source must be indexed
+# ---------------------------------------------------------------------------
+
+
+class _StatefulVectorDB:
+    """Per-document chunk store exposing the cache-validity seams."""
+
+    def __init__(self) -> None:
+        self.documents: dict[str, list] = {}
+
+    async def load(self, _path: str) -> None:
+        return None
+
+    async def add_document_chunks(self, *, document_id, chunks, embeddings, **_kwargs):  # noqa: ARG002
+        self.documents[document_id] = list(chunks)
+
+    async def document_count(self) -> int:
+        return sum(len(chunks) for chunks in self.documents.values())
+
+    async def cache_fingerprints(self) -> set[str]:
+        return {
+            chunk.metadata.get("kb_cache_fingerprint") or "__missing_kb_cache_fingerprint__"
+            for chunks in self.documents.values()
+            for chunk in chunks
+        }
+
+    async def distinct_source_files(self) -> set[str]:
+        return {
+            chunk.metadata["source_file"]
+            for chunks in self.documents.values()
+            for chunk in chunks
+            if chunk.metadata.get("source_file")
+        }
+
+
+def _completeness_kb(
+    monkeypatch: pytest.MonkeyPatch, vector_db: _StatefulVectorDB, source_paths: list[str]
+) -> KnowledgeBase:
+    """DB-backed file KB using the real ``FileKnowledgeSource`` build seam."""
+    kb = KnowledgeBase(name="kb", description="test", source_paths=source_paths, tenant="tenant-a")
+    kb._db_backed = True
+    fake_embedder = MagicMock()
+    fake_embedder.model = "fake-embedder"
+    fake_embedder.dimensions = 4
+    fake_embedder.initialize = AsyncMock()
+    fake_embedder.embed_documents = AsyncMock(side_effect=lambda contents: [[0.1]] * len(contents))
+    monkeypatch.setattr(kb, "_create_vector_db", lambda: vector_db)
+    monkeypatch.setattr(
+        kb, "_upload_local_source_object", AsyncMock(return_value=f"knowledge_bases/{kb.id}/source.txt")
+    )
+    monkeypatch.setattr(KnowledgeBase, "embedder", property(lambda _self: fake_embedder))
+    return kb
+
+
+@pytest.mark.asyncio
+async def test_is_cache_valid_detects_missing_document_and_rebuild_repairs_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """An abandoned partial rebuild leaves a document missing while every
+    surviving chunk still matches the current config fingerprint — the cache
+    must read as invalid and the next ``build_or_load`` must re-index it."""
+    path_a = tmp_path / "alpha.txt"
+    path_b = tmp_path / "beta.txt"
+    path_a.write_text("alpha body long enough to chunk")
+    path_b.write_text("beta body long enough to chunk")
+    vector_db = _StatefulVectorDB()
+    kb = _completeness_kb(monkeypatch, vector_db, [str(path_a), str(path_b)])
+
+    doc_a = _document_id_for_source_identity(str(path_a))
+    doc_b = _document_id_for_source_identity(str(path_b))
+    assert await kb.build_or_load(force_rebuild=True) == {doc_a, doc_b}
+    assert await kb._is_cache_valid() is True
+
+    del vector_db.documents[doc_a]
+
+    assert await kb._is_cache_valid() is False
+
+    reindexed = await kb.build_or_load()
+    assert doc_a in reindexed
+    assert doc_a in vector_db.documents
+    assert await kb._is_cache_valid() is True
+
+
+@pytest.mark.asyncio
+async def test_empty_source_file_does_not_cause_rebuild_loop(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """A configured file whose extraction yields no chunks is recorded as
+    chunkless by the completed build and excluded from the completeness
+    expectation — the cache stays valid instead of rebuilding on every load."""
+    content_path = tmp_path / "content.txt"
+    empty_path = tmp_path / "empty.txt"
+    content_path.write_text("real body long enough to chunk")
+    empty_path.write_text("")
+    vector_db = _StatefulVectorDB()
+    kb = _completeness_kb(monkeypatch, vector_db, [str(content_path), str(empty_path)])
+
+    assert await kb.build_or_load(force_rebuild=True) == {_document_id_for_source_identity(str(content_path))}
+    assert kb._chunkless_source_paths == {str(empty_path)}
+    assert await kb._is_cache_valid() is True
+
+    embed_calls_after_build = kb.embedder.embed_documents.await_count
+    assert await kb.build_or_load() == set()
+    assert kb.embedder.embed_documents.await_count == embed_calls_after_build
+
+
+@pytest.mark.asyncio
+async def test_fresh_instance_with_chunkless_path_rebuilds_once_then_converges(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """The chunkless record is per-instance: a fresh instance cannot tell a
+    legitimately-empty file from a missing document, pays one repair rebuild,
+    and then accepts the cache — the loop must stop after that build."""
+    content_path = tmp_path / "content.txt"
+    empty_path = tmp_path / "empty.txt"
+    content_path.write_text("real body long enough to chunk")
+    empty_path.write_text("")
+    vector_db = _StatefulVectorDB()
+    kb = _completeness_kb(monkeypatch, vector_db, [str(content_path), str(empty_path)])
+    await kb.build_or_load(force_rebuild=True)
+
+    fresh = _completeness_kb(monkeypatch, vector_db, [str(content_path), str(empty_path)])
+    assert await fresh._is_cache_valid() is False
+    assert await fresh.build_or_load() == {_document_id_for_source_identity(str(content_path))}
+    assert await fresh._is_cache_valid() is True
+
+
 @pytest.mark.asyncio
 async def test_background_description_updates_in_memory_kb(monkeypatch: pytest.MonkeyPatch) -> None:
     """The detached description task must update both DB and the registry-cached KB."""
-    import app.endpoints.knowledge_bases.create_from_files as create_from_files
+    from framework.knowledge import creation_runtime
 
-    kb = SimpleNamespace(description="")
+    kb = SimpleNamespace(id="kb-1", description="")
+    fake_llm = SimpleNamespace(
+        create_chat_completion=AsyncMock(
+            return_value=SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content="Generated description."))]
+            )
+        )
+    )
+    from framework.services import ServiceRegistry
+
     monkeypatch.setattr(
-        create_from_files,
-        "generate_kb_description_if_missing",
-        AsyncMock(return_value="Generated description."),
+        ServiceRegistry,
+        "get",
+        lambda *_args, **_kwargs: fake_llm,
     )
     update_description = AsyncMock()
     invalidations: list[str] = []
@@ -1076,12 +1302,10 @@ async def test_background_description_updates_in_memory_kb(monkeypatch: pytest.M
         lambda tenant_name: invalidations.append(tenant_name),
     )
 
-    await create_from_files._generate_and_persist_description(
-        kb_id="kb-1",
-        saved_files=["doc.txt"],
-        enable_llm_enrichment=True,
-        tenant_name="tenant-a",
-        kb=kb,
+    await creation_runtime.generate_and_persist_kb_description(
+        kb,
+        file_names=["doc.txt"],
+        tenant_id="tenant-a",
     )
 
     assert kb.description == "Generated description."

@@ -16,10 +16,13 @@ Usage:
 """
 
 import asyncio
+from dataclasses import dataclass
 import os
 import sys
 
 import asyncpg
+import psycopg
+from psycopg import sql
 from sqlalchemy.engine.url import URL, make_url
 
 from framework.database.base import asyncpg_pgbouncer_connect_args, db_pgbouncer_mode_enabled
@@ -28,6 +31,20 @@ from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 
 logger = get_logger()
+
+
+@dataclass(frozen=True)
+class TenantDeprovisionResult:
+    """Resources removed by one retry-safe tenant deprovision attempt."""
+
+    tenant: str
+    database_dropped: bool
+    s3_bucket: str | None
+    s3_bucket_deleted: bool
+
+    @property
+    def resources_deleted(self) -> bool:
+        return self.database_dropped or self.s3_bucket_deleted
 
 
 def _url_attr(url: URL | None, name: str):
@@ -97,6 +114,17 @@ class TenantProvisioner:
         tenant = validate_tenant_name(tenant)
         return self._build_connection_url(tenant).render_as_string(hide_password=False)
 
+    async def _connect_admin_database(self) -> psycopg.AsyncConnection:
+        """Open an autocommit admin connection for database-level DDL."""
+        return await psycopg.AsyncConnection.connect(
+            host=self.host,
+            port=self.port,
+            user=self.username,
+            password=self.password,
+            dbname=self.admin_database,
+            autocommit=True,
+        )
+
     async def database_exists(self, tenant: str) -> bool:
         """Check if a database already exists for the tenant."""
         tenant = validate_tenant_name(tenant)
@@ -131,21 +159,11 @@ class TenantProvisioner:
             logger.info(f"Database for tenant '{tenant}' already exists")
             return False
 
-        # Connect to admin database to create new database
-        # Note: CREATE DATABASE cannot be run inside a transaction block
-        conn = await asyncpg.connect(
-            host=self.host,
-            port=self.port,
-            user=self.username,
-            password=self.password,
-            database=self.admin_database,
-            **asyncpg_pgbouncer_connect_args(db_pgbouncer_mode_enabled()),
-        )
+        # CREATE DATABASE cannot run inside a transaction block.
+        conn = await self._connect_admin_database()
         try:
-            # Create database with proper escaping
-            # asyncpg doesn't support parameterized DDL, so we use format
-            # but the tenant name is validated above
-            await conn.execute(f'CREATE DATABASE "{tenant}"')
+            create_database_sql = sql.SQL("CREATE DATABASE {}").format(sql.Identifier(tenant))
+            await conn.execute(create_database_sql)
             logger.info(f"Created database for tenant '{tenant}'")
             return True
         finally:
@@ -153,15 +171,13 @@ class TenantProvisioner:
 
     async def run_migrations(self, tenant: str) -> None:
         """
-        Run Alembic migrations on the tenant's database.
+        Run the same core-first migration plan used by deployment tasks.
 
         Args:
             tenant: The tenant name (database name)
         """
         tenant = validate_tenant_name(tenant)
-        # Get the path to alembic.ini (relative to agentflow directory)
         agentflow_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        alembic_ini = os.path.join(agentflow_dir, "alembic.ini")
 
         # Alembic uses a sync driver, so swap drivername via URL.set rather
         # than string-replacing the scheme prefix on the asyncpg DSN.
@@ -172,12 +188,8 @@ class TenantProvisioner:
 
         proc = await asyncio.create_subprocess_exec(
             sys.executable,
-            "-m",
-            "alembic",
-            "-c",
-            alembic_ini,
-            "upgrade",
-            "head",
+            "scripts/db_migrate.py",
+            "--migrations-only",
             cwd=agentflow_dir,
             env=env,
             stdout=asyncio.subprocess.PIPE,
@@ -187,7 +199,7 @@ class TenantProvisioner:
         stdout = stdout_bytes.decode("utf-8", errors="replace")
         stderr = stderr_bytes.decode("utf-8", errors="replace")
         if proc.returncode != 0:
-            logger.error(f"Alembic migration failed for tenant '{tenant}': {stderr}")
+            logger.error(f"Migration plan failed for tenant '{tenant}': {stderr}")
             raise RuntimeError(f"Migration failed: {redact_text(stderr)}")
         logger.debug(f"Ran migrations for tenant '{tenant}': {stdout.strip()}")
 
@@ -243,6 +255,16 @@ class TenantProvisioner:
         s3_service = get_s3_service(tenant)
         bucket_created = await s3_service.ensure_bucket_provisioned()
         return s3_service.bucket_name, bucket_created
+
+    async def deprovision_s3_bucket(self, tenant: str) -> tuple[str, bool]:
+        """Permanently delete the tenant-scoped S3 bucket and its contents."""
+        tenant = validate_tenant_name(tenant)
+
+        from framework.services.s3_service import get_s3_service
+
+        s3_service = get_s3_service(tenant)
+        bucket_deleted = await s3_service.delete_bucket_and_all_objects()
+        return s3_service.bucket_name, bucket_deleted
 
     async def provision_tenant(
         self,
@@ -309,30 +331,46 @@ class TenantProvisioner:
         logger.info(f"Tenant provisioning complete for '{tenant}': {result}")
         return result
 
-    async def deprovision_tenant(self, tenant: str, force: bool = False) -> bool:
+    async def deprovision_tenant(
+        self,
+        tenant: str,
+        force: bool = False,
+        deprovision_s3_bucket: bool = True,
+    ) -> TenantDeprovisionResult:
         """
-        Remove a tenant's database (use with caution!).
+        Remove a tenant's S3 bucket and database (use with caution!).
+
+        The database existence check is read-only and runs before either
+        destructive step. S3 is then deleted before the database so an S3
+        failure leaves the database intact and the full operation retryable.
+        If the bucket is deleted but the database drop fails, a retry treats
+        the absent bucket as an idempotent no-op and retries the database.
 
         Args:
             tenant: The tenant name (database name)
             force: If True, terminates existing connections before dropping
+            deprovision_s3_bucket: Whether to permanently delete tenant S3 storage
 
         Returns:
-            True if database was dropped
+            Per-resource deletion status for this attempt
         """
         tenant = validate_tenant_name(tenant)
-        if not await self.database_exists(tenant):
-            logger.warning(f"Database for tenant '{tenant}' does not exist")
-            return False
+        database_exists = await self.database_exists(tenant)
+        s3_bucket = None
+        s3_bucket_deleted = False
+        if deprovision_s3_bucket:
+            s3_bucket, s3_bucket_deleted = await self.deprovision_s3_bucket(tenant)
 
-        conn = await asyncpg.connect(
-            host=self.host,
-            port=self.port,
-            user=self.username,
-            password=self.password,
-            database=self.admin_database,
-            **asyncpg_pgbouncer_connect_args(db_pgbouncer_mode_enabled()),
-        )
+        if not database_exists:
+            logger.warning(f"Database for tenant '{tenant}' does not exist")
+            return TenantDeprovisionResult(
+                tenant=tenant,
+                database_dropped=False,
+                s3_bucket=s3_bucket,
+                s3_bucket_deleted=s3_bucket_deleted,
+            )
+
+        conn = await self._connect_admin_database()
         try:
             if force:
                 # Terminate existing connections
@@ -340,15 +378,21 @@ class TenantProvisioner:
                     """
                     SELECT pg_terminate_backend(pg_stat_activity.pid)
                     FROM pg_stat_activity
-                    WHERE pg_stat_activity.datname = $1
+                    WHERE pg_stat_activity.datname = %s
                     AND pid <> pg_backend_pid()
                 """,
-                    tenant,
+                    (tenant,),
                 )
 
-            await conn.execute(f'DROP DATABASE "{tenant}"')
+            drop_database_sql = sql.SQL("DROP DATABASE {}").format(sql.Identifier(tenant))
+            await conn.execute(drop_database_sql)
             logger.info(f"Dropped database for tenant '{tenant}'")
-            return True
+            return TenantDeprovisionResult(
+                tenant=tenant,
+                database_dropped=True,
+                s3_bucket=s3_bucket,
+                s3_bucket_deleted=s3_bucket_deleted,
+            )
         finally:
             await conn.close()
 
@@ -400,7 +444,11 @@ if __name__ == "__main__":
         provisioner = TenantProvisioner()
 
         if args.drop:
-            result = await provisioner.deprovision_tenant(args.tenant, force=args.force)
+            result = await provisioner.deprovision_tenant(
+                args.tenant,
+                force=args.force,
+                deprovision_s3_bucket=not args.no_s3,
+            )
             print(f"Dropped: {result}")
         else:
             result = await provisioner.provision_tenant(

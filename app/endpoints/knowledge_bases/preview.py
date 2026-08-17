@@ -24,16 +24,22 @@ from app.endpoints.knowledge_bases.processors import (
     validate_website_crawl_config,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from config.settings import DEFAULT_ENRICHMENT_LLM_MODEL, DEFAULT_ENRICHMENT_LLM_TEMPERATURE
 from framework.knowledge.chunking import (
-    get_document_type_config,
+    ChunkingOverrides,
     get_supported_chunking_strategies,
     parse_chunking_strategy,
+    resolve_chunking_config,
 )
-from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
+from framework.knowledge.exceptions import IndexingError
+from framework.knowledge.sources.file import FileKnowledgeSource
 from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
+from framework.knowledge.sources.website import WebsiteIngestionError, WebsiteKnowledgeSource
+from framework.knowledge.utils import get_document_type_from_extension
 from framework.llm.litellm_service import LiteLLMService
 from framework.llm.response_formats import strict_json_schema
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
+from framework.security.redaction import redact_text
 from framework.services import ServiceRegistry
 from framework.utils.file_utils import SUPPORTED_FILE_TYPES, ZipExtractionError, safe_extract_zip, save_temp_file
 
@@ -159,19 +165,6 @@ def _sanitize_preview_sample(value: str, max_chars: int = 300) -> str:
     return cleaned[:max_chars]
 
 
-def _source_type_from_ext(path: str) -> str:
-    ext = Path(path).suffix.lower()
-    if ext == ".pdf":
-        return "pdf"
-    elif ext == ".docx":
-        return "docx"
-    elif ext == ".pptx":
-        return "powerpoint"
-    elif ext in (".xlsx", ".xls"):
-        return "excel"
-    return "file"
-
-
 def _base_preview_suggestions(
     metadata_keys: set[str],
     field_candidates: set[str],
@@ -197,16 +190,12 @@ def _base_preview_suggestions(
     return suggestions
 
 
-# Note: SSE streaming support plan (non-breaking):
-# - Add optional query/body param `stream=true` to progressively send file previews via Server-Sent Events.
-# - Keep current JSON behavior for `stream=false` (default). SSE will chunk per-file results as events.
-# - Implementation sketch retained for future enablement; intentionally not wired to avoid breaking clients.
-
-
 @router.post("/preview")
 async def preview_knowledge_base(
     files: list[UploadFile] = File(...),
-    chunk_size: int = Form(DEFAULT_CHUNK_SIZE),
+    # ``chunk_size`` omitted/null = auto: each file's per-document-type YAML
+    # default size applies — the same resolution ingestion uses.
+    chunk_size: int | None = Form(None),
     overlap_percentage: float = Form(0.15),
     chunk_overlap: int | None = Form(None),
     chunking_strategy: str | None = Form(None),
@@ -248,8 +237,9 @@ async def preview_knowledge_base(
             chunking_strategy=chunking_strategy,
         )
 
-        # Calculate chunk overlap from percentage
-        effective_chunk_overlap = int(chunk_size * overlap_percentage)
+        # Absolute overlap is only known up front for an explicit uniform size;
+        # under auto sizing each file derives it from its resolved size.
+        absolute_overlap = int(chunk_size * overlap_percentage) if chunk_size is not None else None
 
         # Parse JSON inputs if provided
         default_metadata = parse_json_field(kb_metadata, "kb_metadata")
@@ -269,67 +259,31 @@ async def preview_knowledge_base(
         strategy_override = _parse_strategy_or_400(chunking_strategy)
         warnings: list[str] = []
 
-        # Simple server-side guidance
-        if effective_chunk_overlap > chunk_size * 0.5:
+        # Simple server-side guidance (size-relative checks need an explicit size)
+        if overlap_percentage > 0.5:
             warnings.append("Chunk overlap is high (>50% of size); may cause redundancy.")
-        if chunk_size > 4000:
-            warnings.append("Chunk size is large; previews may be less responsive and retrieval less precise.")
-        if chunk_size < 200 and chunking_strategy not in (None, "token"):
-            warnings.append("Chunk size is very small; may fragment content excessively.")
+        if chunk_size is not None:
+            if chunk_size > 4000:
+                warnings.append("Chunk size is large; previews may be less responsive and retrieval less precise.")
+            if chunk_size < 200 and chunking_strategy not in (None, "token"):
+                warnings.append("Chunk size is very small; may fragment content excessively.")
 
         async def _process_file(file_item: dict[str, str]) -> dict[str, Any]:
             file_path = file_item.get("path")
             original_name = file_item.get("original_name")
-            source_type = _source_type_from_ext(file_path)
-            chunking_config = get_document_type_config(source_type)
-            # Override size and overlap
-            chunking_config.chunk_size = chunk_size
-            chunking_config.overlap = effective_chunk_overlap if effective_chunk_overlap >= 1 else overlap_percentage
-            # Optional strategy override
-            if strategy_override:
-                chunking_config.strategy = strategy_override
+            document_type = get_document_type_from_extension(file_path)
 
-            # Choose source class based on file type
-            if source_type == "pdf":
-                from framework.knowledge.sources.pdf import PdfKnowledgeSource
-
-                src = PdfKnowledgeSource(
-                    paths=[file_path],
-                    chunking_config=chunking_config,
-                    kb_metadata=default_metadata,
-                )
-            elif source_type == "docx":
-                from framework.knowledge.sources.docx import DocxKnowledgeSource
-
-                src = DocxKnowledgeSource(
-                    paths=[file_path],
-                    chunking_config=chunking_config,
-                    kb_metadata=default_metadata,
-                )
-            elif source_type == "powerpoint":
-                from framework.knowledge.sources.pptx import PowerPointKnowledgeSource
-
-                src = PowerPointKnowledgeSource(
-                    paths=[file_path],
-                    chunking_config=chunking_config,
-                    kb_metadata=default_metadata,
-                )
-            elif source_type == "excel":
-                from framework.knowledge.sources.xlsx import ExcelKnowledgeSource
-
-                src = ExcelKnowledgeSource(
-                    paths=[file_path],
-                    chunking_config=chunking_config,
-                    kb_metadata=default_metadata,
-                )
-            else:
-                from framework.knowledge.sources.file import FileKnowledgeSource
-
-                src = FileKnowledgeSource(
-                    paths=[file_path],
-                    chunking_config=chunking_config,
-                    kb_metadata=default_metadata,
-                )
+            # Same per-file resolution as ingestion: extension-derived document
+            # type, overlap fraction always applied, size/strategy only when set.
+            src = FileKnowledgeSource(
+                paths=[file_path],
+                chunking_overrides=ChunkingOverrides(
+                    chunk_size=chunk_size,
+                    overlap=overlap_percentage,
+                    strategy=strategy_override,
+                ),
+                kb_metadata=default_metadata,
+            )
 
             # Load up to MAX_CHUNKS_PER_FILE chunks and collect metrics
             chunks: list[dict[str, Any]] = []
@@ -337,6 +291,7 @@ async def preview_knowledge_base(
             per_file_word_total = 0
             per_file_char_total = 0
             per_file_estimated_total_chunks = None
+            load_error: str | None = None
             try:
                 gen = src.load()
                 count = 0
@@ -383,13 +338,16 @@ async def preview_knowledge_base(
                     count += 1
                     if count >= MAX_CHUNKS_PER_FILE:
                         break
-            except (RuntimeError, OSError) as e:
+            except (IndexingError, RuntimeError, OSError) as e:
                 logger.warning(f"Preview loading failed for {file_path}: {e}")
+                load_error = redact_text(str(e))
+                warnings.append(f"Failed to extract '{original_name or Path(file_path).name}': {load_error}")
 
             return {
                 "filename": Path(file_path).name,
                 "original_name": original_name or Path(file_path).name,
-                "source_type": source_type,
+                "source_type": document_type,
+                "error": load_error,
                 "chunks": chunks,
                 "metrics": {
                     "sampled_chunks": len(chunks),
@@ -401,7 +359,6 @@ async def preview_knowledge_base(
             }
 
         if stream:
-            import json as _json
 
             async def _sse_gen():
                 total_chunks = 0
@@ -416,12 +373,12 @@ async def preview_knowledge_base(
                         "supported_strategies": supported_strategies,
                         "warnings": warnings,
                     }
-                    yield f"event: header\ndata: {_json.dumps(header)}\n\n"
+                    yield f"event: header\ndata: {json.dumps(header)}\n\n"
 
                     for file_item in preview_files:
                         file_result = await _process_file(file_item)
                         total_chunks += len(file_result.get("chunks", []))
-                        yield f"event: file\ndata: {_json.dumps(file_result)}\n\n"
+                        yield f"event: file\ndata: {json.dumps(file_result)}\n\n"
 
                     suggestions = _base_preview_suggestions(
                         metadata_keys,
@@ -429,19 +386,21 @@ async def preview_knowledge_base(
                         enable_llm_enrichment=enable_llm_enrichment,
                         include_extended_fields=False,
                     )
-                    yield f"event: suggestions\ndata: {_json.dumps(suggestions)}\n\n"
+                    yield f"event: suggestions\ndata: {json.dumps(suggestions)}\n\n"
 
-                    # Done summary
+                    # Done summary; warnings again in full so per-file load
+                    # failures appended after the header event are not lost.
                     done = {
                         "metrics": {
                             "total_files_sampled": len(preview_files),
                             "total_sampled_chunks": total_chunks,
-                        }
+                        },
+                        "warnings": warnings,
                     }
-                    yield f"event: done\ndata: {_json.dumps(done)}\n\n"
-                except (RuntimeError, OSError) as e:
-                    err = {"error": str(e)}
-                    yield f"event: error\ndata: {_json.dumps(err)}\n\n"
+                    yield f"event: done\ndata: {json.dumps(done)}\n\n"
+                except (RuntimeError, OSError):
+                    err = {"error": "Preview stream failed"}
+                    yield f"event: error\ndata: {json.dumps(err)}\n\n"
                 finally:
                     _cleanup_preview_materialized(temp_files, temp_dirs)
 
@@ -495,8 +454,6 @@ async def preview_knowledge_base(
                 f"Metadata keys: {sorted(metadata_keys)[:20]}\n\n"
                 f"Samples:\n{preview_blob}"
             )
-            from config.settings import DEFAULT_ENRICHMENT_LLM_MODEL, DEFAULT_ENRICHMENT_LLM_TEMPERATURE
-
             cache_key = _preview_llm_cache_key(
                 prompt=prompt,
                 model=DEFAULT_ENRICHMENT_LLM_MODEL,
@@ -606,7 +563,7 @@ async def preview_knowledge_base(
                 ],
                 "chunking": {
                     "chunk_size": chunk_size,
-                    "chunk_overlap": chunk_overlap,
+                    "chunk_overlap": absolute_overlap,
                     "chunking_strategy": chunking_strategy,
                 },
                 "metrics": {
@@ -627,7 +584,7 @@ async def preview_knowledge_base(
                 "files": results,
                 "chunking": {
                     "chunk_size": chunk_size,
-                    "chunk_overlap": chunk_overlap,
+                    "chunk_overlap": absolute_overlap,
                     "chunking_strategy": chunking_strategy,
                 },
                 "metrics": {
@@ -647,7 +604,9 @@ async def preview_knowledge_base(
 @router.post("/website-preview")
 async def preview_website_knowledge_base(
     website_url: str = Form(...),
-    chunk_size: int = Form(DEFAULT_CHUNK_SIZE),
+    # ``chunk_size`` omitted/null = auto: the website document type's YAML
+    # default size applies — the same resolution ingestion uses.
+    chunk_size: int | None = Form(None),
     overlap_percentage: float = Form(0.125),
     chunk_overlap: int | None = Form(None),
     chunking_strategy: str | None = Form("html"),
@@ -688,7 +647,6 @@ async def preview_website_knowledge_base(
         overlap_percentage=overlap_percentage,
         chunking_strategy=chunking_strategy,
     )
-    effective_chunk_overlap = int(chunk_size * overlap_percentage)
     strategy_override = _parse_strategy_or_400(chunking_strategy)
 
     default_metadata = parse_json_field(kb_metadata, "kb_metadata")
@@ -705,13 +663,17 @@ async def preview_website_knowledge_base(
     preview_crawl_delay = min(crawl_delay, _MAX_PREVIEW_CRAWL_DELAY_SECONDS)
     max_chunks_per_page = max(1, min(20, int(max_chunks_per_page or 5)))
 
-    chunking_config = get_document_type_config("website")
-    chunking_config.chunk_size = chunk_size
-    chunking_config.overlap = effective_chunk_overlap if effective_chunk_overlap >= 1 else overlap_percentage
-    if strategy_override:
-        chunking_config.strategy = strategy_override
-
-    from framework.knowledge.sources.website import WebsiteIngestionError, WebsiteKnowledgeSource
+    chunking_config = resolve_chunking_config(
+        "website",
+        ChunkingOverrides(
+            chunk_size=chunk_size,
+            overlap=overlap_percentage,
+            strategy=strategy_override,
+        ),
+    )
+    # Website preview resolves exactly one config, so the absolute overlap is
+    # derived from the resolved size (YAML default under auto sizing).
+    absolute_overlap = int(chunking_config.chunk_size * overlap_percentage)
 
     source = WebsiteKnowledgeSource(
         url=website_url,
@@ -719,6 +681,10 @@ async def preview_website_knowledge_base(
         max_pages=max_preview_pages,
         chunking_config=chunking_config,
         delay_between_requests=preview_crawl_delay,
+        # Interactive previews clamp the whole effective delay — robots.txt
+        # Crawl-delay included — to the preview pacing cap. Disallow rules
+        # still apply unchanged; real crawls keep MAX_CRAWL_DELAY_SECONDS.
+        max_robots_crawl_delay=_MAX_PREVIEW_CRAWL_DELAY_SECONDS,
         exclude_patterns=exclude_list,
         include_patterns=include_list,
         kb_metadata=default_metadata,
@@ -786,7 +752,7 @@ async def preview_website_knowledge_base(
     warnings: list[str] = []
     if crawl_delay > preview_crawl_delay:
         warnings.append("Preview crawl delay capped at 1 second per request.")
-    if effective_chunk_overlap > chunk_size * 0.5:
+    if absolute_overlap > chunking_config.chunk_size * 0.5:
         warnings.append("Chunk overlap is high (>50% of size); may cause redundancy.")
     if source.crawl_errors:
         warnings.append(f"{len(source.crawl_errors)} page(s) could not be crawled.")
@@ -795,8 +761,8 @@ async def preview_website_knowledge_base(
         "preview": {
             "files": pages,
             "chunking": {
-                "chunk_size": chunk_size,
-                "chunk_overlap": effective_chunk_overlap,
+                "chunk_size": chunking_config.chunk_size,
+                "chunk_overlap": absolute_overlap,
                 "chunking_strategy": chunking_config.strategy.value,
             },
             "metrics": {
@@ -805,7 +771,14 @@ async def preview_website_knowledge_base(
             },
             "supported_strategies": get_supported_chunking_strategies(),
             "warnings": warnings,
-            "crawl_errors": source.crawl_errors[:10],
+            "crawl_errors": [
+                {
+                    "url": str(error.get("url") or ""),
+                    "status": error.get("status", "error"),
+                    "error": "Page could not be crawled",
+                }
+                for error in source.crawl_errors[:10]
+            ],
         },
         "suggestions": _base_preview_suggestions(
             metadata_keys,

@@ -4,8 +4,10 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 import json
+import os
 import re
 from typing import Annotated, Any, Literal, Self, cast
+from urllib.parse import urlparse
 import uuid
 
 from fastapi import HTTPException, status
@@ -43,6 +45,7 @@ from framework.agents import shared_registry as agent_registry_provider
 from framework.agents.agent import Agent
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.sub_agent import SubAgent
+from framework.artifacts import invalidate_agent_artifact_names
 from framework.artifacts.markers import artifact_marker_ids
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
@@ -54,6 +57,7 @@ from framework.database.base import (
     ConversationPartData,
     validate_conversation_grant_values,
 )
+from framework.database.connection import get_current_tenant
 from framework.execution.runtime_context import AgentInvocationMode
 from framework.llm.model_registry import (
     JsonSchemaModelId,
@@ -72,7 +76,11 @@ from framework.memory.recall import (
     build_archival_recall_metadata,
 )
 from framework.mentions.models import MENTION_KEY_PATTERN
-from framework.models.agent_models import AGENT_TOOL_COUNT_DESCRIPTION, ReflectionAttemptCount
+from framework.models.agent_models import (
+    AGENT_TOOL_COUNT_DESCRIPTION,
+    ReflectionAttemptCount,
+    ReflectionCriteria,
+)
 from framework.models.memory_policy import MemoryPolicy
 from framework.models.prompt_chips import (
     PROMPT_CHIP_MAX_ITEMS,
@@ -184,6 +192,11 @@ PROMPT_BLOCK_TOTAL_MAX_BYTES = 320_000
 PROMPT_BLOCK_NAME_MAX_CHARS = 128
 ORIGIN_METADATA_MAX_BYTES = 20_000
 TOOL_ARGUMENTS_MAX_BYTES = 50_000
+# Floor on the per-run HMAC key. Not a strength estimate — callers are expected
+# to send high-entropy random values — but short enough secrets usually mean a
+# placeholder or a fixed string shared across runs, and both defeat the point of
+# signing per run.
+CALLBACK_SECRET_MIN_CHARS = 32
 TOOL_SCHEMA_MAX_BYTES = 50_000
 TOOL_FUNCTION_CODE_MAX_CHARS = 50_000
 TOOL_TEXT_MAX_CHARS = 4_000
@@ -204,9 +217,7 @@ def extract_graphql_result(data: Any, key: str) -> Any:
 
     Shared by the email and AI-drafting endpoints, which both treat a missing
     operation result as a "no rows" outcome (returning ``None`` / empty list)
-    rather than an error. Distinct from
-    :func:`framework.utils.graphql_helper.extract_graphql_payload`, which
-    raises on the same condition.
+    rather than an error.
     """
     if not isinstance(data, dict):
         return None
@@ -331,6 +342,31 @@ def _validate_network_allowlist(v: list[str] | None, field_name: str) -> list[st
     if v is None:
         return None
     return validate_sandbox_network_allowlist(v, field_name=field_name)
+
+
+def _validate_callback_url(url: str) -> None:
+    """Reject a callback destination that cannot work, at the boundary.
+
+    Delivery rejects a non-public host and treats that rejection as terminal —
+    the outbox row is dropped, the receiver is never told, and the caller waits
+    out its deadline hours later. The most likely misconfiguration is also the
+    quietest one: an internal load balancer or service-discovery name, which
+    resolves to a private address. Catching the shape here turns a silent,
+    delayed, total failure into a 422 on the request that configured it.
+
+    Scheme is restricted to https because the body carries conversation and run
+    identifiers; plaintext http is allowed only where explicitly enabled for
+    local development.
+    """
+    parsed = urlparse(url)
+    if not parsed.hostname:
+        raise ValueError("'callback_url' must be an absolute URL with a host")
+    allow_insecure = os.getenv("AGENTFLOW_ALLOW_INSECURE_CALLBACK_URL", "").strip().lower() == "true"
+    allowed_schemes = {"https", "http"} if allow_insecure else {"https"}
+    if parsed.scheme not in allowed_schemes:
+        raise ValueError(f"'callback_url' scheme must be one of: {', '.join(sorted(allowed_schemes))}")
+    if parsed.username or parsed.password:
+        raise ValueError("'callback_url' must not embed credentials")
 
 
 def _validate_exact_non_empty_string(value: str | None, field_name: str, *, required: bool) -> str | None:
@@ -760,6 +796,10 @@ class ToolInfo(BaseModel):
     integration_availability: ToolIntegrationAvailabilityInfo | None = None
     has_credentials: bool = False
     source: Literal["system", "mcp_server", "toolkit", "custom"]
+    # Auth0 user ID of the creator for ``source == "custom"`` tools (null for
+    # system/MCP/toolkit tools). The SPA uses this plus ``source`` to decide
+    # whether to offer the delete affordance (creator or tenant admin only).
+    created_by_user_id: str | None = None
     default_for_new_agent: bool = False
     required_for: list[str] = Field(default_factory=list)
     agents: list[ToolAgentInfo] = Field(default_factory=list)
@@ -839,7 +879,7 @@ def _add_memory_recall_to_turn(
     """
     # Local imports avoid potential cycles between app.endpoints.shared and
     # the framework/tools modules during application bootstrap.
-    from framework.prompts.system_context import named_context_block
+    from framework.prompts.system_context import data_provenance_disclosure, named_context_block
     from tools.conversations._render import count_rendered_conversations
 
     if archival_matches:
@@ -856,7 +896,12 @@ def _add_memory_recall_to_turn(
         assert archival_recall_metadata is not None
         user_turn_metadata.update(archival_recall_metadata)
     if conversation_recall_body:
-        prompt_reminders.append(named_context_block("past_conversations", conversation_recall_body))
+        prompt_reminders.append(
+            named_context_block(
+                "past_conversations",
+                data_provenance_disclosure(conversation_recall_body, source="recalled conversation content"),
+            )
+        )
         if user_turn_metadata is None:
             user_turn_metadata = {}
         user_turn_metadata["conversation_recall"] = {"count": count_rendered_conversations(conversation_recall_body)}
@@ -911,19 +956,10 @@ class InlinePromptBlock(BaseModel):
 async def _principal_can_submit_system_prompt_blocks(current_principal: AuthenticatedPrincipal) -> bool:
     if principal_has_scope(current_principal, MACHINE_PROMPT_BLOCK_SYSTEM_SCOPE):
         return True
-    # ``is_tenant_admin_principal`` swallows the 403 path internally, but
-    # any other ``HTTPException`` (e.g. a future auth-config change that
-    # raises 503 from the guard) would propagate out and 500 a request
-    # whose prompt blocks merely needed to be downgraded to user-role.
-    # Treat any auth failure as "not admin" — the safe downgrade is
-    # exactly the fallback the caller wants.
-    try:
-        return await is_tenant_admin_principal(
-            current_principal,
-            detail="Tenant admin permission required to submit system prompt blocks.",
-        )
-    except HTTPException:
-        return False
+    return await is_tenant_admin_principal(
+        current_principal,
+        detail="Tenant admin permission required to submit system prompt blocks.",
+    )
 
 
 async def prompt_block_payloads_for_principal(
@@ -1080,6 +1116,19 @@ class BaseAgentRequest(AgentRuntimeOverrides):
     # key off the conversation's origin type. When unset, the server falls
     # back to inferring it from the origin type (see execution.py).
     automated: bool | None = None
+
+    # Where to deliver this turn's terminal outcome, for callers that do not
+    # hold the request open. Without it an automated caller has to poll the
+    # dedup replay to find out whether the run finished, which means choosing a
+    # polling budget and treating its expiry as an outcome. With it the caller
+    # can stop watching the clock entirely.
+    #
+    # ``callback_secret`` keys the HMAC over the delivered body so the receiver
+    # can prove the callback came from this run rather than from anyone who
+    # learned the URL. Both are write-only: they are never echoed in a response
+    # or persisted anywhere a conversation reader can reach.
+    callback_url: str | None = None
+    callback_secret: str | None = None
 
     # File attachments
     attachment_ids: list[str] | None = None  # List of file IDs from upload
@@ -1324,6 +1373,35 @@ class BaseAgentRequest(AgentRuntimeOverrides):
         )
         return self
 
+    @model_validator(mode="after")
+    def validate_completion_callback(self) -> "BaseAgentRequest":
+        """Reject a half-configured callback rather than silently downgrading it.
+
+        A URL without a secret would be delivered unsigned, leaving the receiver
+        no way to distinguish a real completion from anyone who guessed the
+        endpoint — and a caller that parks on an unauthenticated callback is
+        exactly the caller that cannot afford to be woken by a forgery. A secret
+        without a URL is a caller that believes it configured delivery and will
+        wait for something that is never sent. Both are better discovered here
+        than hours later.
+        """
+        if (self.callback_url is None) != (self.callback_secret is None):
+            raise ValueError("'callback_url' and 'callback_secret' must be provided together")
+        if self.callback_url is None:
+            return self
+        for field_name in ("callback_url", "callback_secret"):
+            _validate_exact_non_empty_string(getattr(self, field_name), field_name, required=True)
+        if len(self.callback_secret) < CALLBACK_SECRET_MIN_CHARS:
+            raise ValueError(f"'callback_secret' must be at least {CALLBACK_SECRET_MIN_CHARS} characters")
+        # Only the buffered path registers a callback. Accepting the field on a
+        # surface that silently drops it is the worst outcome available: the
+        # caller believes delivery is configured and waits out its whole
+        # deadline for something that was never going to be sent.
+        if self.stream:
+            raise ValueError("'callback_url' is only supported on non-streaming requests")
+        _validate_callback_url(self.callback_url)
+        return self
+
 
 class ToolCallRequest(BaseModel):
     """Request model for calling tools directly."""
@@ -1467,7 +1545,7 @@ class ToolRegistrationRequest(BaseModel):
     function_code: str = Field(
         ...,
         max_length=TOOL_FUNCTION_CODE_MAX_CHARS,
-        description="Python source for RestrictedPython tools or JavaScript/TypeScript for tools",
+        description="JavaScript/TypeScript source for the Deno sandbox",
     )
     parameters: dict[str, Any] = Field(default_factory=dict)
     tags: list[str] = Field(default_factory=list)
@@ -1490,7 +1568,7 @@ class ToolRegistrationRequest(BaseModel):
     param_descriptions: dict[str, str] | None = None
     # Security/runtime
     secure_execution: bool = True
-    sandbox_mode: Literal["auto", "deno", "restricted"] = "auto"
+    sandbox_mode: Literal["deno"] = "deno"
     export_name: str | None = Field(default=None, max_length=128)
     param_names: list[str] | None = None
     network_allowlist: list[str] = Field(default_factory=list)
@@ -1546,7 +1624,7 @@ class ToolUpdateRequest(BaseModel):
     args_schema: dict[str, Any] | None = None
     param_descriptions: dict[str, str] | None = None
     secure_execution: bool | None = None
-    sandbox_mode: Literal["auto", "deno", "restricted"] | None = None
+    sandbox_mode: Literal["deno"] | None = None
     export_name: str | None = Field(default=None, max_length=128)
     param_names: list[str] | None = None
     network_allowlist: list[str] | None = None
@@ -1632,6 +1710,7 @@ class ToolGenerationResponse(BaseModel):
     tags: list[str]
     group: str | None
     args_schema: dict[str, Any]
+    export_name: str
 
 
 class ToolDryRunRequest(BaseModel):
@@ -1643,7 +1722,7 @@ class ToolDryRunRequest(BaseModel):
     arguments: dict[str, Any] = Field(default_factory=dict)
     # Optional hints
     args_schema: dict[str, Any] | None = None
-    sandbox_mode: Literal["auto", "deno", "restricted"] = "auto"
+    sandbox_mode: Literal["deno"] = "deno"
     export_name: str | None = Field(default=None, max_length=128)
     param_names: list[str] | None = None
     network_allowlist: list[str] = Field(default_factory=list)
@@ -1679,22 +1758,6 @@ class ToolDryRunRequest(BaseModel):
         return _validate_network_allowlist(v, info.field_name)
 
 
-class ToolPersistenceRequest(BaseModel):
-    """Request model to persist a tool as a decorated module for auto-discovery."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    name: str = Field(..., max_length=128)
-    description: str = Field(..., max_length=TOOL_TEXT_MAX_CHARS)
-    function_code: str = Field(..., max_length=TOOL_FUNCTION_CODE_MAX_CHARS)
-    tags: list[str] = Field(default_factory=list)
-    group: str | None = Field(default=None, max_length=128)
-    icon: str | None = Field(default=None, max_length=128)
-    icon_color: str | None = Field(default=None, max_length=64)
-    require_approval: bool = False
-    module_name: str | None = None  # optional preferred filename (without .py)
-
-
 class AgentConfigResponse(BaseModel):
     """Response model for agent configuration."""
 
@@ -1714,11 +1777,14 @@ class AgentConfigResponse(BaseModel):
     default_prompt_chips: list[PromptChip]
     enable_reflection: bool
     max_reflection_attempts: int
-    reflection_model: JsonSchemaModelId
+    # Stored value: null for an inheriting agent, a concrete id when pinned.
+    reflection_model: JsonSchemaModelId | None
+    reflection_criteria: str | None = None
     tool_ids: list[str]
     kb_ids: list[str]
     skill_ids: list[str]
     artifact_ids: list[str]
+    guardrail_ids: list[str]
     mention_type_keys: list[str] | None = None
     tool_count: int = Field(description=AGENT_TOOL_COUNT_DESCRIPTION)
     sub_agent_count: int
@@ -1743,18 +1809,27 @@ class AgentConfigUpdate(BaseModel):
     prompt_chips: list[PromptChip] | None = Field(default=None, max_length=PROMPT_CHIP_MAX_ITEMS)
     enable_reflection: bool | SkipJsonSchema[None] = None
     max_reflection_attempts: ReflectionAttemptCount | SkipJsonSchema[None] = None
-    reflection_model: JsonSchemaModelId | SkipJsonSchema[None] = None
+    # Null is a MEANINGFUL update: switch the agent to inherit the tenant/global
+    # judge. Exempted from the null-guard below.
+    reflection_model: JsonSchemaModelId | None = None
+    reflection_criteria: ReflectionCriteria | SkipJsonSchema[None] = None
     tool_ids: list[str] | SkipJsonSchema[None] = None
     kb_ids: list[str] | SkipJsonSchema[None] = None
     skill_ids: list[str] | SkipJsonSchema[None] = None
     artifact_ids: list[str] | SkipJsonSchema[None] = None
+    guardrail_ids: list[str] | SkipJsonSchema[None] = None
     tool_approval_overrides: dict[str, StrictBool] | SkipJsonSchema[None] = None
     mention_type_keys: list[str] | None = None
 
     @model_validator(mode="after")
     def reject_ambiguous_null_updates(self) -> Self:
-        """Keep omission distinct from the two explicit reset operations."""
-        nullable_fields = {"prompt_chips", "mention_type_keys"}
+        """Keep omission distinct from the explicit reset operations.
+
+        ``reflection_model`` is exempt: null is a real value (switch to inherit
+        the tenant/global judge), not "leave unchanged". ``reflection_criteria``
+        is exempt too: null clears the rubric addendum.
+        """
+        nullable_fields = {"prompt_chips", "mention_type_keys", "reflection_model", "reflection_criteria"}
         invalid_fields = sorted(
             field_name for field_name in self.model_fields_set - nullable_fields if getattr(self, field_name) is None
         )
@@ -1788,6 +1863,11 @@ class AgentConfigUpdate(BaseModel):
             AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS if info.field_name == "tool_ids" else REQUEST_ID_LIST_MAX_ITEMS
         )
         return validate_resource_uuid_ids(value, info.field_name, max_items=max_items)
+
+    @field_validator("guardrail_ids")
+    @classmethod
+    def validate_guardrail_ids(cls, value: list[str] | None, info: ValidationInfo) -> list[str] | None:
+        return _validate_optional_id_list(value, info.field_name)
 
     @field_validator("voice")
     @classmethod
@@ -2151,6 +2231,14 @@ async def invalidate_runtime_caches_after_commit(
 ) -> None:
     """Best-effort cache invalidation after an irreversible database commit."""
     unique_agent_ids = list(dict.fromkeys(agent_ids))
+
+    # Every agent, sub-agent and agent-resource mutation funnels through here
+    # after committing, so this is where the per-agent artifact-name cache is
+    # dropped: an artifact attach/detach, an agent's replaced artifact selection
+    # and a deleted artifact type all change what the agent may author. Drops
+    # the whole tenant, so a caller that passes no agent id still clears. Runs
+    # first — the registry branch below can return early.
+    invalidate_agent_artifact_names(get_current_tenant())
 
     def warn(action: str, cache: str, exc: Exception, agent_id: str | None = None) -> None:
         data = {"operation": operation, "agent_ids": unique_agent_ids, "cache": cache}

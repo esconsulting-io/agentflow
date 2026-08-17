@@ -12,7 +12,7 @@ Production AI agent framework: FastAPI backend, modular agents with tool-sharing
 ## Quick Start
 ```bash
 uv sync --locked
-uv run python -m uvicorn main:app --reload --port 8000   # Local dev
+uv run python -m uvicorn main:app --reload --port 8000 --log-config config/uvicorn_logging.json   # Local dev
 make dev                                 # Docker dev
 make start                               # Docker prod
 ```
@@ -38,13 +38,15 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
 - **uv**: CI and Docker pin `uv==0.11.7`; keep local uv aligned before regenerating `uv.lock`.
 - **Imports**: Absolute only. Relative imports banned by ruff TID rule.
 - **litellm**: Pinned to an exact version in `pyproject.toml`. Versions 1.82.7 and 1.82.8 were compromised (supply chain attack, 2026-03-24); skip those two when bumping. Always verify the target release on PyPI / GitHub advisories before upgrading.
-- **Datadog LLM Observability**: Keep `ddtrace>=3.17.0` for `LLMObs.annotation_context()`, prompt tracking, and Responses API support. Use `DD_TRACE_ENABLED=true`, `DD_LLMOBS_ENABLED=true`, and a lowercase `DD_LLMOBS_ML_APP` when enabling LLM traces.
+- **Datadog LLM Observability**: Keep `ddtrace>=4.8.2` for the W3C baggage-header DoS fix as well as `LLMObs.annotation_context()`, prompt tracking, and Responses API support. Use `DD_TRACE_ENABLED=true`, `DD_LLMOBS_ENABLED=true`, and a lowercase `DD_LLMOBS_ML_APP` when enabling LLM traces.
 - **EnhancedLogger**: `get_logger()` returns `EnhancedLogger` (not stdlib `logging.Logger`), so format messages inline and use `event=` / `data=` fields instead of `%`-style positional args.
 - **Diagnostics redaction**: Use `framework/security/redaction.py` (`redact_text`, `redact_value`) for tool errors and externally visible diagnostics so nested secrets are removed while LLM token metric keys remain intact.
 - **UI icon wire contract**: Every bundled agent/tool/artifact/mention/KB/event icon is an exact `snc-spa` `SIcon.iconMap` key. Never normalize values or add compatibility aliases; change the producer to the canonical key. Keep `tests/unit/framework/test_ui_icon_contract.py` and the SPA's reciprocal icon-contract test green. Default mentions to `keyword-tag`.
-- **Syncly mentions pack**: CRM/email/meeting/Slack mention definitions and context-ref resolvers live in the bundled Syncly content pack. `AGENTFLOW_SYNCLY_CONTENT_PACK_ENABLED` defaults on for Syncly compatibility; set it false only for standalone AgentFlow deployments that intentionally do not load Syncly integrations.
+- **Bundled content packs**: any directory under `content_packs/` is a bundled pack with the same layout as a content root (`prompts/`, `mentions/`, `entity_resolvers/`, …). Their prompt blocks, mention definitions, and entity resolvers load generically when present unless `AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED=false`; a checkout with no packs loads nothing. Customer-owned content belongs in an `AgentFlowExtension`, not this directory. The framework hardcodes no pack name.
 - **Python**: CI/Docker use `.python-version` (currently Python 3.11); package metadata allows Python 3.11 and 3.12 (`>=3.11,<3.13`).
 - **Database**: Database-per-tenant architecture. Migrations start at `0001_baseline_schema.py`.
+- **Test charter**: Use `.agents/skills/agentflow-test-charter/SKILL.md` whenever adding, changing, reviewing,
+  auditing, consolidating, or deleting tests, or deciding whether a code change needs new coverage.
 - **Query efficiency**: Use `.agents/skills/agentflow-query-efficiency-review/SKILL.md` for endpoint, service,
   worker, catalog/list, or integration changes that iterate over records or add database/remote I/O. Prove that
   request-path round trips stay bounded as cardinality grows; `asyncio.gather` does not fix an N+1.
@@ -104,18 +106,18 @@ capabilities and related sub-agents. Resources converge their required tools: KB
 
 Folder name is the canonical identifier. Numeric prefixes on prompt folders (`10-soul/`, `20-role/`) set explicit render order — stripped from the canonical name. Underscore-prefixed folders (for example `_template/`, `_example/`) in each of `prompts/`, `artifacts/`, and `skills/` are copy-starting-points and are skipped by discovery. Skills support optional kebab-case `tags`; `skills/brand/SKILL.md.j2` is rendered per tenant from the structured brand profile and tenant brand assets.
 
-**External content**: set `AGENTFLOW_BASE_CONTENT_PATHS=/path/to/base_content` for installation base content and `AGENTFLOW_EXTENSION_CONTENT_PATHS=/path/to/extension_content` for additive extension content (both comma-separated). Each content root may contain `prompts/`, `skills/`, `artifacts/`, `knowledge_bases/`, `mentions/`, and `entity_resolvers/` subdirectories (`context/resolvers/` is also accepted for resolver modules). For named content (prompts, skills, artifacts, KB templates, mention definitions), base content loads before framework built-ins and can replace generic defaults by using the same names. The bundled Syncly content pack then loads its CRM/email/meeting/Slack mention definitions and resolvers unless `AGENTFLOW_SYNCLY_CONTENT_PACK_ENABLED=false`. Extension content loads last; entries whose names collide with base/framework/Syncly content are skipped with a WARN log (first-wins). Entity resolvers are imported for decorator side effects and duplicate resolver systems remain invalid.
+**External content**: set `AGENTFLOW_BASE_CONTENT_PATHS=/path/to/base_content` for installation base content. A configured `AgentFlowExtension` owns its additive `content_root`; each root may contain `prompts/`, `skills/`, `artifacts/`, `knowledge_bases/`, `mentions/`, and `entity_resolvers/` subdirectories (`context/resolvers/` is also accepted for resolver modules). For named content (prompts, skills, artifacts, KB templates, mention definitions), base content loads before framework built-ins and can replace generic defaults by using the same names. Bundled content packs under `content_packs/` then load their prompt blocks, mention definitions, and entity resolvers generically unless `AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED=false`. Extension content loads last; entries whose names collide with base/framework/pack content are skipped with a WARN log (first-wins). Entity resolvers are imported for decorator side effects and duplicate resolver systems remain invalid.
 
 **Prompt block APIs**: tenant-admin CRUD/preview/cache invalidation lives under `/api/v1/prompt-blocks/*`; runtime
 block introspection/build/preload lives under `/api/v1/agent/{id}/context/*`.
 
-**Company context**: `prompts/dynamic/company_context/PROMPT.py` is a configurable, session-cached block (default-assigned to MainAgent and user-created agents) that injects HTML-escaped `brand_profile` company name + overview as `<company_context>`. Rich brand details stay in the managed `brand` skill and are loaded on demand with `load_skill("brand")`.
+**Company context**: `prompts/dynamic/company_context/PROMPT.py` is a configurable, session-cached block (default-assigned to MainAgent and user-created agents) that injects HTML-escaped brand settings company name, website, and overview as `<company_context>`. Rich brand details stay in the managed `brand` skill and are loaded on demand with `load_skill("brand")`.
 
-**Response personalization**: response shaping is agent-owned — the `agents.voice` / `agents.style` / `agents.verbosity` columns are the single source, rendered for every agent by its `<response_preferences>` system block and overridable per call (chat request fields or the sub-agent tool schema, both merged into `RuntimeContext.agent_response_preferences`). User settings carry identity context only: `settings.personalization.aboutUser`, consumed by `prompts/dynamic/about_user/PROMPT.py` (assigned per agent — MainAgent and user-created agents by default — scoped to the runtime `personalization` contextvar). The settings PATCH rejects `voice` / `style` / `verbosity` / `customInstructions`. Prompt text is blocks-only: agent and sub-agent mutation requests reject the retired `system_prompt` / `custom_instructions` fields, and custom text must be represented by a Prompt Builder block.
+**Response personalization**: response shaping is agent-owned — the `agents.voice` / `agents.style` / `agents.verbosity` columns are the single source, rendered for every agent by its `<response_preferences>` system block and overridable per call (chat request fields or the sub-agent tool schema, both merged into `RuntimeContext.agent_response_preferences`). User settings carry identity context only: `settings.personalization` hydrates the direct-only `<current_user>` block with About You fields (`aboutUser`, `nickname`, `role`, and `location`). Delegated children do not inherit that personalization; parents must pass any relevant facts explicitly. The settings PATCH rejects `voice` / `style` / `verbosity` / `customInstructions`. Prompt text is blocks-only: agent and sub-agent mutation requests reject the retired `system_prompt` / `custom_instructions` fields, and custom text must be represented by a Prompt Builder block.
 
 **External API keys**: `framework/services/tenant_external_api_key_service.py` exposes per-tenant overrides for non-LLM provider keys (Perplexity, NewsAPI, X bearer token, Reddit, TheirStack, TechnologyChecker, OpenCorporates, OpenWeather, YouTube). Tools resolve the tenant override before falling back to the platform `*_API_KEY` env vars. Reads/writes go through `/api/v1/llm/config` (`provider_type="external"`).
 
-**Runtime skill loading**: `tools/internal/load_skill.py` is globally registered, but it requires an agent execution context and only reads skills assigned to that agent via the DB catalog, preventing cross-agent skill probing by guessed names or ids.
+**Runtime skill loading**: `tools/internal/load_skill.py` is globally registered, but it requires an agent execution context and only reads skills assigned to that agent via the DB catalog, using the exact skill names exposed in `<available_skills>` and preventing cross-agent skill probing through unassigned names or IDs.
 
 **Inspect an agent's full catalog**: `uv run python scripts/inspect_agent.py MainAgent` or `GET /api/v1/agents/MainAgent/manifest`.
 
@@ -155,7 +157,7 @@ make db-shell     # psql shell
 | `framework/artifacts/follow_up.py` | Hidden root-agent follow-up trigger for `EventAction(triggers_follow_up=True)` |
 | `framework/artifacts/html_safety.py` | Sandbox-contract validation for `html_canvas` / `motion_html_canvas` artifacts |
 | `framework/services/agent_follow_up_service.py` | Shared root-agent follow-up helper (deterministic seed, idempotent re-run) |
-| `agents/__init__.py` | Agent factory registration (10 agents) |
+| `agents/__init__.py` | Agent factory registration (8 agents) |
 | `framework/bootstrap/startup.py` | Application startup and tenant pre-warm orchestration |
 | `framework/bootstrap/tenant_bootstrap.py` | Tenant system-data convergence |
 | `framework/agents/agent.py` | Base Agent class (~4295 lines) |
@@ -191,7 +193,6 @@ make db-shell     # psql shell
 | `framework/knowledge/knowledge_base.py` | ~1928 |
 | `framework/knowledge/vectordb/pgvector_db.py` | ~1765 |
 | `app/endpoints/artifacts.py` | ~1406 |
-| `app/endpoints/email_ai_drafting.py` | ~1257 |
 | `tools/records/records_tools.py` | ~1153 |
 
 These files have grown organically and are the main candidates for refactoring

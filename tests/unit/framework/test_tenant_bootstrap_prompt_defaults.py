@@ -29,6 +29,12 @@ class _ExecResult:
     rowcount: int = 0
 
 
+# Canonical-shape agent ids: grant resolution refuses non-UUID system agent ids.
+MAIN_AGENT_ID = "11111111-1111-4111-8111-111111111111"
+CHILD_AGENT_ID = "22222222-2222-4222-8222-222222222222"
+NEW_AGENT_ID = "33333333-3333-4333-8333-333333333333"
+
+
 class _FakeRowsResult:
     def __init__(self, rows: list[object]) -> None:
         self._rows = rows
@@ -110,7 +116,7 @@ class _FakePromptSnapshotDb:
 
     async def seed_agent_prompt_snapshot_in_session(self, _session, **kwargs):
         self.ensure_calls.append(kwargs)
-        return 1 if kwargs["agent_id"] == "agent-new" else 0
+        return 1 if kwargs["agent_id"] == NEW_AGENT_ID else 0
 
 
 @pytest.fixture
@@ -152,8 +158,8 @@ class _FakeRelationshipSyncSession:
             self.select_params.append(params)
             return _FakeRowsResult(
                 [
-                    SimpleNamespace(name="MainAgent", id="agent-main-1"),
-                    SimpleNamespace(name="ChildAgent", id="agent-child-1"),
+                    SimpleNamespace(name="MainAgent", id=MAIN_AGENT_ID),
+                    SimpleNamespace(name="ChildAgent", id=CHILD_AGENT_ID),
                 ]
             )
 
@@ -163,7 +169,7 @@ class _FakeRelationshipSyncSession:
 
         if "SELECT parent_id, child_id FROM agent_subagents" in sql:
             self.select_params.append(params)
-            return _FakeRowsResult([SimpleNamespace(parent_id="agent-main-1", child_id="agent-child-1")])
+            return _FakeRowsResult([SimpleNamespace(parent_id=MAIN_AGENT_ID, child_id=CHILD_AGENT_ID)])
 
         if "DELETE FROM agent_subagents" in sql:
             self.deleted_edges.append(params)
@@ -190,7 +196,7 @@ class _FakeAgentLookupSession:
         sql = str(stmt)
         if (
             "SELECT is_system_agent, extra_metadata AS metadata, enable_reflection, "
-            "max_reflection_attempts, reflection_model FROM agents" not in sql
+            "max_reflection_attempts, reflection_model, reflection_criteria FROM agents" not in sql
         ):
             raise AssertionError(f"Unexpected SQL: {sql}")
         self.select_params.append(params)
@@ -259,7 +265,7 @@ class _FakeResourceCatalogSession:
         self.execute_calls.append({"stmt": stmt, "params": params})
         sql = str(stmt)
         if "SELECT name, id FROM agents" in sql:
-            return _FakeRowsResult([SimpleNamespace(name="MainAgent", id="agent-main-1")])
+            return _FakeRowsResult([SimpleNamespace(name="MainAgent", id=MAIN_AGENT_ID)])
         if "WITH stale AS" in sql and "UPDATE skills" in sql:
             return _FakeRowsResult([0])
         raise AssertionError(f"Unexpected SQL: {sql}")
@@ -286,21 +292,15 @@ class _FakeResourceCatalogDb:
             raise IntegrityError("INSERT", {}, SimpleNamespace(sqlstate="23505"))
         self.artifacts.append(kwargs)
 
-    async def assign_skill(self, agent_id: str, skill_id: str):
-        self.skill_assignments.append((agent_id, skill_id))
-        return True
-
-    async def assign_skill_if_absent(self, agent_id: str, skill_id: str):
-        self.skill_assignments.append((agent_id, skill_id))
-        return True
-
-    async def assign_artifact(self, agent_id: str, artifact_id: str):
-        self.artifact_assignments.append((agent_id, artifact_id))
-        return True
-
-    async def assign_artifact_if_absent(self, agent_id: str, artifact_id: str):
-        self.artifact_assignments.append((agent_id, artifact_id))
-        return True
+    async def assign_default_resources_if_absent(
+        self,
+        *,
+        skill_assignments: list[tuple[str, str]],
+        artifact_assignments: list[tuple[str, str]],
+    ):
+        self.skill_assignments.extend(skill_assignments)
+        self.artifact_assignments.extend(artifact_assignments)
+        return len(skill_assignments), len(artifact_assignments)
 
 
 class _FakeRetireSystemSkillsSession:
@@ -341,6 +341,7 @@ async def test_upsert_system_agents_uses_lightweight_name_lookup_before_reconcil
                 enable_reflection=True,
                 max_reflection_attempts=4,
                 reflection_model="openai/gpt-5.4",
+                reflection_criteria="Always cite the source table.",
             )
         ]
     )
@@ -363,6 +364,7 @@ async def test_upsert_system_agents_uses_lightweight_name_lookup_before_reconcil
     assert fake_db.upserts[0]["enable_reflection"] is True
     assert fake_db.upserts[0]["max_reflection_attempts"] == 4
     assert fake_db.upserts[0]["reflection_model"] == "openai/gpt-5.4"
+    assert fake_db.upserts[0]["reflection_criteria"] == "Always cite the source table."
     assert fake_db.upserts[0]["metadata"] == {"tenant_label": "preserved", "label": "Desired Label"}
     # Blocks-only agents carry no clearable free-text prompt fields.
     assert fake_db.clear_none_key_sets == [None]
@@ -451,7 +453,7 @@ async def test_sync_prompt_defaults_snapshots_all_active_agents_without_shared_a
             ),
             SimpleNamespace(
                 name="User Agent",
-                id="agent-new",
+                id=NEW_AGENT_ID,
                 is_system_agent=False,
                 block_ids=None,
                 configuration_source=None,
@@ -489,7 +491,7 @@ async def test_sync_prompt_defaults_snapshots_all_active_agents_without_shared_a
     assert fake_session.commit_count == 1
     assert len(fake_session.execute_calls) == 1
     assert "ORDER BY agents.id" in str(fake_session.execute_calls[0]["stmt"])
-    assert [call["agent_id"] for call in fake_db.ensure_calls] == ["agent-system", "agent-new"]
+    assert [call["agent_id"] for call in fake_db.ensure_calls] == ["agent-system", NEW_AGENT_ID]
     assert fake_db.ensure_calls[0]["block_ids"] == ["saved_system"]
     assert fake_db.ensure_calls[1]["block_ids"] == ["default_user_agent"]
     assert fake_db.ensure_calls[0]["configuration_source"] == "tenant_custom"
@@ -606,7 +608,7 @@ async def test_sync_prompt_defaults_honors_tenant_prompt_block_overrides(monkeyp
         rows=[
             SimpleNamespace(
                 name="MainAgent",
-                id="agent-new",
+                id=NEW_AGENT_ID,
                 is_system_agent=True,
                 block_ids=None,
                 configuration_source=None,
@@ -624,7 +626,7 @@ async def test_sync_prompt_defaults_honors_tenant_prompt_block_overrides(monkeyp
         seeded = await _sync_prompt_defaults(fake_db)
 
         assert seeded == 1
-        assert fake_db.ensure_calls[0]["agent_id"] == "agent-new"
+        assert fake_db.ensure_calls[0]["agent_id"] == NEW_AGENT_ID
         assert "disabled_context" not in fake_db.ensure_calls[0]["block_ids"]
     finally:
         prompt_block_registry._blocks = prompt_block_snapshot
@@ -875,7 +877,38 @@ async def test_sync_relationships_prunes_stale_edge_when_subagent_has_no_parents
 
     assert synced == 0
     assert fake_session.inserted_edges == []
-    assert fake_session.deleted_edges == [{"parent_id": "agent-main-1", "child_id": "agent-child-1"}]
+    assert fake_session.deleted_edges == [{"parent_id": MAIN_AGENT_ID, "child_id": CHILD_AGENT_ID}]
+    assert fake_session.commit_count == 1
+
+
+@pytest.mark.asyncio
+async def test_sync_relationships_includes_extension_defaults(monkeypatch):
+    from framework.agents.sub_agent import SubAgent
+    from framework.extensions import register_agent_relationship_defaults
+    from framework.extensions.contributions import extension_contribution_registry
+
+    class _MainAgent:
+        pass
+
+    class _ChildAgent(SubAgent):
+        _parent_agent_names: list[str] = []
+
+    fake_session = _FakeRelationshipSyncSession()
+    fake_db = SimpleNamespace(async_session_factory=_FakeSessionFactory(fake_session))
+    snapshot = extension_contribution_registry.snapshot()
+    monkeypatch.setattr(
+        "framework.bootstrap.tenant_bootstrap.AgentFactory.list_implementations",
+        lambda: {"MainAgent": _MainAgent, "ChildAgent": _ChildAgent},
+    )
+    try:
+        register_agent_relationship_defaults("MainAgent", {"ChildAgent"})
+        synced = await _sync_relationships(fake_db)
+    finally:
+        extension_contribution_registry.restore(snapshot)
+
+    assert synced == 1
+    assert fake_session.inserted_edges == [{"parent_id": MAIN_AGENT_ID, "child_id": CHILD_AGENT_ID}]
+    assert fake_session.deleted_edges == []
     assert fake_session.commit_count == 1
 
 
@@ -942,8 +975,47 @@ async def test_sync_resource_catalog_agent_lookup_pins_current_tenant_database(m
         "names": ["MainAgent"],
         "tenant_id": "tenant-a",
     }
-    assert fake_db.skill_assignments == [("agent-main-1", "skill-1")]
-    assert fake_db.artifact_assignments == [("agent-main-1", "artifact-1")]
+    assert fake_db.skill_assignments == [(MAIN_AGENT_ID, "skill-1")]
+    assert fake_db.artifact_assignments == [(MAIN_AGENT_ID, "artifact-1")]
+
+
+@pytest.mark.asyncio
+async def test_sync_resource_catalog_applies_extension_agent_artifact_default(monkeypatch):
+    from framework.extensions.contributions import extension_contribution_registry
+
+    fake_session = _FakeResourceCatalogSession()
+    fake_db = _FakeResourceCatalogDb(fake_session)
+    artifact_default = SimpleNamespace(
+        id="artifact-warehouse",
+        name="warehouse_query_result",
+        description="Warehouse query result",
+        body="Render query rows",
+        label="Query result",
+        icon="table_cells",
+        default_status="loaded",
+        in_progress_status="querying",
+        actions=[],
+        requires_review=False,
+        review_resolves_on=(),
+        supports_streaming=False,
+        display_mode="panel",
+        summarizer_name="warehouse_query_result",
+        default_agents=[],
+    )
+    monkeypatch.setattr("framework.skills.defaults.load_skill_defaults", lambda **_kwargs: [])
+    monkeypatch.setattr("framework.artifacts.defaults.load_artifact_defaults", lambda **_kwargs: [artifact_default])
+
+    snapshot = extension_contribution_registry.snapshot()
+    extension_contribution_registry.register_agent_artifact_defaults("MainAgent", ["warehouse_query_result"])
+    set_current_tenant("tenant-a")
+    try:
+        synced = await _sync_resource_catalog(fake_db)
+    finally:
+        set_current_tenant(None)
+        extension_contribution_registry.restore(snapshot)
+
+    assert synced == (0, 1)
+    assert fake_db.artifact_assignments == [(MAIN_AGENT_ID, "artifact-warehouse")]
 
 
 @pytest.mark.asyncio
@@ -1056,5 +1128,5 @@ async def test_sync_resource_catalog_skips_name_collisions_without_granting_defa
     assert synced == (1, 1)
     assert [row["id"] for row in fake_db.skills] == ["skill-ok"]
     assert [row["id"] for row in fake_db.artifacts] == ["artifact-ok"]
-    assert fake_db.skill_assignments == [("agent-main-1", "skill-ok")]
-    assert fake_db.artifact_assignments == [("agent-main-1", "artifact-ok")]
+    assert fake_db.skill_assignments == [(MAIN_AGENT_ID, "skill-ok")]
+    assert fake_db.artifact_assignments == [(MAIN_AGENT_ID, "artifact-ok")]

@@ -5,11 +5,13 @@ Tests for the enhanced chunking system.
 import os
 import tempfile
 
+from pydantic import ValidationError
 import pytest
 
 from framework.knowledge.base import Document
 from framework.knowledge.chunking import (
     ChunkingConfig,
+    ChunkingOverrides,
     ChunkingStrategy,
     EnhancedDocument,
     LengthFunction,
@@ -23,7 +25,6 @@ pytestmark = [
     pytest.mark.core,
     pytest.mark.critical,
     pytest.mark.mock_only,
-    pytest.mark.slow,
 ]
 
 
@@ -69,7 +70,7 @@ def basic_config():
     return ChunkingConfig(
         strategy=ChunkingStrategy.RECURSIVE,
         chunk_size=500,
-        chunk_overlap=50,
+        overlap=0.1,
         length_function=LengthFunction.CHARACTER,
     )
 
@@ -80,21 +81,10 @@ def token_aware_config():
     return ChunkingConfig(
         strategy=ChunkingStrategy.TOKEN,
         chunk_size=200,
-        chunk_overlap=30,
+        overlap=0.15,
         length_function=LengthFunction.TOKEN,
         min_tokens_per_chunk=25,
         max_tokens_per_chunk=300,
-    )
-
-
-@pytest.fixture
-def semantic_config():
-    """Semantic chunking configuration."""
-    return ChunkingConfig(
-        strategy=ChunkingStrategy.SEMANTIC,
-        chunk_size=400,
-        semantic_similarity_threshold=0.8,
-        semantic_buffer_size=2,
     )
 
 
@@ -140,53 +130,11 @@ class TestTokenAwareChunker:
         chunker = TokenAwareChunker(token_aware_config)
         chunks = chunker.chunk_text(sample_text)
 
-        # Verify token limits are respected
+        # Verify the token ceiling is respected
+        assert chunks
         for chunk in chunks:
-            if chunk.token_count:
-                assert chunk.token_count >= token_aware_config.min_tokens_per_chunk
-                assert chunk.token_count <= token_aware_config.max_tokens_per_chunk
-
-    def test_fallback_without_tokenizer(self, sample_text):
-        """Test fallback when tokenizer is not available."""
-        config = ChunkingConfig(
-            strategy=ChunkingStrategy.TOKEN,
-            encoding_name="invalid_encoding",  # This should fail
-        )
-        chunker = TokenAwareChunker(config)
-        chunks = chunker.chunk_text(sample_text)
-
-        # Should still produce chunks even without tokenizer
-        assert len(chunks) > 0
-
-
-class TestSemanticChunker:
-    """Tests for SemanticChunker."""
-
-    @pytest.mark.skipif(
-        not hasattr(__import__("framework.knowledge.chunking"), "SEMANTIC_CHUNKING_AVAILABLE"),
-        reason="Semantic chunking dependencies not available",
-    )
-    def test_semantic_chunking(self, semantic_config, sample_text):
-        """Test semantic chunking functionality."""
-        # Since dependencies may not be available, test fallback behavior
-        chunker = RecursiveChunker(semantic_config)  # Use RecursiveChunker instead
-        chunks = chunker.chunk_text(sample_text)
-
-        assert len(chunks) > 0
-        assert all(isinstance(chunk, EnhancedDocument) for chunk in chunks)
-
-    @pytest.mark.skipif(
-        not hasattr(__import__("framework.knowledge.chunking"), "SEMANTIC_CHUNKING_AVAILABLE"),
-        reason="Semantic chunking dependencies not available",
-    )
-    def test_fallback_on_error(self, semantic_config, sample_text):
-        """Test fallback to recursive chunking on semantic chunker failure."""
-        # Test that fallback works by using RecursiveChunker directly
-        chunker = RecursiveChunker(semantic_config)
-        chunks = chunker.chunk_text(sample_text)
-
-        # Should still produce chunks via fallback
-        assert len(chunks) > 0
+            assert chunk.token_count is not None
+            assert 0 < chunk.token_count <= token_aware_config.max_tokens_per_chunk
 
 
 class TestQualityMetrics:
@@ -203,20 +151,6 @@ class TestQualityMetrics:
         count2 = chunker._count_tokens(test_text)
         assert count == count2
 
-    def test_chunk_validation(self, basic_config):
-        """Test chunk quality validation."""
-        chunker = RecursiveChunker(basic_config)
-
-        # Create a valid chunk that meets the token and size requirements
-        valid_chunk = (
-            "This is a valid chunk with sufficient content and enough tokens "
-            "to meet the minimum requirements for chunk validation. " * 3
-        )
-        assert chunker._validate_chunk_quality(valid_chunk)
-
-        # Too short chunk
-        assert not chunker._validate_chunk_quality("Short")
-
 
 class TestFileKnowledgeSourceIntegration:
     """Integration tests with FileKnowledgeSource."""
@@ -231,7 +165,9 @@ class TestFileKnowledgeSourceIntegration:
 
         try:
             # Create file source with enhanced chunking
-            source = FileKnowledgeSource(paths=[temp_file], chunking_config=basic_config)
+            source = FileKnowledgeSource(
+                paths=[temp_file], chunking_overrides=ChunkingOverrides(chunk_size=100, overlap=0.1)
+            )
 
             # Load documents
             documents = []
@@ -250,36 +186,30 @@ class TestFileKnowledgeSourceIntegration:
     @pytest.mark.asyncio
     async def test_document_type_detection(self, sample_text):
         """Test automatic document type detection for different file extensions."""
-        from framework.knowledge.chunking import ChunkingConfig
+        test_cases = [(".txt", "recursive"), (".md", "markdown")]
 
-        test_cases = [(".txt", "text"), (".md", "markdown")]
-
-        for ext, _expected_type in test_cases:
+        for ext, expected_strategy in test_cases:
             with tempfile.NamedTemporaryFile(mode="w", suffix=ext, delete=False) as f:
                 f.write(sample_text)
                 temp_file = f.name
 
             try:
-                source = FileKnowledgeSource(paths=[temp_file], chunking_config=ChunkingConfig())
+                source = FileKnowledgeSource(
+                    paths=[temp_file], chunking_overrides=ChunkingOverrides(chunk_size=1200, overlap=0.15)
+                )
                 async for doc in source.load():
-                    # Verify document was produced with metadata
+                    # Verify document was produced with per-file strategy metadata
                     assert doc.content, f"Empty content for {ext}"
-                    assert "source_file" in doc.metadata or "chunk_strategy" in doc.metadata
+                    assert doc.metadata["chunking_strategy"] == expected_strategy
                     break
             finally:
                 os.unlink(temp_file)
 
 
 class TestOverlapStrategies:
-    """Tests for different overlap strategies.
+    """Overlap is always a fraction of the resolved chunk size."""
 
-    The overlap field uses auto-detection:
-    - If overlap < 1.0: Treat as percentage (0.15 = 15% of chunk_size)
-    - If overlap >= 1.0: Treat as absolute character/token count
-    """
-
-    def test_percentage_overlap(self):
-        """Test percentage-based overlap (overlap < 1.0)."""
+    def test_fractional_overlap(self):
         config = ChunkingConfig(
             overlap=0.2,  # 20% overlap
             chunk_size=500,
@@ -288,12 +218,12 @@ class TestOverlapStrategies:
         overlap = chunker._calculate_overlap(500)
         assert overlap == 100  # 20% of 500
 
-    def test_fixed_overlap(self):
-        """Test fixed/absolute overlap (overlap >= 1.0)."""
-        config = ChunkingConfig(overlap=150, chunk_size=500)  # 150 chars fixed
-        chunker = RecursiveChunker(config)
-        overlap = chunker._calculate_overlap(500)
-        assert overlap == 150
+    def test_absolute_overlap_values_are_rejected(self):
+        """Absolute counts (the old >= 1.0 auto-detect mode) fail validation."""
+        with pytest.raises(ValidationError):
+            ChunkingConfig(overlap=150, chunk_size=500)
+        with pytest.raises(ValidationError):
+            ChunkingConfig(overlap=1.0, chunk_size=500)
 
 
 class TestEdgeCases:
@@ -306,14 +236,11 @@ class TestEdgeCases:
         assert len(chunks) == 0
 
     def test_very_short_text(self, basic_config):
-        """Test handling of very short text."""
+        """Very short text is kept as a single chunk, never silently discarded."""
         chunker = RecursiveChunker(basic_config)
         chunks = chunker.chunk_text("Short text.")
 
-        if basic_config.discard_short_chunks:
-            assert len(chunks) == 0 or len(chunks[0].content) >= basic_config.min_chunk_size
-        else:
-            assert len(chunks) >= 0
+        assert [chunk.content for chunk in chunks] == ["Short text."]
 
     def test_very_long_single_sentence(self, basic_config):
         """Test handling of very long single sentence."""
@@ -322,7 +249,3 @@ class TestEdgeCases:
         chunks = chunker.chunk_text(long_text)
 
         assert len(chunks) > 1  # Should be split despite being one sentence
-
-
-if __name__ == "__main__":
-    pytest.main([__file__])

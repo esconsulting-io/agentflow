@@ -1,16 +1,27 @@
 from __future__ import annotations
 
 from html import escape
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
 from framework.integrations.availability import get_integration_availability
 from framework.integrations.manifests import get_integration_manifest, is_integration_provider_id
 from framework.mentions.models import (
+    MentionDataObject,
     MentionDefinition,
     MentionHydrationResult,
     MentionOption,
+    MentionOptionHover,
     MentionSearchContext,
 )
+
+
+@runtime_checkable
+class MentionDataObjectCatalogProvider(Protocol):
+    """Optional provider capability for installation-owned data-object catalogs."""
+
+    key: str
+
+    async def list_data_objects(self) -> list[MentionDataObject]: ...
 
 
 class MentionProviderError(RuntimeError):
@@ -58,11 +69,32 @@ class MentionSearchProvider:
         definition: MentionDefinition,
         *,
         ref_id: str,
-        ref_name: str = "",
         ref: dict[str, Any] | None = None,
     ) -> MentionHydrationResult | None:
-        _ = definition
-        return MentionHydrationResult(id=ref_id, name=ref_name or ref_id, fields=dict(ref or {}))
+        """Resolve a ref id to its current name and fields, or ``None`` if it no longer exists.
+
+        There is deliberately no default implementation: a provider that cannot
+        look an id up must say so rather than echo the caller's stale label back
+        as if it were freshly resolved.
+        """
+        _ = (definition, ref_id, ref)
+        raise NotImplementedError(f"{type(self).__name__} does not implement mention hydration")
+
+    async def hover(
+        self,
+        definition: MentionDefinition,
+        *,
+        ref_id: str,
+    ) -> MentionOptionHover | None:
+        """Detail rows to show when someone hovers a badge of this type.
+
+        Separate from ``hydrate`` because it is fetched lazily, on hover, rather
+        than for every badge in a transcript: hover detail is entity content, and
+        pulling it to render a pill is the cost this split exists to avoid.
+        Providers with nothing configured return ``None``.
+        """
+        _ = (definition, ref_id)
+        return None
 
 
 class StaticOptionsMentionProvider(MentionSearchProvider):
@@ -157,14 +189,14 @@ class StaticOptionsMentionProvider(MentionSearchProvider):
         definition: MentionDefinition,
         *,
         ref_id: str,
-        ref_name: str = "",
         ref: dict[str, Any] | None = None,
     ) -> MentionHydrationResult | None:
+        _ = ref
         self.validate_source_config(definition.source_config)
         for item in definition.source_config.get("options", []):
             if item["id"] == ref_id:
                 return MentionHydrationResult(id=ref_id, name=item["name"], fields=item)
-        return await super().hydrate(definition, ref_id=ref_id, ref_name=ref_name, ref=ref)
+        return None
 
 
 class PlaceholderMentionProvider(MentionSearchProvider):
@@ -195,10 +227,9 @@ class PlaceholderMentionProvider(MentionSearchProvider):
         definition: MentionDefinition,
         *,
         ref_id: str,
-        ref_name: str = "",
         ref: dict[str, Any] | None = None,
     ) -> MentionHydrationResult | None:
-        _ = (definition, ref_id, ref_name, ref)
+        _ = (definition, ref_id, ref)
         raise MentionProviderError(
             f"Mention provider '{self.key}' is served by an existing resolver or needs a developer adapter."
         )
@@ -255,6 +286,17 @@ def get_provider(provider_key: str) -> MentionSearchProvider:
     if provider is None:
         raise MentionProviderError(f"Mention provider '{provider_key}' is not registered.")
     return provider
+
+
+def get_data_object_catalog_provider() -> MentionDataObjectCatalogProvider:
+    """Return the one configured data-object catalog provider."""
+    providers = [provider for provider in _PROVIDERS.values() if isinstance(provider, MentionDataObjectCatalogProvider)]
+    if not providers:
+        raise MentionProviderError("No data-object mention catalog provider is registered.")
+    if len(providers) > 1:
+        provider_keys = ", ".join(sorted(provider.key for provider in providers))
+        raise MentionProviderError(f"Multiple data-object mention catalog providers are registered: {provider_keys}.")
+    return providers[0]
 
 
 async def _mention_provider_unavailable_reason(provider: MentionSearchProvider) -> str | None:
@@ -320,12 +362,11 @@ async def hydrate_mention_context(
     definition: MentionDefinition,
     *,
     ref_id: str,
-    ref_name: str = "",
     ref: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     provider = get_provider(definition.provider_key)
     await require_mention_provider_available(provider)
-    hydrated = await provider.hydrate(definition, ref_id=ref_id, ref_name=ref_name, ref=ref)
+    hydrated = await provider.hydrate(definition, ref_id=ref_id, ref=ref)
     if hydrated is None:
         return None
     fields = {**hydrated.fields, "id": hydrated.id, "name": hydrated.name}
@@ -344,6 +385,7 @@ async def hydrate_mention_context(
     return {
         "system": "dynamic",
         "type": definition.key,
+        "ref_id": ref_id,
         "id": hydrated.id,
         "name": hydrated.name,
         "mention_type_id": definition.id,

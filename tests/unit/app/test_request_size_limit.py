@@ -117,4 +117,13 @@ def test_default_body_limit_is_production_safe(monkeypatch):
     monkeypatch.delenv("AGENTFLOW_MAX_REQUEST_BODY_BYTES", raising=False)
 
     assert get_max_request_body_bytes() == DEFAULT_MAX_REQUEST_BODY_BYTES
-    assert DEFAULT_MAX_REQUEST_BODY_BYTES == 16 * 1024 * 1024
+    assert DEFAULT_MAX_REQUEST_BODY_BYTES == 104 * 1024 * 1024
+
+
+def test_default_body_limit_admits_the_documented_per_file_upload_cap():
+    """The middleware's contract: the body cap must sit above the per-file
+    upload validator's limit, or the documented 100MB file limit is dead code
+    and oversized uploads die with the wrong error shape."""
+    from framework.utils.file_utils import MAX_FILE_SIZE
+
+    assert DEFAULT_MAX_REQUEST_BODY_BYTES > MAX_FILE_SIZE

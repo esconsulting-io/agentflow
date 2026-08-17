@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, cast
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request
@@ -27,10 +27,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.endpoints.request_context import set_request_tool_context
+from app.endpoints.request_context import set_request_tool_context, set_resolved_request_tool_context
 from app.endpoints.shared import SuccessResponse, get_agent_registry, invalidate_agent_runtime_cache
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
+from framework.exceptions import ToolError
 from framework.integrations.availability import IntegrationAvailability, get_integration_availability
 from framework.integrations.credential_resolver import get_credential_resolver
 from framework.integrations.custom_api_service import (
@@ -43,6 +44,7 @@ from framework.integrations.native_provisioning import (
     get_native_integration_provisioning_service,
 )
 from framework.integrations.probes import run_integration_probe
+from framework.integrations.shared_actions import execute_shared_integration_action
 from framework.logging.enhanced_logger import get_logger
 from framework.registry import tool_registry
 from framework.security.redaction import redact_text
@@ -612,6 +614,18 @@ async def _test_managed_oauth_integration(
     availability = await get_integration_availability(spec.provider_id, tenant_id=tenant_id)
     if not availability.configured:
         return IntegrationTestResponse(ok=False, error=availability.reason)
+    if availability.source == "shared":
+        try:
+            await execute_shared_integration_action(
+                provider_id="slack",
+                capability="channels_read",
+                action="slack.conversations.list",
+                payload={},
+                tool_name="test_slack_connection",
+            )
+        except ToolError as exc:
+            return IntegrationTestResponse(ok=False, error=redact_text(exc.message, max_chars=500))
+        return IntegrationTestResponse(ok=True)
 
     service = get_slack_integration_service()
     installations = await service.list_installations(tenant_id=tenant_id, include_disabled=False)
@@ -841,8 +855,9 @@ async def save_integration(
 
 @router.post("/{integration_id}/test", response_model=IntegrationTestResponse)
 async def test_integration(
-    integration_id: str = Path(..., min_length=1, max_length=64),
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    integration_id: Annotated[str, Path(min_length=1, max_length=64)],
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    authorization: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
 ) -> IntegrationTestResponse:
     """Run a real live-connection probe against the integration's provider.
 
@@ -854,6 +869,11 @@ async def test_integration(
     directly. The probe result is persisted on the active integration row.
     """
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+    set_resolved_request_tool_context(
+        current_user=current_user,
+        credentials=authorization,
+        is_tenant_admin=True,
+    )
     if integration_id not in INTEGRATION_SPECS:
         if not _is_custom_integration_id(integration_id):
             raise HTTPException(status_code=404, detail=f"Unknown integration id {integration_id!r}.")

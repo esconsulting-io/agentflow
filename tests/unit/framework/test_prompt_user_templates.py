@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.user_templates import (
     prompt_template_values,
@@ -60,7 +61,8 @@ def test_prompt_template_values_expose_raw_runtime_scalars_for_single_render_esc
     import framework.prompts.user_templates as user_templates
 
     monkeypatch.setattr(user_templates, "get_user_id", lambda: 'user-<admin>&"')
-    request_context = SimpleNamespace(
+    request_context = RuntimeContext(
+        agent_invocation_mode=AgentInvocationMode.DIRECT,
         user_company="<Syncly>",
         user_timezone='America/New_York"',
         user_name="<script>alert(1)</script>",
@@ -79,6 +81,31 @@ def test_prompt_template_values_expose_raw_runtime_scalars_for_single_render_esc
     }
 
     assert render_user_prompt_template("{{ user_name }}", values) == "&lt;script&gt;alert(1)&lt;/script&gt;"
+
+
+def test_prompt_template_values_hide_user_context_for_delegated_invocations(monkeypatch) -> None:
+    import framework.prompts.user_templates as user_templates
+
+    monkeypatch.setattr(user_templates, "get_user_id", lambda: "user-123")
+    values = prompt_template_values(
+        agent_name="ChildAgent",
+        request_context=RuntimeContext(
+            agent_invocation_mode=AgentInvocationMode.DELEGATED,
+            user_company="Syncly",
+            user_timezone="America/New_York",
+            user_name="Ada",
+            user_email="ada@example.com",
+        ),
+    )
+
+    assert values == {
+        "agent_name": "ChildAgent",
+        "tenant_name": None,
+        "user_id": "",
+        "client_timezone": None,
+        "user_name": None,
+        "user_email": None,
+    }
 
 
 def test_user_template_caps_source_value_and_rendered_output() -> None:
@@ -121,7 +148,8 @@ def test_only_dynamic_db_override_bodies_are_rendered(monkeypatch: pytest.Monkey
 def test_render_runtime_prompt_block_bodies_renders_raw_templates_once_per_agent() -> None:
     from framework.prompts.user_templates import render_runtime_prompt_block_bodies
 
-    request_context = SimpleNamespace(
+    request_context = RuntimeContext(
+        agent_invocation_mode=AgentInvocationMode.DIRECT,
         user_company="Syncly",
         user_timezone="UTC",
         user_name="{{ user_id }}",

@@ -212,7 +212,10 @@ def build_prompt_preview(
     builder = PromptBuilder(agent_name, role=role)
     selected_static_block_ids = validate_prompt_block_ids(static_block_ids, field_name="block_ids")
     builder.add_db_static_blocks(overrides)
-    builder.set_enabled_blocks(selected_static_block_ids, load_missing_known_blocks=bool(overrides))
+    # ``load_missing_known_blocks`` lets a validated selection preview
+    # registered blocks outside the agent's default composition (e.g.
+    # ``default_enabled: false`` blocks).
+    builder.set_enabled_blocks(selected_static_block_ids, load_missing_known_blocks=True)
     if overrides:
         builder.set_block_contents(
             get_agent_static_content_overrides(agent_name, role=role, prompt_block_overrides=overrides)
@@ -256,8 +259,8 @@ def validate_prompt_configuration(agent_name: str, blocks_config: dict[str, Any]
 
     try:
         block_ids = validate_prompt_block_ids(blocks_config.get("block_ids", []), field_name="block_ids")
-    except ValueError as exc:
-        errors.append(str(exc))
+    except ValueError:
+        errors.append("Prompt block IDs are invalid")
         return {"valid": False, "errors": errors, "warnings": warnings}
     prompt_block_overrides = blocks_config.get("prompt_block_overrides")
     effective_prompt_block_overrides = prompt_block_overrides if isinstance(prompt_block_overrides, dict) else None

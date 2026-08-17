@@ -62,7 +62,7 @@ async def _run_mock_background_job(
         finalized.append(kwargs)
 
     monkeypatch.setattr(processor, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
-    monkeypatch.setattr(processor.ExecutionService, "update_execution_part_status", AsyncMock())
+    monkeypatch.setattr(processor.ExecutionService, "begin_queued_execution_part", AsyncMock())
     monkeypatch.setattr(
         processor,
         "_await_background_runner_result",
@@ -132,7 +132,7 @@ async def test_execute_background_job_publishes_failed_runner_payload(
         finalized.append(kwargs)
 
     monkeypatch.setattr(processor, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
-    monkeypatch.setattr(processor.ExecutionService, "update_execution_part_status", AsyncMock())
+    monkeypatch.setattr(processor.ExecutionService, "begin_queued_execution_part", AsyncMock())
     monkeypatch.setattr(
         processor, "_await_background_runner_result", AsyncMock(return_value=(failed_payload, "failed"))
     )
@@ -370,7 +370,7 @@ async def test_process_tool_job_cancels_running_job_when_token_is_set():
         patch("framework.batch.processor.mark_cancelled", new=AsyncMock(return_value=True)) as mark_cancelled,
         patch("framework.batch.processor.mark_completed", new=AsyncMock()) as mark_completed,
         patch("framework.batch.processor.mark_failed", new=AsyncMock()) as mark_failed,
-        patch("framework.batch.processor.ExecutionService.update_execution_part_status", new=AsyncMock()),
+        patch("framework.batch.processor.ExecutionService.begin_queued_execution_part", new=AsyncMock()),
     ):
         await process_tool_job(
             job_id="tool_job_cancelled",
@@ -420,7 +420,7 @@ async def test_process_sub_agent_job_cancels_running_job_when_token_is_set():
         patch("framework.batch.processor.mark_cancelled", new=AsyncMock(return_value=True)) as mark_cancelled,
         patch("framework.batch.processor.mark_completed", new=AsyncMock()) as mark_completed,
         patch("framework.batch.processor.mark_failed", new=AsyncMock()) as mark_failed,
-        patch("framework.batch.processor.ExecutionService.update_execution_part_status", new=AsyncMock()),
+        patch("framework.batch.processor.ExecutionService.begin_queued_execution_part", new=AsyncMock()),
     ):
         await process_sub_agent_job(
             job_id="sub_agent_job_cancelled",
@@ -466,7 +466,7 @@ async def test_process_tool_job_leaves_scheduler_cancelled_job_recoverable():
         patch("framework.batch.processor.mark_cancelled", new=AsyncMock()) as mark_cancelled,
         patch("framework.batch.processor.mark_completed", new=AsyncMock()) as mark_completed,
         patch("framework.batch.processor.mark_failed", new=AsyncMock()) as mark_failed,
-        patch("framework.batch.processor.ExecutionService.update_execution_part_status", new=AsyncMock()),
+        patch("framework.batch.processor.ExecutionService.begin_queued_execution_part", new=AsyncMock()),
         pytest.raises(asyncio.CancelledError),
     ):
         await process_tool_job(

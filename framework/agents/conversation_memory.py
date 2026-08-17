@@ -950,6 +950,7 @@ class ConversationMemoryManager:
                     conversation_id=conversation_id,
                     checkpoint=checkpoint,
                     previous=existing_checkpoint,
+                    compacted_count=compacted_count,
                     checkpoint_scope_key=checkpoint_scope_key,
                 )
                 persist_result["written"] = checkpoint_written
@@ -1089,6 +1090,7 @@ class ConversationMemoryManager:
                         conversation_id=conversation_id,
                         checkpoint=checkpoint,
                         previous=existing_checkpoint,
+                        compacted_count=compacted_count,
                         checkpoint_scope_key=checkpoint_scope_key,
                     )
                     # Only the writer that won the checkpoint CAS surfaces the
@@ -1316,6 +1318,7 @@ class ConversationMemoryManager:
         conversation_id: str,
         checkpoint: MemoryCheckpoint,
         previous: MemoryCheckpoint | None,
+        compacted_count: int,
         checkpoint_scope_key: str | None = None,
     ) -> bool:
         """Persist ``checkpoint`` via CAS. Returns whether this call won the write.
@@ -1356,6 +1359,7 @@ class ConversationMemoryManager:
                         await self._write_compaction_context(
                             conversation_id,
                             checkpoint.covered_until_seq,
+                            compacted_count,
                         )
                     return True
 
@@ -1397,19 +1401,20 @@ class ConversationMemoryManager:
             return False
 
     @staticmethod
-    async def _write_compaction_context(conversation_id: str, covered_until_seq: int) -> None:
+    async def _write_compaction_context(conversation_id: str, covered_until_seq: int, compacted_count: int) -> None:
         try:
             await write_system_event(
                 conversation_id=conversation_id,
                 part_id=f"ctx_compaction_{conversation_id}_{covered_until_seq}",
                 kind=SystemEventKind.HISTORY_COMPACTION_CONTEXT,
                 trigger_display="History summarized",
-                body=(
-                    "The conversation above this point was summarized to manage context length. "
-                    f"{HISTORY_GAP_RETRIEVAL_DIRECTIVE}"
-                ),
+                # ``show_in_history=False``: no model ever reads this body, so it
+                # is a bookkeeping marker only. Model-facing compaction guidance
+                # lives in the in-memory pruning notices.
+                body="History summary checkpoint recorded.",
                 metadata={
                     "covered_until_seq": covered_until_seq,
+                    "compacted_count": compacted_count,
                     "summary_storage": "conversation.metadata.llm_memory_checkpoint.summary_text",
                 },
             )
@@ -1455,13 +1460,18 @@ class ConversationMemoryManager:
                 metadata["summary_text"] = summary_text.strip()
             if trigger_reason:
                 metadata["trigger_reason"] = trigger_reason
-            trigger_display = f"Compacted {compacted_count} earlier messages into a summary"
             await write_system_event(
                 conversation_id=conversation_id,
                 part_id=f"ctx_compaction_visible_{conversation_id}_{scope}_{covered_until_seq}",
                 kind=SystemEventKind.HISTORY_COMPACTION_VISIBLE,
-                trigger_display=trigger_display,
-                body=trigger_display,
+                trigger_display=f"Compacted {compacted_count} earlier messages into a summary",
+                # This durable body replays in history forever, including turns
+                # where the full messages are present again — state it as a
+                # permanently-true operational fact, not a claim about the
+                # current context window.
+                body=(
+                    f"A history summary checkpoint was created here covering the preceding {compacted_count} messages."
+                ),
                 metadata=metadata,
                 parent_call_id=parent_call_id,
                 root_call_id=root_call_id,

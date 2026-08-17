@@ -13,7 +13,7 @@ Two categories of tags are handled:
    markers.
 2. Buffered UI Components (timeline, task_list, etc.): Emits the opening tag as a loading shell, then
    buffers the body until the closing tag arrives
-   Unbuffered UI tags (table/charts/calendar/meetings) pass through
+   Unbuffered UI tags (tables/charts) pass through
    immediately. Cache-ref artifact tags (for example activity timelines)
    are resolved first, then handled by the artifact pipeline.
 
@@ -42,7 +42,6 @@ from framework.artifacts.progress import (
     artifact_result_delta_payload,
     artifact_uses_progress_stream,
 )
-from framework.artifacts.task_payloads import normalize_tasks_table_payload
 from framework.attachments import search_attachment_files
 from framework.cancellation import OperationCancelled
 from framework.context.tool_context import get_tenant_context
@@ -52,8 +51,7 @@ from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactPresentationContractError, ArtifactService
 from framework.streaming.artifact_parsers import (
     SELF_CLOSING_TAGS,
-    UI_COMPONENT_TAGS as _UI_COMPONENT_TAGS,
-    UNBUFFERED_UI_COMPONENT_TAGS,
+    get_all_buffered_tags,
     get_artifact_types,
     get_streaming_artifact_types,
     parse_artifact_xml,
@@ -106,7 +104,7 @@ def _get_buffered_tags() -> set[str]:
     key = _tenant_cache_key()
     cached = _buffered_tags_cache.get(key)
     if cached is None:
-        cached = (get_artifact_types() | _UI_COMPONENT_TAGS) - UNBUFFERED_UI_COMPONENT_TAGS
+        cached = get_all_buffered_tags()
         _buffered_tags_cache[key] = cached
     return cached
 
@@ -176,17 +174,6 @@ def _has_class_token(attrs: dict[str, str], token: str) -> bool:
     return token in attrs.get("class", "").split()
 
 
-def _tasks_table_payload_from_cache_ref(data: Any) -> Any:
-    """Normalize a cached ``list_tasks`` result for ``<tasks_table ref=... />``.
-
-    ``list_tasks`` caches the raw GraphQL response as ``{"tasks": {"data": [...]}}``,
-    while the persistent ``tasks_table`` artifact stores only ``taskUuids`` and
-    lets the UI fetch the live editable rows. Cache refs bridge those two
-    shapes so the model can use the same ref pattern as other artifacts.
-    """
-    return normalize_tasks_table_payload(data)
-
-
 # Pattern to detect an incomplete opening tag with attributes at end of buffer
 # Example: '<cite type="web" id="abc"' (no closing '>' yet)
 PARTIAL_OPEN_WITH_ATTRS_PATTERN = re.compile(r"<([a-z_][a-z0-9_-]*)(?:\s+[^<>]*)?$")
@@ -199,7 +186,7 @@ PARTIAL_CONTENT_UPDATE_INTERVAL_SECONDS = 0.75
 ID_ATTR_PATTERN = re.compile(r'(?:^|\s)id=["\']([^"\']+)["\']')
 
 # Self-closing tags with a cache ref attribute, e.g.
-# ``<meetings ref="cr_abc123def456" />`` (the prompt requires self-closing).
+# ``<artifact_type ref="cr_abc123def456" />``.
 CACHE_REF_TAG_PATTERN = re.compile(
     r"<(\w+)"  # group 1: tag name
     r"((?:\s+[^>]*?)?)"  # group 2: all attributes (optional)
@@ -589,8 +576,7 @@ class ArtifactMiddleware:
         normal artifact/UI component.
 
         ``<table ref="cr_abc" />``                      → ``<table data='[...]' />``
-        ``<meetings ref="cr_abc" />``                   → ``<meetings>[...]</meetings>``
-        ``<calendar ref="cr_abc" />``                   → ``<calendar>[...]</calendar>``
+        ``<artifact_type ref="cr_abc" />``              → ``<artifact_type>[...]</artifact_type>``
         ``<account_activity_timeline ref="cr_abc" />``
             → ``<account_activity_timeline>{...}</account_activity_timeline>``
         """
@@ -692,8 +678,9 @@ class ArtifactMiddleware:
                     parts.append(f"<table{attr_str} data='{data_json}' />")
                 else:
                     is_artifact_type = tag_name in self._known_artifact_types()
-                    if tag_name == "tasks_table":
-                        data = _tasks_table_payload_from_cache_ref(data)
+                    artifact_default = get_artifact_default(tag_name) if is_artifact_type else None
+                    if artifact_default is not None and artifact_default.cache_ref_normalizer is not None:
+                        data = artifact_default.cache_ref_normalizer(data)
                     if is_artifact_type and isinstance(data, dict):
                         data = {**data, "_cache_id": cache_id}
                     data_json = _json_for_xml(data)
@@ -1407,6 +1394,11 @@ class ArtifactMiddleware:
     def _find_closing_tag(self, closing_tag: str) -> int:
         """Locate ``closing_tag`` in the buffer without rescanning from 0.
 
+        Matching is case-insensitive: opening tags already match with
+        ``re.IGNORECASE``, and models often emit ``</Draft_artifact_renderer>``
+        (or similar) which would otherwise leave a completed payload buffered
+        forever and then get discarded by non-streaming rescue as ``""``.
+
         While inside a tag the buffer only grows by appended deltas, so a
         complete closing tag can only first appear straddling the bytes added
         since the last scan. ``_close_scan_start`` is the lowest index a close
@@ -1419,10 +1411,19 @@ class ArtifactMiddleware:
         Returns the buffer index of the close tag, or -1 if not present.
         """
         start = min(self._close_scan_start, len(self.buffer))
-        idx = self.buffer.find(closing_tag, start)
-        if idx == -1:
+        # Case-insensitive search; ASCII tag names keep a fixed matched length.
+        pattern = re.compile(re.escape(closing_tag), re.IGNORECASE)
+        match = pattern.search(self.buffer, start)
+        if match is None:
             self._close_scan_start = max(start, len(self.buffer) - len(closing_tag) + 1)
-        return idx
+            return -1
+        return match.start()
+
+    def _closing_tag_length(self, closing_tag: str, closing_idx: int) -> int:
+        """Return the matched closing-tag length at ``closing_idx`` (case-insensitive)."""
+        pattern = re.compile(re.escape(closing_tag), re.IGNORECASE)
+        match = pattern.match(self.buffer, closing_idx)
+        return len(match.group(0)) if match else len(closing_tag)
 
     async def _process_tag_buffer(self) -> str:
         """Process buffer when inside a tag, waiting for closing tag.
@@ -1440,7 +1441,7 @@ class ArtifactMiddleware:
 
         if closing_idx != -1:
             # Found closing tag - extract complete tag content
-            tag_end = closing_idx + len(closing_tag)
+            tag_end = closing_idx + self._closing_tag_length(closing_tag, closing_idx)
             tag_xml = self.buffer[:tag_end]
             remaining = self.buffer[tag_end:]
             if self.tag_type == "magazine":
@@ -1457,11 +1458,19 @@ class ArtifactMiddleware:
                         output = await self._create_or_update_artifact(tag_xml)
                 except (ValueError, TypeError, RuntimeError) as e:
                     logger.error(f"Failed to create artifact: {e}")
-                    error_marker = await self._mark_incomplete_streaming_artifact_as_error(
-                        "finalize_failed",
-                        extra_state={"failure_reason": "finalize_failed"},
-                    )
-                    output = error_marker
+                    if self._is_streaming_artifact() and self.active_artifact_id:
+                        error_marker = await self._mark_incomplete_streaming_artifact_as_error(
+                            "finalize_failed",
+                            extra_state={"failure_reason": "finalize_failed"},
+                        )
+                        output = error_marker
+                    else:
+                        # Non-streaming artifacts (e.g. draft_artifact_renderer)
+                        # have no in-flight row. Returning "" here used to make
+                        # the agent loop treat a failed create as
+                        # LLMEmptyResponseError after the model spent a full
+                        # turn emitting the tag. Surface the real failure.
+                        raise
             else:
                 # UI Component: Emit complete XML directly (no DB storage)
                 # Frontend will parse and render the component
@@ -2151,7 +2160,25 @@ class ArtifactMiddleware:
             stream_status=stream_status,
         )
         if self._can_handle_artifact_type(self.tag_type):
-            output = error_marker
+            if error_marker:
+                output = error_marker
+            elif not self._is_streaming_artifact() and self.tag_type and self.buffer:
+                # Non-streaming artifacts have no in-flight row, so the
+                # streaming error marker is empty. Attempt a last-chance
+                # create (e.g. after a case-mismatched close was repaired by
+                # synthesizing the close tag), otherwise surface a visible
+                # failure instead of silently dropping hundreds of tokens.
+                synthetic = self.buffer
+                close = f"</{self.tag_type}>"
+                if re.search(re.escape(close), synthetic, re.IGNORECASE) is None:
+                    synthetic = f"{synthetic}{close}"
+                try:
+                    output = await self._create_or_update_artifact(synthetic)
+                except (ValueError, TypeError, RuntimeError) as exc:
+                    logger.error(f"Failed to rescue non-streaming {self.tag_type} artifact ({failure_reason}): {exc}")
+                    output = f"\n\n[Failed to persist `{self.tag_type}` artifact: {exc}]\n"
+            else:
+                output = error_marker
         else:
             output = self._unemitted_current_ui_tag_buffer() + self._synthesize_close_tag()
         self.buffer = ""

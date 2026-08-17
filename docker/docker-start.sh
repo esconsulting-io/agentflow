@@ -167,6 +167,7 @@ show_usage() {
     echo ""
     echo "Options:"
     echo "  --with-db       Include PostgreSQL database for development"
+    echo "  --no-reload     Disable uvicorn hot reload (recommended for eval runs)"
     echo "  --without-db    Do not start the bundled PostgreSQL database"
     echo "  --with-proxy    Include Nginx reverse proxy"
     echo "  --detach        Run in background (default for start)"
@@ -217,6 +218,10 @@ start_development() {
     local services="agentflow-dev redis"
     local extra_args="$1"
 
+    if [[ "$extra_args" == *"--no-reload"* ]]; then
+        export UVICORN_RELOAD=false
+    fi
+
     print_info "Starting AgentFlow in development mode..."
 
     if [[ "$extra_args" == *"--with-db"* ]]; then
@@ -232,7 +237,12 @@ start_development() {
     print_info "Development URL: http://localhost:8001"
     print_info "Liveness: curl http://localhost:8001/health"
     print_info "Readiness: curl http://localhost:8001/ready"
-    print_info "Hot reload enabled - code changes will automatically restart the server"
+    if [[ "${UVICORN_RELOAD:-true}" == "false" ]]; then
+        print_info "Hot reload disabled — safe for long eval replays (make dev-db-eval)"
+    else
+        print_info "Hot reload enabled - code changes will automatically restart the server"
+        print_warning "For eval runs, prefer: make dev-db-eval  (hot reload kills in-flight replays)"
+    fi
 }
 
 stop_services() {

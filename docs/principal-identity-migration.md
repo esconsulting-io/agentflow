@@ -61,9 +61,10 @@ reconstructed. Migration `0167` removes that retired table.
 - Machine tokens: verified tenant claim; `snc-tenant` is optional and, when
   supplied, must match the signed claim.
 
-Syncly Core admin lookup is enabled only with
-`AGENTFLOW_ADMIN_AUTH_PROVIDER=syncly`. Standalone installations authorize
-tenant administrators from signed `agentflow:admin` scopes.
+Tenant administrators are authorized exclusively from signed
+`agentflow:admin` permissions for both user and machine principals. Customer
+extensions may register a compatibility provider selection during deployment
+cutover; it must not weaken the signed-permission requirement.
 
 ## Tenant-Setting Capabilities
 

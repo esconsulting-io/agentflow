@@ -102,7 +102,6 @@ class _StubAgent(SimpleNamespace):
         memory_policy=MemoryPolicy(),
     )
     _db_agent_id = "agent-db-id"
-    config_as_json = {}
 
     def resolve_selected_tool_names(self, selected_tools: list[str] | None, **_kwargs) -> set[str]:
         return set(selected_tools or [])
@@ -198,8 +197,8 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
     async def _stub_recall_conversations(**_kwargs: Any) -> None:
         return None
 
-    async def _stub_fetch_user_profile() -> dict[str, Any]:
-        return {}
+    async def _stub_fetch_user_profile() -> None:
+        return None
 
     async def _stub_load_prompt_configs(_user_id: str) -> dict[str, Any]:
         return {}

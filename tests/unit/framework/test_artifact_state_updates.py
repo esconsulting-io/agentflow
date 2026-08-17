@@ -90,10 +90,8 @@ def _accept_review_projection_lock(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_load_artifact_context_spec_reads_retired_custom_renderer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework import artifacts as artifact_catalog
-
     catalog_lookup = AsyncMock(return_value=None)
-    monkeypatch.setattr(artifact_catalog, "get_artifact", catalog_lookup)
+    monkeypatch.setattr(artifact_service_module, "get_artifact", catalog_lookup)
     db = object()
 
     result = await artifact_service_module._load_artifact_context_spec(
@@ -106,7 +104,42 @@ async def test_load_artifact_context_spec_reads_retired_custom_renderer(
         db,
         "retired_custom_artifact",
         include_unavailable=True,
-        include_deleted_renderer=True,
+        include_archived=True,
+    )
+
+
+async def test_validate_content_for_persistence_enforces_archived_mdx_contract(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spec = SimpleNamespace(
+        mdx_source='@surface custom catalog=basic\n@root\n<Text id="root">{{/title}}</Text>',
+        example_data={"title": "Example", "score": 1},
+        render_spec=None,
+    )
+    catalog_lookup = AsyncMock(return_value=spec)
+    monkeypatch.setattr(artifact_service_module, "get_artifact", catalog_lookup)
+    db = object()
+
+    valid = await artifact_service_module._validate_content_for_persistence(
+        db,
+        "archived_custom_artifact",
+        {"title": "Current", "score": 2},
+    )
+    assert valid == {"title": "Current", "score": 2}
+
+    with pytest.raises(ArtifactContentValidationError) as exc:
+        await artifact_service_module._validate_content_for_persistence(
+            db,
+            "archived_custom_artifact",
+            {"title": "Current"},
+        )
+    assert "keys must match" in exc.value.errors[0]["msg"]
+
+    catalog_lookup.assert_awaited_with(
+        db,
+        "archived_custom_artifact",
+        include_unavailable=True,
+        include_archived=True,
     )
 
 
@@ -675,34 +708,6 @@ async def test_artifact_service_action_state_skips_unchanged_action(monkeypatch:
     assert db.system_events == []
 
 
-def test_tool_backed_action_event_records_artifact_review_authority() -> None:
-    artifact = _artifact({}, artifact_type="crm_change")
-    spec = _context_spec(
-        label="CRM change",
-        actions={"applied": "applied_at"},
-        artifact_type="crm_change",
-    )
-
-    events = artifact_service_module._build_artifact_action_events_from_spec(
-        spec,
-        lambda _content: {"title": "Update account: Acme"},
-        artifact,
-        {},
-        {
-            "applied": True,
-            "applied_at": "2026-07-16T12:00:00+00:00",
-            "applied_tool_name": "update_record",
-            "applied_approval_source": "artifact_review",
-            "applied_content_hash": "abc123",
-        },
-    )
-
-    assert len(events) == 1
-    assert '"tool_name": "update_record"' in events[0]["content"]
-    assert '"approval_source": "artifact_review"' in events[0]["content"]
-    assert '"content_hash": "abc123"' in events[0]["content"]
-
-
 async def test_artifact_service_user_state_update_passes_only_delta_after_access_check(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -716,31 +721,25 @@ async def test_artifact_service_user_state_update_passes_only_delta_after_access
     assert db.update_states == [{"active": True}]
 
 
+@pytest.mark.parametrize("artifact_type", ["draft_skill", "draft_tool", "draft_artifact_renderer"])
+async def test_artifact_service_user_state_update_persists_draft_assignment(
+    monkeypatch: pytest.MonkeyPatch,
+    artifact_type: str,
+) -> None:
+    db = _FakeArtifactDatabase(artifact_type=artifact_type)
+    _patch_artifact_service_database(monkeypatch, db)
+
+    await ArtifactService.update_artifact_state_for_user("art_1", {"assigned": True}, "user_1")
+
+    assert db.update_states == [{"assigned": True}]
+
+
 @pytest.mark.parametrize(
     ("artifact_type", "state_delta", "forbidden_keys"),
     [
         ("draft_artifact_renderer", {"saved": True}, ["saved"]),
         ("draft_artifact_renderer", {"saved_at": "2026-07-16T12:00:00+00:00"}, ["saved_at"]),
         ("draft_artifact_renderer", {"saved_artifact_id": "artifact-id"}, ["saved_artifact_id"]),
-        ("automation", {"last_operation": "pause"}, ["last_operation"]),
-        ("automation", {"last_operation_at": "2026-06-05T12:00:00+00:00"}, ["last_operation_at"]),
-        ("automation", {"launched": True}, ["launched"]),
-        ("automation", {"paused": False}, ["paused"]),
-        ("automation", {"deleted": False}, ["deleted"]),
-        ("automation", {"sync_status": "synced"}, ["sync_status"]),
-        ("automation", {"last_error": "Failed"}, ["last_error"]),
-        ("crm_batch_change", {"applied": True}, ["applied"]),
-        ("crm_batch_change", {"applying": True}, ["applying"]),
-        ("crm_batch_change", {"discarded": True}, ["discarded"]),
-        ("crm_batch_change", {"apply_outcome_unknown": True}, ["apply_outcome_unknown"]),
-        ("crm_batch_change", {"batch_result": {}}, ["batch_result"]),
-        ("crm_change", {"applied": True}, ["applied"]),
-        ("crm_change", {"applying": True}, ["applying"]),
-        ("crm_change", {"discarded": True}, ["discarded"]),
-        ("crm_change", {"apply_outcome_unknown": True}, ["apply_outcome_unknown"]),
-        ("draft_custom_field", {"created": True}, ["created"]),
-        ("draft_custom_field", {"creating": True}, ["creating"]),
-        ("draft_custom_field", {"discarded": True}, ["discarded"]),
         ("draft_email", {"stream_status": "complete"}, ["stream_status"]),
         ("draft_email", {"status_label": "Done"}, ["status_label"]),
         ("draft_email", {"progress_phase": "finalizing"}, ["progress_phase"]),
@@ -898,83 +897,6 @@ async def test_user_content_update_rejects_server_managed_content_keys(
     assert db.persisted_content is None
 
 
-async def test_user_content_update_allows_tool_backed_draft_edits_before_claim(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    db = _FakeContentDatabase(
-        _content_artifact(
-            "crm_change",
-            {
-                "operation": "update",
-                "object_type": "accounts",
-                "record_id": "acct-1",
-                "record_name": "Acme",
-                "changes": [
-                    {
-                        "field": "renewalDate",
-                        "label": "Renewal date",
-                        "field_type": "date",
-                        "old_value": None,
-                        "new_value": "2026-07-31",
-                    }
-                ],
-            },
-        ),
-    )
-    _patch_artifact_service_database(monkeypatch, db)
-
-    updated = await ArtifactService.update_artifact_content_for_user(
-        artifact_id="art_1",
-        content={
-            **db.artifact.content,
-            "record_id": "acct-2",
-        },
-        updated_by_part_id="user_1",
-        user_id="user_1",
-    )
-
-    assert updated is not None
-    assert updated.content["record_id"] == "acct-2"
-
-
-async def test_user_content_update_rejects_tool_backed_edits_after_claim(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    db = _FakeContentDatabase(
-        _content_artifact(
-            "crm_change",
-            {
-                "operation": "update",
-                "object_type": "accounts",
-                "record_id": "acct-1",
-                "record_name": "Acme",
-                "changes": [
-                    {
-                        "field": "renewalDate",
-                        "label": "Renewal date",
-                        "field_type": "date",
-                        "old_value": None,
-                        "new_value": "2026-07-31",
-                    }
-                ],
-            },
-            state={"applying": True},
-        ),
-    )
-    _patch_artifact_service_database(monkeypatch, db)
-
-    with pytest.raises(ArtifactContentPermissionError) as exc_info:
-        await ArtifactService.update_artifact_content_for_user(
-            artifact_id="art_1",
-            content={**db.artifact.content, "record_id": "acct-2"},
-            updated_by_part_id="user_1",
-            user_id="user_1",
-        )
-
-    assert exc_info.value.forbidden_keys == ["record_id"]
-    assert db.persisted_content is None
-
-
 async def test_user_content_update_preserves_unspecified_server_managed_keys(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1072,7 +994,18 @@ async def test_user_content_update_validates_against_content_schema(
 async def test_user_content_update_canonicalizes_legacy_message_attachment_fields(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    get_artifact_default("draft_email")
+    from pydantic import BaseModel
+
+    from framework.artifacts import specs
+    from framework.artifacts.message_attachments import MessageAttachmentContent
+
+    class MessageContent(BaseModel):
+        subject: str
+        body: str
+        attachments: list[MessageAttachmentContent] | None = None
+
+    artifact_type = "test_message_attachment_content"
+    monkeypatch.setitem(specs._CONTENT_SCHEMAS, artifact_type, MessageContent)
     content = {
         "to": "alice@example.com",
         "subject": "Quarterly update",
@@ -1086,7 +1019,7 @@ async def test_user_content_update_canonicalizes_legacy_message_attachment_field
             }
         ],
     }
-    db = _FakeContentDatabase(_content_artifact("draft_email", content))
+    db = _FakeContentDatabase(_content_artifact(artifact_type, content))
     _patch_artifact_service_database(monkeypatch, db)
 
     await ArtifactService.update_artifact_content_for_user(

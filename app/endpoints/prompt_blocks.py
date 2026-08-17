@@ -905,8 +905,13 @@ async def preview_prompt_block(
         body = request.body if request.body is not None else db_row.body
         try:
             wrapped = wrap_prompt_block(block_name, body)
-        except ValueError as exc:
-            return {"name": block_name, "status": "error", "error": str(exc), "wrapped": ""}
+        except ValueError:
+            return {
+                "name": block_name,
+                "status": "error",
+                "error": "Prompt block content is invalid",
+                "wrapped": "",
+            }
         return {"name": block_name, "status": "ok" if wrapped else "empty", "body": body, "wrapped": wrapped}
 
     reg = prompt_block_registry.get_block(block_name)
@@ -916,8 +921,13 @@ async def preview_prompt_block(
         body = request.body if request.body is not None else reg.content
         try:
             wrapped = wrap_prompt_block(block_name, body)
-        except ValueError as exc:
-            return {"name": block_name, "status": "error", "error": str(exc), "wrapped": ""}
+        except ValueError:
+            return {
+                "name": block_name,
+                "status": "error",
+                "error": "Prompt block content is invalid",
+                "wrapped": "",
+            }
         return {"name": block_name, "status": "ok" if wrapped else "empty", "body": body, "wrapped": wrapped}
 
     try:
@@ -937,8 +947,8 @@ async def preview_prompt_block(
         )
     except asyncio.TimeoutError:
         return {"name": block_name, "status": "timeout", "wrapped": ""}
-    except Exception as exc:  # noqa: BLE001 - preview should expose render status
-        return {"name": block_name, "status": "error", "error": str(exc), "wrapped": ""}
+    except Exception:  # noqa: BLE001 - preview should expose render status
+        return {"name": block_name, "status": "error", "error": "Prompt block preview failed", "wrapped": ""}
     wrapped = built.get(block_name, "")
     return {"name": block_name, "status": "ok" if wrapped else "empty", "wrapped": wrapped}
 

@@ -1,29 +1,50 @@
-"""Strict contract for tenant-authored custom artifact definitions."""
+"""Strict contracts for tenant-authored custom artifact definitions."""
 
 from __future__ import annotations
 
-from datetime import date
 import json
 import math
 import re
-from typing import Annotated, Literal
+from typing import Literal
 from uuid import UUID
 
-from babel.core import get_global
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, StrictInt, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, field_validator, model_validator
 
 from framework.artifacts.state_models import ArtifactStreamStatus
 
-_FIELD_KEY_PATTERN = r"^[a-z_][a-z0-9_]*$"
-_OPTION_VALUE_PATTERN = r"^[a-z0-9]+(?:_[a-z0-9]+)*$"
-_ISO_DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-_ISO_4217_CURRENCIES = frozenset(get_global("all_currencies"))
-
 CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY = "custom_artifact_authoring"
 CUSTOM_ARTIFACT_DRAFT_TYPE = "draft_artifact_renderer"
-CustomArtifactTone = Literal["neutral", "positive", "warning", "critical", "info"]
-CustomArtifactDateStyle = Literal["short", "medium", "long"]
-CustomArtifactDecimalPlaces = Annotated[StrictInt, Field(ge=0, le=4)]
+CUSTOM_ARTIFACT_DEFAULT_CATALOG = "basic"
+CUSTOM_ARTIFACT_MDX_MAX_BYTES = 65_536
+CUSTOM_ARTIFACT_DATA_MAX_BYTES = 65_536
+
+_SURFACE_ID_RE = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
+_COMPONENT_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,127}$")
+_DIRECTIVE_RE = re.compile(r"^@([A-Za-z][A-Za-z0-9_-]*)([^\n]*)$", re.MULTILINE)
+_SURFACE_ARGS_RE = re.compile(r"^\s+([a-z][a-z0-9-]{0,63})(?:\s+catalog=(?:\"([^\"]+)\"|'([^']+)'|([^\s]+)))?\s*$")
+_TAG_RE = re.compile(r"<\s*(/?)\s*([A-Za-z][A-Za-z0-9]*)\b([^<>]*?)(/?)\s*>")
+_ATTR_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_:-]*)\s*=\s*([\"'])(.*?)\2", re.DOTALL)
+_INTERPOLATION_RE = re.compile(r"\{\{\s*([^}]+?)\s*\}\}")
+_KNOWN_COMPONENTS = frozenset(
+    {
+        "Column",
+        "Row",
+        "Card",
+        "Text",
+        "Markdown",
+        "Divider",
+        "Image",
+        "Button",
+        "List",
+        "BarChart",
+        "Ticket",
+        "Map",
+        "Slot",
+    }
+)
+_MAX_COMPONENTS = 128
+_MAX_COMPONENT_DEPTH = 32
+_MISSING = object()
 
 
 def _reject_surrounding_whitespace(value: str) -> str:
@@ -32,163 +53,160 @@ def _reject_surrounding_whitespace(value: str) -> str:
     return value
 
 
-class CustomArtifactFieldBase(BaseModel):
+def _json_size(value: object) -> int:
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode())
+
+
+def _validate_json_value(value: JsonValue, *, path: str, representative_arrays: bool = False) -> None:
+    if isinstance(value, dict):
+        for key, child in value.items():
+            _validate_json_value(child, path=f"{path}.{key}", representative_arrays=representative_arrays)
+        return
+    if isinstance(value, list):
+        if representative_arrays and len(value) != 1:
+            raise ValueError(f"{path} arrays must contain exactly one representative item")
+        for index, child in enumerate(value):
+            _validate_json_value(child, path=f"{path}[{index}]", representative_arrays=representative_arrays)
+        return
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError(f"{path} must be a finite number")
+
+
+def _parse_a2mdx_blocks(source: str) -> tuple[str, dict[str, JsonValue], str]:
+    if len(source.encode()) > CUSTOM_ARTIFACT_MDX_MAX_BYTES:
+        raise ValueError(f"A2MDX source cannot exceed {CUSTOM_ARTIFACT_MDX_MAX_BYTES} bytes")
+    directives = list(_DIRECTIVE_RE.finditer(source))
+    names = [match.group(1) for match in directives]
+    if names not in (["surface", "root"], ["surface", "data", "root"]):
+        raise ValueError("A2MDX directives must be exactly @surface, optional @data, then @root")
+    if directives[0].start() != 0:
+        raise ValueError("A2MDX source must begin with @surface")
+
+    surface_match = _SURFACE_ARGS_RE.fullmatch(directives[0].group(2))
+    if surface_match is None:
+        raise ValueError("@surface must declare a kebab-case id and optional catalog=basic")
+    surface_id = surface_match.group(1)
+    if _SURFACE_ID_RE.fullmatch(surface_id) is None:
+        raise ValueError("A2MDX surface id is invalid")
+    catalog_id = next((value for value in surface_match.groups()[1:] if value is not None), None)
+    if catalog_id is not None and catalog_id != CUSTOM_ARTIFACT_DEFAULT_CATALOG:
+        raise ValueError("A2MDX supports only catalog=basic")
+
+    blocks: dict[str, str] = {}
+    for index, directive in enumerate(directives):
+        body_start = directive.end() + (1 if source[directive.end() :].startswith("\n") else 0)
+        body_end = directives[index + 1].start() if index + 1 < len(directives) else len(source)
+        blocks[directive.group(1)] = source[body_start:body_end].strip("\n")
+
+    data: dict[str, JsonValue] = {}
+    if "data" in blocks:
+        try:
+            parsed_data = json.loads(blocks["data"])
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"@data block is not valid JSON: {exc}") from exc
+        if not isinstance(parsed_data, dict):
+            raise ValueError("@data block must be a JSON object")
+        data = parsed_data
+        _validate_json_value(data, path="@data")
+
+    root = blocks["root"]
+    if not root:
+        raise ValueError("@root must contain one component tree")
+    _validate_component_tree(root)
+    return surface_id, data, root
+
+
+def _parse_attributes(raw: str) -> dict[str, str]:
+    attributes: dict[str, str] = {}
+    consumed = [False] * len(raw)
+    for match in _ATTR_RE.finditer(raw):
+        name = match.group(1)
+        if name in attributes:
+            raise ValueError(f"A2MDX component attribute '{name}' is duplicated")
+        attributes[name] = match.group(3)
+        for index in range(match.start(), match.end()):
+            consumed[index] = True
+    remainder = "".join(character for index, character in enumerate(raw) if not consumed[index])
+    if remainder.strip():
+        raise ValueError("A2MDX component attributes must use quoted string values")
+    return attributes
+
+
+def _validate_component_tree(root: str) -> None:
+    matches = list(_TAG_RE.finditer(root))
+    if not matches:
+        raise ValueError("@root must contain one JSX-like component tree")
+    stack: list[str] = []
+    ids: set[str] = set()
+    root_count = 0
+    component_count = 0
+    for match in matches:
+        closing, component, raw_attributes, self_closing = match.groups()
+        if component not in _KNOWN_COMPONENTS:
+            raise ValueError(f"A2MDX component '{component}' is not in the basic catalog")
+        if closing:
+            if raw_attributes.strip() or self_closing:
+                raise ValueError("A2MDX closing tags cannot declare attributes")
+            if not stack or stack.pop() != component:
+                raise ValueError(f"A2MDX closing tag '</{component}>' does not match the open component")
+            continue
+
+        attributes = _parse_attributes(raw_attributes)
+        component_id = attributes.get("id")
+        if component_id is None or _COMPONENT_ID_RE.fullmatch(component_id) is None:
+            raise ValueError(f"A2MDX component '{component}' must declare a valid stable id")
+        if component_id in ids:
+            raise ValueError(f"A2MDX component id '{component_id}' is duplicated")
+        ids.add(component_id)
+        component_count += 1
+        if component_count > _MAX_COMPONENTS:
+            raise ValueError(f"A2MDX cannot contain more than {_MAX_COMPONENTS} components")
+        if not stack:
+            root_count += 1
+        if not self_closing:
+            stack.append(component)
+            if len(stack) > _MAX_COMPONENT_DEPTH:
+                raise ValueError(f"A2MDX cannot nest components deeper than {_MAX_COMPONENT_DEPTH} levels")
+
+    if stack:
+        raise ValueError(f"A2MDX component '<{stack[-1]}>' is not closed")
+    if root_count != 1:
+        raise ValueError("@root must contain exactly one top-level component")
+
+
+def _lookup_data_path(data: dict[str, JsonValue], path: str) -> JsonValue | object:
+    if not path.startswith("/") or len(path) == 1:
+        return _MISSING
+    return data.get(path[1:], _MISSING)
+
+
+def validate_custom_artifact_mdx_definition(
+    source: str,
+    example_data: dict[str, JsonValue],
+    *,
+    catalog_id: str = CUSTOM_ARTIFACT_DEFAULT_CATALOG,
+) -> None:
+    if catalog_id != CUSTOM_ARTIFACT_DEFAULT_CATALOG:
+        raise ValueError("A2MDX supports only catalog_id='basic'")
+    if _json_size(example_data) > CUSTOM_ARTIFACT_DATA_MAX_BYTES:
+        raise ValueError(f"example_data cannot exceed {CUSTOM_ARTIFACT_DATA_MAX_BYTES} bytes")
+    _surface_id, inline_data, _root = _parse_a2mdx_blocks(source)
+    merged_data = {**inline_data, **example_data}
+    interpolation_paths = {match.group(1).strip() for match in _INTERPOLATION_RE.finditer(source)}
+    missing_paths = sorted(path for path in interpolation_paths if _lookup_data_path(merged_data, path) is _MISSING)
+    if missing_paths:
+        raise ValueError(f"A2MDX interpolation paths are missing example data: {', '.join(missing_paths)}")
+
+
+class CustomArtifactMdxDocument(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    key: str = Field(min_length=1, max_length=64, pattern=_FIELD_KEY_PATTERN)
-    label: str = Field(min_length=1, max_length=100, pattern=r"\S")
-
-    _clean_label = field_validator("label")(_reject_surrounding_whitespace)
-
-
-class CustomArtifactTextField(CustomArtifactFieldBase):
-    kind: Literal["text"]
-
-
-class CustomArtifactNumberField(CustomArtifactFieldBase):
-    kind: Literal["number"]
-    decimal_places: CustomArtifactDecimalPlaces = 2
-
-
-class CustomArtifactCurrencyField(CustomArtifactFieldBase):
-    kind: Literal["currency"]
-    currency: str = Field(min_length=3, max_length=3, pattern=r"^[A-Z]{3}$")
-    decimal_places: CustomArtifactDecimalPlaces = 2
-
-    @field_validator("currency")
-    @classmethod
-    def validate_currency(cls, value: str) -> str:
-        if value not in _ISO_4217_CURRENCIES:
-            raise ValueError("must be a recognized ISO 4217 currency code")
-        return value
-
-
-class CustomArtifactPercentageField(CustomArtifactFieldBase):
-    kind: Literal["percentage"]
-    decimal_places: CustomArtifactDecimalPlaces = 0
-
-
-class CustomArtifactDateField(CustomArtifactFieldBase):
-    kind: Literal["date"]
-    date_style: CustomArtifactDateStyle = "medium"
-
-
-class CustomArtifactChoiceOption(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    value: str = Field(min_length=1, max_length=64, pattern=_OPTION_VALUE_PATTERN)
-    label: str = Field(min_length=1, max_length=100, pattern=r"\S")
-
-    _clean_label = field_validator("label")(_reject_surrounding_whitespace)
-
-
-class CustomArtifactStatusOption(CustomArtifactChoiceOption):
-    tone: CustomArtifactTone
-
-
-class CustomArtifactStatusField(CustomArtifactFieldBase):
-    kind: Literal["status"]
-    options: list[CustomArtifactStatusOption] = Field(min_length=2, max_length=12)
+    source: str = Field(min_length=1, max_length=CUSTOM_ARTIFACT_MDX_MAX_BYTES)
+    catalog_id: Literal["basic"]
 
     @model_validator(mode="after")
-    def validate_unique_options(self) -> CustomArtifactStatusField:
-        _validate_unique_option_values(self.options)
-        return self
-
-
-class CustomArtifactListField(CustomArtifactFieldBase):
-    kind: Literal["list"]
-
-
-class CustomArtifactSelectField(CustomArtifactFieldBase):
-    kind: Literal["select"]
-    options: list[CustomArtifactChoiceOption] = Field(min_length=2, max_length=20)
-    helper_text: str | None = Field(default=None, min_length=1, max_length=240, pattern=r"\S")
-    required: StrictBool = True
-
-    @field_validator("helper_text")
-    @classmethod
-    def reject_helper_whitespace(cls, value: str | None) -> str | None:
-        return _reject_surrounding_whitespace(value) if value is not None else None
-
-    @model_validator(mode="after")
-    def validate_unique_options(self) -> CustomArtifactSelectField:
-        _validate_unique_option_values(self.options)
-        return self
-
-
-CustomArtifactField = Annotated[
-    CustomArtifactTextField
-    | CustomArtifactNumberField
-    | CustomArtifactCurrencyField
-    | CustomArtifactPercentageField
-    | CustomArtifactDateField
-    | CustomArtifactStatusField
-    | CustomArtifactListField
-    | CustomArtifactSelectField,
-    Field(discriminator="kind"),
-]
-
-
-def _validate_unique_option_values(options: list[CustomArtifactChoiceOption]) -> None:
-    values = [option.value for option in options]
-    if len(values) != len(set(values)):
-        raise ValueError("option values must be unique")
-
-
-class CustomArtifactSection(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    key: str = Field(min_length=1, max_length=64, pattern=_FIELD_KEY_PATTERN)
-    title: str = Field(min_length=1, max_length=100, pattern=r"\S")
-    description: str | None = Field(default=None, min_length=1, max_length=240, pattern=r"\S")
-    fields: list[CustomArtifactField] = Field(min_length=1, max_length=12)
-
-    @field_validator("title")
-    @classmethod
-    def reject_title_whitespace(cls, value: str) -> str:
-        return _reject_surrounding_whitespace(value)
-
-    @field_validator("description")
-    @classmethod
-    def reject_description_whitespace(cls, value: str | None) -> str | None:
-        return _reject_surrounding_whitespace(value) if value is not None else None
-
-
-class CustomArtifactRenderSpec(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    version: Literal[1]
-    sections: list[CustomArtifactSection] = Field(min_length=1, max_length=6)
-
-    @property
-    def fields(self) -> list[CustomArtifactField]:
-        return [field for section in self.sections for field in section.fields]
-
-    @model_validator(mode="after")
-    def validate_unique_keys_and_field_limit(self) -> CustomArtifactRenderSpec:
-        section_keys = [section.key for section in self.sections]
-        if len(section_keys) != len(set(section_keys)):
-            raise ValueError("render_spec section keys must be unique")
-
-        fields = self.fields
-        if len(fields) > 12:
-            raise ValueError("render_spec cannot contain more than 12 fields")
-        field_keys = [field.key for field in fields]
-        if len(field_keys) != len(set(field_keys)):
-            raise ValueError("render_spec field keys must be unique")
-        return self
-
-
-class CustomArtifactDefinition(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    render_spec: CustomArtifactRenderSpec
-    example_content: dict[str, JsonValue]
-
-    @model_validator(mode="after")
-    def validate_example(self) -> CustomArtifactDefinition:
-        validate_custom_artifact_content(self.render_spec, self.example_content)
+    def validate_document(self) -> CustomArtifactMdxDocument:
+        _parse_a2mdx_blocks(self.source)
         return self
 
 
@@ -197,12 +215,32 @@ class CustomArtifactAuthoringContext(BaseModel):
 
     label: str = Field(min_length=1, max_length=255)
     description: str = Field(min_length=1, max_length=1024)
-    available: bool = Field(strict=True)
+    available: bool = Field(default=True, strict=True)
 
     @field_validator("label", "description")
     @classmethod
     def reject_surrounding_whitespace(cls, value: str) -> str:
         return _reject_surrounding_whitespace(value)
+
+
+class CustomArtifactDefinition(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mdx: CustomArtifactMdxDocument
+    example_data: dict[str, JsonValue]
+
+    @model_validator(mode="after")
+    def validate_definition(self) -> CustomArtifactDefinition:
+        _validate_json_value(self.example_data, path="example_data", representative_arrays=True)
+        validate_custom_artifact_mdx_definition(
+            self.mdx.source,
+            self.example_data,
+            catalog_id=self.mdx.catalog_id,
+        )
+        return self
+
+
+CustomArtifactDraftContent = CustomArtifactDefinition
 
 
 class CustomArtifactDraftState(BaseModel):
@@ -212,144 +250,74 @@ class CustomArtifactDraftState(BaseModel):
     saved: bool = False
     saved_at: str | None = None
     saved_artifact_id: UUID | None = None
+    assigned: StrictBool = False
 
 
-def _require_finite_number(field: CustomArtifactField, value: JsonValue) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-        raise ValueError(f"artifact content field '{field.key}' must be a finite number")
-    return float(value)
+def extract_mdx_data_block(source: str) -> dict[str, JsonValue]:
+    """Return the validated inline ``@data`` object from an A2MDX document."""
+    _surface_id, data, _root = _parse_a2mdx_blocks(source)
+    return data
 
 
-def _validate_choice_value(
-    field: CustomArtifactStatusField | CustomArtifactSelectField,
-    value: JsonValue,
-) -> None:
-    if value is None and isinstance(field, CustomArtifactSelectField) and not field.required:
-        return
-    allowed = {option.value for option in field.options}
-    if not isinstance(value, str) or value not in allowed:
-        raise ValueError(f"artifact content field '{field.key}' must be a declared option value")
-
-
-def validate_custom_artifact_content(
-    render_spec: CustomArtifactRenderSpec,
+def validate_custom_artifact_runtime_data(
+    example_data: dict[str, JsonValue],
     content: dict[str, JsonValue],
 ) -> None:
-    expected = {field.key for field in render_spec.fields}
-    actual = set(content)
-    missing = sorted(expected - actual)
-    unknown = sorted(actual - expected)
-    if missing or unknown:
-        details = []
-        if missing:
-            details.append(f"missing: {', '.join(missing)}")
-        if unknown:
-            details.append(f"unknown: {', '.join(unknown)}")
-        raise ValueError(f"artifact content keys must exactly match render_spec ({'; '.join(details)})")
-
-    for field in render_spec.fields:
-        value = content[field.key]
-        if isinstance(field, CustomArtifactListField):
-            if not isinstance(value, list) or not value:
-                raise ValueError(f"artifact content field '{field.key}' must be a non-empty list of strings")
-            if any(not isinstance(item, str) or not item.strip() for item in value):
-                raise ValueError(f"artifact content field '{field.key}' must contain only non-empty strings")
-        elif isinstance(field, (CustomArtifactNumberField, CustomArtifactCurrencyField)):
-            _require_finite_number(field, value)
-        elif isinstance(field, CustomArtifactPercentageField):
-            number = _require_finite_number(field, value)
-            if number < 0 or number > 100:
-                raise ValueError(f"artifact content field '{field.key}' must be between 0 and 100")
-        elif isinstance(field, CustomArtifactDateField):
-            if not isinstance(value, str) or not _ISO_DATE_PATTERN.fullmatch(value):
-                raise ValueError(f"artifact content field '{field.key}' must use YYYY-MM-DD")
-            try:
-                date.fromisoformat(value)
-            except ValueError as exc:
-                raise ValueError(f"artifact content field '{field.key}' must use a valid YYYY-MM-DD date") from exc
-        elif isinstance(field, (CustomArtifactStatusField, CustomArtifactSelectField)):
-            _validate_choice_value(field, value)
-        elif not isinstance(value, str) or not value.strip():
-            raise ValueError(f"artifact content field '{field.key}' must be a non-empty string")
+    """Validate runtime-only data against the catalog's representative shape."""
+    _validate_runtime_value(example_data, content, path="data")
 
 
-def _teaching_type(field: CustomArtifactField) -> str:
-    if isinstance(field, CustomArtifactListField):
-        return "array of strings"
-    if isinstance(field, CustomArtifactCurrencyField):
-        return f"number rendered as {field.currency} currency"
-    if isinstance(field, CustomArtifactPercentageField):
-        return "number from 0 through 100, rendered as a percentage"
-    if isinstance(field, CustomArtifactNumberField):
-        return "number"
-    if isinstance(field, CustomArtifactDateField):
-        return "string in YYYY-MM-DD format"
-    if isinstance(field, (CustomArtifactStatusField, CustomArtifactSelectField)):
-        nullable = " or null" if isinstance(field, CustomArtifactSelectField) and not field.required else ""
-        values = ", ".join(f"`{option.value}`" for option in field.options)
-        return f"string{nullable}; one of {values}"
-    return "string"
-
-
-def build_custom_artifact_teaching_prompt(
-    *,
-    name: str,
-    label: str,
-    description: str,
-    render_spec: CustomArtifactRenderSpec,
-    example_content: dict[str, JsonValue],
-) -> str:
-    field_lines = []
-    for section in render_spec.sections:
-        field_lines.append(f"## {section.title}")
-        for field in section.fields:
-            field_lines.append(f"- `{field.key}` ({_teaching_type(field)}): {field.label}")
-
-    example_json = json.dumps(example_content, indent=2, ensure_ascii=False)
-    fields = "\n".join(field_lines)
-    return f"""# {label}
-
-{description}
-
-Use this artifact when the user needs the finished result described above. Emit exactly one `<{name}>` artifact
-whose body is a JSON object with exactly these fields:
-
-{fields}
-
-Example:
-
-```xml
-<{name}>
-{example_json}
-</{name}>
-```
-
-Do not add, omit, rename, or change the type of any field. Use only information supported by the conversation and
-available context. Use null only for a select field explicitly declared optional. If any other required value is
-unavailable, do not emit the artifact; explain what is missing instead of inventing a value.
-"""
+def _validate_runtime_value(example: JsonValue, value: JsonValue, *, path: str) -> None:
+    if isinstance(example, dict):
+        if not isinstance(value, dict):
+            raise ValueError(f"artifact {path} must be an object")
+        missing = sorted(set(example) - set(value))
+        unknown = sorted(set(value) - set(example))
+        if missing or unknown:
+            details = []
+            if missing:
+                details.append(f"missing: {', '.join(missing)}")
+            if unknown:
+                details.append(f"unknown: {', '.join(unknown)}")
+            raise ValueError(f"artifact {path} keys must match example_data ({'; '.join(details)})")
+        for key, child_example in example.items():
+            _validate_runtime_value(child_example, value[key], path=f"{path}.{key}")
+        return
+    if isinstance(example, list):
+        if not isinstance(value, list):
+            raise ValueError(f"artifact {path} must be an array")
+        if example:
+            for index, item in enumerate(value):
+                _validate_runtime_value(example[0], item, path=f"{path}[{index}]")
+        return
+    if isinstance(example, bool):
+        if not isinstance(value, bool):
+            raise ValueError(f"artifact {path} must be a boolean")
+        return
+    if isinstance(example, (int, float)) and not isinstance(example, bool):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise ValueError(f"artifact {path} must be a finite number")
+        return
+    if example is None:
+        if value is not None:
+            raise ValueError(f"artifact {path} must be null")
+        return
+    if not isinstance(value, str):
+        raise ValueError(f"artifact {path} must be a string")
 
 
 __all__ = [
     "CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY",
+    "CUSTOM_ARTIFACT_DATA_MAX_BYTES",
+    "CUSTOM_ARTIFACT_DEFAULT_CATALOG",
     "CUSTOM_ARTIFACT_DRAFT_TYPE",
+    "CUSTOM_ARTIFACT_MDX_MAX_BYTES",
     "CustomArtifactAuthoringContext",
-    "CustomArtifactChoiceOption",
-    "CustomArtifactCurrencyField",
-    "CustomArtifactDateField",
+    "CustomArtifactDraftContent",
     "CustomArtifactDefinition",
     "CustomArtifactDraftState",
-    "CustomArtifactField",
-    "CustomArtifactListField",
-    "CustomArtifactNumberField",
-    "CustomArtifactPercentageField",
-    "CustomArtifactRenderSpec",
-    "CustomArtifactSection",
-    "CustomArtifactSelectField",
-    "CustomArtifactStatusField",
-    "CustomArtifactStatusOption",
-    "CustomArtifactTextField",
-    "CustomArtifactTone",
-    "build_custom_artifact_teaching_prompt",
-    "validate_custom_artifact_content",
+    "CustomArtifactMdxDocument",
+    "extract_mdx_data_block",
+    "validate_custom_artifact_mdx_definition",
+    "validate_custom_artifact_runtime_data",
 ]

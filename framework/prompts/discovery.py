@@ -41,7 +41,9 @@ logger = get_logger()
 
 _PROMPT_MD = "PROMPT.md"
 _PROMPT_PY = "PROMPT.py"
-_ALLOWED_FRONTMATTER = frozenset(("agents", "roles", "order", "category", "description"))
+_ALLOWED_FRONTMATTER = frozenset(
+    ("agents", "roles", "order", "category", "description", "default_enabled", "direct_only")
+)
 _STATIC_SUBDIR = "static"
 _DYNAMIC_SUBDIR = "dynamic"
 
@@ -173,6 +175,8 @@ def _register_static_from_md(path: Path, *, name: str, order: int | None) -> Non
     category = _frontmatter_string(frontmatter, "category", path, default="context")
     description = _frontmatter_string(frontmatter, "description", path, default="")
     final_order = _frontmatter_order(frontmatter, path, default=order)
+    default_enabled = _frontmatter_bool(frontmatter, "default_enabled", path, default=True)
+    direct_only = _frontmatter_bool(frontmatter, "direct_only", path, default=False)
 
     from framework.prompts.block_registry import static_block
 
@@ -185,6 +189,8 @@ def _register_static_from_md(path: Path, *, name: str, order: int | None) -> Non
             category=category,
             order=final_order,
             description=description,
+            default_enabled=default_enabled,
+            direct_only=direct_only,
         )
     except (TypeError, ValueError) as exc:
         raise ValueError(f"{path}: {exc}") from exc
@@ -256,6 +262,15 @@ def _frontmatter_string(metadata: dict[str, Any], field_name: str, path: Path, *
         raise ValueError(f"{path}: ``{field_name}`` frontmatter field cannot contain leading or trailing whitespace")
     if not value:
         raise ValueError(f"{path}: ``{field_name}`` frontmatter field cannot be blank")
+    return value
+
+
+def _frontmatter_bool(metadata: dict[str, Any], field_name: str, path: Path, *, default: bool) -> bool:
+    if field_name not in metadata:
+        return default
+    value = metadata[field_name]
+    if not isinstance(value, bool):
+        raise ValueError(f"{path}: ``{field_name}`` frontmatter field must be a boolean")
     return value
 
 

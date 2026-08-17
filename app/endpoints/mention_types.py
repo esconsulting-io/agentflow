@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from typing import Annotated, Any
+import asyncio
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, status
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.request_context import set_request_tool_context
@@ -27,18 +28,21 @@ from framework.mentions.models import (
     DataObjectMentionConfig,
     MentionDataObject,
     MentionDefinition,
+    MentionDrawerConfig,
     MentionOption,
+    MentionOptionHoverField,
     MentionSearchContext,
     MentionTrigger,
     MentionTriggerOption,
 )
 from framework.mentions.providers import (
+    MentionDataObjectCatalogProvider,
     MentionProviderError,
     MentionSourceUnavailableError,
     filter_available_mention_definitions,
+    get_data_object_catalog_provider,
     get_provider,
     hydrate_mention_context,
-    is_mention_provider_registered,
     list_provider_metadata,
     require_mention_provider_available,
     search_mentions,
@@ -49,8 +53,7 @@ from framework.security.redaction import redact_text
 router = APIRouter(tags=["mention-types"])
 logger = get_logger()
 
-_SYNCLY_DATA_OBJECT_PROVIDER_KEY = "syncly_data_object"
-_SYNCLY_DATA_OBJECT_PROVIDER_DIAGNOSTIC_SLUG = "_syncly_data_object_provider"
+_DATA_OBJECT_PROVIDER_DIAGNOSTIC_SLUG = "_data_object_catalog_provider"
 
 
 async def _require_mention_type_admin(current_user: AuthenticatedPrincipal) -> None:
@@ -189,30 +192,24 @@ async def _require_source_available(definition: MentionDefinition) -> None:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
-def _get_syncly_data_object_provider():
-    from content_packs.syncly.mentions.data_object_provider import SynclyDataObjectMentionProvider
-
+def _get_data_object_provider() -> MentionDataObjectCatalogProvider:
     get_builtin_mention_definitions()
-    provider = get_provider(_SYNCLY_DATA_OBJECT_PROVIDER_KEY)
-    if not isinstance(provider, SynclyDataObjectMentionProvider):
-        raise MentionProviderError("Registered Syncly data-object mention provider has an incompatible implementation.")
-    return provider
+    return get_data_object_catalog_provider()
 
 
 def _data_object_catalog_diagnostic(*, code: str, reason: str) -> MentionDataObject:
     safe_reason = redact_text(reason, max_chars=400)
     logger.warning(
-        f"Syncly data-object mention catalog is unavailable: {safe_reason}",
+        f"Data-object mention catalog is unavailable: {safe_reason}",
         event="mention.data_object_catalog.unavailable",
         data={
-            "provider_key": _SYNCLY_DATA_OBJECT_PROVIDER_KEY,
             "reason_code": code,
             "reason": safe_reason,
         },
     )
     return MentionDataObject(
-        slug=_SYNCLY_DATA_OBJECT_PROVIDER_DIAGNOSTIC_SLUG,
-        name="Syncly data-object provider",
+        slug=_DATA_OBJECT_PROVIDER_DIAGNOSTIC_SLUG,
+        name="Data-object mention provider",
         object_type="managed",
         mention_supported=False,
         mention_unsupported_reason_code=code,
@@ -345,22 +342,12 @@ async def _list_mention_data_object_catalog(
     await _require_mention_type_admin(current_user)
     await set_request_tool_context(current_user=current_user, credentials=credentials)
     try:
-        provider = _get_syncly_data_object_provider()
+        provider = _get_data_object_provider()
     except MentionProviderError as exc:
-        if not is_mention_provider_registered(_SYNCLY_DATA_OBJECT_PROVIDER_KEY):
-            return [
-                _data_object_catalog_diagnostic(
-                    code="provider_not_registered",
-                    reason=(
-                        "The Syncly data-object mention provider is not registered in this deployment. "
-                        "Enable the Syncly content pack only when its GraphQL companion is available."
-                    ),
-                )
-            ]
         return [
             _data_object_catalog_diagnostic(
-                code="provider_contract_error",
-                reason=f"The registered Syncly data-object mention provider is invalid: {exc}",
+                code="provider_not_available",
+                reason=str(exc),
             )
         ]
     try:
@@ -369,7 +356,7 @@ async def _list_mention_data_object_catalog(
         return [
             _data_object_catalog_diagnostic(
                 code="provider_runtime_error",
-                reason=f"The Syncly data-object catalog request failed: {exc}",
+                reason=f"The data-object catalog request failed: {exc}",
             )
         ]
 
@@ -411,13 +398,17 @@ async def preview_mention_data_object(
 ) -> MentionDataObjectPreviewResponse:
     await _require_mention_type_admin(current_user)
     await set_request_tool_context(current_user=current_user, credentials=credentials)
+    try:
+        provider = _get_data_object_provider()
+    except MentionProviderError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
     definition = MentionDefinition(
         id="preview",
         key=request.mention_key,
         label="Preview",
         icon=request.icon,
         icon_color=request.icon_color,
-        provider_key="syncly_data_object",
+        provider_key=provider.key,
         source_config=request.source_config.model_dump(mode="python", exclude_none=True),
     )
     try:
@@ -432,7 +423,6 @@ async def preview_mention_data_object(
             hydrated = await hydrate_mention_context(
                 definition,
                 ref_id=options[0]["id"],
-                ref_name=options[0]["name"],
                 ref=options[0].get("metadata"),
             )
             context = hydrated["content"] if hydrated is not None else None
@@ -619,3 +609,159 @@ async def get_agent_mention_manifest(
         "mention_types": [mention_type_to_dict(definition, include_source_config=False) for definition in definitions],
         "providers": list_provider_metadata(),
     }
+
+
+MAX_MENTION_RESOLVE_REFS = 100
+MENTION_RESOLVE_MAX_CONCURRENCY = 8
+
+
+class MentionResolveRef(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: str = Field(min_length=1, max_length=128)
+    id: str = Field(min_length=1, max_length=256)
+
+
+class MentionResolveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    refs: list[MentionResolveRef] = Field(min_length=1, max_length=MAX_MENTION_RESOLVE_REFS)
+
+
+class MentionResolveResult(BaseModel):
+    """A badge's live identity, or the fact that it no longer has one.
+
+    ``resolved`` carries everything the caller needs to render and act on the
+    badge; ``unavailable`` carries none of it, so a caller cannot accidentally
+    paint a missing entity as a live one.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: str
+    id: str
+    status: Literal["resolved", "unavailable"]
+    name: str | None = None
+    icon: str | None = None
+    icon_color: str | None = None
+    drawer: MentionDrawerConfig | None = None
+
+    @model_validator(mode="after")
+    def _validate_status_contract(self) -> MentionResolveResult:
+        present = (self.name, self.icon, self.icon_color, self.drawer)
+        if self.status == "resolved" and not all(field is not None for field in present):
+            raise ValueError("resolved results carry name, icon, icon_color and drawer")
+        if self.status == "unavailable" and any(field is not None for field in present):
+            raise ValueError("unavailable results carry no identity or behavior")
+        return self
+
+
+class MentionResolveResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    results: list[MentionResolveResult]
+
+
+async def _resolve_one_mention(
+    definitions_by_id_or_key: dict[str, MentionDefinition],
+    ref: MentionResolveRef,
+) -> MentionResolveResult:
+    unavailable = MentionResolveResult(type=ref.type, id=ref.id, status="unavailable")
+    definition = definitions_by_id_or_key.get(ref.type)
+    if definition is None or not definition.is_enabled:
+        return unavailable
+    try:
+        provider = get_provider(definition.provider_key)
+        hydrated = await provider.hydrate(definition, ref_id=ref.id)
+    except (MentionProviderError, NotImplementedError) as exc:
+        logger.warning(f"Mention resolve failed for {definition.key} {ref.id}: {redact_text(str(exc))}")
+        return unavailable
+    if hydrated is None or not hydrated.name:
+        return unavailable
+    return MentionResolveResult(
+        type=definition.key,
+        id=hydrated.id,
+        status="resolved",
+        name=hydrated.name,
+        icon=definition.icon,
+        icon_color=definition.icon_color,
+        drawer=MentionDrawerConfig(**definition.drawer_config),
+    )
+
+
+class MentionHoverResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    fields: list[MentionOptionHoverField] = Field(default_factory=list)
+
+
+@router.post(
+    "/mentions/hover",
+    summary="Mention Hover Detail",
+    response_model=MentionHoverResponse,
+)
+async def mention_hover(
+    request: Annotated[MentionResolveRef, Body()],
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
+) -> MentionHoverResponse:
+    """Detail rows for one mention, fetched when someone hovers its badge.
+
+    Deliberately separate from ``/mentions/resolve``: that call renders every
+    badge in a transcript and stays identity-only, while this pulls record
+    content for exactly one badge, only once someone asks for it. Values and
+    their labels are read live, so a renamed field updates hovers on transcripts
+    already written.
+    """
+    await set_request_tool_context(current_user=current_user, credentials=credentials)
+    db = await get_database()
+    definition = await get_mention_type(db, request.type)
+    if definition is None or not definition.is_enabled:
+        return MentionHoverResponse()
+
+    try:
+        provider = get_provider(definition.provider_key)
+        hover = await provider.hover(definition, ref_id=request.id)
+    except (MentionProviderError, NotImplementedError) as exc:
+        logger.warning(f"Mention hover failed for {definition.key} {request.id}: {redact_text(str(exc))}")
+        return MentionHoverResponse()
+
+    return MentionHoverResponse(fields=list(hover.fields) if hover else [])
+
+
+@router.post(
+    "/mentions/resolve",
+    summary="Resolve Mention Badges",
+    response_model=MentionResolveResponse,
+)
+async def resolve_mentions(
+    request: Annotated[MentionResolveRequest, Body()],
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
+) -> MentionResolveResponse:
+    """Resolve mention references to their current display identity and behavior.
+
+    This is identity only — the caller gets a name, not the entity's contents —
+    so rendering a transcript's badges never pulls channel history or email
+    bodies. Anything that no longer exists, or is not visible to this caller,
+    comes back ``unavailable`` with no name rather than echoing the id.
+
+    ``icon``, ``icon_color`` and ``drawer`` come from the mention *type*
+    definition rather than the persisted tag, so a tenant retitling a drawer or
+    recoloring a badge applies retroactively to transcripts already written.
+    """
+    await set_request_tool_context(current_user=current_user, credentials=credentials)
+    db = await get_database()
+    deduped = list({(ref.type, ref.id): ref for ref in request.refs}.values())
+    definitions = await list_mention_types(db, enabled_only=False)
+    definitions_by_id_or_key = {
+        id_or_key: definition for definition in definitions for id_or_key in (definition.id, definition.key)
+    }
+    semaphore = asyncio.Semaphore(MENTION_RESOLVE_MAX_CONCURRENCY)
+
+    async def _resolve_bounded(ref: MentionResolveRef) -> MentionResolveResult:
+        async with semaphore:
+            return await _resolve_one_mention(definitions_by_id_or_key, ref)
+
+    results = await asyncio.gather(*(_resolve_bounded(ref) for ref in deduped))
+    return MentionResolveResponse(results=list(results))

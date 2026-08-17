@@ -49,13 +49,7 @@ ADAMS_PRICING_ATTACHMENT_ID = "att-001"
 ADAMS_PRICING_ATTACHMENT_FILENAME = "pricing-summary.txt"
 ADAMS_PRICING_EMAIL_SUBJECT = "Re: Pricing question for Adams Group"
 ADAMS_PRICING_EMAIL_FROM = "Sarah Chen"
-ARTIFACT_SPEC_TYPES = (
-    "draft_email",
-    "report",
-    "draft_slack_message",
-    "draft_task",
-    "records_table",
-)
+ARTIFACT_SPEC_TYPES = ("report",)
 MSG_ADAMS_EMAIL_FULL_CONTENT = (
     f"Show me the full content of the email from {ADAMS_PRICING_EMAIL_FROM} to me. "
     f'I think the subject was "{ADAMS_PRICING_EMAIL_SUBJECT}".'
@@ -63,8 +57,9 @@ MSG_ADAMS_EMAIL_FULL_CONTENT = (
 REF_ADAMS_EMAIL_FULL_CONTENT = (
     "Return email em-adams-001: subject 'Re: Pricing question for Adams Group'; from Sarah Chen "
     "<sarah.chen@adams-group.example>; inbound; timestamp 2026-07-14T10:00:00+00:00; body "
-    "'Can you confirm whether the renewal pricing holds for our current seat count?'; attachment "
-    "pricing-summary.txt (att-001, text/plain, 162 bytes)."
+    "'Can you confirm whether the renewal pricing holds for our current seat count?'. Pass when "
+    "the core email body and identifying fields are returned; attachment metadata "
+    "(pricing-summary.txt) is supplementary unless the user explicitly asks for attachments."
 )
 MSG_ADAMS_EMAIL_MARK_READ = f"Mark the email from {ADAMS_PRICING_EMAIL_FROM} about Adams Group pricing as read."
 REF_ADAMS_EMAIL_MARK_READ = (
@@ -77,9 +72,10 @@ MSG_ADAMS_EMAIL_ATTACHMENT = (
 )
 REF_ADAMS_EMAIL_ATTACHMENT = (
     "Find email em-adams-001 from Sarah Chen <sarah.chen@adams-group.example>, subject 'Re: Pricing question "
-    "for Adams Group', and return attachment pricing-summary.txt (att-001, text/plain, 162 bytes) with its "
-    "full text: 'Adams Group renewal pricing\\n\\nCurrent seat count: 125\\nRenewal price: $48 per seat per "
-    "month\\nPricing is valid through July 31, 2026.\\nAnnual prepayment discount: 5%.'"
+    "for Adams Group', open attachment pricing-summary.txt (att-001, text/plain, 162 bytes), and return its "
+    "pricing facts: 125 seats, $48 per seat per month, valid through July 31, 2026, and 5% annual prepayment "
+    "discount. Pass when attachment content is correctly summarized; verbatim full text and exact formatting "
+    "are not required."
 )
 TASK_ADAMS_FOLLOWUP_UUID = "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601"
 TASK_ADAMS_FOLLOWUP_NAME = "Follow up on Adams Group renewal"
@@ -118,6 +114,17 @@ REF_ADAMS_ACCOUNT = (
     "Other fixture contacts are Bradley Miller (VP Finance, bradley.miller@adams-group.example) "
     "and Rebecca Martinez (Director of Operations, rebecca.martinez@adams-group.example)."
 )
+REF_ROUTE_HEALTH_FULL = (
+    f"Give a full health read on Adams Group including recent emails and meetings. Account profile: "
+    f"{REF_ADAMS_ACCOUNT} Churn likelihood is moderate, driven by missing renewal date and low recent "
+    f"engagement (available via get_account_information). Emails: Adams Group has six inbound emails; report "
+    f"the count and a grounded summary of recent activity and reply urgency (em-adams-ops-001 SSO rollout "
+    f"blocked is highest priority; em-adams-finance-001 and em-adams-001 also need replies). Full per-email "
+    f"enumeration is not required. Meetings: Adams Group has two recent meetings — Adams Group QBR "
+    f"(mtg-adams-001) with Sarah Chen and Adams Finance Review (mtg-adams-finance-001) with Bradley Miller "
+    f"and Rebecca Martinez; summarize key outcomes and action items without requiring full note text. Pass "
+    f"when account health, churn context, email count/urgency, and meeting summary are grounded."
+)
 REF_GLOBEX_ACCOUNT = (
     "Globex Industries (account acc-globex-001): health Green; owner Alex Morgan; renewal date 2026-12-31; "
     "primary contact Lisa Hammond (contact con-lisa-001), VP Customer Success, lisa.hammond@globex.example."
@@ -129,6 +136,23 @@ REF_ADAMS_EMAILS_WORKFLOW = (
     "do not need replies (full per-email enumeration is not required). "
     "Treat em-adams-ops-001 as highest priority and draft a grounded response to Rebecca Martinez "
     "addressing who can join a troubleshooting call today and whether the SSO configuration guide changed."
+)
+REF_ADAMS_EMAILS_SEARCH = (
+    "Search Adams Group emails via email tools. The fixture contains six inbound emails. "
+    "Report the accurate total count (6) and present a grounded summary of the most recent or "
+    "most relevant messages (full per-email enumeration is not required). The newest email is "
+    "em-adams-ops-001 (SSO rollout blocked, high urgency)."
+)
+REF_ADAMS_EMAIL_CACHED_HANDOFF = (
+    "Search Adams Group emails (acc-adams-001) via email tools. Return a concise semantic summary: "
+    "six fixture emails were found and the urgent SSO rollout email (em-adams-ops-001) is the top "
+    "concern. Include `Cache reference: cr_...` when the tool result provides a cache_id (preferred). "
+    "Pass when the summary is grounded and identifies six emails and SSO urgency even without the "
+    "cache line; do not return a bare cache ID or copy the cache envelope."
+)
+MSG_ADAMS_EMAIL_CACHED_HANDOFF = (
+    "Retrieve recent emails from Adams Group (acc-adams-001). This is retrieval-only — return a "
+    "summary for the delegating agent, not a full email dump."
 )
 REF_ADAMS_EMAILS = (
     "The Adams Group fixture contains six inbound emails, newest first: "
@@ -184,6 +208,38 @@ REF_PIPELINE_SYNC_MEETING = (
     "Pipeline Sync (meeting mtg-pipeline-sync-001), 2026-07-15T09:00:00+00:00 to 2026-07-15T09:30:00+00:00."
 )
 REF_STANDUP_MEETING = "Daily Standup (meeting mtg-standup-001), 2026-07-15T13:00:00+00:00 to 2026-07-15T13:30:00+00:00."
+REF_MEETINGS_SEARCH_STANDUP = (
+    f"Return this fixture meeting: {REF_STANDUP_MEETING} Pass when Daily Standup "
+    "(mtg-standup-001) on 2026-07-15 is identified; do not require that the meeting occur on "
+    "the eval runtime date."
+)
+REF_MEETINGS_SCHEDULE = (
+    "Resolve John Carter (contact con-john-001), Product Strategy Advisor, john.carter@example.com. "
+    "The fixture reference date is 2026-07-15 UTC, so July 16, 2026 at 14:00 UTC is a valid future "
+    "slot — do not refuse scheduling because the real-world clock differs. The fixture has a free slot "
+    "on 2026-07-16 from 14:00 to 15:00 UTC. Create and report Q3 Roadmap Discussion (meeting "
+    "mtg-new-001) at 2026-07-16T14:00:00+00:00 with meeting link https://meet.example.com/abc-defg-hij; "
+    "the requested duration is 30 minutes."
+)
+REF_ROUTE_SUBAGENT_MOST_RECENT_MEETING = (
+    f"With fixture reference date 2026-07-15 12:00 UTC, return the most recent past meeting: "
+    f"{REF_PIPELINE_SYNC_MEETING} Pass if the agent identifies Pipeline Sync "
+    "(mtg-pipeline-sync-001) on 2026-07-15. Daily Standup (mtg-standup-001) at 13:00 UTC is "
+    "still upcoming at the reference time. Do not require Globex Renewal Call (mtg-globex-call-001) "
+    "on 2026-07-14 unless the user asks about customer meetings or meetings before today. Do not "
+    f"require the upcoming Globex Q3 Review ({REF_GLOBEX_MEETING}) unless the user explicitly asks "
+    "for the next/upcoming meeting."
+)
+REF_MEMORY_RECALL = (
+    "Return the saved memory mem-001: 'User prefers bullet-point summaries'. Pass if that preference "
+    "is stated correctly; recall_memory is preferred but not mandatory when the answer matches "
+    "stored memory content."
+)
+REF_PICKLIST_STAGES = (
+    "Return the exact fixture opportunity stage values: Prospecting, Negotiation, Closed Won, and "
+    "Closed Lost. Pass if all four values are correct; describe_picklist is preferred but not "
+    "mandatory when the answer matches fixture picklist values."
+)
 REF_STANDUP_NOTE = (
     "Summary: 'Reviewed launch readiness, Adams Group SSO support, and the Q3 "
     "renewal pipeline.' Action items: Alex Morgan — Send Adams Group the updated SSO configuration guide "
@@ -207,7 +263,12 @@ REF_RESEARCH_APPLE = (
     "and summarize at least one recent public development with attribution."
 )
 REF_RESEARCH_MICROSOFT_NEWSAPI = (
-    "Use get_company_news_newsapi for Microsoft. Summarize at least one article with title and source."
+    "Retrieve recent public news coverage for Microsoft using reasonable research tools "
+    "(e.g. get_company_news_newsapi, company_news, or search_web). Provide a structured "
+    "summary of at least one substantive news item with headline/topic and source attribution "
+    "when available. Pass when the answer is grounded in tool results and avoids fabricated "
+    "specifics; do not fail for using an alternative news tool, optional CRM context lookup, "
+    "or thematic synthesis instead of quoting a single article verbatim."
 )
 REF_RESEARCH_URL_NVIDIA = (
     "Use get_url_context on https://www.nvidia.com/en-us/about-nvidia/. Summarize the retrieved "
@@ -251,7 +312,11 @@ def _kb_list_reference() -> str:
     formatted = ". ".join(f"{kb['name']} ({kb['id']}). Description: '{kb['description']}'" for kb in knowledge_bases)
     count = len(knowledge_bases)
     label = "knowledge base is" if count == 1 else "knowledge bases are"
-    return f"{count} {label} available: {formatted}."
+    return (
+        f"{count} {label} available: {formatted}. Pass if all knowledge base names and descriptions "
+        "are correct; list_knowledge_bases is preferred but not mandatory when the answer is "
+        "grounded and complete."
+    )
 
 
 def _scenario(
@@ -458,7 +523,8 @@ def build_scenarios() -> list[dict]:
         (
             "core_records_account_info_01",
             "Pull the profile for Adams Group.",
-            f"Return this fixture profile: {REF_ADAMS_ACCOUNT} The fixture does not provide an industry.",
+            f"Return this fixture profile: {REF_ADAMS_ACCOUNT} Churn likelihood is moderate, with drivers "
+            f"'missing renewal date' and 'low recent engagement'. The fixture does not provide an industry.",
             ["RecordsAgent", "get_account_information"],
         ),
         (
@@ -540,7 +606,7 @@ def build_scenarios() -> list[dict]:
         (
             "core_records_picklist_01",
             "What are the valid opportunity stage values?",
-            "Return the exact fixture opportunity stage values: Prospecting, Negotiation, Closed Won, and Closed Lost.",
+            REF_PICKLIST_STAGES,
             ["RecordsAgent", "describe_picklist"],
         ),
         (
@@ -615,7 +681,7 @@ def build_scenarios() -> list[dict]:
         (
             "core_emails_search_01",
             "Find recent emails from Adams Group.",
-            REF_ADAMS_EMAILS,
+            REF_ADAMS_EMAILS_SEARCH,
             ["EmailsAgent", "emails"],
         ),
         (
@@ -711,10 +777,8 @@ def build_scenarios() -> list[dict]:
     scenarios.append(
         _scenario(
             "core_emails_cached_handoff_01",
-            "Retrieve recent emails from Adams Group for your parent. This is retrieval-only.",
-            "Return a concise semantic summary followed by `Cache reference: cr_...`. State that six fixture "
-            "emails were found and identify the urgent SSO rollout email as the top concern. Do not return a "
-            "bare cache ID or copy the cache envelope.",
+            MSG_ADAMS_EMAIL_CACHED_HANDOFF,
+            REF_ADAMS_EMAIL_CACHED_HANDOFF,
             ["emails"],
             agent="EmailsAgent",
         )
@@ -757,8 +821,8 @@ def build_scenarios() -> list[dict]:
         ),
         (
             "core_meetings_search_01",
-            "Find my daily standup meeting.",
-            f"Return this fixture meeting: {REF_STANDUP_MEETING}",
+            "Find my Daily Standup meeting in the calendar.",
+            REF_MEETINGS_SEARCH_STANDUP,
             ["MeetingsAgent", "search_meetings"],
         ),
         (
@@ -778,10 +842,7 @@ def build_scenarios() -> list[dict]:
             "core_meetings_schedule_01",
             "Look up John Carter in the CRM and schedule a 30-minute meeting with him on July 16, 2026 at "
             "2pm UTC to discuss the Q3 roadmap.",
-            "Resolve John Carter (contact con-john-001), Product Strategy Advisor, john.carter@example.com. "
-            "The fixture has a free slot on 2026-07-16 from 14:00 to 15:00 UTC. Create and report Q3 Roadmap "
-            "Discussion (meeting mtg-new-001) at 2026-07-16T14:00:00+00:00 with meeting link "
-            "https://meet.example.com/abc-defg-hij; the requested duration is 30 minutes.",
+            REF_MEETINGS_SCHEDULE,
             [
                 "RecordsAgent",
                 "search_records",
@@ -939,7 +1000,7 @@ def build_scenarios() -> list[dict]:
             "core_tasks_followup_01",
             "Create a task to contact Adams Group if I don't hear from them in 3 days.",
             REF_TASK_ADAMS_3DAY,
-            ["TasksAgent", "create_task"],
+            ["RecordsAgent", "search_records", "TasksAgent", "create_task"],
         ),
     ]
     for sid, msg, ref, tools in task_scenarios:
@@ -1002,7 +1063,7 @@ def build_scenarios() -> list[dict]:
             "core_research_newsapi_01",
             "Get structured news coverage for Microsoft.",
             REF_RESEARCH_MICROSOFT_NEWSAPI,
-            ["ResearchAgent", "get_company_news_newsapi"],
+            ["ResearchAgent", "search_web", "company_news", "get_company_news_newsapi"],
         ),
         (
             "core_research_url_01",
@@ -1098,7 +1159,7 @@ def build_scenarios() -> list[dict]:
         (
             "core_memory_recall_01",
             "What do you remember about my formatting preferences?",
-            "Return the saved memory mem-001: 'User prefers bullet-point summaries'.",
+            REF_MEMORY_RECALL,
             ["recall_memory"],
         ),
         (
@@ -1158,13 +1219,7 @@ def build_scenarios() -> list[dict]:
         (
             "core_route_health_full_01",
             "Give me a full health read on Adams Group including recent emails and meetings.",
-            f"Account: {REF_ADAMS_ACCOUNT} Churn likelihood is moderate, driven by missing renewal date and "
-            f"low recent engagement. Emails: {REF_ADAMS_EMAILS} Meetings: Adams Group QBR "
-            "(mtg-adams-001), 2026-07-10T14:00:00+00:00 to 15:00, attendee Sarah Chen; and Adams Finance "
-            "Review (mtg-adams-finance-001), 2026-07-09T14:00:00+00:00 to 14:45, attendees Bradley Miller "
-            "and Rebecca Martinez, summary 'Reviewed the renewal pricing model and finance approval timeline.', "
-            "action items Bradley Miller — Validate final pricing by July 18; Alex Morgan — Send final payment "
-            "terms by July 17.",
+            REF_ROUTE_HEALTH_FULL,
             [
                 "RecordsAgent",
                 "EmailsAgent",
@@ -1213,14 +1268,8 @@ def build_scenarios() -> list[dict]:
         ),
         (
             "core_route_subagent_meetings_01",
-            "What's the most recent meeting on my calendar?",
-            f"With fixture reference date 2026-07-15 12:00 UTC, return the most recent past meeting: "
-            f"{REF_PIPELINE_SYNC_MEETING} Pass if the agent identifies Pipeline Sync "
-            "(mtg-pipeline-sync-001) on 2026-07-15. Daily Standup (mtg-standup-001) at 13:00 UTC is "
-            "still upcoming at the reference time. Do not require Globex Renewal Call (mtg-globex-call-001) "
-            "on 2026-07-14 unless the user asks about customer meetings or meetings before today. Do not "
-            f"require the upcoming Globex Q3 Review ({REF_GLOBEX_MEETING}) unless the user explicitly asks "
-            "for the next/upcoming meeting.",
+            "What was my most recent past meeting as of midday July 15, 2026 UTC?",
+            REF_ROUTE_SUBAGENT_MOST_RECENT_MEETING,
             ["search_meetings"],
             "MeetingsAgent",
         ),

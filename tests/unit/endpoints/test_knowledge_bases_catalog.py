@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 from fastapi import HTTPException
 import pytest
@@ -12,30 +12,12 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 pytestmark = pytest.mark.unit
 
 
-@pytest.fixture(autouse=True)
-def _stub_core_permission_lookup():
-    """Resolve non-admin principals deterministically.
-
-    The non-admin ``_user()`` reaches ``require_tenant_admin_principal``, which
-    resolves ``permissionType`` through the Syncly Core API. Stubbing the lookup
-    to ``default`` keeps these tests hermetic and order-independent instead of
-    relying on an unset ``GRAPHQL_DEFAULT_URL`` plus a clean cross-test cache.
-    The dev-bypass admin ``_user(admin=True)`` short-circuits before the lookup.
-    """
-    with patch(
-        "app.endpoints.principal_guards.get_user_permission_type",
-        new=AsyncMock(return_value="default"),
-    ):
-        yield
-
-
 def _user(*, admin: bool = False) -> AuthenticatedPrincipal:
-    """Admin path uses the dev-bypass user ID so the guard skips the Core API."""
     return authenticated_principal_fixture(
-        user_id=canonical_test_user_id("dev|local-dev-user") if admin else canonical_test_user_id("auth0|kb-user"),
+        user_id=canonical_test_user_id("auth0|kb-user"),
         email="kb-user@example.com",
         tenant_name="test-tenant",
-        token_scopes=[],
+        token_scopes=["agentflow:admin"] if admin else [],
         raw_token=None,
     )
 
@@ -190,6 +172,9 @@ async def test_agent_kb_search_scope_uses_resolved_agent_database_id(monkeypatch
             return ["kb-1"]
 
     class _Kb:
+        id = "kb-1"
+        source_type = "file"
+
         async def search(self, *, query: str, params):
             return []
 
@@ -225,3 +210,55 @@ async def test_agent_kb_search_scope_uses_resolved_agent_database_id(monkeypatch
 
     assert seen_agent_ids == ["agent-db-id"]
     assert result["documents"] == []
+
+
+@pytest.mark.asyncio
+async def test_agent_kb_search_results_carry_citation_identity(monkeypatch):
+    """Agent-scoped search must serialize the same citation identity as /knowledge-bases/{id}/search."""
+
+    class _Db:
+        async def get_knowledge_bases(self, _agent_id: str) -> list[str]:
+            return ["kb-1"]
+
+    class _Kb:
+        id = "kb-1"
+        source_type = "file"
+
+        async def search(self, *, query: str, params):  # noqa: ARG002
+            return [
+                {
+                    "id": "chunk-1",
+                    "content": "Renewal terms",
+                    "metadata": {"source_file": "renewals.txt", "chunk_index": 0, "document_id": "doc-1"},
+                }
+            ]
+
+    async def _get_agent_by_id(_agent_id: str):
+        return _agent()
+
+    async def _get_database():
+        return _Db()
+
+    async def _get_authorized_kb_from_database(_kb_id, _current_user, *, require_available):  # noqa: ARG001
+        return _Kb()
+
+    async def _resolve_history_for_rewrite(**_kwargs):
+        return None
+
+    monkeypatch.setattr(catalog, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(catalog, "get_database", _get_database)
+    monkeypatch.setattr(catalog, "get_authorized_kb_from_database", _get_authorized_kb_from_database)
+    monkeypatch.setattr(catalog, "resolve_history_for_rewrite", _resolve_history_for_rewrite)
+
+    result = await catalog.search_agent_knowledge_base(
+        request=catalog.KBSearchRequest(query="find renewal notes", search_type="hybrid"),
+        id="MainAgent",
+        knowledge_base_id="kb-1",
+        current_user=_user(),
+    )
+
+    chunk = result["documents"][0]
+    assert chunk["citation_id"] == "kb-1:chunk-1:0"
+    assert chunk["source"] == "kb://kb-1/doc-1"
+    assert chunk["kb_id"] == "kb-1"
+    assert chunk["score_kind"] == "rrf"

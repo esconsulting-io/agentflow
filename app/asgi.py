@@ -12,7 +12,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.endpoints import (
-    activity_router,
     admin_router,
     admin_scopes_router,
     agent_conversations_router,
@@ -27,8 +26,6 @@ from app.endpoints import (
     capabilities_router,
     context_blocks_router,
     document_viewer_router,
-    email_ai_drafting_router,
-    emails_router,
     execution_router,
     files_router,
     goal_continuations_internal_router,
@@ -47,14 +44,13 @@ from app.endpoints import (
     model_catalog_router,
     prompt_blocks_router,
     prompts_router,
-    recommendations_router,
     runtime_auth_router,
+    scheduled_jobs_internal_router,
     settings_router,
     skills_router,
     slack_admin_router,
     slack_events_router,
     subagents_router,
-    tasks_router,
     tenant_provisioning_router,
     tenant_settings_router,
     toolkits_router,
@@ -79,7 +75,12 @@ from app.schemas.system import HealthResponse, ReadinessResponse, RootResponse
 from config.settings import local_development_features_enabled
 from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.database.errors import DatabaseBusyError
-from framework.llm.litellm_service import LLMRateLimitExceeded, TenantBudgetExceeded, UserBudgetExceeded
+from framework.llm.litellm_service import (
+    BudgetEnforcementUnavailable,
+    LLMRateLimitExceeded,
+    TenantBudgetExceeded,
+    UserBudgetExceeded,
+)
 from framework.logging.enhanced_logger import get_logger, request_id_var
 from framework.mcp.token_refresh import McpReauthRequiredError
 from framework.services.agent_chat_error_classifier import (
@@ -87,6 +88,7 @@ from framework.services.agent_chat_error_classifier import (
     PROMPT_CONFIG_UNAVAILABLE_MESSAGE,
 )
 from framework.services.prompt_config_service import PromptConfigReadTimeout
+from framework.services.s3_service import TenantStorageNotProvisioned
 from framework.services.tenant_llm_service import TenantModelPolicyError
 from framework.utils.request_dedup import (
     REQUEST_LOCK_UNAVAILABLE_MESSAGE,
@@ -428,6 +430,52 @@ async def request_lock_unavailable_handler(request: Request, exc: RequestLockUna
     )
 
 
+@app.exception_handler(TenantStorageNotProvisioned)
+async def tenant_storage_not_provisioned_handler(request: Request, exc: TenantStorageNotProvisioned):
+    """Map a missing tenant S3 bucket to an actionable 503.
+
+    Bucket creation is owned by tenant provisioning, never by request paths,
+    so a missing bucket is an operator problem — not a client error and not a
+    generic 500.
+    """
+    logger.error(
+        f"Tenant storage not provisioned at {request.url.path}: {exc}",
+        event="tenant_storage.not_provisioned",
+        data={"tenant": exc.tenant, "bucket_name": exc.bucket_name, "path": request.url.path},
+    )
+    return _structured_error_response(
+        request,
+        status_code=503,
+        code="tenant_storage_not_provisioned",
+        category="tenant_storage",
+        message=str(exc),
+        retryable=False,
+    )
+
+
+@app.exception_handler(BudgetEnforcementUnavailable)
+async def budget_enforcement_unavailable_handler(request: Request, exc: BudgetEnforcementUnavailable):
+    """Map a missing budget-enforcement Redis to an actionable 503.
+
+    Budget enforcement is fail-closed: without Redis no LLM or embedding
+    request may dispatch. Surfacing the misconfiguration as a generic 500
+    hid the root cause from operators during live testing.
+    """
+    logger.error(
+        f"Budget enforcement unavailable at {request.url.path}: {exc}",
+        event="budget_enforcement.unavailable",
+        data={"path": request.url.path},
+    )
+    return _structured_error_response(
+        request,
+        status_code=503,
+        code="budget_enforcement_unavailable",
+        category="budget_enforcement",
+        message=str(exc),
+        retryable=False,
+    )
+
+
 @app.exception_handler(TenantBudgetExceeded)
 async def tenant_budget_exceeded_handler(request: Request, exc: TenantBudgetExceeded):
     """Map per-tenant LLM budget exhaustion to HTTP 429 with the structured
@@ -606,7 +654,6 @@ async def global_exception_handler(request: Request, exc: Exception):
 # routers below keep fixed paths — internal/* is M2M; Vapi webhooks
 # are pinned upstream; / /health /ready stay at root for ALB probes.
 _V1_ROUTERS = (
-    activity_router,
     admin_router,
     admin_scopes_router,
     agent_conversations_router,
@@ -624,8 +671,6 @@ _V1_ROUTERS = (
     context_blocks_router,
     conversations_router,
     document_viewer_router,
-    email_ai_drafting_router,
-    emails_router,
     execution_router,
     files_router,
     integrations_router,
@@ -643,14 +688,12 @@ _V1_ROUTERS = (
     prompt_blocks_router,
     prompts_router,
     questions_router,
-    recommendations_router,
     runtime_auth_router,
     settings_router,
     skills_router,
     slack_admin_router,
     slack_events_router,
     subagents_router,
-    tasks_router,
     tenant_provisioning_router,
     tenant_settings_router,
     toolkits_router,
@@ -663,6 +706,7 @@ _INTERNAL_ROUTERS = (
     goal_continuations_internal_router,
     internal_execution_router,
     llm_internal_router,
+    scheduled_jobs_internal_router,
     vapi_webhook_router,
 )
 

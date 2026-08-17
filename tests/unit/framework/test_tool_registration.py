@@ -9,7 +9,6 @@ import ast
 import asyncio
 import copy
 from pathlib import Path
-from types import SimpleNamespace
 
 from pydantic import BaseModel
 import pytest
@@ -798,6 +797,45 @@ class TestGlobalToolRegistry:
         assert manager.get_tool_by_id(first.id) is first
         assert manager.get_tool_by_id(second.id) is None
 
+    def test_tool_manager_replace_restores_previous_tool_after_registration_failure(self):
+        manager = ToolManager(agent_name="TestAgent")
+        existing = Tool(name="existing", description="existing", func=lambda: "existing")
+        conflicting_id = Tool(name="other", description="other", func=lambda: "other")
+        replacement = Tool(name="existing", description="replacement", func=lambda: "replacement")
+        replacement._id = conflicting_id.id
+
+        manager.register_tool(existing)
+        manager.register_tool(conflicting_id)
+        manager.set_approval_override("existing", None)
+        manager.set_execution_timeout_override("existing", 12)
+
+        with pytest.raises(ValueError, match="Duplicate tool ID"):
+            manager.replace_tool(replacement)
+
+        assert manager.get_tool("existing") is existing
+        assert manager.get_tool("other") is conflicting_id
+        assert manager.has_approval_override("existing")
+        assert manager.get_approval_override("existing") is None
+        assert manager.has_execution_timeout_override("existing")
+        assert manager.get_execution_timeout_override("existing") == 12
+
+    def test_tool_manager_replace_preserves_approval_override(self):
+        manager = ToolManager(agent_name="TestAgent")
+        existing = Tool(name="existing", description="existing", func=lambda: "existing")
+        replacement = Tool(name="existing", description="replacement", func=lambda: "replacement")
+
+        manager.register_tool(existing)
+        manager.set_approval_override("existing", None)
+        manager.set_execution_timeout_override("existing", 12)
+
+        manager.replace_tool(replacement)
+
+        assert manager.get_tool("existing") is replacement
+        assert manager.has_approval_override("existing")
+        assert manager.get_approval_override("existing") is None
+        assert manager.has_execution_timeout_override("existing")
+        assert manager.get_execution_timeout_override("existing") == 12
+
     def test_tool_manager_rejects_non_numeric_execution_timeout_override(self):
         manager = ToolManager(agent_name="TestAgent")
 
@@ -848,45 +886,6 @@ class TestGlobalToolRegistry:
             EventType.APPROVAL_TIMEOUT,
         ]
         assert events[-1].metadata.additional_data["terminal_outcome"] == TERMINAL_OUTCOME_APPROVAL_TIMEOUT
-
-    @pytest.mark.asyncio
-    async def test_tool_manager_list_agents_returns_empty_when_registry_unavailable(self):
-        from framework.agents.registry_errors import AgentRegistryUnavailable
-
-        class _UnavailableRegistry:
-            async def list_active_agents(self):
-                raise AgentRegistryUnavailable("registry offline", operation="list_active_agents")
-
-        manager = ToolManager(agent_name="MainAgent")
-
-        assert await manager.list_agents(agent_registry=_UnavailableRegistry()) == []
-
-    @pytest.mark.asyncio
-    async def test_tool_manager_list_agents_filters_regular_exceptions_from_gather(self):
-        class _FailingRegistry:
-            async def list_active_agents(self):
-                return [SimpleNamespace(id="sub-agent-id")]
-
-            async def get_agent_by_id(self, agent_id: str, use_cache: bool = True):  # noqa: ARG002
-                raise RuntimeError("load failed")
-
-        manager = ToolManager(agent_name="MainAgent")
-
-        assert await manager.list_agents(agent_registry=_FailingRegistry()) == []
-
-    @pytest.mark.asyncio
-    async def test_tool_manager_list_agents_preserves_cancellation_from_gather(self):
-        class _CancellingRegistry:
-            async def list_active_agents(self):
-                return [SimpleNamespace(id="sub-agent-id")]
-
-            async def get_agent_by_id(self, agent_id: str, use_cache: bool = True):  # noqa: ARG002
-                raise asyncio.CancelledError()
-
-        manager = ToolManager(agent_name="MainAgent")
-
-        with pytest.raises(asyncio.CancelledError):
-            await manager.list_agents(agent_registry=_CancellingRegistry())
 
     def test_get_openai_tools_returns_stable_cached_identity_without_deepcopy(self):
         """Repeated calls return the same cached object (no per-turn deepcopy).
@@ -1547,6 +1546,20 @@ class TestAgentToolRegistration:
 
 class TestToolIntegration:
     """Test tool integration and advanced scenarios."""
+
+    def test_tool_registers_through_agent_contract(self, full_test_environment):  # noqa: ARG002
+        """The SDK helper uses the same registration contract as runtime agents."""
+
+        @tool(name="integration_registration_tool")
+        async def integration_registration_function():
+            return "registered"
+
+        agent = Agent(name="IntegrationRegistrationAgent")
+        tool_instance = create_unique_tool_copy(integration_registration_function)
+
+        tool_instance.register_with_agent(agent)
+
+        assert agent.tool_manager.has_tool_id(tool_instance.id)
 
     def test_tool_with_agent_integration(self, full_test_environment):  # noqa: ARG002
         """Test complete tool integration with agent."""

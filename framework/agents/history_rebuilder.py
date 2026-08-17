@@ -33,7 +33,7 @@ from framework.prompts.context_aggregation import (
     TURN_INPUT_ENRICHMENT_KEY,
     extract_turn_input_content,
 )
-from framework.prompts.system_context import wrap_system_context
+from framework.prompts.system_context import escape_context_body, wrap_turn_context
 from framework.prompts.utils import xml_attr
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import (
@@ -225,7 +225,7 @@ def wrap_user_content_with_sent_at_anchor(content: Any, started_at: Any) -> Any:
     else:
         moment_utc = moment_utc.astimezone(timezone.utc)
     sent_at = moment_utc.isoformat()
-    reminder = wrap_system_context(f'<sent_at utc="{xml_attr(sent_at)}"/>')
+    reminder = wrap_turn_context(f'<sent_at utc="{xml_attr(sent_at)}"/>')
     if isinstance(content, list):
         # Multipart content (vision messages) — prepend a text part so the
         # reminder renders inline with image parts.
@@ -278,33 +278,23 @@ def _summarize_replayed_enrichment_omission(
     enrichment_data: dict[str, Any],
     *,
     user_turns_after: int,
-    used_raw_content_fallback: bool = False,
 ) -> str:
-    fallback_attr = ' fallback="raw_content"' if used_raw_content_fallback else ""
-    lines = [
-        (
-            f'<replay_enrichment_omitted reason="stale_history" '
-            f'user_turns_after="{user_turns_after}" '
-            f'ttl_user_turns="{_history_replay_enrichment_ttl_user_turns()}"'
-            f"{fallback_attr}>"
-        ),
-        (
-            "Historical retrieval/reminder payloads for this user turn were omitted from replay. "
-            "Use the named tools to re-fetch current context if needed."
-        ),
-    ]
+    lines: list[str] = []
+    names_refetch_tool = False
 
     archival = enrichment_data.get("archival_recall")
     if isinstance(archival, dict) and archival.get("count"):
         lines.append(f"- archival_memory: {archival['count']} match(es) omitted; use recall_memory.")
+        names_refetch_tool = True
 
     conversation = enrichment_data.get("conversation_recall")
     if isinstance(conversation, dict) and conversation.get("count"):
         lines.append(f"- past_conversations: {conversation['count']} match(es) omitted; use search_past_conversations.")
+        names_refetch_tool = True
 
     kb_results = enrichment_data.get("kb_results")
     if isinstance(kb_results, dict):
-        kb_ids = [str(kb_id) for kb_id in kb_results.get("kb_ids", []) if kb_id]
+        kb_ids = [escape_context_body(str(kb_id)) for kb_id in kb_results.get("kb_ids", []) if kb_id]
         total = kb_results.get("total")
         included = kb_results.get("included")
         details = []
@@ -316,6 +306,7 @@ def _summarize_replayed_enrichment_omission(
             details.append(f"total={total}")
         suffix = f" ({'; '.join(details)})" if details else ""
         lines.append(f"- retrieved_knowledge: KB payload omitted{suffix}; use retrieval.")
+        names_refetch_tool = True
 
     attachments = enrichment_data.get("attachments")
     if isinstance(attachments, list) and attachments:
@@ -334,11 +325,12 @@ def _summarize_replayed_enrichment_omission(
             if file_type:
                 parts.append(f"file_type={file_type}")
             if parts:
-                rendered_attachments.append("; ".join(str(part) for part in parts))
+                rendered_attachments.append("; ".join(escape_context_body(str(part)) for part in parts))
         if rendered_attachments:
             lines.append(f"- attached_document: excerpts omitted ({' | '.join(rendered_attachments)}); use read_file.")
         else:
             lines.append("- attached_document: excerpts omitted; use read_file.")
+        names_refetch_tool = True
 
     entities = enrichment_data.get("entities")
     if isinstance(entities, list) and entities:
@@ -360,16 +352,30 @@ def _summarize_replayed_enrichment_omission(
             if name:
                 parts.append(f"name={name}")
             if parts:
-                rendered_entities.append("; ".join(str(part) for part in parts))
+                rendered_entities.append("; ".join(escape_context_body(str(part)) for part in parts))
         if rendered_entities:
             lines.append(
                 f"- resolved_mention: payload omitted; identities preserved ({' | '.join(rendered_entities)})."
             )
 
-    lines.append("- runtime_context: prompt reminders and turn context omitted when present on the original turn.")
-
-    lines.append("</replay_enrichment_omitted>")
-    return wrap_system_context("\n".join(lines))
+    # The mention bullet names no tool, so the header directive must point at
+    # get_mention_context when it is the only bullet rendered.
+    directive = (
+        "Use the named tools to re-fetch current context if needed."
+        if names_refetch_tool or not lines
+        else "Re-resolve mentions via get_mention_context if needed."
+    )
+    lines = [
+        (
+            f'<replay_enrichment_omitted reason="stale_history" '
+            f'user_turns_after="{user_turns_after}" '
+            f'ttl_user_turns="{_history_replay_enrichment_ttl_user_turns()}">'
+        ),
+        f"Historical retrieval/reminder payloads for this user turn were omitted from replay. {directive}",
+        *lines,
+        "</replay_enrichment_omitted>",
+    ]
+    return wrap_turn_context("\n".join(lines))
 
 
 def _decay_replayed_user_enrichment(
@@ -377,12 +383,10 @@ def _decay_replayed_user_enrichment(
     enrichment_data: dict[str, Any],
     *,
     user_turns_after: int,
-    used_raw_content_fallback: bool = False,
 ) -> Any:
     stub = _summarize_replayed_enrichment_omission(
         enrichment_data,
         user_turns_after=user_turns_after,
-        used_raw_content_fallback=used_raw_content_fallback,
     )
     if isinstance(raw_content, list):
         # Multipart content is the raw user message. Keep it intact and append
@@ -456,7 +460,7 @@ async def rebuild(
     all_parts = await ConversationService.get_conversation_parts(
         conversation_id,
         limit=None,
-        min_seq=cached_max_seq if cached_history is not None else min_seq,
+        min_seq=cached_max_seq if cached_history else min_seq,
     )
     if cached_history is not None and _delta_window_splits_compare_group(all_parts):
         # One compare group has to be resolved by a single pass over every
@@ -1194,7 +1198,6 @@ class _HistoryRebuilder:
         user_turns_after = (
             self._user_turns_after_by_part_identity.get(_part_age_key(part), 0) if is_real_user_part else 0
         )
-        used_raw_content_fallback = False
         try:
             replay_content = extract_turn_input_content(enrichment_data.get(TURN_INPUT_ENRICHMENT_KEY))
         except (ValueError, TypeError, KeyError):
@@ -1202,7 +1205,6 @@ class _HistoryRebuilder:
                 "Invalid persisted user turn input; falling back to raw content",
                 data={"conversation_id": self._conversation_id, "part_id": getattr(part, "part_id", "?")},
             )
-            used_raw_content_fallback = has_persisted_turn_input
             replay_content = None
         if (
             has_persisted_turn_input
@@ -1215,7 +1217,6 @@ class _HistoryRebuilder:
                 part.content,
                 enrichment_data,
                 user_turns_after=user_turns_after,
-                used_raw_content_fallback=used_raw_content_fallback,
             )
         else:
             user_content = replay_content if replay_content is not None else (part.content or "")
@@ -1297,7 +1298,7 @@ class _HistoryRebuilder:
             return _completed_without_output_content(source.tool_name, tp.call_id)
         if source.output_data is not None:
             return _tool_result_to_json_string_with_retrieval_source(
-                source.output_data,
+                _llm_visible_execution_output(source.output_data),
                 source_part=source,
                 tool_name=source.tool_name,
                 tool_call_id=tp.call_id,
@@ -1421,6 +1422,18 @@ def _completed_without_output_content(tool_name: str | None, tool_call_id: str |
 
 def _is_completed_without_output_marker(output_data: Any, tool_name: str | None) -> bool:
     return isinstance(output_data, dict) and output_data == completed_without_output_tool_result(tool_name)
+
+
+def _llm_visible_execution_output(output_data: Any) -> Any:
+    """Decode the executor's exact scalar persistence envelope for replay."""
+    if (
+        isinstance(output_data, dict)
+        and set(output_data) == {"result", "type"}
+        and output_data.get("type") in {"string", "other"}
+        and isinstance(output_data.get("result"), str)
+    ):
+        return output_data["result"]
+    return output_data
 
 
 def _dedupe_tool_request_parts(tool_parts: list[Any]) -> list[Any]:
@@ -1585,7 +1598,7 @@ def format_tool_response_content(part: Any) -> str:
         return _completed_without_output_content(part.tool_name, part.call_id)
     if part.output_data is not None:
         return _tool_result_to_json_string_with_retrieval_source(
-            part.output_data,
+            _llm_visible_execution_output(part.output_data),
             source_part=part,
             tool_name=part.tool_name,
             tool_call_id=part.call_id,

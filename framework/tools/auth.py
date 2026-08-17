@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Literal, TypeAlias, cast
 
 from framework.context.tool_context import get_bearer_token, get_tenant_id, get_user_id
-from framework.services.graphql_client import get_internal_api_token
+from framework.services.internal_service_credentials import get_internal_api_token
 
 ToolAuth: TypeAlias = Literal["user", "service", "internal"]
 TOOL_AUTH_VALUES: frozenset[str] = frozenset(("user", "service", "internal"))

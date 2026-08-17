@@ -1,3 +1,4 @@
+from pathlib import Path
 import warnings
 
 # Snowflake-connector-python vendors an older `requests` that complains when newer
@@ -11,6 +12,8 @@ warnings.filterwarnings(
 )
 
 from app.asgi import app  # noqa: F401, E402 — uvicorn resolves "main:app" from this module
+
+_UVICORN_LOG_CONFIG_PATH = str(Path(__file__).resolve().parent / "config" / "uvicorn_logging.json")
 
 if __name__ == "__main__":
     import contextlib
@@ -51,6 +54,6 @@ if __name__ == "__main__":
             f"Starting Uvicorn server on port {port}...",
             event=LogEventType.SYSTEM_INFO,
         )
-        uvicorn.run("main:app", host="0.0.0.0", port=port, reload=False)
+        uvicorn.run("main:app", host="0.0.0.0", port=port, reload=False, log_config=_UVICORN_LOG_CONFIG_PATH)
     except Exception as e:
         logger.exception(f"Error starting server: {e}", event=LogEventType.SYSTEM_ERROR)

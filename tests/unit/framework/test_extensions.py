@@ -1,0 +1,872 @@
+from __future__ import annotations
+
+from pathlib import Path
+import sys
+from types import ModuleType
+
+from pydantic import BaseModel
+import pytest
+
+from framework import base_client as base_client_module, content_paths
+from framework.agents.agent_factory import AgentFactory
+from framework.base_client import BaseClientSingleton, get_client, register_client
+from framework.extensions import (
+    AgentFlowExtension,
+    ExtensionApiRouterMount,
+    ExtensionLoadError,
+    ExtensionRegistry,
+    InvalidExtensionError,
+    RequestUserProfile,
+    SharedIntegrationActionRequest,
+    SharedIntegrationActionResult,
+    SharedIntegrationGrantRequest,
+    SharedIntegrationGrantResult,
+    SharedIntegrationProviderUnavailableError,
+    WorkflowEventProviderUnavailableError,
+    WorkflowEventWaitCancellation,
+    WorkflowEventWaitHandle,
+    WorkflowEventWaitRequest,
+    load_configured_extensions,
+    load_extensions,
+    register_extension_api_router,
+    register_extension_client,
+    register_extension_platform_model_policy,
+    register_extension_scheduled_job,
+    register_extension_streaming_tags,
+    register_new_agent_tool_recommendations,
+    register_shared_integration_provider,
+    register_workflow_event_provider,
+)
+from framework.extensions.contributions import (
+    ExtensionContributionError,
+    ExtensionReadinessError,
+    extension_contribution_registry,
+    register_agent_artifact_defaults,
+    register_agent_relationship_defaults,
+    register_agent_tool_defaults,
+    register_extension_readiness_check,
+    register_new_agent_skill_defaults,
+)
+from framework.extensions.request_profiles import request_user_profile_provider_registry
+from framework.extensions.workflow_events import workflow_event_provider_registry
+from framework.integrations.shared_provider import shared_integration_provider_registry
+from framework.llm.model_registry import (
+    ModelSpec,
+    SupportedModelId,
+    get_agentflow_model_catalog_ids,
+    get_default_enabled_model_ids,
+    get_model_spec,
+    get_supported_model_ids,
+    is_supported_model,
+)
+from framework.plugins import AuthPrincipal, PluginProviderSelection, PluginRegistry, plugin_registry
+from framework.registry import tool_registry
+
+pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+def _remove_modules(module_prefix: str) -> None:
+    for name in list(sys.modules):
+        if name == module_prefix or name.startswith(f"{module_prefix}."):
+            sys.modules.pop(name, None)
+
+
+@pytest.fixture(autouse=True)
+def restore_extension_contributions():
+    contribution_snapshot = extension_contribution_registry.snapshot()
+    request_user_profile_provider_snapshot = request_user_profile_provider_registry.snapshot()
+    shared_integration_provider_snapshot = shared_integration_provider_registry.snapshot()
+    workflow_event_provider_snapshot = workflow_event_provider_registry.snapshot()
+    provider_snapshot = plugin_registry.snapshot()
+    client_snapshot = dict(base_client_module._client_registry)
+    try:
+        yield
+    finally:
+        extension_contribution_registry.restore(contribution_snapshot)
+        request_user_profile_provider_registry.restore(request_user_profile_provider_snapshot)
+        shared_integration_provider_registry.restore(shared_integration_provider_snapshot)
+        workflow_event_provider_registry.restore(workflow_event_provider_snapshot)
+        plugin_registry.restore(provider_snapshot)
+        base_client_module._client_registry.clear()
+        base_client_module._client_registry.update(client_snapshot)
+
+
+class _SharedIntegrationProvider:
+    async def execute_action(self, request: SharedIntegrationActionRequest) -> SharedIntegrationActionResult:
+        return SharedIntegrationActionResult(
+            ok=True,
+            data={"action": request.action},
+            owner_platform="customer",
+            error=None,
+            reason_code=None,
+        )
+
+    async def resolve_grants(self, request: SharedIntegrationGrantRequest) -> SharedIntegrationGrantResult:
+        return SharedIntegrationGrantResult(grants=())
+
+
+class _WorkflowEventProvider:
+    async def fetch_event_catalog(self, *, tool_name: str) -> dict[str, object]:
+        return {"tool_name": tool_name}
+
+    async def start_external_wait(self, request: WorkflowEventWaitRequest) -> WorkflowEventWaitHandle:
+        return WorkflowEventWaitHandle(workflow_id=request.continuation_id, workflow_run_id=request.idempotency_key)
+
+    async def cancel_external_wait(self, request: WorkflowEventWaitCancellation) -> None:
+        return None
+
+
+class _NamedClientSingleton(BaseClientSingleton[str]):
+    def __init__(self, value: str) -> None:
+        super().__init__(str, name="customer_runtime")
+        self._value = value
+
+    async def _initialize(self) -> None:
+        self._instance = self._value
+        self._is_initialized = True
+
+
+async def _scheduled_job_handler(_tenant_id: str, _config: dict[str, object]) -> dict[str, object]:
+    return {"processed": 0}
+
+
+def test_configured_extension_providers_own_optional_runtime_contracts() -> None:
+    shared_provider = _SharedIntegrationProvider()
+    workflow_provider = _WorkflowEventProvider()
+    shared_integration_provider_registry.restore(None)
+    workflow_event_provider_registry.restore(None)
+    module_name = "customer_provider_extension"
+    module = ModuleType(module_name)
+
+    def register() -> None:
+        register_shared_integration_provider(shared_provider)
+        register_workflow_event_provider(workflow_provider)
+
+    module.extension = AgentFlowExtension(id="customer-provider", version="1.0.0", register=register)
+    sys.modules[module_name] = module
+    try:
+        load_configured_extensions(
+            module_names=[module_name],
+            provider_selection=PluginProviderSelection(),
+            registry=ExtensionRegistry(),
+            provider_registry=PluginRegistry(),
+        )
+
+        assert shared_integration_provider_registry.require() is shared_provider
+        assert workflow_event_provider_registry.require() is workflow_provider
+    finally:
+        _remove_modules(module_name)
+
+
+def test_extension_agent_relationship_defaults_are_additive_and_strict() -> None:
+    register_agent_relationship_defaults("CustomerAgent", {"DefaultSubAgent"})
+    register_agent_relationship_defaults("CustomerAgent", {"ResearchAgent"})
+
+    assert extension_contribution_registry.agent_relationship_defaults() == {
+        "CustomerAgent": frozenset({"DefaultSubAgent", "ResearchAgent"})
+    }
+    extension_contribution_registry.validate_agent_relationship_defaults(
+        registered_agent_names={"CustomerAgent", "DefaultSubAgent", "ResearchAgent"}
+    )
+
+    with pytest.raises(ExtensionContributionError, match="unregistered agents"):
+        extension_contribution_registry.validate_agent_relationship_defaults(registered_agent_names={"CustomerAgent"})
+    with pytest.raises(ExtensionContributionError, match="own child"):
+        register_agent_relationship_defaults("CustomerAgent", {"CustomerAgent"})
+
+
+def test_core_does_not_install_shared_integration_or_workflow_event_providers() -> None:
+    shared_integration_provider_registry.restore(None)
+    workflow_event_provider_registry.restore(None)
+
+    load_configured_extensions(
+        module_names=[],
+        provider_selection=PluginProviderSelection(),
+        registry=ExtensionRegistry(),
+        provider_registry=PluginRegistry(),
+    )
+
+    assert shared_integration_provider_registry.snapshot() is None
+    assert workflow_event_provider_registry.snapshot() is None
+    with pytest.raises(SharedIntegrationProviderUnavailableError, match="no shared integration provider"):
+        shared_integration_provider_registry.require()
+    with pytest.raises(WorkflowEventProviderUnavailableError, match="external event waits are unavailable"):
+        workflow_event_provider_registry.require()
+
+
+def test_extension_registers_strict_scheduled_jobs_in_deterministic_order() -> None:
+    register_extension_scheduled_job(
+        "weekly_digest",
+        schedule="0 8 * * 1",
+        timezone="Asia/Dubai",
+        handler=_scheduled_job_handler,
+    )
+    register_extension_scheduled_job(
+        "account_refresh",
+        schedule="0 6 * * *",
+        timezone="UTC",
+        handler=_scheduled_job_handler,
+    )
+    register_extension_scheduled_job(
+        "weekly_digest",
+        schedule="0 8 * * 1",
+        timezone="Asia/Dubai",
+        handler=_scheduled_job_handler,
+    )
+
+    contributions = extension_contribution_registry.scheduled_jobs()
+
+    assert [contribution.job_type for contribution in contributions] == ["account_refresh", "weekly_digest"]
+    assert contributions[1].schedule == "0 8 * * 1"
+    assert contributions[1].timezone == "Asia/Dubai"
+    assert contributions[1].handler is _scheduled_job_handler
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    (
+        (
+            {"job_type": "AccountRefresh", "schedule": "0 6 * * *", "timezone": "UTC"},
+            "lowercase snake_case",
+        ),
+        (
+            {"job_type": "account_refresh", "schedule": "0  6 * * *", "timezone": "UTC"},
+            "exact valid 5-field cron",
+        ),
+        (
+            {"job_type": "account_refresh", "schedule": "0 6 * * * *", "timezone": "UTC"},
+            "exact valid 5-field cron",
+        ),
+        (
+            {"job_type": "account_refresh", "schedule": "0 6 * * *", "timezone": "Mars/Olympus"},
+            "valid IANA timezone",
+        ),
+        (
+            {"job_type": "account_refresh", "schedule": "0 0 31 2 *", "timezone": "UTC"},
+            "future occurrence",
+        ),
+    ),
+)
+def test_extension_scheduled_jobs_reject_ambiguous_contracts(kwargs, message) -> None:
+    with pytest.raises(ExtensionContributionError, match=message):
+        register_extension_scheduled_job(**kwargs, handler=_scheduled_job_handler)
+
+
+def test_extension_scheduled_jobs_reject_different_duplicate_owners() -> None:
+    async def replacement(_tenant_id: str, _config: dict[str, object]) -> dict[str, object]:
+        return {"processed": 1}
+
+    register_extension_scheduled_job(
+        "account_refresh",
+        schedule="0 6 * * *",
+        timezone="UTC",
+        handler=_scheduled_job_handler,
+    )
+
+    with pytest.raises(ExtensionContributionError, match="already registered"):
+        register_extension_scheduled_job(
+            "account_refresh",
+            schedule="0 6 * * *",
+            timezone="UTC",
+            handler=replacement,
+        )
+
+
+def test_extension_scheduled_jobs_require_async_handlers() -> None:
+    def sync_handler(_tenant_id: str, _config: dict[str, object]) -> dict[str, object]:
+        return {"processed": 0}
+
+    with pytest.raises(ExtensionContributionError, match="async callable"):
+        register_extension_scheduled_job(
+            "account_refresh",
+            schedule="0 6 * * *",
+            timezone="UTC",
+            handler=sync_handler,  # type: ignore[arg-type]
+        )
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    (
+        ({"id": "Syncly", "version": "1.0.0", "register": lambda: None}, "lowercase kebab-case"),
+        ({"id": "syncly", "version": "latest", "register": lambda: None}, "semantic version"),
+        ({"id": "syncly", "version": "1.0.0"}, "register, content_root, migrations"),
+    ),
+)
+def test_extension_descriptor_rejects_ambiguous_identity(kwargs, message):
+    with pytest.raises(InvalidExtensionError, match=message):
+        AgentFlowExtension(**kwargs)
+
+
+def test_extension_descriptor_owns_every_supported_content_root(tmp_path: Path):
+    content_root = tmp_path / "content"
+    for subdir in (
+        "prompts",
+        "artifacts",
+        "skills",
+        "knowledge_bases",
+        "mentions",
+        "entity_resolvers",
+    ):
+        (content_root / subdir).mkdir(parents=True)
+
+    registry = ExtensionRegistry()
+    descriptor = AgentFlowExtension(id="full-surface", version="1.0.0", content_root=content_root.resolve())
+    module_path = tmp_path / "full_surface_extension.py"
+    module_path.write_text(
+        "from framework.extensions import AgentFlowExtension\n"
+        "from pathlib import Path\n"
+        "extension = AgentFlowExtension(\n"
+        "    id='full-surface',\n"
+        "    version='1.0.0',\n"
+        f"    content_root=Path({str(content_root)!r}),\n"
+        ")\n",
+        encoding="utf-8",
+    )
+
+    sys.path.insert(0, str(tmp_path))
+    try:
+        result = load_extensions(["full_surface_extension"], registry=registry)
+        assert result.loaded_extensions[0].descriptor == descriptor
+
+        global_snapshot = content_paths.resolve_extension_content_roots()
+        from framework.extensions import extension_registry
+
+        registry_snapshot = extension_registry.snapshot()
+        extension_registry.restore(registry.snapshot())
+        try:
+            assert content_paths.extension_prompt_roots() == [content_root / "prompts"]
+            assert content_paths.extension_artifact_roots() == [content_root / "artifacts"]
+            assert content_paths.extension_skill_roots() == [content_root / "skills"]
+            assert content_paths.extension_knowledge_base_roots() == [content_root / "knowledge_bases"]
+            assert content_paths.extension_mention_roots() == [content_root / "mentions"]
+            assert content_paths.extension_entity_resolver_roots() == [content_root / "entity_resolvers"]
+        finally:
+            extension_registry.restore(registry_snapshot)
+        assert global_snapshot.warnings == ()
+    finally:
+        sys.path.remove(str(tmp_path))
+        _remove_modules("full_surface_extension")
+
+
+def test_extension_descriptors_expose_all_content_roots_before_registration_callbacks(tmp_path: Path):
+    registry = ExtensionRegistry()
+    observed_roots: list[tuple[Path, ...]] = []
+    module_names = ("first_content_extension", "second_content_extension")
+
+    for index, module_name in enumerate(module_names, start=1):
+        content_root = tmp_path / f"content-{index}"
+        (content_root / "prompts").mkdir(parents=True)
+        module = ModuleType(module_name)
+        module.extension = AgentFlowExtension(
+            id=f"content-{index}",
+            version="1.0.0",
+            register=lambda: observed_roots.append(registry.content_roots()),
+            content_root=content_root.resolve(),
+        )
+        sys.modules[module_name] = module
+
+    try:
+        result = load_extensions(module_names, registry=registry)
+
+        expected_roots = tuple((tmp_path / f"content-{index}").resolve() for index in (1, 2))
+        assert result.loaded_count == 2
+        assert observed_roots == [expected_roots, expected_roots]
+    finally:
+        for module_name in module_names:
+            sys.modules.pop(module_name, None)
+
+
+@pytest.mark.asyncio
+async def test_configured_extension_registers_auth_and_composition_contributions(tmp_path: Path, monkeypatch):
+    package_root = tmp_path / "customer_extension"
+    package_root.mkdir()
+    (package_root / "__init__.py").write_text("", encoding="utf-8")
+    (package_root / "agent.py").write_text(
+        """
+from framework import Agent, agent
+
+
+@agent(name="CustomerAgent", description="Customer-owned agent")
+class CustomerAgent(Agent):
+    pass
+""".lstrip(),
+        encoding="utf-8",
+    )
+    (package_root / "tools.py").write_text(
+        """
+from framework import tool
+
+
+@tool(name="customer_lookup", description="Look up a customer record")
+def customer_lookup(record_id: str) -> dict:
+    return {"record_id": record_id}
+""".lstrip(),
+        encoding="utf-8",
+    )
+    (package_root / "extension.py").write_text(
+        """
+from fastapi import APIRouter
+
+from framework.extensions import (
+    AgentFlowExtension,
+    ExtensionApiRouterMount,
+    IntegrationField,
+    IntegrationManifest,
+    IntegrationProbeBinding,
+    ProbeResult,
+    RequestUserProfile,
+)
+
+api_router = APIRouter(prefix="/customer")
+
+
+@api_router.get("/records/{record_id}")
+async def get_record(record_id: str) -> dict[str, str]:
+    return {"record_id": record_id}
+
+
+async def probe(credentials):
+    return ProbeResult(ok=True)
+
+
+async def load_request_user_profile():
+    return RequestUserProfile(title="Director", department="Product", is_manager=True)
+
+
+def register():
+    from customer_extension.agent import CustomerAgent
+    from customer_extension import tools as _tools
+    from framework.agents.agent_factory import AgentFactory
+    from framework.extensions import (
+        register_agent_tool_defaults,
+        register_extension_api_router,
+        register_extension_readiness_check,
+        register_new_agent_tool_recommendations,
+        register_integration_manifest,
+        register_integration_probe,
+        register_request_user_profile_provider,
+    )
+    from framework.plugins import AuthPrincipal, register_runtime_auth_provider
+
+    class RuntimeAuthProvider:
+        async def authenticate(self, *, token, headers=None, metadata=None):
+            return AuthPrincipal(provider="customer", issuer="https://issuer.example", subject=token or "anonymous")
+
+    register_runtime_auth_provider("customer", RuntimeAuthProvider())
+    register_request_user_profile_provider(load_request_user_profile)
+    AgentFactory.register_implementation("CustomerAgent", CustomerAgent)
+    register_agent_tool_defaults("CustomerAgent", {"customer_lookup"})
+    register_new_agent_tool_recommendations(["customer_lookup"])
+    register_extension_api_router("customer.api", api_router, mount=ExtensionApiRouterMount.API_V1)
+    register_integration_probe("customer_system", probe)
+    register_integration_manifest(
+        IntegrationManifest(
+            provider_id="customer_system",
+            display_name="Customer system",
+            category="records",
+            description="Customer record system.",
+            auth_scheme="api_key",
+            fields=(IntegrationField(
+                field_id="api_key",
+                key_id="customer_system_api_key",
+                display_name="API key",
+                env_vars=("CUSTOMER_SYSTEM_API_KEY",),
+                description="Customer system key.",
+            ),),
+            docs_url="https://customer.example/docs",
+            probe=IntegrationProbeBinding(probe_id="customer_system"),
+            capabilities=("records",),
+        )
+    )
+    register_extension_readiness_check("customer.configuration", lambda: None)
+
+
+extension = AgentFlowExtension(id="customer", version="1.2.3", register=register)
+""".lstrip(),
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    registry = ExtensionRegistry()
+    agent_snapshot = AgentFactory.list_implementations()
+    tool_snapshot = tool_registry.list_all_tools()
+    from framework.integrations import manifests, probes
+
+    manifest_snapshot = dict(manifests.INTEGRATION_MANIFESTS)
+    external_key_snapshot = dict(manifests.EXTERNAL_API_KEY_PROVIDERS)
+    key_location_snapshot = dict(manifests._KEY_ID_TO_LOCATION)
+    probe_snapshot = dict(probes.INTEGRATION_PROBES)
+
+    try:
+        result = load_configured_extensions(
+            module_names=["customer_extension.extension"],
+            provider_selection=PluginProviderSelection(runtime_auth_provider="customer"),
+            registry=registry,
+            provider_registry=plugin_registry,
+            raise_on_failure=True,
+        )
+
+        loaded = result.loaded_extensions[0]
+        assert (loaded.descriptor.id, loaded.descriptor.version) == ("customer", "1.2.3")
+        principal = await plugin_registry.get_runtime_auth_provider("customer").authenticate(token="subject")
+        assert principal == AuthPrincipal(provider="customer", issuer="https://issuer.example", subject="subject")
+        assert extension_contribution_registry.agent_tool_defaults() == {
+            "CustomerAgent": frozenset({"customer_lookup"})
+        }
+        assert extension_contribution_registry.new_agent_tool_recommendations() == ("customer_lookup",)
+        assert extension_contribution_registry.api_routers()[0].router_id == "customer.api"
+        assert AgentFactory.is_registered("CustomerAgent")
+        assert tool_registry.get_tool("customer_lookup") is not None
+        assert manifests.get_integration_manifest("customer_system").probe.probe_id == "customer_system"
+        assert "customer_system" in probes.INTEGRATION_PROBES
+        profile_provider = request_user_profile_provider_registry.get()
+        assert profile_provider is not None
+        assert await profile_provider() == RequestUserProfile(
+            title="Director",
+            department="Product",
+            is_manager=True,
+        )
+
+        repeated = load_configured_extensions(
+            module_names=["customer_extension.extension"],
+            provider_selection=PluginProviderSelection(runtime_auth_provider="customer"),
+            registry=registry,
+            provider_registry=plugin_registry,
+            raise_on_failure=True,
+        )
+        assert repeated.loaded_extensions == result.loaded_extensions
+    finally:
+        AgentFactory.clear_registrations()
+        for name, implementation in agent_snapshot.items():
+            AgentFactory.register_implementation(name, implementation)
+        tool_registry.clear()
+        for registered_tool in tool_snapshot:
+            tool_registry.register_tool(registered_tool)
+        manifests.INTEGRATION_MANIFESTS.clear()
+        manifests.INTEGRATION_MANIFESTS.update(manifest_snapshot)
+        manifests.EXTERNAL_API_KEY_PROVIDERS.clear()
+        manifests.EXTERNAL_API_KEY_PROVIDERS.update(external_key_snapshot)
+        manifests._KEY_ID_TO_LOCATION.clear()
+        manifests._KEY_ID_TO_LOCATION.update(key_location_snapshot)
+        probes.INTEGRATION_PROBES.clear()
+        probes.INTEGRATION_PROBES.update(probe_snapshot)
+        _remove_modules("customer_extension")
+
+
+def test_extension_loader_rejects_missing_export_and_duplicate_ids(tmp_path: Path, monkeypatch):
+    (tmp_path / "missing_export.py").write_text("VALUE = 1\n", encoding="utf-8")
+    for name in ("one", "two"):
+        (tmp_path / f"{name}.py").write_text(
+            "from framework.extensions import AgentFlowExtension\n"
+            "extension = AgentFlowExtension(id='duplicate', version='1.0.0', register=lambda: None)\n",
+            encoding="utf-8",
+        )
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    try:
+        with pytest.raises(ExtensionLoadError, match="must export 'extension'"):
+            load_extensions(["missing_export"], registry=ExtensionRegistry())
+        with pytest.raises(ExtensionLoadError, match="extension id 'duplicate'.*one"):
+            load_extensions(["one", "two"], registry=ExtensionRegistry())
+    finally:
+        _remove_modules("missing_export")
+        _remove_modules("one")
+        _remove_modules("two")
+
+
+def test_extension_loader_rejects_unsupported_api_and_bad_content_root(tmp_path: Path, monkeypatch):
+    (tmp_path / "future_extension.py").write_text(
+        "from framework.extensions import AgentFlowExtension\n"
+        "extension = AgentFlowExtension(id='future', version='1.0.0', api_version=99, register=lambda: None)\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "missing_content.py").write_text(
+        "from framework.extensions import AgentFlowExtension\n"
+        "from pathlib import Path\n"
+        "extension = AgentFlowExtension(\n"
+        "    id='missing',\n"
+        "    version='1.0.0',\n"
+        f"    content_root=Path({str(tmp_path / 'absent')!r}),\n"
+        ")\n",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    try:
+        with pytest.raises(ExtensionLoadError, match="supports api_version=1"):
+            load_extensions(["future_extension"], registry=ExtensionRegistry())
+        with pytest.raises(ExtensionLoadError, match="content_root does not exist"):
+            load_extensions(["missing_content"], registry=ExtensionRegistry())
+    finally:
+        _remove_modules("future_extension")
+        _remove_modules("missing_content")
+
+
+def test_extension_registration_failure_is_fatal_and_redacted_even_in_non_strict_mode(
+    tmp_path: Path,
+    monkeypatch,
+):
+    registry = ExtensionRegistry()
+    (tmp_path / "broken_registration.py").write_text(
+        "from framework.extensions import AgentFlowExtension\n"
+        "def register():\n"
+        "    raise RuntimeError('Authorization: Bearer customer-secret-token')\n"
+        "extension = AgentFlowExtension(id='broken', version='1.0.0', register=register)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    try:
+        with pytest.raises(ExtensionLoadError) as exc_info:
+            load_extensions(["broken_registration"], registry=registry, raise_on_failure=False)
+        assert "broken" in str(exc_info.value)
+        assert "customer-secret-token" not in str(exc_info.value)
+        assert registry.list() == ()
+    finally:
+        _remove_modules("broken_registration")
+
+
+def test_extension_readiness_failure_is_redacted():
+    def fail_readiness() -> None:
+        raise RuntimeError("Authorization: Bearer customer-secret-token")
+
+    register_extension_readiness_check("customer.credentials", fail_readiness)
+
+    with pytest.raises(ExtensionReadinessError) as exc_info:
+        load_configured_extensions(
+            module_names=[],
+            provider_selection=PluginProviderSelection(),
+            registry=ExtensionRegistry(),
+            provider_registry=PluginRegistry(),
+        )
+
+    assert "customer.credentials" in str(exc_info.value)
+    assert "customer-secret-token" not in str(exc_info.value)
+
+
+def test_extension_default_registration_is_idempotent():
+    register_agent_tool_defaults("CustomerAgent", {"customer_lookup"})
+    register_agent_tool_defaults("CustomerAgent", {"customer_lookup"})
+
+    assert extension_contribution_registry.agent_tool_defaults() == {"CustomerAgent": frozenset({"customer_lookup"})}
+
+
+def test_extension_api_router_and_tool_recommendations_are_idempotent():
+    from fastapi import APIRouter
+
+    router = APIRouter()
+    router.add_api_route("/customer", lambda: {"ok": True}, methods=["GET"])
+
+    register_extension_api_router("customer.v1", router, mount=ExtensionApiRouterMount.API_V1)
+    register_extension_api_router("customer.v1", router, mount=ExtensionApiRouterMount.API_V1)
+    register_new_agent_tool_recommendations(["customer_lookup", "customer_update"])
+    register_new_agent_tool_recommendations(["customer_lookup"])
+
+    assert extension_contribution_registry.api_routers()[0].router is router
+    assert extension_contribution_registry.new_agent_tool_recommendations() == (
+        "customer_lookup",
+        "customer_update",
+    )
+
+
+@pytest.mark.asyncio
+async def test_extension_client_override_applies_after_builtin_registration() -> None:
+    built_in = _NamedClientSingleton("built-in")
+    extension = _NamedClientSingleton("extension")
+
+    register_extension_client("customer_runtime", extension)
+    register_extension_client("customer_runtime", extension)
+    register_client("customer_runtime", built_in, replace=True)
+
+    assert await get_client("customer_runtime") == "built-in"
+    assert extension_contribution_registry.client_overrides() == {"customer_runtime": extension}
+
+    extension_contribution_registry.apply_client_overrides()
+
+    assert await get_client("customer_runtime") == "extension"
+
+
+def test_extension_client_override_rejects_invalid_or_duplicate_ownership() -> None:
+    register_extension_client("customer_runtime", _NamedClientSingleton("first"))
+
+    with pytest.raises(ExtensionContributionError, match="already registered"):
+        register_extension_client("customer_runtime", _NamedClientSingleton("second"))
+    with pytest.raises(ExtensionContributionError, match="client_name"):
+        register_extension_client("Customer Runtime", _NamedClientSingleton("invalid"))
+    with pytest.raises(ExtensionContributionError, match="BaseClientSingleton"):
+        register_extension_client("other_runtime", object())  # type: ignore[arg-type]
+
+
+def test_extension_platform_model_policy_replaces_platform_ids_without_removing_byo_support() -> None:
+    direct_model_id = "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
+    profile_model_id = "bedrock/us.anthropic.claude-haiku-4-5-20251001-v1:0"
+    profile_spec = ModelSpec(
+        name="Bedrock Claude Haiku 4.5",
+        context_window=200_000,
+        provider="bedrock",
+        description="US cross-region inference profile",
+        max_tokens=64_000,
+        supports_tools=True,
+        supports_json_schema_response_format=True,
+        released_at="2025-10-15",
+    )
+
+    register_extension_platform_model_policy(
+        "customer-bedrock",
+        model_specs={profile_model_id: profile_spec},
+        platform_model_replacements={direct_model_id: profile_model_id},
+    )
+
+    assert direct_model_id in get_supported_model_ids()
+    assert is_supported_model(direct_model_id)
+    assert profile_model_id in get_supported_model_ids()
+    assert get_model_spec(profile_model_id) is profile_spec
+    assert direct_model_id not in get_agentflow_model_catalog_ids()
+    assert profile_model_id in get_agentflow_model_catalog_ids()
+    assert direct_model_id not in get_default_enabled_model_ids()
+    assert profile_model_id in get_default_enabled_model_ids()
+
+    class _ExtensionModelRequest(BaseModel):
+        model: SupportedModelId
+
+    assert _ExtensionModelRequest(model=profile_model_id).model == profile_model_id
+    assert profile_model_id in _ExtensionModelRequest.model_json_schema()["properties"]["model"]["enum"]
+
+
+def test_extension_platform_model_policy_rejects_unknown_targets_and_duplicate_ownership() -> None:
+    direct_model_id = "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
+    profile_model_id = "bedrock/us.customer-profile"
+    profile_spec = ModelSpec(
+        name="Customer profile",
+        context_window=200_000,
+        provider="bedrock",
+        supports_tools=True,
+        released_at="2026-01-01",
+    )
+
+    with pytest.raises(ExtensionContributionError, match="unknown_targets"):
+        register_extension_platform_model_policy(
+            "unknown-target",
+            model_specs={},
+            platform_model_replacements={direct_model_id: profile_model_id},
+        )
+
+    register_extension_platform_model_policy(
+        "customer-bedrock",
+        model_specs={profile_model_id: profile_spec},
+        platform_model_replacements={direct_model_id: profile_model_id},
+    )
+    with pytest.raises(ExtensionContributionError, match="replacement sources already have an owner"):
+        register_extension_platform_model_policy(
+            "other-customer-bedrock",
+            model_specs={"bedrock/us.other-profile": profile_spec},
+            platform_model_replacements={direct_model_id: "bedrock/us.other-profile"},
+        )
+
+
+def test_extension_api_router_rejects_implicit_or_malformed_registration() -> None:
+    from fastapi import APIRouter
+
+    router = APIRouter()
+    with pytest.raises(ExtensionContributionError, match="router_id"):
+        register_extension_api_router("Customer API", router, mount=ExtensionApiRouterMount.API_V1)
+    with pytest.raises(ExtensionContributionError, match="mount must be ExtensionApiRouterMount"):
+        register_extension_api_router("customer.api", router, mount="api_v1")  # type: ignore[arg-type]
+    with pytest.raises(ExtensionContributionError, match="fastapi.APIRouter"):
+        register_extension_api_router("customer.api", object(), mount=ExtensionApiRouterMount.API_V1)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("tool_names", [[], ["Bad Tool"], ["duplicate", "duplicate"]])
+def test_extension_new_agent_tool_recommendations_reject_invalid_values(tool_names: list[str]):
+    with pytest.raises(ExtensionContributionError):
+        register_new_agent_tool_recommendations(tool_names)
+
+
+def test_extension_agent_artifact_defaults_are_typed_and_idempotent():
+    register_agent_artifact_defaults("CustomerAgent", ["warehouse_query_result"])
+    register_agent_artifact_defaults("CustomerAgent", ["warehouse_query_result"])
+
+    assert extension_contribution_registry.agent_artifact_defaults() == {
+        "CustomerAgent": frozenset({"warehouse_query_result"})
+    }
+
+
+def test_extension_streaming_tags_are_typed_owned_and_idempotent():
+    register_extension_streaming_tags(
+        "customer.ui",
+        buffered_tags=("customer_card",),
+        unbuffered_tags=("customer_feed",),
+    )
+    register_extension_streaming_tags(
+        "customer.ui",
+        buffered_tags=("customer_card",),
+        unbuffered_tags=("customer_feed",),
+    )
+
+    contributions = [
+        contribution
+        for contribution in extension_contribution_registry.streaming_tags()
+        if contribution.owner_id == "customer.ui"
+    ]
+    assert len(contributions) == 1
+    contribution = contributions[0]
+    assert contribution.owner_id == "customer.ui"
+    assert contribution.buffered_tags == frozenset({"customer_card"})
+    assert contribution.unbuffered_tags == frozenset({"customer_feed"})
+    with pytest.raises(ExtensionContributionError, match="already registered"):
+        register_extension_streaming_tags("customer.ui", buffered_tags=("other_card",))
+    with pytest.raises(ExtensionContributionError, match="already have an owner"):
+        register_extension_streaming_tags("other.ui", buffered_tags=("customer_card",))
+
+
+def test_extension_streaming_tags_reject_reserved_tags():
+    register_extension_streaming_tags("customer.ui", buffered_tags=("customer_card",))
+
+    with pytest.raises(ExtensionContributionError, match="reserved tags"):
+        extension_contribution_registry.validate_streaming_tags(reserved_tags={"customer_card"})
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"buffered_tags": ("customer_card", "customer_card")},
+        {"buffered_tags": ("customer_card",), "unbuffered_tags": ("customer_card",)},
+        {"buffered_tags": ("CustomerCard",)},
+        {},
+    ],
+)
+def test_extension_streaming_tags_reject_invalid_contracts(kwargs):
+    with pytest.raises(ExtensionContributionError):
+        register_extension_streaming_tags("customer.ui", **kwargs)
+
+
+@pytest.mark.parametrize("artifact_names", [[], ["Bad Artifact"], ["report", "report"]])
+def test_extension_agent_artifact_defaults_reject_invalid_values(artifact_names: list[str]):
+    with pytest.raises(ExtensionContributionError):
+        register_agent_artifact_defaults("CustomerAgent", artifact_names)
+
+
+def test_extension_agent_artifact_defaults_reject_unknown_resources():
+    register_agent_artifact_defaults("CustomerAgent", ["missing_artifact"])
+
+    with pytest.raises(ExtensionContributionError, match="unknown_artifacts_by_agent"):
+        extension_contribution_registry.validate_agent_artifact_defaults(
+            registered_agent_names={"CustomerAgent"},
+            registered_artifact_names={"report"},
+        )
+
+
+def test_extension_new_agent_skill_defaults_preserve_order_and_are_idempotent():
+    register_new_agent_skill_defaults(["customer-brief", "customer-playbook"])
+    register_new_agent_skill_defaults(["customer-brief"])
+
+    assert extension_contribution_registry.new_agent_skill_defaults() == (
+        "customer-brief",
+        "customer-playbook",
+    )
+
+
+@pytest.mark.parametrize("skill_names", [[], ["Bad Skill"], ["duplicate", "duplicate"]])
+def test_extension_new_agent_skill_defaults_reject_invalid_values(skill_names: list[str]):
+    with pytest.raises(ExtensionContributionError):
+        register_new_agent_skill_defaults(skill_names)

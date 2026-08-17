@@ -17,6 +17,7 @@ from framework.agents.conversation_memory import HistoryBudgetExceeded, count_me
 from framework.agents.history_rebuilder import get_sub_agent_scoped_history_cached
 from framework.agents.hydration_retention import evict_stale_tool_results
 from framework.agents.message_seq import SEQ_KEY, message_seq
+from framework.agents.trace_phases import TracePhase, TracePhaseRecorder, persist_trace_phase_completion
 from framework.batch.job_store import (
     SUB_AGENT_ASYNC_JOB_ID_PREFIX,
     TOOL_ASYNC_JOB_ID_PREFIX,
@@ -86,13 +87,14 @@ from framework.services.execution_contract import (
     TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
     TERMINAL_OUTCOME_INCOMPLETE,
     TERMINAL_OUTCOME_USER_STOPPED,
+    execution_status_for_terminal_outcome,
     request_part_type_for_kind,
     response_part_type_for_kind,
     terminal_outcome_from_metadata,
 )
-from framework.services.execution_guard import execution_guard
+from framework.services.execution_guard import execution_guard, execution_start_guard
 from framework.services.execution_service import ExecutionService
-from framework.services.graphql_client import get_internal_api_token
+from framework.services.internal_service_credentials import get_internal_api_token
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
 from framework.services.outbox_latency import record_outbox_enqueue_duration_metric
 from framework.services.outbox_service import enqueue_outbox
@@ -114,6 +116,7 @@ from framework.tools.result_serialization import (
 from framework.tools.result_summarizers import cache_large_result
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
 from framework.utils.async_tasks import fire_and_forget
+from framework.utils.datetime_utils import utc_now_naive
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -481,6 +484,66 @@ class _ToolCallBatch:
     assistant_tool_turn_index: int = 0
 
 
+async def _cache_tool_result(
+    result: dict[str, Any],
+    *,
+    tool_name: str,
+    tool_call_id: str,
+    conversation_id: str | None,
+    mode: str,
+    context: ExecutionContext,
+    event_queue: "asyncio.Queue[Event | None]",
+) -> tuple[dict[str, Any] | None, int]:
+    cache_trace_phase = None
+    if context.persist_trace_phases:
+        cache_trace_phase = TracePhase.start(
+            context,
+            "result_cache",
+            "Result Cache",
+            input_data={"tool_name": tool_name, "mode": mode},
+        )
+        await event_queue.put(cache_trace_phase.start_event())
+
+    cache_start = time.perf_counter()
+    cache_phase_error = None
+    cached_summary = None
+    try:
+        cached_summary = await cache_large_result(
+            result=result,
+            tool_name=tool_name,
+            conversation_id=conversation_id,
+            mode=mode,
+        )
+    except Exception as exc:  # noqa: BLE001 — caching is an optimization, never the tool result
+        cache_phase_error = type(exc).__name__
+        logger.warning(
+            "Tool result caching failed after successful execution; preserving the full result",
+            data={"tool_name": tool_name, "tool_call_id": tool_call_id, "error": str(exc)},
+        )
+    finally:
+        if cache_trace_phase is not None:
+            await event_queue.put(
+                cache_trace_phase.end_event(
+                    context,
+                    result={
+                        "tool_name": tool_name,
+                        "cache_id": cached_summary.get("cache_id") if cached_summary else None,
+                        "summary_completeness": (
+                            cached_summary.get("summary_completeness") if cached_summary else None
+                        ),
+                        "written": cached_summary is not None,
+                    },
+                    success=cache_phase_error is None,
+                    error_type=cache_phase_error,
+                )
+            )
+
+    artifact_ids = tool_result_artifact_ids(result)
+    if cached_summary is not None and artifact_ids is not None:
+        cached_summary = {**cached_summary, "artifact_ids": artifact_ids}
+    return cached_summary, int((time.perf_counter() - cache_start) * 1000)
+
+
 @dataclasses.dataclass
 class _RunnerConsumptionResult:
     final_result: Any = None
@@ -490,6 +553,76 @@ class _RunnerConsumptionResult:
     terminal_error_seen: bool = False
     terminal_outcome: str | None = None
     terminal_error_forwarded: bool = False
+
+
+_TerminalToolDispatchKind = Literal["completed", "failed", "cancelled", "background_pending"]
+
+
+@dataclasses.dataclass(frozen=True)
+class _TerminalToolDispatchOutcome:
+    """Canonical internal projections for one settled tool dispatch.
+
+    The runner, approval workflow, background dispatcher, and exception paths
+    retain ownership of how execution reaches a terminal point. This record
+    owns the single interpretation of that point for the LLM, durable
+    conversation part, observability, and response ordering.
+    """
+
+    kind: _TerminalToolDispatchKind
+    llm_result: Any
+    llm_success: bool
+    persistence_output_data: dict[str, Any] | None
+    persistence_error_info: dict[str, Any] | None
+    persistence_status: str
+    terminal_outcome: str | None
+    terminal_part_seq: int | None
+
+    @property
+    def is_background_pending(self) -> bool:
+        return self.kind == "background_pending"
+
+    @property
+    def progress_projection(self) -> tuple[str, str]:
+        if self.kind == "cancelled":
+            return "cancelled", "Stopped."
+        if self.kind == "failed":
+            return "failed", "Failed."
+        return "completed", "Finished."
+
+    def with_terminal_part_seq(self, terminal_part_seq: int) -> "_TerminalToolDispatchOutcome":
+        return dataclasses.replace(self, terminal_part_seq=terminal_part_seq)
+
+    def to_batch_tool_result(
+        self,
+        *,
+        tool_name: str | None,
+        retrieval_source: str,
+        cached_summary: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        projection = {
+            "tool_name": tool_name,
+            "result": self.llm_result,
+            "success": self.llm_success,
+            "retrieval_source": retrieval_source,
+        }
+        if self.kind == "completed":
+            projection["cached_summary"] = cached_summary
+        return projection
+
+    def replaced_by_persistence_failure(
+        self,
+        persistence_error: dict[str, Any],
+    ) -> "_TerminalToolDispatchOutcome":
+        return dataclasses.replace(
+            self,
+            kind="failed",
+            llm_result=persistence_error,
+            llm_success=False,
+            persistence_output_data=dict(persistence_error),
+            persistence_error_info={"error_message": persistence_error["error_message"]},
+            persistence_status="failed",
+            terminal_outcome=None,
+        )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -568,6 +701,94 @@ def _terminal_error_result(content: Any, tool_name: str | None) -> Any:
     return content if content is not None else _incomplete_tool_result(tool_name)
 
 
+def _tool_persistence_output_data(result: Any, *, is_sub_agent: bool) -> dict[str, Any] | None:
+    persisted_result = sub_agent_result_for_parent(result) if is_sub_agent else result
+    if isinstance(persisted_result, dict):
+        return dict(persisted_result)
+    if isinstance(persisted_result, str):
+        return {"result": persisted_result, "type": "string"}
+    if persisted_result is not None:
+        return {"result": str(persisted_result), "type": "other"}
+    return None
+
+
+def _normalize_terminal_tool_dispatch_outcome(
+    *,
+    tool_name: str | None,
+    result: Any,
+    is_sub_agent: bool,
+    terminal_event_seen: bool,
+    terminal_end_seen: bool,
+    terminal_error_seen: bool,
+    terminal_outcome: str | None,
+    terminal_part_seq: int | None,
+    request_cancelled: bool,
+) -> _TerminalToolDispatchOutcome:
+    """Normalize existing execution signals into one closed dispatch outcome."""
+
+    normalized_result = result
+    normalized_outcome = terminal_outcome
+    normalized_error_seen = terminal_error_seen
+    if not terminal_event_seen and normalized_result is None:
+        normalized_result = _incomplete_tool_result(tool_name)
+        normalized_outcome = TERMINAL_OUTCOME_INCOMPLETE
+        normalized_error_seen = True
+
+    empty_output = terminal_end_seen and normalized_result is None
+    if empty_output:
+        normalized_result = completed_without_output_tool_result(tool_name)
+
+    background_status = None
+    if isinstance(normalized_result, dict) and normalized_result.get("mode") == "non_blocking":
+        raw_background_status = normalized_result.get("status")
+        if isinstance(raw_background_status, str):
+            background_status = _normalize_background_status(raw_background_status)
+
+    outcome_status = execution_status_for_terminal_outcome(normalized_outcome)
+    explicitly_cancelled = (
+        outcome_status == "cancelled"
+        or (isinstance(normalized_result, dict) and normalized_result.get("cancelled") is True)
+        or (
+            normalized_error_seen
+            and isinstance(normalized_result, dict)
+            and normalized_result.get("error_type") == "OperationCancelled"
+        )
+        or background_status == "cancelled"
+    )
+    background_pending = background_status in {"queued", "running"}
+    if explicitly_cancelled or (request_cancelled and background_pending):
+        kind: _TerminalToolDispatchKind = "cancelled"
+        normalized_outcome = normalized_outcome or TERMINAL_OUTCOME_USER_STOPPED
+        if isinstance(normalized_result, dict) and normalized_result.get("cancelled") is not True:
+            normalized_result = {**normalized_result, "cancelled": True}
+    elif normalized_error_seen or outcome_status == "failed" or background_status == "failed":
+        kind = "failed"
+    elif background_pending:
+        kind = "background_pending"
+    else:
+        kind = "completed"
+
+    persistence_status = background_status if kind == "background_pending" and background_status else kind
+    llm_success = kind != "failed"
+    error_info = None
+    if kind == "failed":
+        error_message = (
+            normalized_result.get("error_message") if isinstance(normalized_result, dict) else str(normalized_result)
+        )
+        error_info = {"error_message": error_message}
+
+    return _TerminalToolDispatchOutcome(
+        kind=kind,
+        llm_result=normalized_result,
+        llm_success=llm_success,
+        persistence_output_data=_tool_persistence_output_data(normalized_result, is_sub_agent=is_sub_agent),
+        persistence_error_info=error_info,
+        persistence_status=persistence_status,
+        terminal_outcome=normalized_outcome,
+        terminal_part_seq=terminal_part_seq,
+    )
+
+
 async def _consume_runner_events(
     *,
     runner: Any,
@@ -590,11 +811,7 @@ async def _consume_runner_events(
                 tool_call_id=tool_call_id,
                 tool_name=tool_name,
                 phase="running",
-                status=(
-                    f"Delegating to {(display_metadata or {}).get('display_name') or tool_name}..."
-                    if is_sub_agent
-                    else f"Running {(display_metadata or {}).get('display_name') or tool_name}..."
-                ),
+                status=("Delegating..." if is_sub_agent else "Running..."),
                 display_metadata=display_metadata,
             )
         )
@@ -746,15 +963,10 @@ async def _record_repeated_failed_tool_call(
     tool_call_id: str,
     tool_name: str,
     prior_result: dict[str, Any],
-) -> None:
+) -> tuple[dict[str, Any], int]:
     context = batch.context
     repeated_result = _repeated_failed_tool_call_result(tool_name, prior_result)
-    batch.tool_results[tool_call_id] = {
-        "tool_name": tool_name,
-        "result": repeated_result,
-        "success": False,
-        "retrieval_source": _response_part_type_for_dispatch(False),
-    }
+    terminal_part_seq = context.next_seq()
     await batch.event_queue.put(
         Event.error(
             call_id=tool_call_id,
@@ -763,9 +975,10 @@ async def _record_repeated_failed_tool_call(
             parent_call_id=context.call_id,
             root_call_id=context.root_call_id,
             metadata=context.metadata,
-            seq=context.next_seq(),
+            seq=terminal_part_seq,
         )
     )
+    return repeated_result, terminal_part_seq
 
 
 def _remember_failed_tool_call(
@@ -901,7 +1114,10 @@ def _sub_agent_scoped_history_known_empty(
     """Return True only when in-memory root history proves this sub-agent has no prior segment."""
     prior_messages = context.conversation_history[:assistant_tool_turn_index]
     if not prior_messages:
-        return True
+        # An active context can be hydrated without its earlier root history.
+        # Only a present first user message proves this is a first contact;
+        # an empty slice must still consult persisted conversation parts.
+        return False
 
     prior_seqs = [message_seq(message) for message in prior_messages]
 
@@ -926,6 +1142,152 @@ def _execution_timeout_seconds(tool_obj: Any, default_timeout: float) -> float:
     except (TypeError, ValueError):
         return default_timeout
     return max(timeout, default_timeout)
+
+
+def _persist_dispatch_child_phase(context: ExecutionContext, event: Event) -> None:
+    """Persist one dispatch child phase off the tool-execution critical path.
+
+    Trace-phase rows carry explicit ``seq``/``response_seq``, so rehydration does
+    not depend on write order. Backgrounding the write keeps a concurrent tool
+    batch from serialising on N diagnostic INSERTs against the small per-tenant
+    pool. Failures land on the context error channel, never on the tool result.
+    """
+    if event.type != EventType.END or not context.persist_trace_phases or not context.conversation_id:
+        return
+
+    async def _persist() -> None:
+        try:
+            await persist_trace_phase_completion(context, event)
+        except Exception as exc:  # noqa: BLE001 — diagnostics must never break a tool turn
+            _record_context_error(context, "ToolExecutor.persist trace phase", exc)
+
+    coro = _persist()
+    try:
+        fire_and_forget(coro, description="dispatch trace phase persistence")
+    except RuntimeError as exc:
+        # Phases close in a ``finally`` that can run while the task is being
+        # torn down; scheduling onto a loop that is already closing must not
+        # replace the exception that is unwinding through it.
+        coro.close()
+        _record_context_error(context, "ToolExecutor.schedule trace phase persistence", exc)
+
+
+@dataclasses.dataclass
+class _DispatchChildSpan:
+    """Handle for an open dispatch child phase.
+
+    ``call_id`` is ``None`` when tracing is off, so a nested phase that parents
+    to it falls back to the same "no tracing" branch instead of silently
+    re-parenting to the agent call.
+    """
+
+    call_id: str | None
+    result: dict[str, Any] = dataclasses.field(default_factory=dict)
+    success: bool = True
+    error_type: str | None = None
+    error_message: str | None = None
+
+    def fail(self, error_type: str, error_message: str) -> None:
+        """Mark the phase failed for a failure that is recorded, not raised.
+
+        ``_run_single_tool`` converts every tool failure into a result row
+        instead of an exception, so without this a span would report success for
+        a tool that errored and the trace would hide the turns worth reading.
+        """
+        self.success = False
+        self.error_type = error_type
+        self.error_message = error_message
+
+
+def _mark_tool_span_outcome(
+    span: _DispatchChildSpan,
+    tool_result: dict[str, Any] | None,
+    tool_name: str | None,
+) -> None:
+    """Copy a tool's recorded outcome onto its dispatch span."""
+    display_name = tool_name or "<unknown>"
+    if tool_result is None:
+        span.fail("ToolResultMissing", f"Tool '{display_name}' produced no recorded result")
+        return
+    payload = tool_result.get("result")
+    # A user-stopped tool is recorded as a successful result row (the cancelled
+    # outcome IS the result), so reading ``success`` alone would draw a green
+    # span over work that never finished.
+    if isinstance(payload, dict) and (
+        payload.get("cancelled") is True or payload.get("terminal_outcome") == TERMINAL_OUTCOME_USER_STOPPED
+    ):
+        span.fail("OperationCancelled", f"Tool '{display_name}' was stopped before it completed")
+        return
+    if tool_result.get("success"):
+        return
+    error_type = payload.get("error_type") if isinstance(payload, dict) else None
+    error_message = payload.get("error_message") if isinstance(payload, dict) else None
+    span.fail(
+        error_type if isinstance(error_type, str) and error_type else "ToolExecutionFailed",
+        error_message if isinstance(error_message, str) and error_message else f"Tool '{display_name}' failed",
+    )
+
+
+def _drain_dispatch_phase_events(
+    context: ExecutionContext,
+    recorder: TracePhaseRecorder | None,
+    phase_events: list[Event],
+) -> list[Event]:
+    """Return the phase events collected around one awaited block, inner first.
+
+    ``phase_events`` came from ``_dispatch_child_phase``, which already persisted
+    its own completion; only the recorder's inner phases still need a row. Both
+    lists are fully populated on the success and the failure path alike.
+    """
+    inner_events = list(recorder.events) if recorder is not None else []
+    for event in inner_events:
+        _persist_dispatch_child_phase(context, event)
+    return inner_events + phase_events
+
+
+@contextlib.asynccontextmanager
+async def _dispatch_child_phase(
+    *,
+    context: ExecutionContext,
+    parent_call_id: str | None,
+    emit: Callable[[Event], None],
+    name: str,
+    label: str,
+    input_data: dict[str, Any] | None = None,
+) -> "AsyncIterator[_DispatchChildSpan]":
+    """Record one trace phase nested under the ``dispatch_tool_calls`` phase.
+
+    ``emit`` is deliberately synchronous: the phase closes inside a ``finally``
+    that can run while a tool task is being cancelled, and an ``await`` there
+    would introduce a new suspension point in the cancellation path. Callers
+    pass either ``list.append`` (generator-side phases, drained by a later
+    ``yield``) or a non-blocking ``Queue.put_nowait`` wrapper (task-side phases).
+
+    A cancelled or failed body still closes the phase, marked failed — a span
+    that only appears on success would hide exactly the turns worth explaining.
+    """
+    span = _DispatchChildSpan(call_id=None)
+    if parent_call_id is None:
+        yield span
+        return
+    phase = TracePhase.start(context, name, label, input_data=input_data, parent_call_id=parent_call_id)
+    span.call_id = phase.call_id
+    emit(phase.start_event())
+    try:
+        yield span
+    except (Exception, asyncio.CancelledError) as exc:
+        span.fail(type(exc).__name__, str(exc))
+        raise
+    finally:
+        end_event = phase.end_event(
+            context,
+            result=span.result,
+            success=span.success,
+            error_type=span.error_type,
+            error_message=span.error_message,
+        )
+        emit(end_event)
+        _persist_dispatch_child_phase(context, end_event)
 
 
 async def _emit_non_blocking_start(
@@ -1057,10 +1419,10 @@ class ToolExecutor:
         )
 
     def _build_sub_agent_execution_guard(self, child_id: str) -> Any | None:
-        """Build the guard for the entire child-agent execution."""
+        """Build the relationship-authority gate for child-agent start."""
         if self.sub_agent_parent_id is None:
             return None
-        return execution_guard(
+        return execution_start_guard(
             parent_agent_id=self.sub_agent_parent_id,
             child_agent_ids={child_id},
             expected_relationship_fingerprints=self.expected_sub_agent_fingerprints,
@@ -1098,8 +1460,15 @@ class ToolExecutor:
         runtime_context_messages: list[dict[str, Any]] | None = None,
         tools: list[dict[str, Any]] | None = None,
         response_reserve_tokens: int | None = None,
+        trace_parent_call_id: str | None = None,
     ) -> "AsyncIterator[Event]":
-        """Execute tool calls concurrently and yield events."""
+        """Execute tool calls concurrently and yield events.
+
+        ``trace_parent_call_id`` is the caller's open ``dispatch_tool_calls``
+        trace phase. When set, the executor records its internal phases as
+        children of it so a tool turn explains where its wall clock went; when
+        ``None`` (direct callers, tests) no diagnostic rows are produced.
+        """
         if not tool_calls:
             return
         if not isinstance(mcp_use_user_credential, bool):
@@ -1162,24 +1531,41 @@ class ToolExecutor:
         recheck_tools = self.agent_id is not None and bool(requested_tool_names)
         recheck_relationships = self.sub_agent_parent_id is not None and bool(requested_sub_agent_ids)
         if recheck_tools or recheck_relationships:
-            db = await get_database()
-            async with session_scope(db, None) as recheck_session:
-                if recheck_tools:
-                    await require_active_agent_tools(
-                        db,
-                        self.agent_id,
-                        requested_tool_names,
-                        self.expected_tool_fingerprints,
-                        session=recheck_session,
-                    )
-                if recheck_relationships:
-                    await require_active_sub_agent_relationships(
-                        db,
-                        self.sub_agent_parent_id,
-                        requested_sub_agent_ids,
-                        self.expected_sub_agent_fingerprints,
-                        session=recheck_session,
-                    )
+            # A DB round trip that every tool in the batch waits behind, on the
+            # deliberately small per-tenant pool. It is the serial head of the
+            # dispatch phase, so time spent here is not time spent in any tool.
+            authorization_events: list[Event] = []
+            async with _dispatch_child_phase(
+                context=context,
+                parent_call_id=trace_parent_call_id,
+                emit=authorization_events.append,
+                name="authorize_tool_batch",
+                label="Authorize tool batch",
+                input_data={
+                    "tool_names": sorted(requested_tool_names),
+                    "sub_agent_ids": sorted(requested_sub_agent_ids),
+                },
+            ):
+                db = await get_database()
+                async with session_scope(db, None) as recheck_session:
+                    if recheck_tools:
+                        await require_active_agent_tools(
+                            db,
+                            self.agent_id,
+                            requested_tool_names,
+                            self.expected_tool_fingerprints,
+                            session=recheck_session,
+                        )
+                    if recheck_relationships:
+                        await require_active_sub_agent_relationships(
+                            db,
+                            self.sub_agent_parent_id,
+                            requested_sub_agent_ids,
+                            self.expected_sub_agent_fingerprints,
+                            session=recheck_session,
+                        )
+            for authorization_event in authorization_events:
+                yield authorization_event
 
         turn_params = dataclasses.replace(
             params,
@@ -1276,7 +1662,7 @@ class ToolExecutor:
                     "retrieval_source": _response_part_type_for_dispatch(False),
                 }
                 if request_cancelled:
-                    _enqueue_terminal_event_nowait(
+                    _enqueue_event_nowait(
                         Event.end(
                             call_id=tool_call_id,
                             result=result,
@@ -1289,7 +1675,7 @@ class ToolExecutor:
                         )
                     )
                     return
-                _enqueue_terminal_event_nowait(
+                _enqueue_event_nowait(
                     Event.error(
                         call_id=tool_call_id,
                         error_message=result["error_message"],
@@ -1301,21 +1687,64 @@ class ToolExecutor:
                     )
                 )
 
-            def _enqueue_terminal_event_nowait(event: Event) -> None:
-                # The finally below runs under ``asyncio.shield`` so it survives a
-                # force-cancel of the tool task, but a shielded ``await queue.put``
-                # on a full (maxsize=200) queue would block past the abort drain's
-                # bounded gather and wedge teardown. The terminal ``tool_results``
-                # entry (set by the caller) already keeps history/DB consistent;
-                # this event only unsticks the client spinner, so drop it on the
-                # rare full-queue race rather than risk a hang.
+            def _enqueue_event_nowait(event: Event) -> None:
+                # Used where blocking on the queue would be worse than dropping
+                # the event. Terminal events: the ``finally`` below runs under
+                # ``asyncio.shield`` so it survives a force-cancel of the tool
+                # task, but a shielded ``await queue.put`` on a full
+                # (maxsize=200) queue would block past the abort drain's bounded
+                # gather and wedge teardown — and the terminal ``tool_results``
+                # entry already keeps history/DB consistent, so the event only
+                # unsticks the client spinner. Trace phases: a diagnostic span
+                # must never stall a tool task, and its row is written
+                # independently by ``_persist_dispatch_child_phase``, so a
+                # dropped stream event costs live visibility only.
                 with contextlib.suppress(asyncio.QueueFull):
                     batch.event_queue.put_nowait(event)
 
             async def _run_throttled(call: dict[str, Any]) -> None:
+                # ``tool_calls`` is the filtered well-formed set, so both are present.
+                call_tool_name = _tool_call_function_name(call)
+                call_id = call["id"]
                 try:
+                    # A tool only waits for a slot when the batch is wider than
+                    # the concurrency cap. Opening this span unconditionally
+                    # would attach a zero-length row to every tool call and
+                    # measure nothing; opening it only when the semaphore is
+                    # already saturated makes "queued behind a sibling"
+                    # distinguishable from "running" and costs nothing
+                    # otherwise.
+                    slot_wait_phase = (
+                        TracePhase.start(
+                            context,
+                            "wait_for_tool_slot",
+                            "Wait for tool slot",
+                            input_data={
+                                "tool_name": call_tool_name,
+                                "max_concurrent_tools": MAX_CONCURRENT_TOOLS,
+                                "batch_size": len(tool_calls),
+                            },
+                            parent_call_id=trace_parent_call_id,
+                        )
+                        if trace_parent_call_id is not None and tool_semaphore.locked()
+                        else None
+                    )
                     async with tool_semaphore:
-                        await self._run_single_tool(call, batch)
+                        if slot_wait_phase is not None:
+                            _enqueue_event_nowait(slot_wait_phase.start_event())
+                            slot_wait_end_event = slot_wait_phase.end_event(context)
+                            _enqueue_event_nowait(slot_wait_end_event)
+                            _persist_dispatch_child_phase(context, slot_wait_end_event)
+                        async with _dispatch_child_phase(
+                            context=context,
+                            parent_call_id=trace_parent_call_id,
+                            emit=_enqueue_event_nowait,
+                            name="dispatch_tool",
+                            label=call_tool_name or "Tool call",
+                            input_data={"tool_name": call_tool_name, "tool_call_id": call_id},
+                        ) as tool_span:
+                            await self._run_single_tool(call, batch)
+                            _mark_tool_span_outcome(tool_span, batch.tool_results.get(call_id), call_tool_name)
                 except Exception as exc:  # noqa: BLE001 — wrapper failures must not wedge the event drain
                     _record_context_error(context, "ToolExecutor._run_throttled", exc)
                 finally:
@@ -1592,23 +2021,44 @@ class ToolExecutor:
             nonlocal background_compaction_scheduled
             background_compaction_scheduled = True
 
+        # The serial tail of the dispatch phase: every tool has finished, and the
+        # turn is still inside ``dispatch_tool_calls`` while history is counted,
+        # fitted, checkpointed and — above the threshold — summarised by another
+        # LLM call. The memory manager already records that work as phases; it
+        # was simply never handed a recorder on the tool-turn path, so the most
+        # expensive tail in a dispatch was invisible.
+        history_phase_events: list[Event] = []
+        memory_trace_recorder = TracePhaseRecorder(context) if trace_parent_call_id is not None else None
         try:
-            context.conversation_history = await self.memory_manager.manage_conversation_history(
-                context.conversation_history or [],
-                conversation_id=context.conversation_id,
-                persist_checkpoint=not is_sub_agent or checkpoint_scope_key is not None,
-                checkpoint_scope_key=checkpoint_scope_key,
-                force_refresh_summary=False,
-                allow_background_cold_start=proactive_compaction,
-                parent_call_id=context.call_id if is_sub_agent else None,
-                root_call_id=context.root_call_id,
-                active_model=batch.params.model or context.active_model,
-                trigger_reason="context_usage_threshold" if proactive_compaction else None,
-                on_background_summarization_scheduled=(
-                    _mark_background_compaction_scheduled if proactive_compaction else None
-                ),
-            )
+            async with _dispatch_child_phase(
+                context=context,
+                parent_call_id=trace_parent_call_id,
+                emit=history_phase_events.append,
+                name="manage_tool_turn_history",
+                label="Manage tool-turn history",
+                input_data={"message_count": len(context.conversation_history or [])},
+            ) as history_span:
+                context.conversation_history = await self.memory_manager.manage_conversation_history(
+                    context.conversation_history or [],
+                    conversation_id=context.conversation_id,
+                    persist_checkpoint=not is_sub_agent or checkpoint_scope_key is not None,
+                    checkpoint_scope_key=checkpoint_scope_key,
+                    force_refresh_summary=False,
+                    allow_background_cold_start=proactive_compaction,
+                    parent_call_id=context.call_id if is_sub_agent else None,
+                    root_call_id=context.root_call_id,
+                    active_model=batch.params.model or context.active_model,
+                    trigger_reason="context_usage_threshold" if proactive_compaction else None,
+                    on_background_summarization_scheduled=(
+                        _mark_background_compaction_scheduled if proactive_compaction else None
+                    ),
+                    trace_recorder=memory_trace_recorder,
+                    trace_parent_call_id=history_span.call_id,
+                )
+                history_span.result["message_count"] = len(context.conversation_history)
         except HistoryBudgetExceeded as exc:
+            for trace_event in _drain_dispatch_phase_events(context, memory_trace_recorder, history_phase_events):
+                yield trace_event
             yield Event.error(
                 call_id=context.call_id,
                 error_message=str(exc),
@@ -1619,6 +2069,8 @@ class ToolExecutor:
                 metadata=context.metadata,
             )
             raise
+        for trace_event in _drain_dispatch_phase_events(context, memory_trace_recorder, history_phase_events):
+            yield trace_event
         if background_compaction_scheduled:
             yield progress_delta_event(
                 ToolProgress(
@@ -1767,12 +2219,6 @@ class ToolExecutor:
             extra_additional_data=extra_additional_data,
         )
         result = _build_non_blocking_result(status=status, job_id=job_id, tool_call_id=tool_call_id)
-        batch.tool_results[tool_call_id] = {
-            "tool_name": tool_name,
-            "result": result,
-            "success": status not in {"failed", "cancelled"},
-            "retrieval_source": _response_part_type_for_dispatch_role(role),
-        }
         _record_background_task(context, result, tool_name, display_metadata=display_metadata)
         return result
 
@@ -1808,12 +2254,6 @@ class ToolExecutor:
             extra_additional_data=extra_additional_data,
         )
         result = _build_non_blocking_result(status=existing_status, job_id=job_id, tool_call_id=tool_call_id)
-        batch.tool_results[tool_call_id] = {
-            "tool_name": tool_name,
-            "result": result,
-            "success": existing_status not in {"failed", "cancelled"},
-            "retrieval_source": _response_part_type_for_dispatch_role(role),
-        }
         _record_background_task(context, result, tool_name, display_metadata=display_metadata)
         return result
 
@@ -2335,7 +2775,6 @@ class ToolExecutor:
         tool_start_time = time.perf_counter()
         tool_llmobs_handle = None
         tool_llmobs_tags: dict[str, str] = {}
-        terminal_result: dict[str, Any] | None = None
         terminal_outcome: str | None = None
         execution_part_started = False
         _start_part_coro = None
@@ -2349,6 +2788,7 @@ class ToolExecutor:
         tool_result_ready_time: float | None = None
         result_cache_duration_ms: int | None = None
         tool_call_signature: tuple[str, str] | None = None
+        emit_synthetic_terminal_progress = False
 
         async def _emit_terminal_error_once(event: Event) -> None:
             # A single call_id must yield at most one terminal ERROR. Both the
@@ -2432,7 +2872,7 @@ class ToolExecutor:
                 _start_part_coro = None
 
         async def _record_cancelled_tool_result() -> None:
-            nonlocal terminal_outcome, terminal_part_seq, terminal_result
+            nonlocal final_result, terminal_end_seen, terminal_event_seen, terminal_outcome, terminal_part_seq
 
             already_emitted_terminal = terminal_event_seen or (
                 runner_consumption_result is not None and runner_consumption_result.terminal_event_seen
@@ -2441,19 +2881,14 @@ class ToolExecutor:
                 return
             safe_call_id = tool_call_id or context.call_id
             terminal_outcome = TERMINAL_OUTCOME_USER_STOPPED
-            terminal_result = _cancelled_tool_result()
-            if tool_call_id:
-                batch.tool_results[tool_call_id] = {
-                    "tool_name": tool_name,
-                    "result": terminal_result,
-                    "success": True,
-                    "retrieval_source": _response_part_type_for_dispatch(is_sub_agent),
-                }
+            final_result = _cancelled_tool_result()
+            terminal_event_seen = True
+            terminal_end_seen = True
             terminal_part_seq = context.next_seq()
             await batch.event_queue.put(
                 Event.end(
                     call_id=safe_call_id,
-                    result=terminal_result,
+                    result=final_result,
                     parent_call_id=context.call_id,
                     root_call_id=context.root_call_id,
                     metadata=(context.metadata or EventMetadata(content_type="json"))
@@ -2591,12 +3026,14 @@ class ToolExecutor:
                     _start_part_coro = None
 
             if prior_result is not None:
-                await _record_repeated_failed_tool_call(
+                final_result, terminal_part_seq = await _record_repeated_failed_tool_call(
                     batch=batch,
                     tool_call_id=tool_call_id,
                     tool_name=tool_name,
                     prior_result=prior_result,
                 )
+                terminal_event_seen = True
+                terminal_error_seen = True
                 return
 
             # Check for cancellation before executing the tool
@@ -2728,88 +3165,9 @@ class ToolExecutor:
                 terminal_outcome = runner_consumption_result.terminal_outcome
                 if runner_consumption_result.terminal_error_forwarded:
                     terminal_error_emitted = True
+                emit_synthetic_terminal_progress = emit_synthetic_progress
 
-                # A runner that exhausts without ever emitting its own terminal
-                # END/ERROR left ``final_result`` None — recording SUCCESS with an
-                # empty result would feed the LLM a blank tool output. Treat it as
-                # an incomplete execution instead.
-                if not terminal_event_seen and final_result is None:
-                    final_result = _incomplete_tool_result(tool_name)
-                    terminal_outcome = TERMINAL_OUTCOME_INCOMPLETE
-                    terminal_error_seen = True
-                if emit_synthetic_progress:
-                    failed = terminal_error_seen
-                    cancelled = isinstance(final_result, dict) and (
-                        final_result.get("cancelled") is True
-                        or final_result.get("terminal_outcome") == TERMINAL_OUTCOME_USER_STOPPED
-                    )
-                    progress_name = (display_metadata or {}).get("display_name") or tool_name
-                    if cancelled:
-                        progress_phase = "cancelled"
-                        progress_status = f"{progress_name} stopped."
-                    elif failed:
-                        progress_phase = "failed"
-                        progress_status = f"{progress_name} failed."
-                    else:
-                        progress_phase = "completed"
-                        progress_status = f"{progress_name} finished."
-                    await batch.event_queue.put(
-                        _synthetic_progress_event(
-                            context=context,
-                            tool_call_id=tool_call_id,
-                            tool_name=tool_name,
-                            phase=progress_phase,
-                            status=progress_status,
-                            display_metadata=display_metadata,
-                        )
-                    )
-
-            # Record result
             tool_result_ready_time = time.perf_counter()
-            is_error_result = terminal_error_seen
-            empty_output_marker = terminal_end_seen and final_result is None
-            if final_result is not None:
-                llm_result = final_result
-            elif empty_output_marker:
-                # batch.tool_results feeds both LLM history and persisted output_data;
-                # replay should preserve this completed-without-output contract.
-                llm_result = completed_without_output_tool_result(tool_name)
-            else:
-                llm_result = ""
-
-            cached_summary = None
-            cache_mode = getattr(tool_obj, "cache", "never") if tool_obj is not None else "never"
-            if (
-                not is_error_result
-                and isinstance(llm_result, dict)
-                and not empty_output_marker
-                and cache_mode != "never"
-            ):
-                cache_start = time.perf_counter()
-                try:
-                    cached_summary = await cache_large_result(
-                        result=llm_result,
-                        tool_name=tool_name,
-                        conversation_id=context.conversation_id,
-                        mode=cache_mode,
-                    )
-                except Exception as exc:  # noqa: BLE001 — caching is an optimization, never the tool result
-                    logger.warning(
-                        "Tool result caching failed after successful execution; preserving the full result",
-                        data={"tool_name": tool_name, "tool_call_id": tool_call_id, "error": str(exc)},
-                    )
-                artifact_ids = tool_result_artifact_ids(llm_result)
-                if cached_summary is not None and artifact_ids is not None:
-                    cached_summary = {**cached_summary, "artifact_ids": artifact_ids}
-                result_cache_duration_ms = int((time.perf_counter() - cache_start) * 1000)
-
-            batch.tool_results[tool_call_id] = {
-                "tool_name": tool_name,
-                "result": llm_result,
-                "success": not is_error_result,
-                "cached_summary": cached_summary,
-                "retrieval_source": _response_part_type_for_dispatch(is_sub_agent),
-            }
 
         except OperationCancelled:
             await _record_cancelled_tool_result()
@@ -2833,28 +3191,13 @@ class ToolExecutor:
 
             if (retryable := getattr(e, "is_retryable", None)) is not None:
                 error_result["retryable"] = retryable
-            terminal_result = error_result
+            final_result = error_result
             terminal_outcome = error_terminal_outcome
+            terminal_error_seen = True
+            terminal_event_seen = True
 
-            if tool_call_id:
-                batch.tool_results[tool_call_id] = {
-                    "tool_name": tool_name,
-                    "result": error_result,
-                    "success": False,
-                    "retrieval_source": _response_part_type_for_dispatch(is_sub_agent),
-                }
-                if not context.verbose and not _has_declared_progress(tool_obj, is_sub_agent=is_sub_agent):
-                    progress_name = (display_metadata or {}).get("display_name") or tool_name or "Tool"
-                    await batch.event_queue.put(
-                        _synthetic_progress_event(
-                            context=context,
-                            tool_call_id=tool_call_id,
-                            tool_name=tool_name or "<unknown>",
-                            phase="failed",
-                            status=f"{progress_name} failed.",
-                            display_metadata=display_metadata,
-                        )
-                    )
+            if tool_call_id and not context.verbose and not _has_declared_progress(tool_obj, is_sub_agent=is_sub_agent):
+                emit_synthetic_terminal_progress = True
 
             terminal_part_seq = context.next_seq()
             error_event = Event.error(
@@ -2882,92 +3225,78 @@ class ToolExecutor:
             raise
 
         finally:
-            # CancelledError (BaseException) bypasses `except Exception`,
-            # batch.tool_results may be empty here. Store a synthetic error
-            # before the outer task wrapper posts completion — otherwise execute() emits
-            # the assistant tool_calls message without a matching tool-result
-            # and the next LLM request fails with "No tool output found".
-            if tool_call_id and tool_call_id not in batch.tool_results:
-                terminal_outcome = TERMINAL_OUTCOME_INCOMPLETE
-                batch.tool_results[tool_call_id] = {
-                    "tool_name": tool_name,
-                    "result": _incomplete_tool_result(tool_name),
-                    "success": False,
-                    "retrieval_source": _response_part_type_for_dispatch(is_sub_agent),
-                }
-
-            tool_result_data = batch.tool_results.get(tool_call_id, {}) if tool_call_id else {}
-            result = tool_result_data.get("result", terminal_result)
-            persisted_result = sub_agent_result_for_parent(result) if is_sub_agent else result
-            output_data: dict[str, Any] | None
-            if isinstance(persisted_result, dict):
-                output_data = persisted_result
-            elif isinstance(persisted_result, str):
-                output_data = {"result": persisted_result, "type": "string"}
-            elif persisted_result is not None:
-                output_data = {"result": str(persisted_result), "type": "other"}
-            else:
-                output_data = None
             was_request_cancelled = bool(context.cancellation_token and context.cancellation_token.is_set())
-            is_background_pending = (
-                isinstance(result, dict)
-                and result.get("mode") == "non_blocking"
-                and str(result.get("status")) in {"running", "queued", "processing"}
+            empty_output_marker = terminal_end_seen and final_result is None
+            dispatch_outcome = _normalize_terminal_tool_dispatch_outcome(
+                tool_name=tool_name,
+                result=final_result,
+                is_sub_agent=is_sub_agent,
+                terminal_event_seen=terminal_event_seen,
+                terminal_end_seen=terminal_end_seen,
+                terminal_error_seen=terminal_error_seen,
+                terminal_outcome=terminal_outcome,
+                terminal_part_seq=terminal_part_seq,
+                request_cancelled=was_request_cancelled,
             )
-            is_cancelled_result = isinstance(result, dict) and (
-                result.get("cancelled") is True
-                or str(result.get("terminal_outcome") or "") == TERMINAL_OUTCOME_USER_STOPPED
-                or str(result.get("error_type") or "") == "OperationCancelled"
-            )
-            is_cancelled = is_cancelled_result or (
-                was_request_cancelled and (is_background_pending or not tool_result_data.get("success"))
-            )
-            if is_cancelled and not is_cancelled_result:
-                if isinstance(output_data, dict):
-                    output_data["cancelled"] = True
-                else:
-                    output_data = {"cancelled": True}
-            exec_status = (
-                "cancelled" if is_cancelled else ("completed" if tool_result_data.get("success") else "failed")
-            )
-            exec_error = (
-                {"error_message": (result.get("error_message") if isinstance(result, dict) else str(result))}
-                if (not tool_result_data.get("success") and exec_status != "cancelled")
-                else None
-            )
-            if tool_llmobs_handle is not None:
-                try:
-                    annotate_llmobs_span(
-                        span=tool_llmobs_handle.span,
-                        output_data=sanitize_llmobs_value(
-                            {
-                                "status": exec_status,
-                                "result": output_data,
-                                "error": exec_error,
-                                "tool_call_id": tool_call_id,
-                                "tool_name": tool_name,
-                            }
-                        ),
-                        metrics={"duration_ms": (time.perf_counter() - tool_start_time) * 1000},
-                        tags={**tool_llmobs_tags, "status": exec_status},
+
+            cached_summary = None
+            if tool_call_id:
+                batch.tool_results[tool_call_id] = dispatch_outcome.to_batch_tool_result(
+                    tool_name=tool_name,
+                    retrieval_source=_response_part_type_for_dispatch(is_sub_agent),
+                    cached_summary=None,
+                )
+            cache_mode = getattr(tool_obj, "cache", "never") if tool_obj is not None else "never"
+            if (
+                dispatch_outcome.kind == "completed"
+                and isinstance(dispatch_outcome.llm_result, dict)
+                and not empty_output_marker
+                and tool_name is not None
+                and tool_call_id is not None
+                and cache_mode != "never"
+            ):
+                cached_summary, result_cache_duration_ms = await _cache_tool_result(
+                    dispatch_outcome.llm_result,
+                    tool_name=tool_name,
+                    tool_call_id=tool_call_id,
+                    conversation_id=context.conversation_id,
+                    mode=cache_mode,
+                    context=context,
+                    event_queue=batch.event_queue,
+                )
+                batch.tool_results[tool_call_id] = dispatch_outcome.to_batch_tool_result(
+                    tool_name=tool_name,
+                    retrieval_source=_response_part_type_for_dispatch(is_sub_agent),
+                    cached_summary=cached_summary,
+                )
+
+            # Synthetic progress is a live projection of the execution terminal,
+            # not of the later durability attempt. Preserve the public SSE order:
+            # a completed tool may subsequently emit ToolPersistenceError while
+            # its LLM-visible result is replaced below.
+            if emit_synthetic_terminal_progress and tool_call_id:
+                progress_phase, progress_status = dispatch_outcome.progress_projection
+                await batch.event_queue.put(
+                    _synthetic_progress_event(
+                        context=context,
+                        tool_call_id=tool_call_id,
+                        tool_name=tool_name or "<unknown>",
+                        phase=progress_phase,
+                        status=progress_status,
+                        display_metadata=display_metadata,
                     )
-                except Exception as _llmobs_err:  # noqa: BLE001 — observability must never crash the tool path
-                    logger.warning(f"LLMObs output annotation failed for tool '{tool_name}': {_llmobs_err}")
-                try:
-                    tool_llmobs_handle.close()
-                except Exception as _llmobs_err:  # noqa: BLE001 — observability must never wedge tool completion
-                    logger.warning(f"LLMObs span close failed for tool '{tool_name}': {_llmobs_err}")
+                )
 
             await _await_sub_agent_setup()
             await _await_tool_start()
 
             if context.conversation_id and tool_call_id and execution_part_started:
                 try:
-                    if not is_background_pending or is_cancelled:
-                        if terminal_part_seq is None:
-                            terminal_part_seq = context.next_seq()
+                    if not dispatch_outcome.is_background_pending:
+                        if dispatch_outcome.terminal_part_seq is None:
+                            dispatch_outcome = dispatch_outcome.with_terminal_part_seq(context.next_seq())
                         if tool_call_id in batch.tool_request_part_seqs:
-                            batch.tool_response_part_seqs[tool_call_id] = terminal_part_seq
+                            batch.tool_response_part_seqs[tool_call_id] = cast(int, dispatch_outcome.terminal_part_seq)
                         tool_timing_ms: dict[str, int | bool] = {
                             "before_result_cache": int(
                                 ((tool_result_ready_time or time.perf_counter()) - tool_start_time) * 1000
@@ -2977,11 +3306,14 @@ class ToolExecutor:
                         if result_cache_duration_ms is not None:
                             tool_timing_ms["result_cache"] = result_cache_duration_ms
                             tool_timing_ms["result_cache_written"] = cached_summary is not None
-                        cached_meta = {"tool_timing_ms": tool_timing_ms}
-                        if terminal_outcome is not None:
-                            cached_meta["terminal_outcome"] = terminal_outcome
-                        elif is_cancelled:
-                            cached_meta["terminal_outcome"] = TERMINAL_OUTCOME_USER_STOPPED
+                        # The same instant ``total_before_persistence`` measures
+                        # to, in wall clock. Sent so the row's ``completed_at``
+                        # is when the tool finished rather than when the outbox
+                        # worker got round to applying the write.
+                        tool_completed_at = utc_now_naive()
+                        cached_meta: dict[str, Any] = {"tool_timing_ms": tool_timing_ms}
+                        if dispatch_outcome.terminal_outcome is not None:
+                            cached_meta["terminal_outcome"] = dispatch_outcome.terminal_outcome
                         if cached_summary is not None:
                             cached_meta["cached_tool_result"] = cached_summary
                         # Outbox the write so it survives a process kill between
@@ -2998,10 +3330,11 @@ class ToolExecutor:
                                 HANDLER_COMPLETE_EXECUTION_PART,
                                 {
                                     "part_id": tool_call_id,
-                                    "output_data": output_data,
-                                    "error_info": exec_error,
-                                    "status": exec_status,
+                                    "output_data": dispatch_outcome.persistence_output_data,
+                                    "error_info": dispatch_outcome.persistence_error_info,
+                                    "status": dispatch_outcome.persistence_status,
                                     "extra_metadata": cached_meta,
+                                    "completed_at": tool_completed_at.isoformat(),
                                 },
                             )
                         finally:
@@ -3018,7 +3351,11 @@ class ToolExecutor:
                     # result that cannot be replayed.
                     _record_context_error(context, "ExecutionService.complete_execution_part", e)
                     if tool_call_id:
-                        original_tool_result_data = batch.tool_results.get(tool_call_id, {})
+                        original_tool_result_data = dispatch_outcome.to_batch_tool_result(
+                            tool_name=tool_name,
+                            retrieval_source=_response_part_type_for_dispatch(is_sub_agent),
+                            cached_summary=cached_summary,
+                        )
                         _remember_failed_tool_call(
                             self._failed_tool_call_results,
                             tool_call_id=tool_call_id,
@@ -3036,12 +3373,13 @@ class ToolExecutor:
                             "original_error_type": redact_text(type(e).__name__, max_chars=256),
                             "original_error_message": redact_text(str(e)),
                         }
-                        batch.tool_results[tool_call_id] = {
-                            "tool_name": tool_name,
-                            "result": persistence_error,
-                            "success": False,
-                            "retrieval_source": _response_part_type_for_dispatch(is_sub_agent),
-                        }
+                        dispatch_outcome = dispatch_outcome.replaced_by_persistence_failure(persistence_error)
+                        cached_summary = None
+                        batch.tool_results[tool_call_id] = dispatch_outcome.to_batch_tool_result(
+                            tool_name=tool_name,
+                            retrieval_source=_response_part_type_for_dispatch(is_sub_agent),
+                            cached_summary=None,
+                        )
                         await _emit_terminal_error_once(
                             Event.error(
                                 call_id=tool_call_id,
@@ -3054,7 +3392,38 @@ class ToolExecutor:
                             )
                         )
 
-            final_tool_result_data = batch.tool_results.get(tool_call_id, {}) if tool_call_id else {}
+            final_tool_result_data: dict[str, Any] = {}
+            if tool_call_id:
+                final_tool_result_data = dispatch_outcome.to_batch_tool_result(
+                    tool_name=tool_name,
+                    retrieval_source=_response_part_type_for_dispatch(is_sub_agent),
+                    cached_summary=cached_summary,
+                )
+                batch.tool_results[tool_call_id] = final_tool_result_data
+
+            if tool_llmobs_handle is not None:
+                try:
+                    annotate_llmobs_span(
+                        span=tool_llmobs_handle.span,
+                        output_data=sanitize_llmobs_value(
+                            {
+                                "status": dispatch_outcome.kind,
+                                "result": dispatch_outcome.persistence_output_data,
+                                "error": dispatch_outcome.persistence_error_info,
+                                "tool_call_id": tool_call_id,
+                                "tool_name": tool_name,
+                            }
+                        ),
+                        metrics={"duration_ms": (time.perf_counter() - tool_start_time) * 1000},
+                        tags={**tool_llmobs_tags, "status": dispatch_outcome.kind},
+                    )
+                except Exception as _llmobs_err:  # noqa: BLE001 — observability must never crash the tool path
+                    logger.warning(f"LLMObs output annotation failed for tool '{tool_name}': {_llmobs_err}")
+                try:
+                    tool_llmobs_handle.close()
+                except Exception as _llmobs_err:  # noqa: BLE001 — observability must never wedge tool completion
+                    logger.warning(f"LLMObs span close failed for tool '{tool_name}': {_llmobs_err}")
+
             if tool_call_signature is not None:
                 _remember_failed_tool_call(
                     self._failed_tool_call_results,

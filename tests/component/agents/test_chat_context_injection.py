@@ -46,6 +46,9 @@ class _DeterministicTestEmbedder:
     async def embed_query(self, text: str) -> list[float]:
         return self._embed(text)
 
+    async def embed_queries(self, queries: list[str]) -> list[list[float] | None]:
+        return [self._embed(query) if query and query.strip() else None for query in queries]
+
     def _embed(self, text: str) -> list[float]:
         slots = [0.0] * self.dimension
         for token in str(text).lower().split():
@@ -91,7 +94,7 @@ async def _managed_kb(*, name: str, source_paths: list[str], **kb_kwargs):
     embedder = kb_kwargs.pop("embedder", _DeterministicTestEmbedder())
     kb = KnowledgeBase(name=name, source_paths=source_paths, **kb_kwargs)
     kb._embedder = embedder
-    kb._upload_local_source_object = AsyncMock(return_value=f"tests/{kb.id}/source")
+    kb._upload_local_source_object = AsyncMock(return_value=f"knowledge_bases/{kb.id}/source")
     try:
         await kb_registry.register(kb, auto_initialize=True)
         yield kb
@@ -164,7 +167,7 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
         )
 
     async def _fake_fetch_user_profile():
-        return {}
+        return None
 
     async def _noop_title_background(*_args, **_kwargs):
         return None
@@ -230,7 +233,7 @@ def _stub_attachment_authz_seam(monkeypatch):
     (``build_llm_input_with_context_tags`` / ``build_user_content``) exercised:
     the returned row carries ``uploaded_by_user_id`` matching the test user and
     no ``conversation_id``, so authorization resolves through the uploader-match
-    branch without a DB round-trip or a Core-API admin lookup.
+    branch without a DB round-trip or tenant-admin lookup.
     """
     from app.endpoints import attachment_access as authz_mod
 
@@ -492,7 +495,11 @@ async def test_processing_placeholder_injection(monkeypatch):
     resp = await exec_mod.chat_with_agent(req, id="AnyAgent", current_user=TEST_USER)
     assert isinstance(resp, dict) and "events" in resp
     assert fake_agent.last_input is not None
-    assert "Processing..." in fake_agent.last_input
+    # A still-processing attachment renders a status marker and a recovery
+    # sentence, never the "Processing..." placeholder as document content.
+    assert 'status="processing"' in fake_agent.last_input
+    assert "Content not yet extracted" in fake_agent.last_input
+    assert "Processing..." not in fake_agent.last_input
 
 
 @pytest.mark.skipif(
@@ -568,7 +575,7 @@ and more widgets.
 
             assert isinstance(resp, dict) and "events" in resp
             assert fake_agent.last_input is not None
-            # Should contain the KB context block inside system_context.
+            # Should contain the KB context block inside turn_context.
             assert "<retrieved_knowledge " in fake_agent.last_input
             assert "KB fact about widgets" in fake_agent.last_input
     finally:

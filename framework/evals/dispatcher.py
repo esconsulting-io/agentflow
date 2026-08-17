@@ -7,6 +7,7 @@ format_version 2: lookup matching by tool + arguments (exact, partial, or defaul
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 import copy
 from dataclasses import dataclass, field
 import json
@@ -14,8 +15,15 @@ from pathlib import Path
 import time
 from typing import Any
 
-from framework.evals.fixture_accounts import resolve_fixture_account_key, resolve_fixture_record_key
+from framework.evals.builtin_fixture_sets import register_builtin_eval_fixture_sets
+from framework.evals.fixture_accounts import resolve_fixture_account_key
 from framework.exceptions import ToolExecutionError
+from framework.extensions.eval_fixture_sets import (
+    EvalFixtureArgumentPhase,
+    EvalFixtureArgumentRequest,
+    EvalFixtureSetError,
+    eval_fixture_set_registry,
+)
 
 _FIXTURE_ROOT = Path(__file__).resolve().parents[2] / "eval_fixtures"
 _SUPPORTED_FORMAT_VERSIONS = frozenset({1, 2})
@@ -51,6 +59,7 @@ class FixtureInteraction:
     match_arguments: dict[str, Any] | None = None
     match_query_contains: str | None = None
     is_default: bool = False
+    raises: dict[str, str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +96,7 @@ def _parse_interaction(index: int, item: dict[str, Any]) -> FixtureInteraction:
         "match_arguments",
         "match_query_contains",
         "is_default",
+        "raises",
     }
     if set(item) - allowed or not {"tool", "arguments", "result", "access"} <= set(item):
         raise ValueError(f"interactions[{index}] has an invalid shape")
@@ -112,6 +122,12 @@ def _parse_interaction(index: int, item: dict[str, Any]) -> FixtureInteraction:
         raise ValueError(f"interactions[{index}] read interaction cannot update state")
     if is_default and arguments.get("_default") is not True:
         arguments = {**arguments, "_default": True}
+    raises = item.get("raises")
+    if raises is not None:
+        if not isinstance(raises, dict) or not isinstance(raises.get("error_type"), str):
+            raise ValueError(f"interactions[{index}] raises must include error_type")
+        if not isinstance(raises.get("message"), str):
+            raise ValueError(f"interactions[{index}] raises must include message")
     return FixtureInteraction(
         tool=tool,
         arguments=copy.deepcopy(arguments),
@@ -121,6 +137,7 @@ def _parse_interaction(index: int, item: dict[str, Any]) -> FixtureInteraction:
         match_arguments=copy.deepcopy(match_arguments) if match_arguments is not None else None,
         match_query_contains=match_query_contains,
         is_default=is_default or arguments.get("_default") is True,
+        raises=copy.deepcopy(raises) if raises is not None else None,
     )
 
 
@@ -142,8 +159,11 @@ def _load_world(fixture_set: str) -> FixtureWorld:
     cached = _world_cache.get(fixture_set)
     if cached is not None:
         return cached
-    path = _FIXTURE_ROOT / fixture_set / "world.v1.json"
+    register_builtin_eval_fixture_sets()
     try:
+        contribution = eval_fixture_set_registry.get(fixture_set)
+        fixture_root = contribution.fixture_root if contribution is not None else _FIXTURE_ROOT / fixture_set
+        path = fixture_root / "world.v1.json"
         raw = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
         raise ValueError(f"Unknown eval fixture set {fixture_set!r}") from exc
@@ -173,36 +193,48 @@ def fixture_set_includes_tool(fixture_set: str, tool_name: str) -> bool:
     return tool_name in _load_world(fixture_set).known_tools
 
 
+def resolve_fixture_tool_arguments(*, fixture_set: str, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    """Apply a fixture pack's pre-schema identifier mapping, when declared."""
+    world = _load_world(fixture_set)
+    contribution = eval_fixture_set_registry.require(fixture_set)
+    if contribution.key_resolver is None:
+        return dict(arguments)
+    resolved = contribution.key_resolver(
+        EvalFixtureArgumentRequest(
+            fixture_set=fixture_set,
+            phase=EvalFixtureArgumentPhase.PRE_VALIDATION,
+            tool_name=tool_name,
+            arguments=arguments,
+            initial_state=world.initial_state,
+        )
+    )
+    if not isinstance(resolved, Mapping):
+        raise EvalFixtureSetError("eval fixture key_resolver must return a mapping")
+    return dict(resolved)
+
+
 def _normalize_fixture_lookup_arguments(
     world: FixtureWorld,
     arguments: dict[str, Any],
+    *,
+    tool_name: str = "",
 ) -> dict[str, Any]:
     """Map canonical eval UUIDs back to fixture keys for interaction lookup."""
-    args = dict(arguments)
-    state = world.initial_state
-    if not isinstance(state, dict):
-        return args
-
-    accounts = state.get("accounts")
-    contacts = state.get("contacts")
-    lookup_targets: list[tuple[str, dict[str, Any] | None]] = [
-        ("account_id", accounts if isinstance(accounts, dict) else None),
-        ("record_id", accounts if isinstance(accounts, dict) else None),
-        ("contact_id", contacts if isinstance(contacts, dict) else None),
-    ]
-    for key, records in lookup_targets:
-        if records is None:
-            continue
-        value = args.get(key)
-        if not isinstance(value, str):
-            continue
-        try:
-            resolved = resolve_fixture_record_key(value, records=records)
-        except Exception:  # noqa: BLE001 - skip normalization when fixture record map is malformed
-            continue
-        if resolved is not None:
-            args[key] = resolved
-    return args
+    contribution = eval_fixture_set_registry.get(world.fixture_set)
+    if contribution is None or contribution.key_resolver is None:
+        return dict(arguments)
+    resolved = contribution.key_resolver(
+        EvalFixtureArgumentRequest(
+            fixture_set=world.fixture_set,
+            phase=EvalFixtureArgumentPhase.LOOKUP,
+            tool_name=tool_name,
+            arguments=arguments,
+            initial_state=world.initial_state,
+        )
+    )
+    if not isinstance(resolved, Mapping):
+        raise EvalFixtureSetError("eval fixture key_resolver must return a mapping")
+    return dict(resolved)
 
 
 def _prune_sessions(now: float) -> None:
@@ -360,17 +392,36 @@ def _lookup_specificity(interaction: FixtureInteraction) -> tuple[int, int, int]
     )
 
 
-def _default_matches_arguments(interaction: FixtureInteraction, arguments: dict[str, Any]) -> bool:
+def _matches_arguments(interaction: FixtureInteraction, arguments: dict[str, Any]) -> bool:
     if interaction.match_arguments is None:
         return True
     return all(arguments.get(key) == value for key, value in interaction.match_arguments.items())
+
+
+def _blocked_lookup_matches(
+    interactions: list[FixtureInteraction],
+    arguments: dict[str, Any],
+) -> list[FixtureInteraction]:
+    """Find known lookup intents whose required match arguments do not match."""
+    blocked: list[FixtureInteraction] = []
+    query = _query_value(arguments)
+    for interaction in interactions:
+        if interaction.is_default or interaction.match_arguments is None:
+            continue
+        if interaction.match_query_contains is None:
+            continue
+        if interaction.match_query_contains.lower() not in query:
+            continue
+        if not _matches_arguments(interaction, arguments):
+            blocked.append(interaction)
+    return blocked
 
 
 def _select_default_interaction(
     defaults: list[FixtureInteraction],
     arguments: dict[str, Any],
 ) -> FixtureInteraction | None:
-    matching = [interaction for interaction in defaults if _default_matches_arguments(interaction, arguments)]
+    matching = [interaction for interaction in defaults if _matches_arguments(interaction, arguments)]
     if not matching:
         return None
     return max(
@@ -387,9 +438,8 @@ def _lookup_interaction(
     exact: FixtureInteraction | None = None
     partial_matches: list[FixtureInteraction] = []
     defaults: list[FixtureInteraction] = []
-    for interaction in world.interactions:
-        if interaction.tool != tool_name:
-            continue
+    tool_interactions = [interaction for interaction in world.interactions if interaction.tool == tool_name]
+    for interaction in tool_interactions:
         if _is_literal_exact_argument_match(interaction, arguments):
             exact = interaction
             break
@@ -418,6 +468,24 @@ def _lookup_interaction(
             tool_name=tool_name,
             error_type="EVAL_FIXTURE_AMBIGUOUS_MATCH",
             details={"actual_arguments": arguments, "match_count": len(partial_matches)},
+        )
+    blocked_matches = _blocked_lookup_matches(
+        tool_interactions,
+        arguments,
+    )
+    if blocked_matches:
+        required_arguments = sorted(
+            {key for interaction in blocked_matches for key in (interaction.match_arguments or {})}
+        )
+        raise FixtureDispatchError(
+            f"Fixture interaction matched tool {tool_name!r} but required match arguments were missing or incorrect.",
+            tool_name=tool_name,
+            error_type="EVAL_FIXTURE_ARGUMENT_MISMATCH",
+            details={
+                "actual_arguments": arguments,
+                "required_match_arguments": required_arguments,
+                "blocked_match_count": len(blocked_matches),
+            },
         )
     return _select_default_interaction(defaults, arguments)
 
@@ -684,6 +752,25 @@ def _apply_task_state_to_result(
     return merged
 
 
+def _maybe_raise_fixture_error(
+    expected: FixtureInteraction,
+    tool_name: str,
+    arguments: dict[str, Any],
+) -> None:
+    if expected.raises is None:
+        return
+    template = expected.raises["message"]
+    try:
+        message = template.format(**arguments)
+    except KeyError:
+        message = template
+    raise FixtureDispatchError(
+        message,
+        tool_name=tool_name,
+        error_type=expected.raises["error_type"],
+    )
+
+
 def _apply_interaction(
     session: _FixtureSession,
     expected: FixtureInteraction,
@@ -692,6 +779,7 @@ def _apply_interaction(
     world: FixtureWorld,
     arguments: dict[str, Any],
 ) -> Any:
+    _maybe_raise_fixture_error(expected, tool_name, arguments)
     if expected.access == "write" and not expected.state_updates:
         raise FixtureDispatchError(
             f"Write tool {tool_name!r} has no fixture state transition.",
@@ -780,7 +868,7 @@ async def dispatch_fixture_tool(
         expected = _lookup_interaction(
             world,
             tool_name,
-            _normalize_fixture_lookup_arguments(world, arguments),
+            _normalize_fixture_lookup_arguments(world, arguments, tool_name=tool_name),
         )
         if expected is None and tool_name == "get_task":
             task_id = arguments.get("uuid")
@@ -825,6 +913,7 @@ __all__ = [
     "fixture_workflow_instance_exists",
     "get_fixture_initial_state_value",
     "register_fixture_workflow_instance",
+    "resolve_fixture_tool_arguments",
     "get_fixture_account_snapshot",
     "reset_fixture_runtime_for_testing",
 ]

@@ -81,7 +81,7 @@ class TestBatchDimValidation:
                 embeddings=embeddings,
                 file_hash="hash0",
                 source_file="mixed.txt",
-                s3_key="knowledge_bases/test/source.txt",
+                s3_key="knowledge_bases/kb-unit/source.txt",
             )
 
     @pytest.mark.asyncio
@@ -96,7 +96,7 @@ class TestBatchDimValidation:
                 embeddings=embeddings,
                 file_hash="hash0",
                 source_file=None,
-                s3_key="knowledge_bases/test/source.txt",
+                s3_key="knowledge_bases/kb-unit/source.txt",
             )
 
     @pytest.mark.asyncio
@@ -111,7 +111,7 @@ class TestBatchDimValidation:
                 embeddings=embeddings,
                 file_hash="hash0",
                 source_file="ok.txt",
-                s3_key="knowledge_bases/test/source.txt",
+                s3_key="knowledge_bases/kb-unit/source.txt",
             )
 
     @pytest.mark.asyncio
@@ -206,7 +206,7 @@ class TestQueryDimValidation:
                 embeddings=emb,
                 file_hash="h1",
                 source_file="prime.txt",
-                s3_key="knowledge_bases/test/source.txt",
+                s3_key=f"knowledge_bases/{kb.id}/source.txt",
             )
             expected_dim = len(emb[0])
             assert expected_dim != stale_dim, "precondition: embedder dim differs from injected stale dim"
@@ -287,7 +287,7 @@ async def test_reingest_with_fewer_chunks_removes_stale_rows():
             embeddings=first_embs,
             file_hash="v1",
             source_file="regression.txt",
-            s3_key="knowledge_bases/test/source.txt",
+            s3_key=f"knowledge_bases/{kb.id}/source.txt",
         )
         first_count = await kb.vector_db.document_count()
         assert first_count >= 5
@@ -305,7 +305,7 @@ async def test_reingest_with_fewer_chunks_removes_stale_rows():
             embeddings=second_embs,
             file_hash="v2",
             source_file="regression.txt",
-            s3_key="knowledge_bases/test/source.txt",
+            s3_key=f"knowledge_bases/{kb.id}/source.txt",
         )
 
         chunks_after = await kb.vector_db.fetch_document_chunks("regression_doc")

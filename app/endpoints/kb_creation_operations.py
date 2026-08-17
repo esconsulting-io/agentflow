@@ -1,4 +1,9 @@
-"""Tenant-admin control plane for durable knowledge-base creation."""
+"""Creator-or-admin control plane for durable knowledge-base creation.
+
+Any authenticated user may create knowledge bases; each operation is visible
+and actionable to its creator, while tenant admins keep full tenant-wide
+access. Non-creators are denied as 404 so operation existence is not leaked.
+"""
 
 from datetime import datetime
 
@@ -10,7 +15,7 @@ from app.endpoints.knowledge_bases.response_models import (
     KnowledgeBaseCreationOperationListResponse,
     KnowledgeBaseCreationOperationResponse,
 )
-from app.endpoints.principal_guards import require_tenant_admin_principal
+from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.knowledge.creation import (
     CreationConflictError,
@@ -19,20 +24,34 @@ from framework.knowledge.creation import (
     creation_operations_enabled,
     dismiss_operation,
     get_operation,
+    get_operation_owner_id,
     list_operations,
     retry_operation,
 )
 
 router = APIRouter(prefix="/knowledge-base-operations", tags=["knowledge-base-operations"])
 
+_ADMIN_CHECK_DETAIL = "Tenant admin permission required for knowledge-base creation operations."
 
-async def _require_admin(current_user: AuthenticatedPrincipal = Depends(get_current_user)) -> AuthenticatedPrincipal:
-    await require_tenant_admin_principal(
-        current_user, detail="Tenant admin permission required for knowledge-base creation operations."
-    )
+
+async def _require_operations_principal(
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+) -> AuthenticatedPrincipal:
     if not creation_operations_enabled():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource not found")
     return current_user
+
+
+async def _require_operation_access(operation_id: str, current_user: AuthenticatedPrincipal) -> None:
+    """Allow the operation's creator or a tenant admin; deny non-creators as 404 (no existence leak)."""
+    if await is_tenant_admin_principal(current_user, detail=_ADMIN_CHECK_DETAIL):
+        return
+    try:
+        owner_id = await get_operation_owner_id(operation_id, current_user.tenant_name)
+    except CreationNotFoundError as exc:
+        raise _map_error(exc) from exc
+    if owner_id != current_user.user_id:
+        raise _map_error(CreationNotFoundError())
 
 
 def _map_error(exc: Exception) -> HTTPException:
@@ -45,19 +64,26 @@ def _map_error(exc: Exception) -> HTTPException:
 
 @router.get("", response_model=KnowledgeBaseCreationOperationListResponse, response_model_exclude_none=True)
 async def list_creation_operations(
-    current_user: AuthenticatedPrincipal = Depends(_require_admin),
+    current_user: AuthenticatedPrincipal = Depends(_require_operations_principal),
     cursor: datetime | None = Query(None),
     limit: int = Query(50, ge=1, le=100),
 ):
-    items, next_cursor = await list_operations(current_user.tenant_name, cursor=cursor, limit=limit)
+    is_admin = await is_tenant_admin_principal(current_user, detail=_ADMIN_CHECK_DETAIL)
+    items, next_cursor = await list_operations(
+        current_user.tenant_name,
+        cursor=cursor,
+        limit=limit,
+        created_by_user_id=None if is_admin else current_user.user_id,
+    )
     return {"items": items, "next_cursor": next_cursor}
 
 
 @router.get("/{operation_id}", response_model=KnowledgeBaseCreationOperationResponse, response_model_exclude_none=True)
 async def get_creation_operation(
     operation_id: str,
-    current_user: AuthenticatedPrincipal = Depends(_require_admin),
+    current_user: AuthenticatedPrincipal = Depends(_require_operations_principal),
 ):
+    await _require_operation_access(operation_id, current_user)
     try:
         return await get_operation(operation_id, current_user.tenant_name)
     except (CreationConflictError, CreationNotFoundError) as exc:
@@ -70,9 +96,10 @@ async def get_creation_operation(
 async def cancel_creation_operation(
     operation_id: str,
     request: KnowledgeBaseCreationActionRequest,
-    current_user: AuthenticatedPrincipal = Depends(_require_admin),
+    current_user: AuthenticatedPrincipal = Depends(_require_operations_principal),
     idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
 ):
+    await _require_operation_access(operation_id, current_user)
     action_key = require_idempotency_key(idempotency_key)
     try:
         return await cancel_operation(
@@ -89,9 +116,10 @@ async def retry_creation_operation(
     operation_id: str,
     request: KnowledgeBaseCreationActionRequest,
     response: Response,
-    current_user: AuthenticatedPrincipal = Depends(_require_admin),
+    current_user: AuthenticatedPrincipal = Depends(_require_operations_principal),
     idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
 ):
+    await _require_operation_access(operation_id, current_user)
     action_key = require_idempotency_key(idempotency_key)
     try:
         operation = await retry_operation(
@@ -109,9 +137,10 @@ async def retry_creation_operation(
 async def dismiss_creation_operation(
     operation_id: str,
     request: KnowledgeBaseCreationActionRequest,
-    current_user: AuthenticatedPrincipal = Depends(_require_admin),
+    current_user: AuthenticatedPrincipal = Depends(_require_operations_principal),
     idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
 ):
+    await _require_operation_access(operation_id, current_user)
     action_key = require_idempotency_key(idempotency_key)
     try:
         return await dismiss_operation(

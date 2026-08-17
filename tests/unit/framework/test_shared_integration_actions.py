@@ -4,22 +4,58 @@ from framework.context.tool_context import clear_context
 from framework.exceptions import ToolError
 from framework.identity.principal import DelegatedActor, PrincipalRef
 from framework.integrations.shared_actions import execute_shared_integration_action
+from framework.integrations.shared_provider import (
+    SharedIntegrationActionRequest,
+    SharedIntegrationActionResult,
+    SharedIntegrationConsumer,
+    SharedIntegrationGrantRequest,
+    SharedIntegrationGrantResult,
+    SharedIntegrationSubject,
+    shared_integration_provider_registry,
+)
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.mock_only, pytest.mark.unit, pytest.mark.asyncio]
 
 
+class _Provider:
+    def __init__(self) -> None:
+        self.action_requests: list[SharedIntegrationActionRequest] = []
+        self.action_error: Exception | None = None
+
+    async def execute_action(self, request: SharedIntegrationActionRequest) -> SharedIntegrationActionResult:
+        self.action_requests.append(request)
+        if self.action_error is not None:
+            raise self.action_error
+        return SharedIntegrationActionResult(
+            ok=True,
+            data={"sendSlackMessage": {"ok": True}},
+            owner_platform="customer-platform",
+            error=None,
+            reason_code=None,
+        )
+
+    async def resolve_grants(self, request: SharedIntegrationGrantRequest) -> SharedIntegrationGrantResult:
+        return SharedIntegrationGrantResult(grants=())
+
+
 @pytest.fixture(autouse=True)
 def integration_action_context():
+    provider_snapshot = shared_integration_provider_registry.snapshot()
+    provider = _Provider()
+    shared_integration_provider_registry.restore(provider)
     clear_context()
     set_full_context_fixture(bearer_token=None, tenant_id="tenant-1", user_id=canonical_test_user_id("user-1"))
-    yield
-    clear_context()
+    try:
+        yield provider
+    finally:
+        clear_context()
+        shared_integration_provider_registry.restore(provider_snapshot)
 
 
-async def test_execute_shared_integration_action_builds_contract_payload() -> None:
-    captured: dict[str, object] = {}
-
+async def test_execute_shared_integration_action_builds_provider_request(
+    integration_action_context: _Provider,
+) -> None:
     actor = PrincipalRef(
         provider="auth0",
         issuer="https://tenant.auth0.test",
@@ -45,49 +81,26 @@ async def test_execute_shared_integration_action_builds_contract_payload() -> No
         auth_principal=principal,
     )
 
-    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
-        captured["operation_name"] = operation_name
-        captured["query"] = query
-        captured["variables"] = variables
-        captured["kwargs"] = kwargs
-        return {
-            "integrationActionExecute": {
-                "providerId": "slack",
-                "action": "slack.messages.send",
-                "ownerPlatform": "syncly",
-                "ok": True,
-                "data": {"sendSlackMessage": {"ok": True}},
-                "error": None,
-                "reasonCode": None,
-            }
-        }
-
     result = await execute_shared_integration_action(
         provider_id="slack",
         capability="message_send",
         action="slack.messages.send",
         payload={"channel": "C123", "text": "hello"},
         tool_name="send_slack_message",
-        graphql_execute=fake_execute_graphql,
     )
 
     assert result == {"sendSlackMessage": {"ok": True}}
-    assert captured["operation_name"] == "IntegrationActionExecute"
-    assert captured["variables"] == {
-        "input": {
-            "providerId": "slack",
-            "capability": "message_send",
-            "action": "slack.messages.send",
-            "payload": {"channel": "C123", "text": "hello"},
-            "consumer": {"platform": "agentflow", "surface": "tool_runtime"},
-            "subject": {"tenantId": "tenant-1", "userId": "auth0|delegated-user"},
-        }
-    }
-    assert captured["kwargs"] == {
-        "tool_name": "send_slack_message",
-        "timeout": 30.0,
-        "max_attempts": 1,
-    }
+    assert integration_action_context.action_requests == [
+        SharedIntegrationActionRequest(
+            provider_id="slack",
+            capability="message_send",
+            action="slack.messages.send",
+            payload={"channel": "C123", "text": "hello"},
+            consumer=SharedIntegrationConsumer(platform="agentflow", surface="tool_runtime"),
+            subject=SharedIntegrationSubject(tenant_id="tenant-1", user_id="auth0|delegated-user"),
+            tool_name="send_slack_message",
+        )
+    ]
 
 
 async def test_execute_shared_integration_action_calls_rest_contract() -> None:
@@ -133,15 +146,14 @@ async def test_execute_shared_integration_action_calls_rest_contract() -> None:
     }
 
 
-async def test_execute_shared_integration_action_rejects_machine_principal() -> None:
+async def test_execute_shared_integration_action_rejects_machine_principal(
+    integration_action_context: _Provider,
+) -> None:
     set_full_context_fixture(
         bearer_token=None,
         tenant_id="tenant-1",
         user_id=canonical_test_user_id("svc|agent", kind="service"),
     )
-
-    async def fake_execute_graphql(*_args, **_kwargs):
-        raise AssertionError("shared action contract should not run without a human principal")
 
     with pytest.raises(ToolError, match="authenticated human principal"):
         await execute_shared_integration_action(
@@ -150,21 +162,21 @@ async def test_execute_shared_integration_action_rejects_machine_principal() -> 
             action="slack.messages.send",
             payload={"channel": "C123", "text": "hello"},
             tool_name="send_slack_message",
-            graphql_execute=fake_execute_graphql,
         )
+    assert integration_action_context.action_requests == []
 
 
-async def test_execute_shared_integration_action_falls_back_when_endpoint_missing() -> None:
+async def test_execute_shared_integration_action_falls_back_when_endpoint_missing(
+    integration_action_context: _Provider,
+) -> None:
     calls: list[str] = []
 
-    async def fake_execute_graphql(*_args, **_kwargs):
-        calls.append("shared")
-        raise ToolError(
-            'GraphQL responded with errors: Cannot query field "integrationActionExecute" on type "Mutation".',
-            tool_name="graphql_client",
-            details={"errors": [{"message": 'Cannot query field "integrationActionExecute" on type "Mutation".'}]},
-            error_type="GRAPHQL_ERRORS",
-        )
+    integration_action_context.action_error = ToolError(
+        'GraphQL responded with errors: Cannot query field "integrationActionExecute" on type "Mutation".',
+        tool_name="graphql_client",
+        details={"errors": [{"message": 'Cannot query field "integrationActionExecute" on type "Mutation".'}]},
+        error_type="GRAPHQL_ERRORS",
+    )
 
     async def fallback_execute():
         calls.append("fallback")
@@ -176,12 +188,12 @@ async def test_execute_shared_integration_action_falls_back_when_endpoint_missin
         action="slack.users.list",
         payload={"query": "Jane"},
         tool_name="find_slack_users",
-        graphql_execute=fake_execute_graphql,
         fallback_execute=fallback_execute,
     )
 
     assert result == {"slackUsers": []}
-    assert calls == ["shared", "fallback"]
+    assert len(integration_action_context.action_requests) == 1
+    assert calls == ["fallback"]
 
 
 async def test_execute_shared_integration_action_falls_back_when_rest_endpoint_missing() -> None:
@@ -216,14 +228,15 @@ async def test_execute_shared_integration_action_falls_back_when_rest_endpoint_m
     assert calls == ["shared", "fallback"]
 
 
-async def test_execute_shared_integration_action_does_not_fallback_on_action_errors() -> None:
-    async def fake_execute_graphql(*_args, **_kwargs):
-        raise ToolError(
-            "GraphQL responded with errors: Action slack.messages.send requires capability message_send.",
-            tool_name="graphql_client",
-            details={"errors": [{"message": "Action slack.messages.send requires capability message_send."}]},
-            error_type="GRAPHQL_ERRORS",
-        )
+async def test_execute_shared_integration_action_does_not_fallback_on_action_errors(
+    integration_action_context: _Provider,
+) -> None:
+    integration_action_context.action_error = ToolError(
+        "GraphQL responded with errors: Action slack.messages.send requires capability message_send.",
+        tool_name="graphql_client",
+        details={"errors": [{"message": "Action slack.messages.send requires capability message_send."}]},
+        error_type="GRAPHQL_ERRORS",
+    )
 
     async def fallback_execute():
         raise AssertionError("fallback should not run for supported endpoint action errors")
@@ -235,6 +248,5 @@ async def test_execute_shared_integration_action_does_not_fallback_on_action_err
             action="slack.messages.send",
             payload={"channel": "C123", "text": "hello"},
             tool_name="send_slack_message",
-            graphql_execute=fake_execute_graphql,
             fallback_execute=fallback_execute,
         )

@@ -1,3 +1,5 @@
+import pytest
+
 from framework.knowledge.base import Document
 from framework.knowledge.citation_locator import (
     build_kb_chunk_locator,
@@ -59,12 +61,12 @@ def test_citation_locator_is_stable_and_rejects_missing_parts() -> None:
     assert build_kb_chunk_locator("kb-1", "chunk-7", "not-an-index") is None
 
 
-def test_kb_document_locator_round_trips_percent_encoded_https_document_ids() -> None:
+def test_kb_document_locator_round_trips_persisted_document_ids() -> None:
     document_id = "https://example.com/path?a=1#section"
-    locator = build_kb_document_locator("kb-1", document_id)
+    locator = build_kb_document_locator("kb:one", document_id)
 
-    assert locator == "kb://kb-1/https%3A%2F%2Fexample.com%2Fpath%3Fa%3D1%23section"
-    assert parse_kb_document_locator(locator) == ("kb-1", document_id)
+    assert locator == "kb://kb%3Aone/https%3A%2F%2Fexample.com%2Fpath%3Fa%3D1%23section"
+    assert parse_kb_document_locator(locator) == ("kb:one", document_id)
 
 
 def test_kb_document_locator_rejects_raw_slashes_and_noncanonical_encoding() -> None:
@@ -143,6 +145,16 @@ def test_missing_stored_chunk_index_never_gets_a_fabricated_citation() -> None:
     assert "viewer_locator" not in results[0]["chunk"]
 
 
+def test_multi_kb_result_requires_the_stamped_kb_id() -> None:
+    class _KB:
+        id = "kb-1"
+        name = "Docs"
+        source_type = "file"
+
+    with pytest.raises(ValueError, match="missing stamped kb_id"):
+        _format_search_results([Document(id="chunk-7", content="answer", metadata={"kb_name": "Docs"})], [_KB()])
+
+
 def test_multi_kb_result_omits_viewer_locator_without_an_addressable_source() -> None:
     class _KB:
         id = "kb-1"
@@ -168,6 +180,35 @@ def test_multi_kb_result_omits_viewer_locator_without_an_addressable_source() ->
     chunk = results[0]["chunk"]
     assert chunk["source"] == "kb://kb-1/doc-1"
     assert "viewer_locator" not in chunk
+
+
+def test_multi_kb_result_emits_readable_source_for_legacy_document_id() -> None:
+    """Persisted pre-canonical ids remain readable until an explicit migration."""
+
+    class _KB:
+        id = "kb-1"
+        name = "Docs"
+        source_type = "file"
+
+    results = _format_search_results(
+        [
+            Document(
+                id="chunk-7",
+                content="answer",
+                metadata={
+                    "kb_id": "kb-1",
+                    "document_id": "https://example.com/legacy",
+                    "chunk_index": 3,
+                    "source_file": "https://example.com/legacy",
+                },
+            )
+        ],
+        [_KB()],
+    )
+
+    chunk = results[0]["chunk"]
+    assert chunk["source"] == "kb://kb-1/https%3A%2F%2Fexample.com%2Flegacy"
+    assert chunk["document_id"] == "https://example.com/legacy"
 
 
 def test_multi_kb_result_emits_viewer_locator_for_reconstructable_web_source() -> None:

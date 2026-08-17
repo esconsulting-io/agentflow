@@ -206,7 +206,7 @@ async def test_management_config_round_trip_persists_disabled_assignments(monkey
     skill_id, artifact_id = await _catalog_skill_and_artifact(db, suffix)
 
     async def _fake_load(_db, _agent_id):
-        return [], [skill_id], [artifact_id], SimpleNamespace(tool_ids=(), tool_count=0)
+        return [], [skill_id], [artifact_id], [], SimpleNamespace(tool_ids=(), tool_count=0)
 
     async def _fake_get_agent_by_id(_agent_id):
         return SimpleNamespace(name=f"HandoffMgmt{suffix}")
@@ -305,7 +305,7 @@ async def test_management_config_allows_main_agent(monkeypatch: pytest.MonkeyPat
         main_agent = SimpleNamespace(id=str(row[0]), description=row[1])
 
     async def _fake_load(_db, _agent_id):
-        return [], [], [], SimpleNamespace(tool_ids=(), tool_count=0)
+        return [], [], [], [], SimpleNamespace(tool_ids=(), tool_count=0)
 
     async def _fake_get_agent_by_id(_agent_id):
         return SimpleNamespace(name=MAIN_AGENT_NAME)

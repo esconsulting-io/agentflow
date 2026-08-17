@@ -1,0 +1,169 @@
+from __future__ import annotations
+
+import os
+import uuid
+
+import pytest
+
+from app.endpoints.chat_preparation import _persist_user_message
+from framework.database.base import AttachmentData
+from framework.database.connection import get_database, set_current_tenant
+from framework.services.conversation_service import ConversationService
+from framework.services.timeline_service import TimelineBuilder
+from framework.utils.datetime_utils import utc_now_naive
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(
+        not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
+        reason="DATABASE_URL and TENANT are required",
+    ),
+]
+
+
+@pytest.fixture(autouse=True)
+def _tenant_context():
+    set_current_tenant(os.environ["TENANT"])
+    try:
+        yield
+    finally:
+        set_current_tenant(None)
+
+
+async def _create_attachment(*, file_id: str, conversation_id: str, filename: str) -> None:
+    db = await get_database()
+    await db.create_attachment(
+        AttachmentData(
+            id=file_id,
+            conversation_id=conversation_id,
+            filename=filename,
+            file_type="txt",
+            file_size=1,
+            file_path=f"attachments/{file_id}/{filename}",
+            metadata={"uploaded_by_user_id": "auth0|attachment-test"},
+            uploaded_at=utc_now_naive(),
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_reused_attachment_persists_message_and_keeps_original_part_link() -> None:
+    conversation = await ConversationService.create_conversation(
+        owner_user_id="auth0|attachment-test",
+        title="Reused attachment persistence test",
+    )
+    reused_id = f"attachment-reused-{uuid.uuid4().hex}"
+    fresh_id = f"attachment-fresh-{uuid.uuid4().hex}"
+    first_part_id = f"part-existing-{uuid.uuid4().hex}"
+    message_id = f"part-reuse-{uuid.uuid4().hex}"
+    db = await get_database()
+
+    try:
+        await _create_attachment(file_id=reused_id, conversation_id=conversation.id, filename="old.txt")
+        await _create_attachment(file_id=fresh_id, conversation_id=conversation.id, filename="new.txt")
+        await ConversationService.add_user_message_part(
+            conversation_id=conversation.id,
+            content="first message",
+            seq=0,
+            part_id=first_part_id,
+            attachment_ids=[reused_id],
+        )
+
+        persisted = await _persist_user_message(
+            conversation_id=conversation.id,
+            message_id=message_id,
+            content="compare both files",
+            seq=1,
+            log_label="integration test",
+            user_turn_metadata={
+                "attachments": [
+                    {"file_id": reused_id, "filename": "old.txt", "file_type": "txt"},
+                    {"file_id": fresh_id, "filename": "new.txt", "file_type": "txt"},
+                ]
+            },
+            attachment_ids=[reused_id, fresh_id],
+        )
+
+        reused = await db.get_attachment(reused_id)
+        fresh = await db.get_attachment(fresh_id)
+        assert persisted.id == message_id
+        assert persisted.extra_metadata["attachment_reference_ids"] == [reused_id]
+        assert reused is not None
+        assert reused.conversation_id == conversation.id
+        assert reused.part_id == first_part_id
+        assert fresh is not None
+        assert fresh.conversation_id == conversation.id
+        assert fresh.part_id == message_id
+        parts = await ConversationService.get_conversation_parts(conversation.id, limit=None)
+        messages = TimelineBuilder(
+            parts,
+            metrics=[],
+            attachments=await db.get_conversation_attachments(conversation.id),
+        ).build()
+        persisted_message = next(message for message in messages if message["id"] == message_id)
+        assert [attachment["file_id"] for attachment in persisted_message["attachments"]] == [fresh_id, reused_id]
+    finally:
+        await db.delete_attachment(reused_id)
+        await db.delete_attachment(fresh_id)
+        await ConversationService.delete_conversation(conversation.id)
+
+
+@pytest.mark.asyncio
+async def test_cross_conversation_attachment_reuse_persists_reference() -> None:
+    source_conversation = await ConversationService.create_conversation(
+        owner_user_id="auth0|attachment-test",
+        title="Source attachment authorization test",
+    )
+    destination_conversation = await ConversationService.create_conversation(
+        owner_user_id="auth0|attachment-test",
+        title="Destination attachment authorization test",
+    )
+    reused_id = f"attachment-cross-conversation-{uuid.uuid4().hex}"
+    first_part_id = f"part-source-{uuid.uuid4().hex}"
+    db = await get_database()
+
+    try:
+        await _create_attachment(file_id=reused_id, conversation_id=source_conversation.id, filename="source.txt")
+        await ConversationService.add_user_message_part(
+            conversation_id=source_conversation.id,
+            content="source message",
+            seq=0,
+            part_id=first_part_id,
+            attachment_ids=[reused_id],
+        )
+
+        message_id = f"part-destination-{uuid.uuid4().hex}"
+        persisted = await _persist_user_message(
+            conversation_id=destination_conversation.id,
+            message_id=message_id,
+            content="reuse the source file",
+            seq=0,
+            log_label="integration test",
+            user_turn_metadata={"attachments": [{"file_id": reused_id, "filename": "source.txt", "file_type": "txt"}]},
+            attachment_ids=[reused_id],
+        )
+
+        assert persisted.id == message_id
+        assert persisted.extra_metadata["attachment_reference_ids"] == [reused_id]
+        destination_parts = await ConversationService.get_conversation_parts(destination_conversation.id, limit=None)
+        assert [part.id for part in destination_parts] == [message_id]
+        attachment = await db.get_attachment(reused_id)
+        assert attachment is not None
+        assert attachment.conversation_id == source_conversation.id
+        assert attachment.part_id == first_part_id
+        messages = TimelineBuilder(
+            destination_parts,
+            metrics=[],
+            attachments=await db.get_conversation_attachments(destination_conversation.id),
+        ).build()
+        assert messages[0]["attachments"] == [
+            {
+                "file_id": reused_id,
+                "original_name": "source.txt",
+                "file_type": "txt",
+            }
+        ]
+    finally:
+        await db.delete_attachment(reused_id)
+        await ConversationService.delete_conversation(source_conversation.id)
+        await ConversationService.delete_conversation(destination_conversation.id)

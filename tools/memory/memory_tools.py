@@ -6,16 +6,16 @@ from pydantic import Field
 from sqlalchemy.exc import SQLAlchemyError
 
 from framework import ToolRuntimeContext
-from framework.context.tool_context import get_agent_id, get_user_id
+from framework.context.tool_context import get_agent_id, get_conversation_id, get_user_id
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.memory.memory_service import (
     MAX_MEMORY_CONTENT_CHARS,
     MAX_MEMORY_QUERY_CHARS,
-    MEMORY_CONTENT_LIMITS as MEMORY_CONTENT_LIMITS,
     MemoryOperation,
     create_memory,
     delete_memory,
+    list_core_memories,
     recall_archival_matches,
 )
 from framework.memory.sleep_time import suppress_memory_creation
@@ -31,7 +31,12 @@ MemoryContent = Annotated[
 ]
 MemoryKind = Annotated[
     Literal["core", "archival"],
-    Field(description="core for always-visible durable preferences/identity, archival for searchable specific facts."),
+    Field(
+        description=(
+            "core for durable preferences/identity eligible for automatic context within the memory budget, "
+            "archival for searchable specific facts."
+        )
+    ),
 ]
 MemoryScope = Annotated[
     Literal["user", "agent"],
@@ -41,7 +46,10 @@ MemoryQuery = Annotated[
     str,
     Field(
         max_length=MAX_MEMORY_QUERY_CHARS,
-        description="Query for archival memory (semantic + keyword); empty returns all entries.",
+        description=(
+            "Focused query for archival memory (semantic + keyword); core memory is also returned, "
+            "and an empty query returns the default view-all result."
+        ),
     ),
 ]
 MemoryId = Annotated[
@@ -58,21 +66,21 @@ def _recall_match_item(index: int, match: object) -> dict[str, object]:
     scope = getattr(match, "scope", missing)
     agent_id = getattr(match, "agent_id", missing)
     if any(value is missing for value in (memory_id, content, kind, scope, agent_id)):
-        raise ValueError("missing archival recall match attribute")
+        raise ValueError("missing memory match attribute")
     if memory_id is None or content is None or kind is None or scope is None:
-        raise ValueError("archival recall match has empty required attribute")
+        raise ValueError("memory match has empty required attribute")
     if not isinstance(content, str):
-        raise ValueError("archival recall match has non-string content")
+        raise ValueError("memory match has non-string content")
     if kind not in {"core", "archival"}:
-        raise ValueError("archival recall match has invalid kind")
+        raise ValueError("memory match has invalid kind")
     if scope not in {"user", "agent"}:
-        raise ValueError("archival recall match has invalid scope")
+        raise ValueError("memory match has invalid scope")
     # User-scope rows deliberately carry no agent_id; agent-scope rows require
     # the non-empty id validated by the memory service.
     if scope == "agent" and (not isinstance(agent_id, str) or not agent_id):
-        raise ValueError("agent-scope archival recall match requires agent_id")
+        raise ValueError("agent-scope memory match requires agent_id")
     if scope == "user" and agent_id is not None:
-        raise ValueError("user-scope archival recall match must not include agent_id")
+        raise ValueError("user-scope memory match must not include agent_id")
     item: dict[str, object] = {
         "number": index,
         "id": memory_id,
@@ -111,7 +119,8 @@ async def _require_memory_enabled(user_id: str, *, tool_name: str) -> None:
         "Save one memory about the current user. Your memory persists across "
         "conversations. Use this sparingly for durable facts, preferences, corrections, "
         "and context the user explicitly wants remembered. Use kind='core' for durable "
-        "preferences/identity (always visible to you) or kind='archival' for specific facts like projects and accounts "
+        "preferences/identity eligible for automatic context within the memory budget or "
+        "kind='archival' for specific facts like projects and accounts "
         "(searchable on demand). Use scope='user' for facts that are true regardless of "
         "which agent is active (the default — most facts go here). Use scope='agent' for "
         "facts only relevant to the agent you are currently running as (e.g. agent-specific "
@@ -133,7 +142,8 @@ async def save_memory(
     """
     Args:
         content: One memory to save.
-        kind: Either 'core' (durable, always visible) or 'archival' (specific, searchable).
+        kind: Either 'core' (durable, eligible for automatic context within the memory budget) or
+            'archival' (specific, searchable).
         scope: Either 'user' (cross-agent, default) or 'agent' (per-(user, agent), only this agent).
     """
     user_id = get_user_id()
@@ -193,6 +203,9 @@ async def forget_memory(memory_id: MemoryId) -> str:
         raise ToolError(f"Memory operation failed: {e}", tool_name="forget_memory") from e
     if not deleted:
         raise ToolError(f"Memory not found: {validated_memory_id}", tool_name="forget_memory")
+    conversation_id = get_conversation_id()
+    if conversation_id:
+        suppress_memory_creation(conversation_id)
     return "Memory forgotten."
 
 
@@ -200,12 +213,13 @@ async def forget_memory(memory_id: MemoryId) -> str:
     name="recall_memory",
     label="Recall Memory",
     description=(
-        "Search your archival memory for stored facts about the current user. "
+        "Search stored memory for facts about the current user. "
         "Matching is hybrid (semantic embeddings + keyword full-text search), so "
         "either concrete terms (account names, project codenames, deadlines, "
         "decisions) or a natural-language description of what you are looking for "
-        "works. Pass an empty query to retrieve all stored entries in "
-        "scope-then-recency order."
+        "works for archival memory. Core memory is also returned so you can "
+        "retrieve durable facts omitted from the automatic context. Pass an empty "
+        "query to retrieve the default view-all result."
     ),
     tags=["memory", "internal"],
     group="Memory",
@@ -214,23 +228,29 @@ async def forget_memory(memory_id: MemoryId) -> str:
 async def recall_memory(query: MemoryQuery = "") -> str:
     """
     Args:
-        query: Search text (semantic + keyword). Empty string returns all
-            archival memory entries in scope-then-recency order.
+        query: Search text for archival memory (semantic + keyword). Core memory is also
+            returned; an empty string returns the default view-all result.
     """
     user_id = get_user_id()
     if not user_id:
         raise ToolError("recall_memory requires user_id context", tool_name="recall_memory")
     await _require_memory_enabled(user_id, tool_name="recall_memory")
-    matches = await recall_archival_matches(user_id, query, agent_id=get_agent_id())
-    if matches is None:
+    agent_id = get_agent_id()
+    matches = await recall_archival_matches(user_id, query, agent_id=agent_id)
+    core_memories = await list_core_memories(user_id)
+    if agent_id:
+        core_memories.extend(await list_core_memories(user_id, scope="agent", agent_id=agent_id))
+    if matches is None and not core_memories:
         return "No memories stored."
-    if not matches:
+    if not matches and not core_memories:
         return "No matching memories found."
-    # Preserve the service-owned ranking: hybrid relevance for searched queries,
-    # scope-then-recency for empty "view all" queries.
+    # Preserve archival service-owned ranking; core expansion is appended in its
+    # database order because it is a bounded recovery path, not a search result.
     try:
-        items = [_recall_match_item(index, match) for index, match in enumerate(matches, start=1)]
+        items = [
+            _recall_match_item(index, match) for index, match in enumerate([*(matches or []), *core_memories], start=1)
+        ]
         serialized_items = json.dumps(items, indent=2)
     except ValueError as exc:
-        raise ToolError("recall_memory received a malformed archival recall match", tool_name="recall_memory") from exc
+        raise ToolError("recall_memory received a malformed memory match", tool_name="recall_memory") from exc
     return serialized_items

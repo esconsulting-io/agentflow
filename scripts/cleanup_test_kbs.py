@@ -39,8 +39,7 @@ sys.path.insert(0, str(project_root))
 
 # These imports require sys.path to be set above.
 from framework.database.connection import get_database, set_current_tenant  # noqa: E402
-from framework.knowledge.kb_lifecycle import delete_kb_resources  # noqa: E402
-from framework.knowledge.knowledge_base import KnowledgeBase  # noqa: E402
+from framework.knowledge.kb_lifecycle import delete_kb_resources_by_identity  # noqa: E402
 
 _TEST_NAME_KEYWORDS = {"test", "fixture", "sample", "demo", "e2e", "scratch"}
 _TEST_KB_SHAPE_RE = re.compile(r"^[a-z]+kb[_-].*[0-9a-f]{6,}$", re.IGNORECASE)
@@ -110,14 +109,20 @@ def _format_row(kb: dict) -> str:
     )
 
 
-async def _delete_kb(kb_id: str) -> None:
-    """Delegate to the shared lifecycle helper used by the API endpoint."""
-    kb = await KnowledgeBase.load_from_database(kb_id)
-    if kb is None:
-        print(f"  ! {kb_id}: not found, skipping")
-        return
-    await delete_kb_resources(kb)
-    print(f"  ✓ {kb_id}: deleted '{kb.name}'")
+async def _delete_kb(kb_id: str, *, kb_name: str | None = None) -> bool:
+    """Delegate to the shared lifecycle helper used by the API endpoint.
+
+    Identity-based teardown also handles inactive or retired rows that the
+    active-only ``KnowledgeBase.load_from_database`` path cannot load.
+    """
+    name = kb_name or kb_id
+    result = await delete_kb_resources_by_identity(kb_id=kb_id, kb_name=name)
+    if not result.verified:
+        failed = [f"{o.resource}:{o.status}" for o in result.outcomes if o.status not in {"deleted", "absent"}]
+        print(f"  ! {kb_id}: partial cleanup ({', '.join(failed)})")
+        return False
+    print(f"  ✓ {kb_id}: deleted '{name}'")
+    return True
 
 
 async def main() -> int:
@@ -179,10 +184,12 @@ async def main() -> int:
             return 1
 
     print()
+    deleted = 0
     for kid in targets:
-        await _delete_kb(kid)
-    print(f"\nDone. Deleted {len(targets)} KB(s).")
-    return 0
+        listed = by_id.get(kid)
+        deleted += await _delete_kb(kid, kb_name=listed["name"] if listed else None)
+    print(f"\nDone. Deleted {deleted} of {len(targets)} KB(s).")
+    return 0 if deleted == len(targets) else 1
 
 
 if __name__ == "__main__":

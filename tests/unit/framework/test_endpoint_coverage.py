@@ -21,6 +21,7 @@ from app.endpoints.execution import (
     _apply_agent_defaults,
     _record_agent_run_dispatch_latency,
 )
+from app.endpoints.llm import LLMReflectionDefaultRequest
 from app.endpoints.management import _build_tool_info
 from app.endpoints.shared import (
     CONTEXT_REFS_MAX_ITEMS,
@@ -197,6 +198,48 @@ class TestRemovedFieldsRejected:
         with pytest.raises(ValidationError, match="must support strict JSON Schema responses"):
             request_type(reflection_model="openrouter/poolside/laguna-s-2.1")
 
+        with pytest.raises(ValidationError, match="Unsupported model"):
+            request_type(reflection_model="openai/not-in-the-catalog")
+
+    def test_reflection_default_request_only_allows_null_or_nonempty_model_id(self):
+        assert LLMReflectionDefaultRequest().default_reflection_model is None
+        assert LLMReflectionDefaultRequest(default_reflection_model="openai/gpt-5.4-mini").default_reflection_model == (
+            "openai/gpt-5.4-mini"
+        )
+
+        with pytest.raises(ValidationError):
+            LLMReflectionDefaultRequest(default_reflection_model="")
+
+    @pytest.mark.parametrize("request_type", [AgentConfigUpdate, SubAgentUpdateRequest])
+    def test_reflection_model_null_update_switches_to_inherit(self, request_type):
+        # Explicit null is a MEANINGFUL update (switch to inherit); it must be
+        # exempt from the "fields cannot be null; omit to preserve" guard.
+        request = request_type(reflection_model=None)
+        assert request.reflection_model is None
+        assert "reflection_model" in request.model_fields_set
+
+    @pytest.mark.parametrize("request_type", [AgentConfigUpdate, SubAgentUpdateRequest])
+    def test_reflection_criteria_null_update_clears_rubric(self, request_type):
+        # Explicit null is a MEANINGFUL update (clear the rubric addendum),
+        # symmetric with reflection_model; it must be exempt from the
+        # "fields cannot be null; omit to preserve" guard.
+        request = request_type(reflection_criteria=None)
+        assert request.reflection_criteria is None
+        assert "reflection_criteria" in request.model_fields_set
+
+    @pytest.mark.parametrize("request_type", [AgentConfigUpdate, SubAgentUpdateRequest])
+    def test_reflection_criteria_empty_string_update_clears_rubric(self, request_type):
+        # Empty string is also accepted and clears the criteria.
+        request = request_type(reflection_criteria="")
+        assert request.reflection_criteria == ""
+        assert "reflection_criteria" in request.model_fields_set
+
+    @pytest.mark.parametrize("request_type", [AgentConfigUpdate, SubAgentUpdateRequest])
+    def test_reflection_criteria_omitted_is_unchanged(self, request_type):
+        # Omission is distinct from clearing: the field is not in the update set.
+        request = request_type()
+        assert "reflection_criteria" not in request.model_fields_set
+
     def test_sub_agent_create_persists_complete_reflection_configuration(self):
         defaults = SubAgentCreateRequest(
             name="Research helper",
@@ -207,7 +250,8 @@ class TestRemovedFieldsRejected:
             artifact_ids=[],
             guardrail_ids=[],
         )
-        assert defaults.reflection_model == "openai/gpt-5.4-mini"
+        # Omitted reflection_model stores null (inherit the tenant/global judge).
+        assert defaults.reflection_model is None
 
         request = SubAgentCreateRequest(
             name="Research helper",
@@ -226,11 +270,25 @@ class TestRemovedFieldsRejected:
         assert request.max_reflection_attempts == 2
         assert request.reflection_model == "openai/gpt-5.4-mini"
 
-        with pytest.raises(ValidationError):
+        # Explicit null on create is accepted and means "inherit".
+        inheriting = SubAgentCreateRequest(
+            name="Research helper",
+            description="Handles research",
+            reflection_model=None,
+            tool_ids=[],
+            kb_ids=[],
+            skill_ids=[],
+            artifact_ids=[],
+            guardrail_ids=[],
+        )
+        assert inheriting.reflection_model is None
+
+        # A concrete but non-schema-capable pin is still rejected.
+        with pytest.raises(ValidationError, match="must support strict JSON Schema responses"):
             SubAgentCreateRequest(
                 name="Research helper",
                 description="Handles research",
-                reflection_model=None,
+                reflection_model="openrouter/poolside/laguna-s-2.1",
                 tool_ids=[],
                 kb_ids=[],
                 skill_ids=[],
@@ -249,12 +307,46 @@ class TestRemovedFieldsRejected:
         ):
             AgentConfigUpdate(tool_ids=[str(uuid.uuid4()) for _ in range(AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS + 1)])
 
+    @pytest.mark.parametrize("request_type", [AgentConfigUpdate, SubAgentUpdateRequest])
+    def test_agent_updates_accept_exact_guardrail_slug_selections(self, request_type):
+        request = request_type(guardrail_ids=["pii_detection", "adherence_detection"])
+
+        assert request.guardrail_ids == ["pii_detection", "adherence_detection"]
+
+        with pytest.raises(ValidationError, match="guardrail_ids.*duplicate"):
+            request_type(guardrail_ids=["pii_detection", "pii_detection"])
+
     def test_max_reflection_attempts_rejects_out_of_range_values(self):
         from config.settings import REFLECTION_ATTEMPTS_CEILING
 
         for value in (-1, REFLECTION_ATTEMPTS_CEILING + 1):
             with pytest.raises(ValidationError):
                 AgentConfigUpdate(max_reflection_attempts=value)
+
+    @pytest.mark.parametrize("request_type", [AgentConfigUpdate, SubAgentUpdateRequest])
+    def test_reflection_criteria_accepts_bounded_text_and_rejects_over_length(self, request_type):
+        from config.settings import REFLECTION_CRITERIA_MAX_CHARS
+
+        at_limit = "x" * REFLECTION_CRITERIA_MAX_CHARS
+        assert request_type(reflection_criteria=at_limit).reflection_criteria == at_limit
+
+        with pytest.raises(ValidationError):
+            request_type(reflection_criteria="x" * (REFLECTION_CRITERIA_MAX_CHARS + 1))
+
+    def test_sub_agent_create_rejects_over_length_reflection_criteria(self):
+        from config.settings import REFLECTION_CRITERIA_MAX_CHARS
+
+        with pytest.raises(ValidationError):
+            SubAgentCreateRequest(
+                name="Research helper",
+                description="Handles research",
+                reflection_criteria="x" * (REFLECTION_CRITERIA_MAX_CHARS + 1),
+                tool_ids=[],
+                kb_ids=[],
+                skill_ids=[],
+                artifact_ids=[],
+                guardrail_ids=[],
+            )
 
     def test_max_reflection_attempts_zero_passes_through(self):
         """``0`` is a valid in-range value and is preserved unchanged."""
@@ -1364,7 +1456,3 @@ class TestToolInfoSerialization:
         assert info.supports_async is False
         assert info.source == "system"
         assert [(agent.id, agent.name) for agent in info.agents] == [("agent-123", "DummyAgent")]
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])

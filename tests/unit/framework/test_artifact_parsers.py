@@ -53,17 +53,34 @@ def test_parse_xml_field_based_artifact_remains_supported() -> None:
     assert parsed["body"] == "Hello world"
 
 
-def test_parse_calendar_cache_ref_json_preserves_view_attrs() -> None:
+def test_parse_declared_content_attributes_preserves_only_the_artifact_contract(monkeypatch) -> None:
+    from framework.artifacts.defaults import ArtifactDefault
+
+    monkeypatch.setattr(
+        "framework.streaming.artifact_parsers.get_artifact_default",
+        lambda artifact_type: (
+            ArtifactDefault(
+                name=artifact_type,
+                description="test",
+                body="",
+                label=artifact_type,
+                icon="article",
+                content_attributes=frozenset({"start_date", "end_date", "view"}),
+            )
+            if artifact_type == "report"
+            else None
+        ),
+    )
     xml_content = (
-        '<calendar start_date="2026-05-18" end_date="2026-05-24" view="week" ref="cr_meetings">'
-        '{"meetings":[],"_cache_id":"cr_meetings"}'
-        "</calendar>"
+        '<report start_date="2026-05-18" end_date="2026-05-24" view="week" ref="cr_result">'
+        '{"rows":[],"_cache_id":"cr_result"}'
+        "</report>"
     )
 
-    parsed = parse_artifact_xml("calendar", xml_content)
+    parsed = parse_artifact_xml("report", xml_content)
 
-    assert parsed["meetings"] == []
-    assert parsed["_cache_id"] == "cr_meetings"
+    assert parsed["rows"] == []
+    assert parsed["_cache_id"] == "cr_result"
     assert parsed["start_date"] == "2026-05-18"
     assert parsed["end_date"] == "2026-05-24"
     assert parsed["view"] == "week"

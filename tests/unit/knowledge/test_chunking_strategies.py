@@ -40,6 +40,34 @@ def test_character_strategy_uses_fixed_character_windows() -> None:
     assert all(chunk.metadata["chunk_strategy"] == "character" for chunk in chunks)
 
 
+def test_token_strategy_uses_chonkie_windows_and_native_offsets() -> None:
+    chunker = DocumentSplitter.create_chunker(
+        ChunkingConfig(
+            strategy=ChunkingStrategy.TOKEN,
+            chunk_size=120,
+            max_tokens_per_chunk=120,
+            overlap=0.2,
+            add_document_context=False,
+        )
+    )
+    text = " ".join(f"token-{index}" for index in range(240))
+
+    chunks = chunker.chunk_text(text, {"source_file": "tokens.txt"})
+
+    assert len(chunks) > 1
+    assert all(chunk.token_count <= 120 for chunk in chunks)
+    assert all(chunk.metadata["chunk_strategy"] == "token_aware" for chunk in chunks)
+    for chunk in chunks:
+        start = chunk.metadata["chunk_position"]
+        end = chunk.metadata["chunk_end_position"]
+        assert text[start:end] == chunk.content
+        assert end - start == chunk.character_count
+
+    positions = [chunk.metadata["chunk_position"] for chunk in chunks]
+    assert positions == sorted(positions)
+    assert positions[1] < chunks[0].metadata["chunk_end_position"]
+
+
 def test_json_strategy_parses_json_objects_before_splitting() -> None:
     chunker = DocumentSplitter.create_chunker(
         ChunkingConfig(
@@ -75,23 +103,18 @@ def test_json_strategy_falls_back_for_invalid_json() -> None:
     assert all(chunk.metadata["chunk_strategy"] == "recursive" for chunk in chunks)
 
 
-def test_semantic_strategy_requires_real_embedder() -> None:
-    chunker = DocumentSplitter.create_chunker(
-        ChunkingConfig(
-            strategy=ChunkingStrategy.SEMANTIC,
-            chunk_size=500,
-            overlap=0.1,
-        )
-    )
-
-    assert isinstance(chunker, RecursiveChunker)
-
-
 def test_chunking_config_accepts_public_api_chunk_size_limit() -> None:
     assert ChunkingConfig(chunk_size=MAX_CONFIGURABLE_CHUNK_SIZE).chunk_size == MAX_CONFIGURABLE_CHUNK_SIZE
 
     with pytest.raises(ValidationError):
         ChunkingConfig(chunk_size=MAX_CONFIGURABLE_CHUNK_SIZE + 1)
+
+
+def test_chunking_config_rejects_unknown_fields() -> None:
+    """A misspelled knob (e.g. the long-gone ``chunk_overlap``) must fail loudly,
+    not silently run with the defaults."""
+    with pytest.raises(ValidationError):
+        ChunkingConfig(chunk_size=500, chunk_overlap=50)
 
 
 def test_supported_strategy_metadata_matches_parser() -> None:
@@ -106,7 +129,7 @@ def test_supported_strategy_metadata_matches_parser() -> None:
         parse_chunking_strategy("made-up")
 
 
-def test_incremental_file_chunking_uses_full_ingestion_quality_defaults() -> None:
+def test_incremental_file_chunking_uses_full_ingestion_config() -> None:
     kb = KnowledgeBase(
         name="incremental-config",
         description="",
@@ -115,70 +138,102 @@ def test_incremental_file_chunking_uses_full_ingestion_quality_defaults() -> Non
         chunk_size=512,
         chunking_strategy="recursive",
     )
-    content = (
-        "Project Iris current audit exports are retained for ninety days. "
-        "The replacement policy identifier is IRIS-NEW-90."
+
+    # Full ingestion and the incremental path both chunk through
+    # FileKnowledgeSource, which resolves per-file configs from the same
+    # KB-level overrides.
+    assert kb._create_source().chunking_overrides == kb._chunking_overrides()
+
+
+# Tiny page 1, huge page 2: a char-proportional estimate would place early
+# page-2 chunks on page 1, so these tests catch any fabricated derivation.
+_PAGE_MARKED_TEXT = "\n\n--- Page 1 ---\n\nA.\n\n--- Page 2 ---\n\n" + ("word " * 1000)
+
+
+def test_extract_chunk_provenance_derives_page_from_nearest_preceding_marker() -> None:
+    early_page_two = _PAGE_MARKED_TEXT.index("word ")
+
+    provenance = extract_chunk_provenance(_PAGE_MARKED_TEXT, chunk_start=early_page_two, chunk_end=early_page_two + 50)
+
+    assert provenance["page_number"] == 2
+
+
+def test_extract_chunk_provenance_uses_first_marker_before_any_marker() -> None:
+    provenance = extract_chunk_provenance(_PAGE_MARKED_TEXT, chunk_start=0, chunk_end=10)
+
+    assert provenance["page_number"] == 1
+
+
+def _multi_page_text() -> str:
+    """Three marked pages with distinctive bodies, like the PDF reader emits."""
+    pages = []
+    for page in range(1, 4):
+        body = " ".join(f"page{page}-word{index}" for index in range(300))
+        pages.append(f"\n\n--- Page {page} ---\n\n{body}")
+    return "\n".join(pages)
+
+
+def _true_page(text: str, position: int) -> int:
+    """Ground-truth page: the highest page whose marker starts at or before position."""
+    return max(
+        (page for page in (1, 2, 3) if text.index(f"--- Page {page} ---") <= position),
+        default=1,
     )
 
-    full_ingestion = DocumentSplitter.create_chunker(kb._create_source().chunking_config)
-    incremental = DocumentSplitter.create_chunker(kb._create_chunking_config())
 
-    assert len(full_ingestion.chunk_text(content, {"source_file": "source.txt"})) == 1
-    assert len(incremental.chunk_text(content, {"source_file": "source.txt"})) == 1
+def test_recursive_chunk_positions_survive_overlap() -> None:
+    """Overlapping chunks start before the previous chunk ends; positions must not drift."""
+    text = _multi_page_text()
+    chunker = RecursiveChunker(ChunkingConfig(chunk_size=300, overlap=0.2, min_tokens_per_chunk=1))
+
+    chunks = chunker.chunk_text(text, {"source_file": "doc.pdf"})
+
+    assert len(chunks) > 3
+    for chunk in chunks:
+        position = chunk.metadata["chunk_position"]
+        assert text[position : position + len(chunk.content)] == chunk.content
 
 
-def _document_metadata(page_count: int | None) -> DocumentMetadata:
-    return DocumentMetadata(
+@pytest.mark.asyncio
+async def test_page_attribution_survives_overlap_and_document_context() -> None:
+    """The '[Document: ...]' context prefix rewrites chunk text; page attribution must
+    still track each chunk's verbatim position in the source."""
+    text = _multi_page_text()
+    chunker = RecursiveChunker(ChunkingConfig(chunk_size=300, overlap=0.2, min_tokens_per_chunk=1))
+
+    chunks = await chunker.chunk_text_with_metadata(text, metadata={"source_file": "doc.pdf", "title": "Ops Guide"})
+
+    assert len(chunks) > 3
+    prefix = "[Document: Ops Guide]\n\n"
+    cursor = 0
+    pages = []
+    for chunk in chunks:
+        body = chunk.content.removeprefix(prefix)
+        assert body != chunk.content, "context prefix missing from chunk"
+        true_start = text.index(body, cursor)
+        cursor = true_start + 1
+        assert chunk.metadata["chunk_position"] == true_start
+        assert chunk.metadata["page_number"] == _true_page(text, true_start)
+        pages.append(chunk.metadata["page_number"])
+    assert set(pages) == {1, 2, 3}
+
+
+def test_extract_chunk_provenance_omits_page_for_unmarked_text() -> None:
+    provenance = extract_chunk_provenance("plain text without any page markers", chunk_start=0, chunk_end=10)
+
+    assert "page_number" not in provenance
+
+
+@pytest.mark.asyncio
+async def test_chunk_text_with_metadata_omits_page_for_unmarked_document(monkeypatch: pytest.MonkeyPatch) -> None:
+    metadata = DocumentMetadata(
         file_name="doc.pdf",
         file_path="/tmp/doc.pdf",
         file_type="pdf",
         file_size=0,
         file_extension=".pdf",
-        page_count=page_count,
+        page_count=5,
     )
-
-
-def test_extract_chunk_provenance_skips_page_for_empty_text() -> None:
-    metadata = _document_metadata(page_count=3)
-
-    provenance = extract_chunk_provenance("", chunk_start=0, chunk_end=0, document_metadata=metadata)
-
-    assert provenance["page_number"] is None
-
-
-@pytest.mark.parametrize(
-    ("page_count", "text_length", "chunk_start"),
-    [
-        (2, 100, 0),  # first page
-        (2, 100, 49),  # last char of page 1
-        (2, 100, 50),  # first char of page 2
-        (2, 100, 60),  # mid page 2
-        (4, 200, 130),  # interior page in a longer doc
-        (3, 90, 1000),  # position past EOF clamps to last page
-    ],
-)
-def test_extract_chunk_provenance_estimates_page_for_non_empty_text(
-    page_count: int, text_length: int, chunk_start: int
-) -> None:
-    metadata = _document_metadata(page_count=page_count)
-    text = "a" * text_length
-
-    provenance = extract_chunk_provenance(
-        text, chunk_start=chunk_start, chunk_end=chunk_start, document_metadata=metadata
-    )
-
-    # Page estimate must follow the documented derivation, capped at page_count,
-    # so the test catches a changed formula (off-by-one, wrong divisor, missing
-    # cap) — not merely a changed constant.
-    chars_per_page = text_length / page_count
-    expected_page = min(int(chunk_start / chars_per_page) + 1, page_count)
-    assert provenance["page_number"] == expected_page
-
-
-@pytest.mark.asyncio
-async def test_chunk_text_with_metadata_ingests_empty_text_with_pages(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Empty extracted text with a known page_count must not raise ZeroDivisionError."""
-    metadata = _document_metadata(page_count=5)
 
     async def _fake_extract(*_args, **_kwargs) -> DocumentMetadata:
         return metadata
@@ -192,11 +247,10 @@ async def test_chunk_text_with_metadata_ingests_empty_text_with_pages(monkeypatc
         def chunk_text(self, text: str, metadata: dict | None = None) -> list[EnhancedDocument]:
             return [EnhancedDocument(id="chunk-0", content="", metadata={"chunk_position": 0})]
 
-    chunker = _SingleChunkChunker()
+    chunks = await _SingleChunkChunker().chunk_text_with_metadata("", file_path="/tmp/empty.pdf")
 
-    chunks = await chunker.chunk_text_with_metadata("", file_path="/tmp/empty.pdf")
-
-    assert chunks[0].metadata["page_number"] is None
+    # page_count alone must not fabricate a page number for markerless text.
+    assert "page_number" not in chunks[0].metadata
 
 
 @pytest.mark.asyncio

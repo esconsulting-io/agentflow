@@ -14,6 +14,7 @@ from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_REFLECTION_LLM_MOD
 from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.llm.response_formats import strict_json_schema
 from framework.models.agent_models import AgentConfig
+import framework.services.subagent_service as subagent_service
 from framework.services.subagent_service import InvalidToolAssignmentsError, SubAgentService
 
 pytestmark = pytest.mark.unit
@@ -84,6 +85,7 @@ class _DbAgent:
     enable_reflection: bool = False
     max_reflection_attempts: int = 3
     reflection_model: str = DEFAULT_REFLECTION_LLM_MODEL
+    reflection_criteria: str | None = None
     max_conversation_messages: int = 50
     keep_messages: int = 5
     extra_metadata: dict[str, Any] | None = None
@@ -118,6 +120,7 @@ class _DbAgent:
             enable_reflection=agent.enable_reflection,
             max_reflection_attempts=agent.max_reflection_attempts,
             reflection_model=agent.reflection_model,
+            reflection_criteria=agent.reflection_criteria,
             max_conversation_messages=agent.max_conversation_messages,
             keep_messages=agent.keep_messages,
             extra_metadata=agent.metadata,
@@ -339,6 +342,7 @@ class _FakeDB:
         self.assigned_artifacts: list[tuple[str, str]] = []
         self.unassigned_artifacts: list[tuple[str, str]] = []
         self.seeded_guardrails: list[tuple[str, str]] = []
+        self.guardrail_assignment_selections: list[tuple[str, list[str]]] = []
         self.prompt_snapshots: list[dict[str, Any]] = []
         self.fail_assign_tool_id: str | None = None
         self.tool_approval_overrides: dict[str, bool] = {}
@@ -393,6 +397,7 @@ class _FakeDB:
         kb_ids: list[str] | None = None,
         skill_ids: list[str] | None = None,
         artifact_ids: list[str] | None = None,
+        guardrail_ids: list[str] | None = None,
         tool_approval_overrides: dict[str, bool] | None = None,
         preserve_existing_tool_sources: bool = False,
     ):
@@ -409,6 +414,7 @@ class _FakeDB:
             kb_ids=kb_ids,
             skill_ids=skill_ids,
             artifact_ids=artifact_ids,
+            guardrail_ids=guardrail_ids,
             tool_approval_overrides=tool_approval_overrides,
             preserve_existing_tool_sources=preserve_existing_tool_sources,
         )
@@ -433,10 +439,13 @@ class _FakeDB:
         kb_ids: list[str] | None = None,
         skill_ids: list[str] | None = None,
         artifact_ids: list[str] | None = None,
+        guardrail_ids: list[str] | None = None,
         artifact_assignment_source: str = "user",
         tool_approval_overrides: dict[str, bool] | None = None,
         preserve_existing_tool_sources: bool = False,
     ):
+        if guardrail_ids is not None:
+            self.guardrail_assignment_selections.append((agent_id, list(guardrail_ids)))
         if tool_ids is not None:
             await self.replace_agent_tool_assignments(agent_id, tool_ids)
         resources = (
@@ -534,6 +543,14 @@ class _FakeDB:
             raise RuntimeError("simulated guardrail seeding failure")
         if is_active:
             self.seeded_guardrails.append((agent_id, guardrail_id))
+
+    async def validate_guardrail_assignments_in_session(
+        self,
+        _session,
+        _agent_id: str,
+        _guardrail_ids: list[str],
+    ) -> None:
+        return None
 
 
 def _agent(agent_id: str, name: str) -> AgentConfig:
@@ -853,6 +870,37 @@ async def test_update_system_sub_agent_allows_tenant_owned_reflection_configurat
     ]
 
 
+async def test_update_sub_agent_clears_reflection_model_to_inherit(fake_database):
+    # An explicit null in the updates dict must reach the write path so the
+    # column is cleared (switch to inherit), not silently dropped.
+    updated = await SubAgentService.update_sub_agent("child", {"reflection_model": None})
+
+    assert updated is not None
+    assert updated.reflection_model is None
+    assert fake_database.updates == [("child", {"reflection_model": None})]
+
+
+@pytest.mark.parametrize(
+    "invalid_model",
+    ["", "openai/not-in-the-catalog", "openrouter/poolside/laguna-s-2.1"],
+)
+async def test_update_sub_agent_rejects_invalid_reflection_model_before_write(fake_database, invalid_model):
+    with pytest.raises(ValueError):
+        await SubAgentService.update_sub_agent("child", {"reflection_model": invalid_model})
+
+    assert fake_database.updates == []
+
+
+async def test_update_sub_agent_clears_reflection_criteria(fake_database):
+    # An explicit null in the updates dict must reach the write path so the
+    # rubric addendum is cleared, not silently dropped.
+    updated = await SubAgentService.update_sub_agent("child", {"reflection_criteria": None})
+
+    assert updated is not None
+    assert updated.reflection_criteria is None
+    assert fake_database.updates == [("child", {"reflection_criteria": None})]
+
+
 async def test_delete_sub_agent_refreshes_parent_count(fake_database):
     fake_database.session.edges[("a", "user_child")] = True
 
@@ -1027,6 +1075,60 @@ async def test_update_sub_agent_syncs_skill_and_artifact_assignment_rows(fake_da
     assert fake_database.unassigned_skills == [("user_child", old_skill_id)]
     assert fake_database.assigned_artifacts == [("user_child", new_artifact_id)]
     assert fake_database.unassigned_artifacts == [("user_child", old_artifact_id)]
+
+
+@pytest.mark.asyncio
+async def test_validate_guardrail_ids_uses_one_catalog_read_and_retains_active_hidden_assignments() -> None:
+    db = AsyncMock()
+    db.list_active_db_guardrails.return_value = [
+        {"slug": "pii_detection", "id": "uuid-pii", "available_in_catalog": True},
+        {"slug": "roost_open_safety", "id": "uuid-roost", "available_in_catalog": False},
+    ]
+    db.get_guardrails.return_value = ["roost_open_safety"]
+
+    resolved = await subagent_service.validate_guardrail_ids(
+        db,
+        ["pii_detection", "roost_open_safety"],
+        agent_id="agent-1",
+    )
+
+    assert resolved == ["uuid-pii", "uuid-roost"]
+    db.list_active_db_guardrails.assert_awaited_once()
+    db.get_guardrails.assert_awaited_once_with("agent-1")
+
+
+@pytest.mark.asyncio
+async def test_validate_guardrail_ids_rejects_new_hidden_assignments() -> None:
+    db = AsyncMock()
+    db.list_active_db_guardrails.return_value = [
+        {"slug": "roost_open_safety", "id": "uuid-roost", "available_in_catalog": False},
+    ]
+    db.get_guardrails.return_value = []
+
+    with pytest.raises(ValueError, match="unavailable in the catalog"):
+        await subagent_service.validate_guardrail_ids(
+            db,
+            ["roost_open_safety"],
+            agent_id="agent-1",
+        )
+
+
+@pytest.mark.asyncio
+async def test_update_sub_agent_persists_exact_guardrail_selection(fake_database, monkeypatch):
+    monkeypatch.setattr(
+        subagent_service,
+        "validate_guardrail_ids",
+        AsyncMock(return_value=["guardrail-uuid"]),
+    )
+
+    await SubAgentService.update_sub_agent(
+        "user_child",
+        {"guardrail_ids": ["pii_detection"]},
+    )
+
+    assert fake_database.guardrail_assignment_selections == [
+        ("user_child", ["guardrail-uuid"]),
+    ]
 
 
 async def test_update_sub_agent_persists_dispatch_approval_in_metadata(fake_database):
@@ -1216,6 +1318,44 @@ async def test_create_sub_agent_preserves_an_explicit_empty_prompt_chip_list(fak
 
     assert created.prompt_chips == []
     assert fake_database.agents[created.id].prompt_chips == []
+
+
+@pytest.mark.asyncio
+async def test_create_sub_agent_defaults_reflection_model_to_inherit(fake_database, monkeypatch):
+    monkeypatch.setattr(
+        "framework.services.subagent_service.expand_required_tool_ids",
+        AsyncMock(side_effect=lambda _database, *, tool_ids, **_kwargs: tool_ids),
+    )
+    created = await SubAgentService.create_sub_agent(
+        parent_agent_id="parent",
+        user_id="user-1",
+        name="Inheriting Child",
+        description="Created without a pinned judge",
+        **_EMPTY_CREATE_RESOURCES,
+    )
+
+    # Omitted reflection_model stores null (inherit the tenant/global judge).
+    assert created.reflection_model is None
+    assert fake_database.agents[created.id].reflection_model is None
+
+
+@pytest.mark.asyncio
+async def test_create_sub_agent_pins_explicit_reflection_model(fake_database, monkeypatch):
+    monkeypatch.setattr(
+        "framework.services.subagent_service.expand_required_tool_ids",
+        AsyncMock(side_effect=lambda _database, *, tool_ids, **_kwargs: tool_ids),
+    )
+    created = await SubAgentService.create_sub_agent(
+        parent_agent_id="parent",
+        user_id="user-1",
+        name="Pinned Child",
+        description="Created with a concrete judge",
+        reflection_model="openai/gpt-5.4-mini",
+        **_EMPTY_CREATE_RESOURCES,
+    )
+
+    assert created.reflection_model == "openai/gpt-5.4-mini"
+    assert fake_database.agents[created.id].reflection_model == "openai/gpt-5.4-mini"
 
 
 @pytest.mark.asyncio

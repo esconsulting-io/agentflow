@@ -16,8 +16,6 @@ The scope key is the sub-agent TYPE (``tool_name``), not a per-instance handle:
 same sub-agent type MERGE into one replayed history.
 """
 
-import os
-
 import pytest
 
 from framework.agents.agent import Agent
@@ -30,14 +28,8 @@ from tests.utils.agent_dispatch import execute_agent_sub_agent
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.slow,
     pytest.mark.sub_agents,
 ]
-
-_REQUIRES_DB = pytest.mark.skipif(
-    not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-    reason="DATABASE_URL or TENANT not set",
-)
 
 
 class _HistoryCaptureSubAgent(SubAgent):
@@ -124,8 +116,7 @@ def _tool_result_message(*, tool_name: str, call_id: str, content: str, seq: int
 
 
 @pytest.mark.asyncio
-@_REQUIRES_DB
-async def test_second_blocking_call_replays_first_round_scoped_history():
+async def test_second_blocking_call_replays_first_round_scoped_history(requires_database):
     """Round two's child sees round one's exchange — it continues, not restarts."""
     master = Agent(name="ContinuityMaster")
     sub = _HistoryCaptureSubAgent(name="ContinuitySubAgent")
@@ -197,8 +188,7 @@ async def test_second_blocking_call_replays_first_round_scoped_history():
 
 
 @pytest.mark.asyncio
-@_REQUIRES_DB
-async def test_same_type_prior_rounds_merge_into_one_history():
+async def test_same_type_prior_rounds_merge_into_one_history(requires_database):
     """Continuity is keyed by sub-agent TYPE: two prior rounds merge in order.
 
     This pins the type-vs-instance boundary. Two independent dialogues with the

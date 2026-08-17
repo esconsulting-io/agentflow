@@ -21,6 +21,9 @@ from framework.tools.progress import ArtifactProgress
 from tools.internal._model_council_personas import DELIBERATION_STYLES
 from tools.internal._model_election_prompts import build_vote_prompt, build_vote_response_format, render_ballot_question
 from tools.internal._model_panel_artifacts import (
+    _require_panel_deliberation_style,
+    _require_panel_int_bound,
+    _require_panel_question,
     complete_model_panel_artifact,
     mark_model_panel_state,
     model_panel_progress,
@@ -115,30 +118,6 @@ DeliberationStyle = Annotated[
 
 def _tool_error(message: str, *, error_type: str | None = None) -> ToolError:
     return ToolError(message, tool_name=_TOOL_NAME, error_type=error_type)
-
-
-def _require_question(question: str) -> str:
-    if not isinstance(question, str) or not question.strip():
-        raise _tool_error("question is required.")
-    return question.strip()
-
-
-def _require_int_bound(value: int, *, field_name: str, lo: int, hi: int) -> int:
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise _tool_error(f"{field_name} must be an integer.")
-    if value < lo or value > hi:
-        raise _tool_error(f"{field_name} must be between {lo} and {hi}.")
-    return value
-
-
-def _require_deliberation_style(value: str) -> str:
-    if not isinstance(value, str) or value not in DELIBERATION_STYLES:
-        allowed = ", ".join(DELIBERATION_STYLES)
-        raise _tool_error(
-            f"deliberation_style must be one of: {allowed}.",
-            error_type="INVALID_DELIBERATION_STYLE",
-        )
-    return value
 
 
 def _require_orchestration_mode(value: str) -> str:
@@ -471,22 +450,39 @@ async def model_election(
     Returns:
         The answer, tally, votes, and ``artifact_ids`` containing the persisted deliberation.
     """
-    question = _require_question(question)
+    question = _require_panel_question(question, tool_name=_TOOL_NAME)
     if ballot_type not in ("true_false", "single_choice", "multi_choice"):
         raise _tool_error(
             "ballot_type must be one of: true_false, single_choice, multi_choice.",
             error_type="INVALID_BALLOT_TYPE",
         )
     options_list = _require_options(ballot_type, options)
-    council_size = _require_int_bound(
+    council_size = _require_panel_int_bound(
         council_size,
         field_name="council_size",
         lo=_COUNCIL_SIZE_MIN,
         hi=_COUNCIL_SIZE_MAX,
+        tool_name=_TOOL_NAME,
     )
-    rounds = _require_int_bound(rounds, field_name="rounds", lo=_ROUNDS_MIN, hi=_ROUNDS_MAX)
-    max_turns = _require_int_bound(max_turns, field_name="max_turns", lo=_MAX_TURNS_MIN, hi=_MAX_TURNS_MAX)
-    deliberation_style = _require_deliberation_style(deliberation_style)
+    rounds = _require_panel_int_bound(
+        rounds,
+        field_name="rounds",
+        lo=_ROUNDS_MIN,
+        hi=_ROUNDS_MAX,
+        tool_name=_TOOL_NAME,
+    )
+    max_turns = _require_panel_int_bound(
+        max_turns,
+        field_name="max_turns",
+        lo=_MAX_TURNS_MIN,
+        hi=_MAX_TURNS_MAX,
+        tool_name=_TOOL_NAME,
+    )
+    deliberation_style = _require_panel_deliberation_style(
+        deliberation_style,
+        deliberation_styles=DELIBERATION_STYLES,
+        tool_name=_TOOL_NAME,
+    )
     orchestration_mode = _require_orchestration_mode(orchestration_mode)
 
     conversation_id = runtime.conversation.conversation_id

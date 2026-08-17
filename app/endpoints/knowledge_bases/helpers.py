@@ -8,7 +8,10 @@ from fastapi import HTTPException
 
 from app.endpoints.principal_guards import is_tenant_admin_user_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from framework.knowledge.access_policy import can_read_knowledge_base as _can_read_knowledge_base
+from framework.knowledge.access_policy import (
+    can_read_knowledge_base as _can_read_knowledge_base,
+    read_policy_sql_predicate,
+)
 from framework.knowledge.kb_lookup import (
     load_knowledge_base,
     load_knowledge_base_by_name,
@@ -55,10 +58,17 @@ async def get_authorized_kb_from_database(
 ) -> KnowledgeBase:
     """Load a KB and enforce same-tenant owner/public/admin access."""
     is_admin = await _is_tenant_admin(current_user)
+    # Always the runtime (connection-only) load. Source-loading here made every
+    # write-authorized request (PUT, update-files, reindex submit) synchronously
+    # re-chunk and re-embed from the local staging directory whenever the KB's
+    # cache fingerprint had changed — a latency and cost hazard that also
+    # depends on staging files existing on the serving replica. Mutating
+    # operations own their source loading explicitly (``add_content`` and
+    # ``_rebuild_with_source_paths`` construct their own sources).
     kb = await get_kb_from_database(
         kb_id,
         include_unavailable=write or is_admin,
-        load_source=write,
+        load_source=False,
     )
     if require_available and not kb.available:
         raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")
@@ -92,11 +102,10 @@ async def knowledge_base_access_predicate(
     current_user: AuthenticatedPrincipal, *, table_alias: str = "k"
 ) -> tuple[str, dict[str, str]]:
     """SQL predicate fragment for catalog/list queries using the same read policy."""
-    if await _is_tenant_admin(current_user):
-        return "", {}
-    return (
-        f" AND ({table_alias}.is_public = true OR {table_alias}.created_by_user_id = :current_user_id)",
-        {"current_user_id": current_user.user_id},
+    return read_policy_sql_predicate(
+        table_alias=table_alias,
+        user_id=current_user.user_id,
+        is_tenant_admin=await _is_tenant_admin(current_user),
     )
 
 
@@ -104,7 +113,7 @@ async def resolve_history_for_rewrite(
     *,
     conversation_id: str | None,
     enable_query_rewrite: bool,
-    user_id: str | None = None,
+    user_id: str,
 ) -> list[dict[str, Any]] | None:
     """Fetch recent turns for conversation-aware KB query rewriting.
 

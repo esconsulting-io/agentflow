@@ -56,13 +56,8 @@ async def test_available_wiki_is_default_dynamic_prompt_block() -> None:
 
 async def test_available_wiki_skips_cache_when_load_wiki_unavailable() -> None:
     set_tools([])
-    count_pages = AsyncMock(side_effect=AssertionError("disabled wiki must not query storage"))
-    with (
-        patch.object(available_wiki_prompt, "count_wiki_pages", new=count_pages),
-        pytest.raises(available_wiki_prompt.SkipPromptBlockCache),
-    ):
+    with pytest.raises(available_wiki_prompt.SkipPromptBlockCache):
         await available_wiki_prompt.render()
-    count_pages.assert_not_awaited()
 
 
 async def test_available_wiki_warm_enabled_cache_does_not_leak_when_tool_is_disabled(monkeypatch) -> None:
@@ -74,9 +69,11 @@ async def test_available_wiki_warm_enabled_cache_does_not_leak_when_tool_is_disa
     registry._register(registration)
     registered_builder = registration.builder
     assert registered_builder is not None
-    count_pages = AsyncMock(return_value=1)
-    monkeypatch.setitem(registered_builder.__globals__, "count_wiki_pages", count_pages)
-    monkeypatch.setitem(registered_builder.__globals__, "list_wiki_page_summaries", AsyncMock(return_value=[]))
+    monkeypatch.setitem(
+        registered_builder.__globals__,
+        "list_wiki_page_summaries",
+        AsyncMock(return_value=[_summary("home.md")]),
+    )
     monkeypatch.setitem(registered_builder.__globals__, "list_wiki_directory_summaries", AsyncMock(return_value=[]))
     with (
         patch.object(
@@ -93,7 +90,6 @@ async def test_available_wiki_warm_enabled_cache_does_not_leak_when_tool_is_disa
         disabled = await registry.build_blocks("MainAgent", names=["available_wiki"])
 
     assert preloaded == enabled
-    count_pages.assert_awaited_once()
     assert "available_wiki" in enabled
     assert disabled == {}
 
@@ -115,8 +111,11 @@ async def test_available_wiki_scope_key_agrees_with_render_guard() -> None:
     set_tools(["load_wiki"])
     assert reg.scope_key() == "load_wiki:enabled|fixture:live"
     with (
-        patch.object(available_wiki_prompt, "count_wiki_pages", new=AsyncMock(return_value=1)),
-        patch.object(available_wiki_prompt, "list_wiki_page_summaries", new=AsyncMock(return_value=[])),
+        patch.object(
+            available_wiki_prompt,
+            "list_wiki_page_summaries",
+            new=AsyncMock(return_value=[_summary("home.md")]),
+        ),
         patch.object(available_wiki_prompt, "list_wiki_directory_summaries", new=AsyncMock(return_value=[])),
     ):
         assert "<available_wiki>" in await available_wiki_prompt.render()
@@ -124,17 +123,8 @@ async def test_available_wiki_scope_key_agrees_with_render_guard() -> None:
 
 async def test_available_wiki_raises_empty_when_no_pages() -> None:
     with (
-        patch.object(available_wiki_prompt, "count_wiki_pages", new=AsyncMock(return_value=0)),
-        patch.object(
-            available_wiki_prompt,
-            "list_wiki_page_summaries",
-            new=AsyncMock(side_effect=AssertionError("empty wiki should not list root pages")),
-        ),
-        patch.object(
-            available_wiki_prompt,
-            "list_wiki_directory_summaries",
-            new=AsyncMock(side_effect=AssertionError("empty wiki should not list directories")),
-        ),
+        patch.object(available_wiki_prompt, "list_wiki_page_summaries", new=AsyncMock(return_value=[])),
+        patch.object(available_wiki_prompt, "list_wiki_directory_summaries", new=AsyncMock(return_value=[])),
         pytest.raises(PromptBlockEmpty),
     ):
         await available_wiki_prompt.render()
@@ -142,15 +132,17 @@ async def test_available_wiki_raises_empty_when_no_pages() -> None:
 
 async def test_available_wiki_renders_map() -> None:
     with (
-        patch.object(available_wiki_prompt, "count_wiki_pages", new=AsyncMock(return_value=1)),
-        patch.object(available_wiki_prompt, "list_wiki_page_summaries", new=AsyncMock(return_value=[])),
+        patch.object(
+            available_wiki_prompt,
+            "list_wiki_page_summaries",
+            new=AsyncMock(return_value=[_summary("home.md")]),
+        ),
         patch.object(available_wiki_prompt, "list_wiki_directory_summaries", new=AsyncMock(return_value=[])),
     ):
         rendered = await available_wiki_prompt.render()
 
-    assert "<page_count>1</page_count>" in rendered
     assert "<top_level_directories />" in rendered
-    assert "<root_pages />" in rendered
+    assert '<page path="home.md" />' in rendered
     assert "<guidance>" not in rendered
     assert "action='" not in rendered
     assert "cursor" not in rendered
@@ -160,7 +152,7 @@ async def test_fixture_eval_catalog_renders_fixture_wiki_without_live_storage() 
     with fixture_prompt_catalog_scope("core"):
         rendered = await available_wiki_prompt.render()
 
-    assert "<page_count>1</page_count>" in rendered
+    assert "<page_count>" not in rendered
     assert '<directory name="projects" pages="1" />' in rendered
     assert "<root_pages />" in rendered
 
@@ -173,7 +165,6 @@ async def test_available_wiki_renders_directories_and_root_pages_only() -> None:
         _summary("topics/memory.md"),
     ]
     with (
-        patch.object(available_wiki_prompt, "count_wiki_pages", new=AsyncMock(return_value=4)),
         patch.object(
             available_wiki_prompt,
             "list_wiki_page_summaries",
@@ -205,7 +196,6 @@ async def test_available_wiki_renders_directories_and_root_pages_only() -> None:
 async def test_available_wiki_truncates_root_pages_with_compact_signal() -> None:
     summaries = [_summary(f"root-page-{i:03d}.md") for i in range(available_wiki_prompt.MAX_ROOT_PAGES + 1)]
     with (
-        patch.object(available_wiki_prompt, "count_wiki_pages", new=AsyncMock(return_value=21)),
         patch.object(available_wiki_prompt, "list_wiki_page_summaries", new=AsyncMock(return_value=summaries)),
         patch.object(
             available_wiki_prompt,
@@ -225,7 +215,6 @@ async def test_available_wiki_truncates_root_pages_with_compact_signal() -> None
 async def test_available_wiki_truncates_directories_with_compact_signal() -> None:
     directories = [_directory(f"domain-{i:02d}", 1) for i in range(available_wiki_prompt.MAX_TOP_LEVEL_DIRECTORIES + 1)]
     with (
-        patch.object(available_wiki_prompt, "count_wiki_pages", new=AsyncMock(return_value=41)),
         patch.object(available_wiki_prompt, "list_wiki_page_summaries", new=AsyncMock(return_value=[])),
         patch.object(
             available_wiki_prompt,

@@ -124,6 +124,15 @@ async def test_editable_paths_are_visible_through_read_settings_but_read_only_pa
     }.isdisjoint(edit_settings_module._AGENT_EDITABLE_PATHS)
 
 
+async def test_reflection_model_settings_accept_null_to_restore_tenant_inheritance() -> None:
+    change = _change("model.reflectionModel", None)
+
+    assert change.value is None
+    updates, resources = edit_settings_module._agent_updates(_agent(), [change])
+    assert updates == {"reflection_model": None}
+    assert resources == {}
+
+
 async def test_tool_is_seeded_only_to_main_agent() -> None:
     consumers = {
         agent_name for agent_name, tool_names in SYSTEM_AGENT_TOOL_DEFAULTS.items() if "edit_settings" in tool_names
@@ -139,6 +148,7 @@ async def test_user_scope_updates_only_authenticated_users_canonical_settings(
     updated = deepcopy(DEFAULT_SETTINGS)
     updated["general"]["showReasoning"] = False
     updated["appearance"]["chatBackgroundCss"] = "linear-gradient(red, blue)"
+    updated["personalization"].update({"nickname": "Ace", "role": "Head of Sales", "location": "Austin"})
     update_user_settings = AsyncMock(return_value=updated)
     service = SimpleNamespace(update_user_settings=update_user_settings)
     get_database = AsyncMock()
@@ -150,6 +160,9 @@ async def test_user_scope_updates_only_authenticated_users_canonical_settings(
         changes=[
             _change("general.showReasoning", False),
             _change("appearance.chatBackgroundCss", "linear-gradient(red, blue)"),
+            _change("personalization.nickname", "Ace"),
+            _change("personalization.role", "Head of Sales"),
+            _change("personalization.location", "Austin"),
         ],
         runtime=_runtime(user_id=user_id),
     )
@@ -160,6 +173,9 @@ async def test_user_scope_updates_only_authenticated_users_canonical_settings(
         "values": [
             {"path": "general.showReasoning", "value": False},
             {"path": "appearance.chatBackgroundCss", "value": "linear-gradient(red, blue)"},
+            {"path": "personalization.nickname", "value": "Ace"},
+            {"path": "personalization.role", "value": "Head of Sales"},
+            {"path": "personalization.location", "value": "Austin"},
         ],
     }
     update_user_settings.assert_awaited_once()
@@ -169,6 +185,7 @@ async def test_user_scope_updates_only_authenticated_users_canonical_settings(
     assert patch.to_update_dict() == {
         "general": {"showReasoning": False},
         "appearance": {"chatBackgroundCss": "linear-gradient(red, blue)"},
+        "personalization": {"nickname": "Ace", "role": "Head of Sales", "location": "Austin"},
     }
     get_database.assert_not_awaited()
 

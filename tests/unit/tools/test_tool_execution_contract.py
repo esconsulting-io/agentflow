@@ -634,7 +634,6 @@ def test_ask_question_tool_is_scoped_to_user_facing_agents():
 
     assert target_agents <= set(AgentFactory.list_implementations())
     assert MAIN_AGENT_NAME in target_agents
-    assert "SnowflakeAgent" in target_agents
     assert "ModelCouncilAgent" not in target_agents
 
 
@@ -690,6 +689,7 @@ async def test_always_cache_serializes_once_off_loop(monkeypatch):
             "cache_id": "cr_000000abcdef",
             "tool_name": tool_name,
             "summary": {"count": 3},
+            "summary_completeness": "lossy",
             "cached_at": "2026-05-31T12:00:00+00:00",
             "expires_at": "2026-05-31T13:00:00+00:00",
         }

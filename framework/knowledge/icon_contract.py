@@ -1,10 +1,9 @@
-"""Canonical KB icon keys shared with the Syncly SIcon wire contract."""
+"""Canonical KB icon keys shared with the companion UI SIcon wire contract."""
 
 KB_UI_ICON_KEYS = frozenset(
     {
         "agentic-playbook",
         "article",
-        "atscale",
         "aws_s3",
         "beaker",
         "bell_alert",

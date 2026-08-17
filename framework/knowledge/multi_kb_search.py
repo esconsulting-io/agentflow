@@ -8,7 +8,7 @@ Both the retrieval tool and API endpoints should use this to ensure consistent b
 import asyncio
 from dataclasses import replace
 import time
-from typing import Any
+from typing import Any, cast
 
 from framework.knowledge.base import Document
 from framework.knowledge.citation_locator import (
@@ -25,29 +25,25 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.mixins.result_fusion import fuse_cross_kb_results
 from framework.knowledge.search_config import get_performance_constant
 from framework.knowledge.search_contract import build_search_contract_metadata
-from framework.knowledge.search_models import SearchParams
+from framework.knowledge.search_models import SearchParams, SearchType
 from framework.knowledge.search_orchestrator import QueryProcessor
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
 
-def _evidence_budget_metadata(*, qualified_result_count: int, limit: int) -> dict[str, int | bool]:
-    """Describe whether the evidence budget omitted qualified candidates."""
-    return {
-        "qualified_result_count": qualified_result_count,
-        "truncated": qualified_result_count > limit,
-    }
-
-
 def _get_kb_search_timeout() -> float:
-    """Get KB search timeout from YAML config (with fallback)."""
-    return get_performance_constant("kb_search_timeout", 120)
+    """Per-KB budget (init + search) in the multi-KB fan-out.
+
+    Sits just above ``default_search_timeout`` (the ``KnowledgeBase.search``
+    ceiling) so per-KB failures surface with the inner, specific error.
+    Ladder documented in config/search_defaults.yaml.
+    """
+    return get_performance_constant("kb_search_timeout", 28)
 
 
 def _search_type_value(params: SearchParams) -> str:
-    search_type = params.search_type
-    return search_type if isinstance(search_type, str) else search_type.value
+    return cast(SearchType, params.search_type).value
 
 
 def _all_kbs_share_embedder(knowledge_bases: list[Any], shared_embedder: Any) -> bool:
@@ -99,7 +95,7 @@ async def search_knowledge_bases_by_ids(
                 similarity_threshold=params.similarity_threshold,
                 multi_kb=True,
                 knowledge_bases_searched=[],
-                **_evidence_budget_metadata(qualified_result_count=0, limit=result_limit),
+                truncated=False,
             ),
         }
 
@@ -156,7 +152,7 @@ async def search_multiple_kbs(
                 multi_kb=True,
                 processing_time_ms=0,
                 knowledge_bases_searched=[],
-                **_evidence_budget_metadata(qualified_result_count=0, limit=result_limit),
+                truncated=False,
             ),
         }
 
@@ -165,14 +161,21 @@ async def search_multiple_kbs(
     # Fetch 2x per KB to give cross-KB merging more candidates
     effective_per_kb_limit = per_kb_limit or result_limit * 2
     search_params = replace(params, top_k=effective_per_kb_limit)
+    # Surrounding-chunk expansion is a final-stage concern: disable it for the
+    # per-KB searches so neighbor chunks never enter cross-KB fusion, then
+    # expand the fused winners once below.
+    if params.enable_surrounding_chunks:
+        search_params = replace(search_params, enable_surrounding_chunks=False, neighboring_chunks_count=0)
     processing_kb = knowledge_bases[0]
-    # Shared query preparation is a warm-path optimization. Cold KBs initialize
-    # independently inside their bounded search tasks; retrieval must never
-    # load source content or add an unbounded initialization phase here.
-    can_precompute_queries = (
-        processing_kb._initialized
-        and hasattr(processing_kb, "query_rewriter")
-        and (search_type == "keyword" or hasattr(processing_kb, "embedder"))
+    # Shared query preparation runs ONCE for the whole fan-out — including for
+    # cold KBs. It only needs the query rewriter / pipeline (ServiceRegistry)
+    # and the lazily created shared embedder, none of which require KB
+    # initialization; cold KBs still initialize independently inside their
+    # bounded search tasks, and retrieval never loads source content here.
+    # The hasattr guards keep partial KB stand-ins (tests) on the
+    # per-KB-processing path.
+    can_precompute_queries = hasattr(processing_kb, "query_rewriter") and (
+        search_type == "keyword" or hasattr(processing_kb, "embedder")
     )
     if can_precompute_queries:
         processed_query, precomputed_queries = await QueryProcessor(processing_kb).process_query(search_params)
@@ -185,10 +188,12 @@ async def search_multiple_kbs(
             if len(embeddings) != len(precomputed_queries):
                 raise ValueError("Precomputed query embedding count does not match query count")
             precomputed_embeddings = {}
-            for query, embedding in zip(precomputed_queries, embeddings, strict=True):
+            # NB: do not name the loop variable ``query`` — that would rebind
+            # the user query used by the per-KB searches and metadata below.
+            for variant, embedding in zip(precomputed_queries, embeddings, strict=True):
                 if embedding is None:
-                    raise ValueError(f"Missing precomputed embedding for query {query!r}")
-                precomputed_embeddings[query] = embedding
+                    raise ValueError(f"Missing precomputed embedding for query {variant!r}")
+                precomputed_embeddings[variant] = embedding
         search_params = replace(
             search_params,
             precomputed_queries=precomputed_queries,
@@ -217,6 +222,9 @@ async def search_multiple_kbs(
                 # ``asyncio.wait_for`` is the timeout boundary — ``kb.search``
                 # itself doesn't accept a timeout kwarg.
                 results = await asyncio.wait_for(_initialize_and_search(), timeout=kb_timeout)
+                for document in results:
+                    document.metadata["kb_id"] = str(kb.id)
+                    document.metadata["kb_name"] = kb.name
 
                 duration_ms = round((time.monotonic() - kb_start) * 1000, 2)
                 logger.info(f"KB '{kb.name}' search returned {len(results)} documents in {duration_ms}ms")
@@ -289,18 +297,39 @@ async def search_multiple_kbs(
                 knowledge_bases_searched=kb_names_searched,
                 errors=per_kb_errors,
                 kb_timings=per_kb_timings,
-                **_evidence_budget_metadata(qualified_result_count=0, limit=result_limit),
+                truncated=False,
             ),
         }
 
     # Fuse cross-KB results by per-KB rank (RRF) — raw relevance scores are
     # not commensurate across heterogeneous KBs. Each KB's list is already in
     # its final order; RRF preserves that order for a single KB.
-    fused_documents = fuse_cross_kb_results(fusion_input)
-    qualified_result_count = len(fused_documents)
+    fused_documents = fuse_cross_kb_results(fusion_input, k=params.rrf_k)
 
     # Limit results
     final_documents = fused_documents[:result_limit]
+
+    # Final stage: attach surrounding chunks to the fused winners only, so
+    # neighbors never influence fusion ranking. The result list can exceed
+    # ``result_limit`` by the attached neighbors (marked ``is_context_chunk``).
+    if params.enable_surrounding_chunks and params.neighboring_chunks_count > 0 and final_documents:
+        from framework.knowledge.mixins.context_expansion import expand_final_results
+
+        kb_by_id = {str(kb.id): kb for kb in knowledge_bases}
+        grouped: dict[str, list[Document]] = {}
+        for doc in final_documents:
+            grouped.setdefault(str(doc.metadata["kb_id"]), []).append(doc)
+        expanded_documents: list[Document] = []
+        for kb_id, docs in grouped.items():
+            kb = kb_by_id[kb_id]
+            expanded = await expand_final_results(docs, params.neighboring_chunks_count, kb.vector_db)
+            for doc in expanded:
+                # Fetched neighbor chunks carry no fusion metadata; stamp the
+                # KB provenance their primary already has.
+                doc.metadata.setdefault("kb_id", kb_id)
+                doc.metadata.setdefault("kb_name", kb.name)
+            expanded_documents.extend(expanded)
+        final_documents = expanded_documents
 
     # Format results for response
     formatted_results = _format_search_results(final_documents, knowledge_bases)
@@ -351,10 +380,7 @@ async def search_multiple_kbs(
             knowledge_bases_searched=kb_names_searched,
             errors=per_kb_errors if per_kb_errors else None,
             kb_timings=per_kb_timings,
-            **_evidence_budget_metadata(
-                qualified_result_count=qualified_result_count,
-                limit=result_limit,
-            ),
+            truncated=len(fused_documents) > result_limit,
         ),
     }
 
@@ -368,7 +394,6 @@ def _format_search_results(
 
     Output matches the structure expected by RetrievalResult and API responses.
     """
-    kb_by_name = {kb.name: kb for kb in knowledge_bases}
     kb_by_id = {str(kb.id): kb for kb in knowledge_bases}
 
     formatted = []
@@ -386,16 +411,13 @@ def _format_search_results(
         canonical_chunk_index = explicit_chunk_index(stored_chunk_index)
         chunk_index = canonical_chunk_index if canonical_chunk_index is not None else i
 
-        # Get KB info from fusion sources
-        fusion_sources = metadata.get("fusion_sources", [])
-        kb_name = metadata.get("kb_name")
-        if not kb_name and fusion_sources:
-            kb_name = fusion_sources[0]
         kb_id = metadata.get("kb_id")
-        if not kb_id and isinstance(kb_name, str):
-            matching_kb = kb_by_name.get(kb_name)
-            kb_id = matching_kb.id if matching_kb else None
-        matching_kb = kb_by_id.get(str(kb_id)) if kb_id else kb_by_name.get(kb_name)
+        if kb_id is None:
+            raise ValueError(f"Search result {doc.id!r} is missing stamped kb_id")
+        matching_kb = kb_by_id.get(str(kb_id))
+        if matching_kb is None:
+            raise ValueError(f"Search result {doc.id!r} references unknown kb_id {kb_id!r}")
+        kb_name = metadata.get("kb_name", matching_kb.name)
 
         document_id = metadata.get("document_id") or metadata.get("doc_id") or ""
 

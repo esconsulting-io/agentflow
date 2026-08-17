@@ -8,7 +8,7 @@ import uuid
 from fastapi import HTTPException
 import pytest
 
-from app.endpoints import brand_profile, principal_guards, tenant_settings
+from app.endpoints import brand_profile, tenant_settings
 from app.endpoints.principal_guards import AGENT_IDENTITY_WRITE_SCOPE, BRANDING_WRITE_SCOPE
 from framework.database.connection import get_current_tenant, tenant_context
 from framework.identity.principal import AuthenticatedPrincipal
@@ -80,9 +80,6 @@ async def test_branding_mutations_allow_narrow_scoped_non_admin(
         else {"company_name": "Acme"}
     )
     mutation = AsyncMock(return_value=result)
-    admin_lookup = AsyncMock(side_effect=AssertionError("narrow scope must not invoke tenant-admin lookup"))
-    monkeypatch.setattr(principal_guards, "get_user_permission_type", admin_lookup)
-
     await _invoke_branding_mutation(
         case,
         principal=_principal(scopes=(BRANDING_WRITE_SCOPE,)),
@@ -91,7 +88,6 @@ async def test_branding_mutations_allow_narrow_scoped_non_admin(
     )
 
     mutation.assert_awaited_once()
-    admin_lookup.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -104,12 +100,6 @@ async def test_branding_mutations_reject_ordinary_non_admin_before_mutation(
     monkeypatch: pytest.MonkeyPatch,
 ):
     mutation = AsyncMock()
-    monkeypatch.setattr(
-        principal_guards,
-        "get_user_permission_type",
-        AsyncMock(return_value="default"),
-    )
-
     with pytest.raises(HTTPException) as exc_info:
         await _invoke_branding_mutation(
             case,
@@ -183,12 +173,6 @@ async def test_agent_identity_mutation_rejects_ordinary_non_admin_before_lookup(
         lambda: SimpleNamespace(list_active_agents=list_active_agents),
     )
     monkeypatch.setattr(tenant_settings, "set_agent_display_name_override", mutation)
-    monkeypatch.setattr(
-        principal_guards,
-        "get_user_permission_type",
-        AsyncMock(return_value="default"),
-    )
-
     with pytest.raises(HTTPException) as exc_info:
         await tenant_settings.put_tenant_agent_display_name_setting(
             tenant_settings.TenantAgentDisplayNameUpdateRequest(display_name="Acme Copilot"),

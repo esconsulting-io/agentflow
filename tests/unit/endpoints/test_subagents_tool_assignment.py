@@ -255,7 +255,6 @@ def test_sub_agent_assignment_openapi_does_not_advertise_null() -> None:
         "animation_type",
         "enable_reflection",
         "max_reflection_attempts",
-        "reflection_model",
         "require_approval",
         "voice",
         "style",
@@ -268,10 +267,33 @@ def test_sub_agent_update_rejects_ambiguous_null_fields(field_name: str) -> None
         subagents.SubAgentUpdateRequest(**{field_name: None})
 
 
-def test_sub_agent_update_openapi_only_advertises_prompt_chip_null_reset() -> None:
+def test_sub_agent_update_accepts_null_reflection_model_as_inherit() -> None:
+    # reflection_model is exempt from the ambiguous-null guard: null is a real
+    # value that switches the agent to inherit the tenant/global judge.
+    request = subagents.SubAgentUpdateRequest(reflection_model=None)
+    assert request.reflection_model is None
+    assert "reflection_model" in request.model_fields_set
+
+
+def test_sub_agent_update_accepts_null_reflection_criteria_as_clear() -> None:
+    # reflection_criteria is exempt from the ambiguous-null guard: null is a real
+    # value that clears the rubric addendum. Empty string clears it too.
+    request = subagents.SubAgentUpdateRequest(reflection_criteria=None)
+    assert request.reflection_criteria is None
+    assert "reflection_criteria" in request.model_fields_set
+
+    empty = subagents.SubAgentUpdateRequest(reflection_criteria="")
+    assert empty.reflection_criteria == ""
+    assert "reflection_criteria" in empty.model_fields_set
+
+
+def test_sub_agent_update_openapi_advertises_null_only_for_reset_fields() -> None:
     properties = subagents.SubAgentUpdateRequest.model_json_schema()["properties"]
 
+    # prompt_chips (null = clear override) and reflection_model (null = inherit)
+    # are the only update fields that legitimately advertise a null value.
     assert {variant.get("type") for variant in properties["prompt_chips"]["anyOf"]} == {"array", "null"}
+    assert "null" in {variant.get("type") for variant in properties["reflection_model"]["anyOf"]}
     for field_name in ("name", "label", "description", "llm_config", "enable_reflection", "require_approval"):
         assert "anyOf" not in properties[field_name]
 
@@ -315,6 +337,7 @@ async def test_list_sub_agents_does_not_invent_empty_kb_assignments(monkeypatch:
             get_knowledge_bases_by_agent_ids=fail_kb_lookup,
             get_skills_by_agent_ids=empty_assignments,
             get_artifacts_by_agent_ids=empty_assignments,
+            get_guardrails_by_agent_ids=empty_assignments,
         )
 
     async def fake_relationships(**_kwargs):

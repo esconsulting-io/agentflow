@@ -59,6 +59,9 @@ class _ScalarListResult:
     def all(self) -> list[object]:
         return self.values
 
+    def __iter__(self):
+        return iter(self.values)
+
 
 def _operation(*, status: str = "queued", version: int = 2, terminal_intent: str | None = None):
     now = datetime.now(timezone.utc)
@@ -161,6 +164,57 @@ def test_failed_clean_transition_can_expire_retained_inputs() -> None:
     assert operation.status == "expired"
     assert attempt.status == "expired"
     assert attempt.completed_at is not None
+
+
+class _CapturingSession(_Session):
+    def __init__(self, results: list[object] | None = None) -> None:
+        super().__init__(results)
+        self.statements: list[object] = []
+
+    async def execute(self, statement):
+        self.statements.append(statement)
+        return next(self.results, None)
+
+
+async def test_list_operations_applies_creator_scope_in_sql(monkeypatch) -> None:
+    session = _CapturingSession([_ScalarListResult([]), _ScalarListResult([])])
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
+
+    items, next_cursor = await creation.list_operations("tenant-1", created_by_user_id="user-1")
+
+    assert items == []
+    assert next_cursor is None
+    where_sql = str(session.statements[0].whereclause.compile(compile_kwargs={"literal_binds": True}))
+    assert "created_by_user_id" in where_sql
+    assert "'user-1'" in where_sql
+
+
+async def test_list_operations_without_creator_scope_stays_tenant_wide(monkeypatch) -> None:
+    session = _CapturingSession([_ScalarListResult([]), _ScalarListResult([])])
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
+
+    await creation.list_operations("tenant-1")
+
+    where_sql = str(session.statements[0].whereclause.compile(compile_kwargs={"literal_binds": True}))
+    assert "created_by_user_id" not in where_sql
+
+
+async def test_get_operation_owner_id_raises_not_found_for_missing_row(monkeypatch) -> None:
+    class _ScalarOneOrNone:
+        def __init__(self, value: object) -> None:
+            self.value = value
+
+        def scalar_one_or_none(self) -> object:
+            return self.value
+
+    session = _CapturingSession([_ScalarOneOrNone("user-1")])
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
+    assert await creation.get_operation_owner_id(str(uuid.uuid4()), "tenant-1") == "user-1"
+
+    session = _CapturingSession([_ScalarOneOrNone(None)])
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
+    with pytest.raises(creation.CreationNotFoundError):
+        await creation.get_operation_owner_id(str(uuid.uuid4()), "tenant-1")
 
 
 async def test_retry_respects_tenant_active_operation_budget(monkeypatch) -> None:
@@ -366,29 +420,24 @@ async def test_stranded_staging_recovery_revalidates_state_before_cleanup(
     compensate.assert_not_awaited()
 
 
+def _recovery_scan_results(
+    *,
+    stale: list[object] | None = None,
+    expiring: list[object] | None = None,
+) -> list[_ScalarListResult]:
+    return [
+        _ScalarListResult(stale or []),
+        _ScalarListResult([]),
+        _ScalarListResult(expiring or []),
+        _ScalarListResult([]),
+        _ScalarListResult([]),
+        _ScalarListResult([]),
+    ]
+
+
 async def test_recovery_counts_only_operations_transitioned_to_expired(monkeypatch) -> None:
-    class _Scalars(list):
-        def all(self):
-            return self
-
-    class _Result:
-        def __init__(self, values):
-            self.values = _Scalars(values)
-
-        def scalars(self):
-            return self.values
-
     operation = _operation(status="escalated")
-    session = _Session(
-        results=[
-            _Result([]),
-            _Result([]),
-            _Result([operation.id]),
-            _Result([]),
-            _Result([]),
-            _Result([]),
-        ]
-    )
+    session = _Session(results=_recovery_scan_results(expiring=[operation.id]))
     release = AsyncMock()
     monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
     monkeypatch.setattr(creation, "_load_operation", AsyncMock(return_value=operation))
@@ -398,6 +447,127 @@ async def test_recovery_counts_only_operations_transitioned_to_expired(monkeypat
 
     assert result["expired"] == 0
     release.assert_awaited_once_with(str(operation.id), "tenant-1")
+
+
+async def test_recovery_requeues_stranded_queued_attempt(monkeypatch) -> None:
+    operation = _operation(status="queued")
+    operation.created_by_user_id = "user-1"
+    attempt = _attempt(status="queued")
+    attempt.operation_id = operation.id
+    attempt.updated_at = datetime.now(timezone.utc) - timedelta(minutes=20)
+    session = _Session(results=_recovery_scan_results(stale=[attempt]))
+    create_job = AsyncMock()
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
+    monkeypatch.setattr(creation, "_load_operation", AsyncMock(return_value=operation))
+    monkeypatch.setattr(creation, "create_job_in_session", create_job)
+
+    result = await creation.recover_creation_operations("tenant-1")
+
+    assert result["recovered"] == 1
+    assert attempt.status == "queued"
+    assert attempt.version == 2
+    assert operation.version == 3
+    transition = session.added[0]
+    assert transition.from_status == "queued"
+    assert transition.to_status == "queued"
+    assert transition.actor_type == "recovery"
+    assert transition.outcome_code == "stale_queue_requeued"
+    create_job.assert_awaited_once()
+    assert create_job.await_args.kwargs["job_id"] == f"kb_create_{operation.id}_1_recovery_2"
+    assert "idempotency_key" not in create_job.await_args.kwargs
+
+
+async def test_recovery_requeues_lease_expired_attempt(monkeypatch) -> None:
+    operation = _operation(status="processing")
+    operation.created_by_user_id = "user-1"
+    attempt = _attempt(status="processing")
+    attempt.operation_id = operation.id
+    attempt.lease_token = "worker-lease"
+    attempt.lease_expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+    session = _Session(results=_recovery_scan_results(stale=[attempt]))
+    create_job = AsyncMock()
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
+    monkeypatch.setattr(creation, "_load_operation", AsyncMock(return_value=operation))
+    monkeypatch.setattr(creation, "create_job_in_session", create_job)
+
+    result = await creation.recover_creation_operations("tenant-1")
+
+    assert result["recovered"] == 1
+    assert attempt.status == "queued"
+    assert attempt.stage == "queued"
+    assert attempt.lease_token is None
+    assert attempt.lease_expires_at is None
+    assert operation.status == "queued"
+    transition = session.added[0]
+    assert transition.from_status == "processing"
+    assert transition.to_status == "queued"
+    assert transition.outcome_code == "stale_lease_requeued"
+    assert create_job.await_args.kwargs["job_id"] == f"kb_create_{operation.id}_1_recovery_2"
+
+
+async def test_recovery_moves_cancelled_stranded_queued_attempt_to_cleanup(monkeypatch) -> None:
+    operation = _operation(status="queued", terminal_intent="cancelled")
+    attempt = _attempt(status="queued")
+    attempt.operation_id = operation.id
+    attempt.updated_at = datetime.now(timezone.utc) - timedelta(minutes=20)
+    session = _Session(results=_recovery_scan_results(stale=[attempt]))
+    create_job = AsyncMock()
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
+    monkeypatch.setattr(creation, "_load_operation", AsyncMock(return_value=operation))
+    monkeypatch.setattr(creation, "create_job_in_session", create_job)
+
+    result = await creation.recover_creation_operations("tenant-1")
+
+    assert result["recovered"] == 0
+    assert attempt.status == "cleanup_pending"
+    assert operation.status == "cleanup_pending"
+    assert session.added[0].outcome_code == "cancel_requested"
+    create_job.assert_not_awaited()
+
+
+async def test_recovery_stale_scan_targets_expired_leases_and_stale_queued_attempts(monkeypatch) -> None:
+    statements: list[object] = []
+
+    class _RecordingSession(_Session):
+        async def execute(self, statement):
+            statements.append(statement)
+            return await super().execute(statement)
+
+    session = _RecordingSession(results=_recovery_scan_results())
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
+
+    result = await creation.recover_creation_operations("tenant-1")
+
+    assert result == {"recovered": 0, "cleaned": 0, "expired": 0, "escalated": 0}
+    from sqlalchemy.dialects import postgresql
+
+    stale_scan = str(statements[0].compile(dialect=postgresql.dialect()))
+    assert "kb_creation_attempts.status IN " in stale_scan
+    assert "kb_creation_attempts.lease_expires_at < " in stale_scan
+    assert "kb_creation_attempts.status = " in stale_scan
+    assert "kb_creation_attempts.updated_at < " in stale_scan
+    assert "FOR UPDATE SKIP LOCKED" in stale_scan
+    params = statements[0].compile().params
+    assert "queued" in params.values()
+    now = datetime.now(timezone.utc)
+    ages = sorted(now - value for value in params.values() if isinstance(value, datetime))
+    assert ages[0] <= timedelta(seconds=10)
+    assert timedelta(seconds=890) <= ages[-1] <= timedelta(seconds=910)
+
+
+async def test_delete_retained_input_rejects_unknown_storage(tmp_path) -> None:
+    local_file = tmp_path / "retained.txt"
+    local_file.write_text("data")
+    manifest = SimpleNamespace(
+        id=uuid.uuid4(),
+        object_key=str(local_file),
+        source_definition={"storage": "local"},
+    )
+
+    with pytest.raises(RuntimeError, match="Unsupported retained-input storage"):
+        await creation._delete_retained_input(manifest, "tenant-1")
+
+    assert local_file.exists()
 
 
 async def test_failure_rejects_a_replaced_worker_lease(monkeypatch) -> None:
@@ -430,7 +600,6 @@ async def test_compensation_requires_input_cleanup_when_retention_is_disabled(mo
     operation.settings = {}
     attempt = _attempt(status="cleanup_pending")
     attempt.lease_token = "lease-1"
-    kb = SimpleNamespace(_id=None)
     cleanup_result = SimpleNamespace(verified=True)
 
     monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
@@ -440,10 +609,9 @@ async def test_compensation_requires_input_cleanup_when_retention_is_disabled(mo
     complete_cleanup = AsyncMock(return_value={"status": "cleanup_pending"})
     monkeypatch.setattr(creation, "complete_cleanup", complete_cleanup)
 
-    from framework.knowledge import creation_runtime, kb_lifecycle
+    from framework.knowledge import kb_lifecycle
 
-    monkeypatch.setattr(creation_runtime, "create_kb_instance", lambda **_settings: kb)
-    monkeypatch.setattr(kb_lifecycle, "delete_kb_resources", AsyncMock(return_value=cleanup_result))
+    monkeypatch.setattr(kb_lifecycle, "delete_kb_resources_by_identity", AsyncMock(return_value=cleanup_result))
 
     await creation.compensate_operation(
         str(operation.id),
@@ -457,6 +625,63 @@ async def test_compensation_requires_input_cleanup_when_retention_is_disabled(mo
         "tenant-1",
         verified=False,
         error_category="cleanup_delayed",
+    )
+
+
+async def test_compensation_is_decoupled_from_settings_constructibility(monkeypatch) -> None:
+    """Cleanup must delete by row identity even when settings hold keys the KB constructor rejects."""
+    session = _Session()
+    operation = _operation(status="cleanup_pending", terminal_intent="failed")
+    # Full durable create-from-files settings shape, including the
+    # enrichment flag and a key no constructor knows about yet.
+    operation.settings = {
+        "name": "Enterprise KB",
+        "description": "",
+        "source_type": "file",
+        "tags_list": [],
+        "group": "Knowledge Bases",
+        "icon": None,
+        "icon_color": None,
+        "animation_type": None,
+        "chunk_size": 1000,
+        "overlap_percentage": 0.15,
+        "chunking_strategy": "recursive",
+        "vector_db_type": "pgvector",
+        "kb_meta": None,
+        "chunk_context_model": None,
+        "enable_llm_enrichment": True,
+        "enrichment_schema": None,
+        "multi_vector_fields": None,
+        "reranker_model": None,
+        "default_title_alpha": None,
+        "default_field_alphas_map": None,
+        "is_public": True,
+        "created_by_user_id": "user-1",
+        "__future_setting__": 1,
+    }
+    attempt = _attempt(status="cleanup_pending")
+
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
+    monkeypatch.setattr(creation, "_load_operation", AsyncMock(return_value=operation))
+    monkeypatch.setattr(creation, "_latest_attempt", AsyncMock(return_value=attempt))
+    monkeypatch.setattr(creation, "release_retained_inputs", AsyncMock())
+    complete_cleanup = AsyncMock(return_value={"status": "failed_clean"})
+    monkeypatch.setattr(creation, "complete_cleanup", complete_cleanup)
+
+    from framework.knowledge import kb_lifecycle
+
+    delete_by_identity = AsyncMock(return_value=SimpleNamespace(verified=True))
+    monkeypatch.setattr(kb_lifecycle, "delete_kb_resources_by_identity", delete_by_identity)
+
+    result = await creation.compensate_operation(str(operation.id), "tenant-1")
+
+    assert result == {"status": "failed_clean"}
+    delete_by_identity.assert_awaited_once_with(kb_id=str(operation.target_kb_id), kb_name="Enterprise KB")
+    complete_cleanup.assert_awaited_once_with(
+        str(operation.id),
+        "tenant-1",
+        verified=True,
+        error_category=None,
     )
 
 
@@ -541,3 +766,162 @@ def test_request_fingerprint_is_order_independent_but_input_sensitive() -> None:
         {"settings": {"a": 1, "b": 2}, "name": "A"}
     )
     assert creation.request_fingerprint({"name": "A"}) != creation.request_fingerprint({"name": "B"})
+
+
+class _NoneResult:
+    def scalar_one_or_none(self) -> None:
+        return None
+
+
+class _CountResult:
+    def scalar_one(self) -> int:
+        return 0
+
+
+class _OrderedFlushSession:
+    """Session double recording the interleaving of adds and flushes."""
+
+    def __init__(self) -> None:
+        self.events: list[tuple[str, object]] = []
+        self._results = iter([_NoneResult(), _CountResult()])
+
+    def add(self, value: object) -> None:
+        self.events.append(("add", value))
+
+    def add_all(self, values: list[object]) -> None:
+        for value in values:
+            self.events.append(("add", value))
+
+    async def flush(self) -> None:
+        self.events.append(("flush", None))
+
+    async def execute(self, _statement):
+        return next(self._results)
+
+    async def commit(self) -> None:
+        return None
+
+
+@pytest.mark.asyncio
+async def test_begin_operation_flushes_attempt_before_staging_ledger_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ledger rows FK-reference the attempt with no ORM relationship between the
+    mappers, so the unit of work will not order those inserts itself; without an
+    explicit flush of the parents the commit dies on a ForeignKeyViolation."""
+    session = _OrderedFlushSession()
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
+    monkeypatch.setattr(creation, "creation_operations_enabled", lambda: True)
+
+    await creation.begin_operation(
+        tenant_id="tenant-a",
+        actor_id="user-a",
+        idempotency_key="ordered-flush-1",
+        name="ordered-flush-kb",
+        source_type="files",
+        settings={},
+        manifests=[
+            creation.ManifestInput(
+                source_type="file",
+                source_definition={"name": "a.md"},
+                object_key="temp/kb/a.md",
+                checksum_sha256=None,
+                media_type="text/markdown",
+                size_bytes=10,
+            )
+        ],
+        runtime_context={},
+    )
+
+    attempt_add = next(
+        i
+        for i, (kind, value) in enumerate(session.events)
+        if kind == "add" and isinstance(value, creation.KBCreationAttemptModel)
+    )
+    flushes = [i for i, (kind, _value) in enumerate(session.events) if kind == "flush"]
+    ledger_adds = [
+        i
+        for i, (kind, value) in enumerate(session.events)
+        if kind == "add" and isinstance(value, creation.KBCreationResourceLedgerModel)
+    ]
+    assert ledger_adds, "begin_operation must stage a ledger intent per uploaded object"
+    assert any(attempt_add < f < min(ledger_adds) for f in flushes), (
+        "the attempt must be flushed before any ledger row is added"
+    )
+
+
+class _ScalarOneOrNone:
+    def __init__(self, value: object) -> None:
+        self._value = value
+
+    def scalar_one_or_none(self) -> object:
+        return self._value
+
+
+class _ReplaySession:
+    """First submission sees no existing operation; the replay sees the winner."""
+
+    def __init__(self) -> None:
+        self.added: list[object] = []
+        self.existing: object | None = None
+        self.latest_attempt: object | None = None
+
+    def add(self, value: object) -> None:
+        self.added.append(value)
+        if isinstance(value, creation.KBCreationAttemptModel):
+            self.latest_attempt = value
+
+    def add_all(self, values: list[object]) -> None:
+        for value in values:
+            self.add(value)
+            if isinstance(value, creation.KBCreationOperationModel):
+                self.existing = value
+
+    async def flush(self) -> None:
+        return None
+
+    async def execute(self, statement):
+        sql = str(statement)
+        if "kb_creation_attempts" in sql:
+            return SimpleNamespace(scalar_one_or_none=lambda: self.latest_attempt)
+        if "count" in sql:
+            return _CountResult()
+        return _ScalarOneOrNone(self.existing)
+
+    async def commit(self) -> None:
+        return None
+
+
+def _manifest(object_key: str) -> creation.ManifestInput:
+    return creation.ManifestInput(
+        source_type="file",
+        source_definition={"filename": "notes.txt", "storage": "s3"},
+        object_key=object_key,
+        checksum_sha256="abc123",
+        media_type="text/plain",
+        size_bytes=42,
+    )
+
+
+@pytest.mark.asyncio
+async def test_replay_with_identical_content_dedupes_despite_random_staging_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The request fingerprint must cover content identity only. object_key embeds a
+    per-request random staging segment, so fingerprinting it made every legitimate
+    replay of an identical request 409 instead of returning the same operation."""
+    session = _ReplaySession()
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
+    monkeypatch.setattr(creation, "creation_operations_enabled", lambda: True)
+
+    common = {
+        "tenant_id": "tenant-a",
+        "actor_id": "user-a",
+        "idempotency_key": "replay-key-1",
+        "name": "replay-kb",
+        "source_type": "files",
+        "settings": {"chunk_size": None},
+        "runtime_context": {},
+    }
+    first = await creation.begin_operation(manifests=[_manifest("temp/op/sources/0000-11111111_notes.txt")], **common)
+    replay = await creation.begin_operation(manifests=[_manifest("temp/op/sources/0000-22222222_notes.txt")], **common)
+
+    assert replay["id"] == first["id"]

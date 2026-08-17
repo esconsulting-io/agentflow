@@ -15,7 +15,7 @@ from typing import Annotated
 from pydantic import Field
 
 from framework import tool
-from framework.artifacts import NON_LLM_AUTHORED_ARTIFACT_TYPES, list_artifacts
+from framework.artifacts import is_llm_authored_artifact_type, list_artifacts
 from framework.context.tool_context import get_agent_id, get_artifacts
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
@@ -58,7 +58,7 @@ async def load_artifact_spec(artifact_type: ArtifactType) -> str:
             inputs=inputs,
         )
 
-    if artifact_type in NON_LLM_AUTHORED_ARTIFACT_TYPES:
+    if not is_llm_authored_artifact_type(artifact_type):
         raise ToolError(
             message=f"Artifact type '{artifact_type}' not found in this agent's authored artifact catalog.",
             tool_name="load_artifact_spec",

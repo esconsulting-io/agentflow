@@ -5,7 +5,6 @@ from typing import Any
 
 from framework.registry import tool_registry
 from tools.internal import background_sub_agents, model_council, model_election, podcast_episode
-from tools.tasks import tasks_tools
 
 
 def _single_value_enum_paths(node: Any, path: str = "$") -> Iterator[str]:
@@ -30,12 +29,9 @@ def test_registered_tool_schemas_do_not_expose_single_value_enums():
     assert failures == []
 
 
-def test_fixed_internal_task_and_podcast_fields_are_not_model_parameters():
-    task_properties = tasks_tools.create_task.get().input_schema_openai["properties"]
+def test_fixed_internal_podcast_fields_are_not_model_parameters():
     podcast_properties = podcast_episode.create_podcast_episode.get().input_schema_openai["properties"]
 
-    assert "order" not in task_properties
-    assert "source" not in task_properties
     assert "format" not in podcast_properties
 
 

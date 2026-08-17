@@ -316,6 +316,25 @@ async def test_streaming_chat_completion_aclose_releases_llm_slot_before_iterati
 
 
 @pytest.mark.asyncio
+async def test_lazy_provider_stream_is_primed_before_open_returns():
+    """Provider-open timing must include adapters that defer HTTP until iteration."""
+    from framework.llm.litellm_service import _prime_async_stream
+
+    started = False
+
+    async def _lazy_stream():
+        nonlocal started
+        started = True
+        yield "first"
+        yield "second"
+
+    primed = await _prime_async_stream(_lazy_stream())
+
+    assert started is True
+    assert [chunk async for chunk in primed] == ["first", "second"]
+
+
+@pytest.mark.asyncio
 async def test_streaming_tool_call_deltas_join_once_for_llmobs(service):
     async def _fake_stream():
         yield SimpleNamespace(
@@ -856,6 +875,33 @@ async def test_invalid_responses_message_does_not_reserve_budget(service):
     ):
         await service.create_response(
             messages=[{"content": "no role"}],
+            model="openai/gpt-5.4",
+            tenant_id="tenant-a",
+            temperature=0.7,
+        )
+
+    reserve.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_responses_rejects_arbitrary_enum_role_before_reserving_budget(service):
+    class Role(str, Enum):
+        USER = "user"
+
+    with (
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_model",
+            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
+        ),
+        patch.object(service, "_supports_previous_response_id", return_value=True),
+        patch(
+            "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+            new=AsyncMock(return_value=_BudgetReservationBundle()),
+        ) as reserve,
+        pytest.raises(ValueError, match="role must be one of"),
+    ):
+        await service.create_response(
+            messages=[{"role": Role.USER, "content": "hello"}],
             model="openai/gpt-5.4",
             tenant_id="tenant-a",
             temperature=0.7,
@@ -1408,7 +1454,7 @@ async def test_non_stream_completion_enqueues_usage_event(service):
             patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
             patch("framework.llm.litellm_service.build_input_data", return_value=[]),
             patch("framework.llm.litellm_service.start_span"),
-            patch("framework.llm.litellm_service._emit_llm_histograms_async"),
+            patch("framework.llm.litellm_service._emit_llm_histograms_async") as emit_metrics,
             patch("framework.observability.metrics.MetricsClient.get"),
         ):
             mock_litellm.acompletion = AsyncMock(return_value=fake_response)
@@ -1425,6 +1471,9 @@ async def test_non_stream_completion_enqueues_usage_event(service):
         current_auth_principal.reset(principal_token)
 
     assert result is fake_response
+    emitted_histograms = [call.kwargs["histograms"] for call in emit_metrics.call_args_list]
+    assert any("llm.completion_seconds" in histograms for histograms in emitted_histograms)
+    assert all("llm.ttft_seconds" not in histograms for histograms in emitted_histograms)
     from tests.fixtures.principals import canonical_test_user_id
 
     alice_user_id = canonical_test_user_id("auth0|alice")
@@ -2767,12 +2816,16 @@ async def test_transient_rate_limit_retried_by_jittered_layer_and_litellm_retrie
         assert call.kwargs["num_retries"] == 0
         assert "stream_timeout" not in call.kwargs
 
-    open_diagnostics = response_metadata["_trace_diagnostics"]["open_model_stream"]
-    assert open_diagnostics["fields"]["retry_attempt_count"] == 3
-    assert open_diagnostics["fields"]["retry_backoff_ms"] >= 0
-    span_names = [span["name"] for span in open_diagnostics["spans"]]
-    assert span_names.count("provider_stream_open") == 3
-    assert span_names.count("llm_semaphore_wait") == 3
+    prepare_diagnostics = response_metadata["_trace_diagnostics"]["prepare_model_stream"]
+    assert prepare_diagnostics["fields"]["retry_attempt_count"] == 3
+    assert prepare_diagnostics["fields"]["retry_backoff_ms"] >= 0
+    prepare_span_names = [span["name"] for span in prepare_diagnostics["spans"]]
+    assert prepare_span_names.count("llm_semaphore_wait") == 3
+    # The provider call is its own section so the agent can replay it as a
+    # sibling phase instead of a child of preparation.
+    assert prepare_span_names.count("open_provider_stream") == 0
+    provider_diagnostics = response_metadata["_trace_diagnostics"]["open_provider_stream"]
+    assert [span["name"] for span in provider_diagnostics["spans"]] == ["open_provider_stream"] * 3
 
     # Slot fully released after success path completes.
     await _assert_semaphore_permits(service._llm_semaphore, 1)
@@ -2813,7 +2866,7 @@ async def test_create_chat_completion_stream_records_response_diagnostics(servic
     assert mock_litellm.acompletion.await_count == 1
 
     diagnostics = response_metadata["_trace_diagnostics"]
-    assert "open_model_stream" in diagnostics
+    assert "prepare_model_stream" in diagnostics
     stream_fields = diagnostics["stream_model_response"]["fields"]
     assert stream_fields["operation"] == "chat_completion"
     assert stream_fields["effective_model"] == "openai/gpt-5.4"

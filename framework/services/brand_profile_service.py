@@ -124,14 +124,16 @@ async def get_brand_profile() -> dict[str, Any]:
 
 
 async def get_tenant_overview() -> dict[str, str | None]:
-    """Return just the tenant's company name and overview.
+    """Return the tenant's company name, website, and overview.
 
     Narrow projection of the ``brand_profile`` singleton for callers
     (e.g. the ``company_context`` prompt block) that only need the
-    identity strings, not the full brand structure (colors, typography,
-    hierarchy). Same defensive fallback as :func:`get_brand_profile` if
-    the seeded singleton row is missing.
+    company context strings, not the full brand structure (colors,
+    typography, hierarchy). The website is owned by ``tenant_config`` and
+    is read through its canonical accessor.
     """
+    from framework.services.tenant_config_service import get_brand_assets
+
     db = await get_database()
     async with db.async_session_factory() as session:
         result = await session.execute(
@@ -139,9 +141,10 @@ async def get_tenant_overview() -> dict[str, str | None]:
             {"id": _SINGLETON_ID},
         )
         row = result.first()
+    website_url = (await get_brand_assets())["website_url"]
     if row is None:
-        return {"company_name": None, "overview": None}
-    return {"company_name": row.company_name, "overview": row.overview}
+        return {"company_name": None, "website_url": website_url, "overview": None}
+    return {"company_name": row.company_name, "website_url": website_url, "overview": row.overview}
 
 
 async def update_brand_profile(
@@ -278,30 +281,31 @@ async def render_and_persist_brand_skill() -> None:
     """
     from framework.services.tenant_config_service import get_brand_assets
 
-    brand_default = next((d for d in load_skill_defaults() if d.name == "brand"), None)
-    # Skip the render when the brand skill template is missing (e.g. a dev
-    # environment with skills/brand/ removed). Cache invalidation still
-    # fires below so prompt blocks that read brand_profile directly (e.g.
-    # company_context) pick up the write on their next render.
-    if brand_default is not None and brand_default.is_templated:
-        profile = await get_brand_profile()
-        assets = await get_brand_assets()
+    try:
+        brand_default = next((d for d in load_skill_defaults() if d.name == "brand"), None)
+        # Skip the render when the brand skill template is missing (e.g. a dev
+        # environment with skills/brand/ removed). Prompt blocks that read
+        # brand_profile directly (e.g. company_context) still need the cache
+        # eviction below after the source write.
+        if brand_default is not None and brand_default.is_templated:
+            profile = await get_brand_profile()
+            assets = await get_brand_assets()
 
-        body, files = render_brand_skill(profile, assets, brand_default)
+            body, files = render_brand_skill(profile, assets, brand_default)
 
-        db = await get_database()
-        await db.upsert_db_skill(
-            id=brand_default.id,
-            name=brand_default.name,
-            description=brand_default.description,
-            body=body,
-            # Forward ``tags`` so a profile / asset write doesn't clear the
-            # tag list seeded by ``_sync_resource_catalog`` at bootstrap.
-            tags=brand_default.tags,
-            files=files,
-            is_system_skill=True,
-        )
-
-    tenant = get_current_tenant()
-    if tenant:
-        invalidate_tenant_prompt_block_cache(tenant)
+            db = await get_database()
+            await db.upsert_db_skill(
+                id=brand_default.id,
+                name=brand_default.name,
+                description=brand_default.description,
+                body=body,
+                # Forward ``tags`` so a profile / asset write doesn't clear the
+                # tag list seeded by ``_sync_resource_catalog`` at bootstrap.
+                tags=brand_default.tags,
+                files=files,
+                is_system_skill=True,
+            )
+    finally:
+        tenant = get_current_tenant()
+        if tenant:
+            invalidate_tenant_prompt_block_cache(tenant)

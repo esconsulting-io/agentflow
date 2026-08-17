@@ -15,10 +15,11 @@ regardless of which engine runs the filter):
 """
 
 from datetime import datetime
-import logging
 from typing import Any
 
-logger = logging.getLogger(__name__)
+from framework.logging.enhanced_logger import get_logger
+
+logger = get_logger()
 
 
 _FIELD_ALIASES: dict[str, list[str]] = {

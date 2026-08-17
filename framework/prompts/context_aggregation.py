@@ -18,12 +18,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from framework.knowledge.citation_locator import build_kb_document_locator
 from framework.prompts.system_context import (
     data_provenance_disclosure,
     escape_context_body,
     named_context_block,
-    wrap_system_context,
+    wrap_turn_context,
 )
 from framework.prompts.utils import xml_attr
 
@@ -99,6 +98,9 @@ def _middle_truncate(
     return f"{head}(truncated {skipped} characters){tail}"
 
 
+PROCESSING_ATTACHMENT_BODY = "Content not yet extracted; retry shortly or open the file with your file tools."
+
+
 def _get_attachment_text(file_info: dict[str, Any]) -> tuple[str, int | None]:
     metadata = file_info.get("metadata", {}) or {}
     content = file_info.get("content", {}) or {}
@@ -109,10 +111,6 @@ def _get_attachment_text(file_info: dict[str, Any]) -> tuple[str, int | None]:
         pc = structured.get("page_count")
         if isinstance(pc, int):
             page_count = pc
-
-    processing = bool(metadata.get("processing", False))
-    if processing:
-        return _safe_str(metadata.get("summary") or "Processing..."), page_count
 
     text = _safe_str(content.get("text"))
     if text:
@@ -132,6 +130,15 @@ def _format_document_tag(
     metadata = file_info.get("metadata", {}) or {}
     filename = _safe_str(metadata.get("original_name") or "unknown")
     file_id = _safe_str(metadata.get("file_id") or "unknown")
+
+    if bool(metadata.get("processing", False)):
+        # A still-processing attachment has no extracted content; a marker plus
+        # a recovery sentence keeps the placeholder from reading as the body.
+        return named_context_block(
+            "attached_document",
+            PROCESSING_ATTACHMENT_BODY,
+            attrs={"id": file_id, "file": filename, "type": "file", "status": "processing"},
+        )
 
     text, page_count = _get_attachment_text(file_info)
     text = escape_context_body(text)
@@ -204,16 +211,15 @@ def _group_kb_results(
             )
             chunk_id = _safe_str(chunk.get("id") or "")
             document_id = _safe_str(chunk.get("document_id") or "")
+            # Propagate retrieval-issued source only — never invent a locator here.
             source = _safe_str(chunk.get("source") or "")
-            if not source and kb_id and document_id:
-                source = build_kb_document_locator(kb_id, document_id)
             result_lines.append(
                 named_context_block(
                     "result",
                     snippet,
                     attrs={
                         "index": i,
-                        "file": source_file,
+                        "filename": source_file,
                         "type": "kb",
                         "id": citation_id or None,
                         "kb_id": kb_id or None,
@@ -235,6 +241,44 @@ def _group_kb_results(
     return blocks, total, included, kb_ids_in_order
 
 
+UNAVAILABLE_REASON_GUIDANCE = (
+    "These references could not be loaded. Do not describe them as if you have their contents, "
+    "and do not reuse a name for them from earlier in the conversation — say they are unavailable "
+    "if it matters to the answer."
+)
+
+BUDGET_DROPPED_REASON_GUIDANCE = (
+    "These references resolved but their details were omitted for space; "
+    "fetch current details with get_mention_context if needed."
+)
+
+
+def _format_unavailable_tag(unavailable: list[dict[str, str]]) -> str | None:
+    """Render refs the runtime could not load or fit so the model knows what is missing.
+
+    Budget-dropped refs resolved fine and stay fetchable, so they get recovery
+    guidance instead of the load-failure "say they are unavailable" wording.
+    """
+    if not unavailable:
+        return None
+    lines: list[str] = []
+    for guidance, entries in (
+        (UNAVAILABLE_REASON_GUIDANCE, [e for e in unavailable if e.get("reason") != "budget"]),
+        (BUDGET_DROPPED_REASON_GUIDANCE, [e for e in unavailable if e.get("reason") == "budget"]),
+    ):
+        if not entries:
+            continue
+        lines.append(f"<!-- {guidance} -->")
+        for entry in entries:
+            attrs = " ".join(
+                f'{key}="{xml_attr(_safe_str(entry.get(key) or ""))}"'
+                for key in ("system", "type", "id", "reason")
+                if entry.get(key)
+            )
+            lines.append(f"<context_ref {attrs} />")
+    return named_context_block("context_refs_unavailable", "\n".join(lines))
+
+
 def _format_entity_tags(
     entities: list[dict[str, Any]],
     *,
@@ -242,10 +286,12 @@ def _format_entity_tags(
     head_chars: int,
     tail_chars: int,
     max_total_chars: int,
-) -> list[str]:
+) -> tuple[list[str], list[dict[str, str]]]:
+    """Render entity blocks. Returns the tags plus any entity dropped for budget."""
     tags: list[str] = []
+    dropped: list[dict[str, str]] = []
     remaining_total = max_total_chars if max_total_chars > 0 else None
-    for ent in entities:
+    for index, ent in enumerate(entities):
         if not isinstance(ent, dict):
             continue
         system = _safe_str(ent.get("system") or "crm")
@@ -272,6 +318,17 @@ def _format_entity_tags(
         if remaining_total is not None:
             content_budget = remaining_total - len(prefix) - len(suffix)
             if content_budget <= 0:
+                # Out of budget. Report the remainder instead of dropping it silently.
+                dropped.extend(
+                    {
+                        "system": _safe_str(rest.get("system") or ""),
+                        "type": _safe_str(rest.get("type") or ""),
+                        "id": _safe_str(rest.get("id") or ""),
+                        "reason": "budget",
+                    }
+                    for rest in entities[index:]
+                    if isinstance(rest, dict)
+                )
                 break
             if len(content) > content_budget:
                 content = _middle_truncate(
@@ -284,7 +341,7 @@ def _format_entity_tags(
         tags.append(tag)
         if remaining_total is not None:
             remaining_total -= len(tag)
-    return tags
+    return tags, dropped
 
 
 def build_llm_input_with_context_tags(
@@ -293,6 +350,7 @@ def build_llm_input_with_context_tags(
     kb_results: dict[str, Any] | None = None,
     file_contents: list[dict[str, Any]] | None = None,
     entities: list[dict[str, Any]] | None = None,
+    unavailable: list[dict[str, str]] | None = None,
     max_kb_results_per_kb: int = 5,
     kb_snippet_chars: int = 800,
     max_document_chars: int = 50_000,
@@ -307,13 +365,14 @@ def build_llm_input_with_context_tags(
     kb_results = kb_results or {}
     entities = entities or []
 
-    entity_tags = _format_entity_tags(
+    entity_tags, budget_dropped = _format_entity_tags(
         entities,
         max_chars=max_entity_chars,
         max_total_chars=max_entity_total_chars,
         head_chars=entity_head_chars,
         tail_chars=entity_tail_chars,
     )
+    unavailable_tag = _format_unavailable_tag([*(unavailable or []), *budget_dropped])
 
     kb_blocks, kb_total, kb_included, kb_ids = _group_kb_results(
         kb_results,
@@ -332,15 +391,15 @@ def build_llm_input_with_context_tags(
         if isinstance(fi, dict)
     ]
 
-    # Deterministic ordering inside system_context: mentions -> KB -> documents.
+    # Deterministic ordering inside turn_context: mentions -> unavailable -> KB -> documents.
     parts: list[str] = []
-    context_parts = [*entity_tags, *kb_blocks, *doc_tags]
+    context_parts = [*entity_tags, *([unavailable_tag] if unavailable_tag else []), *kb_blocks, *doc_tags]
     if context_parts:
         connected_source_data = data_provenance_disclosure(
             "\n\n".join(context_parts),
             source="connected-source content",
         )
-        parts.append(wrap_system_context(connected_source_data))
+        parts.append(wrap_turn_context(connected_source_data))
     parts.append(message)
 
     llm_input = "\n\n".join([p for p in parts if p and str(p).strip()]).strip()

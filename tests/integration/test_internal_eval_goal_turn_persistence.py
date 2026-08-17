@@ -1,0 +1,385 @@
+"""Durable goal-turn persistence through the internal eval endpoint.
+
+These two tests drive the real `/internal/evals/{agent_id}/goal-turn` endpoint
+against a live PostgreSQL tenant database. What they protect is persistence
+itself — a wait that survives the request that armed it, and a review artifact
+that exists before the goal is parked on it — so there is no seam at which they
+could be rewritten without a database and still assert the same contract. They
+live under `tests/integration` because that is the tier whose gate declares a
+Postgres prerequisite; the remaining `/internal/evals` contract, auth, and
+payload-validation tests stay in
+`tests/component/endpoints/test_internal_eval_endpoint.py`.
+
+Both tests bootstrap the tenant themselves, so a migrated (`alembic upgrade
+head`) database is the only prerequisite — they do not depend on a previously
+seeded system catalog or on sibling test ordering.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+import pytest
+
+from app.endpoints import conversations, execution, internal_evals
+from app.endpoints.principal_guards import (
+    MACHINE_CONVERSATIONS_SCOPE,
+    MACHINE_EVAL_AGENTS_SCOPE,
+    MACHINE_EVAL_CHAT_SCOPE,
+)
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from app.schemas.internal_evals import EvalGoalTurnResponse
+from framework.batch.job_store import get_status, parse_metadata_dict
+from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.database.connection import get_database
+from framework.identity.principal import PrincipalRef
+from framework.services import ServiceRegistry, goal_turn_review
+from framework.services.artifact_service import ArtifactService
+from framework.services.goal_timer_jobs import GOAL_TIMER_OPERATION, goal_timer_job_id
+from framework.services.goal_turn_contract import goal_turn_is_declared
+from scripts.sync_system_catalog import register_runtime_catalog_modules
+from tests.fixtures.principals import authenticated_principal_fixture
+from tests.utils.mock_services import MockLLMService
+from tests.utils.real_data_factory import RealTestDataFactory
+
+pytestmark = [pytest.mark.integration, pytest.mark.database]
+
+
+async def _machine_principal() -> AuthenticatedPrincipal:
+    identity = PrincipalRef(
+        provider="auth0",
+        issuer="https://tenant.auth0.test",
+        subject="syncly-api-client@clients",
+        kind="service",
+    )
+    return authenticated_principal_fixture(
+        identity=identity,
+        credential_identity=identity,
+        email="service-user",
+        tenant_name="syncly",
+        name="syncly-api",
+        auth0_client_id="syncly-api-client",
+        token_scopes=[MACHINE_CONVERSATIONS_SCOPE, MACHINE_EVAL_CHAT_SCOPE, MACHINE_EVAL_AGENTS_SCOPE],
+    )
+
+
+def _build_goal_eval_app() -> FastAPI:
+    app = FastAPI()
+    app.include_router(execution.internal_router)
+    app.include_router(conversations.router, prefix="/api/v1")
+    app.dependency_overrides[conversations.get_conversation_principal] = _machine_principal
+    app.dependency_overrides[execution.get_current_principal] = _machine_principal
+    return app
+
+
+async def test_internal_eval_goal_turn_persists_real_wait_and_runs_continuation_turn(
+    requires_database: str,  # noqa: ARG001 - prerequisite gate
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    register_runtime_catalog_modules()
+    monkeypatch.setattr(goal_turn_review, "GOAL_JUDGE_MODE", "off")
+    db = await get_database()
+    await bootstrap_tenant(db)
+    agent = await db.get_agent_by_name("MainAgent")
+    assert agent is not None
+    monkeypatch.setattr(conversations, "get_agent_by_id", AsyncMock(return_value=agent))
+
+    delay_call = SimpleNamespace(
+        id="eval_delay_call",
+        function=SimpleNamespace(
+            name="delay",
+            arguments=json.dumps(
+                {
+                    "purpose": "Wait briefly before checking the renewal again.",
+                    "duration_value": 1,
+                    "duration_unit": "seconds",
+                }
+            ),
+        ),
+    )
+
+    class ScriptedGoalLLM(MockLLMService):
+        def __init__(self) -> None:
+            super().__init__()
+            self.delay_issued = False
+
+        def _get_intelligent_response(self, messages, tools):
+            tool_names = {tool["function"]["name"] for tool in tools}
+            if "delay" not in tool_names:
+                return "{}", None
+            continuation_turn = any(
+                message.get("role") == "user"
+                and "durable wake requested continuation" in str(message.get("content")).lower()
+                for message in messages
+            )
+            if continuation_turn:
+                return "The delay fired and I resumed the goal for review.", None
+            if not self.delay_issued:
+                self.delay_issued = True
+                return None, [delay_call]
+            return "I set a durable delay for the next renewal check.", None
+
+    ServiceRegistry.register("llm_service", ScriptedGoalLLM())
+    monkeypatch.setattr(conversations, "_require_goal_feature_tenant", lambda _principal: None)
+
+    app = _build_goal_eval_app()
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        conversation_response = await client.post(
+            "/api/v1/conversations",
+            json={
+                "agent_id": agent.id,
+                "title": "Prepare the next Acme renewal step",
+                "origin_type": "system_chat",
+            },
+        )
+        assert conversation_response.status_code == 200, conversation_response.text
+        conversation_id = conversation_response.json()["conversation"]["id"]
+
+        goal_response = await client.post(
+            f"/api/v1/conversations/{conversation_id}/goal",
+            headers={"X-AgentFlow-Eval-Fixture-Set": "core"},
+            json={
+                "objective": (f"Prepare the next Acme renewal step {RealTestDataFactory.create_unique_id('eval')}."),
+                "autonomy": "autonomous",
+                "criteria": [{"title": "The next step is ready for review."}],
+            },
+        )
+        assert goal_response.status_code == 201, goal_response.text
+        assert goal_response.json()["goal"]["autonomy"] == "autonomous"
+
+        start_response = await client.post(
+            f"/internal/evals/{agent.id}/goal-turn",
+            headers={"X-AgentFlow-Eval-Fixture-Set": "core"},
+            json={
+                "trigger": "start",
+                "conversation_id": conversation_id,
+            },
+        )
+
+    assert start_response.status_code == 200, start_response.text
+    start = EvalGoalTurnResponse.model_validate(start_response.json())
+
+    assert start.goal.goal.status == "waiting"
+    active = [continuation for continuation in start.continuations if continuation.status == "active"]
+    assert len(active) == 1
+    continuation = active[0]
+    assert continuation.wait_kind == "delay"
+    assert continuation.workflow_id is None
+    assert continuation.workflow_run_id is None
+
+    timer_job_id = goal_timer_job_id(continuation.id, "delay")
+    timer_job = await get_status(timer_job_id)
+    assert timer_job is not None
+    assert timer_job["status"] == "queued"
+    timer_metadata = parse_metadata_dict(timer_job["metadata"])
+    assert timer_metadata is not None
+    assert timer_metadata["operation"] == GOAL_TIMER_OPERATION
+    assert timer_metadata["config"] == {
+        "background_auth_mode": "internal_proxy",
+        "conversation_id": start.conversation_id,
+        "goal_id": start.goal.goal.id,
+        "continuation_id": continuation.id,
+        "branch_id": "delay",
+        "wake_reason": "timer_fired",
+        "wake_payload": {
+            "branch_id": "delay",
+            "purpose": "Wait briefly before checking the renewal again.",
+        },
+    }
+
+    events = await internal_evals.GoalService.list_recent_events(start.goal.goal.id, limit=20)
+    wait_checkpoints = [
+        event for event in events if event.event_type == "checkpointed" and event.payload.get("outcome") == "wait"
+    ]
+    assert len(wait_checkpoints) == 1
+    declaration = await goal_turn_is_declared(start.goal.goal.id)
+    assert declaration.declared is True
+    assert declaration.reason == "active_continuation"
+
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        early_response = await client.post(
+            f"/internal/evals/{agent.id}/goal-turn",
+            headers={"X-AgentFlow-Eval-Fixture-Set": "core"},
+            json={"trigger": "timer", "conversation_id": start.conversation_id, "branch_id": "delay"},
+        )
+        assert early_response.status_code == 409
+        assert early_response.json()["detail"] == "Goal timer is not due or was claimed concurrently."
+
+        await asyncio.sleep(1.1)
+        resumed_response = await client.post(
+            f"/internal/evals/{agent.id}/goal-turn",
+            headers={"X-AgentFlow-Eval-Fixture-Set": "core"},
+            json={
+                "trigger": "timer",
+                "conversation_id": start.conversation_id,
+                "branch_id": "delay",
+            },
+        )
+
+    assert resumed_response.status_code == 200, resumed_response.text
+    resumed = EvalGoalTurnResponse.model_validate(resumed_response.json())
+
+    assert resumed.conversation_run_id != start.conversation_run_id
+    assert resumed.goal.goal.status == "waiting"
+    assert any(part.part_type == "agent_text" and "resumed the goal" in part.content for part in resumed.transcript)
+    completed = [item for item in resumed.continuations if item.id == continuation.id]
+    assert len(completed) == 1
+    assert completed[0].status == "completed"
+    completed_timer_job = await get_status(timer_job_id)
+    assert completed_timer_job is not None
+    assert completed_timer_job["status"] == "completed"
+
+
+async def test_internal_eval_goal_turn_creates_review_artifact_before_arming_wait(
+    requires_database: str,  # noqa: ARG001 - prerequisite gate
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    register_runtime_catalog_modules()
+    monkeypatch.setattr(goal_turn_review, "GOAL_JUDGE_MODE", "off")
+    db = await get_database()
+    await bootstrap_tenant(db)
+    agent = await db.get_agent_by_name("MainAgent")
+    assert agent is not None
+    monkeypatch.setattr(conversations, "get_agent_by_id", AsyncMock(return_value=agent))
+
+    draft_content = {
+        "name": "renewal-follow-up",
+        "description": "Guide an agent through preparing a supervised renewal follow-up.",
+        "body": "Confirm the recipient, summarize the renewal context, and prepare the next useful step.",
+        "tags": ["renewal"],
+        "required_tools": [],
+        "files": {},
+    }
+
+    class ScriptedReviewLLM(MockLLMService):
+        def __init__(self) -> None:
+            super().__init__()
+            self.created_artifact_id: str | None = None
+            self.create_issued = False
+            self.wait_issued = False
+
+        def _get_intelligent_response(self, messages, tools):
+            tool_names = {tool["function"]["name"] for tool in tools}
+            assert "create_artifact_for_review" in tool_names
+            assert "wait_for_artifact_response" in tool_names
+
+            for message in reversed(messages):
+                if message.get("role") != "tool" or message.get("name") != "create_artifact_for_review":
+                    continue
+                result = json.loads(message["content"])
+                self.created_artifact_id = result["artifact_ids"][0]
+                break
+
+            if not self.create_issued:
+                self.create_issued = True
+                return None, [
+                    SimpleNamespace(
+                        id="eval_create_review_artifact",
+                        function=SimpleNamespace(
+                            name="create_artifact_for_review",
+                            arguments=json.dumps(
+                                {
+                                    "artifact_type": "draft_skill",
+                                    "content": draft_content,
+                                }
+                            ),
+                        ),
+                    )
+                ]
+            if not self.wait_issued:
+                assert self.created_artifact_id is not None
+                self.wait_issued = True
+                return None, [
+                    SimpleNamespace(
+                        id="eval_wait_for_review",
+                        function=SimpleNamespace(
+                            name="wait_for_artifact_response",
+                            arguments=json.dumps(
+                                {
+                                    "artifact_id": self.created_artifact_id,
+                                    "summary": "Review the renewal follow-up skill draft and approve or request edits.",
+                                }
+                            ),
+                        ),
+                    )
+                ]
+            assert self.created_artifact_id is not None
+            return f'Skill draft ready: <artifact ref="{self.created_artifact_id}" />', None
+
+    scripted_llm = ScriptedReviewLLM()
+    ServiceRegistry.register("llm_service", scripted_llm)
+    monkeypatch.setattr(conversations, "_require_goal_feature_tenant", lambda _principal: None)
+
+    app = _build_goal_eval_app()
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        conversation_response = await client.post(
+            "/api/v1/conversations",
+            json={
+                "agent_id": agent.id,
+                "title": "Prepare a supervised renewal follow-up",
+                "origin_type": "system_chat",
+            },
+        )
+        assert conversation_response.status_code == 200, conversation_response.text
+        conversation_id = conversation_response.json()["conversation"]["id"]
+
+        goal_response = await client.post(
+            f"/api/v1/conversations/{conversation_id}/goal",
+            headers={"X-AgentFlow-Eval-Fixture-Set": "core"},
+            json={
+                "objective": "Prepare one renewal follow-up skill draft for review.",
+                "criteria": [{"title": "The user reviewed the skill draft."}],
+            },
+        )
+        assert goal_response.status_code == 201, goal_response.text
+
+        start_response = await client.post(
+            f"/internal/evals/{agent.id}/goal-turn",
+            headers={"X-AgentFlow-Eval-Fixture-Set": "core"},
+            json={"trigger": "start", "conversation_id": conversation_id},
+        )
+        overview_response = await client.get(f"/api/v1/conversations/{conversation_id}/goal")
+        timeline_response = await client.get(f"/api/v1/conversations/{conversation_id}/timeline")
+
+    assert start_response.status_code == 200, start_response.text
+    assert overview_response.status_code == 200, overview_response.text
+    assert timeline_response.status_code == 200, timeline_response.text
+    start = EvalGoalTurnResponse.model_validate(start_response.json())
+    overview = overview_response.json()
+    timeline = timeline_response.json()
+    assert scripted_llm.created_artifact_id is not None
+    artifact = await ArtifactService.get_artifact(scripted_llm.created_artifact_id)
+    assert artifact is not None
+    assert artifact.conversation_id == conversation_id
+    assert artifact.artifact_type == "draft_skill"
+    assert {field: artifact.content[field] for field in draft_content} == draft_content
+    assert start.goal.goal.status == "waiting"
+    assert start.goal.goal.extra_metadata["waiting_on_artifact"] == {
+        "artifact_id": artifact.id,
+        "artifact_type": "draft_skill",
+        "goal_version": start.goal.goal.version,
+        "summary": "Review the renewal follow-up skill draft and approve or request edits.",
+    }
+    assert any(part.part_type == "agent_text" and f'id="{artifact.id}"' in part.content for part in start.transcript)
+    assert overview["goal"]["status"] == "waiting"
+    assert overview["attention"]["kind"] == "needs_review"
+    review_events = [event for event in overview["timeline"] if event["source_event_id"] == f"artifact:{artifact.id}"]
+    assert len(review_events) == 1
+    assert review_events[0]["outcome"] == "ask_user"
+    assert review_events[0]["to_status"] == "waiting"
+    review_markers = [
+        marker
+        for marker in timeline["markers"]
+        if marker["source_type"] == "artifact" and marker["source_id"] == artifact.id
+    ]
+    assert len(review_markers) == 1
+    assert review_markers[0]["kind"] == "needs_review"
+    assert review_markers[0]["state"] == "active"
+    assert review_markers[0]["value"]["artifact_type"] == "draft_skill"

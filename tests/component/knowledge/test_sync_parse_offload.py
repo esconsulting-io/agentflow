@@ -23,10 +23,9 @@ import pytest
 
 from framework.attachments.ingestion import count_attachment_tokens
 from framework.attachments.parsers import ExcelParser, PDFParser
-from framework.knowledge.chunking import ChunkingConfig
-from framework.knowledge.sources.pdf import PdfKnowledgeSource
-from framework.knowledge.sources.pptx import PowerPointKnowledgeSource
-from framework.knowledge.sources.xlsx import ExcelKnowledgeSource
+from framework.knowledge.sources.pdf import read_pdf
+from framework.knowledge.sources.pptx import read_powerpoint
+from framework.knowledge.sources.xlsx import read_excel
 
 pytestmark = [pytest.mark.component]
 
@@ -166,14 +165,10 @@ async def test_pdf_source_imports_pymupdf_in_worker_thread(tmp_path, monkeypatch
 
     pdf_path = tmp_path / "source.pdf"
     _make_pdf(str(pdf_path))
-    source = PdfKnowledgeSource(
-        paths=[str(pdf_path)],
-        chunking_config=ChunkingConfig(chunk_size=200, chunk_overlap=50),
-    )
     main_thread = threading.get_ident()
     import_threads = _record_import_threads(monkeypatch, "fitz")
 
-    content, metadata = await source._read_pdf(str(pdf_path))
+    content, metadata = await read_pdf(str(pdf_path))
 
     assert "source text" in content
     assert metadata["page_count"] == 1
@@ -204,12 +199,7 @@ async def test_excel_source_extracts_and_stays_off_loop(tmp_path, monkeypatch):
     _make_xlsx(str(xlsx_path))
     monkeypatch.setattr(pd, "read_excel", _slow_call(pd.read_excel))
 
-    source = ExcelKnowledgeSource(
-        paths=[str(xlsx_path)],
-        chunking_config=ChunkingConfig(chunk_size=200, chunk_overlap=50),
-    )
-
-    (content, metadata), ticks = await _heartbeat_ticks_during(source._read_excel(str(xlsx_path)))
+    (content, metadata), ticks = await _heartbeat_ticks_during(read_excel(str(xlsx_path)))
 
     assert "SHEET: Summary" in content
     assert "region" in content
@@ -221,14 +211,10 @@ async def test_excel_source_extracts_and_stays_off_loop(tmp_path, monkeypatch):
 async def test_excel_source_imports_pandas_in_worker_thread(tmp_path, monkeypatch):
     xlsx_path = tmp_path / "data.xlsx"
     _make_xlsx(str(xlsx_path))
-    source = ExcelKnowledgeSource(
-        paths=[str(xlsx_path)],
-        chunking_config=ChunkingConfig(chunk_size=200, chunk_overlap=50),
-    )
     main_thread = threading.get_ident()
     import_threads = _record_import_threads(monkeypatch, "pandas")
 
-    content, metadata = await source._read_excel(str(xlsx_path))
+    content, metadata = await read_excel(str(xlsx_path))
 
     assert "SHEET: Summary" in content
     assert metadata["sheet_count"] == 1
@@ -244,12 +230,7 @@ async def test_pptx_source_extracts_and_stays_off_loop(tmp_path, monkeypatch):
     _make_pptx(str(pptx_path))
     monkeypatch.setattr(pptx, "Presentation", _slow_call(pptx.Presentation))
 
-    source = PowerPointKnowledgeSource(
-        paths=[str(pptx_path)],
-        chunking_config=ChunkingConfig(chunk_size=200, chunk_overlap=50),
-    )
-
-    (content, metadata), ticks = await _heartbeat_ticks_during(source._read_powerpoint(str(pptx_path)))
+    (content, metadata), ticks = await _heartbeat_ticks_during(read_powerpoint(str(pptx_path)))
 
     assert "FY Outlook" in content
     assert "Revenue up double digits" in content
@@ -261,14 +242,10 @@ async def test_pptx_source_extracts_and_stays_off_loop(tmp_path, monkeypatch):
 async def test_pptx_source_imports_python_pptx_in_worker_thread(tmp_path, monkeypatch):
     pptx_path = tmp_path / "deck.pptx"
     _make_pptx(str(pptx_path))
-    source = PowerPointKnowledgeSource(
-        paths=[str(pptx_path)],
-        chunking_config=ChunkingConfig(chunk_size=200, chunk_overlap=50),
-    )
     main_thread = threading.get_ident()
     import_threads = _record_import_threads(monkeypatch, "pptx")
 
-    content, metadata = await source._read_powerpoint(str(pptx_path))
+    content, metadata = await read_powerpoint(str(pptx_path))
 
     assert "FY Outlook" in content
     assert metadata["slide_count"] == 1

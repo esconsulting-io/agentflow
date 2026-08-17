@@ -17,7 +17,13 @@ from framework.integrations.credentials import (
     ResolvedCredential,
 )
 from framework.integrations.custom_api_service import CustomApiIntegrationRecord, get_custom_api_integration_service
-from framework.integrations.native_provisioning import (
+from framework.integrations.manifests import (
+    INTEGRATION_MANIFESTS,
+    IntegrationAgentBinding,
+    IntegrationManifest,
+    IntegrationToolBinding,
+)
+from framework.integrations.native_provisioners import (
     NativeAgentBindingState,
     NativeIntegrationAvailability,
     NativeIntegrationInstallResult,
@@ -35,6 +41,54 @@ from framework.services.tenant_external_api_key_service import (
     IntegrationStatus,
 )
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+
+_NATIVE_PROVIDER_ID = "managed_warehouse"
+_NATIVE_PROVIDER_NAME = "Managed Warehouse"
+_NATIVE_TOOL_NAME = "list_tables"
+_SECOND_NATIVE_TOOL_NAME = "query_tables"
+_NATIVE_AGENT_NAME = "WarehouseAgent"
+_NATIVE_CAPABILITY = "warehouse_analytics"
+_NATIVE_AVAILABILITY_MESSAGE = "Managed warehouse credential is not configured."
+
+
+@pytest.fixture(autouse=True)
+def _managed_warehouse_manifest(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exercise provider-neutral native endpoints without a product-owned manifest."""
+    monkeypatch.setitem(
+        INTEGRATION_MANIFESTS,
+        _NATIVE_PROVIDER_ID,
+        IntegrationManifest(
+            provider_id=_NATIVE_PROVIDER_ID,
+            display_name=_NATIVE_PROVIDER_NAME,
+            category="warehouse",
+            description="Test-only managed warehouse integration.",
+            auth_scheme="key_pair",
+            fields=(),
+            docs_url="https://example.com/managed-warehouse",
+            probe=None,
+            capabilities=(_NATIVE_CAPABILITY,),
+            tool_bindings=(
+                IntegrationToolBinding(
+                    tool_name=_NATIVE_TOOL_NAME,
+                    agent_name=_NATIVE_AGENT_NAME,
+                    capability="schema_discovery",
+                ),
+                IntegrationToolBinding(
+                    tool_name=_SECOND_NATIVE_TOOL_NAME,
+                    agent_name=_NATIVE_AGENT_NAME,
+                    capability="read_only_query",
+                ),
+            ),
+            credential_mode="managed_key_pair",
+            agent_bindings=(
+                IntegrationAgentBinding(
+                    agent_name=_NATIVE_AGENT_NAME,
+                    binding_type="sub_agent",
+                    parent_agent_name="MainAgent",
+                ),
+            ),
+        ),
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -70,13 +124,6 @@ async def _non_admin_user_principal() -> AuthenticatedPrincipal:
         name="Member User",
         principal_type="user",
         token_scopes=["read:stuff"],
-    )
-
-
-def _allow_user_admin(monkeypatch):
-    monkeypatch.setattr(
-        "app.endpoints.principal_guards.get_user_permission_type",
-        AsyncMock(return_value="admin"),
     )
 
 
@@ -175,14 +222,14 @@ def _resolver_with(
 def _native_state(
     *,
     configured: bool = False,
-    availability_message: str | None = "Snowflake read-only agent credential is not configured.",
+    availability_message: str | None = _NATIVE_AVAILABILITY_MESSAGE,
     provisioning_state: str = "not_installed",
     installed: bool = False,
     enabled: bool = False,
     disabled: bool = False,
 ) -> NativeIntegrationState:
     return NativeIntegrationState(
-        provider_id="snowflake",
+        provider_id=_NATIVE_PROVIDER_ID,
         availability=NativeIntegrationAvailability(
             configured=configured,
             state="available" if configured else "not_configured",
@@ -190,15 +237,15 @@ def _native_state(
             message=None if configured else availability_message,
         ),
         provisioning=NativeProvisioningState(
-            provider_id="snowflake",
+            provider_id=_NATIVE_PROVIDER_ID,
             state=provisioning_state,
             installed=installed,
             enabled=enabled,
             disabled=disabled,
             tool_bindings=(
                 NativeToolBindingState(
-                    tool_name="list_schemas",
-                    agent_name="SnowflakeAgent",
+                    tool_name=_NATIVE_TOOL_NAME,
+                    agent_name=_NATIVE_AGENT_NAME,
                     capability="schema_discovery",
                     tool_exists=installed,
                     tool_enabled=enabled,
@@ -208,7 +255,7 @@ def _native_state(
             ),
             agent_bindings=(
                 NativeAgentBindingState(
-                    agent_name="SnowflakeAgent",
+                    agent_name=_NATIVE_AGENT_NAME,
                     binding_type="sub_agent",
                     parent_agent_name="MainAgent",
                     agent_exists=installed,
@@ -226,16 +273,16 @@ def _stub_native_integration_service(monkeypatch: pytest.MonkeyPatch):
     service.get_state = AsyncMock(return_value=_native_state())
     service.install = AsyncMock(
         return_value=NativeIntegrationInstallResult(
-            provider_id="snowflake",
+            provider_id=_NATIVE_PROVIDER_ID,
             state=_native_state(configured=True, provisioning_state="enabled", installed=True, enabled=True),
-            provisioned_tool_names=("list_schemas",),
-            provisioned_agent_names=("SnowflakeAgent",),
+            provisioned_tool_names=(_NATIVE_TOOL_NAME,),
+            provisioned_agent_names=(_NATIVE_AGENT_NAME,),
         )
     )
     service.test_connection = AsyncMock(
         return_value=NativeIntegrationTestResult(
             ok=False,
-            error="Snowflake read-only agent credential is not configured.",
+            error=_NATIVE_AVAILABILITY_MESSAGE,
         )
     )
     monkeypatch.setattr(integrations, "get_native_integration_provisioning_service", lambda: service)
@@ -267,11 +314,7 @@ def _stub_managed_oauth_availability(monkeypatch: pytest.MonkeyPatch):
 # ---------------------------------------------------------------------------
 
 
-def test_list_integrations_rejects_non_admin_user(monkeypatch):
-    monkeypatch.setattr(
-        "app.endpoints.principal_guards.get_user_permission_type",
-        AsyncMock(return_value="member"),
-    )
+def test_list_integrations_rejects_non_admin_user():
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _non_admin_user_principal
     client = TestClient(app)
@@ -287,8 +330,7 @@ def test_list_integrations_rejects_non_admin_user(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_list_integrations_returns_per_tenant_status(monkeypatch):
-    _allow_user_admin(monkeypatch)
+def test_list_integrations_returns_per_tenant_status(monkeypatch, _stub_native_integration_service):
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -338,46 +380,52 @@ def test_list_integrations_returns_per_tenant_status(monkeypatch):
     assert youtube["source"] == "none"
     assert youtube["configured"] is False
 
-    snowflake = by_id["snowflake"]
-    assert snowflake["auth_scheme"] == "key_pair"
-    assert snowflake["credential_mode"] == "managed_key_pair"
-    assert snowflake["fields"] == []
-    assert snowflake["field_status"] == []
-    assert snowflake["source"] == "none"
-    assert snowflake["configured"] is False
-    assert snowflake["availability"] == {
+    native = by_id[_NATIVE_PROVIDER_ID]
+    assert native["auth_scheme"] == "key_pair"
+    assert native["credential_mode"] == "managed_key_pair"
+    assert native["fields"] == []
+    assert native["field_status"] == []
+    assert native["source"] == "none"
+    assert native["configured"] is False
+    assert native["availability"] == {
         "configured": False,
         "state": "not_configured",
         "source": "none",
-        "message": "Snowflake read-only agent credential is not configured.",
+        "message": _NATIVE_AVAILABILITY_MESSAGE,
     }
-    assert snowflake["provisioning"] == {
+    assert native["provisioning"] == {
         "state": "not_installed",
         "installed": False,
         "enabled": False,
         "disabled": False,
         "enabled_tool_names": [],
         "disabled_tool_names": [],
-        "missing_tool_names": ["list_schemas"],
+        "missing_tool_names": [_NATIVE_TOOL_NAME],
         "enabled_agent_names": [],
         "disabled_agent_names": [],
-        "missing_agent_names": ["SnowflakeAgent"],
+        "missing_agent_names": [_NATIVE_AGENT_NAME],
     }
-    assert "warehouse_analytics" in snowflake["capabilities"]
-    assert snowflake["agent_bindings"] == [
+    assert native["capabilities"] == [_NATIVE_CAPABILITY]
+    assert native["agent_bindings"] == [
         {
-            "agent_name": "SnowflakeAgent",
+            "agent_name": _NATIVE_AGENT_NAME,
             "binding_type": "sub_agent",
             "parent_agent_name": "MainAgent",
         }
     ]
-    assert snowflake["tool_bindings"] == [
-        {"tool_name": "list_schemas", "agent_name": "SnowflakeAgent", "capability": "schema_discovery"},
-        {"tool_name": "search_tables", "agent_name": "SnowflakeAgent", "capability": "schema_discovery"},
-        {"tool_name": "describe_table", "agent_name": "SnowflakeAgent", "capability": "schema_inspection"},
-        {"tool_name": "validate_sql", "agent_name": "SnowflakeAgent", "capability": "sql_validation"},
-        {"tool_name": "execute_sql", "agent_name": "SnowflakeAgent", "capability": "read_only_sql_execution"},
+    assert native["tool_bindings"] == [
+        {
+            "tool_name": _NATIVE_TOOL_NAME,
+            "agent_name": _NATIVE_AGENT_NAME,
+            "capability": "schema_discovery",
+        },
+        {
+            "tool_name": _SECOND_NATIVE_TOOL_NAME,
+            "agent_name": _NATIVE_AGENT_NAME,
+            "capability": "read_only_query",
+        },
     ]
+    _stub_native_integration_service.get_state.assert_awaited_once_with(_NATIVE_PROVIDER_ID, "tenant-a")
 
     slack = by_id["slack_agent"]
     assert slack["auth_scheme"] == "oauth_authorization_code"
@@ -400,9 +448,7 @@ def test_list_integrations_returns_per_tenant_status(monkeypatch):
             "parent_agent_name": "MainAgent",
         }
     ]
-    assert {"tool_name": "send_slack_message", "agent_name": "MainAgent", "capability": "message_send"} in slack[
-        "tool_bindings"
-    ]
+    assert slack["tool_bindings"] == []
 
     reddit = by_id["reddit"]
     assert {field["id"] for field in reddit["fields"]} == {"client_id", "client_secret", "user_agent"}
@@ -420,7 +466,6 @@ def test_list_integrations_returns_per_tenant_status(monkeypatch):
 
 
 def test_list_integrations_appends_custom_api_catalog_entries(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     first_party_service = AsyncMock()
@@ -444,7 +489,6 @@ def test_list_integrations_appends_custom_api_catalog_entries(monkeypatch):
 
 
 def test_create_custom_api_keeps_secret_out_of_response_and_materializes_assignments(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     custom_service = get_custom_api_integration_service()
@@ -490,7 +534,6 @@ def test_create_custom_api_keeps_secret_out_of_response_and_materializes_assignm
 
 
 def test_create_custom_api_requires_header_for_api_key_auth(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
 
@@ -514,7 +557,6 @@ def test_create_custom_api_requires_header_for_api_key_auth(monkeypatch):
 
 
 def test_list_integrations_treats_optional_default_as_configured(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -549,7 +591,6 @@ def test_list_integrations_treats_optional_default_as_configured(monkeypatch):
 
 
 def test_list_integrations_reports_platform_source_with_optional_default(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -583,7 +624,6 @@ def test_list_integrations_reports_platform_source_with_optional_default(monkeyp
 
 
 def test_get_integration_returns_single(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -601,8 +641,7 @@ def test_get_integration_returns_single(monkeypatch):
     assert response.json()["credential_mode"] == "external_api_key"
 
 
-def test_get_snowflake_integration_returns_managed_manifest_metadata(monkeypatch):
-    _allow_user_admin(monkeypatch)
+def test_get_native_integration_returns_managed_manifest_metadata(monkeypatch, _stub_native_integration_service):
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -611,24 +650,24 @@ def test_get_snowflake_integration_returns_managed_manifest_metadata(monkeypatch
     service.list_integration_status = AsyncMock(return_value=_all_statuses())
     monkeypatch.setattr(integrations, "get_tenant_external_api_key_service", lambda: service)
 
-    response = client.get("/api/v1/integrations/snowflake")
+    response = client.get(f"/api/v1/integrations/{_NATIVE_PROVIDER_ID}")
 
     assert response.status_code == 200
     body = response.json()
-    assert body["id"] == "snowflake"
+    assert body["id"] == _NATIVE_PROVIDER_ID
     assert body["credential_mode"] == "managed_key_pair"
     assert body["fields"] == []
     assert body["availability"]["state"] == "not_configured"
     assert body["provisioning"]["state"] == "not_installed"
     assert body["tool_bindings"][0] == {
-        "tool_name": "list_schemas",
-        "agent_name": "SnowflakeAgent",
+        "tool_name": _NATIVE_TOOL_NAME,
+        "agent_name": _NATIVE_AGENT_NAME,
         "capability": "schema_discovery",
     }
+    _stub_native_integration_service.get_state.assert_awaited_once_with(_NATIVE_PROVIDER_ID, "tenant-a")
 
 
 def test_get_slack_integration_returns_managed_oauth_metadata(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -662,7 +701,6 @@ def test_get_slack_integration_returns_managed_oauth_metadata(monkeypatch):
 
 
 def test_get_integration_unknown_id_returns_404(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -682,7 +720,6 @@ def test_get_integration_unknown_id_returns_404(monkeypatch):
 
 
 def test_save_single_field_integration(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -717,7 +754,6 @@ def test_save_single_field_integration(monkeypatch):
 
 
 def test_save_reddit_requires_secret_but_not_user_agent(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -740,7 +776,6 @@ def test_save_reddit_requires_secret_but_not_user_agent(monkeypatch):
 
 
 def test_save_reddit_without_user_agent_succeeds(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -778,7 +813,6 @@ def test_save_reddit_without_user_agent_succeeds(monkeypatch):
 
 
 def test_save_reddit_rejects_blank_user_agent(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -797,7 +831,6 @@ def test_save_reddit_rejects_blank_user_agent(monkeypatch):
 
 
 def test_save_reddit_with_all_fields(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -840,7 +873,6 @@ def test_save_reddit_with_all_fields(monkeypatch):
 
 
 def test_save_rejects_unknown_field(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -859,7 +891,6 @@ def test_save_rejects_unknown_field(monkeypatch):
 
 
 def test_save_rejects_empty_value(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -885,7 +916,6 @@ def test_save_rejects_empty_value(monkeypatch):
     ],
 )
 def test_save_rejects_top_level_non_object_json_without_echoing_secret(monkeypatch, body):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -906,7 +936,6 @@ def test_save_rejects_top_level_non_object_json_without_echoing_secret(monkeypat
 
 
 def test_save_rejects_non_object_credentials_without_echoing_secret(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -926,7 +955,6 @@ def test_save_rejects_non_object_credentials_without_echoing_secret(monkeypatch)
 
 
 def test_save_rejects_non_string_credential_without_echoing_secret(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -946,7 +974,6 @@ def test_save_rejects_non_string_credential_without_echoing_secret(monkeypatch):
 
 
 def test_save_rejects_unknown_top_level_field_without_echoing_secret(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -966,7 +993,6 @@ def test_save_rejects_unknown_top_level_field_without_echoing_secret(monkeypatch
 
 
 def test_save_redacts_service_error(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -985,7 +1011,6 @@ def test_save_redacts_service_error(monkeypatch):
 
 
 def test_save_unknown_integration_returns_404(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -999,8 +1024,7 @@ def test_save_unknown_integration_returns_404(monkeypatch):
     service.save_integration_credentials.assert_not_called()
 
 
-def test_save_snowflake_rejects_external_key_storage(monkeypatch):
-    _allow_user_admin(monkeypatch)
+def test_save_native_integration_rejects_external_key_storage(monkeypatch):
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1008,11 +1032,11 @@ def test_save_snowflake_rejects_external_key_storage(monkeypatch):
     service = AsyncMock()
     monkeypatch.setattr(integrations, "get_tenant_external_api_key_service", lambda: service)
 
-    response = client.put("/api/v1/integrations/snowflake", json={"credentials": {}})
+    response = client.put(f"/api/v1/integrations/{_NATIVE_PROVIDER_ID}", json={"credentials": {}})
 
     assert response.status_code == 400
     assert response.json() == {
-        "detail": "Integration 'snowflake' does not support credential updates through this endpoint."
+        "detail": f"Integration '{_NATIVE_PROVIDER_ID}' does not support credential updates through this endpoint."
     }
     service.save_integration_credentials.assert_not_called()
 
@@ -1023,7 +1047,6 @@ def test_save_snowflake_rejects_external_key_storage(monkeypatch):
 
 
 def test_test_integration_ok_when_probe_succeeds(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1050,7 +1073,6 @@ def test_test_integration_ok_when_probe_succeeds(monkeypatch):
 
 
 def test_test_integration_error_when_probe_rejects_credentials(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1075,7 +1097,6 @@ def test_test_integration_error_when_probe_rejects_credentials(monkeypatch):
 
 
 def test_test_integration_does_not_probe_when_required_credential_missing(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1097,7 +1118,6 @@ def test_test_integration_does_not_probe_when_required_credential_missing(monkey
 
 
 def test_test_integration_error_when_credential_missing(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1119,7 +1139,6 @@ def test_test_integration_error_when_credential_missing(monkeypatch):
 
 def test_test_reddit_ok_when_user_agent_unresolved(monkeypatch):
     """Optional user_agent missing must not fail the probe (spec supplies a default)."""
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1166,7 +1185,6 @@ def test_test_reddit_ok_when_user_agent_unresolved(monkeypatch):
 
 def test_test_integration_logs_when_probe_not_persisted(monkeypatch):
     """ok=True but no tenant row to persist on (platform-only) is logged, not silent."""
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1196,7 +1214,6 @@ def test_test_integration_logs_when_probe_not_persisted(monkeypatch):
 def test_test_integration_probe_drift_fails_closed(monkeypatch):
     """A probe that raises (registry/field drift) must fail closed with ok=False
     and a sanitized error, not surface as a raw 500."""
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1223,7 +1240,6 @@ def test_test_integration_probe_drift_fails_closed(monkeypatch):
 
 
 def test_test_integration_probe_drift_does_not_echo_exception_value(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1248,7 +1264,6 @@ def test_test_integration_probe_drift_does_not_echo_exception_value(monkeypatch)
 
 
 def test_test_integration_resolver_error_is_redacted(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1275,7 +1290,6 @@ def test_test_integration_resolver_error_is_redacted(monkeypatch):
 
 
 def test_test_integration_unknown_id_returns_404(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1289,8 +1303,7 @@ def test_test_integration_unknown_id_returns_404(monkeypatch):
     service.set_integration_probe_result.assert_not_called()
 
 
-def test_test_snowflake_uses_native_read_only_connection_probe(monkeypatch, _stub_native_integration_service):
-    _allow_user_admin(monkeypatch)
+def test_test_native_integration_uses_native_connection_probe(monkeypatch, _stub_native_integration_service):
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1303,17 +1316,16 @@ def test_test_snowflake_uses_native_read_only_connection_probe(monkeypatch, _stu
         return_value=NativeIntegrationTestResult(ok=True, error=None)
     )
 
-    response = client.post("/api/v1/integrations/snowflake/test")
+    response = client.post(f"/api/v1/integrations/{_NATIVE_PROVIDER_ID}/test")
 
     assert response.status_code == 200
     assert response.json() == {"ok": True, "error": None}
-    _stub_native_integration_service.test_connection.assert_awaited_once_with("snowflake", "tenant-a")
+    _stub_native_integration_service.test_connection.assert_awaited_once_with(_NATIVE_PROVIDER_ID, "tenant-a")
     resolver.resolve_api_key.assert_not_called()
     service.set_integration_probe_result.assert_not_called()
 
 
-def test_test_snowflake_reports_missing_managed_secret(monkeypatch, _stub_native_integration_service):
-    _allow_user_admin(monkeypatch)
+def test_test_native_integration_reports_missing_managed_secret(monkeypatch, _stub_native_integration_service):
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1321,21 +1333,20 @@ def test_test_snowflake_reports_missing_managed_secret(monkeypatch, _stub_native
     _stub_native_integration_service.test_connection = AsyncMock(
         return_value=NativeIntegrationTestResult(
             ok=False,
-            error="Snowflake read-only agent credential is not configured.",
+            error=_NATIVE_AVAILABILITY_MESSAGE,
         )
     )
 
-    response = client.post("/api/v1/integrations/snowflake/test")
+    response = client.post(f"/api/v1/integrations/{_NATIVE_PROVIDER_ID}/test")
 
     assert response.status_code == 200
     assert response.json() == {
         "ok": False,
-        "error": "Snowflake read-only agent credential is not configured.",
+        "error": _NATIVE_AVAILABILITY_MESSAGE,
     }
 
 
 def test_test_slack_uses_first_enabled_workspace_installation(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1371,8 +1382,53 @@ def test_test_slack_uses_first_enabled_workspace_installation(monkeypatch):
     slack_service.test_installation_connection.assert_awaited_once_with(tenant_id="tenant-a", slack_team_id="T123")
 
 
+def test_test_slack_shared_connection_uses_shared_read_action(monkeypatch):
+    app = _build_test_app()
+    app.dependency_overrides[integrations.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    async def slack_available(
+        integration_id: str,
+        *,
+        tenant_id: str | None = None,
+    ) -> IntegrationAvailability:
+        assert integration_id == "slack_agent"
+        assert tenant_id == "tenant-a"
+        return IntegrationAvailability(
+            integration_id="slack_agent",
+            configured=True,
+            source="shared",
+            status=INTEGRATION_STATUS_CONFIGURED,
+        )
+
+    shared_action = AsyncMock(return_value={"slackConversations": []})
+    slack_service = AsyncMock()
+    slack_service.list_installations = AsyncMock(return_value=[])
+    monkeypatch.setattr(integrations, "get_integration_availability", slack_available)
+    monkeypatch.setattr(integrations, "execute_shared_integration_action", shared_action, raising=False)
+    monkeypatch.setattr(
+        "framework.services.slack_integration_service.get_slack_integration_service",
+        lambda: slack_service,
+    )
+
+    response = client.post(
+        "/api/v1/integrations/slack_agent/test",
+        headers={"Authorization": "Bearer user-token"},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "error": None}
+    shared_action.assert_awaited_once_with(
+        provider_id="slack",
+        capability="channels_read",
+        action="slack.conversations.list",
+        payload={},
+        tool_name="test_slack_connection",
+    )
+    slack_service.list_installations.assert_not_awaited()
+
+
 def test_test_slack_reports_unconfigured_availability(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1388,8 +1444,7 @@ def test_test_slack_reports_unconfigured_availability(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_install_snowflake_converges_native_catalog_bindings(monkeypatch, _stub_native_integration_service):
-    _allow_user_admin(monkeypatch)
+def test_install_native_integration_converges_catalog_bindings(monkeypatch, _stub_native_integration_service):
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1401,34 +1456,35 @@ def test_install_snowflake_converges_native_catalog_bindings(monkeypatch, _stub_
     monkeypatch.setattr(integrations.tool_registry, "invalidate_tenant_state", MagicMock())
     monkeypatch.setattr(integrations, "get_agent_registry", lambda: MagicMock(invalidate_cache=invalidate_registry))
 
-    response = client.post("/api/v1/integrations/snowflake/install")
+    response = client.post(f"/api/v1/integrations/{_NATIVE_PROVIDER_ID}/install")
 
     assert response.status_code == 200
     body = response.json()
-    assert body["integration"]["id"] == "snowflake"
+    assert body["integration"]["id"] == _NATIVE_PROVIDER_ID
     assert body["integration"]["configured"] is True
     assert body["integration"]["source"] == "managed_secret"
     assert body["integration"]["provisioning"]["state"] == "enabled"
-    assert body["message"] == "Integration 'Snowflake' installed 2 new catalog bindings with state 'enabled'."
-    assert body["provisioned_tool_names"] == ["list_schemas"]
-    assert body["provisioned_agent_names"] == ["SnowflakeAgent"]
-    _stub_native_integration_service.install.assert_awaited_once_with("snowflake", "tenant-a")
+    assert body["message"] == (
+        f"Integration '{_NATIVE_PROVIDER_NAME}' installed 2 new catalog bindings with state 'enabled'."
+    )
+    assert body["provisioned_tool_names"] == [_NATIVE_TOOL_NAME]
+    assert body["provisioned_agent_names"] == [_NATIVE_AGENT_NAME]
+    _stub_native_integration_service.install.assert_awaited_once_with(_NATIVE_PROVIDER_ID, "tenant-a")
     integrations.tool_registry.invalidate_tenant_state.assert_called_once()
     invalidate_registry.assert_awaited_once()
 
 
-def test_install_snowflake_reports_already_installed_when_no_bindings_changed(
+def test_install_native_integration_reports_already_installed_when_no_bindings_changed(
     monkeypatch,
     _stub_native_integration_service,
 ):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
 
     _stub_native_integration_service.install = AsyncMock(
         return_value=NativeIntegrationInstallResult(
-            provider_id="snowflake",
+            provider_id=_NATIVE_PROVIDER_ID,
             state=_native_state(configured=True, provisioning_state="enabled", installed=True, enabled=True),
             provisioned_tool_names=(),
             provisioned_agent_names=(),
@@ -1441,17 +1497,19 @@ def test_install_snowflake_reports_already_installed_when_no_bindings_changed(
     monkeypatch.setattr(integrations.tool_registry, "invalidate_tenant_state", MagicMock())
     monkeypatch.setattr(integrations, "get_agent_registry", lambda: MagicMock(invalidate_cache=invalidate_registry))
 
-    response = client.post("/api/v1/integrations/snowflake/install")
+    response = client.post(f"/api/v1/integrations/{_NATIVE_PROVIDER_ID}/install")
 
     assert response.status_code == 200
     body = response.json()
-    assert body["message"] == "Integration 'Snowflake' is already installed with state 'enabled'."
+    assert body["message"] == f"Integration '{_NATIVE_PROVIDER_NAME}' is already installed with state 'enabled'."
     assert body["provisioned_tool_names"] == []
     assert body["provisioned_agent_names"] == []
 
 
-def test_install_snowflake_unexpected_failure_returns_safe_500(monkeypatch, _stub_native_integration_service):
-    _allow_user_admin(monkeypatch)
+def test_install_native_integration_unexpected_failure_returns_safe_500(
+    monkeypatch,
+    _stub_native_integration_service,
+):
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1462,7 +1520,7 @@ def test_install_snowflake_unexpected_failure_returns_safe_500(monkeypatch, _stu
     monkeypatch.setattr(integrations.tool_registry, "invalidate_tenant_state", MagicMock())
     monkeypatch.setattr(integrations, "get_agent_registry", lambda: MagicMock(invalidate_cache=invalidate_registry))
 
-    response = client.post("/api/v1/integrations/snowflake/install")
+    response = client.post(f"/api/v1/integrations/{_NATIVE_PROVIDER_ID}/install")
 
     assert response.status_code == 500
     assert response.json() == {"detail": "Native integration install failed."}
@@ -1471,11 +1529,10 @@ def test_install_snowflake_unexpected_failure_returns_safe_500(monkeypatch, _stu
     invalidate_registry.assert_awaited_once()
 
 
-def test_install_snowflake_failure_keeps_safe_response_when_cache_invalidation_fails(
+def test_install_native_integration_failure_keeps_safe_response_when_cache_invalidation_fails(
     monkeypatch,
     _stub_native_integration_service,
 ):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1485,7 +1542,7 @@ def test_install_snowflake_failure_keeps_safe_response_when_cache_invalidation_f
     monkeypatch.setattr(integrations.tool_registry, "invalidate_tenant_state", MagicMock())
     monkeypatch.setattr(integrations, "get_agent_registry", lambda: MagicMock(invalidate_cache=invalidate_registry))
 
-    response = client.post("/api/v1/integrations/snowflake/install")
+    response = client.post(f"/api/v1/integrations/{_NATIVE_PROVIDER_ID}/install")
 
     assert response.status_code == 500
     assert response.json() == {"detail": "Native integration install failed."}
@@ -1494,7 +1551,6 @@ def test_install_snowflake_failure_keeps_safe_response_when_cache_invalidation_f
 
 
 def test_install_external_key_integration_rejects_catalog_install(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1508,7 +1564,6 @@ def test_install_external_key_integration_rejects_catalog_install(monkeypatch):
 
 
 def test_install_slack_rejects_catalog_install(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1520,7 +1575,6 @@ def test_install_slack_rejects_catalog_install(monkeypatch):
 
 
 def test_install_unknown_integration_returns_404(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1537,7 +1591,6 @@ def test_install_unknown_integration_returns_404(monkeypatch):
 
 
 def test_delete_integration_soft_deletes(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1558,7 +1611,6 @@ def test_delete_integration_soft_deletes(monkeypatch):
 
 
 def test_delete_unknown_integration_returns_404(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1573,8 +1625,7 @@ def test_delete_unknown_integration_returns_404(monkeypatch):
     service.delete_integration.assert_not_called()
 
 
-def test_delete_snowflake_rejects_external_key_storage(monkeypatch):
-    _allow_user_admin(monkeypatch)
+def test_delete_native_integration_rejects_external_key_storage(monkeypatch):
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1582,10 +1633,10 @@ def test_delete_snowflake_rejects_external_key_storage(monkeypatch):
     service = AsyncMock()
     monkeypatch.setattr(integrations, "get_tenant_external_api_key_service", lambda: service)
 
-    response = client.delete("/api/v1/integrations/snowflake")
+    response = client.delete(f"/api/v1/integrations/{_NATIVE_PROVIDER_ID}")
 
     assert response.status_code == 400
     assert response.json() == {
-        "detail": "Integration 'snowflake' does not support credential updates through this endpoint."
+        "detail": f"Integration '{_NATIVE_PROVIDER_ID}' does not support credential updates through this endpoint."
     }
     service.delete_integration.assert_not_called()

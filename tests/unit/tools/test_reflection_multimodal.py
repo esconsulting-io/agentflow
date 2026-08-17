@@ -32,6 +32,7 @@ from tools.internal import reflection as reflection_module
 from tools.internal.reflection import (
     MAX_REFLECTION_QUERY_CHARS,
     MAX_REFLECTION_QUERY_PARTS,
+    get_reflection_tool,
     reflection,
 )
 
@@ -257,6 +258,13 @@ async def test_non_vision_model_falls_back_to_text_for_vision_turn() -> None:
     )
     assert "Original User Request:" in request_content
     assert fake.captured["require_vision_model"] is False
+
+
+def test_reflection_model_and_criteria_are_optional_tool_inputs() -> None:
+    schema = get_reflection_tool().input_schema_openai
+
+    assert "reflection_model" not in schema["required"]
+    assert "reflection_criteria" not in schema["required"]
 
 
 # ---------------------------------------------------------------------------

@@ -65,7 +65,7 @@ async def test_closed_wait_cancels_timer_losers_but_not_running_winner(
     monkeypatch.setattr(job_store, "mark_cancelled", cancel_job)
     monkeypatch.setattr(
         goal_workflow_cancellation,
-        "cancel_goal_workflow_instance_best_effort",
+        "cancel_goal_external_wait_best_effort",
         cancel_workflow,
     )
 

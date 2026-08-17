@@ -71,7 +71,7 @@ def universal_attachments_harness(monkeypatch):
             name="Universal Attachment Tester",
         )
 
-    async def _require_conversation_access(conversation_id: str, user_id: str | None = None) -> None:
+    async def _require_conversation_access(conversation_id: str, user_id: str) -> None:
         state["verify_calls"].append(conversation_id)
         if conversation_id not in state["valid_conversations"]:
             raise HTTPException(status_code=404, detail="Conversation not found")
@@ -256,6 +256,33 @@ async def test_upload_universal_attachment_with_chart_png_source_pipes_through(
     assert response.status_code == 200
     call = universal_attachments_harness["ingest_calls"][0]
     assert call["source"] == "chart_png"
+
+
+async def test_upload_universal_attachment_accepts_registered_artifact_export_source(
+    api_client: AsyncClient, universal_attachments_harness
+):
+    response = await api_client.post(
+        "/api/v1/attachments",
+        files={"file": ("query.csv", b"id,name\n1,Acme\n", "text/csv")},
+        data={"source": "warehouse_query_result_csv"},
+    )
+
+    assert response.status_code == 200
+    assert universal_attachments_harness["ingest_calls"][0]["source"] == "warehouse_query_result_csv"
+
+
+async def test_upload_universal_attachment_rejects_padded_registered_artifact_source(
+    api_client: AsyncClient, universal_attachments_harness
+):
+    response = await api_client.post(
+        "/api/v1/attachments",
+        files={"file": ("query.csv", b"id,name\n1,Acme\n", "text/csv")},
+        data={"source": " warehouse_query_result_csv"},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "source cannot include leading or trailing whitespace"
+    assert universal_attachments_harness["ingest_calls"] == []
 
 
 async def test_upload_universal_attachment_chart_png_requires_png_extension(

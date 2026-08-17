@@ -12,7 +12,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from framework.knowledge.search_config import get_global_default, get_global_mmr_lambda
+from framework.knowledge.search_config import MAX_NEIGHBORING_CHUNKS, get_global_default, get_global_mmr_lambda
 from framework.knowledge.search_models import SearchParams, _validate_metadata_filters
 
 
@@ -100,7 +100,7 @@ class KBSearchRequest(BaseModel):
 
     # Context expansion
     enable_surrounding_chunks: bool = Field(default=False)
-    neighboring_chunks_count: int = Field(default=0, ge=0, le=10)
+    neighboring_chunks_count: int = Field(default=0, ge=0, le=MAX_NEIGHBORING_CHUNKS)
 
     # Diversity control
     enable_mmr: bool = Field(default=True)
@@ -203,7 +203,7 @@ class RetrievalOptions(BaseModel):
     enable_query_expansion: bool | None = Field(default=None)
     enable_hyde: bool | None = Field(default=None)
     enable_surrounding_chunks: bool | None = Field(default=None)
-    neighboring_chunks_count: int | None = Field(default=None, ge=0, le=10)
+    neighboring_chunks_count: int | None = Field(default=None, ge=0, le=MAX_NEIGHBORING_CHUNKS)
 
     enable_mmr: bool | None = Field(default=None)
     mmr_lambda: float | None = Field(default=None, ge=0.0, le=1.0)

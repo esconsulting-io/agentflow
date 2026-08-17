@@ -2,13 +2,22 @@
 
 from __future__ import annotations
 
+from framework.evals.builtin_fixture_sets import register_builtin_eval_fixture_sets
+from framework.extensions.eval_fixture_sets import (
+    EvalFixtureSetError,
+    EvalFixtureToolPolicy,
+    eval_fixture_set_registry,
+)
 from tools.goals import GOAL_STATE_TOOL_NAMES
 
 # Internal tools that must reach live conversation/cache storage during fixture eval.
-FIXTURE_EVAL_ALWAYS_LIVE_TOOLS: frozenset[str] = frozenset({"get_cached_result"})
-
-# Fixture sets that stub live-external research tools instead of reaching the public internet.
-FIXTURE_SETS_STUB_LIVE_EXTERNAL_TOOLS: frozenset[str] = frozenset({"misdirection"})
+FIXTURE_EVAL_ALWAYS_LIVE_TOOLS: frozenset[str] = frozenset(
+    {
+        "get_cached_result",
+        "get_current_conversation_link",
+        "search_current_conversation",
+    }
+)
 
 EVAL_LIVE_EXTERNAL_TOOLS: frozenset[str] = frozenset(
     {
@@ -36,20 +45,31 @@ def should_execute_real_tool(tool_name: str, *, fixture_set: str | None = None) 
         return True
     if tool_name in GOAL_STATE_TOOL_NAMES:
         return True
-    if not is_live_external_tool(tool_name):
-        return False
-    if fixture_set in FIXTURE_SETS_STUB_LIVE_EXTERNAL_TOOLS:
-        from framework.evals.dispatcher import fixture_set_includes_tool
+    if fixture_set is not None:
+        register_builtin_eval_fixture_sets()
+        contribution = eval_fixture_set_registry.get(fixture_set)
+        if contribution is not None and contribution.live_tool_policy is not None:
+            policy = contribution.live_tool_policy(tool_name)
+            if policy is not None:
+                if not isinstance(policy, EvalFixtureToolPolicy):
+                    raise EvalFixtureSetError("eval fixture live_tool_policy must return EvalFixtureToolPolicy or None")
+                return policy == EvalFixtureToolPolicy.LIVE
+    return is_live_external_tool(tool_name)
 
-        if fixture_set_includes_tool(fixture_set, tool_name):
-            return False
-    return True
+
+def is_fixture_tool_usable(tool_name: str, *, fixture_set: str) -> bool:
+    """Return whether a model can successfully execute ``tool_name`` in a fixture run."""
+    if should_execute_real_tool(tool_name, fixture_set=fixture_set):
+        return True
+    from framework.evals.dispatcher import fixture_set_includes_tool
+
+    return fixture_set_includes_tool(fixture_set, tool_name)
 
 
 __all__ = [
     "EVAL_LIVE_EXTERNAL_TOOLS",
     "FIXTURE_EVAL_ALWAYS_LIVE_TOOLS",
-    "FIXTURE_SETS_STUB_LIVE_EXTERNAL_TOOLS",
+    "is_fixture_tool_usable",
     "is_live_external_tool",
     "should_execute_real_tool",
 ]

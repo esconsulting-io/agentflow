@@ -122,17 +122,21 @@ async def test_compaction_notice_is_hidden_system_event(monkeypatch):
 
     monkeypatch.setattr(ConversationService, "add_system_event_part", staticmethod(_add_system_event_part))
 
-    await ConversationMemoryManager._write_compaction_context("conv_hidden_summary", 42)
+    await ConversationMemoryManager._write_compaction_context("conv_hidden_summary", 42, 7)
 
     assert captured["conversation_id"] == "conv_hidden_summary"
     assert captured["part_id"] == "ctx_compaction_conv_hidden_summary_42"
     assert "<system_events>" in captured["content"]
     assert "<history_compacted>" in captured["content"]
     assert captured["extra_metadata"]["covered_until_seq"] == 42
+    assert captured["extra_metadata"]["compacted_count"] == 7
     assert captured["extra_metadata"]["show_in_timeline"] is False
     assert captured["extra_metadata"]["summary_storage"] == "conversation.metadata.llm_memory_checkpoint.summary_text"
-    assert "summarized to manage context length" in captured["content"]
-    _assert_history_gap_notice(captured["content"])
+    # ``show_in_history=False`` means no model ever reads this body: it must be
+    # a bookkeeping marker, not model-directed guidance nobody sees.
+    assert "History summary checkpoint recorded." in captured["content"]
+    assert "summarized to manage context length" not in captured["content"]
+    assert HISTORY_GAP_RETRIEVAL_DIRECTIVE not in captured["content"]
 
 
 @pytest.mark.asyncio

@@ -62,6 +62,7 @@ from framework.services.executable_approval import (
 )
 from framework.tools.auth import ToolAuth, validate_tool_execution_policy
 from framework.tools.clean_validation import (
+    compact_tool_schema,
     create_model_from_openai_schema,
     create_model_from_signature,
     get_parameter_schema_clean,
@@ -919,7 +920,7 @@ class Tool(Executable):
         required = base_schema.get("required")
         if isinstance(required, list):
             base_schema["required"] = [r for r in required if r != "blocking"]
-        return base_schema
+        return compact_tool_schema(base_schema)
 
     @cached_property
     def _tool_definition(self) -> dict[str, Any]:
@@ -950,14 +951,12 @@ class Tool(Executable):
         """Get OpenAI parameters schema for compatibility."""
         return self._openai_parameters_schema
 
-    def register_with_agent(self, agent) -> None:
-        """Register this tool with an agent."""
-        if hasattr(agent, "register_tool"):
-            agent.register_tool(self)
-        elif hasattr(agent, "register_executable"):
-            agent.register_executable(self)
-        else:
+    def register_with_agent(self, agent: Any) -> None:
+        """Register this tool with an agent-like object that exposes ``register_tool``."""
+        register_tool = getattr(agent, "register_tool", None)
+        if not callable(register_tool):
             raise ValueError("Agent does not support tool registration")
+        register_tool(self)
 
     async def run(
         self,
@@ -1076,8 +1075,8 @@ class Tool(Executable):
         ):
             yield event
 
-    def register_with_agents(self, agents: list) -> None:
-        """Register this tool with multiple agents."""
+    def register_with_agents(self, agents: list[Any]) -> None:
+        """Register this tool with multiple agent-like objects."""
         for agent in agents:
             self.register_with_agent(agent)
 
@@ -1690,9 +1689,13 @@ class Tool(Executable):
             args.pop(param_name, None)
 
         if eval_fixture_set is not None:
-            from framework.evals.fixture_accounts import normalize_eval_tool_args
+            from framework.evals.dispatcher import resolve_fixture_tool_arguments
 
-            args = normalize_eval_tool_args(self.name, args)
+            args = resolve_fixture_tool_arguments(
+                fixture_set=eval_fixture_set,
+                tool_name=self.name,
+                arguments=args,
+            )
 
         if self.args_schema is not None:
             validated_args = self.validate_parameters(args)

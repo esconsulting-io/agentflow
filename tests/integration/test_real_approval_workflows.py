@@ -20,7 +20,6 @@ from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.slow,
 ]
 
 _APPROVER_ID = canonical_test_user_id("approval-workflow-approver")

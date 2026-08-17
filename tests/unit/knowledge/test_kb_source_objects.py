@@ -8,6 +8,7 @@ from botocore.exceptions import ClientError
 import pytest
 
 from framework.knowledge.kb_source_objects import (
+    InvalidKBSourceObjectKeyError,
     KBSourceObjectIntegrityError,
     KBSourceObjectStoreError,
     KBSourceObjectTooLargeError,
@@ -41,7 +42,60 @@ class _SourceStore:
 @pytest.mark.parametrize("value", [None, "", " padded", "padded "])
 def test_validate_kb_source_object_key_rejects_missing_or_padded_values(value: str | None) -> None:
     with pytest.raises(ValueError, match="non-empty, trimmed"):
-        validate_kb_source_object_key(value)
+        validate_kb_source_object_key(value, kb_id="kb-one")
+
+
+@pytest.mark.parametrize(
+    ("value", "match"),
+    [
+        (
+            "knowledge_bases/1c5c4f0b-2b6b-4e62-8b35-1d9c7e8a0001/https://syncly.us/contact",
+            "must not embed a URL",
+        ),
+        (
+            "knowledge_bases/e77c2245-7eb6-42d1-9b3a-6786e10cdf80//app/uploads/knowledge_bases/Keystone/file.md",
+            "empty path segments",
+        ),
+        (
+            "knowledge_bases/kb-one/app/uploads/knowledge_bases/Keystone/file.md",
+            "filesystem path",
+        ),
+        (
+            "/app/uploads/knowledge_bases/file.md",
+            "filesystem path",
+        ),
+        (
+            "knowledge_bases/kb-one/Users/justinswansburg/Syncly/Agents/agentflow/knowledge_bases/file.md",
+            "filesystem path",
+        ),
+    ],
+)
+def test_validate_kb_source_object_key_rejects_fabricated_pre_upload_shapes(value: str, match: str) -> None:
+    """Live audit shapes: URL-embedded keys and absolute-path leaks must never persist."""
+    with pytest.raises(InvalidKBSourceObjectKeyError, match=match):
+        validate_kb_source_object_key(value, kb_id=value.split("/")[1] if not value.startswith("/") else "kb-one")
+
+
+def test_validate_kb_source_object_key_accepts_upload_returned_keys() -> None:
+    assert (
+        validate_kb_source_object_key(
+            "knowledge_bases/1c5c4f0b-2b6b-4e62-8b35-1d9c7e8a0001/65e39fd0ce2880000b819e63334ca1be.txt",
+            kb_id="1c5c4f0b-2b6b-4e62-8b35-1d9c7e8a0001",
+        )
+        == "knowledge_bases/1c5c4f0b-2b6b-4e62-8b35-1d9c7e8a0001/65e39fd0ce2880000b819e63334ca1be.txt"
+    )
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "knowledge_bases/kb-two/document-one.txt",
+        "other-prefix/kb-one/document-one.txt",
+    ],
+)
+def test_validate_kb_source_object_key_rejects_keys_outside_owning_kb(value: str) -> None:
+    with pytest.raises(InvalidKBSourceObjectKeyError, match="must belong to knowledge_bases/kb-one/"):
+        validate_kb_source_object_key(value, kb_id="kb-one")
 
 
 @pytest.mark.asyncio
@@ -74,6 +128,20 @@ async def test_read_kb_source_object_reports_missing_key_without_opening_s3() ->
         )
 
     assert exc_info.value.reason == "missing_key"
+
+
+@pytest.mark.asyncio
+async def test_read_kb_source_object_rejects_foreign_kb_key_without_opening_s3() -> None:
+    with pytest.raises(KBSourceObjectIntegrityError, match="invalid_key") as exc_info:
+        await read_kb_source_object(
+            tenant_id="tenant-one",
+            kb_id="kb-one",
+            document_id="document-one",
+            s3_key="knowledge_bases/kb-two/document-one.txt",
+            s3_service_factory=lambda _tenant: (_ for _ in ()).throw(AssertionError("S3 must not be opened")),
+        )
+
+    assert exc_info.value.reason == "invalid_key"
 
 
 @pytest.mark.asyncio

@@ -14,13 +14,12 @@ from fastapi import BackgroundTasks, Depends, Form, Header, HTTPException, Respo
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.idempotency import require_idempotency_key
 from app.endpoints.knowledge_bases.processors import (
-    create_kb_instance,
     parse_field_alphas,
     parse_json_field,
     parse_multi_vector_fields,
     parse_url_patterns,
-    register_kb_in_registry,
     resolve_overlap_percentage,
+    validate_kb_animation_type_request,
     validate_kb_config,
     validate_kb_icon_request,
     validate_website_crawl_config,
@@ -29,11 +28,9 @@ from app.endpoints.knowledge_bases.response_models import (
     KnowledgeBaseCreationOperationResponse,
     KnowledgeBaseUrlCreateResponse,
 )
-from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
-from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
-from framework.knowledge.creation_runtime import rebuild_provisional_kb
+from framework.knowledge.creation_runtime import create_kb_instance, rebuild_provisional_kb, register_kb_in_registry
 from framework.knowledge.kb_lifecycle import delete_kb_resources_by_identity
 from framework.knowledge.kb_persistence import (
     WEBSITE_PROVISIONAL_PUBLICATION_PROTOCOL,
@@ -212,8 +209,9 @@ async def create_kb_from_url(
     icon: str | None = Form(None),
     icon_color: str | None = Form(None),
     animation_type: str | None = Form(None),
-    # Chunking configuration
-    chunk_size: int = Form(DEFAULT_CHUNK_SIZE),
+    # Chunking configuration. ``chunk_size`` omitted/null = auto: the source
+    # document type's YAML default size applies; an int overrides uniformly.
+    chunk_size: int | None = Form(None),
     overlap_percentage: float = Form(0.125),
     chunk_overlap: int | None = Form(None),
     chunking_strategy: str | None = Form("html"),
@@ -258,10 +256,6 @@ async def create_kb_from_url(
     from framework.knowledge.creation import creation_operations_enabled
 
     operations_enabled = creation_operations_enabled()
-    if operations_enabled:
-        await require_tenant_admin_principal(
-            current_user, detail="Tenant admin permission required to create a knowledge base."
-        )
 
     # Validate URL format
     if not website_url or not website_url.strip():
@@ -283,6 +277,7 @@ async def create_kb_from_url(
 
     # Parse cheap request-shape fields before any database-backed validation.
     validate_kb_icon_request(icon)
+    validate_kb_animation_type_request(animation_type)
     tags_list = [tag.strip() for tag in tags.split(",") if tag.strip()] if tags else []
     kb_meta = parse_json_field(kb_metadata, "kb_metadata")
     parsed_enrichment_schema = (

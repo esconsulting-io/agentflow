@@ -1,7 +1,7 @@
 """
 Server-side chart renderer for the ``<magazine>`` artifact's ``chart-slot`` divs.
 
-The account-magazine skill emits
+Magazine authoring instructions emit
 
     <div class="chart-slot" data-chart="<type>" data-ref="cr_..."></div>
     <div class="chart-slot" data-chart="<type>" data-values='{"values":[...]}"></div>

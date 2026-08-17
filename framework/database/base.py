@@ -186,11 +186,20 @@ ArtifactSystemEventBuilder: TypeAlias = Callable[
 ]
 
 
-class AttachmentLinkingError(ValueError):
-    """Raised when a conversation part cannot atomically claim its attachments."""
+ATTACHMENT_REFERENCE_IDS_METADATA_KEY = "attachment_reference_ids"
 
-    def __init__(self, attachment_ids: Sequence[str]):
+
+class AttachmentLinkingError(ValueError):
+    """Raised when a conversation part cannot atomically claim its attachments.
+
+    ``already_linked_ids`` contains existing attachment links that can be
+    represented as message references. Missing attachment IDs remain in
+    ``attachment_ids`` and fail closed at the request boundary.
+    """
+
+    def __init__(self, attachment_ids: Sequence[str], *, already_linked_ids: Sequence[str] = ()):
         self.attachment_ids = tuple(attachment_ids)
+        self.already_linked_ids = tuple(already_linked_ids)
         super().__init__("One or more attachments could not be linked to the message.")
 
 
@@ -780,6 +789,24 @@ class MemoryData(BaseModel):
     deleted_at: datetime | None = None
 
 
+CORE_MEMORY_PROMPT_MAX_CHARS = 20_000
+
+
+def memory_prompt_line(content: str) -> str:
+    return content if content.startswith("- ") else f"- {content}"
+
+
+def memory_prompt_line_length(content: str) -> int:
+    line = memory_prompt_line(content.strip())
+    return len(line) + line.count("</")
+
+
+def memory_prompt_length(contents: Sequence[str]) -> int:
+    if not contents:
+        return 0
+    return sum(memory_prompt_line_length(content) for content in contents) + len(contents) - 1
+
+
 class MemoryMutationData(BaseModel):
     """Validated memory write operation for database batch application."""
 
@@ -797,15 +824,15 @@ class MemoryMutationData(BaseModel):
     # write so the row and its vector land in one transaction.
     content_embedding: list[float] | None = None
     # True when this ``update`` is a write-time dedup redirect of an archival
-    # ``add`` onto a near-duplicate row probed in a separate session. If that
-    # target was soft-deleted between probe and write, the batch reverts this
-    # mutation to an insert of the original add rather than aborting — the add's
-    # scope/agent/kind/content/embedding are all carried on this row.
+    # ``add`` onto a near-duplicate row. If that target was soft-deleted before
+    # the target lock, the batch reverts this mutation to an insert of the
+    # original add rather than aborting — the add's scope/agent/kind/content/
+    # embedding are all carried on this row.
     dedup_redirect: bool = False
 
 
 class MemoryDedupProbeData(BaseModel):
-    """One archival-add vector probe in a sleep-time memory batch."""
+    """One archival-add vector probe used by the database write path."""
 
     operation_index: int
     scope: Literal["user", "agent"]

@@ -24,7 +24,10 @@ _CATEGORY_DEFS: tuple[tuple[str, str], ...] = (
     ("instructions", "System instructions"),
     ("prompt_blocks", "Prompt blocks"),
     ("session_context", "Session context"),
+    ("request_context", "Request context"),
     ("turn_context", "Turn context"),
+    ("system_reminders", "System reminders"),
+    ("system_events", "System events"),
     ("knowledge_files", "Knowledge & files"),
     ("tools", "Tools"),
     ("conversation", "Conversation"),
@@ -46,37 +49,16 @@ _KNOWLEDGE_TAGS = {
     "conversation_memory",
     "user_profile_memory",
 }
-_TURN_CONTEXT_TAGS = {
-    "system_context",
-    "datetime",
-    "page_context",
-    "selection_context",
-    "active_goal",
-    "context_loading_warnings",
+_SURFACE_CLASSIFICATIONS: dict[str, tuple[str, str]] = {
+    "request_context": ("request_context", "runtime_context"),
+    "turn_context": ("turn_context", "runtime_context"),
+    "system_context": ("turn_context", "runtime_context"),
+    "system_reminders": ("system_reminders", "runtime_reminder"),
+    "system_events": ("system_events", "system_event"),
 }
 _SESSION_CONTEXT_TAGS = {"current_user"}
 _SYSTEM_INSTRUCTION_TAGS = {"response_preferences"}
 _PUBLIC_CATEGORY_KEYS = frozenset({"id", "label", "tokens", "item_count"})
-
-
-def record_context_usage_snapshot(
-    context: Any,
-    *,
-    messages: list[dict[str, Any]],
-    tools: list[dict[str, Any]] | None,
-    model: str,
-) -> None:
-    """Attach a summary and private detail payload for the final LLM request attempt."""
-    try:
-        snapshot = build_context_usage_snapshot(messages=messages, tools=tools, model=model)
-    except Exception as exc:  # noqa: BLE001 - diagnostics must never block a response
-        logger.warning(
-            f"Failed to build context usage snapshot for call_id={getattr(context, 'call_id', None)}: {exc}",
-            event="agent.context_usage_snapshot_failed",
-            data={"call_id": getattr(context, "call_id", None), "model": model},
-        )
-        return
-    attach_context_usage_snapshot(context, snapshot)
 
 
 def attach_context_usage_snapshot(context: Any, snapshot: dict[str, Any]) -> None:
@@ -318,27 +300,24 @@ class _ContextUsageBuilder:
             tag = section["tag"]
             start, end = section["span"]
             metadata = {"tag": tag, "message_index": index, "start_offset": start, "end_offset": end}
-            if tag in _KNOWLEDGE_TAGS or any(f"<{marker}" in section["text"] for marker in _KNOWLEDGE_TAGS):
-                if start > cursor:
-                    self._add_user_message_chunk(text[cursor:start], index=index, start=cursor, end=start)
-                self._add_item(
-                    "knowledge_files",
-                    _humanize_label(tag),
-                    "retrieved_context",
-                    section["text"],
-                    metadata,
-                )
-                cursor = end
-            elif tag in _TURN_CONTEXT_TAGS:
-                if start > cursor:
-                    self._add_user_message_chunk(text[cursor:start], index=index, start=cursor, end=start)
-                self._add_item("turn_context", _humanize_label(tag), "runtime_context", section["text"], metadata)
-                cursor = end
+            classification = _SURFACE_CLASSIFICATIONS.get(tag)
+            if classification is not None:
+                category_id, source_type = classification
+            elif tag in _KNOWLEDGE_TAGS or any(f"<{marker}" in section["text"] for marker in _KNOWLEDGE_TAGS):
+                category_id, source_type = "knowledge_files", "retrieved_context"
             else:
-                if start > cursor:
-                    self._add_user_message_chunk(text[cursor:start], index=index, start=cursor, end=start)
-                self._add_item("prompt_blocks", _humanize_label(tag), "prompt_block", section["text"], metadata)
-                cursor = end
+                category_id, source_type = "prompt_blocks", "prompt_block"
+
+            if start > cursor:
+                self._add_user_message_chunk(text[cursor:start], index=index, start=cursor, end=start)
+            self._add_item(
+                category_id,
+                _humanize_label(tag),
+                source_type,
+                section["text"],
+                metadata,
+            )
+            cursor = end
 
         if cursor < len(text):
             self._add_user_message_chunk(text[cursor:], index=index, start=cursor, end=len(text))
@@ -554,8 +533,9 @@ def _non_overlapping_sections(sections: list[dict[str, Any]]) -> list[dict[str, 
 def _system_section_classification(tag: str) -> tuple[str, str]:
     if tag in _SESSION_CONTEXT_TAGS:
         return "session_context", "session_context"
-    if tag in _TURN_CONTEXT_TAGS:
-        return "turn_context", "runtime_context"
+    classification = _SURFACE_CLASSIFICATIONS.get(tag)
+    if classification is not None:
+        return classification
     if tag in _SYSTEM_INSTRUCTION_TAGS:
         return "instructions", "system_message"
     return "prompt_blocks", "prompt_block"

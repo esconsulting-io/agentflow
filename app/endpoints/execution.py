@@ -17,21 +17,18 @@ from typing import Any, NamedTuple, Protocol
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Security
 from fastapi.security import HTTPAuthorizationCredentials
+from starlette.requests import Request as StarletteRequest
 
 from app.endpoints.chat_configuration_events import (
     persist_applied_chat_configuration_changes_best_effort,
     validate_applied_chat_configuration_changes,
 )
 from app.endpoints.chat_preparation import (
-    _GATHER_TIMEOUT_CONTEXT_BLOCKS,
     ChatRunPreparation,
-    _build_prompt_block_sources_for_agent,
     _cancel_and_drain_tasks,
-    _load_child_sub_agents,
     _prepare_active_goal_review_target,
     _prepare_agent_chat_run,
     _PreparedActiveGoal,
-    _with_required_timeout,
     refresh_active_goal_runtime_prompt_block,
 )
 from app.endpoints.conversations import _generate_title_background
@@ -51,7 +48,6 @@ from app.endpoints.principal_guards import (
 )
 from app.endpoints.request_context import (
     resolve_request_tool_context_admin as _resolve_request_tool_context_admin,
-    set_request_tool_context as _set_request_tool_context,
     set_resolved_request_tool_context as _set_resolved_request_tool_context,
 )
 from app.endpoints.shared import (
@@ -78,15 +74,14 @@ from app.endpoints.shared import (
     get_agent_by_id,
     logger,
     require_conversation_agent_scope,
-    require_main_agent,
 )
 from app.endpoints.sse_event_shapes import stream_accepted_event, stream_progress_event, stream_run_started_event
 from app.middleware.auth0_middleware import (
     AuthenticatedPrincipal,
     get_current_principal,
-    get_current_user,
     security,
 )
+from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
 
 # Third-party / framework imports
 from framework.agents.agent_factory import AgentFactory
@@ -171,12 +166,12 @@ from framework.utils.request_dedup import (
     get_request_lock_owner_token,
     try_acquire_request_lock,
 )
+from framework.utils.run_callback_registry import register_run_callback
 from framework.utils.sse import (
     DEFAULT_SSE_CONNECTION_TIMEOUT,
     SseSlotLease,
     acquire_sse_slot_or_503,
     create_sse_response,
-    release_sse_slot,
     try_acquire_sse_slot,
 )
 
@@ -1020,17 +1015,39 @@ async def _existing_chat_turn_response(
     existing_response: dict[str, Any],
     stream: bool,
     lock_lease: RequestLockLease | None,
+    sse_lease: SseSlotLease | None,
 ) -> Any:
-    # The turn already ran; free the dedup slot now so a fast-follow retry
-    # replays the persisted turn instead of waiting out the TTL.
-    if lock_lease is not None:
-        await lock_lease.release()
-    if stream:
-        return create_sse_response(
-            _existing_chat_stream_events(existing_response),
-            cancel_on_disconnect=False,
-        )
-    return existing_response
+    try:
+        # The turn already ran; free the dedup slot now so a fast-follow retry
+        # replays the persisted turn instead of waiting out the TTL.
+        if lock_lease is not None:
+            await lock_lease.release()
+        if stream:
+            return create_sse_response(
+                _existing_chat_stream_events(existing_response),
+                cancel_on_disconnect=False,
+                sse_lease=sse_lease,
+            )
+        return existing_response
+    except BaseException:
+        if sse_lease is not None:
+            sse_lease.release()
+        raise
+
+
+async def _existing_chat_turn_lifecycle_response(
+    *,
+    lifecycle: "_ExecutionLifecycle",
+    existing_response: dict[str, Any],
+    stream: bool,
+) -> Any:
+    """Move the lifecycle's exact SSE lease into a persisted-turn replay response."""
+    return await _existing_chat_turn_response(
+        existing_response=existing_response,
+        stream=stream,
+        lock_lease=lifecycle.lock_lease,
+        sse_lease=lifecycle.take_sse_lease(),
+    )
 
 
 def _http_exception_message(http_exc: HTTPException) -> str:
@@ -1110,14 +1127,16 @@ class _ExecutionLifecycle:
 
     def hand_off(self) -> None:
         self.handed_off = True
-        if self.sse_lease is not None:
-            self.sse_lease.handed_off = True
 
-    def release_sse_slot(self) -> None:
-        if self.sse_lease is not None:
-            self.sse_lease.release_if_unhanded()
-            if self.sse_lease.released:
-                self.sse_lease = None
+    def take_sse_lease(self) -> SseSlotLease | None:
+        lease = self.sse_lease
+        self.sse_lease = None
+        return lease
+
+    def release_sse_lease(self) -> None:
+        lease = self.take_sse_lease()
+        if lease is not None:
+            lease.release()
 
     async def release_conversation_turn_lock(self) -> None:
         """Drop the conversation-turn lock once the run row exists (or on failure).
@@ -1149,7 +1168,7 @@ class _ExecutionLifecycle:
                 await self.lock_lease.release()
 
     async def fail(self, *, status: str, error_info: dict[str, Any] | None = None) -> None:
-        self.release_sse_slot()
+        self.release_sse_lease()
         if not self.handed_off and self.run_id and not self.run_finalized:
             await agent_chat_runtime.finish_conversation_run_best_effort(
                 run_id=self.run_id,
@@ -1305,7 +1324,6 @@ async def _acquire_request_lock_and_slot(
                 tenant_id=current_user.tenant_name,
                 user_id=current_user.user_id,
                 acquire=try_acquire_sse_slot,
-                release=release_sse_slot,
             )
     except BaseException:
         await lifecycle.release_lock_if_unhanded()
@@ -1544,6 +1562,7 @@ def _build_chat_variant_run(
     conversation_id: str,
     message_id: str,
     persist_trace_phases: bool,
+    request_started_at: float,
     guardrail_execution_plan: Any,
     conversation_run_id: str | None,
     variant_root_call_id: str,
@@ -1575,6 +1594,7 @@ def _build_chat_variant_run(
         initial_seq=variant_initial_seq,
         user_turn_started_at=prepared_run.user_turn_started_at,
         persist_trace_phases=persist_trace_phases,
+        request_started_at=request_started_at,
         history_preloaded=True,
         preloaded_last_response=prepared_run.preloaded_last_response,
         last_response_prechecked=True,
@@ -1856,6 +1876,106 @@ async def _serialized_chat_run(
                 await lock_context.__aexit__(None, None, None)
 
 
+async def _resolve_chat_conversation(
+    *,
+    requested_conversation_id: str | None,
+    current_user: Any,
+    agent: Any,
+    agent_db_id: Any,
+    request: BaseAgentRequest,
+    conv_metadata: Any,
+    origin_type: Any,
+    origin_id: Any,
+    origin_metadata: Any,
+    access_grants: Any,
+    context_refs: Any,
+    allow_root_agent_switch: bool,
+    tool_preflight: Any,
+) -> tuple[Any, bool]:
+    """Resolve (or create) the turn's conversation, honouring the origin path.
+
+    Origin-keyed creation runs tool preflight before the row exists and may stage
+    an origin sync; every other request takes the ordinary resolve-or-create.
+    Extracted from ``_chat_with_agent_impl`` because that function sits at the
+    type checker's complexity ceiling — this branch is the largest self-contained
+    piece of it.
+
+    Returns the resolve result and whether an origin sync is pending.
+    """
+    if requested_conversation_id is None and origin_id is not None:
+        resolve_result = await _resolve_origin_conversation_before_sync(
+            current_user=current_user,
+            agent_id=agent_db_id,
+            title=request.title or "New Conversation",
+            metadata=conv_metadata,
+            origin_type=origin_type,
+            origin_id=origin_id,
+            origin_metadata=origin_metadata,
+            access_grants=access_grants,
+            context_refs=context_refs,
+            allow_root_agent_switch=allow_root_agent_switch,
+            before_origin_create=_tool_preflight_before_conversation_create(
+                state=tool_preflight,
+                tool_catalog=agent,
+                request=request,
+                current_user=current_user,
+                surface="chat",
+            ),
+        )
+        return resolve_result, _stage_existing_origin_sync(resolve_result, state=tool_preflight)
+
+    resolve_result = await _resolve_or_create_conversation(
+        requested_conversation_id=requested_conversation_id,
+        current_user=current_user,
+        agent_id=agent_db_id,
+        title=request.title or "New Conversation",
+        metadata=conv_metadata,
+        origin_type=origin_type,
+        origin_id=origin_id,
+        origin_metadata=origin_metadata,
+        access_grants=access_grants,
+        context_refs=context_refs,
+        managed_access_grant_sources=_managed_access_grant_sources_for_request(request),
+        allow_root_agent_switch=allow_root_agent_switch,
+    )
+    return resolve_result, False
+
+
+def _stamp_preflight_step(timings: dict[str, float], name: str, started_at: float) -> None:
+    """Record the duration of one preflight operation."""
+    timings[name] = round((time.perf_counter() - started_at) * 1000, 1)
+
+
+def _request_start_stamp(value: float | None) -> float:
+    """Return the trusted ingress stamp or start a local end-to-end timer."""
+    if value is None:
+        return time.perf_counter()
+    if type(value) is not float:
+        raise ValueError("request_started_at must be a float perf_counter stamp or None")
+    return value
+
+
+def _apply_chat_request_context(
+    *,
+    request: BaseAgentRequest,
+    user_settings: Any,
+    agent: Any,
+    request_agent_id: str,
+) -> Any:
+    """Install request-scoped agent settings before concurrent preparation."""
+    _apply_agent_defaults(request, user_settings, agent)
+    set_personalization(_extract_personalization(user_settings))
+    set_memory_policy(request.memory_policy.model_dump() if request.memory_policy else None)
+    set_agent_id(agent._db_agent_id)
+    set_agent_name(agent.name)
+
+    if request.skills is not None:
+        set_skills(request.skills)
+    if request.artifacts is not None:
+        set_artifacts(request.artifacts)
+    return _resolve_agent_db_id(agent, request_agent_id)
+
+
 def _record_agent_run_dispatch_latency(request_context: RuntimeContext, *, request_started_at: float) -> float:
     request_to_agent_run_ms = round((time.perf_counter() - request_started_at) * 1000.0, 1)
     preparation_timings = request_context.preparation_timings_ms
@@ -2044,10 +2164,9 @@ async def _execute_prepared_run(
     ``lifecycle.run_id`` from ``start_conversation_run``). The lifecycle's
     exactly-once lock/slot release is preserved across every exit:
 
-    * **Stream** — hand the generator to the detached SSE consumer, which owns
-      the lease (passed through ``lifecycle.lock_lease``) and releases it when
-      consumption finishes; ``hand_off()`` flips the lifecycle so the request's
-      own ``release_lock_if_unhanded``/``fail`` become no-ops.
+    * **Stream** — move the SSE lease into the response and hand the generator
+      to the detached consumer. Request-lock ownership remains independent;
+      ``hand_off()`` only governs that lock and run finalization.
     * **Non-stream success** — the shielded run task owns the lease release
       (eagerly, in its ``finally``) and ``hand_off()`` is flipped before the
       shield await so a client disconnect does not strand the lease.
@@ -2082,6 +2201,7 @@ async def _execute_prepared_run(
                 active_goal_target=goal_review_target,
             ),
             description=detached_description,
+            sse_lease=lifecycle.take_sse_lease(),
         )
         lifecycle.hand_off()
         return response
@@ -2138,63 +2258,6 @@ async def _execute_prepared_run(
         raise
 
 
-# --- Context preload ---
-
-
-@router.post("/context/preload", summary="Preload Current User Context", operation_id="preload_current_user_context")
-async def preload_context(
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials | None = Depends(security),
-):
-    """Preload cacheable dynamic blocks for the current user.
-
-    Frontend calls this when the chat page opens so CRM profile, tasks,
-    and knowledge-base context data are cached before the first message.
-    """
-    await _set_request_tool_context(current_user=current_user, credentials=credentials)
-    user_settings = await _load_user_settings(current_user.user_id)
-
-    personalization_data = _extract_personalization(user_settings)
-    if personalization_data is not None:
-        set_personalization(personalization_data)
-
-    # Required for available_<r>s blocks' junction-grant query — without
-    # it they short-circuit to "" and the warm cache is empty.
-    agent = await require_main_agent()
-    if agent._db_agent_id:
-        set_agent_id(agent._db_agent_id)
-    set_agent_name(agent.name)
-
-    all_db_prompt_blocks = await _with_required_timeout(
-        load_db_prompt_blocks(None, include_disabled=True),
-        _GATHER_TIMEOUT_CONTEXT_BLOCKS,
-        "preload_context_prompt_block_rows",
-    )
-    root_task = asyncio.create_task(
-        _build_prompt_block_sources_for_agent(
-            agent,
-            prompt_configs={},
-            preload_only=True,
-            label="preload_context_blocks:MainAgent",
-            db_prompt_blocks=all_db_prompt_blocks,
-        )
-    )
-    sub_agent_tasks = [
-        asyncio.create_task(
-            _build_prompt_block_sources_for_agent(
-                sub_agent,
-                prompt_configs={},
-                preload_only=True,
-                label=f"preload_context_blocks:{sub_agent.name}",
-                db_prompt_blocks=all_db_prompt_blocks,
-            )
-        )
-        for sub_agent_id, sub_agent in await _load_child_sub_agents(agent)
-    ]
-    await asyncio.gather(root_task, *sub_agent_tasks)
-    return {"status": "ok"}
-
-
 # =============================================================================
 # AGENT EXECUTION
 # =============================================================================
@@ -2203,6 +2266,7 @@ async def preload_context(
 @router.post("/{id}/chat")
 async def chat_with_agent(
     request: BaseAgentRequest,
+    http_request: StarletteRequest = None,  # type: ignore[assignment]
     id: str = Path(..., description="The agent ID"),
     current_user: AuthenticatedPrincipal = Security(
         get_current_principal,
@@ -2217,6 +2281,9 @@ async def chat_with_agent(
         current_user=current_user,
         credentials=credentials,
         allow_root_agent_switch=True,
+        request_started_at=(
+            http_request.scope.get(REQUEST_RECEIVED_AT_SCOPE_KEY) if http_request is not None else None
+        ),
     )
 
 
@@ -2360,6 +2427,28 @@ async def prewarm_agent_cache(
     return {"status": "scheduled", "model": target_model}
 
 
+async def _register_completion_callback(request: BaseAgentRequest, run_id: str | None) -> None:
+    """Record where this turn's terminal outcome should be delivered.
+
+    Registered against the run id, and only once the run row exists, so the
+    record cannot outlive a turn that never started. Registration precedes
+    execution because a run can finish — and try to deliver — before the caller
+    regains control.
+
+    Extracted from ``_chat_with_agent_impl`` rather than inlined: that function
+    already sits at the analyser's complexity ceiling, and three more branches
+    tipped it over. Keeping this out of it also keeps the callback feature
+    reviewable as one unit.
+    """
+    if not request.callback_url or not run_id:
+        return
+    await register_run_callback(
+        run_id,
+        url=request.callback_url,
+        secret=request.callback_secret,
+    )
+
+
 async def _chat_with_agent_impl(
     *,
     request: BaseAgentRequest,
@@ -2369,6 +2458,7 @@ async def _chat_with_agent_impl(
     machine_scope_overrides: tuple[str, ...] | None = None,
     eval_fixture_set: str | None = None,
     allow_root_agent_switch: bool = False,
+    request_started_at: float | None = None,
 ) -> Any:
     """Execute an agent with the given message (tenant-scoped, user or machine auth).
 
@@ -2376,7 +2466,15 @@ async def _chat_with_agent_impl(
     with tenant/user context only and use internal proxy auth where
     supported.
     """
+    request_started_at = _request_start_stamp(request_started_at)
     preflight_started_at = time.perf_counter()
+    # Preflight is the serial chain between request receipt and the concurrent
+    # preparation gather: lock, auth, conversation resolution, dedup replay,
+    # turn serialization. It is entirely on the TTFT path, so each serial
+    # operation gets its own duration for identifying the expensive round trip.
+    preflight_timings_ms: dict[str, float] = {}
+    stamp_preflight = functools.partial(_stamp_preflight_step, preflight_timings_ms)
+
     _persisted_conversation_id: str | None = None
     lifecycle = _ExecutionLifecycle(tenant_name=current_user.tenant_name)
     chat_setup_tasks: list[asyncio.Task[Any]] = []
@@ -2395,6 +2493,7 @@ async def _chat_with_agent_impl(
         # create a second conversation + double-bill.
         requested_conversation_id, message_id = extract_client_continuation_ids(request)
         request_lock_ttl_sec = DEFAULT_SSE_CONNECTION_TIMEOUT if request.stream else NON_STREAM_REQUEST_LOCK_TTL_SEC
+        step_at = time.perf_counter()
         lifecycle = await _acquire_request_lock_and_slot(
             current_user=current_user,
             stream=request.stream,
@@ -2413,23 +2512,21 @@ async def _chat_with_agent_impl(
             ),
             duplicate_error_code=ERROR_CODE_DUPLICATE_IN_FLIGHT,
         )
-
+        stamp_preflight("request_lock", step_at)
+        step_at = time.perf_counter()
         with fixture_eval_tool_catalog_scope(eval_fixture_set):
             user_settings, agent = await _init_authenticated_request(
                 current_user=current_user,
                 credentials=credentials,
                 agent_id=id,
             )
+        stamp_preflight("auth_and_agent", step_at)
         user_settings = merge_runtime_effective_settings(user_settings, current_user)
         apply_runtime_effective_resources_to_request(request, current_user)
 
-        # User identity context must be set before the parallel gather below
-        # — the about_user block reads it during prompt assembly. It is always
-        # provided; each agent's block assignment decides whether it renders.
-        _apply_agent_defaults(request, user_settings, agent)
-        set_personalization(_extract_personalization(user_settings))
-        set_memory_policy(request.memory_policy.model_dump() if request.memory_policy else None)
-
+        # User personalization must be set before the parallel gather below so
+        # request-scoped extensions can read it. The built-in profile context is
+        # carried by RuntimeContext and rendered only for direct invocations.
         # Required for the available_<r>s prompt blocks to resolve their
         # junction-grant query during the pre-LLM gather; without it the
         # LLM never sees the agent's skill/artifact/KB catalog. Pair with
@@ -2437,14 +2534,12 @@ async def _chat_with_agent_impl(
         # a prompt block that runs an LLM completion) attributes to this
         # agent — Agent.run will overwrite both at turn entry, but the
         # gather happens first.
-        set_agent_id(agent._db_agent_id)
-        set_agent_name(agent.name)
-        agent_db_id = _resolve_agent_db_id(agent, id)
-
-        if request.skills is not None:
-            set_skills(request.skills)
-        if request.artifacts is not None:
-            set_artifacts(request.artifacts)
+        agent_db_id = _apply_chat_request_context(
+            request=request,
+            user_settings=user_settings,
+            agent=agent,
+            request_agent_id=id,
+        )
 
         allowed_kb_ids_task = asyncio.create_task(
             resolve_requested_agent_knowledge_base_scope(
@@ -2463,7 +2558,9 @@ async def _chat_with_agent_impl(
             # contract that denied KBs reject before conversation access or
             # creation. Omitted/empty selections cannot deny and continue to
             # overlap with conversation resolution below.
+            step_at = time.perf_counter()
             allowed_kb_ids = await allowed_kb_ids_task
+            stamp_preflight("kb_scope_wait", step_at)
             set_knowledge_bases(allowed_kb_ids)
 
         # Prime per-tenant artifact-type cache so streaming middleware
@@ -2487,6 +2584,7 @@ async def _chat_with_agent_impl(
         # A fresh thread cannot have a goal, so reject invalid tool controls before creating it.
         # Continuations wait for the serialized goal snapshot below.
         if requested_conversation_id is None and origin_id is None and _request_needs_tool_validation(request):
+            step_at = time.perf_counter()
             await _prepare_tool_preflight(
                 None,
                 state=tool_preflight,
@@ -2495,47 +2593,25 @@ async def _chat_with_agent_impl(
                 current_user=current_user,
                 surface="chat",
             )
+            stamp_preflight("tool_preflight", step_at)
 
-        origin_sync_pending = False
-        if requested_conversation_id is None and origin_id is not None:
-            resolve_result = await _resolve_origin_conversation_before_sync(
-                current_user=current_user,
-                agent_id=agent_db_id,
-                title=request.title or "New Conversation",
-                metadata=conv_metadata,
-                origin_type=origin_type,
-                origin_id=origin_id,
-                origin_metadata=origin_metadata,
-                access_grants=access_grants,
-                context_refs=context_refs,
-                allow_root_agent_switch=allow_root_agent_switch,
-                before_origin_create=_tool_preflight_before_conversation_create(
-                    state=tool_preflight,
-                    tool_catalog=agent,
-                    request=request,
-                    current_user=current_user,
-                    surface="chat",
-                ),
-            )
-            origin_sync_pending = _stage_existing_origin_sync(
-                resolve_result,
-                state=tool_preflight,
-            )
-        else:
-            resolve_result = await _resolve_or_create_conversation(
-                requested_conversation_id=requested_conversation_id,
-                current_user=current_user,
-                agent_id=agent_db_id,
-                title=request.title or "New Conversation",
-                metadata=conv_metadata,
-                origin_type=origin_type,
-                origin_id=origin_id,
-                origin_metadata=origin_metadata,
-                access_grants=access_grants,
-                context_refs=context_refs,
-                managed_access_grant_sources=_managed_access_grant_sources_for_request(request),
-                allow_root_agent_switch=allow_root_agent_switch,
-            )
+        step_at = time.perf_counter()
+        resolve_result, origin_sync_pending = await _resolve_chat_conversation(
+            requested_conversation_id=requested_conversation_id,
+            current_user=current_user,
+            agent=agent,
+            agent_db_id=agent_db_id,
+            request=request,
+            conv_metadata=conv_metadata,
+            origin_type=origin_type,
+            origin_id=origin_id,
+            origin_metadata=origin_metadata,
+            access_grants=access_grants,
+            context_refs=context_refs,
+            allow_root_agent_switch=allow_root_agent_switch,
+            tool_preflight=tool_preflight,
+        )
+        stamp_preflight("resolve_conversation", step_at)
         is_new_conversation = resolve_result.was_created
         conversation = resolve_result.conversation
         conversation_id = conversation.id
@@ -2559,13 +2635,15 @@ async def _chat_with_agent_impl(
         # whose shape differs from the background _recover_duplicate_detached_stream
         # relay path — deferring it would change the duplicate-response contract.
         if not is_new_conversation and not request.regenerate_after_user_part_id and not root_agent_switch_requested:
+            step_at = time.perf_counter()
             existing_response = await _existing_chat_response_payload(conversation_id, message_id)
+            stamp_preflight("dedup_replay_check", step_at)
             if existing_response is not None:
                 await _cancel_and_drain_tasks(chat_setup_tasks)
-                response = await _existing_chat_turn_response(
+                response = await _existing_chat_turn_lifecycle_response(
+                    lifecycle=lifecycle,
                     existing_response=existing_response,
                     stream=request.stream,
-                    lock_lease=lifecycle.lock_lease,
                 )
                 lifecycle.hand_off()
                 return response
@@ -2578,15 +2656,18 @@ async def _chat_with_agent_impl(
             is_new_conversation=is_new_conversation,
             origin_id=origin_id,
         ):
+            step_at = time.perf_counter()
             await _guard_conversation_turn_serialization(
                 lifecycle=lifecycle,
                 current_user=current_user,
                 conversation_id=conversation_id,
                 lock_ttl_sec=request_lock_ttl_sec,
             )
+            stamp_preflight("turn_serialization_guard", step_at)
 
         # Only tool-control requests need goal visibility before stream acceptance.
         # Ordinary turns keep the goal read on the detached preparation path.
+        step_at = time.perf_counter()
         await _complete_tool_preflight_and_origin_sync(
             conversation,
             state=tool_preflight,
@@ -2599,6 +2680,7 @@ async def _chat_with_agent_impl(
             context_refs=context_refs,
             managed_access_grant_sources=_managed_access_grant_sources_for_request(request),
         )
+        stamp_preflight("tool_preflight_sync", step_at)
 
         if not request.knowledge_bases and not request.stream:
             allowed_kb_ids = await allowed_kb_ids_task
@@ -2700,6 +2782,7 @@ async def _chat_with_agent_impl(
                         root_call_id=runtime_call_id,
                         preparation_progress_callback=_publish_preparation_progress,
                         preflight_started_at=preflight_started_at,
+                        preflight_timings_ms=preflight_timings_ms,
                         eval_fixture_set=eval_fixture_set,
                     )
                     user_message_persisted = True
@@ -2783,7 +2866,7 @@ async def _chat_with_agent_impl(
                     )
                     dispatch_ms = _record_agent_run_dispatch_latency(
                         prepared_run.request_context,
-                        request_started_at=preflight_started_at,
+                        request_started_at=request_started_at,
                     )
                     logger.info(
                         f"[Latency] chat request_to_agent_run_ms={dispatch_ms:.1f} "
@@ -2798,6 +2881,7 @@ async def _chat_with_agent_impl(
                         conversation_id=conversation_id,
                         message_id=message_id,
                         persist_trace_phases=persist_trace_phases,
+                        request_started_at=request_started_at,
                         guardrail_execution_plan=guardrail_execution_plan,
                         conversation_run_id=conversation_run_id,
                     )
@@ -2888,6 +2972,7 @@ async def _chat_with_agent_impl(
                 run_detached=_run_stream_after_accepted,
                 description=f"detached chat execution {conversation_id}",
                 include_trace_phases=request.debug,
+                sse_lease=lifecycle.take_sse_lease(),
             )
             lifecycle.hand_off()
             return response
@@ -2916,6 +3001,7 @@ async def _chat_with_agent_impl(
                 origin_metadata=origin_metadata,
                 root_call_id=lifecycle.runtime_call_id,
                 preflight_started_at=preflight_started_at,
+                preflight_timings_ms=preflight_timings_ms,
                 eval_fixture_set=eval_fixture_set,
             )
             _persisted_conversation_id = conversation_id
@@ -2941,10 +3027,10 @@ async def _chat_with_agent_impl(
                 raise
             await lifecycle.release_conversation_turn_lock()
             await _cancel_and_drain_tasks(chat_setup_tasks)
-            response = await _existing_chat_turn_response(
+            response = await _existing_chat_turn_lifecycle_response(
+                lifecycle=lifecycle,
                 existing_response=existing_response,
                 stream=request.stream,
-                lock_lease=lifecycle.lock_lease,
             )
             lifecycle.hand_off()
             return response
@@ -2967,6 +3053,7 @@ async def _chat_with_agent_impl(
             origin_type=origin_type,
             client_call_id=request.call_id,
         )
+        await _register_completion_callback(request, lifecycle.run_id)
         # Run row exists (or run tracking is down and this turn proceeds
         # anyway); either way the check-then-create window is closed, so free
         # the conversation-turn lock for the next legitimate turn.
@@ -2986,7 +3073,7 @@ async def _chat_with_agent_impl(
         )
         dispatch_ms = _record_agent_run_dispatch_latency(
             prepared_run.request_context,
-            request_started_at=preflight_started_at,
+            request_started_at=request_started_at,
         )
         logger.info(
             f"[Latency] chat request_to_agent_run_ms={dispatch_ms:.1f} "
@@ -2998,6 +3085,7 @@ async def _chat_with_agent_impl(
             verbose=request.verbose,
             call_id=lifecycle.runtime_call_id,
             conversation_id=conversation_id,
+            request_started_at=request_started_at,
             # Pass the persisted user message part ID so downstream tools can
             # attribute artifact writes/updates to the originating request.
             message_id=message_id,
@@ -3092,7 +3180,7 @@ async def _chat_with_agent_impl(
         )
         raise
     except (PromptConfigReadTimeout, RequestLockUnavailable):
-        lifecycle.release_sse_slot()
+        lifecycle.release_sse_lease()
         await _cancel_and_drain_tasks(chat_setup_tasks)
         await lifecycle.release_lock_if_unhanded()
         raise

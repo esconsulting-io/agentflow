@@ -191,10 +191,8 @@ async def _insert_usage_event(
 def authed_client():
     """AsyncClient with a stubbed Auth0 dependency tied to ``TENANT``.
 
-    Uses the ``dev|local-dev-user`` ID so ``require_tenant_admin_principal``
-    short-circuits to admin without hitting the Syncly Core API. CI doesn't
-    run the Core API, so a real lookup would fail closed (403) and break
-    every admin-gated assertion below.
+    Uses the ``dev|local-dev-user`` ID to exercise the development-only admin
+    bypass for every admin-gated assertion below.
     """
     app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
         user_id=canonical_test_user_id("dev|local-dev-user"),

@@ -18,7 +18,6 @@ They verify:
 """
 
 from datetime import timedelta
-import os
 import uuid
 
 import pytest
@@ -31,12 +30,11 @@ from framework.utils.datetime_utils import utc_now_naive
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.slow,
 ]
 
 
 @pytest.fixture(autouse=True)
-async def _fresh_db_instance():
+async def _fresh_db_instance(requires_database):
     await close_database()
     yield
 
@@ -95,10 +93,6 @@ def _make_metric(
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(
-    not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-    reason="DATABASE_URL or TENANT not set",
-)
 async def test_single_regenerate_replaces_user_and_assistant_pair():
     """Regenerate at U1 in [U1, A1] marks both as replaced and excludes them from the active view."""
     db = await get_database()
@@ -174,10 +168,6 @@ async def test_single_regenerate_replaces_user_and_assistant_pair():
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(
-    not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-    reason="DATABASE_URL or TENANT not set",
-)
 async def test_mid_conversation_regenerate_cascades_forward():
     """Regenerate at U2 in [U1, A1, U2, A2, U3, A3] replaces U2..A3 and leaves U1, A1 active."""
     db = await get_database()
@@ -243,10 +233,6 @@ async def test_mid_conversation_regenerate_cascades_forward():
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(
-    not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-    reason="DATABASE_URL or TENANT not set",
-)
 async def test_mark_replaced_skips_already_replaced_rows():
     """A second mark_parts_replaced_from_seq leaves earlier replaced_at timestamps intact."""
     db = await get_database()
@@ -297,10 +283,6 @@ async def test_mark_replaced_skips_already_replaced_rows():
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(
-    not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-    reason="DATABASE_URL or TENANT not set",
-)
 async def test_execution_metrics_survive_regenerate():
     """Cost data persists for both old and new turns after a regenerate."""
     db = await get_database()
@@ -376,10 +358,6 @@ async def test_execution_metrics_survive_regenerate():
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(
-    not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-    reason="DATABASE_URL or TENANT not set",
-)
 async def test_sub_agent_history_excludes_replaced_invocations():
     """A regenerate that supersedes a sub-agent invocation hides its history from the next run."""
     db = await get_database()
@@ -475,10 +453,6 @@ async def test_sub_agent_history_excludes_replaced_invocations():
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(
-    not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-    reason="DATABASE_URL or TENANT not set",
-)
 async def test_pending_injections_excludes_replaced_parts():
     """Active-view injection lookup ignores replaced rows."""
     db = await get_database()
@@ -543,10 +517,6 @@ async def test_pending_injections_excludes_replaced_parts():
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(
-    not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-    reason="DATABASE_URL or TENANT not set",
-)
 async def test_seq_reservation_monotonic_after_regenerate():
     """reserve_conversation_part_seq_block returns seqs greater than the max replaced seq."""
     db = await get_database()
@@ -593,10 +563,6 @@ async def test_seq_reservation_monotonic_after_regenerate():
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(
-    not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-    reason="DATABASE_URL or TENANT not set",
-)
 async def test_invalidate_memory_checkpoint_clears_active_summary():
     """Invalidating the checkpoint produces a None checkpoint on subsequent reads."""
     conv = await ConversationService.create_conversation(
@@ -626,10 +592,6 @@ async def test_invalidate_memory_checkpoint_clears_active_summary():
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(
-    not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-    reason="DATABASE_URL or TENANT not set",
-)
 async def test_active_view_message_count_excludes_replaced():
     """``list_conversation_message_parts`` reflects only the active view."""
     db = await get_database()
@@ -673,10 +635,6 @@ async def test_active_view_message_count_excludes_replaced():
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(
-    not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-    reason="DATABASE_URL or TENANT not set",
-)
 async def test_get_conversation_parts_include_replaced_returns_all_rows():
     """``include_replaced=True`` bypasses the active-view filter so the
     cancellation flow can flip cancel tokens on still-running rows whose
@@ -720,10 +678,6 @@ async def test_get_conversation_parts_include_replaced_returns_all_rows():
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(
-    not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-    reason="DATABASE_URL or TENANT not set",
-)
 async def test_mark_parts_replaced_clears_last_response_metadata():
     """The cascade strips the cached LLM ``last_response_id`` so a failed
     regenerate cannot leave a stale response_id pointing at a now-replaced
@@ -774,10 +728,6 @@ async def test_mark_parts_replaced_clears_last_response_metadata():
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(
-    not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-    reason="DATABASE_URL or TENANT not set",
-)
 async def test_concurrent_split_target_regenerates_serialize_at_conversation_row():
     """Two concurrent regenerates targeting different user messages on the
     same conversation hold different per-(conv_id, message_id) request
@@ -826,7 +776,7 @@ async def test_concurrent_split_target_regenerates_serialize_at_conversation_row
         # u1 cascade always covers the full set; u2 cascade covers the
         # tail subset. Because the conversations-row lock serializes them,
         # the second runner never double-counts.
-        assert sum(results) in (4, 4)  # exactly 4 total rows marked across both calls
+        assert sum(results) == 4  # exactly 4 total rows marked across both calls
         assert sorted(results) in ([0, 4], [2, 2])  # winner=u1 -> [0,4]; winner=u2 -> [2,2]
 
         all_rows = await db.get_conversation_parts(conversation_id, limit=None, include_replaced=True)

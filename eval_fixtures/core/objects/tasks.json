@@ -60,6 +60,7 @@
       "record_type": "Account",
       "record_uuid": "acc-adams-001",
       "match_arguments": {
+        "record_type": "Account",
         "record_uuid": "acc-adams-001"
       },
       "match_query_contains_any": [

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import uuid
 
 import pytest
 from sqlalchemy import text
@@ -17,8 +18,10 @@ from framework.guardrails.constants import (
 )
 from framework.guardrails.execution import resolve_guardrail_execution_plan
 from framework.services import tenant_config_service
+from framework.services.subagent_service import SubAgentService
 from framework.services.tenant_config_service import (
     get_guardrail_settings,
+    set_agent_guardrail_setting,
     set_guardrail_available_in_catalog,
     set_guardrail_setting,
 )
@@ -33,7 +36,7 @@ pytestmark = [
 
 
 @pytest.mark.asyncio
-async def test_settings_write_reaches_runtime_and_defaults_can_be_restored(
+async def test_catalog_customization_and_hiding_do_not_change_agent_instances(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def _noop_probe(**_kwargs: object) -> None:
@@ -70,6 +73,34 @@ async def test_settings_write_reaches_runtime_and_defaults_can_be_restored(
             ).one()
         assert await db.assign_guardrail(agent_id, str(guardrail_id)) is True
 
+        initial_plan = await resolve_guardrail_execution_plan(agent_id, is_first_message=True)
+        initial_runtime = next(item for item in initial_plan.prompt_background if item.slug == PII_GUARDRAIL_ID)
+        assert initial_runtime.policy == default["policy"]
+        assert initial_runtime.replacement_message == default["replacement_message"]
+        assert initial_runtime.cadence == default["cadence"]
+
+        agent_custom = await set_agent_guardrail_setting(
+            agent_id,
+            PII_GUARDRAIL_ID,
+            policy="Agent-only policy.",
+            replacement_message="Agent-only replacement.",
+            model=default["model"],
+            config=default["config"],
+            cadence="first_message",
+            updated_by="guardrail-agent-test",
+        )
+        assert agent_custom["policy"] == "Agent-only policy."
+        assert agent_custom["replacement_message"] == "Agent-only replacement."
+        assert agent_custom["cadence"] == "first_message"
+
+        agent_custom_plan = await resolve_guardrail_execution_plan(agent_id, is_first_message=True)
+        agent_custom_runtime = next(
+            item for item in agent_custom_plan.prompt_background if item.slug == PII_GUARDRAIL_ID
+        )
+        assert agent_custom_runtime.policy == "Agent-only policy."
+        assert agent_custom_runtime.replacement_message == "Agent-only replacement."
+        assert agent_custom_runtime.cadence == "first_message"
+
         custom = await set_guardrail_setting(
             PII_GUARDRAIL_ID,
             policy="Test-only custom policy.",
@@ -83,11 +114,11 @@ async def test_settings_write_reaches_runtime_and_defaults_can_be_restored(
         assert custom["cadence"] == "first_message"
         assert custom["available_in_catalog"] is True
 
-        first_plan = await resolve_guardrail_execution_plan(agent_id, is_first_message=True)
-        custom_runtime = next(item for item in first_plan.prompt_background if item.slug == PII_GUARDRAIL_ID)
-        assert custom_runtime.policy == "Test-only custom policy."
-        assert custom_runtime.replacement_message == "Test-only replacement."
-        assert custom_runtime.cadence == "first_message"
+        unchanged_plan = await resolve_guardrail_execution_plan(agent_id, is_first_message=True)
+        unchanged_runtime = next(item for item in unchanged_plan.prompt_background if item.slug == PII_GUARDRAIL_ID)
+        assert unchanged_runtime.policy == "Agent-only policy."
+        assert unchanged_runtime.replacement_message == "Agent-only replacement."
+        assert unchanged_runtime.cadence == "first_message"
 
         hidden = await set_guardrail_available_in_catalog(
             PII_GUARDRAIL_ID,
@@ -109,11 +140,11 @@ async def test_settings_write_reaches_runtime_and_defaults_can_be_restored(
         )
         assert restored["is_custom"] is False
 
-        default_plan = await resolve_guardrail_execution_plan(agent_id, is_first_message=False)
+        default_plan = await resolve_guardrail_execution_plan(agent_id, is_first_message=True)
         default_runtime = next(item for item in default_plan.prompt_background if item.slug == PII_GUARDRAIL_ID)
-        assert default_runtime.policy == default["default_policy"]
-        assert default_runtime.replacement_message == default["default_replacement_message"]
-        assert default_runtime.cadence == default["cadence"]
+        assert default_runtime.policy == "Agent-only policy."
+        assert default_runtime.replacement_message == "Agent-only replacement."
+        assert default_runtime.cadence == "first_message"
 
         async with db.async_session_factory() as session:
             persisted = (
@@ -131,3 +162,142 @@ async def test_settings_write_reaches_runtime_and_defaults_can_be_restored(
         assert persisted.is_custom is False
         assert persisted.available_in_catalog is False
         assert persisted.updated_by_user_id == "guardrail-disposable-test"
+
+        async with db.async_session_factory() as session:
+            instance = (
+                await session.execute(
+                    text(
+                        """
+                        SELECT policy, replacement_message, cadence, updated_by_user_id
+                        FROM agent_guardrails
+                        WHERE agent_id = :agent_id AND guardrail_slug = :slug AND is_active = true
+                        """
+                    ),
+                    {"agent_id": agent_id, "slug": PII_GUARDRAIL_ID},
+                )
+            ).one()
+        assert instance.policy == "Agent-only policy."
+        assert instance.replacement_message == "Agent-only replacement."
+        assert instance.cadence == "first_message"
+        assert instance.updated_by_user_id == "guardrail-agent-test"
+
+
+@pytest.mark.asyncio
+async def test_agent_instances_are_isolated_and_reactivation_preserves_edits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _noop_probe(**_kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr(tenant_config_service, "probe_guardrail_model", _noop_probe)
+
+    async with disposable_guardrail_tenant("instance-isolation") as (_tenant, db):
+        settings = {item["id"]: item for item in await get_guardrail_settings()}
+        default = settings[PII_GUARDRAIL_ID]
+        guardrail = await db.get_db_guardrail(slug=PII_GUARDRAIL_ID)
+        assert guardrail is not None
+        agent_a = (await db.list_agents(limit=1))[0].id
+        agent_b = await SubAgentService.create_sub_agent(
+            parent_agent_id=agent_a,
+            user_id="guardrail-disposable-test",
+            name=f"Guardrail Isolation {uuid.uuid4().hex}",
+            description="disposable isolation test agent",
+            tool_ids=[],
+            kb_ids=[],
+            skill_ids=[],
+            artifact_ids=[],
+            guardrail_ids=[],
+        )
+        assert await db.assign_guardrail(agent_a, guardrail["id"]) is True
+        assert await db.assign_guardrail(agent_b.id, guardrail["id"]) is True
+
+        await set_agent_guardrail_setting(
+            agent_a,
+            PII_GUARDRAIL_ID,
+            policy="Agent A policy",
+            replacement_message="Agent A replacement",
+            model=default["model"],
+            config=default["config"],
+            cadence="first_message",
+            updated_by="agent-a-test",
+        )
+        await set_guardrail_setting(
+            PII_GUARDRAIL_ID,
+            policy="New catalog policy",
+            replacement_message="New catalog replacement",
+            model=default["model"],
+            config=default["config"],
+            cadence="every_turn",
+            updated_by="catalog-test",
+        )
+
+        agent_c = await SubAgentService.create_sub_agent(
+            parent_agent_id=agent_a,
+            user_id="guardrail-disposable-test",
+            name=f"Guardrail Catalog {uuid.uuid4().hex}",
+            description="disposable catalog snapshot test agent",
+            tool_ids=[],
+            kb_ids=[],
+            skill_ids=[],
+            artifact_ids=[],
+            guardrail_ids=[PII_GUARDRAIL_ID],
+        )
+
+        async def runtime(agent_id: str):
+            plan = await resolve_guardrail_execution_plan(agent_id, is_first_message=True)
+            return next(item for item in plan.prompt_background if item.slug == PII_GUARDRAIL_ID)
+
+        runtime_a = await runtime(agent_a)
+        runtime_b = await runtime(agent_b.id)
+        assert (runtime_a.policy, runtime_a.replacement_message, runtime_a.cadence) == (
+            "Agent A policy",
+            "Agent A replacement",
+            "first_message",
+        )
+        assert (runtime_b.policy, runtime_b.replacement_message, runtime_b.cadence) == (
+            default["policy"],
+            default["replacement_message"],
+            default["cadence"],
+        )
+
+        await set_agent_guardrail_setting(
+            agent_b.id,
+            PII_GUARDRAIL_ID,
+            policy="Agent B policy",
+            replacement_message="Agent B replacement",
+            model=default["model"],
+            config=default["config"],
+            cadence="first_message",
+            updated_by="agent-b-test",
+        )
+        await SubAgentService.update_sub_agent(agent_b.id, {"guardrail_ids": []})
+        assert PII_GUARDRAIL_ID not in {
+            row["guardrail_slug"] for row in await db.list_agent_guardrail_instances(agent_b.id)
+        }
+
+        await SubAgentService.update_sub_agent(
+            agent_b.id,
+            {"guardrail_ids": [PII_GUARDRAIL_ID]},
+        )
+        runtime_b_reactivated = await runtime(agent_b.id)
+        assert (
+            runtime_b_reactivated.policy,
+            runtime_b_reactivated.replacement_message,
+            runtime_b_reactivated.cadence,
+        ) == ("Agent B policy", "Agent B replacement", "first_message")
+
+        runtime_c = await runtime(agent_c.id)
+        assert (runtime_c.policy, runtime_c.replacement_message, runtime_c.cadence) == (
+            "New catalog policy",
+            "New catalog replacement",
+            "every_turn",
+        )
+
+        assert await db.unassign_guardrail(agent_a, PII_GUARDRAIL_ID) is True
+        assert await db.assign_guardrail(agent_a, guardrail["id"]) is True
+        reactivated = await runtime(agent_a)
+        assert (reactivated.policy, reactivated.replacement_message, reactivated.cadence) == (
+            "Agent A policy",
+            "Agent A replacement",
+            "first_message",
+        )

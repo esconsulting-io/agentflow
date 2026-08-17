@@ -5,9 +5,15 @@ from __future__ import annotations
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Literal
+from typing import Any
 
 from framework.exceptions import ToolError
+from framework.extensions.workflow_events import (
+    GoalWorkflowPrimitiveType,
+    WorkflowEventWaitHandle,
+    WorkflowEventWaitRequest,
+    require_workflow_event_provider,
+)
 from framework.goals.models import (
     GoalCheckpoint,
     GoalContinuationCreate,
@@ -18,25 +24,10 @@ from framework.goals.models import (
 from framework.services.goal_service import GoalService, GoalServiceError
 from framework.services.goal_timer_jobs import enqueue_goal_timer, timed_branch_configs
 from framework.services.goal_wake import WakeReason
-from framework.services.goal_workflow_cancellation import cancel_goal_workflow_instance
-from framework.utils.graphql_helper import execute_graphql
+from framework.services.goal_workflow_cancellation import cancel_goal_external_wait
 from framework.utils.validation import validate_exact_string
 
-GoalWorkflowPrimitiveType = Literal["delay", "wait_until", "wait_for_any"]
-
 _TOOL_NAME = "goal_runtime_primitive"
-_ACCEPTED_DUPLICATE_REASON = "duplicate_entry"
-
-REQUEST_GOAL_WORKFLOW_PRIMITIVE_MUTATION = """
-mutation RequestAgentflowGoalWorkflowPrimitive($input: RequestAgentflowGoalWorkflowPrimitiveInput!) {
-  requestAgentflowGoalWorkflowPrimitive(input: $input) {
-    entered
-    reason
-    instanceUuid
-    journeyUuid
-  }
-}
-"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,15 +62,15 @@ async def request_goal_workflow_primitive(
         if event_transport is not None:
             event_primitive, event_config = event_transport
             if continuation.workflow_run_id is None:
-                workflow_entry = await request_goal_workflow_primitive_via_api(
+                workflow_entry = await start_goal_external_wait(
                     continuation,
                     primitive=event_primitive,
                     config=event_config,
                     user_id=user_id_value,
                 )
-                workflow_run_id = _required_entry_workflow_run_id(workflow_entry)
+                workflow_run_id = workflow_entry.workflow_run_id
                 captured_workflow_run_id = workflow_run_id
-                workflow_id = _required_entry_workflow_id(workflow_entry)
+                workflow_id = workflow_entry.workflow_id
                 updated_continuation = await GoalService.record_continuation_workflow_link(
                     continuation.id,
                     workflow_id=workflow_id,
@@ -144,52 +135,44 @@ async def request_goal_workflow_primitive(
     )
 
 
-async def request_goal_workflow_primitive_via_api(
+async def start_goal_external_wait(
     continuation: GoalContinuationData,
     *,
     primitive: GoalWorkflowPrimitiveType,
     config: dict[str, Any],
     user_id: str,
-) -> dict[str, Any]:
-    """Ask the Workflow API to compile/start a primitive for the goal continuation."""
-    input_payload: dict[str, Any] = {
-        "primitive": _primitive(primitive),
-        "continuationId": validate_exact_string(
+) -> WorkflowEventWaitHandle:
+    """Ask the configured provider to compile and arm an external event wait."""
+    request = WorkflowEventWaitRequest(
+        primitive=_primitive(primitive),
+        continuation_id=validate_exact_string(
             continuation.id,
             field_name="continuation.id",
             tool_name=_TOOL_NAME,
             max_length=255,
         ),
-        "idempotencyKey": validate_exact_string(
+        idempotency_key=validate_exact_string(
             continuation.idempotency_key or continuation.id,
             field_name="continuation.idempotency_key",
             tool_name=_TOOL_NAME,
             max_length=255,
         ),
-        "userId": validate_exact_string(
+        user_id=validate_exact_string(
             user_id,
             field_name="user_id",
             tool_name=_TOOL_NAME,
             max_length=255,
         ),
-        "summary": validate_exact_string(
+        summary=validate_exact_string(
             continuation.summary,
             field_name="continuation.summary",
             tool_name=_TOOL_NAME,
             max_length=4000,
         ),
-        "config": _json_object(config, "config"),
-        "metadata": _continuation_metadata(continuation, primitive=primitive),
-    }
-
-    result = await execute_graphql(
-        "RequestAgentflowGoalWorkflowPrimitive",
-        REQUEST_GOAL_WORKFLOW_PRIMITIVE_MUTATION,
-        {"input": input_payload},
-        tool_name=_TOOL_NAME,
-        prefer_internal_auth=True,
+        config=_json_object(config, "config"),
+        metadata=_continuation_metadata(continuation, primitive=primitive),
     )
-    return _required_entry_result(result)
+    return await require_workflow_event_provider().start_external_wait(request)
 
 
 def _event_transport(
@@ -272,41 +255,6 @@ def _continuation_metadata(
     return metadata
 
 
-def _required_entry_result(response: dict[str, Any]) -> dict[str, Any]:
-    payload = response.get("requestAgentflowGoalWorkflowPrimitive") if isinstance(response, dict) else None
-    if not isinstance(payload, dict):
-        raise ToolError("Goal workflow primitive response missing result", tool_name=_TOOL_NAME)
-
-    if payload.get("entered") is True or payload.get("reason") == _ACCEPTED_DUPLICATE_REASON:
-        return payload
-
-    reason = payload.get("reason")
-    raise ToolError(
-        f"Goal workflow primitive entry failed: {reason or 'unknown reason'}",
-        tool_name=_TOOL_NAME,
-        is_retryable=True,
-        error_type="GOAL_WORKFLOW_PRIMITIVE_ENTRY_FAILED",
-    )
-
-
-def _required_entry_workflow_run_id(payload: dict[str, Any]) -> str:
-    return validate_exact_string(
-        payload.get("instanceUuid"),
-        field_name="requestAgentflowGoalWorkflowPrimitive.instanceUuid",
-        tool_name=_TOOL_NAME,
-        max_length=255,
-    )
-
-
-def _required_entry_workflow_id(payload: dict[str, Any]) -> str:
-    return validate_exact_string(
-        payload.get("journeyUuid"),
-        field_name="requestAgentflowGoalWorkflowPrimitive.journeyUuid",
-        tool_name=_TOOL_NAME,
-        max_length=255,
-    )
-
-
 async def _close_failed_primitive_request(
     continuation: GoalContinuationData,
     *,
@@ -314,7 +262,7 @@ async def _close_failed_primitive_request(
 ) -> None:
     if continuation.workflow_run_id is None and captured_workflow_run_id is not None:
         with suppress(Exception):
-            await cancel_goal_workflow_instance(
+            await cancel_goal_external_wait(
                 workflow_run_id=captured_workflow_run_id,
                 reason="AgentFlow goal workflow primitive setup failed before a wait checkpoint was recorded.",
             )

@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 import functools
 import logging
+import threading
 from typing import Any, Generic, TypeVar
 
 T = TypeVar("T")
@@ -60,6 +61,7 @@ class BaseClientSingleton(Generic[T]):
 
 # Registry to store client singletons.
 _client_registry: dict[str, BaseClientSingleton] = {}
+_client_registry_lock = threading.RLock()
 
 
 def _normalize_client_names(client_names: str | Iterable[str]) -> tuple[str, ...]:
@@ -122,8 +124,9 @@ def client(name: str | None = None):
         instance = cls()
         client_name = name or instance.name
 
-        # Register in local registry
-        _client_registry[client_name] = instance
+        # Import-time built-ins preserve the historical last-import-wins
+        # behavior. Explicit extension overrides are applied after discovery.
+        register_client(client_name, instance, replace=True)
 
         @functools.wraps(cls)
         def wrapper(*_args, **_kwargs):
@@ -132,6 +135,25 @@ def client(name: str | None = None):
         return wrapper
 
     return decorator
+
+
+def register_client(
+    name: str,
+    singleton: BaseClientSingleton,
+    *,
+    replace: bool = False,
+) -> None:
+    """Register one typed client singleton under an exact dependency name."""
+    normalized = _normalize_client_names((name,))[0]
+    if not isinstance(singleton, BaseClientSingleton):
+        raise TypeError("singleton must be a BaseClientSingleton")
+    with _client_registry_lock:
+        existing = _client_registry.get(normalized)
+        if existing is singleton:
+            return
+        if existing is not None and not replace:
+            raise ValueError(f"Client {normalized!r} is already registered")
+        _client_registry[normalized] = singleton
 
 
 def depends_on_client(client_name: str):
@@ -152,10 +174,13 @@ def depends_on_client(client_name: str):
 
 async def get_client(name: str) -> Any | None:
     """Get a client instance by name, initializing if needed."""
-    if name not in _client_registry:
-        raise ValueError(f"Client '{name}' not registered")
+    normalized = _normalize_client_names((name,))[0]
+    with _client_registry_lock:
+        singleton = _client_registry.get(normalized)
+    if singleton is None:
+        raise ValueError(f"Client {normalized!r} not registered")
 
-    return await _client_registry[name].get_instance()
+    return await singleton.get_instance()
 
 
 # Only export what's needed by users of the framework
@@ -166,5 +191,6 @@ __all__ = [
     "depends_on_client",
     "get_client",
     "get_client_dependencies",
+    "register_client",
     "set_client_dependencies",
 ]

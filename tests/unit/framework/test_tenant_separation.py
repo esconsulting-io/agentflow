@@ -1043,14 +1043,12 @@ class TestKnowledgeBaseTenantIsolation:
         ):
             await kb_registry.register(kb_a, auto_initialize=False)
             assert kb_registry.get_by_name("docs") is kb_a
-            assert kb_registry.count() == 1
 
         with patch(
             "framework.knowledge.kb_registry._tenant_key",
             return_value="tenant_b",
         ):
             assert kb_registry.get_by_name("docs") is None
-            assert kb_registry.count() == 0
 
             await kb_registry.register(kb_b, auto_initialize=False)
             assert kb_registry.get_by_name("docs") is kb_b
@@ -1107,11 +1105,12 @@ class TestTenantAgnosticStartup:
 
         with (
             patch.dict("os.environ", {}, clear=True),
-            patch("framework.bootstrap.startup.AgentFactory") as mock_factory,
+            patch("framework.agents.agent_factory.AgentFactory") as mock_factory,
             patch("agents.register_agent_implementations"),
             patch("framework.content_validation.validate_and_summarize"),
             patch.object(app, "_create_litellm_service", new_callable=AsyncMock),
             patch.object(app, "_load_application_tools", new_callable=AsyncMock),
+            patch.object(app, "_validate_composed_registries"),
         ):
             mock_factory.list_implementations.return_value = {}
 
@@ -1148,11 +1147,12 @@ class TestTenantAgnosticStartup:
                 {"ENVIRONMENT": "prod", "AGENTFLOW_ALLOW_NO_DATABASE": "true"},
                 clear=True,
             ),
-            patch("framework.bootstrap.startup.AgentFactory") as mock_factory,
+            patch("framework.agents.agent_factory.AgentFactory") as mock_factory,
             patch("agents.register_agent_implementations"),
             patch("framework.content_validation.validate_and_summarize"),
             patch.object(app, "_create_litellm_service", new_callable=AsyncMock),
             patch.object(app, "_load_application_tools", new_callable=AsyncMock),
+            patch.object(app, "_validate_composed_registries"),
         ):
             mock_factory.list_implementations.return_value = {}
 
@@ -1180,11 +1180,12 @@ class TestTenantAgnosticStartup:
                 },
                 clear=True,
             ),
-            patch("framework.bootstrap.startup.AgentFactory") as mock_factory,
+            patch("framework.agents.agent_factory.AgentFactory") as mock_factory,
             patch("agents.register_agent_implementations"),
             patch("framework.content_validation.validate_and_summarize"),
             patch.object(app, "_create_litellm_service", new_callable=AsyncMock),
             patch.object(app, "_load_application_tools", new_callable=AsyncMock),
+            patch.object(app, "_validate_composed_registries"),
             patch.object(app, "_prewarm_tenant", side_effect=record_unready_tenant),
             pytest.raises(RuntimeError, match=r"Startup tenant pre-warming failed: agentflow"),
         ):
@@ -1218,11 +1219,12 @@ class TestTenantAgnosticStartup:
 
         with (
             patch.dict("os.environ", {}, clear=True),
-            patch("framework.bootstrap.startup.AgentFactory") as mock_factory,
+            patch("framework.agents.agent_factory.AgentFactory") as mock_factory,
             patch("agents.register_agent_implementations", side_effect=_track_register),
             patch("framework.content_validation.validate_and_summarize", side_effect=_track_validate),
             patch.object(app, "_create_litellm_service", new_callable=AsyncMock),
             patch.object(app, "_load_application_tools", new_callable=AsyncMock),
+            patch.object(app, "_validate_composed_registries"),
         ):
             mock_factory.list_implementations.return_value = {}
 

@@ -18,6 +18,8 @@ from framework.integrations.manifests import (
     integration_location_for_key_id,
     is_external_api_key_integration,
     key_id_for_field,
+    register_integration_manifest,
+    register_integration_manifest_bindings,
     validate_integration_manifest_agent_bindings,
 )
 from framework.services import tenant_external_api_key_service as external_key_service
@@ -46,7 +48,6 @@ def test_manifest_registry_preserves_existing_api_key_integration_ids() -> None:
         "opencorporates",
         "openweather",
         "youtube",
-        "snowflake",
         "slack_agent",
         "alpaca",
     }
@@ -71,7 +72,6 @@ def test_manifest_registry_derives_legacy_external_key_provider_catalog() -> Non
         "alpaca_secret_key",
     }
     assert set(EXTERNAL_API_KEY_PROVIDERS) == expected_key_ids
-    assert "snowflake" not in EXTERNAL_API_KEY_PROVIDERS
     assert "slack_agent" not in EXTERNAL_API_KEY_PROVIDERS
     assert external_key_service.EXTERNAL_API_KEY_PROVIDERS is EXTERNAL_API_KEY_PROVIDERS
 
@@ -119,33 +119,6 @@ def test_manifest_fields_are_strict_and_complete() -> None:
     assert reddit_fields["user_agent"].default == "AccountResearch/1.0"
 
 
-def test_snowflake_manifest_is_managed_and_not_external_key_backed() -> None:
-    manifest = INTEGRATION_MANIFESTS["snowflake"]
-
-    assert manifest.auth_scheme == "key_pair"
-    assert manifest.credential_mode == "managed_key_pair"
-    assert manifest.uses_external_api_keys is False
-    assert is_external_api_key_integration("snowflake") is False
-    assert manifest.fields == ()
-    assert manifest.probe is None
-    assert integration_key_ids_for_provider("snowflake") == ()
-    assert "warehouse_analytics" in manifest.capabilities
-    assert manifest.agent_bindings_to_dicts() == [
-        {
-            "agent_name": "SnowflakeAgent",
-            "binding_type": "sub_agent",
-            "parent_agent_name": "MainAgent",
-        }
-    ]
-    assert manifest.tool_bindings_to_dicts() == [
-        {"tool_name": "list_schemas", "agent_name": "SnowflakeAgent", "capability": "schema_discovery"},
-        {"tool_name": "search_tables", "agent_name": "SnowflakeAgent", "capability": "schema_discovery"},
-        {"tool_name": "describe_table", "agent_name": "SnowflakeAgent", "capability": "schema_inspection"},
-        {"tool_name": "validate_sql", "agent_name": "SnowflakeAgent", "capability": "sql_validation"},
-        {"tool_name": "execute_sql", "agent_name": "SnowflakeAgent", "capability": "read_only_sql_execution"},
-    ]
-
-
 def test_slack_manifest_is_managed_oauth_and_not_external_key_backed() -> None:
     manifest = INTEGRATION_MANIFESTS["slack_agent"]
 
@@ -172,17 +145,7 @@ def test_slack_manifest_is_managed_oauth_and_not_external_key_backed() -> None:
             "parent_agent_name": "MainAgent",
         }
     ]
-    assert manifest.tool_bindings_to_dicts() == [
-        {"tool_name": "list_slack_channels", "agent_name": "SlackAgent", "capability": "channels_read"},
-        {"tool_name": "find_slack_users", "agent_name": "SlackAgent", "capability": "users_read"},
-        {"tool_name": "get_slack_channel_history", "agent_name": "SlackAgent", "capability": "message_history"},
-        {"tool_name": "get_slack_thread_replies", "agent_name": "SlackAgent", "capability": "message_history"},
-        {"tool_name": "post_meeting_notes_to_slack", "agent_name": "MainAgent", "capability": "message_send"},
-        {"tool_name": "send_slack_message", "agent_name": "MainAgent", "capability": "message_send"},
-        {"tool_name": "add_slack_reaction", "agent_name": "MainAgent", "capability": "reactions_write"},
-        {"tool_name": "send_slack_dm", "agent_name": "MainAgent", "capability": "message_send"},
-        {"tool_name": "search_slack_messages", "agent_name": "SlackAgent", "capability": "message_search"},
-    ]
+    assert manifest.tool_bindings == ()
 
 
 def test_manifest_lookup_rejects_aliases_and_coercion() -> None:
@@ -196,7 +159,6 @@ def test_manifest_lookup_rejects_aliases_and_coercion() -> None:
 def test_integration_key_ids_for_provider_returns_manifest_key_ids() -> None:
     assert integration_key_ids_for_provider("perplexity") == ("perplexity",)
     assert integration_key_ids_for_provider("youtube") == ("youtube",)
-    assert integration_key_ids_for_provider("snowflake") == ()
     assert integration_key_ids_for_provider("reddit") == (
         "reddit_client_id",
         "reddit_client_secret",
@@ -377,4 +339,86 @@ def test_manifest_tool_binding_validation_rejects_unknown_agent_references() -> 
         validate_integration_manifest_agent_bindings(
             {"MainAgent", "SnowflakeAgent"},
             manifests={"example": manifest},
+        )
+
+
+def test_customer_manifest_registration_updates_external_key_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
+    import framework.integrations.manifests as manifests_module
+
+    monkeypatch.setattr(manifests_module, "INTEGRATION_MANIFESTS", dict(manifests_module.INTEGRATION_MANIFESTS))
+    monkeypatch.setattr(
+        manifests_module,
+        "EXTERNAL_API_KEY_PROVIDERS",
+        dict(manifests_module.EXTERNAL_API_KEY_PROVIDERS),
+    )
+    monkeypatch.setattr(manifests_module, "_KEY_ID_TO_LOCATION", dict(manifests_module._KEY_ID_TO_LOCATION))
+    manifest = IntegrationManifest(
+        provider_id="customer_crm",
+        display_name="Customer CRM",
+        category="crm",
+        description="Customer-owned CRM integration.",
+        auth_scheme="api_key",
+        fields=(
+            IntegrationField(
+                field_id="api_key",
+                key_id="customer_crm_api_key",
+                display_name="API key",
+                env_vars=("CUSTOMER_CRM_API_KEY",),
+                description="Customer CRM API key.",
+            ),
+        ),
+        docs_url="https://example.com/docs",
+        probe=IntegrationProbeBinding(probe_id="customer_crm"),
+        capabilities=("records",),
+    )
+
+    register_integration_manifest(manifest)
+
+    assert manifests_module.INTEGRATION_MANIFESTS["customer_crm"] is manifest
+    assert manifests_module.EXTERNAL_API_KEY_PROVIDERS["customer_crm_api_key"].env_vars == ("CUSTOMER_CRM_API_KEY",)
+    assert manifests_module._KEY_ID_TO_LOCATION["customer_crm_api_key"] == ("customer_crm", "api_key")
+
+    with pytest.raises(ValueError, match="already registered"):
+        register_integration_manifest(manifest)
+
+
+def test_extension_can_augment_existing_manifest_bindings(monkeypatch: pytest.MonkeyPatch) -> None:
+    import framework.integrations.manifests as manifests_module
+
+    monkeypatch.setattr(manifests_module, "INTEGRATION_MANIFESTS", dict(manifests_module.INTEGRATION_MANIFESTS))
+
+    register_integration_manifest_bindings(
+        "slack_agent",
+        tool_bindings=(
+            IntegrationToolBinding(
+                tool_name="customer_slack_search",
+                agent_name="SlackAgent",
+                capability="message_search",
+            ),
+        ),
+    )
+
+    manifest = manifests_module.INTEGRATION_MANIFESTS["slack_agent"]
+    assert manifest.tool_bindings[-1].tool_name == "customer_slack_search"
+
+
+def test_manifest_binding_augmentation_rejects_duplicates_and_unknown_manifests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import framework.integrations.manifests as manifests_module
+
+    monkeypatch.setattr(manifests_module, "INTEGRATION_MANIFESTS", dict(manifests_module.INTEGRATION_MANIFESTS))
+    existing = IntegrationToolBinding(
+        tool_name="customer_slack_search",
+        agent_name="SlackAgent",
+        capability="message_search",
+    )
+    register_integration_manifest_bindings("slack_agent", tool_bindings=(existing,))
+
+    with pytest.raises(ValueError, match="duplicate tool bindings"):
+        register_integration_manifest_bindings("slack_agent", tool_bindings=(existing,))
+    with pytest.raises(ValueError, match="unregistered integration manifest"):
+        register_integration_manifest_bindings(
+            "missing_provider",
+            tool_bindings=(IntegrationToolBinding(tool_name="missing_tool"),),
         )

@@ -149,6 +149,9 @@ async def test_reads_user_sections_in_canonical_path_order(monkeypatch: pytest.M
         "scope": "user",
         "values": [
             {"path": "personalization.aboutUser", "value": ""},
+            {"path": "personalization.nickname", "value": ""},
+            {"path": "personalization.role", "value": ""},
+            {"path": "personalization.location", "value": ""},
             {"path": "general.streamingEnabled", "value": True},
             {"path": "general.verboseEnabled", "value": True},
             {"path": "general.followUpEnabled", "value": True},

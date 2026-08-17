@@ -22,7 +22,10 @@ from framework.database.base import (
 )
 from framework.database.connection import get_database
 from framework.services.conversation_service import ConversationService
-from framework.services.llm_request_snapshot_service import get_request_snapshots
+from framework.services.llm_request_snapshot_service import (
+    get_request_snapshots,
+    get_request_snapshots_by_usage_event_keys,
+)
 
 # The trace view renders, per LLM call, its phase timings and the execution
 # parts it produced (tool + sub-agent request/response and agent text/reasoning).
@@ -107,11 +110,39 @@ def _part_payload(part: ConversationPartData) -> dict[str, Any]:
     }
 
 
-def _phase_owner_call_id(part: ConversationPartData, call_ids: set[str]) -> str | None:
-    for candidate in (part.parent_call_id, part.root_call_id):
+def _phase_parent_call_ids(parts: list[ConversationPartData]) -> dict[str, str]:
+    """Map each trace phase's call id to the call id of the phase enclosing it."""
+    return {
+        part.call_id: part.parent_call_id
+        for part in parts
+        if part.part_type in TRACE_PHASE_PART_TYPES
+        and isinstance(part.call_id, str)
+        and isinstance(part.parent_call_id, str)
+    }
+
+
+def _phase_owner_call_id(
+    part: ConversationPartData,
+    call_ids: set[str],
+    phase_parent_call_ids: dict[str, str],
+) -> str | None:
+    """Resolve the LLM call a phase belongs to.
+
+    Phases nest, so a nested phase's ``parent_call_id`` names the phase around
+    it rather than the call that emitted a usage event. Walking up the chain is
+    what keeps nested phases in the trace: matching ``parent_call_id`` alone
+    only ever finds the outermost ones. ``seen`` bounds the walk because the
+    chain is rebuilt from database rows, where a self-referencing link would
+    otherwise spin forever.
+    """
+    candidate = part.parent_call_id
+    seen: set[str] = set()
+    while isinstance(candidate, str) and candidate not in seen:
         if candidate in call_ids:
             return candidate
-    return None
+        seen.add(candidate)
+        candidate = phase_parent_call_ids.get(candidate)
+    return part.root_call_id if part.root_call_id in call_ids else None
 
 
 def _child_owner_call_id(part: ConversationPartData, call_ids: set[str]) -> str | None:
@@ -152,9 +183,10 @@ async def get_conversation_trace(conversation_id: str) -> dict[str, Any]:
 
     phases_by_call_id: dict[str, list[dict[str, Any]]] = {call_id: [] for call_id in call_ids}
     child_parts_by_call_id: dict[str, list[dict[str, Any]]] = {call_id: [] for call_id in call_ids}
+    phase_parent_call_ids = _phase_parent_call_ids(parts)
     for part in parts:
         if part.part_type in TRACE_PHASE_PART_TYPES:
-            owner_call_id = _phase_owner_call_id(part, call_ids)
+            owner_call_id = _phase_owner_call_id(part, call_ids, phase_parent_call_ids)
             if owner_call_id is not None:
                 phases_by_call_id[owner_call_id].append(_part_payload(part))
             continue
@@ -163,12 +195,29 @@ async def get_conversation_trace(conversation_id: str) -> dict[str, Any]:
         if owner_call_id is not None:
             child_parts_by_call_id[owner_call_id].append(_part_payload(part))
 
-    snapshots_by_call_id = await get_request_snapshots(call_ids)
+    usage_event_keys = {
+        event["usage_event_key"]
+        for event in usage_events
+        if isinstance(event.get("usage_event_key"), str) and event["usage_event_key"]
+    }
+    snapshots_by_usage_event_key = await get_request_snapshots_by_usage_event_keys(usage_event_keys)
+    legacy_call_ids = {
+        event["call_id"]
+        for event in usage_events
+        if not (isinstance(event.get("usage_event_key"), str) and event["usage_event_key"])
+        and isinstance(event.get("call_id"), str)
+        and event["call_id"]
+    }
+    snapshots_by_legacy_call_id = await get_request_snapshots(legacy_call_ids)
 
     calls: list[dict[str, Any]] = []
     for usage_event in usage_events:
         call_id = usage_event.get("call_id")
-        snapshot = snapshots_by_call_id.get(call_id) if isinstance(call_id, str) else None
+        usage_event_key = usage_event.get("usage_event_key")
+        if isinstance(usage_event_key, str) and usage_event_key:
+            snapshot = snapshots_by_usage_event_key.get(usage_event_key)
+        else:
+            snapshot = snapshots_by_legacy_call_id.get(call_id) if isinstance(call_id, str) else None
         snapshot_payload = None
         if snapshot is not None and snapshot.conversation_id == conversation_id:
             snapshot_payload = _json_value(asdict(snapshot))

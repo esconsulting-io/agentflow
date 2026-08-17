@@ -43,6 +43,7 @@ def _terminal_payload(
     thinking_blocks: list | None = None,
     reasoning_items: dict | None = None,
     streamed_artifact_ids: list | None = None,
+    stream_diagnostics: dict | None = None,
 ) -> ChatTurnPayload:
     return ChatTurnPayload(
         final_response=final_response,
@@ -51,6 +52,7 @@ def _terminal_payload(
         thinking_blocks=thinking_blocks,
         reasoning_items=reasoning_items,
         streamed_artifact_ids=streamed_artifact_ids or [],
+        stream_diagnostics=stream_diagnostics,
     )
 
 
@@ -317,7 +319,7 @@ async def test_sse_tool_call_deltas_emit_preparing_progress_before_stream_comple
     assert progress_events[0]["content"] == {
         "type": "tool_progress",
         "phase": "preparing",
-        "status": "Preparing lookup...",
+        "status": "Preparing...",
     }
     assert progress_events[0]["metadata"]["content_type"] == "tool_progress"
     assert progress_events[0]["metadata"]["display_name"] == "lookup"
@@ -404,9 +406,9 @@ async def test_sse_tool_call_preparing_progress_dedupes_interleaved_delta_orders
     ]
     progress_by_call_id = {event["call_id"]: event["content"] for event in progress_events}
     assert progress_by_call_id == {
-        "call_lookup": {"type": "tool_progress", "phase": "preparing", "status": "Preparing lookup..."},
-        "call_late": {"type": "tool_progress", "phase": "preparing", "status": "Preparing late_tool..."},
-        "call_email": {"type": "tool_progress", "phase": "preparing", "status": "Preparing send_email..."},
+        "call_lookup": {"type": "tool_progress", "phase": "preparing", "status": "Preparing..."},
+        "call_late": {"type": "tool_progress", "phase": "preparing", "status": "Preparing..."},
+        "call_email": {"type": "tool_progress", "phase": "preparing", "status": "Preparing..."},
     }
     payload_by_call_id = {tool_call["id"]: tool_call for tool_call in payload_tool_calls or []}
     assert payload_by_call_id == {
@@ -610,6 +612,44 @@ async def test_process_chat_turn_coalesces_small_visible_delta_checkpoints(monke
 
 
 @pytest.mark.asyncio
+async def test_process_chat_turn_passes_refreshed_system_messages_to_chat(monkeypatch):
+    agent = Agent(name="DurableAgent")
+    context = ExecutionContext(
+        call_id="call_1",
+        root_call_id="call_1",
+        conversation_id="conv_1",
+        message_id="message_1",
+    )
+    request_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
+    original_messages = [{"role": "system", "content": "old prompt"}]
+    refreshed_messages = [{"role": "system", "content": "current prompt"}]
+    refresh = AsyncMock(return_value=refreshed_messages)
+    captured: dict[str, object] = {}
+
+    async def fake_chat(**kwargs):
+        captured["system_messages"] = kwargs["system_messages"]
+        yield None, _terminal_payload(final_response="done")
+
+    monkeypatch.setattr(agent, "_refresh_user_memory_for_model_call", refresh)
+    monkeypatch.setattr(agent, "chat", fake_chat)
+
+    async for _event, _result in agent._process_chat_turn(
+        context,
+        request_context=request_context,
+        system_messages=original_messages,
+        durable_stream=False,
+    ):
+        pass
+
+    assert captured["system_messages"] is refreshed_messages
+    refresh.assert_awaited_once_with(
+        request_context=request_context,
+        system_messages=original_messages,
+        response_chain=None,
+    )
+
+
+@pytest.mark.asyncio
 async def test_process_chat_turn_yields_first_delta_before_durable_begin_finishes(monkeypatch):
     agent = Agent(name="DurableAgent")
     context = ExecutionContext(
@@ -794,6 +834,7 @@ async def test_process_chat_turn_consumes_terminal_payload_fields(monkeypatch):
     tool_calls = [{"id": "call_a", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}]
     thinking_blocks = [{"type": "thinking", "thinking": "step", "signature": "sig"}]
     reasoning_items = {"items": [{"id": "ri_1"}]}
+    stream_diagnostics = {"stream_model_response": {"provider_chunk_count": 1}}
 
     async def fake_chat(**_kwargs):
         yield Event.delta(call_id="call_1", content="Ans", root_call_id="call_1", seq=2), None
@@ -806,6 +847,7 @@ async def test_process_chat_turn_consumes_terminal_payload_fields(monkeypatch):
                 thinking_blocks=thinking_blocks,
                 reasoning_items=reasoning_items,
                 streamed_artifact_ids=["art_1", "art_2"],
+                stream_diagnostics=stream_diagnostics,
             ),
         )
 
@@ -833,6 +875,7 @@ async def test_process_chat_turn_consumes_terminal_payload_fields(monkeypatch):
     assert result.thinking_blocks == thinking_blocks
     assert result.reasoning_items == reasoning_items
     assert result.streamed_artifact_ids == ["art_1", "art_2"]
+    assert result.stream_diagnostics == stream_diagnostics
     # Divergence repair appended the missing suffix ("Ans" streamed, "Answer." final).
     assert result.content == "Answer."
     assert "".join(e.content for e in events if isinstance(e.content, str)) == "Answer."
@@ -1775,15 +1818,13 @@ async def test_streaming_artifact_finalize_failure_can_still_emit_error_marker(m
 
     middleware = ArtifactMiddleware(conversation_id="conv_finalize", message_id="msg_finalize")
     middleware.in_tag = True
-    middleware.tag_type = "draft_email"
-    middleware.tag_start = "<draft_email>"
+    middleware.tag_type = "report"
+    middleware.tag_start = "<report>"
     middleware.active_artifact_id = "art_finalize"
     middleware.current_artifact_stream_status = "executing"
 
     with pytest.raises(RuntimeError, match="db write failed"):
-        await middleware._finalize_streaming_artifact(
-            "<draft_email><to>a@example.com</to><subject>Hi</subject><body>Hello</body></draft_email>"
-        )
+        await middleware._finalize_streaming_artifact("<report><title>Hi</title><content>Hello</content></report>")
 
     assert middleware.current_artifact_stream_status == "executing"
 
@@ -1811,12 +1852,12 @@ async def test_streaming_progress_skips_full_partial_parse_between_byte_interval
 
     middleware = ArtifactMiddleware(conversation_id="conv_partial_parse", message_id="msg_partial_parse")
     middleware.in_tag = True
-    middleware.tag_type = "draft_email"
-    middleware.tag_start = "<draft_email>"
+    middleware.tag_type = "report"
+    middleware.tag_start = "<report>"
     middleware.active_artifact_id = "art_partial_parse"
     middleware.current_artifact_stream_status = "executing"
     middleware.artifact_execution_marked = True
-    middleware.buffer = "<draft_email><subject>Hi"
+    middleware.buffer = "<report><title>Hi"
 
     def fake_parse(_artifact_type: str, _artifact_xml: str) -> dict:
         nonlocal parse_calls

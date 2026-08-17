@@ -91,9 +91,9 @@ class EnrichmentSchema(BaseModel):
     )
     max_tokens: int = Field(default=1024, ge=64, le=4096, description="Maximum tokens in LLM response")
 
-    # Context configuration
-    include_context: bool = Field(default=False)
-    max_content_length: int = Field(default=4000, ge=100)
+    max_content_length: int = Field(
+        default=4000, ge=100, description="Content is truncated to this many characters before the LLM call"
+    )
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | list[dict[str, Any]]) -> "EnrichmentSchema":

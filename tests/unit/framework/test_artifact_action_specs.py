@@ -12,10 +12,11 @@ Verifies that:
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 import pytest
 
 from framework.artifacts import (
+    ArtifactBackendActionRoute,
     EventAction,
     StateAction,
     ToolAction,
@@ -40,6 +41,16 @@ from framework.artifacts.specs import (
 from framework.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
+
+
+def _backend_routes(*action_names: str) -> dict[str, ArtifactBackendActionRoute]:
+    return {
+        action_name: ArtifactBackendActionRoute(
+            method="POST",
+            path=f"/artifacts/{{artifact_id}}/test/{action_name}",
+        )
+        for action_name in action_names
+    }
 
 
 def _teardown(type_name: str) -> None:
@@ -264,6 +275,7 @@ def test_state_schema_and_backend_actions_register():
             label="Test",
             state_schema=MyState,
             backend_actions=("create", "delete"),
+            backend_action_routes=_backend_routes("create", "delete"),
         )
         def summarize(content):
             return {"x": 1}
@@ -292,6 +304,7 @@ def test_tool_action_registers_generic_execution_contract():
                 "discarded": StateAction(timestamp_key="discarded_at"),
             },
             backend_actions=("execute", "discard"),
+            backend_action_routes=_backend_routes("execute", "discard"),
             tool_actions={
                 "execute": ToolAction(
                     tool_names=("write_record", "verify_record"),
@@ -349,6 +362,7 @@ def test_tool_action_must_reference_backend_and_state_actions():
             content_schema=MyContent,
             actions={"discarded": StateAction()},
             backend_actions=("execute",),
+            backend_action_routes=_backend_routes("execute"),
             tool_actions={
                 "execute": ToolAction(
                     tool_names=("write_record",),
@@ -370,6 +384,7 @@ def test_tool_action_requires_typed_content_and_unique_managed_state() -> None:
             label="Test",
             actions={"completed": StateAction(), "discarded": StateAction()},
             backend_actions=("execute",),
+            backend_action_routes=_backend_routes("execute"),
             tool_actions={
                 "execute": ToolAction(
                     tool_names=("write_record",),
@@ -396,6 +411,7 @@ def test_tool_action_requires_typed_content_and_unique_managed_state() -> None:
                 "discarded": StateAction(),
             },
             backend_actions=("execute", "retry"),
+            backend_action_routes=_backend_routes("execute", "retry"),
             tool_actions={
                 "execute": ToolAction(
                     tool_names=("write_record",),
@@ -424,6 +440,7 @@ def test_tool_action_requires_typed_content_and_unique_managed_state() -> None:
                 "discarded": StateAction(),
             },
             backend_actions=("execute",),
+            backend_action_routes=_backend_routes("execute"),
             tool_actions={
                 "execute": ToolAction(
                     tool_names=("write_record",),
@@ -451,6 +468,7 @@ def test_tool_action_can_omit_discard_and_declares_lease_budget() -> None:
             content_schema=MyContent,
             actions={"completed": StateAction()},
             backend_actions=("execute",),
+            backend_action_routes=_backend_routes("execute"),
             tool_actions={
                 "execute": ToolAction(
                     tool_names=("write_record",),
@@ -556,60 +574,6 @@ def test_get_all_schemas_aggregates_types_with_schemas():
         _teardown(type_name_a)
         _teardown(type_name_b)
         _teardown(type_name_c)
-
-
-def test_tasks_table_declares_event_summary_schemas():
-    from framework.artifacts.defaults import load_artifact_defaults
-
-    load_artifact_defaults()
-
-    created_schema = get_event_schema("tasks_table", "task_created")
-    updated_schema = get_event_schema("tasks_table", "task_updated")
-    deleted_schema = get_event_schema("tasks_table", "task_deleted")
-
-    assert created_schema is not None
-    assert updated_schema is not None
-    assert deleted_schema is not None
-
-    created = created_schema.model_validate({"task_uuid": "t1", "task_name": "Follow up"})
-    assert created.task_uuid == "t1"
-    assert updated_schema.model_validate(
-        {
-            "task_uuid": "t1",
-            "task_name": "Follow up",
-            "fields_changed": ["priority"],
-        }
-    ).fields_changed == ["priority"]
-
-    with pytest.raises(ValidationError):
-        updated_schema.model_validate({"task_name": "Missing uuid"})
-
-
-def test_recommendation_artifacts_declare_task_created_event_schema():
-    from framework.artifacts.defaults import load_artifact_defaults
-
-    load_artifact_defaults()
-
-    schema = get_event_schema("account_recommendations", "task_created")
-
-    assert "task_created" in get_event_actions("account_recommendations")
-    assert schema is not None
-    created = schema.model_validate(
-        {
-            "task_uuid": "task-1",
-            "task_name": "Follow up",
-            "recommendation_title": "Re-engage",
-            "recommendation_type": "follow_up",
-            "account_id": "acct-1",
-            "account_name": "Acme",
-        }
-    )
-    assert created.task_uuid == "task-1"
-
-    with pytest.raises(ValidationError):
-        schema.model_validate({"task_name": "Missing uuid"})
-
-    assert "task_created" not in get_event_actions("account_summary")
 
 
 def test_requires_review_requires_resolving_action():

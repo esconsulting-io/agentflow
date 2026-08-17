@@ -9,7 +9,6 @@ from framework.memory.recall import (
     ARCHIVAL_RECALL_SQL,
     ARCHIVAL_SCOPE_BATCH_NEAREST_SQL,
     ARCHIVAL_SCOPE_CANDIDATES_SQL,
-    ARCHIVAL_SCOPE_NEAREST_SQL,
     ARCHIVAL_VECTOR_SQL,
     ArchivalRecallMatch,
     fuse_archival_matches,
@@ -122,7 +121,6 @@ def test_expiry_filters_recall_candidates_but_not_write_dedup():
     expiry_filter = "valid_until IS NULL OR valid_until >"
 
     assert expiry_filter in ARCHIVAL_SCOPE_CANDIDATES_SQL
-    assert expiry_filter not in ARCHIVAL_SCOPE_NEAREST_SQL
     assert expiry_filter not in ARCHIVAL_SCOPE_BATCH_NEAREST_SQL
 
 

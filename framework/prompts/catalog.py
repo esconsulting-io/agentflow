@@ -346,14 +346,22 @@ def project_prompt_block_ids(
 
 
 def default_prompt_block_ids(items: list[PromptBlockCatalogItem]) -> list[str]:
-    """Return the exact neutral composition for every new agent."""
+    """Return the exact neutral composition for every new agent.
+
+    Registered blocks with ``default_enabled=False`` are excluded here — they
+    stay catalog-visible and explicitly enableable, but never join a default
+    composition.
+    """
     by_id = {item.id: item for item in items}
-    unavailable = [
-        block_id for block_id in DEFAULT_AGENT_PROMPT_BLOCK_IDS if block_id not in by_id or not by_id[block_id].enabled
+    default_ids = [
+        block_id
+        for block_id in DEFAULT_AGENT_PROMPT_BLOCK_IDS
+        if (reg := prompt_block_registry.get_block(block_id)) is None or reg.default_enabled
     ]
+    unavailable = [block_id for block_id in default_ids if block_id not in by_id or not by_id[block_id].enabled]
     if unavailable:
         raise PromptBlockContractError(f"Default prompt blocks are unavailable: {', '.join(unavailable)}")
-    return list(DEFAULT_AGENT_PROMPT_BLOCK_IDS)
+    return default_ids
 
 
 def prompt_block_snapshots(

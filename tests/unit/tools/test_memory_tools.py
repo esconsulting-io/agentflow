@@ -5,8 +5,9 @@ from uuid import UUID
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
-from framework.context.tool_context import clear_context
+from framework.context.tool_context import clear_context, set_conversation_id
 from framework.exceptions import ToolError
+from framework.memory.memory_service import MEMORY_CONTENT_LIMITS
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.memory import memory_tools
@@ -32,6 +33,7 @@ def _set_user_context(monkeypatch):
         "get_settings",
         AsyncMock(return_value={"capabilities": {"memoryEnabled": True}}),
     )
+    monkeypatch.setattr(memory_tools, "list_core_memories", AsyncMock(return_value=[]))
     yield
     clear_context()
 
@@ -99,7 +101,7 @@ async def test_save_memory_is_blocked_when_memory_is_disabled(monkeypatch):
 
 
 async def test_save_memory_rejects_core_content_above_core_limit_before_service():
-    content = "x" * (memory_tools.MEMORY_CONTENT_LIMITS["core"] + 1)
+    content = "x" * (MEMORY_CONTENT_LIMITS["core"] + 1)
     with (
         patch.object(memory_tools, "create_memory", new_callable=AsyncMock) as mock,
         pytest.raises(ToolError, match="core memory cannot exceed"),
@@ -244,10 +246,15 @@ async def test_save_memory_agent_scope_without_agent_id_raises_tool_error():
 
 
 async def test_forget_memory_deletes_one_memory_row():
-    with patch.object(memory_tools, "delete_memory", new=AsyncMock(return_value=True)) as mock:
+    set_conversation_id("conv-forget")
+    with (
+        patch.object(memory_tools, "delete_memory", new=AsyncMock(return_value=True)) as mock,
+        patch.object(memory_tools, "suppress_memory_creation") as suppress_mock,
+    ):
         result = await memory_tools.forget_memory(TEST_MEMORY_ID)
 
     mock.assert_awaited_once_with(canonical_test_user_id("u1"), TEST_MEMORY_ID)
+    suppress_mock.assert_called_once_with("conv-forget")
     assert result == "Memory forgotten."
 
 
@@ -392,7 +399,7 @@ async def test_recall_memory_returns_numbered_items_with_ids():
 async def test_recall_memory_rejects_malformed_result_rows(bad_row):
     with (
         patch.object(memory_tools, "recall_archival_matches", new=AsyncMock(return_value=[bad_row])),
-        pytest.raises(ToolError, match="malformed archival recall match"),
+        pytest.raises(ToolError, match="malformed memory match"),
     ):
         await memory_tools.recall_memory("any")
 
@@ -417,8 +424,8 @@ async def test_save_then_forget_leaves_no_recalled_memory_rows():
         return store.pop(memory_id, None) is not None
 
     async def fake_recall(user_id, query, *, agent_id=None):
-        # recall_memory intentionally searches archival memory; core rows are
-        # injected by the prompt block, not this on-demand recall tool.
+        # This fixture models the archival branch; the tool separately loads
+        # core rows for progressive disclosure recovery.
         rows = [row for row in store.values() if row.kind == "archival"]
         return rows or None
 
@@ -439,7 +446,7 @@ async def test_save_then_forget_leaves_no_recalled_memory_rows():
     assert store == {}
 
 
-async def test_recall_memory_does_not_return_core_rows():
+async def test_recall_memory_returns_core_rows_for_progressive_disclosure():
     core_row = SimpleNamespace(
         id=TEST_MEMORY_ID,
         content="User likes concise replies.",
@@ -448,14 +455,48 @@ async def test_recall_memory_does_not_return_core_rows():
         agent_id=None,
     )
 
-    async def fake_recall(user_id, query, *, agent_id=None):
-        rows = [row for row in [core_row] if row.kind == "archival"]
-        return rows or None
-
-    with patch.object(memory_tools, "recall_archival_matches", new=fake_recall):
+    with (
+        patch.object(memory_tools, "recall_archival_matches", new=AsyncMock(return_value=None)),
+        patch.object(memory_tools, "list_core_memories", new=AsyncMock(return_value=[core_row])),
+    ):
         result = await memory_tools.recall_memory("")
 
-    assert result == "No memories stored."
+    assert '"kind": "core"' in result
+    assert '"content": "User likes concise replies."' in result
+
+
+async def test_recall_memory_appends_user_and_active_agent_core_rows():
+    set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"), agent_id="agent-x")
+    archival_row = SimpleNamespace(
+        id="id-archival", content="Acme renewal", kind="archival", scope="user", agent_id=None
+    )
+    user_core_row = SimpleNamespace(
+        id="id-user-core", content="User likes concise replies.", kind="core", scope="user", agent_id=None
+    )
+    agent_core_row = SimpleNamespace(
+        id="id-agent-core",
+        content="This agent uses short sign-offs.",
+        kind="core",
+        scope="agent",
+        agent_id="agent-x",
+    )
+
+    async def fake_list_core(user_id, *, scope="user", agent_id=None):  # noqa: ARG001
+        if scope == "user":
+            return [user_core_row]
+        assert scope == "agent"
+        assert agent_id == "agent-x"
+        return [agent_core_row]
+
+    with (
+        patch.object(memory_tools, "recall_archival_matches", new=AsyncMock(return_value=[archival_row])),
+        patch.object(memory_tools, "list_core_memories", new=fake_list_core),
+    ):
+        result = await memory_tools.recall_memory("Acme")
+
+    assert result.index('"id": "id-archival"') < result.index('"id": "id-user-core"')
+    assert result.index('"id": "id-user-core"') < result.index('"id": "id-agent-core"')
+    assert '"agent_id": "agent-x"' in result
 
 
 async def test_recall_memory_is_blocked_when_memory_is_disabled(monkeypatch):

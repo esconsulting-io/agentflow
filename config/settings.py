@@ -241,6 +241,10 @@ DEFAULT_TOOL_BACKOFF_FACTOR = 2.0
 # Tune via LLM_CONCURRENCY_LIMIT env var; log line at service init shows the
 # effective value so ops can confirm it's wired correctly.
 DEFAULT_LLM_CONCURRENCY_LIMIT = int(os.getenv("LLM_CONCURRENCY_LIMIT", "30"))
+# Usage-budget reads and durable usage writes share each tenant's SQLAlchemy
+# pool with request traffic. Keep their independent admission limit below the
+# default pool size so batch fan-out cannot consume every checkout slot.
+DEFAULT_LLM_ACCOUNTING_DB_CONCURRENCY = _positive_int_env("LLM_ACCOUNTING_DB_CONCURRENCY", "2")
 
 # Shared, cross-replica request-per-minute limits for outbound LLM calls. A
 # value <= 0 disables that limiter; the local semaphore above still provides
@@ -294,10 +298,9 @@ MCP_TOKEN_REFRESH_LEAD_SECONDS = _positive_int_env("MCP_TOKEN_REFRESH_LEAD_SECON
 
 # ============ LLM REQUEST SNAPSHOTS ============
 # Durable capture of the assembled request input (system/developer prefix,
-# serialized tool schema, and a hash of the agent-built message array) for every
-# LLM call, enqueued via the same outbox path as the usage event. Default ON; set
-# to false to disable capture entirely. ``SAMPLE_RATE`` (0..1) keeps a random
-# fraction of calls when full capture is too costly — 1.0 captures every call.
+# serialized tool schema, and the provider request) for every LLM call, enqueued
+# via the same outbox path as the usage event. Default ON; set to false to disable
+# capture entirely.
 LLM_REQUEST_SNAPSHOT_ENABLED = os.getenv("LLM_REQUEST_SNAPSHOT_ENABLED", "true").strip().lower() in {
     "1",
     "true",
@@ -305,8 +308,6 @@ LLM_REQUEST_SNAPSHOT_ENABLED = os.getenv("LLM_REQUEST_SNAPSHOT_ENABLED", "true")
     "on",
 }
 
-
-LLM_REQUEST_SNAPSHOT_SAMPLE_RATE = _unit_fraction_env("LLM_REQUEST_SNAPSHOT_SAMPLE_RATE", "1.0")
 # The llm_request_snapshot_reaper scheduled job deletes snapshot rows older than
 # this, then sweeps any blob no longer referenced by a surviving snapshot.
 LLM_REQUEST_SNAPSHOT_RETENTION_DAYS = _positive_int_env("LLM_REQUEST_SNAPSHOT_RETENTION_DAYS", "30")
@@ -345,6 +346,10 @@ DEFAULT_MAX_REFLECTION_ATTEMPTS = 3
 # Configuration writes outside this bound are rejected so the stored value is
 # always the exact caller-selected attempt count.
 REFLECTION_ATTEMPTS_CEILING = 5
+# Upper bound on the per-agent ``reflection_criteria`` rubric addendum. Writes
+# beyond this length are rejected at the API boundary rather than truncated so
+# the persisted rubric is always exactly what the caller supplied.
+REFLECTION_CRITERIA_MAX_CHARS = 2000
 # The reflection judge is a single blocking call on the critical path of a
 # user-visible turn. It must fail fast rather than inherit the 300s request
 # timeout — a slow judge would otherwise blank the UI for minutes before the
@@ -423,8 +428,8 @@ if not AUTH0_CLAIM_KEY.strip():
 
 # ============ CONTENT PACKS ============
 # Base content defines this installation's default agent behavior and loads
-# before framework-shipped generic content. Extension content loads after the
-# effective base and can add content without replacing existing names.
+# before framework-shipped generic content. Loaded extension descriptors own
+# additive content roots that load after the effective base.
 def _env_path_list(name: str) -> list[str]:
     return [p.strip() for p in os.getenv(name, "").split(",") if p.strip()]
 
@@ -442,9 +447,8 @@ def _env_bool(name: str, *, default: bool) -> bool:
 
 
 AGENTFLOW_BASE_CONTENT_PATHS: list[str] = _env_path_list("AGENTFLOW_BASE_CONTENT_PATHS")
-AGENTFLOW_EXTENSION_CONTENT_PATHS: list[str] = _env_path_list("AGENTFLOW_EXTENSION_CONTENT_PATHS")
 AGENTFLOW_EXTENSION_MODULES: list[str] = _env_path_list("AGENTFLOW_EXTENSION_MODULES")
-AGENTFLOW_SYNCLY_CONTENT_PACK_ENABLED = _env_bool("AGENTFLOW_SYNCLY_CONTENT_PACK_ENABLED", default=False)
+AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED = _env_bool("AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED", default=True)
 AGENTFLOW_ADMIN_AUTH_PROVIDER = os.getenv("AGENTFLOW_ADMIN_AUTH_PROVIDER", "default").strip() or "default"
 AGENTFLOW_RUNTIME_AUTH_PROVIDER = os.getenv("AGENTFLOW_RUNTIME_AUTH_PROVIDER", "default").strip() or "default"
 AGENTFLOW_SCOPE_DIRECTORY_PROVIDER = os.getenv("AGENTFLOW_SCOPE_DIRECTORY_PROVIDER", "default").strip() or "default"
@@ -493,6 +497,7 @@ class Settings(BaseSettings):
     AUTH0_USER_TRUSTED_ISSUER_AUDIENCES: str | None = None
     AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES: str | None = None
     AUTH0_M2M_REQUIRED_SCOPE: str | None = None
+    AUTH0_M2M_DELEGATION_REQUIRED_SCOPE: str = "agentflow:delegate"
     AUTH_SERVICE_ISSUER: str | None = None
     AUTH_SERVICE_AUDIENCE: str | None = None
     AUTH_SERVICE_JWKS_URL: str | None = None
@@ -699,6 +704,7 @@ __all__ = [
     "TOOL_THREADPOOL_MAX_WORKERS",
     "SANDBOX_TOOL_THREADPOOL_MAX_WORKERS",
     "DEFAULT_LLM_CONCURRENCY_LIMIT",
+    "DEFAULT_LLM_ACCOUNTING_DB_CONCURRENCY",
     "LLM_RATE_LIMIT_RPM_PER_TENANT",
     "LLM_RATE_LIMIT_RPM_PER_USER",
     "LLM_BUDGET_RESERVATION_USD",
@@ -714,6 +720,7 @@ __all__ = [
     "DEFAULT_REFLECTION_LLM_MODEL",
     "DEFAULT_ENABLE_REFLECTION",
     "DEFAULT_MAX_REFLECTION_ATTEMPTS",
+    "REFLECTION_CRITERIA_MAX_CHARS",
     "REFLECTION_JUDGE_REQUEST_TIMEOUT_SECONDS",
     "DEFAULT_MAX_TURNS",
     "TURN_BUDGET_WARNING_REMAINING_TURNS",
@@ -787,11 +794,10 @@ __all__ = [
     "DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG",
     # Content packs
     "AGENTFLOW_BASE_CONTENT_PATHS",
-    "AGENTFLOW_EXTENSION_CONTENT_PATHS",
     "AGENTFLOW_EXTENSION_MODULES",
     "AGENTFLOW_RUNTIME_DIR",
     "MODEL_CATALOG_SNAPSHOT_PATH",
-    "AGENTFLOW_SYNCLY_CONTENT_PACK_ENABLED",
+    "AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED",
     "AGENTFLOW_ADMIN_AUTH_PROVIDER",
     "AGENTFLOW_RUNTIME_AUTH_PROVIDER",
     "AGENTFLOW_SCOPE_DIRECTORY_PROVIDER",

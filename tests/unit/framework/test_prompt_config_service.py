@@ -306,7 +306,9 @@ async def test_publish_delegates_composition_and_shadow_mutations_as_one_databas
     assert published["block_ids"] == ["role"]
     assert published["expected_revision"] == 4
     assert published["configuration_source"] == "tenant_custom"
-    assert published["db_backed_block_ids"] == ["role"]
+    # ``role`` is an all-agents registered static block now, so it is not
+    # DB-backed even for a user-created agent.
+    assert published["db_backed_block_ids"] == []
     assert published["block_mutations"] == [
         {
             "action": "upsert",

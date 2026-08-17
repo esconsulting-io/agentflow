@@ -221,8 +221,8 @@ class TestPromptBlockRegistryConcurrentEviction:
 #
 # Invariant: ``try_acquire_sse_slot`` is a non-blocking acquire on the
 # process-wide ``_sse_semaphore`` capped at ``MAX_SSE_CONNECTIONS``. Under N
-# concurrent callers with N > cap, exactly ``cap`` must return True and the
-# rest must return False. A regression that races the semaphore (or leaks
+# concurrent callers with N > cap, exactly ``cap`` must return leases and the
+# rest must return None. A regression that races the semaphore (or leaks
 # slots on a failed acquire) would let more than ``cap`` streams open and
 # eventually deplete DB pools / external API rate limits.
 
@@ -244,21 +244,23 @@ class TestSSESlotCap:
 
         results = await asyncio.gather(*(sse_utils.try_acquire_sse_slot() for _ in range(n)))
 
-        acquired = sum(1 for r in results if r)
-        rejected = sum(1 for r in results if not r)
+        leases = [result for result in results if result is not None]
+        acquired = len(leases)
+        rejected = sum(1 for result in results if result is None)
         assert acquired == cap, f"expected {cap} acquired, got {acquired}"
         assert rejected == n - cap, f"expected {n - cap} rejected, got {rejected}"
         # Releasing ``cap`` slots restores full capacity — proves no slot
         # was double-counted on acquire.
-        for _ in range(cap):
-            sse_utils.release_sse_slot()
+        for lease in leases:
+            lease.release()
         # Acquire again — every call should now succeed up to cap.
         round_two = await asyncio.gather(*(sse_utils.try_acquire_sse_slot() for _ in range(cap)))
-        assert all(round_two), "slots not fully released after first wave"
+        assert all(lease is not None for lease in round_two), "slots not fully released after first wave"
 
         # Clean up so later tests inherit a known-empty semaphore.
-        for _ in range(cap):
-            sse_utils.release_sse_slot()
+        for lease in round_two:
+            assert lease is not None
+            lease.release()
 
     @pytest.mark.asyncio
     async def test_shutdown_flag_rejects_all_acquisitions(self, monkeypatch):

@@ -23,7 +23,6 @@ EXPECTED_AGENT_EXECUTION_ROUTES: frozenset[tuple[str, str, str, str | None]] = f
     {
         ("GET", "/internal/evals/agents", "list_eval_agents_internal", None),
         ("GET", "/internal/evals/runs/{run_id}", "get_eval_conversation_run_context", None),
-        ("POST", "/api/v1/agent/context/preload", "preload_context", "preload_current_user_context"),
         ("POST", "/api/v1/agent/{id}/chat", "chat_with_agent", None),
         ("POST", "/api/v1/agent/{id}/prewarm", "prewarm_agent_cache", None),
         (
@@ -161,6 +160,25 @@ def test_llm_helper_assignment_route_contract(
         "set_llm_helper_models",
         None,
     ) in route_tuples
+
+
+def test_scheduled_job_routes_remain_on_internal_surface(
+    route_tuples: set[tuple[str, str, str, str | None]],
+) -> None:
+    """Machine-only scheduled-job routes must not inherit the customer API prefix."""
+    assert (
+        "GET",
+        "/internal/scheduled-jobs",
+        "list_scheduled_jobs_internal",
+        None,
+    ) in route_tuples
+    assert (
+        "POST",
+        "/internal/scheduled-jobs/{job_type}/activate",
+        "activate_scheduled_job_internal",
+        None,
+    ) in route_tuples
+    assert not any(path.startswith("/api/v1/internal/scheduled-jobs") for _, path, _, _ in route_tuples)
 
 
 def test_agent_execution_routes_match_frozen_set():

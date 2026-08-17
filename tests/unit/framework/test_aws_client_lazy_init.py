@@ -57,12 +57,12 @@ def test_secrets_manager_creates_client_only_when_fetching(monkeypatch):
 @pytest.mark.parametrize(
     ("configured_prefix", "expected_secret_id"),
     [
-        (None, "syncly/prod/llm/openai"),
+        (None, "agentflow/prod/llm/openai"),
         ("agentflow", "agentflow/prod/llm/openai"),
         ("agentflow/", "agentflow/prod/llm/openai"),
         ("/agentflow/", "agentflow/prod/llm/openai"),
-        ("", "syncly/prod/llm/openai"),
-        ("/", "syncly/prod/llm/openai"),
+        ("", "agentflow/prod/llm/openai"),
+        ("/", "agentflow/prod/llm/openai"),
     ],
 )
 def test_secrets_manager_normalizes_secret_prefix(monkeypatch, configured_prefix, expected_secret_id):
@@ -241,6 +241,19 @@ def test_s3_service_does_not_create_boto_client_on_init(monkeypatch):
     module.S3Service("tenant-a")
 
     assert created_clients == []
+
+
+@pytest.mark.parametrize("configured_prefix", [None, ""])
+def test_s3_service_uses_agentflow_bucket_prefix_by_default(monkeypatch, configured_prefix):
+    from framework.services import s3_service as module
+
+    monkeypatch.setenv("ENVIRONMENT", "dev")
+    if configured_prefix is None:
+        monkeypatch.delenv("BUCKET_PREFIX", raising=False)
+    else:
+        monkeypatch.setenv("BUCKET_PREFIX", configured_prefix)
+
+    assert module.get_tenant_s3_bucket_name("tenant-a") == "agentflow-dev-tenant-a-pipeline"
 
 
 def test_s3_service_normalizes_bucket_unsafe_tenant_name_without_client_init(monkeypatch):

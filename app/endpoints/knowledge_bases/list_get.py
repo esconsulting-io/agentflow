@@ -1,4 +1,3 @@
-import asyncio
 from typing import Any
 
 from fastapi import Depends, Path, Query  # type: ignore
@@ -26,6 +25,7 @@ from framework.knowledge.document_source import (
     document_viewer_is_addressable,
     resolve_document_source_type,
 )
+from framework.utils.file_utils import get_file_metadata
 
 LEGACY_ESTIMATED_CHARS_PER_CHUNK = 500
 
@@ -87,6 +87,9 @@ async def list_knowledge_bases(
             where_clause += " AND (k.name ILIKE :search OR k.description ILIKE :search)"
             params["search"] = f"%{escaped_search}%"
         result = await session.execute(
+            # ``where_clause`` is assembled only from fixed SQL fragments above;
+            # user search text is bound through ``:search``.
+            # codeql[py/sql-injection]
             text(
                 f"""
                 SELECT
@@ -259,45 +262,41 @@ async def get_knowledge_base(id: str = Path(...), current_user: AuthenticatedPri
         except (RuntimeError, OSError) as e:
             logger.error(f"Error getting files from PGVector for KB '{id}': {e}", exc_info=True)
     else:
-        from framework.utils.file_utils import get_file_metadata
-
-        file_results = await asyncio.gather(
-            *(get_file_metadata(fp) for fp in kb.source_paths),
-            return_exceptions=True,
-        )
-        for file_path, file_result in zip(kb.source_paths, file_results, strict=True):
-            if isinstance(file_result, BaseException):
-                logger.warning(f"Could not get file info for '{file_path}': {file_result}")
-            else:
-                size_bytes = file_result.get("size_bytes", 0)
-                source_file = str(file_result.get("filepath") or file_path)
-                document_id = str(file_result.get("document_id") or source_file)
-                document_metadata = {**file_result, "source_file": source_file, "document_id": document_id}
-                filename = get_document_filename(document_metadata)
-                file_result = {
-                    **file_result,
-                    "filename": filename,
-                    "display_name": filename,
-                    "document_id": document_id,
-                    "file_type": derive_document_file_type(
-                        filename,
-                        document_metadata,
-                        default_source_type=kb.source_type,
-                    ),
-                    "media_type": derive_document_viewer_media_type(
-                        filename,
-                        document_metadata,
-                        default_source_type=kb.source_type,
-                    ),
-                }
-                if document_viewer_is_addressable(document_metadata, default_source_type=kb.source_type):
-                    file_result["viewer_locator"] = build_knowledge_base_viewer_locator(str(kb.id), document_id)
-                source_type = resolve_document_source_type(document_metadata, default_source_type=kb.source_type)
-                if source_type:
-                    file_result["source_type"] = source_type
-                KnowledgeBaseDocumentResponse.model_validate(file_result)
-                files_data.append(file_result)
-                total_characters += size_bytes
+        for file_path in kb.source_paths:
+            try:
+                file_result = get_file_metadata(file_path)
+            except OSError as e:
+                logger.warning(f"Could not get file info for '{file_path}': {e}")
+                continue
+            size_bytes = file_result.get("size_bytes", 0)
+            source_file = str(file_result.get("filepath") or file_path)
+            document_id = str(file_result.get("document_id") or source_file)
+            document_metadata = {**file_result, "source_file": source_file, "document_id": document_id}
+            filename = get_document_filename(document_metadata)
+            file_result = {
+                **file_result,
+                "filename": filename,
+                "display_name": filename,
+                "document_id": document_id,
+                "file_type": derive_document_file_type(
+                    filename,
+                    document_metadata,
+                    default_source_type=kb.source_type,
+                ),
+                "media_type": derive_document_viewer_media_type(
+                    filename,
+                    document_metadata,
+                    default_source_type=kb.source_type,
+                ),
+            }
+            if document_viewer_is_addressable(document_metadata, default_source_type=kb.source_type):
+                file_result["viewer_locator"] = build_knowledge_base_viewer_locator(str(kb.id), document_id)
+            source_type = resolve_document_source_type(document_metadata, default_source_type=kb.source_type)
+            if source_type:
+                file_result["source_type"] = source_type
+            KnowledgeBaseDocumentResponse.model_validate(file_result)
+            files_data.append(file_result)
+            total_characters += size_bytes
 
     total_chunks = kb_stats["total_chunks"]
     db = await get_database()

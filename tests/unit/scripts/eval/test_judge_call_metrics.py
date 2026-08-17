@@ -336,6 +336,35 @@ async def test_judge_row_enforces_goal_contract_before_calling_llm_judge(monkeyp
 
 
 @pytest.mark.asyncio
+async def test_judge_row_enforces_explicit_required_tools(monkeypatch) -> None:
+    judge_single = AsyncMock()
+    monkeypatch.setattr(judge_module, "_judge_single", judge_single)
+
+    row_index, line = await judge_module._judge_row(
+        row_index=0,
+        row={"eval_id": "memory_archival_recall_01_t0", "run_index": "0"},
+        turn_lookup={
+            "memory_archival_recall_01_t0": {
+                "user_message": "What did I note about Adams Group renewal pricing?",
+                "reference_response": "Return the archival memory.",
+                "reference_tool_calls": ["recall_memory"],
+                "required_tool_calls": ["recall_memory"],
+            }
+        },
+        run_log_entries={"memory_archival_recall_01_t0#run0": {"response": "The pricing is $48."}},
+        trace_log_entries={"memory_archival_recall_01_t0#run0": {}},
+        llm_service=AsyncMock(),
+        judge_model="test-model",
+        print_lock=asyncio.Lock(),
+    )
+
+    assert row_index == 0
+    assert line is not None
+    assert "\tfalse\tmissing_tools\t" in line
+    judge_single.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_judge_row_concurrency_preserves_input_order(monkeypatch) -> None:
     sleep_order: list[int] = []
 

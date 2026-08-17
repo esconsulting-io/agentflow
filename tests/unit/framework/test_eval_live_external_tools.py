@@ -4,7 +4,6 @@ import asyncio
 import contextlib
 import json
 from pathlib import Path
-import re
 
 import pytest
 
@@ -13,20 +12,12 @@ from framework.evals.context import fixture_scope, live_external_tool_scope
 from framework.evals.fixture_accounts import fixture_account_key_to_uuid, normalize_eval_tool_args
 from framework.evals.graphql_bridge import maybe_serve_fixture_graphql
 from framework.evals.live_tools import EVAL_LIVE_EXTERNAL_TOOLS, is_live_external_tool
-from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
-from framework.services.graphql_client import GraphQLClient
 from framework.tools.runtime_context import build_tool_runtime_context, tool_runtime_scope
 from framework.tools.streaming import AwaitableToolStream
 from framework.tools.tool import Tool, _next_event
-from framework.utils.graphql_helper import execute_graphql
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
-_ACCOUNT_CONTEXT_QUERY = (
-    "query GetAccountResearchContext($accountId: String!) "
-    "{ synclyAccount(accountId: $accountId) { accountId accountName website } }"
-)
 
 
 @pytest.fixture(autouse=True)
@@ -53,14 +44,6 @@ def test_live_external_tool_allowlist_covers_research_tools():
     assert not is_live_external_tool("search_records")
     assert not is_live_external_tool("send_slack_message")
     assert len(EVAL_LIVE_EXTERNAL_TOOLS) == 11
-
-
-def test_fixture_account_uuid_matches_syncly_account_id_pattern():
-    from tools.research.account_research._contracts import ACCOUNT_ID_PATTERN
-
-    for account_key in ("acc-nvidia-001", "acc-acme-001", "acc-adams-001"):
-        canonical_uuid = fixture_account_key_to_uuid(account_key)
-        assert re.fullmatch(ACCOUNT_ID_PATTERN, canonical_uuid) is not None
 
 
 @pytest.mark.asyncio
@@ -139,6 +122,88 @@ async def test_get_cached_result_still_runs_live_during_fixture_eval():
 
     assert called is True
     assert events[1].content["source"] == "cr_test123"
+
+
+@pytest.mark.asyncio
+async def test_search_current_conversation_still_runs_live_during_fixture_eval():
+    called = False
+
+    async def live_search_current_conversation(query: str) -> str:
+        nonlocal called
+        called = True
+        return f"live context for {query}"
+
+    tool = Tool(
+        name="search_current_conversation",
+        description="test",
+        func=live_search_current_conversation,
+        strict_runtime_contract=True,
+    )
+    events = await _events(
+        tool,
+        context=RuntimeContext(eval_fixture_set="core"),
+        conversation_id="core-current-conversation-search",
+        input={"query": "Globex"},
+    )
+
+    assert called is True
+    assert events[1].content == "live context for Globex"
+
+
+@pytest.mark.asyncio
+async def test_current_conversation_link_still_runs_live_during_fixture_eval():
+    called = False
+
+    async def live_get_current_conversation_link(label: str) -> dict[str, str]:
+        nonlocal called
+        called = True
+        return {"label": label, "source": "live"}
+
+    tool = Tool(
+        name="get_current_conversation_link",
+        description="test",
+        func=live_get_current_conversation_link,
+        strict_runtime_contract=True,
+    )
+    events = await _events(
+        tool,
+        context=RuntimeContext(eval_fixture_set="core"),
+        conversation_id="core-current-conversation-link",
+        input={"label": "Open conversation"},
+    )
+
+    assert called is True
+    assert events[1].content == {"label": "Open conversation", "source": "live"}
+
+
+@pytest.mark.asyncio
+async def test_read_conversation_does_not_route_synthetic_fixture_ids_to_live_storage():
+    called = False
+
+    async def live_read_conversation(
+        target_conversation_id: str,
+        from_seq: int | None = None,
+        limit: int = 50,
+    ) -> str:
+        nonlocal called
+        called = True
+        return f"live conversation {target_conversation_id}"
+
+    tool = Tool(
+        name="read_conversation",
+        description="test",
+        func=live_read_conversation,
+        strict_runtime_contract=True,
+    )
+    events = await _events(
+        tool,
+        context=RuntimeContext(eval_fixture_set="core"),
+        conversation_id="core-read-conversation",
+        input={"target_conversation_id": "conv-adams-001"},
+    )
+
+    assert called is False
+    assert events[-1].content["error_type"] == "EVAL_FIXTURE_UNKNOWN_TOOL"
 
 
 @pytest.mark.asyncio
@@ -302,6 +367,11 @@ async def test_get_fixture_account_snapshot_resolves_canonical_uuid():
 def test_normalize_company_news_args_maps_fixture_account_key_to_uuid():
     normalized = normalize_eval_tool_args("company_news", {"account_id": "acc-nvidia-001"})
     assert normalized["account_id"] == fixture_account_key_to_uuid("acc-nvidia-001")
+
+
+def test_normalize_churn_likelihood_args_maps_fixture_account_key_to_uuid():
+    normalized = normalize_eval_tool_args("get_churn_likelihood", {"account_id": "acc-adams-001"})
+    assert normalized["account_id"] == fixture_account_key_to_uuid("acc-adams-001")
 
 
 @pytest.mark.asyncio
@@ -532,47 +602,3 @@ def test_load_world_rejects_missing_required_keys(tmp_path: Path, monkeypatch: p
     monkeypatch.setattr(dispatcher, "_FIXTURE_ROOT", tmp_path)
     with pytest.raises(ValueError, match="missing required keys"):
         dispatcher._load_world(fixture_set)
-
-
-@pytest.mark.asyncio
-async def test_execute_graphql_uses_company_news_bridge_before_business_egress(monkeypatch):
-    graphql = GraphQLClient()
-    graphql._profiles["default"] = type("Profile", (), {"base_url": "https://business.invalid", "bearer_token": "x"})()
-    called = False
-
-    async def fake_get_graphql_client():
-        nonlocal called
-        called = True
-        return graphql
-
-    monkeypatch.setattr("framework.utils.graphql_helper.get_graphql_client", fake_get_graphql_client)
-
-    runtime = build_tool_runtime_context(
-        call_id="call-bridge",
-        conversation_id="bridge-conv",
-        request_context=RuntimeContext(eval_fixture_set="core"),
-    )
-
-    with fixture_scope("core"), live_external_tool_scope("company_news"), tool_runtime_scope(runtime):
-        result = await execute_graphql(
-            "GetAccountResearchContext",
-            _ACCOUNT_CONTEXT_QUERY,
-            {"accountId": "acc-acme-001"},
-            tool_name="company_news",
-        )
-
-    assert called is False
-    assert result["synclyAccount"]["accountName"] == "Acme Corp"
-
-
-@pytest.mark.asyncio
-async def test_business_egress_still_blocks_unhandled_graphql_during_live_external_tool():
-    graphql = GraphQLClient()
-    graphql._profiles["default"] = type("Profile", (), {"base_url": "https://business.invalid", "bearer_token": "x"})()
-
-    with (
-        fixture_scope("core"),
-        live_external_tool_scope("search_web"),
-        pytest.raises(ToolError, match="Live business-system network access"),
-    ):
-        await graphql.execute("FixtureQuery", "query FixtureQuery { ok }", idempotent=True)

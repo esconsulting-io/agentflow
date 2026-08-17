@@ -13,6 +13,7 @@ from framework.agents.agent import _trace_diagnostic_phase_events
 from framework.agents.trace_phases import TracePhase, completed_phase_events
 from framework.database.base import ConversationPartData
 from framework.exceptions import ToolError, ToolExecutionError
+from framework.llm.litellm_service import LLMProtocolError
 from framework.models import executable as executable_module
 from framework.models.core_models import RetryStrategy
 from framework.models.enums import ExecutionType
@@ -110,6 +111,36 @@ class _NestedTracePhaseTool(Executable):
         yield phase.end_event(context)
 
 
+def _text_turn_events(context: ExecutionContext, chunks: list[str]) -> list[Event]:
+    """One text turn shaped exactly as ``Agent._process_chat_turn`` emits it.
+
+    The deltas arrive inside the model-stream phase, so the ``text_output``
+    phase that closes the turn nests under THAT phase, not under the
+    executable's own call. ``Executable.run`` therefore cannot recognise its own
+    turn boundary by parentage — only by the owning call id the marker carries.
+    """
+    stream_phase = TracePhase.start(context, "stream_model_response", "Stream model response")
+    started_at = datetime.now(timezone.utc)
+    start_seq = context.next_seq()
+    events: list[Event] = [stream_phase.start_event()]
+    events.extend(Event.delta(call_id=context.call_id, content=chunk, seq=context.next_seq()) for chunk in chunks)
+    events.append(stream_phase.end_event(context))
+    events.extend(
+        completed_phase_events(
+            context,
+            name="text_output",
+            label="Text output",
+            started_at=started_at,
+            ended_at=datetime.now(timezone.utc),
+            start_seq=start_seq,
+            result={"characters": sum(len(chunk) for chunk in chunks)},
+            end_additional_data={RESULT_SEGMENT_BOUNDARY_KEY: context.call_id},
+            parent_call_id=stream_phase.call_id,
+        )
+    )
+    return events
+
+
 class _MultiTurnTextSubAgent(Executable):
     """Non-reasoning sub-agent that streams answer text across two turns.
 
@@ -123,26 +154,6 @@ class _MultiTurnTextSubAgent(Executable):
     """
 
     _role = ExecutionType.SUB_AGENT
-
-    def _emit_turn(self, context: ExecutionContext, chunks: list[str]) -> list[Event]:
-        started_at = datetime.now(timezone.utc)
-        start_seq = context.next_seq()
-        events: list[Event] = [
-            Event.delta(call_id=context.call_id, content=chunk, seq=context.next_seq()) for chunk in chunks
-        ]
-        events.extend(
-            completed_phase_events(
-                context,
-                name="text_output",
-                label="Text output",
-                started_at=started_at,
-                ended_at=datetime.now(timezone.utc),
-                start_seq=start_seq,
-                result={"characters": sum(len(chunk) for chunk in chunks)},
-                end_additional_data={RESULT_SEGMENT_BOUNDARY_KEY: True},
-            )
-        )
-        return events
 
     async def _do(self, _input: str, context: ExecutionContext, **_kwargs) -> AsyncIterator[Event]:
         # Turn 1: interim narration, interleaved with nested progress/tool noise
@@ -161,7 +172,7 @@ class _MultiTurnTextSubAgent(Executable):
             metadata=EventMetadata(content_type=TOOL_PROGRESS_CONTENT_TYPE),
             seq=context.next_seq(),
         )
-        for event in self._emit_turn(context, ["narrowing the query."]):
+        for event in _text_turn_events(context, ["narrowing the query."]):
             yield event
         # A nested tool END between turns must not itself trigger the boundary.
         yield Event.end(
@@ -172,7 +183,7 @@ class _MultiTurnTextSubAgent(Executable):
             seq=context.next_seq(),
         )
         # Turn 2: the final answer, closed by its own text_output boundary.
-        for event in self._emit_turn(context, ["I could not retrieve yesterday's meetings."]):
+        for event in _text_turn_events(context, ["I could not retrieve yesterday's meetings."]):
             yield event
 
 
@@ -182,77 +193,46 @@ class _DescendantBoundaryLeakSubAgent(Executable):
     While this executable has an OPEN text segment mid-turn, a nested descendant
     sub-agent finishes a text turn and emits its own ``text_output``
     ``RESULT_SEGMENT_BOUNDARY_KEY`` marker. That descendant boundary streams up
-    through this executable's ``run`` loop with a different ``call_id`` whose
-    ``parent_call_id`` is the DESCENDANT (not this executable). It must be
+    through this executable's ``run`` loop with a different ``call_id`` and a
+    ``RESULT_SEGMENT_BOUNDARY_KEY`` naming the DESCENDANT as owner. It must be
     ignored so this executable's first turn is not fragmented, while this
-    executable's OWN boundary (``parent_call_id == own call_id``) still splits
-    its two turns.
+    executable's OWN boundary (marker == own ``call_id``) still splits its two
+    turns.
     """
 
     _role = ExecutionType.SUB_AGENT
 
-    def _emit_own_turn(self, context: ExecutionContext, chunks: list[str]) -> list[Event]:
-        started_at = datetime.now(timezone.utc)
-        start_seq = context.next_seq()
-        events: list[Event] = [
-            Event.delta(call_id=context.call_id, content=chunk, seq=context.next_seq()) for chunk in chunks
-        ]
-        events.extend(
-            completed_phase_events(
-                context,
-                name="text_output",
-                label="Text output",
-                started_at=started_at,
-                ended_at=datetime.now(timezone.utc),
-                start_seq=start_seq,
-                result={"characters": sum(len(chunk) for chunk in chunks)},
-                end_additional_data={RESULT_SEGMENT_BOUNDARY_KEY: True},
-            )
-        )
-        return events
-
     def _emit_descendant_boundary(self, context: ExecutionContext) -> list[Event]:
         # A nested descendant sub-agent whose own text_output boundary carries the
-        # same marker but a descendant-scoped call_id / parent_call_id.
+        # same marker key but names the descendant as the owning executable.
         descendant = ExecutionContext(
             call_id="descendant_sub_agent_call",
             parent_call_id=context.call_id,
             root_call_id=context.root_call_id,
         )
-        started_at = datetime.now(timezone.utc)
-        start_seq = descendant.next_seq()
-        events: list[Event] = [
+        return [
             Event.delta(
                 call_id=descendant.call_id,
                 content="descendant text",
                 parent_call_id=context.call_id,
                 root_call_id=context.root_call_id,
                 seq=descendant.next_seq(),
-            )
+            ),
+            *_text_turn_events(descendant, ["descendant answer"]),
         ]
-        events.extend(
-            completed_phase_events(
-                descendant,
-                name="text_output",
-                label="Text output",
-                started_at=started_at,
-                ended_at=datetime.now(timezone.utc),
-                start_seq=start_seq,
-                result={"characters": 15},
-                end_additional_data={RESULT_SEGMENT_BOUNDARY_KEY: True},
-            )
-        )
-        return events
 
     async def _do(self, _input: str, context: ExecutionContext, **_kwargs) -> AsyncIterator[Event]:
         # Turn 1, opened mid-sentence: the descendant boundary lands here and must
         # NOT close this executable's segment.
+        stream_phase = TracePhase.start(context, "stream_model_response", "Stream model response")
+        yield stream_phase.start_event()
         started_at = datetime.now(timezone.utc)
         start_seq = context.next_seq()
         yield Event.delta(call_id=context.call_id, content="The meeting ", seq=context.next_seq())
         for event in self._emit_descendant_boundary(context):
             yield event
         yield Event.delta(call_id=context.call_id, content="is at noon.", seq=context.next_seq())
+        yield stream_phase.end_event(context)
         for event in completed_phase_events(
             context,
             name="text_output",
@@ -261,11 +241,12 @@ class _DescendantBoundaryLeakSubAgent(Executable):
             ended_at=datetime.now(timezone.utc),
             start_seq=start_seq,
             result={"characters": 23},
-            end_additional_data={RESULT_SEGMENT_BOUNDARY_KEY: True},
+            end_additional_data={RESULT_SEGMENT_BOUNDARY_KEY: context.call_id},
+            parent_call_id=stream_phase.call_id,
         ):
             yield event
         # Turn 2: this executable's own boundary must still separate the turns.
-        for event in self._emit_own_turn(context, ["Anything else?"]):
+        for event in _text_turn_events(context, ["Anything else?"]):
             yield event
 
 
@@ -275,20 +256,7 @@ class _SingleTurnTextSubAgent(Executable):
     _role = ExecutionType.SUB_AGENT
 
     async def _do(self, _input: str, context: ExecutionContext, **_kwargs) -> AsyncIterator[Event]:
-        started_at = datetime.now(timezone.utc)
-        start_seq = context.next_seq()
-        yield Event.delta(call_id=context.call_id, content="The answer ", seq=context.next_seq())
-        yield Event.delta(call_id=context.call_id, content="is 42.", seq=context.next_seq())
-        for event in completed_phase_events(
-            context,
-            name="text_output",
-            label="Text output",
-            started_at=started_at,
-            ended_at=datetime.now(timezone.utc),
-            start_seq=start_seq,
-            result={"characters": 15},
-            end_additional_data={RESULT_SEGMENT_BOUNDARY_KEY: True},
-        ):
+        for event in _text_turn_events(context, ["The answer ", "is 42."]):
             yield event
 
 
@@ -319,8 +287,49 @@ class _OpenRouterPaymentFailingAgent(Executable):
         yield  # pragma: no cover
 
 
+class _ResponsesQuotaFailingAgent(Executable):
+    _role = ExecutionType.AGENT
+
+    async def _do(self, _input: str, _context: ExecutionContext, **_kwargs) -> AsyncIterator[Event]:
+        raise LLMProtocolError(
+            "Responses stream ended with provider failure event",
+            provider_error_type="insufficient_quota",
+            provider_error_code="credit_balance_exhausted",
+            model="openai/gpt-5",
+        )
+        yield  # pragma: no cover
+
+
+@pytest.mark.parametrize(
+    ("agent_class", "call_id", "conversation_id", "provider", "model"),
+    [
+        pytest.param(
+            _OpenRouterPaymentFailingAgent,
+            "root_call_402",
+            "conv_402",
+            "openrouter",
+            "openrouter/moonshotai/kimi-k3",
+            id="openrouter-402",
+        ),
+        pytest.param(
+            _ResponsesQuotaFailingAgent,
+            "root_call_quota",
+            "conv_quota",
+            "openai",
+            "openai/gpt-5",
+            id="responses-credit-balance-exhausted",
+        ),
+    ],
+)
 @pytest.mark.asyncio
-async def test_openrouter_payment_error_reaches_stream_and_reopened_timeline(monkeypatch):
+async def test_provider_payment_error_reaches_stream_and_reopened_timeline(
+    monkeypatch,
+    agent_class,
+    call_id,
+    conversation_id,
+    provider,
+    model,
+):
     record_agent_text_segment = AsyncMock()
     monkeypatch.setattr(
         "framework.services.execution_service.ExecutionService.record_agent_text_segment",
@@ -337,10 +346,10 @@ async def test_openrouter_payment_error_reaches_stream_and_reopened_timeline(mon
 
     events = [
         event
-        async for event in _OpenRouterPaymentFailingAgent(name="payment_failure").run(
+        async for event in agent_class(name="payment_failure").run(
             "hello",
-            call_id="root_call_402",
-            conversation_id="conv_402",
+            call_id=call_id,
+            conversation_id=conversation_id,
         )
     ]
 
@@ -348,9 +357,9 @@ async def test_openrouter_payment_error_reaches_stream_and_reopened_timeline(mon
         "error_source": "provider",
         "error_category": "provider_payment_required",
         "retryable": False,
-        "provider": "openrouter",
-        "model": "openrouter/moonshotai/kimi-k3",
-        "request_id": "root_call_402",
+        "provider": provider,
+        "model": model,
+        "request_id": call_id,
     }
     error_content = next(event.content for event in events if event.type == EventType.ERROR)
     assert expected_classification.items() <= error_content.items()
@@ -360,7 +369,7 @@ async def test_openrouter_payment_error_reaches_stream_and_reopened_timeline(mon
     assistant = TimelineBuilder(
         [
             ConversationPartData(
-                id="agent_error_402",
+                id=f"agent_error_{call_id}",
                 conversation_id=persisted["conversation_id"],
                 part_type="agent_text",
                 seq=persisted["seq"],
@@ -709,6 +718,10 @@ def test_trace_diagnostic_phase_events_nest_under_parent_phase():
                             "input": {"model": "openai/gpt-5.4"},
                             "result": {"chunk_received": True},
                             "success": True,
+                            # Every span carries these; a span with no open
+                            # parent belongs directly to the container phase.
+                            "span_id": 1,
+                            "parent_span_id": None,
                         }
                     ]
                 }
@@ -943,7 +956,7 @@ async def test_non_stream_collection_includes_public_ui_metadata():
 @pytest.mark.asyncio
 async def test_non_stream_collection_hides_trace_phase_events_by_default():
     context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
-    phase = TracePhase.start(context, "build_model_request", "Build model request")
+    phase = TracePhase.start(context, "open_provider_stream", "Prepare/open provider stream")
 
     async def _events():
         yield phase.start_event()
@@ -959,7 +972,7 @@ async def test_non_stream_collection_hides_trace_phase_events_by_default():
 @pytest.mark.asyncio
 async def test_non_stream_collection_includes_trace_phase_events_when_requested():
     context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
-    phase = TracePhase.start(context, "build_model_request", "Build model request")
+    phase = TracePhase.start(context, "open_provider_stream", "Prepare/open provider stream")
 
     async def _events():
         yield phase.start_event()
@@ -1032,7 +1045,7 @@ async def test_tool_called_sub_agent_result_separates_cross_turn_text_segments()
 @pytest.mark.asyncio
 async def test_descendant_boundary_does_not_split_this_executables_segment():
     # A descendant sub-agent's own text_output boundary streams up through this
-    # executable's run loop. It must be ignored (its parent_call_id is the
+    # executable's run loop. It must be ignored (its boundary marker names the
     # descendant, not this executable), so this executable's first turn stays
     # whole, while this executable's OWN boundary still separates its two turns.
     result = await _run_sub_agent_result(_DescendantBoundaryLeakSubAgent(name="descendant_boundary_sub_agent"))

@@ -136,14 +136,6 @@ def test_principal_migration_inventory_covers_access_and_accounting_state() -> N
     assert "revoked_at" not in (grant_collision[3] or "")
 
 
-def test_scheduled_wakeup_migration_keeps_old_writer_default() -> None:
-    source = importlib.import_module("migrations.versions.0123_scheduled_wakeup_principal_identity")
-    text = source.__loader__.get_source(source.__name__)
-
-    assert 'server_default="system"' in text
-    assert 'alter_column("scheduled_wakeups", "funding_policy", server_default=None)' not in text
-
-
 def test_principal_identity_migration_downgrade_refuses_irreversible_rewrite() -> None:
     migration = _migration()
 

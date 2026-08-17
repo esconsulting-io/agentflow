@@ -49,6 +49,7 @@ from framework.database.base import (
     CONVERSATION_PART_STATUSES,
     CONVERSATION_RUN_TERMINAL_STATUSES,
     CONVERSATION_TENANT_GRANTEE_ID,
+    CORE_MEMORY_PROMPT_MAX_CHARS,
     HNSW_EF_SEARCH,
     HNSW_EF_SEARCH_MAX,
     SYSTEM_EVENT_PART_TYPE,
@@ -77,6 +78,7 @@ from framework.database.base import (
     UserSettingsData,
     asyncpg_pgbouncer_connect_args,
     dedupe_conversation_context_refs,
+    memory_prompt_length,
     validate_conversation_grant_source,
     validate_conversation_grant_values,
     validate_conversation_origin_type_filter,
@@ -105,7 +107,6 @@ from framework.memory.recall import (
     ARCHIVAL_RECALL_SQL,
     ARCHIVAL_SCOPE_BATCH_NEAREST_SQL,
     ARCHIVAL_SCOPE_CANDIDATES_SQL,
-    ARCHIVAL_SCOPE_NEAREST_SQL,
     ARCHIVAL_VECTOR_SQL,
     ArchivalRecallMatch,
     fuse_archival_matches,
@@ -1972,38 +1973,32 @@ class PostgreSQLDatabase(
             await notify_conversation_stream_changed(conversation_id)
         return row
 
-    async def delete_db_artifact_with_review_resolution(
+    async def archive_db_artifact(
         self,
         artifact_id: str,
         artifact_type: str,
     ) -> bool:
-        """Delete an artifact type and resolve its active markers atomically."""
+        """Archive a type and resolve its active review markers atomically."""
         try:
             async with self.async_session_factory() as session:
-                deleted, deactivated_assignments = await self._delete_db_artifact_in_session(
-                    session,
-                    artifact_id,
-                )
+                archived = await self._archive_db_artifact_in_session(session, artifact_id)
                 conversation_ids = (
-                    await self._resolve_artifact_review_markers_in_session(session, artifact_type) if deleted else []
+                    await self._resolve_artifact_review_markers_in_session(session, artifact_type) if archived else []
                 )
                 await session.commit()
         except SQLAlchemyError as e:
-            logger.error(f"Failed to delete artifact {artifact_id!r} with review resolution: {e}")
+            logger.error(f"Failed to archive artifact {artifact_id!r}: {e}")
             raise
 
-        if deleted:
+        if archived:
             logger.info(
-                f"Deleted artifact {artifact_id!r} and deactivated {deactivated_assignments} agent assignments",
-                event="artifact_deleted",
-                data={
-                    "artifact_id": artifact_id,
-                    "deactivated_assignments": deactivated_assignments,
-                },
+                f"Archived artifact {artifact_id!r}",
+                event="artifact_archived",
+                data={"artifact_id": artifact_id},
             )
         for conversation_id in sorted(set(conversation_ids)):
             await notify_conversation_stream_changed(conversation_id)
-        return deleted
+        return archived
 
     @staticmethod
     def _marker_attribute_filter_clauses(
@@ -4413,6 +4408,119 @@ class PostgreSQLDatabase(
             {"owner_user_id": owner_user_id, "payload": json.dumps(payload)},
         )
 
+    @staticmethod
+    async def _lock_core_memory_budget(session: AsyncSession, owner_user_id: str) -> None:
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:lock_key, 0))"),
+            {"lock_key": f"memory-core-budget:{owner_user_id}"},
+        )
+
+    @staticmethod
+    async def _lock_archival_scopes(
+        session: AsyncSession,
+        owner_user_id: str,
+        scopes: Sequence[tuple[str, str | None]],
+    ) -> None:
+        for scope, agent_id in sorted(set(scopes), key=lambda item: (item[0], item[1] or "")):
+            await session.execute(
+                text("SELECT pg_advisory_xact_lock(hashtextextended(:lock_key, 0))"),
+                {"lock_key": f"memory-archival-dedup:{owner_user_id}:{scope}:{agent_id or ''}"},
+            )
+
+    @staticmethod
+    async def _find_nearest_archival_batch_in_session(
+        session: AsyncSession,
+        owner_user_id: str,
+        probes: Sequence[MemoryDedupProbeData],
+    ) -> dict[int, tuple[str, float]]:
+        if not probes:
+            return {}
+        payload = [
+            {
+                "operation_index": probe.operation_index,
+                "scope": probe.scope,
+                "agent_id": probe.agent_id,
+                "query_embedding": vector_literal(probe.query_embedding),
+            }
+            for probe in probes
+        ]
+        effective_ef = min(HNSW_EF_SEARCH, HNSW_EF_SEARCH_MAX)
+        await session.execute(text(f"SET LOCAL hnsw.ef_search = {effective_ef}"))
+        result = await session.execute(
+            text(ARCHIVAL_SCOPE_BATCH_NEAREST_SQL),
+            {"user_id": owner_user_id, "probes": json.dumps(payload)},
+        )
+        return {row["operation_index"]: (row["memory_id"], float(row["similarity"])) for row in result.mappings().all()}
+
+    @staticmethod
+    async def _validate_core_memory_scope_budget(
+        session: AsyncSession,
+        owner_user_id: str,
+        *,
+        scope: str,
+        agent_id: str | None,
+        max_chars: int,
+        replacing_memory_id: str | None = None,
+        replacement_content: str | None = None,
+    ) -> None:
+        agent_filter = Memory.agent_id.is_(None) if agent_id is None else Memory.agent_id == agent_id
+        result = await session.execute(
+            select(Memory.id, Memory.content).where(
+                Memory.owner_user_id == owner_user_id,
+                Memory.scope == scope,
+                agent_filter,
+                Memory.kind == "core",
+                Memory.deleted_at.is_(None),
+            )
+        )
+        contents = [content for memory_id, content in result.all() if str(memory_id) != replacing_memory_id]
+        if replacement_content is not None:
+            contents.append(replacement_content)
+        if memory_prompt_length(contents) > max_chars:
+            raise ValueError(
+                f"{scope} core memory budget of {max_chars} characters would be exceeded; "
+                "delete or move an existing core memory to archival before adding this memory"
+            )
+
+    @staticmethod
+    async def _find_core_memory_duplicates(
+        session: AsyncSession,
+        owner_user_id: str,
+        candidates: Sequence[tuple[str, str | None, str]],
+        *,
+        excluded_ids: frozenset[str] = frozenset(),
+    ) -> dict[tuple[str, str | None, str], Memory]:
+        if not candidates:
+            return {}
+        predicates = [
+            and_(
+                Memory.scope == scope,
+                Memory.agent_id.is_(None) if agent_id is None else Memory.agent_id == agent_id,
+                Memory.content == content,
+            )
+            for scope, agent_id, content in candidates
+        ]
+        stmt = (
+            select(Memory)
+            .prefix_with("/* memory_core_duplicate_preload */")
+            .where(
+                Memory.owner_user_id == owner_user_id,
+                Memory.kind == "core",
+                Memory.deleted_at.is_(None),
+                or_(*predicates),
+            )
+            .order_by(Memory.id)
+            .with_for_update()
+        )
+        if excluded_ids:
+            stmt = stmt.where(Memory.id.not_in([uuid.UUID(memory_id) for memory_id in excluded_ids]))
+        result = await session.execute(stmt)
+        duplicates: dict[tuple[str, str | None, str], Memory] = {}
+        for row in result.scalars().all():
+            key = (row.scope, row.agent_id, row.content)
+            duplicates.setdefault(key, row)
+        return duplicates
+
     async def create_memory(
         self,
         owner_user_id: str,
@@ -4424,11 +4532,85 @@ class PostgreSQLDatabase(
         content_embedding: list[float] | None = None,
         source_conversation_id: str | None = None,
         valid_until: datetime | None = None,
+        archival_dedup_threshold: float | None = None,
     ) -> MemoryData:
-        """Create a memory row, storing ``content_embedding`` for archival rows."""
+        """Create a memory row, optionally deduplicating archival content atomically."""
         try:
             async with self.async_session_factory() as session:
+                if kind == "core":
+                    await self._lock_core_memory_budget(session, owner_user_id)
                 now = utc_now_naive()
+                if kind == "archival" and archival_dedup_threshold is not None:
+                    assert content_embedding is not None
+                    await self._lock_archival_scopes(session, owner_user_id, [(scope, agent_id)])
+                    nearest_by_index = await self._find_nearest_archival_batch_in_session(
+                        session,
+                        owner_user_id,
+                        [
+                            MemoryDedupProbeData(
+                                operation_index=0,
+                                scope=scope,
+                                agent_id=agent_id,
+                                query_embedding=content_embedding,
+                            )
+                        ],
+                    )
+                    nearest = nearest_by_index.get(0)
+                    if nearest is not None:
+                        target_id, similarity = nearest
+                        if similarity >= archival_dedup_threshold:
+                            target = (
+                                await session.execute(
+                                    select(Memory)
+                                    .where(
+                                        Memory.owner_user_id == owner_user_id,
+                                        Memory.id == uuid.UUID(target_id),
+                                        Memory.kind == "archival",
+                                        Memory.deleted_at.is_(None),
+                                    )
+                                    .with_for_update()
+                                )
+                            ).scalar_one_or_none()
+                            if target is not None:
+                                logger.info(
+                                    "archival add deduplicated onto existing row",
+                                    event="memory_archival_dedup_redirect",
+                                    data={
+                                        "user_id": owner_user_id,
+                                        "scope": scope,
+                                        "agent_id": agent_id,
+                                        "target_id": target_id,
+                                        "similarity": round(similarity, 4),
+                                    },
+                                )
+                                target.content = content
+                                if source_conversation_id is not None:
+                                    target.source_conversation_id = source_conversation_id
+                                target.valid_until = valid_until
+                                target.updated_at = now
+                                await session.flush()
+                                await self._write_memory_embeddings(
+                                    session, owner_user_id, [(target.id, content_embedding)]
+                                )
+                                await session.commit()
+                                return self._memory_to_data(target)
+                if kind == "core":
+                    key = (scope, agent_id, content)
+                    duplicate = (await self._find_core_memory_duplicates(session, owner_user_id, [key])).get(key)
+                    if duplicate is not None:
+                        duplicate.updated_at = now
+                        if source_conversation_id is not None:
+                            duplicate.source_conversation_id = source_conversation_id
+                        await session.commit()
+                        return self._memory_to_data(duplicate)
+                    await self._validate_core_memory_scope_budget(
+                        session,
+                        owner_user_id,
+                        scope=scope,
+                        agent_id=agent_id,
+                        max_chars=CORE_MEMORY_PROMPT_MAX_CHARS,
+                        replacement_content=content,
+                    )
                 row = Memory(
                     owner_user_id=owner_user_id,
                     scope=scope,
@@ -4466,6 +4648,24 @@ class PostgreSQLDatabase(
         try:
             async with self.async_session_factory() as session:
                 memory_uuid = uuid.UUID(memory_id)
+                probe = (
+                    await session.execute(
+                        select(Memory.kind, Memory.scope, Memory.agent_id).where(
+                            Memory.owner_user_id == owner_user_id,
+                            Memory.id == memory_uuid,
+                            Memory.deleted_at.is_(None),
+                        )
+                    )
+                ).one_or_none()
+                if probe is None:
+                    return None
+                row_kind, row_scope, row_agent_id = probe
+                # The archival dedup probe and every archival mutation for the
+                # same scope must share this lock. The service validates update
+                # scope/agent inputs before reaching the batch path.
+                await self._lock_archival_scopes(session, owner_user_id, [(row_scope, row_agent_id)])
+                if row_kind == "core" or kind == "core":
+                    await self._lock_core_memory_budget(session, owner_user_id)
                 stmt = (
                     select(Memory)
                     .where(
@@ -4480,6 +4680,34 @@ class PostgreSQLDatabase(
                 if not row:
                     return None
 
+                now = utc_now_naive()
+                row_kind = typing_cast(str, row.kind)
+                if row_kind == "core" or kind == "core":
+                    final_kind = kind if kind is not None else row_kind
+                    if final_kind == "core":
+                        final_content = content if content is not None else row.content
+                        key = (typing_cast(str, row.scope), row.agent_id, final_content)
+                        duplicate = (
+                            await self._find_core_memory_duplicates(
+                                session,
+                                owner_user_id,
+                                [key],
+                                excluded_ids=frozenset({str(row.id)}),
+                            )
+                        ).get(key)
+                        if duplicate is not None:
+                            duplicate.deleted_at = now
+                            duplicate.updated_at = now
+                        await self._validate_core_memory_scope_budget(
+                            session,
+                            owner_user_id,
+                            scope=row.scope,
+                            agent_id=row.agent_id,
+                            max_chars=CORE_MEMORY_PROMPT_MAX_CHARS,
+                            replacing_memory_id=str(row.id),
+                            replacement_content=final_content,
+                        )
+
                 if content is not None:
                     row.content = content
                 if kind is not None:
@@ -4488,7 +4716,7 @@ class PostgreSQLDatabase(
                     row.source_conversation_id = source_conversation_id
                 if set_valid_until:
                     row.valid_until = valid_until
-                row.updated_at = utc_now_naive()
+                row.updated_at = now
                 await session.flush()
                 if content is not None or kind is not None:
                     await self._write_memory_embeddings(session, owner_user_id, [(row.id, content_embedding)])
@@ -4514,6 +4742,7 @@ class PostgreSQLDatabase(
                 stmt = select(Memory).where(
                     Memory.owner_user_id == owner_user_id,
                     Memory.deleted_at.is_(None),
+                    or_(Memory.valid_until.is_(None), Memory.valid_until > utc_now_naive()),
                 )
                 if scope:
                     stmt = stmt.where(Memory.scope == scope)
@@ -4525,6 +4754,7 @@ class PostgreSQLDatabase(
                     case((Memory.kind == "core", 0), else_=1),
                     case((Memory.scope == "user", 0), else_=1),
                     desc(Memory.updated_at),
+                    desc(Memory.id),
                 )
                 if offset:
                     stmt = stmt.offset(offset)
@@ -4553,6 +4783,7 @@ class PostgreSQLDatabase(
                     .where(
                         Memory.owner_user_id == owner_user_id,
                         Memory.deleted_at.is_(None),
+                        or_(Memory.valid_until.is_(None), Memory.valid_until > utc_now_naive()),
                     )
                 )
                 if scope:
@@ -4572,6 +4803,18 @@ class PostgreSQLDatabase(
         try:
             async with self.async_session_factory() as session:
                 memory_uuid = uuid.UUID(memory_id)
+                probe = (
+                    await session.execute(
+                        select(Memory.scope, Memory.agent_id).where(
+                            Memory.owner_user_id == owner_user_id,
+                            Memory.id == memory_uuid,
+                            Memory.deleted_at.is_(None),
+                        )
+                    )
+                ).one_or_none()
+                if probe is None:
+                    return False
+                await self._lock_archival_scopes(session, owner_user_id, [probe])
                 stmt = (
                     select(Memory)
                     .where(
@@ -4598,15 +4841,93 @@ class PostgreSQLDatabase(
         self,
         owner_user_id: str,
         operations: Sequence[MemoryMutationData],
+        *,
+        archival_dedup_threshold: float | None = None,
     ) -> list[MemoryData]:
         """Apply memory row mutations in one transaction."""
         try:
             async with self.async_session_factory() as session, session.begin():
+                # Keep the archival probe and write in this transaction. Every
+                # archival mutation in a scope takes the same advisory lock so
+                # a stale dedup probe cannot recreate a row deleted meanwhile.
+                effective_operations = list(operations)
+                archival_write_scopes = [
+                    (operation.scope, operation.agent_id)
+                    for operation in operations
+                    if operation.action in {"update", "delete"}
+                    or (
+                        operation.action == "add"
+                        and archival_dedup_threshold is not None
+                        and operation.kind == "archival"
+                        and operation.content_embedding is not None
+                    )
+                ]
+                if archival_write_scopes:
+                    await self._lock_archival_scopes(session, owner_user_id, archival_write_scopes)
+                dedup_probes = [
+                    MemoryDedupProbeData(
+                        operation_index=index,
+                        scope=operation.scope,
+                        agent_id=operation.agent_id,
+                        query_embedding=operation.content_embedding,
+                    )
+                    for index, operation in enumerate(operations)
+                    if (
+                        archival_dedup_threshold is not None
+                        and operation.action == "add"
+                        and operation.kind == "archival"
+                        and operation.content_embedding is not None
+                    )
+                ]
+                if dedup_probes:
+                    assert archival_dedup_threshold is not None
+                    nearest_by_index = await self._find_nearest_archival_batch_in_session(
+                        session, owner_user_id, dedup_probes
+                    )
+                    reserved_ids = {
+                        operation.id
+                        for operation in operations
+                        if operation.action in {"update", "delete"} and operation.id is not None
+                    }
+                    for probe in dedup_probes:
+                        nearest = nearest_by_index.get(probe.operation_index)
+                        if nearest is None:
+                            continue
+                        target_id, similarity = nearest
+                        if similarity < archival_dedup_threshold or target_id in reserved_ids:
+                            continue
+                        operation = operations[probe.operation_index]
+                        effective_operations[probe.operation_index] = operation.model_copy(
+                            update={
+                                "action": "update",
+                                "id": target_id,
+                                "dedup_redirect": True,
+                                "set_valid_until": True,
+                            }
+                        )
+                        reserved_ids.add(target_id)
+                        logger.info(
+                            "archival add deduplicated onto existing row",
+                            event="memory_archival_dedup_redirect",
+                            data={
+                                "user_id": owner_user_id,
+                                "scope": operation.scope,
+                                "agent_id": operation.agent_id,
+                                "target_id": target_id,
+                                "similarity": round(similarity, 4),
+                            },
+                        )
+                operations = tuple(effective_operations)
+                if any(
+                    operation.kind == "core" or operation.action in {"update", "delete"} for operation in operations
+                ):
+                    await self._lock_core_memory_budget(session, owner_user_id)
                 target_ids = [
                     uuid.UUID(operation.id)
                     for operation in operations
                     if operation.action in {"update", "delete"} and operation.id is not None
                 ]
+                touched_ids = {str(target_id) for target_id in target_ids}
                 existing_by_id: dict[str, Memory] = {}
                 if target_ids:
                     stmt = (
@@ -4641,8 +4962,35 @@ class PostgreSQLDatabase(
                         if hard_missing:
                             raise ValueError(f"memory operation target not found: {', '.join(sorted(hard_missing))}")
 
+                core_adds = [
+                    (operation.scope, operation.agent_id, operation.content)
+                    for operation in operations
+                    if operation.action == "add" and operation.kind == "core" and operation.content is not None
+                ]
+                core_updates = []
+                for operation in operations:
+                    if operation.action != "update" or operation.id is None:
+                        continue
+                    row = existing_by_id.get(operation.id)
+                    if row is None:
+                        continue
+                    final_kind = operation.kind if operation.kind is not None else typing_cast(str, row.kind)
+                    if final_kind == "core":
+                        final_content = operation.content if operation.content is not None else row.content
+                        core_updates.append((row.scope, row.agent_id, final_content))
+                if len(core_updates) != len(set(core_updates)):
+                    raise ValueError("multiple core updates would produce identical memory rows")
+                if set(core_adds).intersection(core_updates):
+                    raise ValueError("core add and update would produce identical memory rows")
+                core_duplicates = await self._find_core_memory_duplicates(
+                    session,
+                    owner_user_id,
+                    [*core_adds, *core_updates],
+                    excluded_ids=frozenset(touched_ids),
+                )
                 now = utc_now_naive()
                 result_rows: list[Memory] = []
+                new_core_rows: dict[tuple[str, str | None, str], Memory] = {}
                 # (row, final-state embedding) to write once ids exist after flush.
                 # Adds only enqueue when they carry a vector (archival); updates
                 # always enqueue so the stored vector tracks the new state
@@ -4652,6 +5000,15 @@ class PostgreSQLDatabase(
                     if operation.action == "add":
                         if operation.kind is None or operation.content is None:
                             raise ValueError("add memory operation requires kind and content")
+                        if operation.kind == "core":
+                            key = (operation.scope, operation.agent_id, operation.content)
+                            duplicate = core_duplicates.get(key) or new_core_rows.get(key)
+                            if duplicate is not None:
+                                duplicate.updated_at = now
+                                if operation.source_conversation_id is not None:
+                                    duplicate.source_conversation_id = operation.source_conversation_id
+                                result_rows.append(duplicate)
+                                continue
                         row = Memory(
                             owner_user_id=owner_user_id,
                             scope=operation.scope,
@@ -4665,6 +5022,8 @@ class PostgreSQLDatabase(
                         )
                         session.add(row)
                         result_rows.append(row)
+                        if operation.kind == "core":
+                            new_core_rows[(operation.scope, operation.agent_id, operation.content)] = row
                         if operation.content_embedding is not None:
                             embedding_writes.append((row, operation.content_embedding))
                     elif operation.action == "update":
@@ -4693,6 +5052,14 @@ class PostgreSQLDatabase(
                             if operation.content_embedding is not None:
                                 embedding_writes.append((row, operation.content_embedding))
                             continue
+                        final_kind = operation.kind if operation.kind is not None else typing_cast(str, row.kind)
+                        if final_kind == "core":
+                            final_content = operation.content if operation.content is not None else row.content
+                            key = (row.scope, row.agent_id, final_content)
+                            duplicate = core_duplicates.get(key)
+                            if duplicate is not None:
+                                duplicate.deleted_at = now
+                                duplicate.updated_at = now
                         if operation.content is not None:
                             row.content = operation.content
                         if operation.kind is not None:
@@ -4715,6 +5082,31 @@ class PostgreSQLDatabase(
                         raise ValueError(f"unknown memory operation action {operation.action!r}")
 
                 await session.flush()
+                core_scope_keys: set[tuple[str, str | None]] = set()
+                for operation in operations:
+                    if operation.action == "add":
+                        if operation.kind == "core":
+                            core_scope_keys.add((operation.scope, operation.agent_id))
+                        continue
+                    assert operation.id is not None
+                    existing = existing_by_id.get(operation.id)
+                    if existing is not None:
+                        existing_kind = typing_cast(str, existing.kind)
+                        if existing_kind == "core" or operation.kind == "core":
+                            core_scope_keys.add((existing.scope, existing.agent_id))
+                    elif operation.kind == "core":
+                        # This is only the dedup-redirect insert path; the
+                        # operation carries the row scope because no row
+                        # remains to read it from.
+                        core_scope_keys.add((operation.scope, operation.agent_id))
+                for scope, agent_id in core_scope_keys:
+                    await self._validate_core_memory_scope_budget(
+                        session,
+                        owner_user_id,
+                        scope=scope,
+                        agent_id=agent_id,
+                        max_chars=CORE_MEMORY_PROMPT_MAX_CHARS,
+                    )
                 await self._write_memory_embeddings(
                     session,
                     owner_user_id,
@@ -4927,82 +5319,4 @@ class PostgreSQLDatabase(
                 ]
         except SQLAlchemyError as e:
             logger.error(f"Failed to select archival candidates for {user_id}: {e}")
-            raise
-
-    async def find_nearest_archival(
-        self,
-        user_id: str,
-        *,
-        scope: str,
-        agent_id: str | None,
-        query_embedding: list[float],
-    ) -> tuple[str, float] | None:
-        """Return the nearest existing archival row in one scope and its cosine similarity.
-
-        ``None`` when the scope holds no embedded archival rows. Used by write-time
-        dedup to decide whether an archival ``add`` collapses into an existing row.
-        """
-        try:
-            async with self.async_session_factory() as session:
-                # The G7 dedup probe (LIMIT 1) has no keyword backstop: if HNSW's
-                # default ef_search=40 misses the true nearest row under the
-                # single-scope post-filter, dedup silently fails and duplicates
-                # accumulate. Use the full ef_search depth (well above LIMIT 1),
-                # capped at the shared max. SET LOCAL survives only inside a
-                # transaction; the session's autobegin transaction (opened by this
-                # SET LOCAL, never committed here) carries it to the SELECT below.
-                effective_ef = min(HNSW_EF_SEARCH, HNSW_EF_SEARCH_MAX)
-                await session.execute(text(f"SET LOCAL hnsw.ef_search = {effective_ef}"))
-                result = await session.execute(
-                    text(ARCHIVAL_SCOPE_NEAREST_SQL),
-                    {
-                        "user_id": user_id,
-                        "scope": scope,
-                        "agent_id": agent_id,
-                        "query_embedding": vector_literal(query_embedding),
-                    },
-                )
-                row = result.mappings().first()
-                if row is None:
-                    return None
-                # The branch SQL always projects a concrete similarity; a NULL
-                # means the query regressed — fail rather than coerce to 0.0.
-                return row["memory_id"], float(row["similarity"])
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to find nearest archival memory for {user_id}: {e}")
-            raise
-
-    async def find_nearest_archival_batch(
-        self,
-        user_id: str,
-        probes: Sequence[MemoryDedupProbeData],
-    ) -> dict[int, tuple[str, float]]:
-        """Return one nearest archival row per input probe in a set-based query."""
-        if not probes:
-            return {}
-        payload = [
-            {
-                "operation_index": probe.operation_index,
-                "scope": probe.scope,
-                "agent_id": probe.agent_id,
-                "query_embedding": vector_literal(probe.query_embedding),
-            }
-            for probe in probes
-        ]
-        try:
-            async with self.async_session_factory() as session:
-                # One session-local ANN setting plus one set-based lateral probe,
-                # regardless of the number of archival adds in the batch.
-                effective_ef = min(HNSW_EF_SEARCH, HNSW_EF_SEARCH_MAX)
-                await session.execute(text(f"SET LOCAL hnsw.ef_search = {effective_ef}"))
-                result = await session.execute(
-                    text(ARCHIVAL_SCOPE_BATCH_NEAREST_SQL),
-                    {"user_id": user_id, "probes": json.dumps(payload)},
-                )
-                return {
-                    row["operation_index"]: (row["memory_id"], float(row["similarity"]))
-                    for row in result.mappings().all()
-                }
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to batch-find nearest archival memories for {user_id}: {e}")
             raise

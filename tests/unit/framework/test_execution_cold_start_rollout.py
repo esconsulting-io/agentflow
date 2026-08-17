@@ -1,6 +1,7 @@
 import asyncio
+from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -17,6 +18,24 @@ from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.settings import user_settings_fixture
 
 pytestmark = pytest.mark.unit
+
+
+def _without_completion_instant(payloads: list[tuple[str, dict]]) -> list[tuple[str, dict]]:
+    """Drop each completion payload's ``completed_at``, failing if it is absent.
+
+    The endpoint stamps when the tool finished so the outbox worker cannot date
+    the row with its own apply time. That instant is a real clock reading and is
+    pinned on its own in ``test_trace_duration_excludes_waiting.py``; the
+    assertions here are about the status / error / output mapping, so they
+    compare everything else exactly.
+    """
+    stripped: list[tuple[str, dict]] = []
+    for handler_name, payload in payloads:
+        remaining = dict(payload)
+        datetime.fromisoformat(remaining.pop("completed_at"))
+        stripped.append((handler_name, remaining))
+    return stripped
+
 
 TEST_USER = authenticated_principal_fixture(
     user_id="test-user",
@@ -604,7 +623,7 @@ async def test_chat_endpoint_queues_background_cold_start_summary(monkeypatch):
         ]
 
     async def _fake_fetch_user_profile():
-        return {}
+        return None
 
     async def _fake_load_prompt_configs(_user_id):  # noqa: ARG001
         return {}
@@ -737,7 +756,6 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
             keep_messages=5,
             memory_policy=MemoryPolicy(),
         )
-        config_as_json = None
         _db_agent_id: str | None = None
 
         def resolve_selected_tool_names(self, selected_tools: list[str] | None, **_kwargs) -> set[str]:
@@ -790,7 +808,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", staticmethod(_fake_rebuild_history))
 
     async def _fake_fetch_user_profile():
-        return {}
+        return None
 
     async def _fake_load_prompt_configs(_user_id):  # noqa: ARG001
         return {}
@@ -825,7 +843,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
         return 0
 
     async def _fake_try_acquire_sse_slot(**_kwargs):
-        return True
+        return Mock()
 
     sse_kwargs: dict = {}
 
@@ -977,7 +995,7 @@ async def test_direct_tool_persisting_stream_marks_end_error_result_failed(monke
     ]
 
     assert len(events) == 1
-    assert payloads == [
+    assert _without_completion_instant(payloads) == [
         (
             HANDLER_COMPLETE_EXECUTION_PART,
             {
@@ -1023,7 +1041,7 @@ async def test_direct_tool_persisting_stream_preserves_error_message_success_pay
     ]
 
     assert len(events) == 1
-    assert payloads == [
+    assert _without_completion_instant(payloads) == [
         (
             HANDLER_COMPLETE_EXECUTION_PART,
             {
@@ -1067,7 +1085,7 @@ async def test_direct_tool_persisting_stream_completes_failed_row_for_invalid_te
         ):
             pass
 
-    assert payloads == [
+    assert _without_completion_instant(payloads) == [
         (
             HANDLER_COMPLETE_EXECUTION_PART,
             {
@@ -1110,7 +1128,7 @@ async def test_direct_tool_persisting_stream_records_cancellation_terminal_metad
         ):
             pass
 
-    assert payloads == [
+    assert _without_completion_instant(payloads) == [
         (
             HANDLER_COMPLETE_EXECUTION_PART,
             {

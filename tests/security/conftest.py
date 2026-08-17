@@ -96,7 +96,7 @@ async def _drop_tenant_database(tenant: str) -> None:
     from framework.database.tenant_provisioning import TenantProvisioner
 
     with contextlib.suppress(Exception):
-        await TenantProvisioner().deprovision_tenant(tenant, force=True)
+        await TenantProvisioner().deprovision_tenant(tenant, force=True, deprovision_s3_bucket=False)
 
 
 @pytest.fixture(autouse=True, scope="session")

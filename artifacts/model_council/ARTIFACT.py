@@ -11,6 +11,8 @@ from framework.artifacts import artifact
     in_progress_status="Deliberating",
     auto_open="on_complete",
     supports_streaming=False,
+    llm_authored=False,
+    new_agent_order=90,
     description="A multi-LLM deliberation produced by the Model Council tool. Written imperatively by the tool; the model never authors its XML.",
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

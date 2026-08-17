@@ -63,16 +63,14 @@ async def main():
 
         # Test basic operations
         print("  - Testing conversation operations...")
-        from datetime import datetime, timezone
-
         from framework.database.base import ConversationData
+        from framework.utils.datetime_utils import utc_now_naive
 
         test_conv = ConversationData(
             id="test-validation-conv",
             title="Test Conversation",
-            agent_id="test-agent-001",
-            created_at=datetime.now(timezone.utc),
-            updated_at=datetime.now(timezone.utc),
+            created_at=utc_now_naive(),
+            updated_at=utc_now_naive(),
         )
 
         # Try to create and retrieve a conversation
@@ -103,8 +101,8 @@ async def main():
                 description="Test agent for validation",
                 icon="test",
                 sub_agent_count=0,
-                created_at=datetime.now(timezone.utc),
-                updated_at=datetime.now(timezone.utc),
+                created_at=utc_now_naive(),
+                updated_at=utc_now_naive(),
             )
 
             await db.create_agent(test_agent)
@@ -145,7 +143,7 @@ async def main():
             first_agent = agents[0]
             print(f"  ✅ Sample agent: {first_agent.name} (ID: {first_agent.id})")
         else:
-            print("  ⚠️  No agents found - run migrations to seed default agents")
+            raise RuntimeError("No active agents found; run migrations to seed default agents")
 
     except (OSError, RuntimeError, ValueError) as e:
         print(f"  ❌ Agent loading failed: {e}")
@@ -163,7 +161,7 @@ async def main():
 
         # Test creating conversation
         test_conv = await ConversationService.create_conversation(
-            title="Test Service Conversation", agent_id="test-agent-001"
+            title="Test Service Conversation", agent_id=agents[0].id
         )
         print(f"  ✅ Conversation service create: {test_conv.id}")
 

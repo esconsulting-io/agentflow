@@ -36,31 +36,19 @@ import tools.calls.call_tools  # noqa: F401
 import tools.conversations.read_conversation  # noqa: F401
 import tools.conversations.search_current_conversation  # noqa: F401
 import tools.conversations.search_past_conversations  # noqa: F401
-import tools.emails.emails_tools  # noqa: F401
 import tools.internal.cached_result  # noqa: F401
 import tools.internal.load_skill  # noqa: F401
 import tools.internal.retrieval  # noqa: F401
-import tools.research.account_research.account_summary  # noqa: F401
-import tools.research.account_research.activity_timeline  # noqa: F401
-import tools.research.account_research.company_news  # noqa: F401
 import tools.research.deep_research  # noqa: F401
 import tools.research.search_web  # noqa: F401
 import tools.research.url_context  # noqa: F401
-import tools.slack.slack_tools  # noqa: F401
 import tools.youtube.youtube_tools  # noqa: F401
 
 pytestmark = [pytest.mark.integration]
 
 EVICTABLE_TOOL_NAMES: tuple[str, ...] = (
-    "account_summary",
     "deep_research",
-    "company_news",
-    "get_account_activity_timeline",
-    "get_contact_activity_timeline",
     "get_cached_result",
-    "get_opportunity_activity_timeline",
-    "get_slack_channel_history",
-    "get_slack_thread_replies",
     "get_url_context",
     "get_youtube_transcript",
     "load_skill",
@@ -69,18 +57,10 @@ EVICTABLE_TOOL_NAMES: tuple[str, ...] = (
     "retrieval",
     "search_current_conversation",
     "search_past_conversations",
-    "search_slack_messages",
     "search_web",
 )
 
-NON_EVICTABLE_ACTION_TOOL_NAMES: tuple[str, ...] = (
-    "make_call",
-    "manage_email",
-    "post_meeting_notes_to_slack",
-    "send_email",
-    "send_slack_dm",
-    "send_slack_message",
-)
+NON_EVICTABLE_ACTION_TOOL_NAMES: tuple[str, ...] = ("make_call",)
 
 
 def _big_payload(tool_name: str) -> str:
@@ -208,25 +188,11 @@ def test_non_evictable_tool_is_never_evicted_regardless_of_size():
     assert registered.evictable is False
 
 
-def test_slack_channel_history_payload_is_stubbed_after_one_user_turn():
-    call_id = "call_slack_history_1"
-    history = [
-        _user("load the channel history"),
-        _assistant_with_tool_call("get_slack_channel_history", call_id=call_id),
-        _tool_message("get_slack_channel_history", tool_call_id=call_id),
-        _user("now summarize it"),
-    ]
-
-    evict_stale_tool_results(history, conversation_id="conv-slack-history")
-
-    _assert_stub(history[2]["content"], tool_name="get_slack_channel_history", call_id=call_id)
-
-
 def test_context_usage_snapshot_drops_stubbed_large_tool_payloads(monkeypatch):
     monkeypatch.setattr("framework.context_usage._count_tokens", lambda _model, text: len(text))
     monkeypatch.setattr("framework.context_usage._model_context_window", lambda _model: 200_000)
 
-    tool_names = ("get_slack_channel_history", "get_account_activity_timeline", "get_youtube_transcript")
+    tool_names = ("get_url_context", "deep_research", "get_youtube_transcript")
     history = [_user("gather everything")]
     for index, tool_name in enumerate(tool_names, start=1):
         call_id = f"call_large_{index}"
@@ -447,7 +413,7 @@ async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(_is
                 conversation_id=conversation_id,
                 part_type="user",
                 seq=1,
-                content="please load Slack channel history",
+                content="please run deep research",
                 started_at=base_ts,
             ),
             ConversationPartData(
@@ -455,11 +421,11 @@ async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(_is
                 conversation_id=conversation_id,
                 part_type="tool_request",
                 seq=2,
-                call_id="call_slack_history_1",
+                call_id="call_deep_research_1",
                 parent_call_id="root_1",
                 root_call_id="root_1",
-                tool_name="get_slack_channel_history",
-                input_data={"channel_id": "C123"},
+                tool_name="deep_research",
+                input_data={"query": "retention"},
                 status="running",
                 started_at=base_ts,
             ),
@@ -468,10 +434,10 @@ async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(_is
                 conversation_id=conversation_id,
                 part_type="tool_response",
                 seq=3,
-                call_id="call_slack_history_1",
+                call_id="call_deep_research_1",
                 parent_call_id="root_1",
                 root_call_id="root_1",
-                tool_name="get_slack_channel_history",
+                tool_name="deep_research",
                 output_data=full_output,
                 status="completed",
                 started_at=base_ts,
@@ -482,7 +448,7 @@ async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(_is
                 part_type="agent_text",
                 seq=4,
                 call_id="root_1",
-                content="loaded Slack channel history",
+                content="loaded deep research",
                 started_at=base_ts,
             ),
             ConversationPartData(
@@ -490,7 +456,7 @@ async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(_is
                 conversation_id=conversation_id,
                 part_type="user",
                 seq=5,
-                content="summarize that channel history",
+                content="summarize that research",
                 started_at=base_ts,
             ),
         ]
@@ -501,28 +467,24 @@ async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(_is
         evict_stale_tool_results(history, conversation_id=conversation_id)
 
         tool_messages = [
-            m
-            for m in history
-            if m.get("role") in (MessageRole.TOOL, "tool") and m.get("name") == "get_slack_channel_history"
+            m for m in history if m.get("role") in (MessageRole.TOOL, "tool") and m.get("name") == "deep_research"
         ]
         assert len(tool_messages) == 1
         _assert_stub(
             tool_messages[0]["content"],
-            tool_name="get_slack_channel_history",
-            call_id="call_slack_history_1",
+            tool_name="deep_research",
+            call_id="call_deep_research_1",
         )
         assert (
             await get_cached_result(
-                "call_slack_history_1",
+                "call_deep_research_1",
                 runtime=build_tool_runtime_context(call_id="hydrate-retained", conversation_id=conversation_id),
             )
             == full_output
         )
 
         active_parts = await ConversationService.get_conversation_parts(conversation_id, limit=None)
-        response_parts = [
-            p for p in active_parts if p.part_type == "tool_response" and p.tool_name == "get_slack_channel_history"
-        ]
+        response_parts = [p for p in active_parts if p.part_type == "tool_response" and p.tool_name == "deep_research"]
         assert len(response_parts) == 1
         assert response_parts[0].output_data == full_output
     finally:

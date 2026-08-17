@@ -62,12 +62,16 @@ def test_search_response_model_validates_single_and_multi_shapes() -> None:
             "knowledge_bases_searched": ["Docs"],
             "errors": [],
             "kb_timings": [{"kb_name": "Docs", "duration_ms": 1.2, "result_count": 1}],
+            # Evidence-budget flag emitted by multi-KB fusion; the strict
+            # model must accept it or every live multi-KB search 500s.
+            "truncated": False,
         },
     }
 
     response = KnowledgeBaseSearchResponse.model_validate(payload)
     assert response.documents[0].bm25_score == 0.61
     assert response.search_metadata.fusion_method == "reciprocal_rank_fusion"
+    assert response.search_metadata.truncated is False
 
 
 def test_document_serialization_drops_internal_top_level_fields_for_strict_response() -> None:

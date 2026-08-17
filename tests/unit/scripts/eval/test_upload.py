@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gzip
 import json
 from pathlib import Path
 
@@ -372,7 +373,7 @@ def test_full_trace_redaction_does_not_silently_truncate_oversize_strings() -> N
     assert redacted["events"][0]["content"]["api_key"] == "[REDACTED]"
 
 
-def test_upload_run_raises_structured_failure_for_oversized_trace(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_upload_run_uploads_truncated_trace_when_over_byte_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     terminal_statuses: list[str] = []
     marker_uploads: list[dict] = []
     monkeypatch.setattr(upload_module, "MAX_TRACE_BODY_BYTES", 10)
@@ -388,24 +389,21 @@ def test_upload_run_raises_structured_failure_for_oversized_trace(monkeypatch: p
         lambda *_args, **kwargs: terminal_statuses.append(kwargs["json"]["status"]) or _Response(200),
     )
 
-    with pytest.raises(upload_module.TraceUploadBatchError) as exc_info:
-        upload_module.upload_run(
-            {"dataset_id": "dataset", "tag": "test", "status": "running", "scores": []},
-            traces=[
-                {
-                    "scenario_id": "oversized",
-                    "turn_index": 2,
-                    "run_index": 3,
-                    "events": [{"content": "too large"}],
-                }
-            ],
-            api_base="https://dashboard.example/api",
-        )
+    result = upload_module.upload_run(
+        {"dataset_id": "dataset", "tag": "test", "status": "running", "scores": []},
+        traces=[
+            {
+                "scenario_id": "oversized",
+                "turn_index": 2,
+                "run_index": 3,
+                "events": [{"content": "too large"}],
+            }
+        ],
+        api_base="https://dashboard.example/api",
+    )
 
-    assert exc_info.value.run_id == "run-1"
-    assert exc_info.value.failures[0].identity == "oversized t2 r3"
-    assert "exceeds 10 byte limit" in exc_info.value.failures[0].reason
-    assert terminal_statuses == ["failed"]
+    assert result == {"id": "run-1"}
+    assert terminal_statuses == ["completed"]
     assert len(marker_uploads) == 1
     marker = marker_uploads[0]
     assert marker["scenario_id"] == "oversized"
@@ -416,6 +414,58 @@ def test_upload_run_raises_structured_failure_for_oversized_trace(monkeypatch: p
     assert marker["trace_omitted"]["reason"] == "size_limit"
     assert marker["trace_omitted"]["original_byte_size"] > 10
     assert marker["trace_omitted"]["max_byte_size"] == 10
+
+
+def test_prepare_trace_for_upload_preserves_partial_content_with_string_truncation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        upload_module,
+        "_maybe_gzip_trace_body",
+        lambda body, **_kwargs: (body, {}),
+    )
+    prompt = "p" * 500
+    trace = {
+        "scenario_id": "scenario",
+        "turn_index": 0,
+        "run_index": 0,
+        "events": [{"content": {"prompt": prompt, "api_key": "secret"}}],
+    }
+    _, body, headers, truncation_meta = upload_module._prepare_trace_for_upload(
+        trace,
+        scenario_id="scenario",
+        turn_index=0,
+        run_index=0,
+        max_bytes=560,
+    )
+
+    uploaded = json.loads(body.decode("utf-8"))
+    assert truncation_meta is not None
+    assert len(body) <= 560
+    assert uploaded["events"]
+    assert uploaded["events"][0]["content"]["api_key"] == "[REDACTED]"
+    assert "...<truncated" in uploaded["events"][0]["content"]["prompt"]
+
+
+def test_prepare_trace_for_upload_uses_gzip_when_it_fits_under_limit() -> None:
+    trace = {
+        "scenario_id": "scenario",
+        "turn_index": 0,
+        "run_index": 0,
+        "events": [{"content": {"prompt": "x" * 20_000}}],
+    }
+    _, body, headers, truncation_meta = upload_module._prepare_trace_for_upload(
+        trace,
+        scenario_id="scenario",
+        turn_index=0,
+        run_index=0,
+        max_bytes=2_000,
+    )
+
+    assert truncation_meta is None
+    assert headers == {"Content-Encoding": "gzip"}
+    assert len(body) <= 2_000
+    assert json.loads(gzip.decompress(body).decode("utf-8"))["events"][0]["content"]["prompt"] == "x" * 20_000
 
 
 def test_upload_run_leaves_complete_data_running_when_finalization_fails(

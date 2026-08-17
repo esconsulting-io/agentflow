@@ -9,7 +9,6 @@ and standard SSE features.
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 import contextlib
-import contextvars
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import inspect
@@ -27,6 +26,7 @@ from framework.context_usage import public_context_usage_from_metrics
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.tools.progress import ARTIFACT_RESULT_DELTA_CONTENT_TYPE, ArtifactResultDelta
+from framework.utils.async_tasks import fire_and_forget
 from framework.utils.kwargs_utils import build_call_id
 
 logger = get_logger()
@@ -319,15 +319,23 @@ _MAX_SSE_CONNECTIONS_PER_USER = int(os.getenv("MAX_SSE_CONNECTIONS_PER_USER", "1
 _sse_semaphore = asyncio.Semaphore(_MAX_SSE_CONNECTIONS)
 _SSELeaseToken = tuple[str, str]
 _SSELeaseGroup = tuple[_SSELeaseToken, ...]
-_current_sse_slot_lease_id: contextvars.ContextVar[tuple[_SSELeaseGroup, ...] | None] = contextvars.ContextVar(
-    "current_sse_slot_lease_id",
-    default=None,
-)
+_DISTRIBUTED_SSE_RELEASE_TIMEOUT_SECONDS = 1.0
 
 # Shutdown flag: flipped by ``mark_sse_shutting_down`` at the top of the
 # lifespan teardown so new SSE requests get an immediate 503 instead of
 # acquiring a slot that would be yanked out from under them.
 _shutting_down = False
+
+
+def _get_running_loop_or_none() -> asyncio.AbstractEventLoop | None:
+    """Return the active loop without failing during interpreter teardown."""
+    get_running_loop = getattr(asyncio, "get_running_loop", None)
+    if get_running_loop is None:
+        return None
+    try:
+        return get_running_loop()
+    except RuntimeError:
+        return None
 
 
 def mark_sse_shutting_down() -> None:
@@ -565,15 +573,68 @@ async def _release_distributed_sse_slot(lease_token: _SSELeaseToken) -> bool:
     return True
 
 
+async def _release_distributed_sse_slots(lease_tokens: _SSELeaseGroup) -> None:
+    """Best-effort bounded cleanup for one lease's exact Redis tokens."""
+    try:
+        async with asyncio.timeout(_DISTRIBUTED_SSE_RELEASE_TIMEOUT_SECONDS):
+            for lease_token in lease_tokens:
+                await _release_distributed_sse_slot(lease_token)
+    except asyncio.TimeoutError:
+        logger.warning(
+            "Distributed SSE slot release timed out; stale leases will expire by TTL",
+            event="sse.distributed_slot_release_timeout",
+            data={"lease_count": len(lease_tokens)},
+        )
+
+
+def _schedule_distributed_sse_slot_release(lease_tokens: _SSELeaseGroup) -> asyncio.Task[Any] | None:
+    """Detach Redis cleanup from stream cancellation while keeping shutdown drain aware of it."""
+    if not lease_tokens or _get_running_loop_or_none() is None:
+        return None
+    cleanup = _release_distributed_sse_slots(lease_tokens)
+    try:
+        return fire_and_forget(cleanup, description="distributed SSE slot release")
+    except RuntimeError:
+        cleanup.close()
+        return None
+
+
+@dataclass(slots=True)
+class SseSlotLease:
+    """Identity-bearing ownership of one local slot and its exact Redis leases."""
+
+    semaphore: asyncio.Semaphore
+    distributed_tokens: _SSELeaseGroup = ()
+    _released: bool = False
+
+    @property
+    def released(self) -> bool:
+        return self._released
+
+    def release(self) -> None:
+        """Release local capacity exactly once and detach bounded Redis cleanup.
+
+        The idempotence decision and semaphore release contain no await points,
+        so concurrent callers cannot increment local capacity twice. Redis
+        cleanup is intentionally best effort: it is cancellation-independent,
+        bounded, and backed by the distributed lease TTL.
+        """
+        if self._released:
+            return
+        self._released = True
+        self.semaphore.release()
+        _schedule_distributed_sse_slot_release(self.distributed_tokens)
+
+
 async def try_acquire_sse_slot(
     *,
     tenant_id: str | None = None,
     user_id: str | None = None,
-) -> bool:
+) -> SseSlotLease | None:
     """Non-blocking attempt to reserve an SSE connection slot.
 
-    Returns True if a slot was acquired (caller MUST ensure the stream
-    generator eventually releases it). Returns False when at capacity, or
+    Returns an identity-bearing lease if a slot was acquired (caller MUST
+    ensure the response eventually releases it). Returns None at capacity, or
     immediately if the process is shutting down so new requests get a 503
     instead of racing the drain window.
 
@@ -585,11 +646,12 @@ async def try_acquire_sse_slot(
     tenant and per-user caps silently degrade to global-only enforcement.
     """
     if _shutting_down:
-        return False
+        return None
     try:
-        await asyncio.wait_for(_sse_semaphore.acquire(), timeout=0.01)
+        acquired_semaphore = _sse_semaphore
+        await asyncio.wait_for(acquired_semaphore.acquire(), timeout=0.01)
     except asyncio.TimeoutError:
-        return False
+        return None
     resolved_tenant = tenant_id if tenant_id is not None else get_tenant_id()
     resolved_user = user_id if user_id is not None else get_user_id()
     try:
@@ -598,80 +660,42 @@ async def try_acquire_sse_slot(
             user_id=resolved_user,
         )
     except BaseException:
-        _sse_semaphore.release()
+        acquired_semaphore.release()
         raise
     if not allowed:
-        _sse_semaphore.release()
-        return False
-    if lease_ids is not None:
-        current_lease_groups = _current_sse_slot_lease_id.get() or ()
-        _current_sse_slot_lease_id.set((*current_lease_groups, lease_ids))
-    return True
-
-
-def release_sse_slot() -> None:
-    _sse_semaphore.release()
-    current_lease_groups = _current_sse_slot_lease_id.get()
-    if current_lease_groups is None:
-        return
-    if not current_lease_groups:
-        _current_sse_slot_lease_id.set(None)
-        return
-    lease_group = current_lease_groups[-1]
-    remaining_lease_groups = current_lease_groups[:-1]
-    _current_sse_slot_lease_id.set(remaining_lease_groups or None)
-    # Process teardown without a running loop: stale leases are cleaned by the
-    # next acquire after the lease age exceeds the configured TTL.
-    with contextlib.suppress(RuntimeError):
-        loop = asyncio.get_running_loop()
-        for lease_token in lease_group:
-            loop.create_task(_release_distributed_sse_slot(lease_token))
-
-
-@dataclass
-class SseSlotLease:
-    """Acquired SSE slot; mark handed_off once the streaming response owns release."""
-
-    release: Callable[[], None]
-    handed_off: bool = False
-    released: bool = False
-
-    def release_if_unhanded(self) -> None:
-        if not self.handed_off and not self.released:
-            self.released = True
-            self.release()
+        acquired_semaphore.release()
+        return None
+    return SseSlotLease(
+        semaphore=acquired_semaphore,
+        distributed_tokens=lease_ids or (),
+    )
 
 
 async def acquire_sse_slot_or_503(
     *,
     tenant_id: str | None,
     user_id: str | None,
-    acquire: Callable[..., Awaitable[bool]] = try_acquire_sse_slot,
-    release: Callable[[], None] = release_sse_slot,
+    acquire: Callable[..., Awaitable[SseSlotLease | None]] = try_acquire_sse_slot,
 ) -> SseSlotLease:
-    if not await acquire(tenant_id=tenant_id, user_id=user_id):
+    lease = await acquire(tenant_id=tenant_id, user_id=user_id)
+    if lease is None:
         raise HTTPException(status_code=503, detail="Server at streaming capacity")
-    return SseSlotLease(release=release)
+    return lease
 
 
-@contextlib.asynccontextmanager
-async def sse_slot_or_503(
-    *,
-    tenant_id: str | None,
-    user_id: str | None,
-    acquire: Callable[..., Awaitable[bool]] = try_acquire_sse_slot,
-    release: Callable[[], None] = release_sse_slot,
-) -> AsyncIterator[SseSlotLease]:
-    lease = await acquire_sse_slot_or_503(
-        tenant_id=tenant_id,
-        user_id=user_id,
-        acquire=acquire,
-        release=release,
-    )
-    try:
-        yield lease
-    finally:
-        lease.release_if_unhanded()
+class _LeaseOwnedStreamingResponse(StreamingResponse):
+    """StreamingResponse that releases capacity even when ASGI setup fails."""
+
+    def __init__(self, *args: Any, sse_lease: SseSlotLease | None, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._sse_lease = sse_lease
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            if self._sse_lease is not None:
+                self._sse_lease.release()
 
 
 def create_sse_response(
@@ -680,7 +704,7 @@ def create_sse_response(
     connection_timeout: int = DEFAULT_SSE_CONNECTION_TIMEOUT,
     cancel_on_disconnect: bool = True,
     heartbeat_interval: float = DEFAULT_SSE_HEARTBEAT_INTERVAL,
-    release_sse_slot_on_close: bool = True,
+    sse_lease: SseSlotLease | None = None,
     include_trace_phases: bool = False,
 ) -> StreamingResponse:
     """
@@ -699,16 +723,16 @@ def create_sse_response(
         cancel_on_disconnect: When true, cancel the tracked root call if the
             client disconnects. Set false only for streams backed by detached
             background execution that should continue after navigation.
-        release_sse_slot_on_close: When true, release one previously acquired
-            SSE capacity slot when this response closes. Set false only when the
-            caller wraps ``event_generator`` and releases the slot in that
-            generator's close path.
+        sse_lease: Exact capacity lease owned by this response. Omit only when
+            the caller did not acquire managed SSE capacity.
         include_trace_phases: When true, include internal trace-phase diagnostic
             events in the public SSE stream.
 
     Returns:
         StreamingResponse configured for SSE
     """
+    cancelled_error = asyncio.CancelledError
+    timeout_error = asyncio.TimeoutError
 
     async def sse_event_stream():
         """Convert events to proper SSE format."""
@@ -721,16 +745,9 @@ def create_sse_response(
         last_root_call_id: str | None = None  # track for error event attribution
         pump_task: asyncio.Task[None] | None = None
 
-        # Guard against slot leaks: CancelledError/GeneratorExit re-raises can
-        # prevent the finally block from executing in async generators.  Release
-        # exactly once regardless of which exit path fires.
-        _slot_released = False
-
         def _release_slot_once() -> None:
-            nonlocal _slot_released
-            if release_sse_slot_on_close and not _slot_released:
-                _slot_released = True
-                release_sse_slot()
+            if sse_lease is not None:
+                sse_lease.release()
 
         def _record_sse_metric(method_name: str, *args: Any, **kwargs: Any) -> None:
             if _sse_metrics is None:
@@ -822,7 +839,7 @@ def create_sse_response(
                 wait_timeout = min(max(heartbeat_interval, 0.001), remaining)
                 try:
                     item = await asyncio.wait_for(queue.get(), timeout=wait_timeout)
-                except asyncio.TimeoutError:
+                except timeout_error:
                     yield ": heartbeat\n\n"
                     continue
 
@@ -863,7 +880,7 @@ def create_sse_response(
                     seq += 1
                     yield _encode_sse_frame(safe_event)
 
-        except asyncio.CancelledError:
+        except cancelled_error:
             # Client disconnected — either cancel the backing call or only
             # detach from it, depending on how the stream was constructed.
             logger.debug(f"SSE stream cancelled (client disconnect, root_call_id={last_root_call_id})")
@@ -887,8 +904,10 @@ def create_sse_response(
                 _release_slot_once()
             except Exception as release_exc:  # noqa: BLE001
                 logger.warning(f"SSE slot release failed during generator exit: {release_exc}")
-            with contextlib.suppress(RuntimeError):
-                asyncio.get_running_loop().create_task(_handle_stream_disconnect())
+            loop = _get_running_loop_or_none()
+            if loop is not None:
+                with contextlib.suppress(RuntimeError):
+                    loop.create_task(_handle_stream_disconnect())
             raise
         except Exception as e:
             logger.error(f"Error in SSE event stream: {e}", exc_info=True)
@@ -896,7 +915,8 @@ def create_sse_response(
 
             # Send standardized error event using the tracked root call_id so the
             # frontend can match it to the active operation and clear loading state.
-            error_event = create_error_event(e, call_id=last_root_call_id)
+            # create_error_event redacts and bounds the message before exposing it.
+            error_event = create_error_event(e, call_id=last_root_call_id)  # codeql[py/stack-trace-exposure]
             if last_root_call_id:
                 error_event["root_call_id"] = last_root_call_id
             error_event["seq"] = _next_terminal_seq()
@@ -911,13 +931,21 @@ def create_sse_response(
             _record_sse_metric("histogram", "sse.duration_seconds", _sse_duration)
             _record_sse_metric("increment", "sse.connections_closed")
 
-    # Return StreamingResponse with proper SSE configuration
-    return StreamingResponse(
-        sse_event_stream(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
-    )
+    # Return StreamingResponse with proper SSE configuration. Construction can
+    # fail before ASGI receives the response, so keep lease cleanup in this
+    # frame as well as in the stream and response call lifecycles.
+    try:
+        return _LeaseOwnedStreamingResponse(
+            sse_event_stream(),
+            sse_lease=sse_lease,
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+    except BaseException:
+        if sse_lease is not None:
+            sse_lease.release()
+        raise

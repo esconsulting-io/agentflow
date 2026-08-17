@@ -6,12 +6,14 @@ from pydantic import BaseModel, ValidationError
 import pytest
 
 from config.settings import DEFAULT_AGENT_LLM_MODEL, DEFAULT_TOOL_LLM_MODEL
+import framework.llm.model_registry as model_registry
 from framework.llm.model_registry import (
     ModelSpec,
     SupportedModelId,
     apply_llm_config_update,
     build_llm_config,
     clear_spec_overrides,
+    get_agentflow_model_catalog_ids,
     get_canonical_model_id,
     get_default_reasoning_effort,
     get_model_provider,
@@ -23,12 +25,17 @@ from framework.llm.model_registry import (
     map_text_verbosity_for_model,
     normalize_supported_model_id,
     set_catalog_model_specs,
+    set_model_catalog_ready,
     supports_json_schema_response_format,
     supports_tools,
 )
 from framework.llm.response_formats import strict_json_schema
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+def test_default_reasoning_effort_stays_latency_conservative() -> None:
+    assert model_registry.DEFAULT_REASONING_EFFORT == "low"
 
 
 def test_gpt_55_is_registered_with_current_limits_and_pricing() -> None:
@@ -130,6 +137,30 @@ def test_openai_release_snapshot_aliases_are_lookup_only() -> None:
 
 def test_default_agent_model_is_supported() -> None:
     assert is_supported_model(DEFAULT_AGENT_LLM_MODEL)
+
+
+def test_agentflow_catalog_fails_closed_until_live_catalog_is_ready() -> None:
+    set_model_catalog_ready(False)
+    try:
+        assert get_agentflow_model_catalog_ids() == []
+    finally:
+        set_model_catalog_ready(True)
+
+
+def test_agentflow_catalog_drops_replacement_targets_missing_from_live_catalog(monkeypatch) -> None:
+    source_id = "openai/gpt-5.5"
+    replacement_id = "openai/gpt-5.5-pro"
+    monkeypatch.setattr(model_registry, "_platform_model_replacements", lambda: {source_id: replacement_id})
+    set_catalog_model_specs(
+        overrides={},
+        discovered={},
+        available_model_ids={source_id},
+        snapshot_id="catalog:test",
+    )
+    try:
+        assert get_agentflow_model_catalog_ids() == []
+    finally:
+        clear_spec_overrides()
 
 
 def test_reasoning_capable_models_support_the_declared_default_effort() -> None:

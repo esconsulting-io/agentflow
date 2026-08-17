@@ -151,6 +151,32 @@ def resolve_tenants(
     return tenants
 
 
+def resolve_business_tenants(
+    env: Mapping[str, str] | None = None,
+    tenant_discoverer: Callable[[Mapping[str, str]], list[str]] | None = None,
+) -> list[str]:
+    """Resolve tenant databases that are eligible for business workloads.
+
+    The readiness database is infrastructure-owned and may intentionally have a
+    tenant-shaped name. Keep it available to migration tooling while excluding
+    it from scheduled, outbox, and Slack worker execution.
+    """
+    env_map = env or os.environ
+    tenants = resolve_tenants(env=env_map, tenant_discoverer=tenant_discoverer)
+    healthcheck_database = env_map.get("DB_HEALTHCHECK_DATABASE", "").strip().lower()
+    if not healthcheck_database:
+        return tenants
+
+    business_tenants = [tenant for tenant in tenants if tenant != healthcheck_database]
+    if len(business_tenants) != len(tenants):
+        logger.debug(
+            "Excluded readiness database from business tenant discovery",
+            event="business_tenant_discovery_healthcheck_excluded",
+            data={"database_name": healthcheck_database},
+        )
+    return business_tenants
+
+
 def build_admin_database_url(env: Mapping[str, str] | None = None) -> str:
     """
     Build a DATABASE_URL pointing at the PostgreSQL admin database.

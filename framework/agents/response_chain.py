@@ -350,3 +350,24 @@ class ResponseChainManager:
                     "Failed to clear stale last_response_id",
                     data={**self._log_data(), "error": str(clear_error)},
                 )
+
+    async def invalidate_for_prompt_change(self) -> None:
+        """Drop provider-side continuation state after the prompt changes.
+
+        A ``previous_response_id`` continuation includes the provider's prior
+        system prompt. If live memory changes that prompt during a tool loop,
+        continuing the chain would silently send the model stale instructions.
+        The next call must rebuild from the current conversation and prompt.
+        """
+        self._record_chain_fallback("prompt_changed")
+        self._clear_response_metrics()
+        if not self._can_persist:
+            return
+        try:
+            await self._drain_persist_task()
+            await self._clear_persisted_id()
+        except (ConnectionError, RuntimeError, OSError) as exc:
+            logger.warning(
+                "Failed to clear last_response_id after prompt change",
+                data={**self._log_data(), "error": str(exc), "reason": "prompt_changed"},
+            )

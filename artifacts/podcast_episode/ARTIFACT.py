@@ -3,7 +3,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from artifacts.podcast_episode.progress import PODCAST_EPISODE_PROGRESS_UPDATES
-from framework.artifacts import StateAction, artifact
+from framework.artifacts import ArtifactBackendActionRoute, StateAction, artifact
 
 
 class PodcastSegment(BaseModel):
@@ -49,6 +49,22 @@ class PodcastEpisodeContent(BaseModel):
     stream_result=False,
     progress_updates=PODCAST_EPISODE_PROGRESS_UPDATES,
     backend_actions=("regenerate",),
+    backend_action_routes={
+        "regenerate": ArtifactBackendActionRoute(
+            method="POST", path="/artifacts/{artifact_id}/podcast-episode/regenerate"
+        )
+    },
+    server_managed_content_keys=(
+        "audio_content_type",
+        "audio_file_id",
+        "audio_filename",
+        "duration_seconds",
+        "script_model",
+        "size_bytes",
+    ),
+    llm_authored=False,
+    export_formats=("mp3",),
+    default_export_format="mp3",
     description="An inline-generated podcast episode with audio playback and a transcript. Produced by the podcast tool; the model never authors its XML.",
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

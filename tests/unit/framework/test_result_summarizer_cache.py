@@ -64,6 +64,31 @@ def _restore_tool_registry(tool_registry, snapshot) -> None:
         tool_registry._tenant_states.update(tenant_states)
 
 
+def test_register_cached_tool_accepts_strict_positive_minimum_items() -> None:
+    tool_name = "extension_threshold_fixture"
+    try:
+        result_summarizers.register_cached_tool(
+            tool_name=tool_name,
+            summarizer=lambda result: result,
+            items_key="rows",
+            minimum_items=10,
+        )
+
+        assert result_summarizers._REGISTRY[tool_name].minimum_items == 10
+    finally:
+        result_summarizers._REGISTRY.pop(tool_name, None)
+
+
+@pytest.mark.parametrize("minimum_items", [0, -1, True, 1.5, "10"])
+def test_register_cached_tool_rejects_invalid_minimum_items(minimum_items: object) -> None:
+    with pytest.raises(ValueError, match="minimum_items must be a positive integer"):
+        result_summarizers.register_cached_tool(
+            tool_name="invalid_extension_threshold_fixture",
+            summarizer=lambda result: result,
+            minimum_items=minimum_items,  # type: ignore[arg-type]
+        )
+
+
 def _snapshot_artifact_registries():
     from framework.artifacts import (
         defaults as artifact_defaults,
@@ -153,6 +178,30 @@ def test_cached_tool_catalog_and_descriptions_match_summarizer_registry() -> Non
         result_summarizers._REGISTRY.update(result_registry_snapshot)
         _restore_artifact_registries(artifact_registry_snapshot)
         _restore_discovery_modules(module_snapshot)
+
+
+def test_cached_result_description_hint_is_shape_only_and_covers_cache_error() -> None:
+    hint = result_summarizers.CACHED_RESULT_DESCRIPTION_HINT
+
+    assert "{summary, summary_completeness, cache_id, tool_name, cached_at, expires_at}" in hint
+    assert "{tool_name, summary, summary_completeness, cache_error}" in hint
+    assert "only when the preview is insufficient" in hint
+    assert "for the full set" not in hint
+
+
+def test_warehouse_summary_carries_no_per_result_fetch_imperative() -> None:
+    module_name = "framework.artifacts._discovered.warehouse_query_result"
+    module = sys.modules.get(module_name)
+    if module is None:
+        from framework.artifacts.defaults import load_artifact_defaults
+
+        load_artifact_defaults()
+        module = sys.modules[module_name]
+
+    summary = module.summarize({"records": [{"id": 1}], "fields": ["id"], "total": 1})
+
+    assert "usage" not in summary
+    assert "get_cached_result" not in json.dumps(summary, default=str)
 
 
 def test_cached_result_description_does_not_duplicate_exact_hint() -> None:
@@ -340,6 +389,7 @@ async def test_cache_large_result_returns_bounded_summary_when_result_exceeds_ca
     assert result is not None
     assert result["tool_name"] == "cache_oversize_fixture"
     assert result["summary"] == {"total": 3}
+    assert result["summary_completeness"] == "lossy"
     assert "cache_error" in result
     assert "narrower query" in result["cache_error"]
 
@@ -368,433 +418,6 @@ async def test_cache_large_result_is_best_effort_when_summarizer_fails(monkeypat
     assert result is None
 
 
-def test_records_tool_summary_matches_artifact_preview_chrome():
-    summary = result_summarizers._summarize_records(
-        {
-            "records": [
-                {
-                    "id": "acct-nvidia",
-                    "object_type": "accounts",
-                    "display_name": "NVIDIA",
-                }
-            ],
-            "count": 1,
-            "counts_by_object": {"accounts": 1},
-        }
-    )
-
-    assert summary["title"] == "Accounts records"
-    assert summary["subtitle"] == "1 total"
-    assert summary["object_type"] == "accounts"
-
-
-@pytest.mark.asyncio
-async def test_search_meetings_cache_summary_caps_attendees_but_stores_full_payload(monkeypatch):
-    attendees = [
-        {
-            "name": f"Attendee {index}",
-            "email": f"attendee-{index}@example.com",
-            "responseStatus": "accepted",
-        }
-        for index in range(15)
-    ]
-    result = {
-        "count": 1,
-        "meetings": [
-            {
-                "uuid": "meeting-1",
-                "name": "Customer Sync",
-                "attendees_count": len(attendees),
-                "attendees": attendees,
-            }
-        ],
-    }
-    captured: dict[str, object] = {}
-
-    class _RecordingCache:
-        async def store_ref(self, conversation_id, encoded_data, encoded_byte_length, *, items_key, ttl_seconds):
-            captured["conversation_id"] = conversation_id
-            captured["encoded_data"] = encoded_data
-            captured["encoded_byte_length"] = encoded_byte_length
-            captured["items_key"] = items_key
-            captured["ttl_seconds"] = ttl_seconds
-            return CachedResultRef(cache_id="cr_meetingsfull", cached_at=_CACHED_AT, expires_at=_EXPIRES_AT)
-
-    monkeypatch.setattr(result_summarizers, "ensure_artifact_result_summarizers_initialized", lambda: None)
-    monkeypatch.setattr(result_summarizers, "get_result_cache", lambda: _RecordingCache())
-
-    cached = await result_summarizers.cache_large_result(result, "search_meetings", "conv_1", mode="always")
-
-    assert cached is not None
-    assert cached["cache_id"] == "cr_meetingsfull"
-    assert captured["items_key"] == "meetings"
-    stored = json.loads(captured["encoded_data"])
-    assert len(stored["meetings"][0]["attendees"]) == 15
-
-    preview_meeting = cached["summary"]["preview"][0]
-    assert len(preview_meeting["attendees"]) == result_summarizers.MEETING_SUMMARY_ATTENDEE_LIMIT
-    assert preview_meeting["attendees_count"] == 15
-
-
-@pytest.mark.asyncio
-async def test_emails_cache_summary_includes_drill_in_usage_hint(monkeypatch):
-    result = {
-        "total": 5,
-        "emails": [
-            {
-                "email_id": f"email-{index}",
-                "subject": f"Subject {index}",
-                "from": "sender@example.com",
-                "timestamp": "2026-06-23T12:00:00Z",
-            }
-            for index in range(5)
-        ],
-    }
-
-    class _RecordingCache:
-        async def store_ref(self, conversation_id, encoded_data, encoded_byte_length, *, items_key, ttl_seconds):
-            return CachedResultRef(cache_id="cr_emailfull", cached_at=_CACHED_AT, expires_at=_EXPIRES_AT)
-
-    monkeypatch.setattr(result_summarizers, "ensure_artifact_result_summarizers_initialized", lambda: None)
-    monkeypatch.setattr(result_summarizers, "get_result_cache", lambda: _RecordingCache())
-
-    cached = await result_summarizers.cache_large_result(result, "emails", "conv_emails", mode="always")
-
-    assert cached is not None
-    assert cached["cache_id"] == "cr_emailfull"
-    assert cached["summary"]["total"] == 5
-    assert len(cached["summary"]["preview"]) == 3
-    assert "get_cached_result" in cached["summary"]["usage"]
-    assert "cache_id" in cached["summary"]["usage"]
-
-
-def test_account_information_summary_includes_drill_in_usage_hint() -> None:
-    summary = result_summarizers._summarize_account_info(
-        {
-            "account": {"accountName": "Acme", "accountId": "acct-1"},
-            "key_contacts": [{"firstName": "Ada", "lastName": "Lovelace", "title": "CTO"}],
-            "open_opportunities": [{"name": "Renewal", "stageName": "Proposal", "amount": 1000}],
-            "engagement": {"meeting_total_last_30d": 2, "email_total_last_30d": 5},
-        }
-    )
-
-    assert summary["account_name"] == "Acme"
-    assert summary["account_id"] == "acct-1"
-    assert summary["contact_preview"] == [{"name": "Ada Lovelace", "title": "CTO"}]
-    assert summary["opp_preview"] == [{"name": "Renewal", "stage": "Proposal", "amount": 1000}]
-    assert "get_cached_result" in summary["usage"]
-    assert "cache_id" in summary["usage"]
-
-
-def test_account_information_summary_reads_live_compact_fields() -> None:
-    summary = result_summarizers._summarize_account_info(
-        {
-            "account": {
-                "id": "acct-1",
-                "name": "Acme",
-                "health_flag": "Green",
-                "renewal_date": "2026-09-30",
-            },
-            "key_contacts": [
-                {
-                    "display_name": "Ada Lovelace",
-                    "first_name": "Ada",
-                    "last_name": "Lovelace",
-                    "title": "CTO",
-                }
-            ],
-            "open_opportunities": [{"name": "Renewal", "stage_name": "Proposal", "amount": 1000}],
-        }
-    )
-
-    assert summary["account_name"] == "Acme"
-    assert summary["account_id"] == "acct-1"
-    assert summary["health_flag"] == "Green"
-    assert summary["renewal_date"] == "2026-09-30"
-    assert summary["contact_preview"] == [{"name": "Ada Lovelace", "title": "CTO"}]
-    assert summary["opp_preview"] == [{"name": "Renewal", "stage": "Proposal", "amount": 1000}]
-
-
-def test_account_information_summary_reads_eval_fixture_fields() -> None:
-    summary = result_summarizers._summarize_account_info(
-        {
-            "account": {
-                "id": "acc-meridian-001",
-                "name": "Meridian Labs",
-                "healthFlag": "Green",
-                "renewalDate": "2026-11-15",
-            },
-            "key_contacts": [
-                {
-                    "id": "con-elena-001",
-                    "name": "Elena Torres",
-                    "title": "Director of Product",
-                }
-            ],
-        }
-    )
-
-    assert summary["account_name"] == "Meridian Labs"
-    assert summary["account_id"] == "acc-meridian-001"
-    assert summary["health_flag"] == "Green"
-    assert summary["renewal_date"] == "2026-11-15"
-    assert summary["contact_preview"] == [{"name": "Elena Torres", "title": "Director of Product"}]
-
-
-def test_contact_information_summary_reads_live_and_fixture_name_shapes() -> None:
-    live_summary = result_summarizers._summarize_contact_info(
-        {
-            "contact": {
-                "id": "contact-1",
-                "first_name": "Ada",
-                "last_name": "Lovelace",
-                "title": "CTO",
-                "email": "ada@example.com",
-            },
-            "account": {"id": "acct-1", "name": "Acme"},
-        }
-    )
-    fixture_summary = result_summarizers._summarize_contact_info(
-        {
-            "contact": {"id": "con-elena-001", "name": "Elena Torres", "title": "Director of Product"},
-            "account": {"id": "acc-meridian-001", "name": "Meridian Labs"},
-        }
-    )
-
-    assert live_summary["contact_name"] == "Ada Lovelace"
-    assert live_summary["account_name"] == "Acme"
-    assert live_summary["account_id"] == "acct-1"
-    assert fixture_summary["contact_name"] == "Elena Torres"
-    assert fixture_summary["account_name"] == "Meridian Labs"
-
-
-def test_record_fields_summary_preserves_canonical_names_and_write_guidance() -> None:
-    summary = result_summarizers._summarize_record_fields(
-        {
-            "object_type": "contacts",
-            "built_in_fields": [
-                {"name": "firstName", "label": "First Name", "type": "text", "writable": True},
-                {"name": "email", "label": "Email", "type": "text", "readonly": True, "writable": False},
-            ],
-            "fields": [
-                {"name": "firstName", "type": "text", "writable": True},
-                {"name": "leadSource", "type": "picklist", "writable": True},
-            ],
-            "metric_fields": [{"name": "meetingsLast30d", "type": "number", "writable": False}],
-            "counts": {"built_in_fields": 2, "fields": 2, "metric_fields": 1},
-        }
-    )
-
-    assert summary["built_in_field_names"] == ["firstName", "email"]
-    assert summary["mapped_field_names"] == ["firstName", "leadSource"]
-    assert summary["metric_field_names"] == ["meetingsLast30d"]
-    assert summary["writable_field_names"] == ["firstName", "leadSource"]
-    assert "exact canonical" in summary["usage"]
-    assert "get_cached_result" in summary["usage"]
-
-
-def test_tasks_tool_summary_includes_sidebar_artifact_ids():
-    summary = result_summarizers._summarize_tasks(
-        {
-            "tasks": {
-                "data": [
-                    {"uuid": "task-1", "name": "Follow up", "completedAt": None, "priority": "high", "dueAt": None},
-                    {
-                        "uuid": " task-2 ",
-                        "name": "Prep renewal",
-                        "completedAt": "2026-06-21T15:00:00Z",
-                        "priority": "medium",
-                        "dueAt": "2026-06-30",
-                    },
-                    {"uuid": "", "name": "Skip blank"},
-                ],
-                "pagination": {"total": 5, "offset": 0, "limit": 3},
-            }
-        }
-    )
-
-    assert summary["title"] == "Tasks"
-    assert summary["subtitle"] == "5 tasks"
-    assert summary["page"] == {"offset": 0, "limit": 3, "returned": 3, "has_more": True}
-    assert summary["task_uuids"] == ["task-1", "task-2"]
-    assert summary["completion_counts"] == {"completed": 1, "outstanding": 2}
-    assert summary["priority_counts"] == {"high": 1, "medium": 1}
-    assert summary["due_date_counts"] == {"with_due_date": 1, "without_due_date": 2}
-    assert summary["preview"] == [
-        {
-            "uuid": "task-1",
-            "name": "Follow up",
-            "completedAt": None,
-            "priority": "high",
-            "dueAt": None,
-        },
-        {
-            "uuid": "task-2",
-            "name": "Prep renewal",
-            "completedAt": "2026-06-21T15:00:00Z",
-            "priority": "medium",
-            "dueAt": "2026-06-30",
-        },
-        {"name": "Skip blank"},
-    ]
-
-
-def test_tasks_tool_summary_accepts_flat_task_lists():
-    summary = result_summarizers._summarize_tasks({"tasks": [{"uuid": "task-1", "name": "Follow up"}]})
-
-    assert summary["title"] == "Tasks"
-    assert summary["subtitle"] == "1 task"
-    assert summary["total"] == 1
-    assert summary["task_uuids"] == ["task-1"]
-    assert summary["page"] == {"offset": 0, "limit": 1, "returned": 1, "has_more": False}
-
-
-def test_tasks_tool_summary_treats_non_integer_pagination_as_missing():
-    summary = result_summarizers._summarize_tasks(
-        {
-            "tasks": {
-                "data": [{"uuid": "task-1"}, {"uuid": "task-2"}],
-                "pagination": {"total": True, "offset": -1, "limit": 1.5},
-            }
-        }
-    )
-
-    assert summary["total"] == 2
-    assert summary["page"] == {"offset": 0, "limit": 2, "returned": 2, "has_more": False}
-
-
-def test_tasks_tool_summary_accepts_cached_task_uuid_summary_shape():
-    summary = result_summarizers._summarize_tasks(
-        {
-            "task_uuids": ["task-1", " task-2 ", ""],
-        }
-    )
-
-    assert summary["title"] == "Tasks"
-    assert summary["subtitle"] == "2 tasks"
-    assert summary["total"] == 2
-    assert summary["task_uuids"] == ["task-1", "task-2"]
-
-
-@pytest.mark.asyncio
-async def test_list_tasks_nine_large_rows_stay_raw_without_cache_persistence(monkeypatch):
-    from tools.tasks.tasks_tools import list_tasks
-
-    tasks = [
-        {
-            "uuid": f"task-{index}",
-            "name": "Follow up " + ("x" * 150_000),
-            "completedAt": None,
-            "priority": "high",
-            "dueAt": "2026-06-23",
-            "assignees": [{"userId": "user-1", "firstName": "Ada", "lastName": "Lovelace"}],
-        }
-        for index in range(9)
-    ]
-    result = {
-        "tasks": {
-            "data": tasks,
-            "pagination": {"total": 9, "offset": 0, "limit": 25},
-        }
-    }
-    store_calls: list[dict[str, object]] = []
-
-    class _RecordingCache:
-        async def store_ref(self, conversation_id, encoded_data, encoded_byte_length, *, items_key, ttl_seconds):
-            store_calls.append(
-                {
-                    "conversation_id": conversation_id,
-                    "encoded_data": encoded_data,
-                    "encoded_byte_length": encoded_byte_length,
-                    "items_key": items_key,
-                    "ttl_seconds": ttl_seconds,
-                }
-            )
-            return CachedResultRef(cache_id="cr_tasksummary", cached_at=_CACHED_AT, expires_at=_EXPIRES_AT)
-
-    monkeypatch.setattr(result_summarizers, "ensure_artifact_result_summarizers_initialized", lambda: None)
-    monkeypatch.setattr(result_summarizers, "get_result_cache", lambda: _RecordingCache())
-
-    cached = await result_summarizers.cache_large_result(
-        result=result,
-        tool_name="list_tasks",
-        conversation_id="conv_tasks",
-        mode=list_tasks.get().cache,
-    )
-
-    assert cached is None
-    assert store_calls == []
-
-
-@pytest.mark.asyncio
-async def test_list_tasks_ten_compact_rows_are_cached(monkeypatch):
-    from tools.tasks.tasks_tools import list_tasks
-
-    tasks = [
-        {
-            "uuid": f"task-{index}",
-            "name": f"Follow up {index}",
-            "completedAt": None,
-            "priority": "high",
-            "dueAt": "2026-06-23",
-            "assignees": [],
-        }
-        for index in range(10)
-    ]
-    result = {
-        "tasks": {
-            "data": tasks,
-            "pagination": {"total": 10, "offset": 0, "limit": 25},
-        }
-    }
-    store_calls: list[dict[str, object]] = []
-
-    class _RecordingCache:
-        async def store_ref(self, conversation_id, encoded_data, encoded_byte_length, *, items_key, ttl_seconds):
-            store_calls.append(
-                {
-                    "conversation_id": conversation_id,
-                    "encoded_data": encoded_data,
-                    "encoded_byte_length": encoded_byte_length,
-                    "items_key": items_key,
-                    "ttl_seconds": ttl_seconds,
-                }
-            )
-            return CachedResultRef(cache_id="cr_tasksummary", cached_at=_CACHED_AT, expires_at=_EXPIRES_AT)
-
-    monkeypatch.setattr(result_summarizers, "ensure_artifact_result_summarizers_initialized", lambda: None)
-    monkeypatch.setattr(result_summarizers, "get_result_cache", lambda: _RecordingCache())
-
-    cached = await result_summarizers.cache_large_result(
-        result=result,
-        tool_name="list_tasks",
-        conversation_id="conv_tasks",
-        mode=list_tasks.get().cache,
-    )
-
-    assert cached is not None
-    assert cached["cache_id"] == "cr_tasksummary"
-    assert cached["summary"]["total"] == 10
-    assert len(store_calls) == 1
-    assert store_calls[0]["items_key"] == "tasks.data"
-
-
-def test_slack_tool_summaries_use_artifact_titles():
-    channel_summary = result_summarizers._summarize_slack_channel_history(
-        {"messages": [{"ts": "1"}, {"ts": "2"}], "has_more": True}
-    )
-    thread_summary = result_summarizers._summarize_slack_thread_history({"messages": [{"ts": "3"}]})
-    plural_thread_summary = result_summarizers._summarize_slack_thread_history({"messages": [{"ts": "3"}, {"ts": "4"}]})
-
-    assert channel_summary["title"] == "Slack channel history"
-    assert channel_summary["subtitle"] == "2 messages"
-    assert channel_summary["has_more"] is True
-    assert thread_summary["title"] == "Slack thread history"
-    assert thread_summary["subtitle"] == "1 reply"
-    assert plural_thread_summary["subtitle"] == "2 replies"
-
-
-@pytest.mark.asyncio
 async def test_large_result_serialized_exactly_once_and_size_matches_stored_bytes(monkeypatch):
     """``cache_large_result`` must json.dumps the payload exactly once and hand
     ``ResultCache.store`` an ``encoded``/``encoded_byte_length`` pair that is
@@ -856,9 +479,38 @@ async def test_large_result_serialized_exactly_once_and_size_matches_stored_byte
         "cache_id": "cr_abc123def456",
         "tool_name": "serialize_once_fixture",
         "summary": {"total": 6000},
+        "summary_completeness": "lossy",
         "cached_at": "2026-05-31T12:00:00+00:00",
         "expires_at": "2026-05-31T12:30:00+00:00",
     }
+
+
+@pytest.mark.asyncio
+async def test_cache_summary_can_explicitly_declare_complete(monkeypatch):
+    class _RecordingCache:
+        async def store_ref(self, *_args, **_kwargs):
+            return CachedResultRef(cache_id="cr_complete", cached_at=_CACHED_AT, expires_at=_EXPIRES_AT)
+
+    monkeypatch.setattr(result_summarizers, "ensure_artifact_result_summarizers_initialized", lambda: None)
+    monkeypatch.setattr(result_summarizers, "get_result_cache", lambda: _RecordingCache())
+    result_summarizers._REGISTRY["complete_summary_fixture"] = result_summarizers._CacheConfig(
+        lambda result: result,
+        "items",
+        summary_completeness="complete",
+    )
+
+    try:
+        cached = await result_summarizers.cache_large_result(
+            result={"items": [1, 2, 3]},
+            tool_name="complete_summary_fixture",
+            conversation_id="conv_complete",
+            mode="always",
+        )
+    finally:
+        result_summarizers._REGISTRY.pop("complete_summary_fixture", None)
+
+    assert cached is not None
+    assert cached["summary_completeness"] == "complete"
 
 
 @pytest.mark.asyncio
@@ -899,6 +551,7 @@ async def test_cache_large_result_recovers_full_value_behind_client_bounded_prev
 
     assert summary is not None, "cache must use the full value, not the truncated preview"
     assert summary["summary"] == {"total": 2500}
+    assert summary["summary_completeness"] == "lossy"
     # The persisted bytes are the full result, not the preview placeholder.
     assert '"truncated"' not in str(captured["encoded_data"])
     assert '"items"' in str(captured["encoded_data"])

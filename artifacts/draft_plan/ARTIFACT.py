@@ -22,6 +22,8 @@ def _describe_plan_edit(previous: dict[str, Any], updated: dict[str, Any]) -> st
     description="A multi-step plan for user review, produced by the planning capability tool; the model never authors its XML.",
     auto_open="on_complete",
     supports_streaming=False,
+    llm_authored=False,
+    new_agent_order=30,
     progress_update_interval_bytes=24,
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

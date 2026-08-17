@@ -42,10 +42,15 @@ async def _disposable_migration_database():
         engine.dispose()
         yield database_url
     finally:
-        await provisioner.deprovision_tenant(database_name, force=True)
+        await provisioner.deprovision_tenant(database_name, force=True, deprovision_s3_bucket=False)
 
 
 async def _upgrade(database_url: str, revision: str) -> None:
+    returncode, output = await _run_alembic(database_url, "upgrade", revision)
+    assert returncode == 0, output
+
+
+async def _run_alembic(database_url: str, command: str, revision: str) -> tuple[int, str]:
     root = Path(__file__).parents[2]
     env = os.environ.copy()
     env["DATABASE_URL"] = database_url
@@ -56,7 +61,7 @@ async def _upgrade(database_url: str, revision: str) -> None:
         "alembic",
         "-c",
         str(root / "alembic.ini"),
-        "upgrade",
+        command,
         revision,
         cwd=root,
         env=env,
@@ -64,7 +69,7 @@ async def _upgrade(database_url: str, revision: str) -> None:
         stderr=asyncio.subprocess.PIPE,
     )
     stdout, stderr = await process.communicate()
-    assert process.returncode == 0, (stdout + stderr).decode(errors="replace")
+    return process.returncode or 0, (stdout + stderr).decode(errors="replace")
 
 
 def _create_legacy_batch_tables(connection: sa.Connection) -> None:
@@ -159,7 +164,6 @@ async def test_real_0168_to_0169_upgrade_classifies_abandoned_headers_and_items(
                 )
             )
         engine.dispose()
-
         await _upgrade(database_url, "0169_batch_job_claim_fencing")
         engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
         with engine.connect() as connection:
@@ -271,6 +275,138 @@ async def test_real_0168_to_0169_upgrade_classifies_abandoned_headers_and_items(
                 assert items[(job_id, 0)]["result"] is None
                 assert items[(job_id, 0)]["error"]
                 assert items[(job_id, 0)]["processed_at"] is not None
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_real_0182_to_0183_provider_poll_fencing_upgrade_and_guarded_downgrade() -> None:
+    """The additive migration accepts old submitted rows and only downgrades after leases drain."""
+    async with _disposable_migration_database() as database_url:
+        await _upgrade(database_url, "0182_move_about_user_into_current_user")
+        engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
+        with engine.begin() as connection:
+            connection.execute(
+                sa.text(
+                    """
+                    INSERT INTO batch_jobs (id, status, metadata)
+                    VALUES (
+                        'rolling-submitted',
+                        'submitted',
+                        '{"tenant_id":"migration-test","provider_batch":{"provider":"openai"}}'::jsonb
+                    )
+                    """
+                )
+            )
+        engine.dispose()
+
+        await _upgrade(database_url, "0183_provider_batch_poll_fencing")
+        engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
+        with engine.begin() as connection:
+            columns = {column["name"] for column in sa.inspect(connection).get_columns("batch_jobs")}
+            assert {
+                "provider_poll_token",
+                "provider_poll_generation",
+                "provider_poll_started_at",
+                "provider_poll_owner_id",
+                "provider_poll_lease_expires_at",
+                "provider_poll_heartbeat_at",
+            } <= columns
+            assert "ck_batch_jobs_provider_poll_claim_complete" in {
+                constraint["name"] for constraint in sa.inspect(connection).get_check_constraints("batch_jobs")
+            }
+            assert "idx_batch_jobs_provider_poll_available" in {
+                index["name"] for index in sa.inspect(connection).get_indexes("batch_jobs")
+            }
+            rolling_row = (
+                connection.execute(
+                    sa.text(
+                        """
+                    SELECT status, provider_poll_token, provider_poll_generation
+                    FROM batch_jobs WHERE id = 'rolling-submitted'
+                    """
+                    )
+                )
+                .mappings()
+                .one()
+            )
+            assert dict(rolling_row) == {
+                "status": "submitted",
+                "provider_poll_token": None,
+                "provider_poll_generation": 0,
+            }
+            connection.execute(
+                sa.text(
+                    """
+                    UPDATE batch_jobs
+                    SET provider_poll_token = gen_random_uuid(),
+                        provider_poll_generation = 1,
+                        provider_poll_started_at = NOW(),
+                        provider_poll_owner_id = 'migration-test-worker',
+                        provider_poll_lease_expires_at = NOW() + INTERVAL '1 minute',
+                        provider_poll_heartbeat_at = NOW()
+                    WHERE id = 'rolling-submitted'
+                    """
+                )
+            )
+        engine.dispose()
+
+        returncode, output = await _run_alembic(database_url, "downgrade", "0182_move_about_user_into_current_user")
+        assert returncode != 0
+        assert "requires submitted provider poll leases to be drained" in output
+
+        engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
+        with engine.begin() as connection:
+            connection.execute(
+                sa.text(
+                    """
+                    UPDATE batch_jobs
+                    SET provider_poll_token = NULL,
+                        provider_poll_started_at = NULL,
+                        provider_poll_owner_id = NULL,
+                        provider_poll_lease_expires_at = NULL,
+                        provider_poll_heartbeat_at = NULL
+                    WHERE id = 'rolling-submitted'
+                    """
+                )
+            )
+        engine.dispose()
+
+        returncode, output = await _run_alembic(database_url, "downgrade", "0182_move_about_user_into_current_user")
+        assert returncode == 0, output
+        engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
+        with engine.connect() as connection:
+            assert connection.scalar(sa.text("SELECT version_num FROM alembic_version")) == (
+                "0182_move_about_user_into_current_user"
+            )
+            columns = {column["name"] for column in sa.inspect(connection).get_columns("batch_jobs")}
+            assert "provider_poll_token" not in columns
+            assert (
+                connection.scalar(sa.text("SELECT status FROM batch_jobs WHERE id = 'rolling-submitted'"))
+                == "submitted"
+            )
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_real_legacy_0182_monthly_spend_marker_upgrades_to_current_head() -> None:
+    """A tenant stamped by the retired 0182 migration needs no manual repair."""
+    async with _disposable_migration_database() as database_url:
+        await _upgrade(database_url, "0181_merge_artifact_mdx_head")
+        engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
+        with engine.begin() as connection:
+            connection.execute(sa.text("CREATE TABLE llm_monthly_spend (id integer PRIMARY KEY)"))
+        engine.dispose()
+
+        returncode, output = await _run_alembic(database_url, "stamp", "0182_llm_monthly_spend")
+        assert returncode == 0, output
+        await _upgrade(database_url, "head")
+
+        engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
+        with engine.connect() as connection:
+            assert connection.scalar(sa.text("SELECT version_num FROM alembic_version")) == (
+                "0187_retire_atscale_demo_artifact"
+            )
+            assert sa.inspect(connection).has_table("llm_monthly_spend")
         engine.dispose()
 
 

@@ -281,6 +281,11 @@ async def test_register_tool_threads_evictable_to_runtime_tool(monkeypatch: pyte
         def get_tool(self, tool_name: str):
             return self._tools_by_name.get(tool_name)
 
+        def replace_tool(self, tool: _FakeTool) -> None:
+            self._tools_by_id[tool.id] = tool
+            self._tools_by_name[tool.name] = tool
+            primary_agent.registered_tools.append(tool)
+
     class _FakeAgent:
         def __init__(self, name: str):
             self.name = name
@@ -293,7 +298,11 @@ async def test_register_tool_threads_evictable_to_runtime_tool(monkeypatch: pyte
             self.registered_tools.append(tool)
 
     class _FakeDB:
+        def __init__(self) -> None:
+            self.assignments: list[tuple[str, str]] = []
+
         async def assign_tool_to_agent(self, agent_id: str, tool_name: str) -> bool:
+            self.assignments.append((agent_id, tool_name))
             return True
 
     primary_agent = _FakeAgent("primary")
@@ -322,11 +331,16 @@ async def test_register_tool_threads_evictable_to_runtime_tool(monkeypatch: pyte
             id="tool_evictable",
             name="evictable_tool",
             description="hello tool",
-            function_code="def evictable_tool() -> dict:\n    return {'ok': True}\n",
+            function_code="export function evictable_tool() { return { ok: true }; }",
             configuration={"evictable": True, "secure_execution": True},
         )
     )
     monkeypatch.setattr(ToolService, "create_tool", create_tool_mock)
+    monkeypatch.setattr(
+        management_endpoints,
+        "_resolve_tool_registration_runtime",
+        lambda _request: {"sandbox_mode": "deno", "export_name": "evictable_tool", "param_names": []},
+    )
     monkeypatch.setattr(tool_module, "Tool", _FakeTool)
     monkeypatch.setattr(
         management_endpoints,
@@ -337,7 +351,8 @@ async def test_register_tool_threads_evictable_to_runtime_tool(monkeypatch: pyte
     request = ToolRegistrationRequest(
         name="evictable_tool",
         description="hello tool",
-        function_code="def evictable_tool() -> dict:\n    return {'ok': True}\n",
+        function_code="export function evictable_tool() { return { ok: true }; }",
+        export_name="evictable_tool",
         evictable=True,
     )
 
@@ -356,7 +371,68 @@ async def test_register_tool_threads_evictable_to_runtime_tool(monkeypatch: pyte
     assert create_tool_mock.await_args.kwargs["evictable"] is True
     assert created_tool_kwargs[0]["evictable"] is True
     assert primary_agent.registered_tools[0].evictable is True
+    assert db.assignments == [("primary-agent-db-id", "tool_evictable")]
     assert registry.invalidations == [None]
+
+
+@pytest.mark.asyncio
+async def test_register_tool_rolls_back_when_assignment_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.endpoints import management
+    from app.endpoints.shared import ToolRegistrationRequest
+    from framework.services.tool_service import ToolData, ToolService
+
+    async def fake_require_agent_control_plane_admin(_current_user):
+        return None
+
+    async def fake_resolve_agent_db_id(_agent_ref: str) -> str:
+        return "agent-db-id"
+
+    class FakeDB:
+        async def assign_tool_to_agent(self, _agent_id: str, _tool_id: str) -> bool:
+            raise RuntimeError("assignment failed")
+
+        async def unassign_tool_from_agent(self, _agent_id: str, _tool_id: str) -> bool:
+            return True
+
+    persisted = ToolData(
+        id="tool-id",
+        name="rollback_tool",
+        description="Rollback this tool.",
+        function_code="export function rollback_tool() { return { ok: true }; }",
+    )
+    primary_agent = SimpleNamespace(tool_manager=SimpleNamespace())
+    delete_tool_mock = AsyncMock()
+
+    monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_agent_control_plane_admin)
+    monkeypatch.setattr(management, "_resolve_persisted_agent_db_id", fake_resolve_agent_db_id)
+    monkeypatch.setattr(management, "get_agent_by_id", AsyncMock(return_value=primary_agent))
+    monkeypatch.setattr(management, "get_database", AsyncMock(return_value=FakeDB()))
+    monkeypatch.setattr(ToolService, "create_tool", AsyncMock(return_value=persisted))
+    monkeypatch.setattr(ToolService, "delete_tool", delete_tool_mock)
+    monkeypatch.setattr(
+        management,
+        "_resolve_tool_registration_runtime",
+        lambda _request: {"sandbox_mode": "deno", "export_name": "rollback_tool", "param_names": []},
+    )
+
+    with pytest.raises(RuntimeError, match="assignment failed"):
+        await management.register_tool(
+            ToolRegistrationRequest(
+                name="rollback_tool",
+                description="Rollback this tool.",
+                function_code=persisted.function_code or "",
+                export_name="rollback_tool",
+            ),
+            id="agent-id",
+            current_user=authenticated_principal_fixture(
+                user_id=canonical_test_user_id("dev|rollback-user"),
+                tenant_name="tenant-a",
+                principal_type="user",
+                token_scopes=["tools:write"],
+            ),
+        )
+
+    delete_tool_mock.assert_awaited_once_with("tool-id")
 
 
 def test_extract_text_from_content_extracts_text_parts():
@@ -447,6 +523,7 @@ async def test_agent_config_update_preserves_omitted_and_clears_null_mention_typ
         get_knowledge_bases=AsyncMock(return_value=[kb_id]),
         get_skills=AsyncMock(return_value=[skill_id]),
         get_artifacts=AsyncMock(return_value=[artifact_id]),
+        get_guardrails=AsyncMock(return_value=[]),
     )
     monkeypatch.setattr(management, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(management, "validate_tool_ids", AsyncMock(return_value=[tool_id]))
@@ -478,6 +555,7 @@ async def test_agent_config_update_preserves_omitted_and_clears_null_mention_typ
             enable_reflection=False,
             max_reflection_attempts=3,
             reflection_model=DEFAULT_REFLECTION_LLM_MODEL,
+            reflection_criteria=None,
         ),
         list_tools=lambda: [],
         list_sub_agents=lambda: [],
@@ -546,11 +624,49 @@ async def test_agent_config_update_preserves_omitted_and_clears_null_mention_typ
         "kb_ids": [kb_id],
         "skill_ids": [skill_id],
         "artifact_ids": [artifact_id],
+        "guardrail_ids": None,
         "tool_approval_overrides": None,
         "preserve_existing_tool_sources": False,
     }
     assert response.icon_color == "green"
     assert response.prompt_chips_source == "default"
+
+    # Explicit null on reflection_criteria clears the rubric addendum: it must
+    # survive the exclude_none dump and reach the write path as None.
+    db.update_agent_configuration_in_session.reset_mock()
+    await management._apply_agent_config_updates(
+        "agent-1",
+        shared.AgentConfigUpdate(reflection_criteria=None),
+    )
+    cleared_payload = db.update_agent_configuration_in_session.await_args.args[2]
+    assert cleared_payload["reflection_criteria"] is None
+
+    # Empty string clears it too, normalized to a stored NULL for consistency.
+    db.update_agent_configuration_in_session.reset_mock()
+    await management._apply_agent_config_updates(
+        "agent-1",
+        shared.AgentConfigUpdate(reflection_criteria=""),
+    )
+    emptied_payload = db.update_agent_configuration_in_session.await_args.args[2]
+    assert emptied_payload["reflection_criteria"] is None
+
+    # A concrete rubric passes through untouched.
+    db.update_agent_configuration_in_session.reset_mock()
+    await management._apply_agent_config_updates(
+        "agent-1",
+        shared.AgentConfigUpdate(reflection_criteria="Always cite the source table."),
+    )
+    set_payload = db.update_agent_configuration_in_session.await_args.args[2]
+    assert set_payload["reflection_criteria"] == "Always cite the source table."
+
+    # Omission leaves the column unchanged (absent from the payload).
+    db.update_agent_configuration_in_session.reset_mock()
+    await management._apply_agent_config_updates(
+        "agent-1",
+        shared.AgentConfigUpdate(description="Updated description"),
+    )
+    omitted_payload = db.update_agent_configuration_in_session.await_args.args[2]
+    assert "reflection_criteria" not in omitted_payload
 
 
 @pytest.mark.asyncio

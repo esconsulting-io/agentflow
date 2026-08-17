@@ -24,9 +24,6 @@ app/endpoints/
   attachments.py         # File attachment handling
   approval.py            # Tool approval workflows
   s3_management.py       # S3 storage operations
-  email_ai_drafting.py   # AI drafting endpoints under /emails (draft-reply, draft-email)
-  emails.py              # Email endpoints (send/draft/query + GraphQL helpers)
-  meetings.py            # Meeting endpoints
   tasks.py               # Task endpoints
   questions.py           # Question endpoints
   settings.py            # Settings endpoints
@@ -71,7 +68,7 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
 - **Prompts**: `/api/v1/agent/{agent_id}/prompts/*`, `/api/v1/prompt-blocks/*`
 - **Capabilities**: `/api/v1/agent/{agent_id}/capability/*`
 - **Manifest**: `/api/v1/agents/{name}/manifest`
-- **Service routes**: `/api/v1/{admin/budget,admin/usage,approvals,attachments,activity,batches,brand-profile,cancel,conversations,documents,emails,files,knowledge-bases,llm,meetings,memory,questions,s3,settings,skills,tasks,tenant,artifacts,artifact-types}/*`
+- **Service routes**: `/api/v1/{admin/budget,admin/usage,approvals,attachments,activity,batches,brand-profile,cancel,conversations,documents,files,knowledge-bases,llm,memory,questions,s3,settings,skills,tasks,tenant,artifacts,artifact-types}/*`
 
 **Machine/third-party (fixed paths, NOT under `/api/v1`):**
 - `/internal/evals/*`, `/internal/llm/*`, `/internal/scheduled-tasks/*` — server-to-server contracts
@@ -281,9 +278,9 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
   validation; external API key entries do not appear in BYO model option responses.
 - Tenant-admin scope errors across `/api/v1/llm/*`, `/api/v1/admin/*`,
   `/api/v1/agents/{id}/skills`, and `/api/v1/agents/{id}/artifact-types` use the
-  consistent detail string `"Tenant admin permission required"` (the gate is a Syncly users-table
-  `permissionType` lookup, not a JWT scope). The lookup endpoint is
-  `GRAPHQL_DEFAULT_URL`; `SYNCLY_CORE_GRAPHQL_URL` is no longer read.
+  consistent detail string `"Tenant admin permission required"`. User and machine
+  principals must carry the signed `agentflow:admin` permission; the gate performs
+  no request-time integrator control-plane lookup.
 
 ## Cancellation
 - Cooperative cancellation with `call_id` propagation

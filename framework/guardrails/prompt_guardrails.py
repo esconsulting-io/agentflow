@@ -49,6 +49,7 @@ from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUs
 from framework.security.redaction import redact_text
 from framework.services import ServiceRegistry
 from framework.services.conversation_service import ConversationService
+from framework.services.execution_contract import TERMINAL_OUTCOME_BLOCKED
 from framework.services.tenant_llm_service import (
     TenantModelPolicy,
     TenantModelPolicyError,
@@ -830,7 +831,12 @@ async def apply_prompt_guardrail_block(
     retry_delay = _BLOCK_RETRY_INITIAL_DELAY_SECONDS
     while True:
         for target_root_call_id, _ in job.all_targets:
-            await cancel_call(target_root_call_id, tenant=job.tenant, user_id=job.user_id)
+            await cancel_call(
+                target_root_call_id,
+                tenant=job.tenant,
+                user_id=job.user_id,
+                terminal_outcome=TERMINAL_OUTCOME_BLOCKED,
+            )
         # The targets wind down in parallel, so waiting on them one at a time
         # would cost a whole settle window per compare variant.
         settlements = await asyncio.gather(

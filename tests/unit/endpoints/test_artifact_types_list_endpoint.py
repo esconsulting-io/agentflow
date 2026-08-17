@@ -21,9 +21,8 @@ from app.endpoints import (
     artifacts as artifacts_endpoint,
     shared as shared_endpoint,
 )
-from framework.artifacts import Artifact
+from framework.artifacts import Artifact, specs as artifact_specs
 from framework.artifacts.defaults import (
-    DEFAULT_NEW_AGENT_ARTIFACT_NAMES,
     artifact_id_for,
     default_artifact_ids_for_new_agents,
 )
@@ -44,13 +43,17 @@ def _spec(
     created_by_user_id: str | None = None,
     render_spec: dict | None = None,
     example_content: dict | None = None,
+    mdx_source: str | None = None,
+    example_data: dict | None = None,
+    is_active: bool = True,
     updated_at: datetime | None = None,
+    body: str = "",
 ) -> Artifact:
     return Artifact(
         id=id,
         name=name,
         description=f"{name} description",
-        body="",
+        body=body,
         label=name.title(),
         icon="sparkles",
         default_status="Draft",
@@ -60,37 +63,29 @@ def _spec(
         review_resolves_on=review_resolves_on,
         render_spec=render_spec,
         example_content=example_content,
+        mdx_source=mdx_source,
+        example_data=example_data,
         available=available,
+        is_active=is_active,
         created_by_user_id=created_by_user_id,
         updated_at=updated_at,
     )
 
 
-def _custom_render_spec() -> dict:
-    return {
-        "version": 1,
-        "sections": [
-            {
-                "key": "overview",
-                "title": "Overview",
-                "fields": [
-                    {
-                        "key": "health",
-                        "label": "Health",
-                        "kind": "status",
-                        "options": [
-                            {"value": "healthy", "label": "Healthy", "tone": "positive"},
-                            {"value": "at_risk", "label": "At risk", "tone": "warning"},
-                        ],
-                    }
-                ],
-            }
-        ],
-    }
+def _custom_mdx_source() -> str:
+    return (
+        "@surface account-snapshot catalog=basic\n\n"
+        "@data\n"
+        '{"renewal_value":240000}\n\n'
+        "@root\n"
+        '<Column id="root">\n'
+        '  <Text id="renewal_value">{{/renewal_value}}</Text>\n'
+        "</Column>"
+    )
 
 
-def _custom_example_content() -> dict:
-    return {"health": "healthy"}
+def _custom_example_data() -> dict:
+    return {"renewal_value": 240000}
 
 
 def _patch_db(monkeypatch: pytest.MonkeyPatch, agents: dict[str, list[str]]) -> None:
@@ -139,13 +134,11 @@ async def test_list_endpoint_populates_agents_per_artifact_type(monkeypatch: pyt
 
 
 def test_new_agent_artifact_defaults_are_the_curated_product_set() -> None:
-    assert DEFAULT_NEW_AGENT_ARTIFACT_NAMES == (
-        "automation",
+    expected_names = (
         "draft_artifact_renderer",
         "draft_plan",
         "draft_skill",
-        "draft_slack_message",
-        "draft_task",
+        "draft_tool",
         "html_canvas",
         "magazine",
         "model_council",
@@ -153,7 +146,7 @@ def test_new_agent_artifact_defaults_are_the_curated_product_set() -> None:
         "motion_html_canvas",
         "report",
     )
-    assert default_artifact_ids_for_new_agents() == [artifact_id_for(name) for name in DEFAULT_NEW_AGENT_ARTIFACT_NAMES]
+    assert default_artifact_ids_for_new_agents() == [artifact_id_for(name) for name in expected_names]
 
 
 def test_artifact_type_requests_reject_retired_canvas_display_mode() -> None:
@@ -183,15 +176,7 @@ def test_artifact_type_requests_reject_retired_enabled_field() -> None:
 
 
 @pytest.mark.parametrize("available", ["true", 1])
-def test_artifact_type_requests_reject_non_boolean_availability(available: object) -> None:
-    with pytest.raises(ValidationError):
-        artifact_types_endpoint.ArtifactTypeCreateRequest(
-            name="custom_summary",
-            description="Summarize a customer record.",
-            label="Customer summary",
-            available=available,
-        )
-
+def test_artifact_type_availability_update_rejects_non_boolean_values(available: object) -> None:
     with pytest.raises(ValidationError):
         artifact_types_endpoint.ArtifactTypeAvailabilityUpdate(available=available)
 
@@ -203,6 +188,44 @@ def test_artifact_type_requests_reject_names_that_are_not_xml_tags() -> None:
             description="Summarize the year.",
             label="2026 summary",
         )
+
+
+def test_direct_mdx_definition_requires_paired_valid_fields() -> None:
+    with pytest.raises(HTTPException, match="must be provided together"):
+        artifact_types_endpoint._validate_mdx_definition(
+            mdx_source=_custom_mdx_source(),
+            example_data=None,
+        )
+
+    definition = artifact_types_endpoint._validate_mdx_definition(
+        mdx_source=_custom_mdx_source(),
+        example_data=_custom_example_data(),
+    )
+    assert definition.mdx.catalog_id == "basic"
+
+
+def test_direct_mdx_create_rejects_catalog_managed_options() -> None:
+    request = artifact_types_endpoint.ArtifactTypeCreateRequest(
+        name="renewal_brief",
+        description="Summarize a renewal.",
+        label="Renewal brief",
+        mdx_source=_custom_mdx_source(),
+        example_data=_custom_example_data(),
+        supports_streaming=True,
+    )
+
+    with pytest.raises(HTTPException, match="catalog-managed"):
+        artifact_types_endpoint._reject_incompatible_mdx_create_fields(request)
+
+
+def test_artifact_type_catalog_exposes_archive_and_restore_but_no_delete() -> None:
+    methods_by_path = {
+        route.path: route.methods for route in artifact_types_endpoint.router.routes if hasattr(route, "methods")
+    }
+
+    assert methods_by_path["/artifact-types/{id_or_name}/archive"] == {"POST"}
+    assert methods_by_path["/artifact-types/{id_or_name}/restore"] == {"POST"}
+    assert "DELETE" not in methods_by_path["/artifact-types/{id_or_name}"]
 
 
 @pytest.mark.parametrize("field", ["description", "label"])
@@ -227,13 +250,13 @@ def test_artifact_type_mutations_do_not_accept_renderer_definitions(request_type
             "name": "renewal_brief",
             "description": "Summarize a renewal.",
             "label": "Renewal brief",
-            "render_spec": _custom_render_spec(),
-            "example_content": _custom_example_content(),
+            "render_spec": _custom_mdx_source(),
+            "example_content": _custom_example_data(),
         }
         if request_type == "create"
         else {
-            "render_spec": _custom_render_spec(),
-            "example_content": _custom_example_content(),
+            "render_spec": _custom_mdx_source(),
+            "example_content": _custom_example_data(),
         }
     )
     model = (
@@ -255,14 +278,19 @@ async def test_update_declarative_artifact_rejects_definition_changes(
     async def _get_database():
         return SimpleNamespace()
 
-    async def _get_artifact(_db, _id_or_name: str, *, include_unavailable: bool = False) -> Artifact:
+    async def _get_artifact(
+        _db,
+        _id_or_name: str,
+        *,
+        include_unavailable: bool = False,
+    ) -> Artifact:
         assert include_unavailable is True
         return _spec(
             id="77777777-8888-9999-aaaa-bbbbbbbbbbbb",
             name="custom_artifact",
             created_by_user_id="auth0|user",
-            render_spec=_custom_render_spec(),
-            example_content=_custom_example_content(),
+            mdx_source=_custom_mdx_source(),
+            example_data=_custom_example_data(),
         )
 
     monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
@@ -277,7 +305,7 @@ async def test_update_declarative_artifact_rejects_definition_changes(
         )
 
     assert exc.value.status_code == 409
-    assert "immutable" in exc.value.detail
+    assert "allow only" in exc.value.detail
 
 
 @pytest.mark.asyncio
@@ -288,10 +316,10 @@ async def test_runtime_type_specs_include_unavailable_artifacts(monkeypatch: pyt
         *,
         db,
         include_unavailable: bool = False,
-        include_deleted_renderers: bool = False,
+        include_archived: bool = False,
     ) -> list[Artifact]:
         assert include_unavailable is True
-        assert include_deleted_renderers is True
+        assert include_archived is True
         return [unavailable]
 
     async def _get_database():
@@ -307,10 +335,10 @@ async def test_runtime_type_specs_include_unavailable_artifacts(monkeypatch: pyt
 
 @pytest.mark.asyncio
 async def test_list_endpoint_includes_code_registered_actions(monkeypatch: pytest.MonkeyPatch) -> None:
-    event_only = _spec(id="44444444-5555-6666-7777-888888888888", name="tasks_table")
+    event_only = _spec(id="44444444-5555-6666-7777-888888888888", name="event_fixture")
     backend_routed = _spec(
         id="55555555-6666-7777-8888-999999999999",
-        name="automation",
+        name="podcast_episode",
     )
 
     async def _list_artifacts(*, db, include_unavailable: bool = False) -> list[Artifact]:
@@ -318,38 +346,41 @@ async def test_list_endpoint_includes_code_registered_actions(monkeypatch: pytes
         return [event_only, backend_routed]
 
     monkeypatch.setattr(artifact_types_endpoint, "list_artifacts", _list_artifacts)
+    monkeypatch.setitem(
+        artifact_specs._EVENT_ACTIONS,
+        "event_fixture",
+        frozenset({"item_created", "item_deleted", "item_updated"}),
+    )
     _patch_db(monkeypatch, {})
 
     response = await artifact_types_endpoint.get_artifact_types()
     by_name = {item["name"]: item for item in response}
 
-    assert by_name["tasks_table"]["actions"] == {}
-    assert by_name["tasks_table"]["action_names"] == ["task_created", "task_deleted", "task_updated"]
-    assert by_name["tasks_table"]["event_actions"] == ["task_created", "task_deleted", "task_updated"]
-    assert by_name["tasks_table"]["action_metadata"]["task_created"] == {
+    assert by_name["event_fixture"]["actions"] == {}
+    assert by_name["event_fixture"]["action_names"] == ["item_created", "item_deleted", "item_updated"]
+    assert by_name["event_fixture"]["event_actions"] == ["item_created", "item_deleted", "item_updated"]
+    assert by_name["event_fixture"]["action_metadata"]["item_created"] == {
         "route": "event",
         "triggers_follow_up": False,
     }
 
-    assert by_name["automation"]["actions"] == {}
-    assert by_name["automation"]["state_actions"] == {}
-    assert by_name["automation"]["backend_actions"] == ["update", "launch", "pause", "resume", "delete", "run_now"]
-    assert by_name["automation"]["action_names"] == ["update", "launch", "pause", "resume", "delete", "run_now"]
-    assert by_name["automation"]["action_metadata"]["update"] == {
+    assert by_name["podcast_episode"]["actions"] == {}
+    assert by_name["podcast_episode"]["state_actions"] == {}
+    assert by_name["podcast_episode"]["backend_actions"] == ["regenerate"]
+    assert by_name["podcast_episode"]["action_names"] == ["regenerate"]
+    assert by_name["podcast_episode"]["action_metadata"]["regenerate"] == {
         "route": "backend",
         "triggers_follow_up": False,
         "method": "POST",
-        "path": "/artifacts/{artifact_id}/automation",
+        "path": "/artifacts/{artifact_id}/podcast-episode/regenerate",
     }
-    assert by_name["automation"]["action_metadata"]["pause"]["path"] == "/artifacts/{artifact_id}/automation/pause"
-    assert by_name["automation"]["action_metadata"]["run_now"]["path"] == "/artifacts/{artifact_id}/automation/run-now"
 
 
 @pytest.mark.asyncio
 async def test_list_endpoint_does_not_advertise_missing_db_state_actions(monkeypatch: pytest.MonkeyPatch) -> None:
     backend_routed = _spec(
         id="55555555-6666-7777-8888-999999999999",
-        name="automation",
+        name="podcast_episode",
     )
 
     async def _list_artifacts(*, db, include_unavailable: bool = False) -> list[Artifact]:
@@ -363,7 +394,7 @@ async def test_list_endpoint_does_not_advertise_missing_db_state_actions(monkeyp
 
     assert response[0]["actions"] == {}
     assert response[0]["state_actions"] == {}
-    assert response[0]["action_names"] == ["update", "launch", "pause", "resume", "delete", "run_now"]
+    assert response[0]["action_names"] == ["regenerate"]
 
 
 @pytest.mark.asyncio
@@ -382,22 +413,60 @@ async def test_list_endpoint_returns_empty_list_when_no_artifact_types(monkeypat
 
 @pytest.mark.asyncio
 async def test_detail_endpoint_includes_agents(monkeypatch: pytest.MonkeyPatch) -> None:
-    spec = _spec(id="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", name="tasks_table")
+    spec = _spec(id="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", name="event_fixture")
 
     async def _get_artifact(_db, _id_or_name: str, *, include_unavailable: bool = False) -> Artifact:
         assert include_unavailable is False
         return spec
 
     monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
+    monkeypatch.setitem(
+        artifact_specs._EVENT_ACTIONS,
+        "event_fixture",
+        frozenset({"item_created", "item_deleted", "item_updated"}),
+    )
     _patch_db(monkeypatch, {spec.id: ["AccountAgent", "ResearchAgent"]})
 
-    response = await artifact_types_endpoint.get_artifact_type_details(id_or_name="tasks_table")
+    response = await artifact_types_endpoint.get_artifact_type_details(id_or_name="event_fixture")
 
     assert response["agents"] == ["AccountAgent", "ResearchAgent"]
     assert response["body"] == ""
-    assert response["name"] == "tasks_table"
+    assert response["name"] == "event_fixture"
     assert response["actions"] == {}
-    assert response["action_names"] == ["task_created", "task_deleted", "task_updated"]
+    assert response["action_names"] == ["item_created", "item_deleted", "item_updated"]
+
+
+@pytest.mark.asyncio
+async def test_detail_endpoint_reads_unavailable_artifact_without_admin_guard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spec = _spec(
+        id="bbbbbbbb-cccc-dddd-eeee-ffffffffffff",
+        name="query_result",
+        available=False,
+        body="Use this artifact to present query results.",
+    )
+
+    async def _get_artifact(_db, _id_or_name: str, *, include_unavailable: bool = False) -> Artifact:
+        assert _id_or_name == "query_result"
+        assert include_unavailable is True
+        return spec
+
+    async def _unexpected_admin_guard(_current_user) -> None:
+        raise AssertionError("artifact detail reads must not require tenant-admin permission")
+
+    monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
+    monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_admin", _unexpected_admin_guard)
+    _patch_db(monkeypatch, {})
+
+    response = await artifact_types_endpoint.get_artifact_type_details(
+        id_or_name="query_result",
+        include_unavailable=True,
+    )
+
+    assert response["name"] == "query_result"
+    assert response["available"] is False
+    assert response["body"] == "Use this artifact to present query results."
 
 
 @pytest.mark.asyncio
@@ -449,6 +518,73 @@ async def test_list_endpoint_passes_include_unavailable_after_admin_guard(monkey
 
 
 @pytest.mark.asyncio
+async def test_list_endpoint_includes_unavailable_archived_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    archived = _spec(
+        id="66666666-7777-8888-9999-aaaaaaaaaaaa",
+        name="archived_artifact",
+        available=False,
+        is_active=False,
+    )
+
+    async def _require_artifact_type_admin(_current_user) -> None:
+        return None
+
+    async def _list_artifacts(
+        *, db, include_unavailable: bool = False, include_archived: bool = False
+    ) -> list[Artifact]:
+        assert include_unavailable is True
+        assert include_archived is True
+        return [archived]
+
+    monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_admin", _require_artifact_type_admin)
+    monkeypatch.setattr(artifact_types_endpoint, "list_artifacts", _list_artifacts)
+    _patch_db(monkeypatch, {})
+
+    response = await artifact_types_endpoint.get_artifact_types(
+        include_archived=True,
+        current_user=SimpleNamespace(),
+    )
+
+    assert response[0]["name"] == "archived_artifact"
+
+
+@pytest.mark.asyncio
+async def test_detail_endpoint_includes_unavailable_archived_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    archived = _spec(
+        id="66666666-7777-8888-9999-aaaaaaaaaaaa",
+        name="archived_artifact",
+        available=False,
+        is_active=False,
+    )
+
+    async def _require_artifact_type_admin(_current_user) -> None:
+        return None
+
+    async def _get_artifact(
+        _db,
+        _id_or_name: str,
+        *,
+        include_unavailable: bool = False,
+        include_archived: bool = False,
+    ) -> Artifact:
+        assert include_unavailable is True
+        assert include_archived is True
+        return archived
+
+    monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_admin", _require_artifact_type_admin)
+    monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
+    _patch_db(monkeypatch, {})
+
+    response = await artifact_types_endpoint.get_artifact_type_details(
+        id_or_name="archived_artifact",
+        include_archived=True,
+        current_user=SimpleNamespace(),
+    )
+
+    assert response["name"] == "archived_artifact"
+
+
+@pytest.mark.asyncio
 async def test_update_artifact_type_availability_toggles_catalog_row(monkeypatch: pytest.MonkeyPatch) -> None:
     artifact_id = "77777777-8888-9999-aaaa-bbbbbbbbbbbb"
     enabled_state = True
@@ -467,7 +603,12 @@ async def test_update_artifact_type_availability_toggles_catalog_row(monkeypatch
     async def _get_database():
         return _FakeDB()
 
-    async def _get_artifact(_db, _id_or_name: str, *, include_unavailable: bool = False) -> Artifact:
+    async def _get_artifact(
+        _db,
+        _id_or_name: str,
+        *,
+        include_unavailable: bool = False,
+    ) -> Artifact:
         assert include_unavailable is True
         return _spec(
             id=artifact_id,
@@ -620,8 +761,16 @@ async def test_update_declarative_artifact_reprojects_review_markers_and_disable
         requires_review=True,
         review_resolves_on=("sent",),
         created_by_user_id="auth0|user",
-        render_spec=_custom_render_spec(),
-        example_content=_custom_example_content(),
+        mdx_source=(
+            "@surface custom catalog=basic\n\n"
+            "@data\n"
+            '{"health":"healthy"}\n\n'
+            "@root\n"
+            '<Column id="root">\n'
+            '  <Text id="health">{{/health}}</Text>\n'
+            "</Column>"
+        ),
+        example_data={"health": "healthy"},
         updated_at=_CATALOG_UPDATED_AT,
     )
     reprojection_calls: list[str] = []
@@ -677,19 +826,71 @@ async def test_update_declarative_artifact_reprojects_review_markers_and_disable
 
 
 @pytest.mark.asyncio
-async def test_delete_artifact_type_uses_catalog_delete_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_update_legacy_artifact_metadata_rebuilds_teaching_body(monkeypatch: pytest.MonkeyPatch) -> None:
     artifact_id = "77777777-8888-9999-aaaa-bbbbbbbbbbbb"
-    deleted_ids: list[str] = []
+    render_spec = {
+        "version": 1,
+        "sections": [
+            {
+                "key": "summary",
+                "title": "Summary",
+                "fields": [{"key": "title", "label": "Title", "kind": "text"}],
+            }
+        ],
+    }
+    spec = _spec(
+        id=artifact_id,
+        name="custom_artifact",
+        created_by_user_id="auth0|user",
+        render_spec=render_spec,
+        example_content={"title": "Renewal"},
+    )
+    updates: list[dict] = []
+
+    class _FakeDB:
+        async def update_db_artifact(self, _row_id: str, _artifact_type: str, _projector_factory, **artifact_updates):
+            updates.append(artifact_updates)
+            return {"id": artifact_id}
+
+        async def get_agent_names_by_artifact(self, ids: list[str]) -> dict[str, list[str]]:
+            return {row_id: [] for row_id in ids}
+
+    async def _require_artifact_type_write(_current_user) -> None:
+        return None
+
+    async def _get_database():
+        return _FakeDB()
+
+    async def _get_artifact(_db, _id_or_name: str, *, include_unavailable: bool = False) -> Artifact:
+        assert include_unavailable is True
+        return spec
+
+    monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
+    monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
+    monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
+    monkeypatch.setattr(artifact_types_endpoint, "_invalidate_artifact_catalog_caches", lambda _tenant: None)
+
+    await artifact_types_endpoint.update_artifact_type(
+        artifact_types_endpoint.ArtifactTypeUpdateRequest(label="Renamed"),
+        id_or_name="custom_artifact",
+        current_user=SimpleNamespace(tenant_name="tenant-a"),
+    )
+
+    assert updates[0]["body"].startswith("# Renamed\n")
+    assert "custom_artifact description" in updates[0]["body"]
+    assert "`title` (string): Title" in updates[0]["body"]
+    assert updates[0]["supports_streaming"] is False
+
+
+@pytest.mark.asyncio
+async def test_archive_artifact_type_invalidates_catalog_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    artifact_id = "77777777-8888-9999-aaaa-bbbbbbbbbbbb"
+    archived: list[tuple[str, str]] = []
     invalidated_tenants: list[str] = []
 
     class _FakeDB:
-        async def delete_db_artifact_with_review_resolution(
-            self,
-            row_id: str,
-            artifact_type: str,
-        ) -> bool:
-            deleted_ids.append(row_id)
-            assert artifact_type == "custom_artifact"
+        async def archive_db_artifact(self, row_id: str, artifact_type: str) -> bool:
+            archived.append((row_id, artifact_type))
             return True
 
     async def _require_artifact_type_write(_current_user) -> None:
@@ -698,14 +899,21 @@ async def test_delete_artifact_type_uses_catalog_delete_cleanup(monkeypatch: pyt
     async def _get_database():
         return _FakeDB()
 
-    async def _get_artifact(_db, _id_or_name: str, *, include_unavailable: bool = False) -> Artifact:
+    async def _get_artifact(
+        _db,
+        _id_or_name: str,
+        *,
+        include_unavailable: bool = False,
+        include_archived: bool = False,
+    ) -> Artifact:
         assert include_unavailable is True
+        assert include_archived is True
         return _spec(
             id=artifact_id,
             name="custom_artifact",
             created_by_user_id="auth0|user",
-            render_spec=_custom_render_spec(),
-            example_content=_custom_example_content(),
+            mdx_source=_custom_mdx_source(),
+            example_data=_custom_example_data(),
         )
 
     runtime_invalidation = AsyncMock()
@@ -714,29 +922,66 @@ async def test_delete_artifact_type_uses_catalog_delete_cleanup(monkeypatch: pyt
     monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
     monkeypatch.setattr(artifact_types_endpoint, "_invalidate_artifact_catalog_caches", invalidated_tenants.append)
     monkeypatch.setattr(artifact_types_endpoint, "invalidate_tenant_runtime_caches", runtime_invalidation)
-    response = await artifact_types_endpoint.delete_artifact_type(
+    response = await artifact_types_endpoint.archive_artifact_type(
         id_or_name="custom_artifact",
         current_user=SimpleNamespace(tenant_name="tenant-a"),
     )
 
-    assert deleted_ids == [artifact_id]
+    assert archived == [(artifact_id, "custom_artifact")]
     assert invalidated_tenants == ["tenant-a"]
-    # Deleting a type mass-deactivates agent_artifacts rows, so every cached
-    # agent tree in the tenant must be rebuilt.
-    runtime_invalidation.assert_awaited_once_with(tools=False, operation="artifact type deletion")
-    assert response.message == "Artifact type 'custom_artifact' deleted."
+    # The inactive catalog row drops out of runtime joins; preserve assignments
+    # so restore can make the resource available again without reconfiguration.
+    runtime_invalidation.assert_awaited_once_with(tools=False, operation="artifact type archival")
+    assert response.message == "Artifact type 'custom_artifact' archived."
 
 
 @pytest.mark.asyncio
-async def test_delete_artifact_type_raises_when_catalog_delete_misses(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_archive_artifact_type_is_idempotent_for_an_archived_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    archived_row = _spec(
+        id="77777777-8888-9999-aaaa-bbbbbbbbbbbb",
+        name="custom_artifact",
+        created_by_user_id="auth0|user",
+        is_active=False,
+    )
+
+    class _FakeDB:
+        async def archive_db_artifact(self, _row_id: str, _artifact_type: str) -> bool:
+            pytest.fail("an already archived row must not be archived again")
+
+    async def _get_database():
+        return _FakeDB()
+
+    async def _get_artifact(
+        _db,
+        _id_or_name: str,
+        *,
+        include_unavailable: bool = False,
+        include_archived: bool = False,
+    ) -> Artifact:
+        assert include_unavailable is True
+        assert include_archived is True
+        return archived_row
+
+    monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", AsyncMock(return_value=None))
+    monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
+    monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
+
+    response = await artifact_types_endpoint.archive_artifact_type(
+        id_or_name="custom_artifact",
+        current_user=SimpleNamespace(tenant_name="tenant-a"),
+    )
+
+    assert response.message == "Artifact type 'custom_artifact' archived."
+
+
+@pytest.mark.asyncio
+async def test_archive_artifact_type_raises_when_catalog_archive_misses(monkeypatch: pytest.MonkeyPatch) -> None:
     artifact_id = "77777777-8888-9999-aaaa-bbbbbbbbbbbb"
 
     class _FakeDB:
-        async def delete_db_artifact_with_review_resolution(
-            self,
-            _row_id: str,
-            _artifact_type: str,
-        ) -> bool:
+        async def archive_db_artifact(self, _row_id: str, _artifact_type: str) -> bool:
             return False
 
     async def _require_artifact_type_write(_current_user) -> None:
@@ -745,8 +990,15 @@ async def test_delete_artifact_type_raises_when_catalog_delete_misses(monkeypatc
     async def _get_database():
         return _FakeDB()
 
-    async def _get_artifact(_db, _id_or_name: str, *, include_unavailable: bool = False) -> Artifact:
+    async def _get_artifact(
+        _db,
+        _id_or_name: str,
+        *,
+        include_unavailable: bool = False,
+        include_archived: bool = False,
+    ) -> Artifact:
         assert include_unavailable is True
+        assert include_archived is True
         return _spec(id=artifact_id, name="custom_artifact", created_by_user_id="auth0|user")
 
     monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
@@ -755,17 +1007,65 @@ async def test_delete_artifact_type_raises_when_catalog_delete_misses(monkeypatc
     monkeypatch.setattr(
         artifact_types_endpoint,
         "_invalidate_artifact_catalog_caches",
-        lambda _tenant: pytest.fail("cache invalidation should not run after missed delete"),
+        lambda _tenant: pytest.fail("cache invalidation should not run after missed archive"),
     )
 
     with pytest.raises(HTTPException) as exc:
-        await artifact_types_endpoint.delete_artifact_type(
+        await artifact_types_endpoint.archive_artifact_type(
             id_or_name="custom_artifact",
             current_user=SimpleNamespace(tenant_name="tenant-a"),
         )
 
     assert exc.value.status_code == 404
     assert "not found" in exc.value.detail
+
+
+@pytest.mark.asyncio
+async def test_restore_artifact_type_reactivates_definition_with_assignments_intact(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    artifact_id = "77777777-8888-9999-aaaa-bbbbbbbbbbbb"
+    restored_ids: list[str] = []
+
+    class _FakeDB:
+        async def restore_db_artifact(self, row_id: str) -> dict:
+            restored_ids.append(row_id)
+            return {"id": row_id}
+
+    async def _get_database():
+        return _FakeDB()
+
+    async def _get_artifact(
+        _db,
+        _id_or_name: str,
+        *,
+        include_unavailable: bool = False,
+        include_archived: bool = False,
+    ) -> Artifact:
+        assert include_unavailable is True
+        assert include_archived is True
+        return _spec(
+            id=artifact_id,
+            name="custom_artifact",
+            created_by_user_id="auth0|user",
+            is_active=False,
+        )
+
+    monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", AsyncMock(return_value=None))
+    monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
+    monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
+    monkeypatch.setattr(artifact_types_endpoint, "_invalidate_artifact_catalog_caches", lambda _tenant: None)
+    runtime_invalidation = AsyncMock()
+    monkeypatch.setattr(artifact_types_endpoint, "invalidate_tenant_runtime_caches", runtime_invalidation)
+
+    response = await artifact_types_endpoint.restore_artifact_type(
+        id_or_name="custom_artifact",
+        current_user=SimpleNamespace(tenant_name="tenant-a"),
+    )
+
+    assert restored_ids == [artifact_id]
+    assert response.message == "Artifact type 'custom_artifact' restored."
+    runtime_invalidation.assert_awaited_once_with(tools=False, operation="artifact type restoration")
 
 
 @pytest.mark.asyncio
@@ -827,7 +1127,7 @@ async def test_create_artifact_type_returns_conflict_when_name_is_reserved_by_de
         )
 
     assert exc.value.status_code == 409
-    assert "already exists or was previously deleted" in exc.value.detail
+    assert "already exists or is archived" in exc.value.detail
 
 
 @pytest.mark.asyncio
@@ -862,10 +1162,8 @@ async def test_create_artifact_type_reraises_non_unique_integrity_error(monkeypa
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("available", [False, True])
-async def test_create_artifact_type_uses_requested_availability_and_starts_unassigned(
+async def test_create_artifact_type_defaults_available_and_starts_unassigned(
     monkeypatch: pytest.MonkeyPatch,
-    available: bool,
 ) -> None:
     artifact_id = "cccccccc-dddd-eeee-ffff-000000000000"
     create_calls: list[dict[str, object]] = []
@@ -892,7 +1190,6 @@ async def test_create_artifact_type_uses_requested_availability_and_starts_unass
         return _spec(
             id=artifact_id,
             name="custom_artifact",
-            available=available,
             created_by_user_id="auth0|user",
         )
 
@@ -906,16 +1203,15 @@ async def test_create_artifact_type_uses_requested_availability_and_starts_unass
             name="custom_artifact",
             description="Custom artifact",
             label="Custom artifact",
-            available=available,
         ),
         current_user=SimpleNamespace(user_id="auth0|user", tenant_name="tenant-a"),
     )
 
     assert create_calls
     assert create_calls[0]["name"] == "custom_artifact"
-    assert create_calls[0]["available"] is available
+    assert create_calls[0]["available"] is True
     assert response["agents"] == []
-    assert response["available"] is available
+    assert response["available"] is True
     assert response["origin"] == "user"
 
 
@@ -951,8 +1247,8 @@ async def test_create_artifact_type_from_draft_authorizes_and_returns_saved_cata
             id=artifact_id,
             name="custom_artifact_97e80b878bbb47b2b3b0a6cf604f5bf1",
             created_by_user_id="auth0|user",
-            render_spec=_custom_render_spec(),
-            example_content=_custom_example_content(),
+            mdx_source=_custom_mdx_source(),
+            example_data=_custom_example_data(),
         )
 
     async def _require_conversation_access(
@@ -987,6 +1283,10 @@ async def test_create_artifact_type_from_draft_authorizes_and_returns_saved_cata
     assert finalize_calls == [("draft-1", "auth0|user")]
     assert response["id"] == artifact_id
     assert response["agents"] == []
+    assert response["mdx_source"] == _custom_mdx_source()
+    assert response["example_data"] == _custom_example_data()
+    assert response["render_spec"] is None
+    assert response["example_content"] is None
 
 
 @pytest.mark.asyncio

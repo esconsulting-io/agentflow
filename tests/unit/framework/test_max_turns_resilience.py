@@ -28,6 +28,7 @@ import pytest
 
 from framework.agents import agent as agent_module
 from framework.agents._models import (
+    ChatTurnPayload,
     ChatTurnResult,
     LLMCallOverrides,
     RuntimeContextInvariants,
@@ -1439,6 +1440,37 @@ async def test_empty_response_retry_does_not_chain_unusable_response(captured_pe
 
 
 @pytest.mark.asyncio
+async def test_empty_model_response_returns_prepare_stream_diagnostics():
+    """An empty provider response still returns its bounded stream diagnostics."""
+    llm = _EmptyThenTextLLM()
+    agent = Agent(name="ResilientAgent", llm_service=llm, enable_reflection=False, max_turns=2)
+    context = _context()
+    context.conversation_history.append({"role": MessageRole.USER, "content": "do the work"})
+    run_state = _run_state(max_turns=2)
+
+    items = [
+        item
+        async for item in agent._process_chat_turn(
+            context,
+            durable_stream=True,
+            params=run_state.params,
+            request_context=run_state.request_context,
+            response_chain=run_state.response_chain,
+            system_messages=run_state.system_messages,
+            tools=run_state.tools,
+            injection_invariants=run_state.injection_invariants,
+            allowed_artifact_types=run_state.allowed_artifact_types,
+            resolved_tenant_model=run_state.resolved_tenant_model,
+        )
+    ]
+
+    payload = items[-1][1]
+    assert payload is not None
+    assert payload.stream_diagnostics is not None
+    assert agent_module._PREPARE_MODEL_STREAM_DIAGNOSTIC in payload.stream_diagnostics
+
+
+@pytest.mark.asyncio
 async def test_provider_stream_failure_ends_stream_trace_phase():
     agent = Agent(
         name="ResilientAgent",
@@ -2028,7 +2060,7 @@ async def test_forced_final_steers_and_retries_then_succeeds(monkeypatch, captur
     assert "Be explicit about completeness" in final_prompt
     assert "state what was finished and verified" in final_prompt
     assert "do not present partial results as a complete answer" in final_prompt
-    assert "Tool Usage Rules" not in final_prompt
+    assert "Use the most direct tool" not in final_prompt
     assert all(m.get("role") != MessageRole.SYSTEM for m in context.conversation_history), (
         "forced-final steering must not persist into conversation history"
     )
@@ -2252,7 +2284,7 @@ async def test_forced_final_request_uses_tool_choice_none_prompt_and_keeps_tool_
     assert "Be explicit about completeness" in final_prompt
     assert "state what was finished and verified" in final_prompt
     assert "do not present partial results as a complete answer" in final_prompt
-    assert "Tool Usage Rules" not in final_prompt
+    assert "Use the most direct tool" not in final_prompt
     assert "Use tools proactively" not in final_prompt
     assert any(message.get("tool_calls") for message in sent_messages), "prior tool calls stay as history"
     assert any(message.get("role") == MessageRole.TOOL for message in sent_messages), (
@@ -2428,6 +2460,50 @@ async def test_max_turns_with_no_prior_work_still_errors(monkeypatch, captured_p
     assert error_events[0].content["error_type"] == "MaxTurnsExhaustedError"
     assert captured_persist == []
     assert run_state.turn_state.completed is False
+
+
+@pytest.mark.asyncio
+async def test_empty_response_error_preserves_stream_diagnostics(monkeypatch):
+    """Provider counters remain available when an empty turn reaches the terminal error."""
+    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=1)
+    context = _context()
+    run_state = _run_state(max_turns=1)
+    diagnostics = {
+        agent_module._PREPARE_MODEL_STREAM_DIAGNOSTIC: {"attempts": 1},
+        "open_provider_stream": {"attempts": 1},
+        "stream_model_response": {
+            "provider_chunk_count": 1,
+            "emitted_chunk_count": 1,
+            "content_characters": 0,
+            "reasoning_characters": 0,
+            "tool_call_count": 0,
+            "finish_reason": "stop",
+        },
+    }
+
+    async def _always_empty(**_kwargs):
+        yield (
+            None,
+            ChatTurnPayload(
+                final_response="",
+                tool_calls=[],
+                reasoning_summary=None,
+                thinking_blocks=None,
+                reasoning_items=None,
+                stream_diagnostics=diagnostics,
+            ),
+        )
+
+    monkeypatch.setattr(agent, "chat", _always_empty)
+
+    events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
+
+    errors = [event for event in events if event.type == EventType.ERROR]
+    assert len(errors) == 1
+    assert errors[0].content["error_type"] == "LLMEmptyResponseError"
+    history = errors[0].metadata.additional_data["llm_stream_diagnostics"]
+    assert len(history) == 2
+    assert all(item["stream_model_response"]["provider_chunk_count"] == 1 for item in history)
 
 
 @pytest.mark.asyncio
@@ -2899,3 +2975,43 @@ async def test_forced_final_fallback_does_not_double_persist_for_sub_agent(monke
         f"the fallback answer appears {len(assistant_turns)} times in conversation_history. "
         f"History: {context.conversation_history!r}"
     )
+
+
+@pytest.mark.parametrize(
+    ("invocation_mode", "expected_phrase", "forbidden_phrase"),
+    [
+        (AgentInvocationMode.DIRECT, "Deliver your answer to the user now", "reply to the parent agent"),
+        (AgentInvocationMode.DELEGATED, "Deliver your reply to the parent agent now", "answer to the user"),
+    ],
+    ids=["direct", "delegated"],
+)
+@pytest.mark.asyncio
+async def test_forced_final_steering_text_matches_invocation_mode(
+    monkeypatch,
+    captured_persist,
+    invocation_mode,
+    expected_phrase,
+    forbidden_phrase,
+):
+    agent = Agent(name="SteeringAgent", enable_reflection=False, max_turns=1)
+    context = _context()
+    run_state = _run_state(max_turns=1)
+    run_state.request_context = RuntimeContext(agent_invocation_mode=invocation_mode)
+    steering_contents: list[str] = []
+
+    async def _final_turn(self, context, *, params=None, **_kwargs):  # noqa: ANN001, ARG001
+        steering_contents.extend(
+            message["content"] for message in context.conversation_history if message.get("role") == MessageRole.SYSTEM
+        )
+        yield None, _chat_turn_result(context, "wrapped up")
+
+    monkeypatch.setattr(Agent, "_process_chat_turn", _final_turn)
+
+    events = [event async for event in agent._run_forced_final_turn(context=context, run_state=run_state)]
+
+    assert [event for event in events if event.type == EventType.ERROR] == []
+    assert len(steering_contents) == 1
+    steering = steering_contents[0]
+    assert steering.startswith("Your tool-calling budget is exhausted.")
+    assert expected_phrase in steering
+    assert forbidden_phrase not in steering

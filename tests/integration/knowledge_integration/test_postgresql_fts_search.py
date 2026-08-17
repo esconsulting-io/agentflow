@@ -141,6 +141,53 @@ async def test_keyword_search_applies_metadata_filters_before_limit() -> None:
 
 
 @pytest.mark.asyncio
+async def test_keyword_search_conjoins_logical_and_field_sibling_filters() -> None:
+    database = await _fresh_database()
+    internal_content = "Customer renewal policy for internal support teams."
+
+    try:
+        await _seed_documents(
+            database,
+            [
+                Document(
+                    id=str(uuid.uuid4()),
+                    content=internal_content,
+                    metadata={
+                        "document_uuid": str(uuid.uuid4()),
+                        "chunk_index": 0,
+                        "department": "support",
+                        "visibility": "internal",
+                    },
+                ),
+                Document(
+                    id=str(uuid.uuid4()),
+                    content="Customer renewal policy for public sales teams.",
+                    metadata={
+                        "document_uuid": str(uuid.uuid4()),
+                        "chunk_index": 1,
+                        "department": "sales",
+                        "visibility": "public",
+                    },
+                ),
+            ],
+        )
+
+        results = await database._keyword_search(
+            "customer renewal policy",
+            top_k=10,
+            metadata_filters={
+                "$or": [{"department": "support"}, {"department": "sales"}],
+                "visibility": "internal",
+            },
+        )
+
+        assert [result.content for result, _score in results] == [internal_content]
+        assert results[0][0].metadata["visibility"] == "internal"
+    finally:
+        await _drop_test_table(database)
+
+
+@pytest.mark.asyncio
 async def test_keyword_search_preserves_direct_bounded_rank_and_sql_order() -> None:
     database = await _fresh_database()
 

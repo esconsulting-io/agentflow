@@ -17,7 +17,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from framework.artifacts import StateAction, artifact
-from framework.tools.result_summarizers import CACHED_RESULT_USAGE_HINT, TTL_CRM, register_cached_tool
+from framework.registry import tool_registry
+from framework.tools.result_summarizers import TTL_CRM, register_cached_tool
 
 _INLINE_ROW_THRESHOLD = 10
 _SAMPLE_ROW_COUNT = 5
@@ -80,9 +81,11 @@ class WarehouseQueryResultContent(BaseModel):
     actions={"downloaded": StateAction(timestamp_key="downloaded_at")},
     supports_streaming=False,
     display_mode="panel",
+    export_formats=("csv", "xlsx"),
+    default_export_format="xlsx",
     description="A SQL-aware table card for cached warehouse query rows. Surface it by emitting the ref tag after a warehouse SQL tool returns a cache_id.",
     content_schema=WarehouseQueryResultContent,
-    agent=["MainAgent", "SnowflakeAgent"],
+    agent=["MainAgent"],
 )
 def summarize(result: dict[str, Any]) -> dict[str, Any]:
     """
@@ -119,14 +122,14 @@ def summarize(result: dict[str, Any]) -> dict[str, Any]:
         "validation_issues": result.get("validation_issues") or [],
         "query_id": result.get("query_id"),
         "dialect": result.get("dialect"),
-        "usage": CACHED_RESULT_USAGE_HINT,
     }
     return summary
 
 
-register_cached_tool(
-    tool_name="execute_sql",
-    summarizer=summarize,
-    ttl_seconds=TTL_CRM,
-    items_key="records",
-)
+if tool_registry.get_tool("execute_sql") is not None:
+    register_cached_tool(
+        tool_name="execute_sql",
+        summarizer=summarize,
+        ttl_seconds=TTL_CRM,
+        items_key="records",
+    )

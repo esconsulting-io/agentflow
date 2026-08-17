@@ -159,7 +159,12 @@ def _make_service() -> LiteLLMService:
 def _patched_response_call(captured_params: dict) -> Iterator[None]:
     async def _fake_aresponses(**kwargs):
         captured_params.update(kwargs)
-        return iter(())
+
+        async def _empty_stream():
+            if False:  # pragma: no cover - keeps the fixture an async iterator.
+                yield None
+
+        return _empty_stream()
 
     with (
         patch("framework.llm.litellm_service._litellm_any") as mock_litellm_any,

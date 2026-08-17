@@ -80,3 +80,69 @@ async def test_audit_rejects_inconsistent_chunk_keys_without_s3_probe(monkeypatc
 
     assert record.status == "inconsistent_keys"
     assert record.repair_action == "reingest"
+
+
+@pytest.mark.asyncio
+async def test_audit_flags_url_embedded_keys_as_invalid_without_s3(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pre-#787 website keys embedded the page URL; detect without HeadObject."""
+    monkeypatch.setattr(
+        source_audit,
+        "get_s3_service",
+        lambda _tenant: (_ for _ in ()).throw(AssertionError("fabricated keys must not reach S3")),
+    )
+
+    record = await source_audit._inspect_source(
+        _source(
+            source_type="website",
+            s3_key="knowledge_bases/1c5c4f0b-2b6b-4e62-8b35-1d9c7e8a0001/https://syncly.us/contact",
+        ),
+        tenant_id="tenant-one",
+    )
+
+    assert record.status == "invalid_key"
+    assert record.repair_action == "refresh"
+
+
+@pytest.mark.asyncio
+async def test_audit_flags_absolute_path_keys_as_invalid_without_s3(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        source_audit,
+        "get_s3_service",
+        lambda _tenant: (_ for _ in ()).throw(AssertionError("fabricated keys must not reach S3")),
+    )
+
+    record = await source_audit._inspect_source(
+        _source(
+            s3_key=(
+                "knowledge_bases/e77c2245-7eb6-42d1-9b3a-6786e10cdf80/"
+                "/app/uploads/knowledge_bases/Keystone Ridge Insurance/file.md"
+            ),
+        ),
+        tenant_id="tenant-one",
+    )
+
+    assert record.status == "invalid_key"
+    assert record.repair_action == "reingest"
+
+
+@pytest.mark.asyncio
+async def test_audit_flags_foreign_kb_keys_as_invalid_without_s3(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        source_audit,
+        "get_s3_service",
+        lambda _tenant: (_ for _ in ()).throw(AssertionError("foreign keys must not reach S3")),
+    )
+
+    record = await source_audit._inspect_source(
+        _source(s3_key="knowledge_bases/kb-two/document-one.txt"),
+        tenant_id="tenant-one",
+    )
+
+    assert record.status == "invalid_key"
+    assert record.repair_action == "reingest"

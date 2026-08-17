@@ -1,37 +1,10 @@
-"""Thin client for the API-owned workflow event catalog."""
+"""Provider-backed access to the installation's workflow event catalog."""
 
 from __future__ import annotations
 
-from typing import Any
-
-from framework.utils.graphql_helper import execute_graphql
-
-WORKFLOW_EVENT_CATALOG_QUERY = """
-query WorkflowEventCatalog {
-  journeyEventCatalog {
-    sources {
-      id
-      label
-      events {
-        source
-        eventType
-        label
-        description
-        supportedSurfaces
-        objectTypes
-        waitFilterFields
-        defaultWaitFilter
-      }
-    }
-  }
-}
-"""
+from framework.extensions.workflow_events import require_workflow_event_provider
 
 
-async def fetch_workflow_event_catalog_via_api(*, tool_name: str) -> dict[str, Any]:
-    return await execute_graphql(
-        "WorkflowEventCatalog",
-        WORKFLOW_EVENT_CATALOG_QUERY,
-        tool_name=tool_name,
-        prefer_internal_auth=True,
-    )
+async def fetch_workflow_event_catalog(*, tool_name: str) -> dict[str, object]:
+    """Fetch the catalog through the single configured workflow-event provider."""
+    return await require_workflow_event_provider().fetch_event_catalog(tool_name=tool_name)

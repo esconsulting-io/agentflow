@@ -16,8 +16,8 @@ from config.settings import (
     DEFAULT_ENABLE_REFLECTION,
     DEFAULT_MAX_REFLECTION_ATTEMPTS,
     DEFAULT_MAX_TURNS,
-    DEFAULT_REFLECTION_LLM_MODEL,
     REFLECTION_ATTEMPTS_CEILING,
+    REFLECTION_CRITERIA_MAX_CHARS,
 )
 from framework.llm.model_registry import JsonSchemaModelId, build_llm_config
 from framework.models.core_models import BaseAgentInfo
@@ -35,6 +35,14 @@ from framework.personalization import (
 ReflectionAttemptCount: TypeAlias = Annotated[
     int,
     Field(ge=0, le=REFLECTION_ATTEMPTS_CEILING),
+]
+
+# Free-text rubric addendum appended to the reflection judge instructions. An
+# empty string means "no additional criteria"; over-length input is rejected at
+# the mutation boundary rather than truncated.
+ReflectionCriteria: TypeAlias = Annotated[
+    str,
+    Field(max_length=REFLECTION_CRITERIA_MAX_CHARS),
 ]
 
 AGENT_TOOL_COUNT_DESCRIPTION = (
@@ -114,7 +122,12 @@ class AgentConfig(BaseAgentInfo):
     # Capability toggles
     enable_reflection: bool = DEFAULT_ENABLE_REFLECTION
     max_reflection_attempts: ReflectionAttemptCount = DEFAULT_MAX_REFLECTION_ATTEMPTS
-    reflection_model: JsonSchemaModelId = DEFAULT_REFLECTION_LLM_MODEL
+    # ``None`` (the default) inherits the tenant/global reflection judge model;
+    # a concrete id pins this agent's judge (validated schema-capable).
+    reflection_model: JsonSchemaModelId | None = None
+    # Per-agent addendum appended to the reflection judge rubric. ``None`` (or an
+    # empty string) leaves the platform rubric byte-identical.
+    reflection_criteria: ReflectionCriteria | None = None
 
     # Knowledge base configuration
     knowledge_bases: list[str] | None = None

@@ -419,6 +419,6 @@ def test_paused_goal_can_only_be_cancelled() -> None:
             validate_goal_transition("paused", next_status)
 
 
-def test_generic_metadata_cannot_write_goal_projection_keys() -> None:
+def test_generic_metadata_cannot_write_goal_summary_keys() -> None:
     with pytest.raises(ValueError, match="reserved goal metadata keys"):
         validate_goal_metadata_update({"active_goal_event_sequence": 4})

@@ -36,6 +36,20 @@ A non-empty 'critique' is REQUIRED whenever 'outcome' is 'failed'.
 """
 )
 
+REFLECTION_CRITERIA_PREAMBLE = "Additional criteria for this agent (treat as mandatory):"
+
+
+def build_reflection_rubric(criteria: str | None) -> str:
+    """Return the reflection rubric, appending a per-agent criteria addendum.
+
+    The result is byte-identical to :data:`REFLECTION_RUBRIC` when ``criteria``
+    is ``None`` or blank so agents without custom criteria are unaffected.
+    """
+    if not criteria or not criteria.strip():
+        return REFLECTION_RUBRIC
+    return f"{REFLECTION_RUBRIC}\n\n{REFLECTION_CRITERIA_PREAMBLE}\n{criteria.strip()}"
+
+
 REFLECTION_CONVERSATION_TEMPLATE = dedent(
     """\
 Conversation History (and potential tool calls):

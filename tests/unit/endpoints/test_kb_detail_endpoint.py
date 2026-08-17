@@ -206,7 +206,7 @@ async def test_get_knowledge_base_source_path_fallback_includes_canonical_media_
     async def fake_ensure_kb_connected(_kb: _FakeLegacyWebsiteKB) -> None:
         return None
 
-    async def fake_get_file_metadata(_file_path: str) -> dict:
+    def fake_get_file_metadata(_file_path: str) -> dict:
         return {
             "filename": "github.com",
             "filepath": "https://github.com/",
@@ -221,7 +221,7 @@ async def test_get_knowledge_base_source_path_fallback_includes_canonical_media_
 
     monkeypatch.setattr(list_get_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
     monkeypatch.setattr(list_get_endpoint, "ensure_kb_connected", fake_ensure_kb_connected)
-    monkeypatch.setattr("framework.utils.file_utils.get_file_metadata", fake_get_file_metadata)
+    monkeypatch.setattr(list_get_endpoint, "get_file_metadata", fake_get_file_metadata)
     monkeypatch.setattr(list_get_endpoint, "get_database", fake_get_database)
 
     response = await list_get_endpoint.get_knowledge_base(id=kb_id, current_user=_auth_user())

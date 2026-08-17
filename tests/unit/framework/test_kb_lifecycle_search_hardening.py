@@ -55,6 +55,68 @@ async def test_add_content_remembers_successful_s3_source_path(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_add_content_persists_exact_local_source_identity(monkeypatch, tmp_path):
+    source_path = tmp_path / "nested" / "guide.pdf"
+    source_path.parent.mkdir()
+    source_path.write_text("content long enough to index")
+
+    kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
+    kb._initialized = True
+    kb._db_backed = True
+    kb.save_to_database = AsyncMock()  # type: ignore[method-assign]
+    vector_db = AsyncMock()
+    vector_db.get_document_info.return_value = None
+    kb._vector_db = vector_db
+    embedder = AsyncMock()
+    embedder.embed_documents.return_value = [[0.1]]
+    kb._embedder = embedder
+
+    class SingleDocumentSource:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def load(self):
+            yield Document(id="source-0", content="content long enough to index", metadata={})
+
+    monkeypatch.setattr("framework.knowledge.knowledge_base.FileKnowledgeSource", SingleDocumentSource)
+    monkeypatch.setattr(kb, "_upload_local_source_object", AsyncMock(return_value="kb/source.pdf"))
+
+    await kb.add_content(path=str(source_path))
+
+    assert vector_db.add_document_chunks.await_args.kwargs["source_file"] == str(source_path)
+
+
+@pytest.mark.asyncio
+async def test_process_file_incrementally_reports_zero_chunk_file_as_skipped_empty(monkeypatch, tmp_path):
+    """A stored file that yields no chunks is a skip, not an error.
+
+    The file sources deliberately skip empty content, so zero chunks is a
+    permanent property of the stored file. Reporting it as ``"error"`` made
+    the durable reindex worker fail the whole job at that file on every
+    retry, leaving ``needs_reindex`` set forever.
+    """
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    empty_file = tmp_path / "scan.txt"
+    empty_file.write_text("")
+    kb = _kb_with_fake_vector()
+    kb._initialized = True
+    # knowledge_base.py binds these at module import, so patch the consuming module.
+    monkeypatch.setattr("framework.knowledge.knowledge_base.get_current_tenant", MagicMock(return_value="tenant-a"))
+    monkeypatch.setattr(
+        "framework.knowledge.knowledge_base.get_s3_service",
+        lambda _tenant: SimpleNamespace(download_kb_file=AsyncMock(return_value=str(empty_file))),
+    )
+
+    result = await kb.process_file_incrementally("knowledge_bases/kb/scan.txt", force_reprocess=True)
+
+    assert result["status"] == "skipped_empty"
+    assert result["chunk_count"] == 0
+    assert result["s3_key"] == "knowledge_bases/kb/scan.txt"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("existing_info", "cleanup_error", "expect_delete"),
     [
@@ -103,7 +165,7 @@ async def test_add_content_compensates_new_source_without_deleting_existing_sour
         "_upload_local_source_object",
         AsyncMock(return_value="knowledge_bases/kb-id/source.txt"),
     )
-    monkeypatch.setattr("framework.services.s3_service.get_s3_service", lambda _tenant: s3_service)
+    monkeypatch.setattr("framework.knowledge.knowledge_base.get_s3_service", lambda _tenant: s3_service)
 
     with pytest.raises(RuntimeError, match="vector write failed"):
         await kb.add_content(path=str(source_path))
@@ -122,11 +184,22 @@ async def test_kb_search_applies_top_level_timeout(monkeypatch):
     async def slow_search(*_args, **_kwargs):
         await asyncio.sleep(0.05)
 
-    monkeypatch.setattr("framework.knowledge.search_config.get_performance_constant", lambda *_args: 0.001)
+    monkeypatch.setattr("framework.knowledge.knowledge_base.get_performance_constant", lambda *_args: 0.001)
     monkeypatch.setattr("framework.knowledge.search_orchestrator.SearchOrchestrator.search", slow_search)
 
     with pytest.raises(SearchError, match="timed out"):
         await kb.search("slow", params=SearchParams())
+
+
+@pytest.mark.asyncio
+async def test_explicit_rerank_fails_before_initialization_without_a_reranker():
+    kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
+
+    with pytest.raises(SearchError, match="rerank=True requested"):
+        await kb.search("rerank", params=SearchParams(search_type="keyword", rerank=True))
+
+    assert kb._initialized is False
+    assert kb._vector_db is None
 
 
 @pytest.mark.asyncio
@@ -365,3 +438,15 @@ def test_metadata_filters_reject_unknown_operator():
 def test_metadata_filters_bound_list_length():
     with pytest.raises(ValueError, match="lists cannot exceed"):
         SearchParams(metadata_filters={"$or": [{"category": "finance"}] * 101})
+
+
+@pytest.mark.asyncio
+async def test_process_file_incrementally_raises_without_tenant_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A missing tenant context is a caller-contract violation, not a domain
+    outcome — it must raise instead of returning a status dict callers may
+    forget to inspect."""
+    kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
+    monkeypatch.setattr("framework.database.connection.get_current_tenant", lambda: None)
+
+    with pytest.raises(RuntimeError, match="Tenant context required"):
+        await kb.process_file_incrementally("knowledge_bases/kb/file.pdf")

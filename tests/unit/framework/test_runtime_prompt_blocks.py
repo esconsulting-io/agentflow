@@ -1,14 +1,12 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
 
 import pytest
 
 from app.endpoints import chat_preparation
 from framework.agents import _prompt_mixin as prompt_mixin_mod
 from framework.agents.sub_agent import SubAgent
-from framework.context.tool_context import ensure_request_cache
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import ExecutionContext
 from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry
@@ -28,11 +26,6 @@ from framework.prompts.runtime_blocks import (
     route_registered_prompt_blocks,
 )
 from framework.prompts.tasks_overview_snapshot import TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY
-from framework.prompts.user_memory_snapshot import (
-    USER_MEMORY_SNAPSHOT_ANCHOR_UPDATED_AT_METADATA_KEY,
-    USER_MEMORY_SNAPSHOT_METADATA_KEY,
-    USER_MEMORY_SNAPSHOT_SCOPE_METADATA_KEY,
-)
 
 pytestmark = pytest.mark.unit
 
@@ -106,6 +99,12 @@ def test_runtime_db_prompt_blocks_omits_static_rows_rendered_by_system_composer(
 def test_route_prompt_blocks_rejects_invalid_block_names():
     with pytest.raises(ValueError, match="Invalid prompt block name 'bad name'"):
         route_prompt_blocks([{"name": "bad name", "body": "ignore me"}])
+
+
+@pytest.mark.parametrize("name", ["request_context", "system_reminders", "system_events"])
+def test_route_prompt_blocks_rejects_context_surface_names(name: str):
+    with pytest.raises(PromptBlockContractError, match="reserved for a context surface"):
+        route_prompt_blocks([{"name": name, "body": "ignore me"}])
 
 
 @pytest.mark.parametrize(
@@ -331,16 +330,16 @@ def test_agents_targeted_dynamic_defaults_cover_user_created_agents():
     registry = PromptBlockRegistry()
     registry._register(
         PromptBlockRegistration(
-            name="records_context",
-            agents=["RecordsAgent"],
+            name="slack_context",
+            agents=["SlackAgent"],
             builder=lambda: None,
             configurable=True,
         )
     )
 
-    assert get_default_dynamic_block_ids("RecordsAgent", registry=registry) == ["records_context"]
-    assert get_default_dynamic_block_ids("TasksAgent", registry=registry) == []
-    assert get_default_dynamic_block_ids("TenantBuiltSubAgent", registry=registry) == ["records_context"]
+    assert get_default_dynamic_block_ids("SlackAgent", registry=registry) == ["slack_context"]
+    assert get_default_dynamic_block_ids("ResearchAgent", registry=registry) == []
+    assert get_default_dynamic_block_ids("TenantBuiltSubAgent", registry=registry) == ["slack_context"]
 
 
 @pytest.mark.parametrize(
@@ -450,29 +449,29 @@ def test_route_configured_registered_prompt_blocks_honors_agent_assignment():
     registry = PromptBlockRegistry()
     registry._register(
         PromptBlockRegistration(
-            name="records_context",
-            agents=["RecordsAgent"],
+            name="slack_context",
+            agents=["SlackAgent"],
             builder=lambda: None,
             configurable=True,
         )
     )
 
     groups = route_configured_registered_prompt_blocks(
-        {"records_context": "<records_context>user-created root or delegated</records_context>"},
+        {"slack_context": "<slack_context>user-created root or delegated</slack_context>"},
         agent_name="TenantBuiltSubAgent",
-        prompt_config={"block_ids": ["records_context"]},
+        prompt_config={"block_ids": ["slack_context"]},
         registry=registry,
     )
 
-    assert groups.sorted_system() == ["<records_context>user-created root or delegated</records_context>"]
+    assert groups.sorted_system() == ["<slack_context>user-created root or delegated</slack_context>"]
 
     # A code agent the block is not assigned to has no such catalog entry, so
     # a blocks-authority composition selecting it is a contract violation.
     with pytest.raises(PromptBlockContractError, match="unavailable"):
         route_configured_registered_prompt_blocks(
-            {"records_context": "<records_context>unassigned</records_context>"},
-            agent_name="TasksAgent",
-            prompt_config={"block_ids": ["records_context"]},
+            {"slack_context": "<slack_context>unassigned</slack_context>"},
+            agent_name="ResearchAgent",
+            prompt_config={"block_ids": ["slack_context"]},
             registry=registry,
         )
 
@@ -604,7 +603,7 @@ def test_add_prompt_block_groups_to_request_context_merges_groups_by_order():
     ]
 
 
-def test_build_user_turn_input_with_runtime_context_persists_model_only_context():
+def test_build_user_turn_input_with_runtime_context_persists_only_replay_safe_context():
     request_context = RuntimeContext(
         runtime_prompt_blocks={
             "page": "<page_context>Pipeline</page_context>",
@@ -617,19 +616,15 @@ def test_build_user_turn_input_with_runtime_context_persists_model_only_context(
         "What should I do next?",
         prefixes=["<selected_account>ARR $120k</selected_account>"],
         context_blocks=extract_runtime_user_context_blocks(request_context),
-        reminders=["<current_view>Account page</current_view>"],
     )
 
     assert replay_input == (
         "<selected_account>ARR $120k</selected_account>\n\n"
         "What should I do next?\n\n"
-        "<system_context>\n"
+        "<turn_context>\n"
         "<page_context>Pipeline</page_context>\n\n"
         "<selection_context>Acme Corp</selection_context>\n"
-        "</system_context>\n\n"
-        "<system_reminders>\n"
-        "<current_view>Account page</current_view>\n"
-        "</system_reminders>"
+        "</turn_context>"
     )
 
 
@@ -643,6 +638,7 @@ def test_build_persisted_turn_input_excludes_default_conversation_scope_db_block
         [
             *tenant_rows,
             {"name": "selected_account", "body": "Acme Corp", "scope": "turn"},
+            {"name": "current_notice", "body": "Only for this request", "scope": "turn", "tags": ["reminder"]},
         ]
     )
     request_context = RuntimeContext()
@@ -658,6 +654,8 @@ def test_build_persisted_turn_input_excludes_default_conversation_scope_db_block
         "content": "<selected_account>\nAcme Corp\n</selected_account>\n\nWhat should I do next?",
     }
     assert "tenant_guidance" not in persisted["content"]
+    assert "current_notice" not in persisted["content"]
+    assert "<system_reminders>" not in persisted["content"]
 
 
 def test_build_persisted_turn_input_excludes_reloaded_mutable_runtime_blocks():
@@ -681,21 +679,17 @@ def test_build_persisted_turn_input_excludes_reloaded_mutable_runtime_blocks():
         "kind": "text",
         "content": (
             "What should I do next?\n\n"
-            "<system_context>\n"
+            "<turn_context>\n"
             "<page_context>Pipeline</page_context>\n\n"
             "<selection_context>Acme Corp</selection_context>\n"
-            "</system_context>"
+            "</turn_context>"
         ),
     }
 
 
 @pytest.mark.asyncio
-async def test_persist_conversation_start_prompt_snapshots_writes_memory_and_tasks(monkeypatch):
+async def test_persist_conversation_start_prompt_snapshots_writes_tasks_only(monkeypatch):
     captured: dict[str, object] = {}
-    ensure_request_cache()["user_memory_snapshot_metadata"] = {
-        USER_MEMORY_SNAPSHOT_SCOPE_METADATA_KEY: "u1:agent-x:uc=1:ac=1",
-        USER_MEMORY_SNAPSHOT_ANCHOR_UPDATED_AT_METADATA_KEY: "2026-01-01T00:00:00+00:00",
-    }
 
     async def fake_update_conversation(conversation_id, **kwargs):
         captured["conversation_id"] = conversation_id
@@ -716,27 +710,19 @@ async def test_persist_conversation_start_prompt_snapshots_writes_memory_and_tas
         metadata=metadata,
     )
 
-    snapshot_anchor_updated_at = metadata[USER_MEMORY_SNAPSHOT_ANCHOR_UPDATED_AT_METADATA_KEY]
-    datetime.fromisoformat(snapshot_anchor_updated_at)
     assert captured == {
         "conversation_id": "conv-1",
         "metadata": {
             TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY: "<tasks_overview>Tasks</tasks_overview>",
-            USER_MEMORY_SNAPSHOT_METADATA_KEY: "<user_memory>Memory</user_memory>",
-            USER_MEMORY_SNAPSHOT_SCOPE_METADATA_KEY: "u1:agent-x:uc=1:ac=1",
-            USER_MEMORY_SNAPSHOT_ANCHOR_UPDATED_AT_METADATA_KEY: snapshot_anchor_updated_at,
         },
         "return_updated": False,
     }
+    assert metadata == captured["metadata"]
 
 
 @pytest.mark.asyncio
-async def test_persist_conversation_start_prompt_snapshots_does_not_replace_existing_memory(monkeypatch):
+async def test_persist_conversation_start_prompt_snapshots_does_not_replace_existing_tasks(monkeypatch):
     captured: dict[str, object] = {}
-    ensure_request_cache()["user_memory_snapshot_metadata"] = {
-        USER_MEMORY_SNAPSHOT_SCOPE_METADATA_KEY: "u1:agent-x:uc=1:ac=1",
-        USER_MEMORY_SNAPSHOT_ANCHOR_UPDATED_AT_METADATA_KEY: "2026-01-01T00:00:00+00:00",
-    }
 
     async def fake_update_conversation(conversation_id, **kwargs):
         captured["conversation_id"] = conversation_id
@@ -746,9 +732,7 @@ async def test_persist_conversation_start_prompt_snapshots_does_not_replace_exis
 
     metadata = chat_preparation._conversation_start_prompt_snapshot_metadata(
         conversation_metadata={
-            USER_MEMORY_SNAPSHOT_METADATA_KEY: "<user_memory>Stored</user_memory>",
-            USER_MEMORY_SNAPSHOT_SCOPE_METADATA_KEY: "-:-:uc=1:ac=1",
-            USER_MEMORY_SNAPSHOT_ANCHOR_UPDATED_AT_METADATA_KEY: "2026-01-01T00:00:00+00:00",
+            TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY: "<tasks_overview>Stored</tasks_overview>",
         },
         context_blocks_snapshot={
             "tasks_overview": "<tasks_overview>Tasks</tasks_overview>",
@@ -761,42 +745,8 @@ async def test_persist_conversation_start_prompt_snapshots_does_not_replace_exis
         metadata=metadata,
     )
 
-    assert captured["metadata"] == {
-        TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY: "<tasks_overview>Tasks</tasks_overview>",
-    }
-
-
-@pytest.mark.asyncio
-async def test_persist_conversation_start_prompt_snapshots_repairs_incomplete_existing_memory(monkeypatch):
-    captured: dict[str, object] = {}
-    ensure_request_cache()["user_memory_snapshot_metadata"] = {
-        USER_MEMORY_SNAPSHOT_SCOPE_METADATA_KEY: "u1:agent-x:uc=1:ac=1",
-        USER_MEMORY_SNAPSHOT_ANCHOR_UPDATED_AT_METADATA_KEY: "2026-01-02T00:00:00+00:00",
-    }
-
-    async def fake_update_conversation(conversation_id, **kwargs):
-        captured["conversation_id"] = conversation_id
-        captured.update(kwargs)
-
-    monkeypatch.setattr(chat_preparation.ConversationService, "update_conversation", fake_update_conversation)
-
-    metadata = chat_preparation._conversation_start_prompt_snapshot_metadata(
-        conversation_metadata={USER_MEMORY_SNAPSHOT_METADATA_KEY: "<user_memory>Stored</user_memory>"},
-        context_blocks_snapshot={
-            "user_memory": "<user_memory>Fresh</user_memory>",
-        },
-    )
-
-    await chat_preparation._persist_conversation_start_prompt_snapshots(
-        conversation_id="conv-1",
-        metadata=metadata,
-    )
-
-    assert captured["metadata"] == {
-        USER_MEMORY_SNAPSHOT_METADATA_KEY: "<user_memory>Fresh</user_memory>",
-        USER_MEMORY_SNAPSHOT_SCOPE_METADATA_KEY: "u1:agent-x:uc=1:ac=1",
-        USER_MEMORY_SNAPSHOT_ANCHOR_UPDATED_AT_METADATA_KEY: "2026-01-02T00:00:00+00:00",
-    }
+    assert metadata == {}
+    assert captured == {}
 
 
 @pytest.mark.asyncio
@@ -811,7 +761,7 @@ async def test_persist_conversation_start_prompt_snapshots_records_failure_metri
 
     await chat_preparation._persist_conversation_start_prompt_snapshots(
         conversation_id="conv-1",
-        metadata={USER_MEMORY_SNAPSHOT_METADATA_KEY: "<user_memory>Memory</user_memory>"},
+        metadata={TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY: "<tasks_overview>Tasks</tasks_overview>"},
     )
 
     assert increments == ["conversation_start_prompt_snapshot_persist_failed"]
@@ -822,7 +772,7 @@ def test_conversation_start_prompt_snapshot_metadata_rejects_malformed_snapshots
         conversation_metadata={},
         context_blocks_snapshot={
             "tasks_overview": " <tasks_overview>Tasks</tasks_overview>",
-            "user_memory": " ",
+            "user_memory": "<user_memory>Memory</user_memory>",
         },
     )
 
@@ -842,7 +792,7 @@ def test_build_user_turn_input_with_runtime_context_preserves_content_parts():
         {"type": "text", "text": "<selected_rows>row 1</selected_rows>"},
         {"type": "text", "text": "Analyze this"},
         {"type": "image_url", "image_url": {"url": "https://x"}},
-        {"type": "text", "text": "<system_context>\n<page_context>Sheet</page_context>\n</system_context>"},
+        {"type": "text", "text": "<turn_context>\n<page_context>Sheet</page_context>\n</turn_context>"},
     ]
 
 
@@ -855,14 +805,14 @@ async def test_sub_agent_prompt_block_build_has_bounded_timeout(monkeypatch):
     monkeypatch.setattr(prompt_mixin_mod, "_SUB_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS", 0.01)
     monkeypatch.setattr("framework.prompts.block_registry.prompt_block_registry.build_blocks", _slow_build_blocks)
 
-    sub_agent = SubAgent(name="RecordsAgent", llm_service=object())
+    sub_agent = SubAgent(name="MainAgent", llm_service=object())
     execution_context = ExecutionContext(call_id="sub_call", parent_call_id="parent", conversation_id="conv")
     request_context = RuntimeContext(
         db_prompt_block_rows=[
             {
-                "id": "crm-context",
-                "name": "crm_context",
-                "description": "CRM context.",
+                "id": "company-context",
+                "name": "company_context",
+                "description": "Company context.",
                 "message": "system",
                 "type": "dynamic",
                 "mode": "real_time",
@@ -870,7 +820,7 @@ async def test_sub_agent_prompt_block_build_has_bounded_timeout(monkeypatch):
                 "tags": [],
                 "order": None,
                 "ttl": None,
-                "agents": ["RecordsAgent"],
+                "agents": ["MainAgent"],
                 "owner_agent_id": None,
                 "enabled": True,
                 "revision": 1,
@@ -885,7 +835,7 @@ async def test_sub_agent_prompt_block_build_has_bounded_timeout(monkeypatch):
     prepared = await sub_agent._prepare_request_context(request_context, execution_context)
 
     assert prepared.runtime_prompt_blocks == {}
-    assert prepared.context_snapshots["RecordsAgent"] is None
+    assert prepared.context_snapshots["MainAgent"] is None
     assert execution_context.get_custom_metrics()["sub_agent_prompt_block_build_timeout"] is True
 
 

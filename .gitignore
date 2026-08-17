@@ -149,6 +149,7 @@ eval_datasets/local/*
 !eval_datasets/local/misdirection_15.json
 !eval_datasets/local/goal_unattended_self_test.json
 !eval_datasets/local/goal_behavior.json
+!eval_datasets/local/memory_archival_recall.json
 !eval_datasets/scheduled/
 eval_datasets/scheduled/*
 !eval_datasets/scheduled/dataset_core_100.json
@@ -157,7 +158,4 @@ results.tsv
 scored_results.tsv
 results*.log
 
-# AtScale BMW demo: seed CSVs are generated on first LocalAtScaleClient init
-# (deterministic generator at demos/atscale_bmw/seed_data/generate_bmw_seed.py)
-demos/atscale_bmw/seed_data/*.csv
 docker-compose.override.yml

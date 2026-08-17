@@ -2,7 +2,7 @@
 Python Analysis Tool
 
 Execute Python code for data analysis in a secure sandboxed environment.
-Leverages the existing WASM/RestrictedPython infrastructure for safety.
+Leverages the legacy RestrictedPython infrastructure for safety.
 """
 
 import ast

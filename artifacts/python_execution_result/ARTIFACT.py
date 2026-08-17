@@ -48,6 +48,7 @@ def _artifact_count(result: dict[str, Any]) -> int:
     supports_streaming=False,
     display_mode="panel",
     auto_open="on_complete",
+    llm_authored=False,
     description=(
         "Dormant preview contract for future sandboxed Python execution results. "
         "Not assigned to agents or cached tools until a safe runner is available."

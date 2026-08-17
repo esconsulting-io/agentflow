@@ -8,7 +8,13 @@ from typing import Any
 
 import pytest
 
-from framework.artifacts.catalog import Artifact, derive_status, get_artifact, list_artifacts
+from framework.artifacts.catalog import (
+    Artifact,
+    derive_status,
+    get_artifact,
+    list_artifact_names,
+    list_artifacts,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 
@@ -44,7 +50,10 @@ def _artifact_row(
             "summarizer_name": summarizer_name,
             "render_spec": None,
             "example_content": None,
+            "mdx_source": None,
+            "example_data": None,
             "available": True,
+            "is_active": True,
             "created_by_user_id": None,
             "created_at": None,
             "updated_at": None,
@@ -178,37 +187,6 @@ class TestListArtifacts:
         assert "WHERE is_active = true AND available = true ORDER BY name" in session.executed[0].statement
 
     @pytest.mark.asyncio
-    async def test_runtime_catalog_keeps_deleted_custom_renderers_for_history(self) -> None:
-        session = _FakeSession(
-            _FakeResult(rows=[_artifact_row(artifact_id="id-report", name="report", label="Report")])
-        )
-        db = _FakeDb(session)
-
-        artifacts = await list_artifacts(
-            db=db,
-            agent_id=None,
-            scope=None,
-            include_unavailable=True,
-            include_deleted_renderers=True,
-        )
-
-        assert [artifact.name for artifact in artifacts] == ["report"]
-        assert session.executed[0].params is None
-        assert "is_active = false AND render_spec IS NOT NULL" in session.executed[0].statement
-        assert "available = true" not in session.executed[0].statement
-
-    @pytest.mark.asyncio
-    async def test_deleted_renderer_catalog_is_not_valid_for_agent_authoring(self) -> None:
-        db = _FakeDb(_FakeSession(_FakeResult(rows=[])))
-
-        with pytest.raises(ValueError, match="only valid without agent_id"):
-            await list_artifacts(
-                db=db,
-                agent_id="agent-123",
-                include_deleted_renderers=True,
-            )
-
-    @pytest.mark.asyncio
     async def test_scope_empty_list_returns_empty_result(self) -> None:
         session = _FakeSession(
             _FakeResult(rows=[_artifact_row(artifact_id="id-report", name="report", label="Report")])
@@ -251,7 +229,7 @@ class TestGetArtifact:
         assert "(name = :v OR id::text = :v)" in session.executed[0].statement
 
     @pytest.mark.asyncio
-    async def test_can_read_deleted_custom_renderer_for_persistence_validation(self) -> None:
+    async def test_can_read_unavailable_artifact_for_admin_lookups(self) -> None:
         row = _artifact_row(artifact_id="id-report", name="report", label="Report")
         session = _FakeSession(_FakeResult(first_row=row))
         db = _FakeDb(session)
@@ -260,11 +238,10 @@ class TestGetArtifact:
             db=db,
             id_or_name="report",
             include_unavailable=True,
-            include_deleted_renderer=True,
         )
 
         assert artifact is not None
-        assert "is_active = false AND render_spec IS NOT NULL" in session.executed[0].statement
+        assert "is_active = true" in session.executed[0].statement
         assert "available = true" not in session.executed[0].statement
         assert session.executed[0].params == {"v": "report"}
 
@@ -276,3 +253,74 @@ class TestGetArtifact:
         artifact = await get_artifact(db=db, id_or_name="missing")
 
         assert artifact is None
+
+
+class TestListArtifactNames:
+    """Prompt assembly reads this on every turn, so it must stay a narrow read.
+
+    A fake session is the only seam at unit level, so the query's shape is
+    asserted as SQL text. Each clause asserted here is one the query cannot lose
+    without a production bug: dropping ``a.available = true`` tells the agent it
+    may author a type the tenant switched off, and re-selecting ``body`` /
+    ``render_spec`` / ``example_content`` puts the teaching prompt, renderer
+    definition and worked example on the wire to read two columns.
+    """
+
+    @pytest.mark.asyncio
+    async def test_reads_only_the_id_and_name_of_the_agents_available_assignments(self) -> None:
+        session = _FakeSession(_FakeResult(rows=[("id-report", "report"), ("id-calendar", "calendar")]))
+        db = _FakeDb(session)
+
+        names = await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-123")
+
+        assert names == frozenset({"report", "calendar"})
+        statement = " ".join(session.executed[0].statement.split())
+        assert statement == (
+            "SELECT a.id::text, a.name FROM artifacts a "
+            "JOIN agent_artifacts j ON a.id = j.artifact_id "
+            "WHERE j.agent_id = :agent_id AND j.is_active = true AND a.is_active = true "
+            "AND a.available = true"
+        )
+        assert session.executed[0].params == {"agent_id": "agent-123"}
+
+    @pytest.mark.asyncio
+    async def test_scope_never_reaches_sql_so_the_cached_row_set_stays_reusable(self) -> None:
+        """``scope`` is per-request state; the cached entry must outlive it.
+
+        Pushing the allowlist into the query would make the fetched rows answer
+        only that one request's narrowing, which is exactly what cannot be
+        shared with the next turn.
+        """
+        session = _FakeSession(_FakeResult(rows=[("id-report", "report"), ("id-calendar", "calendar")]))
+        db = _FakeDb(session)
+
+        names = await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-123", scope=["id-report"])
+
+        assert names == frozenset({"report"})
+        assert "id::text IN" not in session.executed[0].statement
+        assert session.executed[0].params == {"agent_id": "agent-123"}
+
+    @pytest.mark.asyncio
+    async def test_empty_scope_narrows_to_nothing_instead_of_everything(self) -> None:
+        """An empty allowlist grants no artifacts — it must not read as 'unscoped'."""
+        session = _FakeSession(_FakeResult(rows=[("id-report", "report")]))
+        db = _FakeDb(session)
+
+        names = await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-123", scope=[])
+
+        assert names == frozenset()
+
+    @pytest.mark.asyncio
+    async def test_scope_cannot_grant_an_artifact_the_agent_is_not_assigned(self) -> None:
+        """The allowlist intersects the junction result; it never adds to it."""
+        session = _FakeSession(_FakeResult(rows=[("id-report", "report")]))
+        db = _FakeDb(session)
+
+        names = await list_artifact_names(
+            db=db,
+            tenant_id="tenant-a",
+            agent_id="agent-123",
+            scope=["id-report", "id-not-assigned"],
+        )
+
+        assert names == frozenset({"report"})

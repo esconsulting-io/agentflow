@@ -10,11 +10,12 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 import contextlib
+from datetime import datetime
 import hashlib
 import hmac
 import json
 from time import monotonic
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, assert_never
 import uuid
 
 import aiohttp
@@ -31,9 +32,13 @@ from framework.batch.background_follow_up import (
 from framework.batch.job_store import (
     BatchJobClaimLost,
     BatchJobOwnership,
+    ProviderPollOwnership,
     RetryProcessingOutcome,
+    cancel_provider_batch_poll,
+    complete_provider_batch_poll,
     count_item_statuses,
     defer_processing_job,
+    fail_provider_batch_poll,
     get_pending_items,
     get_status,
     is_terminal_async_job_status,
@@ -42,18 +47,21 @@ from framework.batch.job_store import (
     mark_completed,
     mark_failed,
     mark_processing,
-    mark_provider_batch_completed,
-    mark_provider_batch_failed,
     mark_provider_batch_submitted,
     refresh_processing_lease,
+    release_provider_poll_lease,
     retry_processing_job,
+    run_with_provider_poll_lease,
     save_results,
-    save_submitted_results,
-    update_provider_batch_metadata,
+    verify_provider_poll_ownership,
 )
 from framework.batch.models import CompletionRequest
 from framework.batch.provider_batches import (
+    ProviderBatchCancelled,
+    ProviderBatchCompleted,
     ProviderBatchError,
+    ProviderBatchFailed,
+    ProviderBatchPending,
     ProviderBatchSubmission,
     cancel_provider_batch,
     poll_provider_batch,
@@ -101,15 +109,16 @@ from framework.services.executable_approval import (
     handle_executable_approval_workflow,
 )
 from framework.services.execution_contract import (
+    TERMINAL_OUTCOME_BLOCKED,
     TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
     TERMINAL_OUTCOME_USER_STOPPED,
     terminal_outcome_from_metadata,
 )
-from framework.services.execution_guard import execution_guard
+from framework.services.execution_guard import execution_guard, execution_start_guard
 from framework.services.execution_service import ExecutionService
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.services.goal_progress_jobs import GOAL_PROGRESS_FOLLOW_UP_OPERATION
-from framework.services.graphql_client import get_internal_api_token
+from framework.services.internal_service_credentials import get_internal_api_token
 from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
@@ -121,7 +130,7 @@ from framework.tools.clean_validation import (
 from framework.tools.result_serialization import sub_agent_result_for_parent, tool_result_artifact_ids
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.utils.datetime_utils import utc_now_aware
+from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 from framework.utils.validation import require_non_empty_str
 
 if TYPE_CHECKING:
@@ -440,6 +449,8 @@ async def _record_provider_batch_usage_event(
     tenant_id: str | None,
     provider_metadata: dict[str, Any],
     item_results: list[dict[str, Any]],
+    owner_user_id: str | None = None,
+    job_created_at: datetime | None = None,
 ) -> None:
     if not tenant_id:
         return None
@@ -492,12 +503,6 @@ async def _record_provider_batch_usage_event(
         provider_total_cost_usd, provider_cost_source = provider_cost
         _apply_provider_reported_total_cost(breakdown, provider_total_cost_usd, provider_cost_source)
 
-    owner_user_id: str | None = None
-    with contextlib.suppress(Exception):
-        job = await get_status(job_id)
-        raw_owner = job.get("created_by_user_id") if job else None
-        owner_user_id = raw_owner if isinstance(raw_owner, str) and raw_owner else None
-
     usage_principal = (
         build_internal_proxy_principal(tenant_id=tenant_id, user_id=owner_user_id) if owner_user_id else None
     )
@@ -534,6 +539,7 @@ async def _record_provider_batch_usage_event(
                 "item_count": provider_metadata.get("item_count"),
                 "usage_source": usage_source,
             },
+            event_created_at=job_created_at,
         )
         if not usage_recorded:
             raise ProviderBatchError(f"Provider batch {job_id} usage row could not be enqueued")
@@ -1082,16 +1088,52 @@ async def process_provider_batch_submission(
 
 
 async def poll_submitted_provider_batch_job(
-    job_id: str,
+    ownership: ProviderPollOwnership,
     request_payload: dict[str, Any],
     metadata: dict[str, Any],
     tenant_id: str | None,
+    owner_user_id: str | None,
+    job_created_at: datetime | None = None,
 ) -> None:
-    """Poll a provider-owned batch job and hydrate item results when terminal."""
+    """Poll one claimed provider job while renewing and fencing its ownership."""
+    lease_closed = False
+    try:
+        lease_closed = await run_with_provider_poll_lease(
+            _poll_owned_provider_batch_job(
+                ownership=ownership,
+                request_payload=request_payload,
+                metadata=metadata,
+                tenant_id=tenant_id,
+                owner_user_id=owner_user_id,
+                job_created_at=job_created_at,
+            ),
+            ownership,
+        )
+    except BatchJobClaimLost:
+        logger.info(
+            "Stopping provider batch polling because its claim was lost",
+            extra={"job_id": ownership.job_id, "tenant_id": tenant_id},
+        )
+    finally:
+        if not lease_closed:
+            with contextlib.suppress(Exception):
+                await release_provider_poll_lease(ownership)
+
+
+async def _poll_owned_provider_batch_job(
+    *,
+    ownership: ProviderPollOwnership,
+    request_payload: dict[str, Any],
+    metadata: dict[str, Any],
+    tenant_id: str | None,
+    owner_user_id: str | None,
+    job_created_at: datetime | None,
+) -> bool:
+    """Run one provider poll attempt; return whether it closed or released the lease."""
+    job_id = ownership.job_id
     provider_metadata = metadata.get("provider_batch") if isinstance(metadata.get("provider_batch"), dict) else {}
     if not provider_metadata:
-        await mark_provider_batch_failed(job_id, "Provider batch metadata is missing")
-        return
+        return await fail_provider_batch_poll(ownership, "Provider batch metadata is missing")
 
     request: CompletionRequest | None = None
     try:
@@ -1101,59 +1143,75 @@ async def poll_submitted_provider_batch_job(
             provider_metadata=provider_metadata,
             tenant_id=tenant_id,
         )
-        if poll_result.provider_metadata:
-            await update_provider_batch_metadata(job_id, poll_result.provider_metadata)
-        if not poll_result.is_terminal:
-            return
-
-        terminal_status = poll_result.terminal_status or "failed"
-        if terminal_status == "completed":
+        if isinstance(poll_result, ProviderBatchPending):
+            return await release_provider_poll_lease(ownership, poll_result.provider_metadata)
+        if isinstance(poll_result, ProviderBatchCompleted):
             merged_metadata = {**provider_metadata, **poll_result.provider_metadata}
             expected_count = _provider_batch_item_count(merged_metadata)
             _validate_provider_item_results(job_id, poll_result.item_results, expected_count)
+            if not await verify_provider_poll_ownership(ownership):
+                raise BatchJobClaimLost(f"Provider poll claim lost before accounting for batch job {job_id}")
             await _record_provider_batch_usage_event(
                 job_id=job_id,
                 request=request,
                 tenant_id=tenant_id,
+                owner_user_id=owner_user_id,
                 provider_metadata=merged_metadata,
                 item_results=poll_result.item_results,
+                job_created_at=job_created_at,
             )
-            if poll_result.item_results:
-                await save_submitted_results(job_id, poll_result.item_results)
-            completed = await mark_provider_batch_completed(job_id)
+            completed = await complete_provider_batch_poll(
+                ownership,
+                poll_result.provider_metadata,
+                poll_result.item_results,
+            )
             if completed:
                 await _deliver_batch_webhook(job_id=job_id, request=request, status="completed", tenant_id=tenant_id)
-            return
-        if poll_result.item_results:
-            await save_submitted_results(job_id, poll_result.item_results)
-        if terminal_status == "cancelled":
-            cancelled = await mark_cancelled(job_id, poll_result.error or "Provider batch was cancelled")
+            return completed
+        if isinstance(poll_result, ProviderBatchCancelled):
+            cancelled = await cancel_provider_batch_poll(
+                ownership,
+                poll_result.error,
+                poll_result.provider_metadata,
+            )
             if cancelled:
                 await _deliver_batch_webhook(job_id=job_id, request=request, status="cancelled", tenant_id=tenant_id)
-            return
-
-        error = poll_result.error or "Provider batch failed"
-        failed = await mark_provider_batch_failed(job_id, error)
-        if failed:
-            await _deliver_batch_webhook(job_id=job_id, request=request, status="failed", tenant_id=tenant_id)
+            return cancelled
+        if isinstance(poll_result, ProviderBatchFailed):
+            failed = await fail_provider_batch_poll(
+                ownership,
+                poll_result.error,
+                poll_result.provider_metadata,
+                poll_result.item_results,
+            )
+            if failed:
+                await _deliver_batch_webhook(job_id=job_id, request=request, status="failed", tenant_id=tenant_id)
+            return failed
+        assert_never(poll_result)
+    except BatchJobClaimLost:
+        raise
+    except asyncio.CancelledError:
+        raise
     except ProviderBatchError as exc:
         logger.error(
             f"Provider batch polling failed for job {job_id}: {exc}",
             exc_info=True,
             extra={"job_id": job_id, "tenant_id": tenant_id, "error": str(exc)},
         )
-        failed = await mark_provider_batch_failed(job_id, str(exc))
+        failed = await fail_provider_batch_poll(ownership, str(exc))
         if failed and request is not None:
             await _deliver_batch_webhook(job_id=job_id, request=request, status="failed", tenant_id=tenant_id)
+        return failed
     except Exception as exc:
         logger.error(
             f"Provider batch polling failed unexpectedly for job {job_id}: {exc}",
             exc_info=True,
             extra={"job_id": job_id, "tenant_id": tenant_id, "error": str(exc)},
         )
-        failed = await mark_provider_batch_failed(job_id, str(exc))
+        failed = await fail_provider_batch_poll(ownership, str(exc))
         if failed and request is not None:
             await _deliver_batch_webhook(job_id=job_id, request=request, status="failed", tenant_id=tenant_id)
+        return failed
 
 
 def _provider_batch_item_count(provider_metadata: dict[str, Any]) -> int | None:
@@ -2292,7 +2350,7 @@ async def process_artifact_goal_follow_up_job(
 def _is_cancelled_result(result: Any) -> bool:
     return isinstance(result, dict) and (
         result.get("cancelled") is True
-        or result.get("terminal_outcome") == TERMINAL_OUTCOME_USER_STOPPED
+        or result.get("terminal_outcome") in {TERMINAL_OUTCOME_USER_STOPPED, TERMINAL_OUTCOME_BLOCKED}
         or result.get("error_type") == "OperationCancelled"
     )
 
@@ -2411,6 +2469,30 @@ async def _trigger_agent_background_follow_up(
         await enforce_goal_turn_contract(goal_context.snapshot.goal.id, follow_up.root_call_id)
 
 
+_SUB_AGENT_MESSAGING_TOOL = "message_sub_agent"
+
+
+async def _conversation_root_agent_has_tool(conversation_id: str, tool_name: str) -> bool:
+    """Whether the conversation's root agent has ``tool_name`` among its effective tools.
+
+    Uses the same effective-tools resolution the prompt blocks use, so wake
+    prompts only instruct a reply path the woken parent can actually call.
+    """
+    from framework.registry import tool_registry
+
+    conversation = await ConversationService.get_conversation(conversation_id)
+    if not conversation or not conversation.agent_id:
+        return False
+    db = await get_database()
+    if not db:
+        return False
+    agent_data = await db.get_agent(str(conversation.agent_id))
+    if not agent_data:
+        return False
+    effective_tools = await tool_registry.get_effective_tools_for_agent(agent_data.name)
+    return any(tool.name == tool_name for tool in effective_tools)
+
+
 def child_message_wake_seed_part_id(job_id: str, seq: int) -> str:
     """Deterministic id of the root-scope seed part the interim wake persists.
 
@@ -2447,24 +2529,42 @@ async def wake_parent_with_child_message(
     messages from the same child never collide with each other or with the
     completion seed (``msg_bg_{job_id}``).
     """
-    reply_instruction = (
-        "This is a delayed notification from a sub-agent that has already finished. Take the message into account, "
-        "but do not attempt to reply to the completed task."
-        if child_is_terminal
-        else "The sub-agent requested a reply when it sent this message. Call "
-        f"message_sub_agent(task_id={job_id!r}, message=...) with your answer or decision if the task still accepts "
-        "messages. If it has already finished, treat this as a delayed notification instead of claiming it remains "
-        "blocked."
-        if wants_reply
-        else "Take it into account. Reply with message_sub_agent(task_id=...) only if the task is still active and "
-        "needs guidance."
-    )
+    if child_is_terminal:
+        reply_instruction = (
+            "This is a delayed notification from a sub-agent that has already finished. Take the message into "
+            "account, but do not attempt to reply to the completed task."
+        )
+    elif not await _conversation_root_agent_has_tool(conversation_id, _SUB_AGENT_MESSAGING_TOOL):
+        reply_instruction = "You have no sub-agent messaging tool; treat this as a notification."
+    elif wants_reply:
+        reply_instruction = (
+            "The sub-agent requested a reply when it sent this message. Call "
+            f"message_sub_agent(task_id={job_id!r}, message=...) with your answer or decision if the task still "
+            "accepts messages. If it has already finished, treat this as a delayed notification instead of claiming "
+            "it remains blocked."
+        )
+    else:
+        reply_instruction = (
+            "Take it into account. Reply with message_sub_agent(task_id=...) only if the task is still active and "
+            "needs guidance."
+        )
     child_state = "has already finished" if child_is_terminal else "requested a parent wake"
+    from html import escape as html_escape
+
+    from framework.prompts.system_context import data_provenance_disclosure, named_context_block
+
+    child_message = named_context_block(
+        "sub_agent_message",
+        data_provenance_disclosure(html_escape(message, quote=False), source="sub-agent message"),
+        attrs={
+            "sender": sub_agent_name,
+            "state": child_state,
+            "task_id": job_id,
+            "call_id": child_call_id,
+        },
+    )
     follow_up_prompt = (
-        f"The {sub_agent_name} sub-agent you delegated to ({child_state}) sent you a message:\n"
-        f'"{message}"\n'
-        f"- task_id: {job_id}\n"
-        f"- call_id: {child_call_id}\n\n"
+        f"{child_message}\n\n"
         f"{reply_instruction} "
         "Only surface something to the user's main chat if they need to know it now; otherwise just handle the "
         "sub-agent without writing to the user timeline."
@@ -2869,7 +2969,7 @@ async def _approved_sub_agent_runner(
     if parent_agent_id is not None and child_id is None:
         raise RuntimeError(f"Sub-agent '{tool_name}' has no resolvable agent id")
     execution_guard_context = (
-        execution_guard(
+        execution_start_guard(
             parent_agent_id=parent_agent_id,
             child_agent_ids={str(child_id)},
             expected_relationship_fingerprints=expected_relationship_fingerprints,
@@ -3262,7 +3362,11 @@ async def _execute_background_job(
         )
         return
     try:
-        await ExecutionService.update_execution_part_status(tool_call_id, "running")
+        # The job has just been claimed and nothing runs between here and the
+        # runner, so this is when the work begins. The request row's
+        # ``started_at`` is still queue-entry time from dispatch; leaving it
+        # there makes ``duration_ms`` the queue wait plus the work.
+        await ExecutionService.begin_queued_execution_part(tool_call_id, started_at=utc_now_naive())
     except (ValueError, TypeError, RuntimeError) as e:
         logger.warning(f"Failed to mark {role} job as running (tool_call_id={tool_call_id}): {e}")
     heartbeat_task = _start_processing_lease_heartbeat(ownership=ownership, role=role, stop_event=heartbeat_stop)
@@ -3463,7 +3567,7 @@ async def process_sub_agent_job(
                 unguarded_runner = runner
 
                 async def _guarded_runner() -> AsyncIterator[Event]:
-                    async with execution_guard(
+                    async with execution_start_guard(
                         parent_agent_id=parent_agent_id,
                         child_agent_ids={str(child_id)},
                         expected_relationship_fingerprints=expected_relationship_fingerprints,
@@ -3662,25 +3766,28 @@ async def process_kb_ingest_job(
             await heartbeat_task
 
 
-async def process_kb_refresh_job(
+async def process_kb_index_job(
     *,
     job_id: str,
     request_payload: dict[str, Any],
     tenant_id: str,
+    operation: str,
 ) -> None:
-    """Delegate durable KB refresh processing to the knowledge domain service."""
-    from framework.knowledge.refresh import process_kb_refresh_job as run_refresh
+    """Claim one durable KB index job and delegate it to the knowledge domain service."""
+    from framework.knowledge import refresh
 
+    runner = {
+        "kb_refresh": refresh.process_kb_refresh_job,
+        "kb_reindex": refresh.process_kb_reindex_job,
+    }[operation]
     ownership = await mark_processing(job_id)
     if ownership is None:
-        logger.info("Skipping KB refresh job because it is no longer queued", data={"job_id": job_id})
+        logger.info(f"Skipping {operation} job because it is no longer queued", data={"job_id": job_id})
         return
     heartbeat_stop = asyncio.Event()
-    heartbeat_task = _start_processing_lease_heartbeat(
-        ownership=ownership, role="kb_refresh", stop_event=heartbeat_stop
-    )
+    heartbeat_task = _start_processing_lease_heartbeat(ownership=ownership, role=operation, stop_event=heartbeat_stop)
     try:
-        await run_refresh(ownership=ownership, request_payload=request_payload, tenant_id=tenant_id)
+        await runner(ownership=ownership, request_payload=request_payload, tenant_id=tenant_id)
     except BatchJobClaimLost:
         return
     except Exception as exc:
@@ -3706,6 +3813,6 @@ __all__ = [
     "process_sub_agent_job",
     "process_tool_job",
     "process_kb_ingest_job",
-    "process_kb_refresh_job",
+    "process_kb_index_job",
     "wake_parent_with_child_message",
 ]

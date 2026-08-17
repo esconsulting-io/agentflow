@@ -48,7 +48,8 @@ from framework.llm.model_registry import (
     get_model_category,
     get_model_provider,
     get_model_spec,
-    is_agentflow_model_catalog_id,
+    is_catalog_model,
+    is_model_currently_available,
     sort_model_ids_for_display,
     supports_tools,
     supports_vision,
@@ -79,15 +80,18 @@ from framework.services.tenant_external_api_key_service import (
     is_external_api_key_provider,
 )
 from framework.services.tenant_llm_service import (
+    TenantModelPolicyError,
+    bedrock_discovered_model_ids_from_preferences,
     get_available_chat_model_ids,
     get_supported_byo_model_ids,
     get_supported_provider_ids,
     get_tenant_llm_service,
     is_supported_provider_id,
     openrouter_litellm_params,
+    resolve_reflection_model_from_policy,
 )
 from framework.utils.kwargs_utils import build_call_id
-from framework.utils.sse import create_sse_response, release_sse_slot, sse_slot_or_503, try_acquire_sse_slot
+from framework.utils.sse import acquire_sse_slot_or_503, create_sse_response, try_acquire_sse_slot
 
 # Router with authentication required for all routes
 router = APIRouter(
@@ -486,12 +490,12 @@ async def llm_chat(
     # Streaming path
     prep_ms = (time.perf_counter() - handler_start) * 1000.0
 
-    async with sse_slot_or_503(
+    sse_lease = await acquire_sse_slot_or_503(
         tenant_id=current_user.tenant_name,
         user_id=current_user.user_id,
         acquire=try_acquire_sse_slot,
-        release=release_sse_slot,
-    ) as sse_lease:
+    )
+    try:
         # Create the provider stream before returning the SSE generator so setup
         # failures are logged with attribution context and mapped to HTTP 500.
         try:
@@ -607,11 +611,13 @@ async def llm_chat(
         # ``create_sse_response`` owns lazy consumption of this AsyncIterator
         # and releases the SSE slot when the StreamingResponse closes.
         event_stream: AsyncIterator[Event] = normalized_stream()
-        resp = create_sse_response(event_stream, release_sse_slot_on_close=True)
-        sse_lease.handed_off = True
+        resp = create_sse_response(event_stream, sse_lease=sse_lease)
         with contextlib.suppress(Exception):
             resp.headers["X-Handler-Prep-ms"] = f"{prep_ms:.1f}"
         return resp
+    except BaseException:
+        sse_lease.release()
+        raise
 
 
 # =========================
@@ -879,6 +885,8 @@ class LLMConfigListResponse(BaseModel):
     enabled_models: list[str]
     available_chat_models: list[str]
     helper_models: dict[str, str | None]
+    default_reflection_model: str | None
+    resolved_reflection_model: str | None
     disabled_providers: list[str]
     provider_options: list[APIKeyProviderOption]
 
@@ -902,6 +910,16 @@ class LLMHelperModelsRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     helper_models: dict[str, str | None]
+
+
+class LLMReflectionDefaultRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    default_reflection_model: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Tenant house-default reflection judge model; null clears the tenant default.",
+    )
 
 
 class LLMModelOption(BaseModel):
@@ -991,13 +1009,25 @@ def _configuration_response(config: Any) -> LLMConfigResponse:
         region_value = model_preferences.get(BEDROCK_REGION_KEY)
         auth_mode = auth_value if isinstance(auth_value, str) else None
         aws_region = region_value if isinstance(region_value, str) else None
+    if provider == BEDROCK_PROVIDER_ID:
+        visible_allowed_models = [
+            model_id
+            for model_id in config.allowed_models
+            if model_id in bedrock_discovered_model_ids_from_preferences(model_preferences)
+        ]
+    else:
+        visible_allowed_models = [
+            model_id
+            for model_id in config.allowed_models
+            if is_model_currently_available(model_id) or is_catalog_model(model_id)
+        ]
     return LLMConfigResponse(
         uuid=config.uuid,
         provider=provider,
         provider_type=_provider_type(provider),
         has_custom_key=config.key_source == "tenant" and bool(config.encrypted_api_key),
         model_preferences=model_preferences,
-        allowed_models=list(config.allowed_models),
+        allowed_models=visible_allowed_models,
         key_last_four=getattr(config, "key_last_four", None),
         auth_mode=auth_mode,
         aws_region=aws_region,
@@ -1015,13 +1045,38 @@ async def _configuration_list_response(tenant_id: str) -> LLMConfigListResponse:
     catalog_model_ids = set(get_agentflow_model_catalog_ids())
     enabled_model_ids = set(policy.enabled_models) & catalog_model_ids
     available_chat_model_ids = get_available_chat_model_ids(policy)
+    visible_helper_models = {
+        helper: model if model is None or model in catalog_model_ids else None
+        for helper, model in helper_models.items()
+    }
+    visible_default_reflection_model = (
+        policy.default_reflection_model
+        if policy.default_reflection_model and policy.default_reflection_model in catalog_model_ids
+        else None
+    )
+    # The judge an agent actually runs when it leaves ``reflection_model`` unset,
+    # resolved through the same chain as the runtime (tenant default → platform
+    # default → cheapest enabled schema-capable model). ``None`` only when the
+    # tenant has no schema-capable chat model at all; the UI then shows nothing
+    # rather than a stale placeholder.
+    try:
+        resolved_reflection_model = resolve_reflection_model_from_policy(policy, None)
+    except TenantModelPolicyError:
+        resolved_reflection_model = None
+    if resolved_reflection_model not in catalog_model_ids:
+        resolved_reflection_model = None
+    configuration_responses = [_configuration_response(config) for config in llm_configs]
     return LLMConfigListResponse(
         mode=policy.mode,
-        configurations=[_configuration_response(config) for config in llm_configs],
-        allowed_models=sort_model_ids_for_display(policy.allowed_models),
+        configurations=configuration_responses,
+        allowed_models=sort_model_ids_for_display(
+            model_id for config in configuration_responses for model_id in config.allowed_models
+        ),
         enabled_models=sort_model_ids_for_display(enabled_model_ids),
         available_chat_models=sort_model_ids_for_display(available_chat_model_ids),
-        helper_models=helper_models,
+        helper_models=visible_helper_models,
+        default_reflection_model=visible_default_reflection_model,
+        resolved_reflection_model=resolved_reflection_model,
         disabled_providers=sorted(policy.disabled_providers),
         provider_options=_api_key_provider_options(),
     )
@@ -1078,8 +1133,12 @@ async def _model_options_for_tenant(
     credential_model_ids = {
         model_id
         for model_id in credential_candidates
-        if get_model_category(model_id) != "chat"
-        or (_is_priced_chat_model(model_id) and is_agentflow_model_catalog_id(model_id))
+        if (
+            is_model_currently_available(model_id)
+            or is_catalog_model(model_id)
+            or (model_id in discovered_model_ids and _is_priced_chat_model(model_id))
+        )
+        and (get_model_category(model_id) != "chat" or (_is_priced_chat_model(model_id) and supports_tools(model_id)))
     }
     agentflow_catalog_models = [_model_option_from_id(model_id) for model_id in get_agentflow_model_catalog_ids()]
     byo_credential_models = [
@@ -1094,7 +1153,7 @@ async def _byo_model_options_for_bedrock_payload(
     service = get_tenant_llm_service()
     discovered = await service.discover_bedrock_models_from_payload(payload)
     credential_model_ids = {
-        model.id for model in discovered if _is_priced_chat_model(model.id) and is_agentflow_model_catalog_id(model.id)
+        model.id for model in discovered if _is_priced_chat_model(model.id) and supports_tools(model.id)
     }
     return [_model_option_from_id(model_id) for model_id in sorted(credential_model_ids)]
 
@@ -1111,12 +1170,12 @@ def _sanitize_provider_error(error: Exception) -> str:
     return "API key validation failed."
 
 
-def _models_to_test(
+def _model_test_plan(
     models: list[str] | None,
     provider: str,
     *,
     additional_supported_model_ids: set[str] | frozenset[str] | None = None,
-) -> list[str]:
+) -> tuple[list[str], str | None]:
     _require_supported_llm_provider(provider)
     test_models = {
         "openai": "openai/gpt-5.4-nano",
@@ -1131,13 +1190,13 @@ def _models_to_test(
                 model for model in additional_supported_model_ids or [] if _is_priced_chat_model(model)
             )[:1]
             if not candidates:
-                raise ValueError("No priced Bedrock chat models were returned by discovery.")
+                return [], "No priced Bedrock chat models were returned by discovery."
         else:
             default_model = test_models.get(provider)
             candidates = [default_model] if default_model else []
     else:
         if not models:
-            raise ValueError("Provide at least one model to test, or omit models to use the provider default.")
+            return [], "Provide at least one model to test, or omit models to use the provider default."
         candidates = models
 
     supported = set(get_supported_byo_model_ids(provider))
@@ -1147,19 +1206,36 @@ def _models_to_test(
     for raw_model in candidates:
         model = raw_model
         if not model:
-            raise ValueError("Model id cannot be empty.")
+            return [], "Model id cannot be empty."
         if model != model.strip():
-            raise ValueError("Model id cannot include leading or trailing whitespace.")
+            return [], "Model id cannot include leading or trailing whitespace."
         if model not in supported or get_model_provider(model, default="") != provider:
-            raise ValueError(f"Model {model!r} is not supported for provider {provider!r}.")
+            return [], f"Model {model!r} is not supported for provider {provider!r}."
         if get_model_category(model) == "chat" and not has_model_pricing(model):
-            raise ValueError(f"Model {model!r} does not have configured pricing.")
+            return [], f"Model {model!r} does not have configured pricing."
         if model in validated:
-            raise ValueError(f"Duplicate model id: {model!r}.")
+            return [], f"Duplicate model id: {model!r}."
         validated.append(model)
     if len(validated) > API_KEY_TEST_MAX_MODELS:
-        raise ValueError(f"Test at most {API_KEY_TEST_MAX_MODELS} models per API key check.")
-    return validated
+        return [], f"Test at most {API_KEY_TEST_MAX_MODELS} models per API key check."
+    return validated, None
+
+
+def _models_to_test(
+    models: list[str] | None,
+    provider: str,
+    *,
+    additional_supported_model_ids: set[str] | frozenset[str] | None = None,
+) -> list[str]:
+    """Build a model test plan for internal callers that use exception semantics."""
+    test_models, error = _model_test_plan(
+        models,
+        provider,
+        additional_supported_model_ids=additional_supported_model_ids,
+    )
+    if error is not None:
+        raise ValueError(error)
+    return test_models
 
 
 def _bedrock_payload_from_request(request: SaveLLMConfigRequest | TestAPIKeyRequest) -> BedrockCredentialPayload:
@@ -1436,6 +1512,24 @@ async def set_llm_helper_models(
     return await _configuration_list_response(current_user.tenant_name)
 
 
+@router.put("/config/reflection-default", response_model=LLMConfigListResponse)
+async def set_llm_reflection_default(
+    request: LLMReflectionDefaultRequest,
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+):
+    """Set the tenant house-default reflection judge model (or clear it)."""
+    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+    try:
+        await get_tenant_llm_service().set_default_reflection_model(
+            current_user.tenant_name,
+            request.default_reflection_model,
+            updated_by=current_user.user_id,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    return await _configuration_list_response(current_user.tenant_name)
+
+
 @router.get("/config/model-options", response_model=LLMModelOptionsResponse)
 async def get_llm_model_options(
     refresh: bool = False,
@@ -1514,16 +1608,15 @@ async def test_api_key(
             credential_params = (
                 openrouter_litellm_params(api_key) if provider == OPENROUTER_PROVIDER_ID else {"api_key": api_key}
             )
-    except ValueError as e:
-        return {"valid": False, "error": str(e)}
-    try:
-        test_models = _models_to_test(
-            request.models,
-            provider,
-            additional_supported_model_ids=additional_supported_model_ids,
-        )
-    except ValueError as e:
-        return {"valid": False, "error": str(e)}
+    except ValueError:
+        return {"valid": False, "error": "Provider credentials are invalid."}
+    test_models, model_error = _model_test_plan(
+        request.models,
+        provider,
+        additional_supported_model_ids=additional_supported_model_ids,
+    )
+    if model_error is not None:
+        return {"valid": False, "error": model_error}
     if not test_models:
         return {"valid": False, "error": f"Provider '{provider}' not supported"}
 

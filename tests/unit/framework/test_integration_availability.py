@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -22,6 +23,7 @@ from framework.integrations.availability import (
     register_integration_availability_resolver,
     resolve_required_integration_api_key,
 )
+from framework.integrations.manifests import INTEGRATION_MANIFESTS
 from framework.integrations.shared_grants import SharedIntegrationCapabilityGrant, SharedIntegrationGrant
 from framework.services.tenant_external_api_key_service import (
     INTEGRATION_SPECS,
@@ -77,6 +79,22 @@ def _install_status_service(monkeypatch: pytest.MonkeyPatch, statuses: list[Inte
     service.list_integration_status = AsyncMock(return_value=statuses)
     monkeypatch.setattr(availability, "get_tenant_external_api_key_service", lambda: service)
     return service
+
+
+def _install_test_native_manifest(monkeypatch: pytest.MonkeyPatch) -> str:
+    provider_id = "test_native"
+    manifest = replace(
+        INTEGRATION_MANIFESTS["slack_agent"],
+        provider_id=provider_id,
+        display_name="Test Native",
+        auth_scheme="key_pair",
+        credential_mode="managed_key_pair",
+        capabilities=("query",),
+        tool_bindings=(),
+        agent_bindings=(),
+    )
+    monkeypatch.setitem(INTEGRATION_MANIFESTS, provider_id, manifest)
+    return provider_id
 
 
 def _install_shared_slack_availability(
@@ -167,6 +185,21 @@ async def test_filter_required_integration_tools_hides_unconfigured_required_too
     filtered = await filter_required_integration_tools(tools, tenant_id="tenant-a")
 
     assert [tool.name for tool in filtered] == ["company_news", "resolve_users"]
+
+
+async def test_filter_required_integration_tools_hides_partial_required_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(availability, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
+    _install_status_service(monkeypatch, [_status_for("reddit", tenant_fields={"client_id"})])
+    tool = SimpleNamespace(
+        name="search_company_reddit",
+        integration_dependencies=(ToolIntegrationDependency(provider_id="reddit", capability="social_discussions"),),
+    )
+
+    filtered = await filter_required_integration_tools([tool], tenant_id="tenant-a")
+
+    assert filtered == []
 
 
 async def test_filter_required_integration_tools_keeps_required_tools_when_configured(
@@ -292,19 +325,18 @@ async def test_filter_required_integration_tools_keeps_native_declared_dependenc
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(availability, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
+    provider_id = _install_test_native_manifest(monkeypatch)
     service = _install_status_service(monkeypatch, [])
     tools = [
         SimpleNamespace(
-            name="execute_sql",
-            integration_dependencies=(
-                ToolIntegrationDependency(provider_id="snowflake", capability="read_only_sql_execution"),
-            ),
+            name="search_slack_messages",
+            integration_dependencies=(ToolIntegrationDependency(provider_id=provider_id, capability="query"),),
         )
     ]
 
     filtered = await filter_required_integration_tools(tools, tenant_id="tenant-a")
 
-    assert [tool.name for tool in filtered] == ["execute_sql"]
+    assert [tool.name for tool in filtered] == ["search_slack_messages"]
     service.list_integration_status.assert_not_awaited()
 
 
@@ -312,24 +344,23 @@ async def test_filter_required_integration_tools_honors_custom_native_resolver(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(availability, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
+    provider_id = _install_test_native_manifest(monkeypatch)
 
-    async def snowflake_unavailable(tenant_id: str | None) -> IntegrationAvailability:
+    async def slack_unavailable(tenant_id: str | None) -> IntegrationAvailability:
         assert tenant_id == "tenant-a"
         return IntegrationAvailability(
-            integration_id="snowflake",
+            integration_id=provider_id,
             configured=False,
             source="none",
             status="unconfigured",
-            reason="Snowflake is not configured.",
+            reason="Slack is not configured.",
         )
 
-    register_integration_availability_resolver("snowflake", snowflake_unavailable)
+    register_integration_availability_resolver(provider_id, slack_unavailable)
     tools = [
         SimpleNamespace(
-            name="execute_sql",
-            integration_dependencies=(
-                ToolIntegrationDependency(provider_id="snowflake", capability="read_only_sql_execution"),
-            ),
+            name="search_slack_messages",
+            integration_dependencies=(ToolIntegrationDependency(provider_id=provider_id, capability="query"),),
         )
     ]
 

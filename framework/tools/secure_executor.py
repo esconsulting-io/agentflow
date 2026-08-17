@@ -58,7 +58,7 @@ def _restricted_import(name: str, _globals=None, _locals=None, _fromlist=(), lev
 
 
 def _restricted_python_symbols() -> dict[str, Any]:
-    from RestrictedPython import compile_restricted
+    from RestrictedPython.compile import compile_restricted
     from RestrictedPython.Eval import default_guarded_getitem
     from RestrictedPython.Guards import (
         guarded_iter_unpack_sequence,
@@ -183,7 +183,7 @@ class SecureExecutor:
 
         restricted_globals = self._build_restricted_globals(restricted_python)
         try:
-            exec(compiled_code, restricted_globals)  # noqa: S102
+            exec(compiled_code, restricted_globals)  # noqa: S102  # nosec B102 - RestrictedPython output
             print_collectors = restricted_globals.pop("_print_collectors")
             try:
                 printed = restricted_globals.get("printed")

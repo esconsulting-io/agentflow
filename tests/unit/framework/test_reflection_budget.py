@@ -7,6 +7,7 @@ the same seams the sibling turn-loop tests use — so the assertions cover the
 actual gating/extension logic, not a re-implementation of it.
 """
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -19,6 +20,7 @@ from framework.agents._models import (
     _RunState,
 )
 from framework.agents.agent import Agent
+from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.tools.runtime_context import ToolRuntimeContext
 
@@ -96,6 +98,8 @@ def _scripted_reflect(outcomes: list[tuple[str, str]]):
 async def test_reflection_tool_resolves_internal_tool_without_registering_it(monkeypatch):
     agent = Agent(name="ReflectAgent", enable_reflection=False)
     captured: dict[str, object] = {}
+    request_context = RuntimeContext(knowledge_bases=["kb-1"], skills=["skill-1"])
+    cancellation_token = asyncio.Event()
 
     class _ReflectionTool:
         name = "reflection"
@@ -115,6 +119,8 @@ async def test_reflection_tool_resolves_internal_tool_without_registering_it(mon
         async for event in agent._run_reflection_tool(
             {"response": "ok", "original_query": "question"},
             call_id="reflection_1",
+            request_context=request_context,
+            cancellation_token=cancellation_token,
         )
     ]
 
@@ -123,6 +129,9 @@ async def test_reflection_tool_resolves_internal_tool_without_registering_it(mon
     captured_runtime = captured["runtime"]
     assert isinstance(captured_runtime, ToolRuntimeContext)
     assert captured_runtime.execution.call_id == "reflection_1"
+    assert captured_runtime.resources.knowledge_bases == ("kb-1",)
+    assert captured_runtime.resources.skills == ("skill-1",)
+    assert captured_runtime.cancellation_token is cancellation_token
     assert agent.tool_manager.get_tool("reflection") is None
 
 

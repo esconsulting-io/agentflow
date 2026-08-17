@@ -14,7 +14,7 @@ in the next section.
 ```bash
 uv sync --locked                   # install dependencies
 cp .env.sample .env                # set OPENAI_API_KEY for LLM-backed calls
-AGENTFLOW_ALLOW_NO_DATABASE=true uv run python -m uvicorn main:app --reload --port 8000
+AGENTFLOW_ALLOW_NO_DATABASE=true uv run python -m uvicorn main:app --reload --port 8000 --log-config config/uvicorn_logging.json
 ```
 
 Smoke-test the running server:
@@ -128,9 +128,12 @@ Worked examples: [`docs/extending.md`](docs/extending.md).
 Installation base content lives under any path in `AGENTFLOW_BASE_CONTENT_PATHS`
 (comma-separated). Base content loads before AgentFlow's generic built-ins, so
 it can replace prompt, skill, artifact, and KB-template defaults by using the
-same folder names. Additive extension content lives under
-`AGENTFLOW_EXTENSION_CONTENT_PATHS`; it loads last, and name collisions are
-skipped with a WARN log.
+same folder names. Configured `AgentFlowExtension` descriptors own additive
+content roots; they load last, and name collisions are skipped with a WARN log.
+Descriptors may also contribute a packaged, single-head Alembic versions root.
+Core migrates its lineage first, then extension lineages in deterministic order;
+each extension has an isolated PostgreSQL schema and version table, and all
+configured heads participate in readiness.
 
 Inspect what a given agent has registered:
 
@@ -155,9 +158,10 @@ live under `/api/v1/agent/{id}/context/*`.
   migration, auth, and streaming failures.
 - [`docs/extending.md`](docs/extending.md) — folder-per-item worked examples.
 - [`scripts/eval/`](scripts/eval/) — Python eval pipeline (run → judge → upload).
-- Hosted eval dashboard: [`esconsulting-io/agentflow-evals`](https://github.com/esconsulting-io/agentflow-evals).
+- Hosted eval dashboard: [`esconsulting-io/agentflow-evals`](https://github.com/esconsulting-io/agentflow-evals) — owns
+  datasets, schedules, and queued batches. This repository retains the Python eval executor under `scripts/eval/`;
+  configured runners claim dashboard jobs rather than scheduling a separate fixed suite in AgentFlow CI.
 - [`.cursor/rules/`](.cursor/rules/) — conventions, API patterns, KB, testing.
-- [`.github/workflows/`](.github/workflows/) — CI (`ci.yml`), deploy
-  (`deploy.yaml`), scheduled evals (`scheduled-evals.yml`), daily PR digest
-  (`daily-pr-digest.yml`), and Code Reviewer PR review
+- [`.github/workflows/`](.github/workflows/) — CI (`ci.yml`), image publication
+  (`publish-image.yml`), daily PR digest (`daily-pr-digest.yml`), and Code Reviewer PR review
   (`code-reviewer.yml`; see [`docs/code-reviewer.md`](docs/code-reviewer.md)).

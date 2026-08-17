@@ -18,7 +18,6 @@ BUILTIN_UI_ICON_KEYS = frozenset(
         "agentic-playbook",
         "artificial-intelligence",
         "article",
-        "atscale",
         "aws_s3",
         "beaker",
         "bell_alert",
@@ -108,7 +107,7 @@ BUILTIN_UI_ICON_KEYS = frozenset(
 )
 
 _ROOT = Path(__file__).resolve().parents[3]
-_PYTHON_ICON_ROOTS = ("agents", "app", "artifacts", "content_packs", "demos", "framework", "tools")
+_PYTHON_ICON_ROOTS = ("agents", "app", "artifacts", "content_packs", "framework", "tools")
 _YAML_ICON_ROOTS = ("content_packs", "knowledge_bases")
 _YAML_ICON_PATTERN = re.compile(r"^\s*icon:\s*[\"']?([^\"'\s#]+)")
 
@@ -211,11 +210,7 @@ def test_kb_write_icon_keys_are_exact_sicon_contract_keys() -> None:
 
 @pytest.mark.parametrize(
     ("agent_path", "expected_icon"),
-    (
-        ("agents/emails_agent.py", "email"),
-        ("agents/meetings_agent.py", "calendar_today"),
-        ("agents/slack_agent.py", "slack-agent"),
-    ),
+    (("agents/slack_agent.py", "slack-agent"),),
 )
 def test_communication_agents_use_product_identity_icons(agent_path: str, expected_icon: str) -> None:
     tree = ast.parse((_ROOT / agent_path).read_text(encoding="utf-8"), filename=agent_path)

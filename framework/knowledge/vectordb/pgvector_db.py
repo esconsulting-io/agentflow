@@ -27,6 +27,7 @@ from framework.database.base import asyncpg_pgbouncer_connect_args, db_pgbouncer
 from framework.database.connection import _build_tenant_database_url, get_current_tenant
 from framework.knowledge.base import Document
 from framework.knowledge.exceptions import IndexingError, VectorDBError
+from framework.knowledge.kb_source_objects import validate_kb_source_object_key
 from framework.knowledge.mixins import HybridSearchMixin
 from framework.logging.enhanced_logger import get_logger
 
@@ -65,13 +66,20 @@ _SHARED_POOL_MAX_SIZE = int(os.getenv("PGVECTOR_POOL_MAX_SIZE", "5"))
 
 # HNSW query-time candidate-list size. Higher = better recall, slower scan.
 # Applied via ``SET LOCAL hnsw.ef_search``; the effective value is raised to at
-# least ``top_k * overfetch`` so the graph traversal never silently caps the
-# inner LIMIT below the number of candidates the re-rank needs.
+# least the per-probe candidate count so the graph traversal never silently
+# caps the inner LIMIT below the number of candidates the re-rank needs.
 _HNSW_EF_SEARCH = int(os.getenv("PGVECTOR_HNSW_EF_SEARCH", "200"))
-# Candidates fetched by each index-eligible probe are ``top_k * overfetch``.
-# The blended (body/title/field) re-rank + threshold runs over this superset,
-# so overfetch must stay generous enough that re-ranking doesn't lose good hits.
-_SEMANTIC_OVERFETCH = int(os.getenv("PGVECTOR_SEMANTIC_OVERFETCH", "8"))
+# The ONE semantic candidate-amplification factor in the search stack.
+# The full arithmetic for the retrieval tool's default ``limit=5``:
+#   limit 5 -> per-KB top_k 10 (x2 multi-KB fusion headroom)
+#            -> expanded_top_k 20 (x2 balanced-preset expansion)
+#            -> per-probe LIMIT / returned pool 80 (x4 here, floor 64).
+# ``_semantic_search`` both fetches and RETURNS this pool (not just top_k):
+# the threshold gate runs upstream in ``hybrid_search`` on the returned rows,
+# so the over-fetch is what lets post-threshold survivors still fill top_k.
+_SEMANTIC_OVERFETCH = int(os.getenv("PGVECTOR_SEMANTIC_OVERFETCH", "4"))
+# Floor for the candidate pool so tiny top_k values keep threshold headroom.
+_SEMANTIC_CANDIDATE_FLOOR = int(os.getenv("PGVECTOR_SEMANTIC_CANDIDATE_FLOOR", "64"))
 _HNSW_EF_SEARCH_MAX = int(os.getenv("PGVECTOR_HNSW_EF_SEARCH_MAX", "1000"))
 # A title/field term gets its OWN index-eligible ANN probe (merged into the
 # candidate set before the blended re-rank) once its renormalized blend weight
@@ -335,6 +343,42 @@ class PGVectorDB(HybridSearchMixin):
             WITH (m = 24, ef_construction = 200);
         """)
 
+    async def fetch_chunk_page(
+        self,
+        *,
+        page: int,
+        page_size: int,
+        source_file: str | None = None,
+    ) -> tuple[int, list[Document]]:
+        """One page of this KB's chunks ordered by (source_file, chunk_number, id).
+
+        Returns ``(total_count, documents)``. ``source_file`` is the exact
+        persisted source identity, not a basename or pattern.
+        """
+        # Cast to UUID since migration creates kb_id as UUID type but PGVectorDB passes string
+        where_sql = "kb_id = $1::uuid"
+        params: list[Any] = [self.kb_id]
+        if source_file:
+            params.append(source_file)
+            where_sql += f" AND chunk_metadata->>'source_file' = ${len(params)}"
+        order_sql = (
+            "COALESCE(chunk_metadata->>'source_file', ''), "
+            "CASE WHEN (chunk_metadata->>'chunk_number') ~ '^[0-9]+$' "
+            "THEN (chunk_metadata->>'chunk_number')::int ELSE 0 END, "
+            "id"
+        )
+        page_sql = (
+            f"SELECT id, content, chunk_metadata FROM {self.table_name} WHERE {where_sql} "
+            f"ORDER BY {order_sql} LIMIT ${len(params) + 1} OFFSET ${len(params) + 2}"
+        )
+        await self._ensure_pool()
+        async with self._pool.acquire() as conn:
+            total_count = await conn.fetchval(f"SELECT COUNT(*) FROM {self.table_name} WHERE {where_sql}", *params)
+            rows = await conn.fetch(page_sql, *params, page_size, (page - 1) * page_size)
+        return total_count, [
+            Document(id=r["id"], content=r["content"], metadata=self._parse_row_metadata(r)) for r in rows
+        ]
+
     async def fetch_document_chunks(self, document_id: str) -> list[Document]:
         """
         Fetch all chunks for a given logical document (document_id), ordered by chunk_index.
@@ -350,28 +394,6 @@ class PGVectorDB(HybridSearchMixin):
                 """,
                 self.kb_id,
                 document_id,
-            )
-        return [Document(id=r["id"], content=r["content"], metadata=self._parse_row_metadata(r)) for r in rows]
-
-    async def fetch_neighbor_chunks(self, doc_id: str, center_index: int, window: int) -> list[Document]:
-        """
-        Fetch a small window of neighboring chunks around a given chunk_index for a document.
-        """
-        await self._ensure_pool()
-        start = max(center_index - window, 0)
-        end = center_index + window
-        async with self._pool.acquire() as conn:
-            rows = await conn.fetch(
-                f"""
-                SELECT id, content, chunk_metadata, chunk_index, s3_key
-                FROM {self.table_name}
-                WHERE kb_id = $1 AND document_id = $2 AND chunk_index BETWEEN $3 AND $4
-                ORDER BY chunk_index ASC
-                """,
-                self.kb_id,
-                doc_id,
-                start,
-                end,
             )
         return [Document(id=r["id"], content=r["content"], metadata=self._parse_row_metadata(r)) for r in rows]
 
@@ -396,7 +418,7 @@ class PGVectorDB(HybridSearchMixin):
             idx += 3
 
         sql = (
-            f"SELECT id, content, chunk_metadata, chunk_index, document_id, s3_key "
+            f"SELECT id, content, chunk_metadata, source_file, chunk_index, document_id, s3_key "
             f"FROM {self.table_name} "
             f"WHERE kb_id = $1 AND ({' OR '.join(conditions)}) "
             f"ORDER BY document_id, chunk_index ASC"
@@ -618,6 +640,9 @@ class PGVectorDB(HybridSearchMixin):
             raise ValueError("s3_key must be a non-empty, trimmed string")
         if not self.kb_id:
             raise ValueError("kb_id is required for document ingestion (got None)")
+        # Refuse fabricated or cross-KB keys at the write boundary so a caller
+        # cannot persist a source object outside this database's KB prefix.
+        validate_kb_source_object_key(batch.s3_key, kb_id=self.kb_id)
 
         embedding_dim = len(batch.embeddings[0])
         if any(len(embedding) != embedding_dim for embedding in batch.embeddings):
@@ -1057,7 +1082,12 @@ class PGVectorDB(HybridSearchMixin):
         ef_search: int = _HNSW_EF_SEARCH,
     ) -> list[tuple[Document, float]]:
         """
-        Return up to ``top_k`` candidates by blended cosine similarity.
+        Return the blended-cosine candidate pool for ``top_k`` requested results.
+
+        The returned list holds up to ``max(top_k * _SEMANTIC_OVERFETCH,
+        _SEMANTIC_CANDIDATE_FLOOR)`` rows — the caller (``hybrid_search``)
+        applies the threshold gate to this pool and cuts to ``top_k``
+        afterwards, so post-threshold survivors can still fill ``top_k``.
 
         Score contract — one canonical relevance score, no intermediate gating:
 
@@ -1184,7 +1214,7 @@ class PGVectorDB(HybridSearchMixin):
         # ef_search is itself bounded by _HNSW_EF_SEARCH_MAX, so the per-probe
         # ``LIMIT`` is clamped to that same ceiling — asking for more candidates
         # than the graph traversal can surface would silently truncate.
-        cand = top_k * _SEMANTIC_OVERFETCH
+        cand = max(top_k * _SEMANTIC_OVERFETCH, _SEMANTIC_CANDIDATE_FLOOR)
         effective_ef = min(max(int(ef_search), cand), _HNSW_EF_SEARCH_MAX)
         cand = min(cand, effective_ef)
         bind_params.append(cand)
@@ -1206,15 +1236,16 @@ class PGVectorDB(HybridSearchMixin):
             )
         cand_union = " UNION ".join(union_branches)
 
-        bind_params.append(top_k)
-        outer_limit_ph = f"${len(bind_params)}"
+        # The outer LIMIT reuses ``cand``: the whole candidate pool is
+        # returned — the caller's threshold gate + final top_k cut run on it
+        # (see method docstring).
         blended_expr = " + ".join(blend_terms)
         sql_final = (
             f"SELECT t.id, t.content, t.chunk_metadata, t.document_id, t.chunk_index, t.source_file, t.s3_key, "
             f"({blended_expr}) AS similarity "
             f"FROM {self.table_name} AS t "
             f"WHERE t.id = ANY(ARRAY(SELECT id FROM ({cand_union}) AS cand)) "
-            f"ORDER BY similarity DESC NULLS LAST, t.id ASC LIMIT {outer_limit_ph}"
+            f"ORDER BY similarity DESC NULLS LAST, t.id ASC LIMIT {cand_ph}"
         )
 
         results: list[tuple[Document, float]] = []
@@ -1363,6 +1394,18 @@ class PGVectorDB(HybridSearchMixin):
                 logger.warning(f"PG document_count failed: {e}")
                 return 0
 
+    async def distinct_source_files(self) -> set[str]:
+        """Return distinct ``source_file`` identities indexed for this KB."""
+        if not self.kb_id:
+            return set()
+        await self._ensure_pool()
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                f"SELECT DISTINCT source_file FROM {self.table_name} WHERE kb_id = $1",
+                self.kb_id,
+            )
+        return {row["source_file"] for row in rows if row["source_file"]}
+
     async def cache_fingerprints(self) -> set[str]:
         """Return distinct KB cache fingerprints stored on indexed chunks."""
         if not self.kb_id:
@@ -1419,24 +1462,22 @@ class PGVectorDB(HybridSearchMixin):
         this function to silent-return-None semantics, which would hide
         connectivity issues from the existing 500 path.
         """
+        # An unscoped ``WHERE id = $1`` would let a same-tenant caller read
+        # chunks from any KB sharing the table. KB-backed instances always
+        # carry a kb_id (``KnowledgeBase._create_vector_db``); an unscoped
+        # instance calling this is a caller bug, not a lookup miss.
+        if not self.kb_id:
+            raise RuntimeError("fetch_document_by_id requires a KB-scoped PGVectorDB; kb_id is not set")
         await self._ensure_pool()
         async with self._pool.acquire() as conn:
             try:
-                if self.kb_id:
-                    row = await conn.fetchrow(
-                        f"SELECT id, content, chunk_metadata, source_file, "
-                        f"document_id, chunk_index, s3_key "
-                        f"FROM {self.table_name} WHERE id = $1 AND kb_id = $2",
-                        doc_id,
-                        self.kb_id,
-                    )
-                else:
-                    row = await conn.fetchrow(
-                        f"SELECT id, content, chunk_metadata, source_file, "
-                        f"document_id, chunk_index, s3_key "
-                        f"FROM {self.table_name} WHERE id = $1",
-                        doc_id,
-                    )
+                row = await conn.fetchrow(
+                    f"SELECT id, content, chunk_metadata, source_file, "
+                    f"document_id, chunk_index, s3_key "
+                    f"FROM {self.table_name} WHERE id = $1 AND kb_id = $2",
+                    doc_id,
+                    self.kb_id,
+                )
                 if not row:
                     return None
                 md = self._parse_row_metadata(row)
@@ -1530,7 +1571,6 @@ class PGVectorDB(HybridSearchMixin):
         threshold: float,
         query: str,
         search_type: Literal["semantic", "keyword", "hybrid"] = "hybrid",
-        context_window: int = 0,
         metadata_filters: dict | None = None,
         alpha: float | None = None,
         rrf_k: int | None = None,
@@ -1548,7 +1588,6 @@ class PGVectorDB(HybridSearchMixin):
             top_k=top_k,
             threshold=threshold,
             search_type=search_type,
-            context_window=context_window,
             metadata_filters=metadata_filters,
             alpha=alpha,
             rrf_k=rrf_k,
@@ -1666,17 +1705,22 @@ class PGVectorDB(HybridSearchMixin):
 
         def compile_node(node: Any) -> str:
             if not isinstance(node, dict):
-                return ""
+                return "FALSE"
+            # Top-level {} is handled as no filter above; nested {} is the
+            # true identity needed by logical composition and $not.
+            if not node:
+                return "TRUE"
+
+            local_clauses: list[str] = []
             if "$and" in node:
-                parts = [p for p in (compile_node(n) for n in node["$and"]) if p]
-                return "(" + " AND ".join(parts) + ")" if parts else ""
+                parts = [compile_node(child) for child in node["$and"]]
+                local_clauses.append("(" + " AND ".join(parts) + ")" if parts else "TRUE")
             if "$or" in node:
-                parts = [p for p in (compile_node(n) for n in node["$or"]) if p]
-                return "(" + " OR ".join(parts) + ")" if parts else ""
+                parts = [compile_node(child) for child in node["$or"]]
+                local_clauses.append("(" + " OR ".join(parts) + ")" if parts else "FALSE")
             if "$not" in node:
                 inner = compile_node(node["$not"])
-                return f"NOT ({inner})" if inner else ""
-            local_clauses: list[str] = []
+                local_clauses.append(f"NOT ({inner})")
             for field, value in node.items():
                 if field in self._LOGICAL_OPS:
                     continue

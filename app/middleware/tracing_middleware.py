@@ -11,6 +11,7 @@ middleware off the per-keystroke request-body path.
 
 from __future__ import annotations
 
+import time
 import uuid
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -19,6 +20,8 @@ from app.middleware.request_size_limit import request_id_from_headers
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import request_id_var
 from framework.observability.tracing import get_current_span
+
+REQUEST_RECEIVED_AT_SCOPE_KEY = "agentflow.request_received_at"
 
 
 class TracingMiddleware:
@@ -31,6 +34,11 @@ class TracingMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+
+        # Stamp before FastAPI reads the body or resolves dependencies. Route
+        # handlers use this for user-perceived TTFT; a handler-local stamp
+        # would silently omit JSON parsing and authentication latency.
+        scope[REQUEST_RECEIVED_AT_SCOPE_KEY] = time.perf_counter()
 
         # RequestSizeLimitMiddleware (outermost) already set request_id_var;
         # adopt it. The header/uuid fallbacks only matter if this middleware

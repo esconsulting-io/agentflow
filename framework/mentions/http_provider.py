@@ -26,7 +26,7 @@ HTTP_PROVIDER_CONFIG_SCHEMA: dict[str, Any] = {
             "type": "string",
             "description": (
                 "Optional HTTP(S) URL template for hydration. Supports {ref_id}, "
-                "{ref_id_urlencoded}, {ref_name}, and mention fields."
+                "{ref_id_urlencoded}, and mention fields."
             ),
         },
         "method": {"type": "string", "enum": ["GET", "POST"], "default": "GET"},
@@ -111,7 +111,6 @@ def _template_fields(
     query: str = "",
     limit: int = 10,
     ref_id: str = "",
-    ref_name: str = "",
 ) -> dict[str, str]:
     return {
         "query": query,
@@ -121,8 +120,6 @@ def _template_fields(
         "mention_type_id": definition.id,
         "ref_id": ref_id,
         "ref_id_urlencoded": quote(ref_id, safe=""),
-        "ref_name": ref_name,
-        "ref_name_urlencoded": quote(ref_name, safe=""),
     }
 
 
@@ -249,16 +246,16 @@ class HttpMentionProvider(MentionSearchProvider):
         definition: MentionDefinition,
         *,
         ref_id: str,
-        ref_name: str = "",
         ref: dict[str, Any] | None = None,
     ) -> MentionHydrationResult | None:
+        _ = ref
         config = definition.source_config
         hydrate_url_template = config.get("hydrate_url_template")
         if hydrate_url_template is None:
-            return await super().hydrate(definition, ref_id=ref_id, ref_name=ref_name, ref=ref)
+            return None
         self.validate_source_config(config)
         hydrate_url_template = _string_config(config, "hydrate_url_template")
-        fields = _template_fields(definition, ref_id=ref_id, ref_name=ref_name)
+        fields = _template_fields(definition, ref_id=ref_id)
         payload = await self._request_json(
             config,
             url_template=hydrate_url_template,
@@ -280,7 +277,7 @@ class HttpMentionProvider(MentionSearchProvider):
         name = _extract_path(payload, name_path)
         return MentionHydrationResult(
             id=ref_id,
-            name=str(name).strip() if name not in (None, "") else ref_name or ref_id,
+            name=str(name).strip() if name not in (None, "") else ref_id,
             fields=hydrated_fields,
             content=content,
         )

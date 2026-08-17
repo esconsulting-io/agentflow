@@ -61,13 +61,6 @@ def _vapi_headers() -> dict[str, str]:
     }
 
 
-def _mask_phone_number(phone_number: str) -> str:
-    digits = "".join(ch for ch in phone_number if ch.isdigit())
-    if len(digits) <= 4:
-        return "[redacted]"
-    return f"+***{digits[-4:]}"
-
-
 def _redacted_vapi_response(response: httpx.Response) -> str:
     """Strip secrets and phone numbers from a Vapi error body before logging.
 
@@ -86,7 +79,7 @@ def _redacted_vapi_response(response: httpx.Response) -> str:
 
 def _build_system_message(objective: str, context: str | None, contact_name: str | None) -> str:
     parts = [
-        "You are a voice assistant making an outbound call on behalf of the Syncly team.",
+        "You are a voice assistant making an outbound call on behalf of the requesting organization.",
         f"Your objective for this call: {objective}",
     ]
     if contact_name:
@@ -360,7 +353,7 @@ async def make_call(
             is_retryable=False,
         )
 
-    logger.info(f"Initiating voice call to {_mask_phone_number(normalized_phone)}")
+    logger.info("Initiating voice call", event="voice.call.initiating")
     call_data = await _initiate_call(normalized_phone, system_message, first_message, contact_name)
     vapi_call_id = call_data["id"]
     logger.info(f"Call initiated: {vapi_call_id}, polling for completion")

@@ -7,7 +7,7 @@ import sqlalchemy as sa
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_REFLECTION_ATTEMPTS, DEFAULT_REFLECTION_LLM_MODEL
+from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_REFLECTION_ATTEMPTS
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.identity import is_main_agent
 from framework.database.agent_mapping import agent_model_to_config
@@ -20,7 +20,12 @@ from framework.database.migration_models import (
     ToolModel,
 )
 from framework.guardrails.seeding import seed_default_guardrails_for_agent
-from framework.llm.model_registry import apply_llm_config_update, build_llm_config
+from framework.llm.model_registry import (
+    apply_llm_config_update,
+    build_llm_config,
+    normalize_supported_model_id,
+    validate_json_schema_model_id,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
@@ -54,6 +59,14 @@ logger = get_logger()
 
 class InvalidPromptCompositionError(ValueError):
     """A create-time prompt-block composition is malformed or references unknown blocks."""
+
+
+def _validate_reflection_model(model: object) -> str | None:
+    """Validate an optional reflection model before any persistence work."""
+    if model is None:
+        return None
+    normalized = normalize_supported_model_id(model, field_name="reflection model", allow_none=False)
+    return validate_json_schema_model_id(normalized)
 
 
 async def _apply_prompt_composition_in_session(
@@ -164,22 +177,31 @@ async def validate_skill_ids(db: Any, skill_ids: list[str] | None) -> list[str]:
     return await _validate_catalog_resource_ids(db, skill_ids, SkillModel, "skill")
 
 
-async def validate_guardrail_ids(db: Any, guardrail_ids: list[str]) -> list[str]:
-    """Resolve an exact create-time guardrail selection to catalog UUIDs.
+async def validate_guardrail_ids(
+    db: Any,
+    guardrail_ids: list[str],
+    *,
+    agent_id: str | None = None,
+) -> list[str]:
+    """Resolve guardrail selections to catalog UUIDs.
 
-    Each entry is a guardrail slug that must resolve to a
-    real catalog guardrail that is ``available_in_catalog`` — an unknown or hidden
-    slug is rejected loudly, mirroring the ``PUT /agents/{id}/guardrails/{gid}``
-    409-on-unavailable contract (this reuses ``get_db_guardrail`` and the same
-    availability field rather than forking the rule). An empty list assigns none.
+    Hidden catalog rows may be retained only when the agent already has an
+    instance, which preserves agent-owned assignments after a global admin
+    disables a catalog guardrail. An empty list assigns none.
     """
+    if len(guardrail_ids) != len(set(guardrail_ids)):
+        raise ValueError("Guardrail ids cannot contain duplicate values")
+    if not guardrail_ids:
+        return []
+    catalog = {row["slug"]: row for row in await db.list_active_db_guardrails()}
+    assigned = set(await db.get_guardrails(agent_id)) if agent_id is not None else set()
     resolved: list[str] = []
     for slug in guardrail_ids:
-        row = await db.get_db_guardrail(slug=slug)
+        row = catalog.get(slug)
         if row is None:
             raise ValueError(f"Guardrail '{slug}' not found")
-        if not bool(row["available_in_catalog"]):
-            raise ValueError(f"Guardrail '{slug}' is unavailable in the catalog and cannot be assigned to an agent")
+        if not bool(row["available_in_catalog"]) and (agent_id is None or slug not in assigned):
+            raise ValueError(f"Guardrail '{slug}' is unavailable in the catalog and cannot be assigned to this agent")
         resolved.append(str(row["id"]))
     return resolved
 
@@ -332,7 +354,8 @@ class SubAgentService:
         animation_type: str | None = None,
         enable_reflection: bool = False,
         max_reflection_attempts: int = DEFAULT_MAX_REFLECTION_ATTEMPTS,
-        reflection_model: str = DEFAULT_REFLECTION_LLM_MODEL,
+        reflection_model: str | None = None,
+        reflection_criteria: str | None = None,
         require_approval: bool = False,
         voice: str = "default",
         style: str = "default",
@@ -344,6 +367,7 @@ class SubAgentService:
         block_mutations: list[dict[str, Any]] | None = None,
     ) -> AgentConfig:
         """Create a new user sub-agent (dynamic, stored in tenant's database)."""
+        reflection_model = _validate_reflection_model(reflection_model)
         tenant_name = require_prompt_cache_tenant_name()
         db = await get_database()
         parent_agent = await db.get_agent(parent_agent_id)
@@ -418,6 +442,7 @@ class SubAgentService:
             prompt_chips=prompt_chips,
             enable_reflection=enable_reflection,
             reflection_model=reflection_model,
+            reflection_criteria=reflection_criteria,
             max_reflection_attempts=max_reflection_attempts,
             knowledge_bases=validated_kb_ids,
             max_conversation_messages=50,
@@ -507,6 +532,8 @@ class SubAgentService:
             return None
 
         updates = dict(updates)
+        if "reflection_model" in updates:
+            updates["reflection_model"] = _validate_reflection_model(updates["reflection_model"])
         if parent_agent_id is not None:
             parent_agent = await db.get_agent(parent_agent_id)
             if parent_agent is None:
@@ -532,10 +559,12 @@ class SubAgentService:
             "enable_reflection",
             "max_reflection_attempts",
             "reflection_model",
+            "reflection_criteria",
             "tool_ids",
             "kb_ids",
             "skill_ids",
             "artifact_ids",
+            "guardrail_ids",
             "tool_approval_overrides",
         }:
             raise PermissionError("Cannot edit system agent configuration")
@@ -572,6 +601,15 @@ class SubAgentService:
             new_artifact_ids = await validate_artifact_ids(
                 db,
                 updates.pop("artifact_ids"),
+                agent_id=agent_id,
+            )
+
+        guardrail_update_requested = "guardrail_ids" in updates
+        new_guardrail_ids: list[str] = []
+        if guardrail_update_requested:
+            new_guardrail_ids = await validate_guardrail_ids(
+                db,
+                updates.pop("guardrail_ids"),
                 agent_id=agent_id,
             )
 
@@ -649,6 +687,7 @@ class SubAgentService:
                 kb_ids=new_kb_ids if kb_update_requested else None,
                 skill_ids=new_skill_ids if skill_update_requested else None,
                 artifact_ids=new_artifact_ids if artifact_update_requested else None,
+                guardrail_ids=new_guardrail_ids if guardrail_update_requested else None,
                 tool_approval_overrides=tool_approval_overrides,
                 preserve_existing_tool_sources=preserve_existing_tool_sources,
             )

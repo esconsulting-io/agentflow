@@ -44,6 +44,9 @@ class _FakeDB:
     async def get_artifacts(self, _agent_id: str) -> list[str]:
         return []
 
+    async def get_guardrails(self, _agent_id: str) -> list[str]:
+        return []
+
     async def get_knowledge_bases_by_agent_ids(self, agent_ids: list[str]) -> dict[str, list[str]]:
         return {agent_id: [] for agent_id in agent_ids}
 
@@ -51,6 +54,9 @@ class _FakeDB:
         return {agent_id: [] for agent_id in agent_ids}
 
     async def get_artifacts_by_agent_ids(self, agent_ids: list[str]) -> dict[str, list[str]]:
+        return {agent_id: [] for agent_id in agent_ids}
+
+    async def get_guardrails_by_agent_ids(self, agent_ids: list[str]) -> dict[str, list[str]]:
         return {agent_id: [] for agent_id in agent_ids}
 
 
@@ -283,6 +289,9 @@ async def test_list_sub_agents_skips_a_child_deleted_during_assignment_hydration
         async def get_artifacts_by_agent_ids(self, agent_ids: list[str]) -> dict[str, list[str]]:
             return {agent_id: [] for agent_id in agent_ids}
 
+        async def get_guardrails_by_agent_ids(self, agent_ids: list[str]) -> dict[str, list[str]]:
+            return {agent_id: [] for agent_id in agent_ids}
+
     async def fake_get_database():
         return BatchDatabase()
 
@@ -356,6 +365,10 @@ async def test_list_sub_agents_uses_constant_resource_query_count(
             query_calls.append(("artifacts", agent_ids))
             return {agent_id: artifact_ids_by_agent_id[agent_id] for agent_id in agent_ids}
 
+        async def get_guardrails_by_agent_ids(self, agent_ids: list[str]) -> dict[str, list[str]]:
+            query_calls.append(("guardrails", agent_ids))
+            return {agent_id: [] for agent_id in agent_ids}
+
     async def fake_get_database():
         return BatchDatabase()
 
@@ -400,6 +413,7 @@ async def test_list_sub_agents_uses_constant_resource_query_count(
         ("knowledge_bases", child_ids),
         ("skills", child_ids),
         ("artifacts", child_ids),
+        ("guardrails", child_ids),
         ("tools", child_ids),
     ]
 

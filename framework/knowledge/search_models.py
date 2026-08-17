@@ -156,9 +156,8 @@ class SearchParams:
     alpha: float = 0.5  # semantic/keyword balance (0=keyword, 1=semantic)
     rrf_k: int = 60
 
-    # Reranking
+    # Reranking (the model itself is pinned in KB config, not per-request)
     rerank: bool | None = None
-    reranker_model: str | None = None
 
     # Multi-vector
     title_alpha: float | None = None

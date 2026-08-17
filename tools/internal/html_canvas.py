@@ -141,7 +141,7 @@ async def _llm_json(
 
 def _html_canvas_prompt(*, brief: str, source_context: str, style_hint: str | None) -> str:
     style = f"\nStyle hint: {style_hint.strip()}" if isinstance(style_hint, str) and style_hint.strip() else ""
-    return f"""Create a polished, self-contained HTML document for a Syncly chat artifact.
+    return f"""Create a polished, self-contained HTML document for an AgentFlow artifact.
 
 Return strict JSON with:
 - title: short artifact title
@@ -177,7 +177,7 @@ def _motion_prompt(
     aspect_ratio: str,
 ) -> str:
     style = f"\nStyle hint: {style_hint.strip()}" if isinstance(style_hint, str) and style_hint.strip() else ""
-    return f"""Create a polished timed HTML frame deck for a Syncly motion canvas.
+    return f"""Create a polished timed HTML frame deck for an AgentFlow motion canvas.
 
 Return strict JSON with:
 - title: short artifact title

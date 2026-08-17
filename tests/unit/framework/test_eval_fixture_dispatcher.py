@@ -8,12 +8,12 @@ import pytest
 
 from framework.evals import dispatcher
 from framework.evals.context import fixture_scope
+from framework.evals.fixture_accounts import fixture_account_key_to_uuid
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
 from framework.integrations.shared_transport import execute_shared_integration_rest_json
 from framework.models.approval_models import ApprovalConfig
 from framework.models.executable import EventType
-from framework.services.graphql_client import GraphQLClient
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
 from framework.tools.tool import Tool
 from tools.goals import GOAL_STATE_TOOL_NAMES
@@ -376,6 +376,27 @@ async def test_lookup_fixture_matches_query_only_without_match_arguments():
         arguments={"query": "xyznonexistent account", "limit": 10},
     )
     assert empty_result["count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_unknown_account_get_record_raises_not_found():
+    empty_search = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-not-found-search",
+        tool_name="search_records",
+        arguments={"query": "xyznonexistent12345", "objects": ["accounts"], "limit": 10},
+    )
+    assert empty_search["count"] == 0
+
+    with pytest.raises(dispatcher.FixtureDispatchError) as exc_info:
+        await dispatcher.dispatch_fixture_tool(
+            fixture_set="core",
+            conversation_id="core-not-found-get-record",
+            tool_name="get_record",
+            arguments={"object_type": "accounts", "record_id": "xyznonexistent12345"},
+        )
+    assert exc_info.value.error_type == "NOT_FOUND"
+    assert "xyznonexistent12345" in str(exc_info.value)
 
 
 @pytest.mark.asyncio
@@ -1066,6 +1087,23 @@ async def test_core_fixture_create_task_adams_record_uuid_does_not_match_followu
 
 
 @pytest.mark.asyncio
+async def test_core_fixture_create_task_followup_without_linkage_fails_instead_of_using_default():
+    with pytest.raises(dispatcher.FixtureDispatchError) as exc_info:
+        await dispatcher.dispatch_fixture_tool(
+            fixture_set="core",
+            conversation_id="core-missing-crm-linkage-001",
+            tool_name="create_task",
+            arguments={
+                "name": "Contact Adams Group if I don't hear from them in 3 days",
+                "due_at": "2026-07-18T17:00:00Z",
+            },
+        )
+
+    assert exc_info.value.error_type == "EVAL_FIXTURE_ARGUMENT_MISMATCH"
+    assert exc_info.value.details["required_match_arguments"] == ["record_type", "record_uuid"]
+
+
+@pytest.mark.asyncio
 async def test_core_fixture_get_task_rejects_unknown_uuid():
     with pytest.raises(dispatcher.FixtureDispatchError) as exc_info:
         await dispatcher.dispatch_fixture_tool(
@@ -1189,9 +1227,23 @@ async def test_core_fixture_exposes_adams_churn_in_account_and_intelligence_tool
         fixture_set="core",
         conversation_id="core-adams-churn-tool",
         tool_name="get_churn_likelihood",
-        arguments={"account_id": "acc-adams-001"},
+        arguments={"account_id": fixture_account_key_to_uuid("acc-adams-001")},
     )
     assert churn["churn_likelihood"] == "moderate"
+    assert churn["account_id"] == fixture_account_key_to_uuid("acc-adams-001")
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_churn_does_not_fallback_to_another_account():
+    with pytest.raises(dispatcher.FixtureDispatchError) as exc_info:
+        await dispatcher.dispatch_fixture_tool(
+            fixture_set="core",
+            conversation_id="core-unknown-churn-account",
+            tool_name="get_churn_likelihood",
+            arguments={"account_id": fixture_account_key_to_uuid("acc-unknown-001")},
+        )
+
+    assert exc_info.value.error_type == "EVAL_FIXTURE_ARGUMENT_MISMATCH"
 
 
 @pytest.mark.asyncio
@@ -1377,7 +1429,7 @@ def test_normalize_fixture_lookup_arguments_maps_contact_uuid():
     from framework.evals.fixture_accounts import fixture_account_key_to_uuid
 
     world = dispatcher.FixtureWorld(
-        fixture_set="lookup-normalize-test",
+        fixture_set="core",
         format_version=2,
         initial_state={
             "accounts": {"acc-pinnacle-001": {"name": "Pinnacle Logistics"}},
@@ -1401,7 +1453,7 @@ def test_normalize_fixture_lookup_arguments_survives_malformed_record_maps():
     from framework.evals.fixture_accounts import fixture_account_key_to_uuid
 
     world = dispatcher.FixtureWorld(
-        fixture_set="lookup-normalize-bad-state",
+        fixture_set="core",
         format_version=2,
         initial_state={"accounts": {"acc-1": {"name": "Broken"}}},
         interactions=(),
@@ -1630,6 +1682,28 @@ def test_core_fixture_world_seeds_memories_from_knowledge_objects():
     assert world["initial_state"]["memories"] == ["User prefers bullet-point summaries"]
 
 
+@pytest.mark.asyncio
+async def test_core_fixture_recalls_archival_memory_by_query() -> None:
+    result = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-archival-memory-test",
+        tool_name="recall_memory",
+        arguments={"query": "What did I note about Adams Group renewal pricing?"},
+    )
+
+    assert result == {
+        "memories": [
+            {
+                "id": "mem-archive-001",
+                "content": (
+                    "Adams Group renewal pricing: 125 seats at $48 per seat per month; "
+                    "pricing is valid through July 31, 2026; annual prepayment discount is 5%."
+                ),
+            }
+        ]
+    }
+
+
 def test_misdirection_generation_is_deterministic_and_isolated_from_core() -> None:
     from scripts.eval.generate_core_100 import build_scenarios as build_core_scenarios
     from scripts.eval.generate_misdirection import build_fixture_world, build_scenarios
@@ -1668,9 +1742,6 @@ def test_core_100_generation_is_deterministic_and_retires_onboarding_contract() 
     scenario_ids = [scenario["id"] for scenario in first]
     assert len(set(scenario_ids)) == 100
     assert {"core_kb_catalog_product_01", "core_kb_catalog_legal_01"} <= set(scenario_ids)
-    cached_handoff = next(scenario for scenario in first if scenario["id"] == "core_emails_cached_handoff_01")
-    assert cached_handoff["agent"] == "EmailsAgent"
-
     serialized = json.dumps({"scenarios": first, "fixture": fixture})
     for retired_value in (
         "kb-cs-001",
@@ -1722,8 +1793,6 @@ def test_fixture_context_survives_runtime_snapshot_for_nested_execution():
 
 @pytest.mark.asyncio
 async def test_business_egress_guards_block_before_network(monkeypatch):
-    graphql = GraphQLClient()
-    graphql._profiles["default"] = type("Profile", (), {"base_url": "https://business.invalid", "bearer_token": "x"})()
     post_called = False
 
     async def post_json(**_kwargs):
@@ -1731,15 +1800,12 @@ async def test_business_egress_guards_block_before_network(monkeypatch):
         post_called = True
         return {}
 
-    with fixture_scope("demo"):
-        with pytest.raises(ToolError, match="Live business-system network access"):
-            await graphql.execute("FixtureQuery", "query FixtureQuery { ok }", idempotent=True)
-        with pytest.raises(ToolError, match="Live business-system network access"):
-            await execute_shared_integration_rest_json(
-                url="https://business.invalid/action",
-                payload={},
-                tool_name="fixture_test",
-                timeout=1,
-                rest_post_json=post_json,
-            )
+    with fixture_scope("demo"), pytest.raises(ToolError, match="Live business-system network access"):
+        await execute_shared_integration_rest_json(
+            url="https://business.invalid/action",
+            payload={},
+            tool_name="fixture_test",
+            timeout=1,
+            rest_post_json=post_json,
+        )
     assert post_called is False

@@ -32,6 +32,9 @@ class MotionHtmlCanvasContent(BaseModel):
     stream_progress=True,
     stream_result=False,
     progress_updates=MOTION_HTML_CANVAS_PROGRESS_UPDATES,
+    export_formats=("html",),
+    default_export_format="html",
+    new_agent_order=110,
     description="A timed, frame-based HTML motion artifact rendered inline. Emit <motion_html_canvas> when the user wants an animated or timed HTML canvas; load the spec for the frame structure.",
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

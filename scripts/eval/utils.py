@@ -73,6 +73,41 @@ def strip_artifact_markers(text: str) -> str:
     return _ARTIFACT_MARKER_RE.sub("", text).strip()
 
 
+def _artifact_delta_score(artifact_content: dict[str, Any], state: dict[str, Any]) -> int:
+    """Rank streamed artifact snapshots; higher is more complete."""
+    score = 0
+    if state.get("stream_status") == "complete":
+        score += 1000
+    body = artifact_content.get("body")
+    if isinstance(body, str):
+        score += len(body)
+    score += sum(1 for value in artifact_content.values() if value not in (None, "", {}, []))
+    return score
+
+
+def extract_artifact_content_from_events(events: list[dict[str, Any]], artifact_id: str) -> dict[str, Any] | None:
+    """Return the most complete artifact content snapshot from streamed eval events."""
+    best: dict[str, Any] | None = None
+    best_score = -1
+    for event in events:
+        content = event.get("content")
+        if not isinstance(content, dict) or content.get("type") != "artifact_result_delta":
+            continue
+        if content.get("artifact_id") != artifact_id:
+            continue
+        artifact_content = content.get("content")
+        if not isinstance(artifact_content, dict):
+            continue
+        state = content.get("state")
+        if not isinstance(state, dict):
+            state = {}
+        score = _artifact_delta_score(artifact_content, state)
+        if score > best_score:
+            best_score = score
+            best = artifact_content
+    return best
+
+
 def strip_eval_root_suffix(scenario_id: str) -> str:
     """Strip the all-agent replay root suffix without altering scenario ids."""
     return _EVAL_ROOT_SUFFIX_RE.sub("", scenario_id)
@@ -165,6 +200,66 @@ def parse_trace_log(traces_path: str) -> dict[str, dict]:
             key = trace_log_key(scenario_id, int(turn_index), int(run_index))
             entries[key] = record
     return entries
+
+
+def assess_cache_hydration(events: list[dict[str, Any]]) -> dict[str, Any]:
+    """Classify cache hydration against the explicit summary contract.
+
+    This is a policy signal, not a judgment that the full result was
+    semantically necessary. A hydration is policy-justified when it uses a
+    cache ID from an earlier result explicitly labeled "lossy". Complete
+    summaries make hydration needless; unlabeled sources remain unknown so
+    older traces and persisted call-result hydration are not misclassified.
+    """
+    cache_completeness: dict[str, str] = {}
+    details: list[dict[str, str]] = []
+
+    for event in events:
+        if event.get("part_type") == "tool_response":
+            output_data = event.get("output_data")
+            if isinstance(output_data, dict):
+                cache_id = output_data.get("cache_id")
+                completeness = output_data.get("summary_completeness")
+                if isinstance(cache_id, str) and isinstance(completeness, str):
+                    cache_completeness[cache_id] = completeness
+            continue
+
+        if event.get("type") == "end":
+            content = event.get("content")
+            output_data = content.get("result") if isinstance(content, dict) else None
+            if isinstance(output_data, dict):
+                cache_id = output_data.get("cache_id")
+                completeness = output_data.get("summary_completeness")
+                if isinstance(cache_id, str) and isinstance(completeness, str):
+                    cache_completeness[cache_id] = completeness
+            continue
+
+        tool_name = event.get("tool_name")
+        input_data = event.get("input_data")
+        if event.get("part_type") != "tool_request" and event.get("type") == "start":
+            content = event.get("content")
+            if isinstance(content, dict) and content.get("role") == "tool":
+                tool_name = content.get("name")
+                input_data = content.get("input")
+        if tool_name != "get_cached_result":
+            continue
+        if isinstance(input_data, str):
+            try:
+                input_data = json.loads(input_data)
+            except json.JSONDecodeError:
+                input_data = None
+        cache_id = input_data.get("cache_id") if isinstance(input_data, dict) else None
+        completeness = cache_completeness.get(cache_id) if isinstance(cache_id, str) else None
+        status = {"lossy": "justified", "complete": "needless"}.get(completeness, "unknown")
+        detail = {"status": status}
+        if isinstance(cache_id, str):
+            detail["cache_id"] = cache_id
+        details.append(detail)
+
+    counts = {
+        status: sum(detail["status"] == status for detail in details) for status in ("justified", "needless", "unknown")
+    }
+    return {"calls": len(details), **counts, "details": details}
 
 
 def guardrail_blocked_run_context(run_context: dict | None) -> bool:
@@ -310,6 +405,9 @@ def _normalize_eval_dataset(payload: dict[str, Any]) -> EvalDataset:
         turn_payload = dict(raw_turn)
         turn_payload["reference_tool_calls"] = _normalize_reference_call_list(
             turn_payload.get("reference_tool_calls"), "reference_tool_calls"
+        )
+        turn_payload["required_tool_calls"] = _normalize_reference_call_list(
+            turn_payload.get("required_tool_calls"), "required_tool_calls"
         )
         turns.append(turn_payload)
 
@@ -563,6 +661,7 @@ def build_turn_lookup(datasets: list[EvalDataset]) -> dict[str, dict]:
                 "user_message": turn.user_message,
                 "reference_response": turn.reference_response,
                 "reference_tool_calls": turn.reference_tool_calls,
+                "required_tool_calls": turn.required_tool_calls,
             }
     return lookup
 
@@ -621,8 +720,11 @@ def parse_run_log(log_path: str) -> dict[str, dict]:
         entry: dict[str, str] = {}
         current_key: str | None = None
         for line in body.split("\n"):
-            if line.startswith("---"):
+            if line == "---":
                 break
+            if line.startswith("---"):
+                current_key = None
+                continue
             if ": " in line:
                 k, v = line.split(": ", 1)
                 key = k.strip()

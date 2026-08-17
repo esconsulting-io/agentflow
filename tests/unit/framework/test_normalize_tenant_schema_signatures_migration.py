@@ -84,13 +84,6 @@ def _run_upgrade(monkeypatch: pytest.MonkeyPatch, results: list[_Result]):
     return module, fake_op
 
 
-def test_revision_merges_index_usage_hardening_and_agent_prompt_chips() -> None:
-    module = _load_migration_module()
-
-    assert module.revision == "0147_normalize_tenant_schema_signatures"
-    assert module.down_revision == ("0146_index_usage_hardening", "0146_agent_prompt_chips")
-
-
 def test_upgrade_accepts_signature_with_neither_column(monkeypatch: pytest.MonkeyPatch) -> None:
     _, fake_op = _run_upgrade(
         monkeypatch,

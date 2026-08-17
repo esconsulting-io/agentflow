@@ -18,7 +18,10 @@ pytestmark = [pytest.mark.unit]
 
 def _schema_branch(schema: dict, field_name: str, schema_type: str) -> dict:
     field = schema["properties"][field_name]
-    if field.get("type") == schema_type:
+    declared = field.get("type")
+    # Optional fields are emitted as ``type: [X, "null"]`` after schema
+    # compaction; the constraints stay on the same object.
+    if declared == schema_type or (isinstance(declared, list) and schema_type in declared):
         return field
     for branch in field.get("anyOf", []):
         if isinstance(branch, dict) and branch.get("type") == schema_type:
@@ -81,6 +84,18 @@ def test_file_tool_schemas_expose_bounds_and_write_requires_approval() -> None:
 
     directory_schema = file_operations.list_directory.get().input_schema_openai
     assert "*.yaml" in directory_schema["properties"]["pattern"]["enum"]
+
+
+def test_file_tool_descriptions_preserve_source_ownership() -> None:
+    read_description = file_operations.read_file.get().description.lower()
+    search_description = file_operations.search_attachments.get().description.lower()
+    directory_description = file_operations.list_directory.get().description.lower()
+
+    assert "uuid" in read_description
+    assert "not the filename" in read_description
+    assert "file_id" in search_description
+    assert "uuid" in search_description
+    assert "search_attachments" in directory_description
 
 
 @pytest.mark.asyncio

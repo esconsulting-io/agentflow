@@ -5,8 +5,39 @@ from __future__ import annotations
 from typing import Any
 
 from framework.artifacts.progress import artifact_result_delta_payload
+from framework.exceptions import ToolError
 from framework.services.artifact_service import ArtifactService
 from framework.tools.progress import ArtifactProgress
+
+
+def _require_panel_question(question: str, *, tool_name: str) -> str:
+    if not isinstance(question, str) or not question.strip():
+        raise ToolError("question is required.", tool_name=tool_name)
+    return question.strip()
+
+
+def _require_panel_int_bound(value: int, *, field_name: str, lo: int, hi: int, tool_name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ToolError(f"{field_name} must be an integer.", tool_name=tool_name)
+    if value < lo or value > hi:
+        raise ToolError(f"{field_name} must be between {lo} and {hi}.", tool_name=tool_name)
+    return value
+
+
+def _require_panel_deliberation_style(
+    value: str,
+    *,
+    deliberation_styles: tuple[str, ...],
+    tool_name: str,
+) -> str:
+    if not isinstance(value, str) or value not in deliberation_styles:
+        allowed = ", ".join(deliberation_styles)
+        raise ToolError(
+            f"deliberation_style must be one of: {allowed}.",
+            tool_name=tool_name,
+            error_type="INVALID_DELIBERATION_STYLE",
+        )
+    return value
 
 
 def model_panel_progress(

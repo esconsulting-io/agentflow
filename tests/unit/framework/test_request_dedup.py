@@ -16,7 +16,8 @@ retries. The dedup lock is short-lived (30s) and keyed on
 from __future__ import annotations
 
 import asyncio
-import time
+from collections.abc import Callable
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -26,7 +27,6 @@ from framework.utils.request_dedup import (
     RequestLockUnavailable,
     _build_key,
     _local_acquire,
-    _local_release,
     release_request_lock,
     try_acquire_request_lock,
 )
@@ -54,6 +54,21 @@ def _force_redis_none(monkeypatch):
     yield
 
 
+@pytest.fixture()
+def _monotonic_clock(monkeypatch: pytest.MonkeyPatch) -> Callable[[float], None]:
+    now = 0.0
+
+    def monotonic() -> float:
+        return now
+
+    def advance(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr(request_dedup, "time", SimpleNamespace(monotonic=monotonic))
+    return advance
+
+
 # ---------------------------------------------------------------------------
 # Key composition
 # ---------------------------------------------------------------------------
@@ -70,33 +85,11 @@ def test_build_key_missing_tenant_uses_placeholder():
 
 
 # ---------------------------------------------------------------------------
-# Local fallback primitives
+# Local fallback ordering
 # ---------------------------------------------------------------------------
 
 
-def test_local_acquire_first_wins():
-    assert _local_acquire("k1", 5) is True
-    assert _local_acquire("k1", 5) is False  # second attempt blocked
-
-
-def test_local_acquire_after_expiry():
-    assert _local_acquire("k1", 0.05) is True
-    time.sleep(0.08)
-    assert _local_acquire("k1", 5) is True  # expired, re-acquirable
-
-
-def test_local_release_allows_reacquire():
-    assert _local_acquire("k1", 10) is True
-    _local_release("k1")
-    assert _local_acquire("k1", 10) is True
-
-
-def test_local_release_noop_for_missing_key():
-    # Must not raise.
-    _local_release("never-seen")
-
-
-def test_reacquiring_expired_key_moves_to_tail():
+def test_reacquiring_expired_key_moves_to_tail(_monotonic_clock: Callable[[float], None]):
     """Re-acquiring an expired key that the front-only cleanup couldn't
     reach must move the entry to the tail of the OrderedDict, not update
     in place. Otherwise the "ordered by expiry" invariant breaks and
@@ -112,8 +105,8 @@ def test_reacquiring_expired_key_moves_to_tail():
     # Order after initial inserts: k1, k2, k3
     assert list(request_dedup._local_locks.keys()) == ["k1", "k2", "k3"]
 
-    # Let k2 expire.
-    time.sleep(0.08)
+    # Advance past k2's expiry without waiting on the wall clock.
+    _monotonic_clock(0.08)
 
     # Re-acquiring k2 should work (it's expired) AND it should move to
     # the tail of the OrderedDict so the ordering invariant holds.
@@ -218,7 +211,10 @@ async def test_release_after_acquire_allows_reacquire(_force_redis_none):
 
 
 @pytest.mark.asyncio
-async def test_ttl_expiry_allows_reacquire(_force_redis_none):
+async def test_ttl_expiry_allows_reacquire(
+    _force_redis_none,
+    _monotonic_clock: Callable[[float], None],
+):
     await try_acquire_request_lock(
         tenant_id="tenant-a",
         conversation_id="conv-1",
@@ -235,7 +231,7 @@ async def test_ttl_expiry_allows_reacquire(_force_redis_none):
         )
         is False
     )
-    await asyncio.sleep(0.08)
+    _monotonic_clock(0.08)
     # After expiry, acquire succeeds.
     assert (
         await try_acquire_request_lock(

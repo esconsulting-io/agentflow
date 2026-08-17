@@ -2,7 +2,7 @@
 
 Route functions are called directly (same pattern as the other endpoint
 tests); the admin path uses the ``dev|local-dev-user`` bypass principal so
-``require_tenant_admin_principal`` short-circuits without a Core API mock.
+``require_tenant_admin_principal`` short-circuits without a signed Auth0 token.
 """
 
 import json

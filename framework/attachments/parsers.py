@@ -232,7 +232,7 @@ class DocxParser:
 
             return {
                 "text": text,
-                "structured": {"paragraph_count": len(doc.paragraphs)},
+                "structured": None,
                 "summary": f"DOCX with {len(doc.paragraphs)} paragraphs",
             }
         except (OSError, ValueError) as e:

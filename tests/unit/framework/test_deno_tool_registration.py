@@ -8,7 +8,6 @@ from framework.tools.sandbox.deno_argv import deno_executable_ready
 from framework.tools.sandbox.registration import (
     DenoToolRegistrationError,
     resolve_deno_tool_registration,
-    validate_python_tool_sandbox_mode,
 )
 
 pytestmark = pytest.mark.unit
@@ -50,21 +49,63 @@ def test_resolve_deno_tool_registration_honors_explicit_args_schema() -> None:
     explicit_schema = {
         "type": "object",
         "properties": {
-            "a": {"type": "string"},
-            "b": {"type": "string"},
+            "b": {"type": "string", "description": "Operand B", "minLength": 1},
+            "a": {"type": "string", "description": "Operand A", "minLength": 1},
         },
-        "required": ["a", "b"],
+        "required": ["b", "a"],
+        "additionalProperties": False,
     }
     resolved = resolve_deno_tool_registration(
         name="add_a_number",
         description="Add two numbers",
-        function_code="export function add_a_number(a, b) { return a + b; }",
+        function_code=_ADD_SOURCE,
         args_schema=explicit_schema,
     )
 
     assert resolved.args_schema == explicit_schema
 
 
+@requires_deno
+def test_resolve_deno_tool_registration_rejects_schema_parameter_drift() -> None:
+    with pytest.raises(DenoToolRegistrationError, match="args_schema"):
+        resolve_deno_tool_registration(
+            name="add_a_number",
+            description="Add two numbers",
+            function_code=_ADD_SOURCE,
+            args_schema={"type": "object", "properties": {"a": {"type": "number"}}},
+        )
+
+
+@requires_deno
+def test_resolve_deno_tool_registration_rejects_parameter_name_drift() -> None:
+    with pytest.raises(DenoToolRegistrationError, match="properties must match"):
+        resolve_deno_tool_registration(
+            name="add_a_number",
+            description="Add two numbers",
+            function_code=_ADD_SOURCE,
+            args_schema={
+                "type": "object",
+                "properties": {
+                    "first": {"type": "string"},
+                    "b": {"type": "string"},
+                },
+                "required": ["first", "b"],
+            },
+        )
+
+
+@requires_deno
+def test_resolve_deno_tool_registration_rejects_param_order_drift() -> None:
+    with pytest.raises(DenoToolRegistrationError, match="declaration order"):
+        resolve_deno_tool_registration(
+            name="add_a_number",
+            description="Add two numbers",
+            function_code=_ADD_SOURCE,
+            param_names=["b", "a"],
+        )
+
+
+@requires_deno
 def test_resolve_deno_tool_registration_rejects_python_with_deno_mode() -> None:
     with pytest.raises(DenoToolRegistrationError, match="JavaScript/TypeScript"):
         resolve_deno_tool_registration(
@@ -75,9 +116,14 @@ def test_resolve_deno_tool_registration_rejects_python_with_deno_mode() -> None:
         )
 
 
-def test_validate_python_tool_sandbox_mode_rejects_deno() -> None:
-    with pytest.raises(DenoToolRegistrationError, match="sandbox_mode='deno'"):
-        validate_python_tool_sandbox_mode("deno")
+def test_resolve_deno_tool_registration_rejects_legacy_sandbox_modes() -> None:
+    with pytest.raises(DenoToolRegistrationError, match="use 'deno'"):
+        resolve_deno_tool_registration(
+            name="legacy_tool",
+            description="Legacy",
+            function_code=_ADD_SOURCE,
+            sandbox_mode="auto",
+        )
 
 
 def test_tool_registration_request_accepts_deno_fields() -> None:

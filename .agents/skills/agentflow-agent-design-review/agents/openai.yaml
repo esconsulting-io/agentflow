@@ -1,4 +1,4 @@
 interface:
   display_name: "AgentFlow Agent Design Review"
-  short_description: "Review framework-level design"
-  default_prompt: "Use $agentflow-agent-design-review to evaluate this non-trivial AgentFlow framework or runtime design change."
+  short_description: "Review core runtime primitive design"
+  default_prompt: "Use $agentflow-agent-design-review to evaluate this non-trivial AgentFlow core framework or runtime primitive change."

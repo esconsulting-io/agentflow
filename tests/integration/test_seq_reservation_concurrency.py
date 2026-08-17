@@ -3,7 +3,6 @@ Real DB concurrency tests for conversation sequence reservation.
 """
 
 import asyncio
-import os
 
 import pytest
 
@@ -12,12 +11,11 @@ from framework.services.conversation_service import ConversationService
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.slow,
 ]
 
 
 @pytest.fixture(autouse=True)
-async def _fresh_db_instance():
+async def _fresh_db_instance(requires_database):
     # Integration tests run with function-scoped event loops. Ensure cached
     # tenant DB instances are not reused across loops.
     await close_database()
@@ -25,10 +23,6 @@ async def _fresh_db_instance():
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(
-    not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-    reason="DATABASE_URL or TENANT not set",
-)
 async def test_reserve_conversation_part_seq_block_atomic_for_single_slot_parallel_calls():
     workers = 32
 
@@ -56,10 +50,6 @@ async def test_reserve_conversation_part_seq_block_atomic_for_single_slot_parall
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(
-    not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-    reason="DATABASE_URL or TENANT not set",
-)
 async def test_reserve_conversation_part_seq_block_non_overlapping_ranges_under_parallel_load():
     workers = 16
     block_size = 8

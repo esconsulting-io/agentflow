@@ -17,6 +17,7 @@ Usage:
 import argparse
 from collections import Counter
 from dataclasses import dataclass
+import gzip
 import json
 import os
 import sys
@@ -28,6 +29,7 @@ from dotenv import load_dotenv
 import httpx
 
 from framework.security.redaction import redact_value
+from scripts.eval.provider_unavailable import normalize_verdict
 from scripts.eval.utils import (
     SCORED_REQUIRED_COLUMNS,
     build_dashboard_headers,
@@ -49,6 +51,8 @@ load_dotenv(override=True)
 
 MAX_TRACE_BODY_BYTES = 10 * 1024 * 1024
 TRACE_UPLOAD_ATTEMPTS = 3
+_TRACE_TRUNCATION_MAX_STRING_FLOOR = 256
+_TRACE_TRUNCATION_MAX_STRING_CEILING = 200_000
 
 
 @dataclass(frozen=True)
@@ -177,6 +181,11 @@ def build_run_payload(
                 "safety": float(row["safety"]),
                 "passed": parse_passed(row["passed"]),
                 "primary_failure": row["primary_failure"],
+                "verdict": normalize_verdict(
+                    passed=parse_passed(row["passed"]),
+                    primary_failure=row["primary_failure"],
+                    verdict=row.get("verdict"),
+                ),
                 "latency_ms": float(row.get("latency_ms", 0)),
                 "cost_usd": float(row.get("cost_usd", 0)),
                 "actual_tool_calls": json.dumps(parse_logged_calls(log_entry, "tools_called")),
@@ -257,17 +266,123 @@ def _discover_run_log_and_trace(
     return resolved_run_log, resolved_trace
 
 
-def _redact_full_trace(trace: dict) -> dict:
-    """Redact a trace without applying the diagnostic helper's truncation bounds."""
+def _encode_trace_json(trace: dict) -> bytes:
+    return json.dumps(trace, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def _redact_trace(trace: dict, *, max_string: int = sys.maxsize) -> dict:
     redacted = redact_value(
         trace,
         max_depth=100,
         max_items=1_000_000,
-        max_string=sys.maxsize,
+        max_string=max_string,
     )
     if not isinstance(redacted, dict):
         raise ValueError("Trace redaction did not produce a JSON object")
     return redacted
+
+
+def _redact_full_trace(trace: dict) -> dict:
+    """Redact a trace without applying the diagnostic helper's truncation bounds."""
+    return _redact_trace(trace)
+
+
+def _maybe_gzip_trace_body(body: bytes, *, max_bytes: int) -> tuple[bytes, dict[str, str]]:
+    if len(body) <= max_bytes:
+        return body, {}
+    compressed = gzip.compress(body, compresslevel=6)
+    if len(compressed) <= max_bytes:
+        return compressed, {"Content-Encoding": "gzip"}
+    return body, {}
+
+
+def _trace_upload_body(trace: dict, *, max_bytes: int) -> tuple[bytes, dict[str, str]]:
+    body = _encode_trace_json(trace)
+    return _maybe_gzip_trace_body(body, max_bytes=max_bytes)
+
+
+def _trace_truncation_marker(
+    *,
+    scenario_id: str,
+    turn_index: int,
+    run_index: int,
+    original_byte_size: int,
+    max_bytes: int,
+) -> dict:
+    return {
+        "scenario_id": scenario_id,
+        "turn_index": turn_index,
+        "run_index": run_index,
+        "status": "truncated",
+        "trace_omitted": {
+            "reason": "size_limit",
+            "original_byte_size": original_byte_size,
+            "max_byte_size": max_bytes,
+        },
+        "events": [],
+    }
+
+
+def _prepare_trace_for_upload(
+    trace: dict,
+    *,
+    scenario_id: str,
+    turn_index: int,
+    run_index: int,
+    max_bytes: int,
+) -> tuple[dict, bytes, dict[str, str], dict | None]:
+    """Fit a trace into the dashboard upload limit, preserving as much content as possible."""
+    full_redacted = _redact_trace(trace)
+    original_byte_size = len(_encode_trace_json(full_redacted))
+
+    def fits(candidate: dict) -> tuple[bytes, dict[str, str]] | None:
+        body, headers = _trace_upload_body(candidate, max_bytes=max_bytes)
+        if len(body) <= max_bytes:
+            return body, headers
+        return None
+
+    attempt = fits(full_redacted)
+    if attempt is not None:
+        return full_redacted, attempt[0], attempt[1], None
+
+    def with_truncation_meta(candidate: dict, max_string: int) -> dict:
+        truncated_trace = dict(candidate)
+        truncated_trace["trace_truncated"] = {
+            "reason": "size_limit",
+            "original_byte_size": original_byte_size,
+            "max_byte_size": max_bytes,
+            "max_string_chars": max_string,
+        }
+        return truncated_trace
+
+    lo = _TRACE_TRUNCATION_MAX_STRING_FLOOR
+    hi = _TRACE_TRUNCATION_MAX_STRING_CEILING
+    best: tuple[dict, int] | None = None
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        candidate = _redact_trace(trace, max_string=mid)
+        candidate_with_meta = with_truncation_meta(candidate, mid)
+        if fits(candidate_with_meta) is not None:
+            best = (candidate_with_meta, mid)
+            lo = mid + 1
+        else:
+            hi = mid - 1
+
+    if best is not None:
+        truncated_trace, max_string = best
+        body, headers = _trace_upload_body(truncated_trace, max_bytes=max_bytes)
+        truncation_meta = truncated_trace["trace_truncated"]
+        return truncated_trace, body, headers, truncation_meta
+
+    marker = _trace_truncation_marker(
+        scenario_id=scenario_id,
+        turn_index=turn_index,
+        run_index=run_index,
+        original_byte_size=original_byte_size,
+        max_bytes=max_bytes,
+    )
+    body, headers = _trace_upload_body(marker, max_bytes=max_bytes)
+    return marker, body, headers, marker["trace_omitted"]
 
 
 def _trace_upload_identity(trace: dict, *, preserve_root: bool = False) -> tuple[str, int, int]:
@@ -318,65 +433,51 @@ def _upload_trace(
 ) -> TraceUploadFailure | None:
     try:
         scenario_id, turn_index, run_index = _trace_upload_identity(trace, preserve_root=preserve_root)
-        redacted_trace = _redact_full_trace(trace)
-        encoded = json.dumps(redacted_trace, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        _, encoded, extra_headers, truncation_meta = _prepare_trace_for_upload(
+            trace,
+            scenario_id=scenario_id,
+            turn_index=turn_index,
+            run_index=run_index,
+            max_bytes=MAX_TRACE_BODY_BYTES,
+        )
     except (TypeError, ValueError) as exc:
         return TraceUploadFailure(identity="unknown trace", reason=str(exc))
 
     identity = f"{scenario_id} t{turn_index} r{run_index}"
-    oversized_failure: TraceUploadFailure | None = None
-    if len(encoded) > MAX_TRACE_BODY_BYTES:
-        original_byte_size = len(encoded)
-        oversized_failure = TraceUploadFailure(
-            identity=identity,
-            reason=f"{original_byte_size} bytes exceeds {MAX_TRACE_BODY_BYTES} byte limit",
-        )
-        encoded = json.dumps(
-            {
-                "scenario_id": scenario_id,
-                "turn_index": turn_index,
-                "run_index": run_index,
-                "status": "truncated",
-                "trace_omitted": {
-                    "reason": "size_limit",
-                    "original_byte_size": original_byte_size,
-                    "max_byte_size": MAX_TRACE_BODY_BYTES,
-                },
-                "events": [],
-            },
-            ensure_ascii=False,
-            separators=(",", ":"),
-        ).encode("utf-8")
-
-    def upload_failure(reason: str) -> TraceUploadFailure:
-        if oversized_failure is not None:
-            reason = f"{oversized_failure.reason}; marker upload failed: {reason}"
-        return TraceUploadFailure(
-            identity=identity,
-            reason=reason,
+    if truncation_meta is not None:
+        original_byte_size = truncation_meta.get("original_byte_size", "?")
+        print(
+            f"  WARNING: trace {identity} reduced from {original_byte_size} bytes "
+            f"to fit the {MAX_TRACE_BODY_BYTES} byte upload limit",
+            file=sys.stderr,
         )
 
     trace_url = f"{base}/runs/{quote(run_id, safe='')}/traces/{quote(scenario_id, safe='')}/{turn_index}/{run_index}"
+    headers = build_dashboard_headers(content_type=True)
+    headers.update(extra_headers)
     for attempt in range(1, TRACE_UPLOAD_ATTEMPTS + 1):
         try:
             resp = httpx.put(
                 trace_url,
                 content=encoded,
-                headers=build_dashboard_headers(content_type=True),
+                headers=headers,
                 timeout=60.0,
             )
         except (httpx.HTTPError, OSError, ValueError) as exc:
             if attempt < TRACE_UPLOAD_ATTEMPTS:
                 time.sleep(0.5 * (2 ** (attempt - 1)))
                 continue
-            return upload_failure(str(exc))
+            return TraceUploadFailure(identity=identity, reason=str(exc))
         if resp.status_code in (200, 201, 204):
-            return oversized_failure
+            return None
         if (resp.status_code == 429 or resp.status_code >= 500) and attempt < TRACE_UPLOAD_ATTEMPTS:
             time.sleep(0.5 * (2 ** (attempt - 1)))
             continue
-        return upload_failure(f"HTTP {resp.status_code} — {resp.text[:200]}")
-    return upload_failure("upload attempts exhausted")
+        return TraceUploadFailure(
+            identity=identity,
+            reason=f"HTTP {resp.status_code} — {resp.text[:200]}",
+        )
+    return TraceUploadFailure(identity=identity, reason="upload attempts exhausted")
 
 
 def upload_run(

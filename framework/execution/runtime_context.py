@@ -262,7 +262,10 @@ class RuntimeContext:
 
     def strip_prepared_prompt_state(self) -> None:
         """Remove agent-prepared prompt state before reusing context for another agent."""
-        prepared = set(self.prepared_runtime_prompt_block_names)
+        # ``user_memory`` can be added by a live refresh after initial prompt
+        # preparation, so it is not necessarily present in the prepared-name
+        # ledger. It is always parent-private and must not leak to a child.
+        prepared = set(self.prepared_runtime_prompt_block_names) | {"user_memory"}
         if prepared:
             self.replace_runtime_prompt_blocks(
                 {name: content for name, content in self.runtime_prompt_blocks.items() if name not in prepared}
@@ -283,6 +286,10 @@ class RuntimeContext:
         """Copy context while removing state that belongs only to the parent agent."""
         child = self.copy()
         child.agent_invocation_mode = AgentInvocationMode.DELEGATED
+        # User profile context belongs to the directly invoked agent. A parent
+        # must explicitly include any relevant user facts in its delegation
+        # payload; delegated children must not inherit ambient personalization.
+        child.personalization = None
         child.strip_prepared_prompt_state()
         child.set_archival_recall_items([item for item in child.archival_recall_items if item["scope"] == "user"])
         child.user_prompt_reminder_blocks = _exclude_prompt_blocks_by_opening_tag(

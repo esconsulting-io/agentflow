@@ -8,8 +8,6 @@ deterministic so the recall scenario can be constructed exactly. Covers:
 * body-only KB → returned similarity == raw cosine (no title/field down-scale)
 * a high-title / low-body chunk that the blended score ranks top-k is NOT
   excluded by the body-only ANN prefilter (recall mitigation, option a)
-* the inner ANN probe is HNSW-eligible (EXPLAIN: Index Scan using the
-  ``vector_cosine_ops`` HNSW index, no full Seq Scan + Sort)
 * keyword path uses websearch_to_tsquery (AND semantics, not forced OR)
 """
 
@@ -66,30 +64,20 @@ async def _fresh_db(additional_vector_fields: list[str] | None = None) -> PGVect
         pytest.skip("DATABASE_URL not configured; set DATABASE_URL to enable PGVector tests")
     db = PGVectorDB(
         dsn=dsn.replace("postgresql+asyncpg://", "postgresql://"),
-        table_name="kb_documents",
+        table_name=f"test_ann_scoring_{uuid.uuid4().hex[:12]}",
         kb_id=str(uuid.uuid4()),
         embedding_dim=_DIM,
         additional_vector_fields=additional_vector_fields,
     )
     await db._bootstrap()
-    await db._ensure_pool()
-    async with db._pool.acquire() as conn:
-        await conn.execute(
-            """
-            INSERT INTO knowledge_bases (id, name, description, config)
-            VALUES ($1, $2, 'ANN scoring component fixture', '{}'::jsonb)
-            """,
-            db.kb_id,
-            f"ann-scoring-{db.kb_id}",
-        )
     return db
 
 
 async def _purge(db: PGVectorDB) -> None:
     await db._ensure_pool()
     async with db._pool.acquire() as conn:
-        await conn.execute(f"DELETE FROM {db.table_name} WHERE kb_id = $1", db.kb_id)
-        await conn.execute("DELETE FROM knowledge_bases WHERE id = $1", db.kb_id)
+        await conn.execute(f"DROP TABLE IF EXISTS {db.table_name}")
+    await db.close()
 
 
 @pytest.mark.asyncio
@@ -108,7 +96,7 @@ async def test_body_only_similarity_equals_raw_cosine():
             embeddings=[doc_emb],
             file_hash="h",
             source_file="f.txt",
-            s3_key="knowledge_bases/test/source.txt",
+            s3_key=f"knowledge_bases/{db.kb_id}/source.txt",
         )
 
         # Non-zero title/field alphas even though NO title/field column exists:
@@ -152,9 +140,10 @@ async def test_high_title_low_body_chunk_is_recalled():
         chunks = [Document(id="target", content="target chunk", metadata={"document_uuid": "ut", "chunk_index": 0})]
         body_embs = [list(neg_query)]
         title_embs = [list(query)]
-        # >> top_k*_SEMANTIC_OVERFETCH (5*8=40) distractors, all with a strictly
-        # better body than target, so the body-only prefilter drops target.
-        n_distractors = 45
+        # >> max(top_k*_SEMANTIC_OVERFETCH, _SEMANTIC_CANDIDATE_FLOOR)
+        # (max(5*4, 64)=64) distractors, all with a strictly better body than
+        # target, so the body-only prefilter drops target.
+        n_distractors = 70
         for i in range(n_distractors):
             chunks.append(
                 Document(
@@ -172,7 +161,7 @@ async def test_high_title_low_body_chunk_is_recalled():
             embeddings=body_embs,
             file_hash="h",
             source_file="f.txt",
-            s3_key="knowledge_bases/test/source.txt",
+            s3_key=f"knowledge_bases/{db.kb_id}/source.txt",
             title_embeddings=title_embs,
         )
 
@@ -202,59 +191,6 @@ async def test_high_title_low_body_chunk_is_recalled():
 @pytest.mark.asyncio
 @pytest.mark.database
 @pytest.mark.integration
-@pytest.mark.performance
-@pytest_skip
-async def test_inner_ann_probe_is_hnsw_eligible():
-    """The body probe ORDER BY is the BARE distance operator, so it is
-    HNSW-eligible: with the flat fallbacks disabled the planner must use the
-    ``vector_cosine_ops`` HNSW index. (On a tiny table the cost model otherwise
-    prefers a Seq Scan + Sort — that is a planner cost choice, not a statement
-    about eligibility, which is what this contract guarantees.)"""
-    db = await _fresh_db()
-    try:
-        chunks = []
-        embs = []
-        for i in range(60):
-            chunks.append(
-                Document(id=f"e{i}", content=f"chunk {i}", metadata={"document_uuid": f"ue{i}", "chunk_index": 0})
-            )
-            embs.append(_unit(500 + i))
-        await db.add_document_chunks(
-            document_id="explain_doc",
-            chunks=chunks,
-            embeddings=embs,
-            file_hash="h",
-            source_file="f.txt",
-            s3_key="knowledge_bases/test/source.txt",
-        )
-
-        await db._ensure_pool()
-        async with db._pool.acquire() as conn, conn.transaction():
-            await conn.execute("SET LOCAL hnsw.ef_search = 100")
-            # Disable the flat-scan alternatives so the planner can only honour
-            # the ORDER BY via an index. A bare ``col <=> $vec`` ORDER BY is
-            # HNSW-satisfiable; a blended/aliased ORDER BY would NOT be and
-            # would force a Sort here.
-            await conn.execute("SET LOCAL enable_seqscan = off")
-            vec_lit = "[" + ", ".join(str(float(x)) for x in _unit(7)) + "]"
-            plan_rows = await conn.fetch(
-                f"EXPLAIN (ANALYZE, BUFFERS) "
-                f"SELECT id FROM {db.table_name} WHERE kb_id = $1 "
-                f"ORDER BY embedding <=> $2::vector LIMIT 40",
-                db.kb_id,
-                vec_lit,
-            )
-        plan = "\n".join(r[0] for r in plan_rows)
-        assert "idx_kb_documents_emb_hnsw" in plan, f"HNSW index not used (not index-eligible):\n{plan}"
-        assert "Index Scan using idx_kb_documents_emb_hnsw" in plan, f"expected HNSW Index Scan, got:\n{plan}"
-        print("\n=== EXPLAIN (inner ANN probe, flat fallbacks disabled) ===\n" + plan)
-    finally:
-        await _purge(db)
-
-
-@pytest.mark.asyncio
-@pytest.mark.database
-@pytest.mark.integration
 @pytest_skip
 async def test_keyword_uses_websearch_to_tsquery_and_semantics():
     """websearch_to_tsquery keeps AND semantics: a doc missing one query term
@@ -272,7 +208,7 @@ async def test_keyword_uses_websearch_to_tsquery_and_semantics():
             embeddings=embs,
             file_hash="h",
             source_file="f.txt",
-            s3_key="knowledge_bases/test/source.txt",
+            s3_key=f"knowledge_bases/{db.kb_id}/source.txt",
         )
 
         results = await db._keyword_search("alpha bravo", top_k=10)
@@ -301,7 +237,7 @@ async def _insert_null_body_row(
             f"INSERT INTO {db.table_name} "
             f"(id, kb_id, document_id, chunk_index, source_file, s3_key, content, chunk_metadata, "
             f"embedding, embedding_dim, title_embedding) "
-            f"VALUES ($1, $2, $3, 0, 'f.txt', 'knowledge_bases/test/source.txt', $4, $5, NULL, $6, $7::vector)",
+            f"VALUES ($1, $2, $3, 0, 'f.txt', 'knowledge_bases/{db.kb_id}/source.txt', $4, $5, NULL, $6, $7::vector)",
             chunk_id,
             db.kb_id,
             f"null_body_{chunk_id}",
@@ -354,7 +290,7 @@ async def test_null_body_embedding_chunk_recalled_and_scored_via_title():
             embeddings=body_embs,
             file_hash="h",
             source_file="f.txt",
-            s3_key="knowledge_bases/test/source.txt",
+            s3_key=f"knowledge_bases/{db.kb_id}/source.txt",
             title_embeddings=title_embs,
         )
 

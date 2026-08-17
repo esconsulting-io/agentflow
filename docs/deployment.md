@@ -55,7 +55,7 @@ It is not an agent runtime.
 
 ```bash
 uv sync --locked
-AGENTFLOW_ALLOW_NO_DATABASE=true uv run python -m uvicorn main:app --reload --port 8000
+AGENTFLOW_ALLOW_NO_DATABASE=true uv run python -m uvicorn main:app --reload --port 8000 --log-config config/uvicorn_logging.json
 ```
 
 Do not run migrations or deployment jobs in this mode. Migration commands fail
@@ -106,6 +106,51 @@ the prod `agentflow-infra` deploy with that same image tag.
 The app repo's `dev` and `prod` GitHub environments must provide
 `WORKFLOW_DISPATCH_TOKEN` so the image workflow can dispatch the infra workflow.
 
+### Process roles
+
+Every non-local process must set `WORKER_MODE` explicitly. The accepted roles
+use the same application image and entrypoint:
+
+| Role | HTTP server | Durable worker loops | Intended deployment |
+|---|---:|---:|---|
+| `web` | Yes | No | Each API replica in a multi-replica service. |
+| `worker` | Yes, for probes | Yes | A dedicated background-worker service. Do not register it for application traffic. |
+| `both` | Yes | Yes | An intentionally combined single-replica deployment. |
+
+Omitting `WORKER_MODE` defaults to `both` only when `ENVIRONMENT` is `dev`,
+`development`, `test`, `testing`, or `local`. All other environments fail
+startup before shared services or background work initialize. This prevents a
+scaled API service from silently multiplying batch, cleanup, scheduled-job,
+outbox, and token-refresh loops. It also avoids the opposite unsafe default:
+silently choosing `web` would strand work in an existing single-replica
+installation.
+
+Before rolling out this contract, set every API task definition to
+`WORKER_MODE=web` and every dedicated worker task definition to
+`WORKER_MODE=worker`. Existing non-local single-replica installations must set
+`WORKER_MODE=both` before deploying the new image. Confirm each process through
+the structured `application.process_role.resolved` startup event and verify that
+only the intended worker service reports `background_workers_enabled=true`.
+The resolved role is also retained on application state for internal
+diagnostics. Health and readiness responses intentionally remain limited to
+their existing stable probe contracts; deployment role is configuration and
+startup state, not a liveness or readiness condition.
+
+If a multi-replica deployment does not yet have a dedicated general worker
+service, its safe first rollout is to set `WORKER_MODE=both` explicitly on the
+existing API task definition. That preserves processing while making the
+duplicate-loop risk visible; it does not solve the duplication. Provision a
+dedicated service from the same image and entrypoint with `WORKER_MODE=worker`,
+verify it is draining work, and only then change the API service to
+`WORKER_MODE=web`. The dedicated Slack Socket Mode worker is a separate process
+and does not replace this general lifecycle worker.
+
+This is a configuration-only rollout with no schema or worker-internal change.
+Rollback by restoring the previous image; keep the explicit role variables in
+place because all three values are backward compatible. If an unconfigured
+non-local process fails startup, set its intended role and restart it rather
+than temporarily restoring the ambiguous default.
+
 ### Tenant Provisioning
 
 Create net-new tenants through the manual `.github/workflows/provision-tenant.yml`
@@ -128,8 +173,8 @@ and it does not update or restart ECS services. Tenant bootstrap therefore does
 not require an Auth0 Management API client or an AgentFlow machine token; Auth0
 organization setup and membership remain separate identity-plane operations.
 
-The legacy `.github/workflows/deploy.yaml` workflow is intentionally disabled so
-there is one deployment authority for ECS.
+`.github/workflows/publish-image.yml` publishes the application image; the
+`agentflow-infra` repository remains the only deployment authority for ECS.
 
 ### Revision 0169 claim-fencing deployment
 
@@ -148,6 +193,21 @@ restore stale-worker writes. If rollout fails after migration, keep writers
 stopped and deploy a forward fix; restoring both the pre-migration database
 backup and the matching older image is the only full rollback.
 
+### Revision 0183 provider-poll-fencing deployment
+
+Revision `0183_provider_batch_poll_fencing` also requires `strict-maintenance`.
+The migration is additive and preserves every submitted provider job, but a
+worker from an older image does not recognize provider-poll leases and must not
+overlap a worker from the new image. Stop every batch worker before applying the
+migration, then promote the new API and worker task definitions together.
+
+Do not roll an individual worker back to an older image while revision `0183`
+is applied. A full database downgrade is supported only while all writers are
+stopped and no submitted provider job owns a poll lease; the migration refuses
+to downgrade until that drain condition is true. Pending submitted jobs remain
+intact and can be claimed after either the forward rollout or a coordinated
+downgrade.
+
 ### Protected Deployment Files
 
 The deploy workflow and repo-local GitHub scripts are intentionally protected:
@@ -165,6 +225,7 @@ so attempted changes fail with a clear message.
 
 | Variable | Required | Scope | Notes |
 |---|---:|---|---|
+| `WORKER_MODE` | Non-local | API, workers | `web`, `worker`, or `both`. Omission defaults to `both` only in local/dev/test environments; all other environments fail startup. |
 | `AURORA_ENDPOINT`, `AURORA_USERNAME`, `AURORA_PASSWORD` | Production | API, migrations | Preferred tenant database connection settings. |
 | `DATABASE_URL` | Local/fallback | API, migrations | Fallback DSN when `AURORA_*` is not set. |
 | `DB_HEALTHCHECK_DATABASE` | Optional | API | Database used by `/ready` before a tenant is bound. Defaults to `postgres`; it does not exclude that database from tenant discovery. |
@@ -185,12 +246,31 @@ so attempted changes fail with a clear message.
 | `TENANT_NAMES` | Multi-tenant | workers, migrations | Comma or whitespace separated tenant DB names. |
 | `PREWARM_TENANTS` | Recommended | API | Comma or whitespace separated tenants to bootstrap at startup. |
 | `TENANT_DATABASES_EXCLUDE` | Optional | workers, migrations | Comma or whitespace separated non-tenant database names to skip during PostgreSQL discovery. |
+| `BATCH_WORKER_MAX_BACKGROUND_TASKS` | Optional | workers | Process-wide maximum for long-lived asynchronously dispatched batch operations across all tenant workers. Defaults to `20`. PostgreSQL claims remain authoritative; local capacity only defers admission. |
 | `DEV_AUTH_BYPASS` | Local only | API | Must never be true in production. |
 | `AUTH0_USER_TRUSTED_ISSUER_AUDIENCES` | Production | API | Trusted issuer/audience CSV for user JWTs (`issuer\|audience[;audience]`). Load-bearing for `/api/v1` routes. |
 | `AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES` | Production | API | Trusted issuer/audience CSV for machine-to-machine JWTs. Load-bearing for internal service calls. |
 | `AUTH0_M2M_REQUIRED_SCOPE` | M2M | API | Required scope claim on M2M tokens. |
+| `AUTH0_M2M_DELEGATION_REQUIRED_SCOPE` | M2M delegation | API | Additional scope required when a verified M2M token carries signed namespaced `actor_user_id`, `actor_issuer`, and `actor_provider` claims. Defaults to `agentflow:delegate`. |
 | `AUTH_SERVICE_ISSUER`, `AUTH_SERVICE_AUDIENCE`, `AUTH_SERVICE_JWKS_URL` | Migration | API | Optional AgentFlow Auth service JWT verifier. Matching issuers are verified against the auth-service JWKS; other issuers keep the legacy Auth0 path. |
 | `DD_TRACE_ENABLED`, `DD_LLMOBS_ENABLED`, `DD_LLMOBS_ML_APP` | Optional | API | Use lowercase `DD_LLMOBS_ML_APP`. |
+
+### Batch background capacity
+
+`BATCH_WORKER_MAX_BACKGROUND_TASKS` retains its existing default of `20`, but the limit is process-wide across all
+tenant `BatchJobWorker` instances. It covers long-lived operations dispatched into asyncio tasks, including async
+tool/sub-agent, knowledge-base lifecycle, and artifact-goal work. Provider submitted-job polling is independent and
+unchanged. PostgreSQL claims remain the durable ownership fence; the in-process lease only decides whether local
+execution may start now.
+
+Capacity admission is non-blocking. A job that cannot start remains queued in PostgreSQL and is reconsidered by the
+normal poll loop. Under contention, tenant names receive FIFO turns, so a tenant can start one job before rejoining
+behind other waiting tenants. Rollback requires no data migration: restore the earlier worker image and review the
+setting because that image interprets the same variable as a per-tenant limit.
+
+DogStatsD reports `worker.batch.background.capacity`, `active`, `waiting_tenants`, `deferred`, `admitted`, `wait_ms`,
+`lease_hold_ms`, and `active_by_tenant`. Tenant and operation tags are bounded domain dimensions; job IDs are never
+used as metric tags.
 
 ### Managed tenant database capacity rollout
 
@@ -210,6 +290,9 @@ two reversible steps:
 Saturation is intentionally handled before SQLAlchemy checkout: admission waits only
 `DB_ADMISSION_TIMEOUT_SECONDS`, then the API returns a retryable `503` instead of inheriting the 30-second
 `DB_POOL_TIMEOUT`. Do not set the admission limits above physical pool capacity; doing so reintroduces QueuePool waits.
+This managed-registry rollout is the operational follow-up for concurrent-evaluation
+`QueuePool limit ... connection timed out` failures; it must be enabled in the
+deployment environment because the source default remains disabled for rollback safety.
 Rollback is either `DB_TENANT_REGISTRY_ENABLED=false` plus an ordinary service restart, or an ordinary image rollback.
 Neither path needs a migration. This change does not authorize increasing pool sizes; connection-budget changes remain
 a separate capacity decision.

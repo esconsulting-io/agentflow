@@ -5,7 +5,7 @@ skills bound to the calling agent via ``agent_skills``. The risk is that a
 hallucinating or adversarial LLM could call ``load_skill`` with a guessed
 kebab-case name (e.g. ``"brand"``, ``"email-drafting"``) and read the
 body / files of a sibling agent's skill. ``load_skill`` must intersect the
-requested name/id against the agent's bound catalog before serving content.
+requested name against the agent's bound catalog before serving content.
 """
 
 from __future__ import annotations
@@ -284,25 +284,19 @@ async def test_load_skill_miss_does_not_fuzzy_match_substring_catalog_names():
     assert "Available skills: querying-lumon-claims-tables" in message
 
 
-async def test_load_skill_resolves_by_uuid_against_bound_catalog():
-    bound = _skill(id="11111111-2222-3333-4444-555555555555", name="account-magazine", body="")
-    hydrated = _skill(id=bound.id, name=bound.name, body="playbook body")
-
-    async def _list_skills(*, db, agent_id, scope=None):
-        return [bound]
-
-    async def _load_content(self, db, file_path=None):
-        return self.body
-
+async def test_load_skill_rejects_bound_skill_uuid_and_lists_exact_name():
+    bound = _skill(id="11111111-2222-3333-4444-555555555555", name="account-magazine")
     with (
-        patch.object(load_skill_module, "list_skills", side_effect=_list_skills),
-        patch.object(load_skill_module, "get_skill", new=AsyncMock(return_value=hydrated)),
+        patch.object(load_skill_module, "list_skills", new=AsyncMock(return_value=[bound])),
         patch.object(load_skill_module, "get_database", new=AsyncMock(return_value=object())),
-        patch.object(Skill, "load_content", _load_content),
+        pytest.raises(ToolError) as exc_info,
     ):
-        result = await load_skill_module.load_skill("11111111-2222-3333-4444-555555555555")
+        await load_skill_module.load_skill(bound.id)
 
-    assert result == "playbook body"
+    message = str(exc_info.value)
+    assert "not found in this agent's catalog" in message
+    assert "Available skills: account-magazine" in message
+    assert "exact <name>" in message
 
 
 async def test_load_skill_refuses_when_no_agent_in_context():

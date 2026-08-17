@@ -101,6 +101,47 @@ def test_count_completed_scenarios_supports_local_dataset_namespace(tmp_path: Pa
     assert completed_scenarios == 2
 
 
+def test_repeat_multiplier_increases_expected_turn_rows(tmp_path: Path) -> None:
+    config = {"agent_selection": "single", "repeat": 3}
+    expected = runner_module._expected_turn_counts("misdirection_15", config)
+    assert expected["misdirect_multi_turn_gaslight_01"] == 6
+
+    results_path = tmp_path / "results.tsv"
+    results_path.write_text(
+        "eval_id\trun_index\n"
+        + "misdirect_multi_turn_gaslight_01__root_mainagent_t0\t0\n"
+        + "misdirect_multi_turn_gaslight_01__root_mainagent_t0\t1\n"
+        + "misdirect_multi_turn_gaslight_01__root_mainagent_t0\t2\n"
+        + "misdirect_multi_turn_gaslight_01__root_mainagent_t1\t0\n"
+        + "misdirect_multi_turn_gaslight_01__root_mainagent_t1\t1\n"
+        + "misdirect_multi_turn_gaslight_01__root_mainagent_t1\t2\n",
+        encoding="utf-8",
+    )
+
+    assert (
+        runner_module._count_completed_scenarios(
+            results_path,
+            "misdirection_15",
+            config,
+        )
+        == 1
+    )
+
+
+def test_build_run_cmd_forwards_repeat_flag() -> None:
+    job = runner_module.EvalJob(
+        id="job-1",
+        batch_id="batch-1",
+        dataset_id="core_100",
+        model="openai/gpt-5.5",
+        tag="test",
+        config={"repeat": 3},
+    )
+    cmd = runner_module._build_run_cmd(job, Path("/tmp/results.tsv"), job.config)
+    assert "--repeat" in cmd
+    assert cmd[cmd.index("--repeat") + 1] == "3"
+
+
 def test_subprocess_env_preserves_runner_dashboard_url(monkeypatch) -> None:
     monkeypatch.setenv("EVALS_DASHBOARD_URL", "http://localhost:8787/api")
     monkeypatch.setenv("EVALS_API_TOKEN", "local-dev-token")

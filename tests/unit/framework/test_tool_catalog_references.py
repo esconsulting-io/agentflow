@@ -40,11 +40,6 @@ def test_main_agent_tool_catalog_descriptions_only_reference_available_sibling_t
     import tools.conversations.read_conversation  # noqa: F401
     import tools.conversations.search_current_conversation  # noqa: F401
     import tools.conversations.search_past_conversations  # noqa: F401
-    import tools.emails.emails_tools  # noqa: F401
-    import tools.meetings.meetings_tools  # noqa: F401
-    import tools.research.account_research.account_summary  # noqa: F401
-    import tools.slack.slack_tools  # noqa: F401
-    import tools.users.user_tools  # noqa: F401
 
     # Tool-call guidance uses identifier-style names. Single-word tool names
     # such as ``emails`` also appear as ordinary domain nouns in descriptions,
@@ -52,8 +47,6 @@ def test_main_agent_tool_catalog_descriptions_only_reference_available_sibling_t
     # matching.
     known_tool_names = {tool.name for tool in tool_registry.list_all_tools() if "_" in tool.name}
     catalog = {tool.name: tool for tool in code_tools_for_agent("MainAgent")}
-    assert "meeting_purposes" in catalog
-
     missing_references = []
     for tool in catalog.values():
         for field, text in _tool_reference_text(tool):

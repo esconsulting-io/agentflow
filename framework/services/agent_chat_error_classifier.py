@@ -89,6 +89,8 @@ _PROVIDER_REQUEST_TYPES = {
     "ContextWindowExceededError",
     "provider_rejected_request",
 }
+_PROVIDER_PAYMENT_ERROR_TYPES = {"insufficient_quota", "payment_required"}
+_PROVIDER_PAYMENT_ERROR_CODES = {"credit_balance_exhausted", "insufficient_quota"}
 _PROVIDER_SAFETY_TYPES = {
     "ContentPolicyError",
     "SafetyPolicyError",
@@ -270,6 +272,18 @@ def _category_from_error(
     return _category_from_status(status_code) or "internal_error"
 
 
+def _category_from_provider_failure(exc: BaseException | None) -> str | None:
+    if exc is None:
+        return None
+    provider_error_type = getattr(exc, "provider_error_type", None)
+    provider_error_code = getattr(exc, "provider_error_code", None)
+    if (isinstance(provider_error_type, str) and provider_error_type in _PROVIDER_PAYMENT_ERROR_TYPES) or (
+        isinstance(provider_error_code, str) and provider_error_code in _PROVIDER_PAYMENT_ERROR_CODES
+    ):
+        return "provider_payment_required"
+    return None
+
+
 def classify_agent_chat_error(
     *,
     error_type: str | None = None,
@@ -302,7 +316,7 @@ def classify_agent_chat_error(
     effective_error_message = error_message if error_message is not None else (str(exc) if exc is not None else "")
     effective_status_code = status_code if status_code is not None else getattr(exc, "status_code", None)
     structured_tool_error = isinstance(exc, ToolError)
-    category = _category_from_error(
+    category = _category_from_provider_failure(exc) or _category_from_error(
         effective_error_type,
         effective_error_message,
         effective_status_code,

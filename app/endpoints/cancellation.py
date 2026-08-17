@@ -161,10 +161,9 @@ async def _record_user_cancellation_event(
     try:
         now = utc_now_naive()
         scope_label = _SCOPE_LABELS.get(scope, scope)
-        body = (
-            f"User cancelled the in-flight {scope_label} at {now.isoformat()}. "
-            f"Cancelled call IDs: {', '.join(cancelled_call_ids)}."
-        )
+        body = f"User cancelled the in-flight {scope_label} at {now.isoformat()} UTC."
+        if cancelled_call_ids:
+            body += f" Cancelled call IDs: {', '.join(cancelled_call_ids)}."
         trigger_display = f"User cancelled {scope_label}"
         identity_key = root_call_id or run_id or (cancelled_call_ids[0] if cancelled_call_ids else conversation_id)
         part_id = f"user_cancel_{identity_key}_{int(now.timestamp() * 1000)}"

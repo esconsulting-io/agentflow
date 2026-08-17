@@ -40,7 +40,7 @@ async def test_conversation_trace_joins_usage_snapshot_phases_and_child_parts(mo
                 call_id="phase_1",
                 parent_call_id="call_1",
                 root_call_id="call_1",
-                tool_name="build_model_request",
+                tool_name="open_provider_stream",
                 input_data={"stage": "build"},
                 status="completed",
                 started_at=created_at,
@@ -61,10 +61,10 @@ async def test_conversation_trace_joins_usage_snapshot_phases_and_child_parts(mo
             ),
         ]
 
-    async def _snapshots(call_ids):
-        assert set(call_ids) == {"call_1"}
+    async def _snapshots(usage_event_keys):
+        assert set(usage_event_keys) == {"usage_1"}
         return {
-            "call_1": RequestSnapshot(
+            "usage_1": RequestSnapshot(
                 usage_event_key="usage_1",
                 call_id="call_1",
                 conversation_id="conv_1",
@@ -77,13 +77,14 @@ async def test_conversation_trace_joins_usage_snapshot_phases_and_child_parts(mo
                 messages_hash="123",
                 reconstructed_messages=[{"role": "system", "content": "Be useful"}],
                 reconstructed_messages_hash="123",
-                messages_hash_matches=True,
+                rebuild_hash_matched_at_capture=True,
+                fidelity="verified_at_capture",
             )
         }
 
     monkeypatch.setattr(conversation_trace_service, "_load_usage_events", _usage_events)
     monkeypatch.setattr(conversation_trace_service.ConversationService, "get_conversation_parts", _parts)
-    monkeypatch.setattr(conversation_trace_service, "get_request_snapshots", _snapshots)
+    monkeypatch.setattr(conversation_trace_service, "get_request_snapshots_by_usage_event_keys", _snapshots)
 
     trace = await conversation_trace_service.get_conversation_trace("conv_1")
 
@@ -93,7 +94,7 @@ async def test_conversation_trace_joins_usage_snapshot_phases_and_child_parts(mo
     assert call["request_snapshot"]["system"] == [{"role": "system", "content": "Be useful"}]
     assert call["request_snapshot"]["tools"][0]["function"]["name"] == "search"
     assert call["usage"]["usage_event_key"] == "usage_1"
-    assert call["phase_timings"][0]["tool_name"] == "build_model_request"
+    assert call["phase_timings"][0]["tool_name"] == "open_provider_stream"
     assert call["child_parts"][0]["id"] == "tool_1"
 
 
@@ -104,13 +105,210 @@ async def test_conversation_trace_omits_snapshot_from_other_conversation(monkeyp
     async def _parts(_conversation_id, part_types=None):
         return []
 
-    async def _snapshots(_call_ids):
-        return {"call_1": SimpleNamespace(conversation_id="conv_2")}
+    async def _snapshots(_usage_event_keys):
+        return {"usage_1": SimpleNamespace(conversation_id="conv_2")}
 
     monkeypatch.setattr(conversation_trace_service, "_load_usage_events", _usage_events)
     monkeypatch.setattr(conversation_trace_service.ConversationService, "get_conversation_parts", _parts)
-    monkeypatch.setattr(conversation_trace_service, "get_request_snapshots", _snapshots)
+    monkeypatch.setattr(conversation_trace_service, "get_request_snapshots_by_usage_event_keys", _snapshots)
 
     trace = await conversation_trace_service.get_conversation_trace("conv_1")
 
     assert trace["calls"][0]["request_snapshot"] is None
+
+
+async def test_conversation_trace_joins_each_snapshot_by_usage_event_key(monkeypatch):
+    created_at = datetime(2026, 7, 6, 12, 0, tzinfo=timezone.utc)
+
+    async def _usage_events(_conversation_id):
+        return [
+            {
+                "id": 1,
+                "created_at": created_at.isoformat(),
+                "usage_event_key": "usage_1",
+                "conversation_id": "conv_1",
+                "call_id": "call_1",
+            },
+            {
+                "id": 2,
+                "created_at": created_at.isoformat(),
+                "usage_event_key": "usage_2",
+                "conversation_id": "conv_1",
+                "call_id": "call_1",
+            },
+        ]
+
+    async def _parts(_conversation_id, part_types=None):
+        return []
+
+    def _snapshot(usage_event_key: str, provider_input: str) -> RequestSnapshot:
+        return RequestSnapshot(
+            usage_event_key=usage_event_key,
+            call_id="call_1",
+            conversation_id="conv_1",
+            created_at=created_at,
+            params={"provider_request": {"input": provider_input}},
+            system_hash="abc",
+            tools_hash=None,
+            system=[],
+            tools=None,
+            messages_hash="123",
+            reconstructed_messages=[],
+            reconstructed_messages_hash="123",
+            rebuild_hash_matched_at_capture=None,
+            fidelity="unknown",
+            provider_request={"input": provider_input},
+        )
+
+    async def _snapshots(usage_event_keys):
+        assert set(usage_event_keys) == {"usage_1", "usage_2"}
+        return {
+            "usage_1": _snapshot("usage_1", "first delta"),
+            "usage_2": _snapshot("usage_2", "second delta"),
+        }
+
+    monkeypatch.setattr(conversation_trace_service, "_load_usage_events", _usage_events)
+    monkeypatch.setattr(conversation_trace_service.ConversationService, "get_conversation_parts", _parts)
+    monkeypatch.setattr(conversation_trace_service, "get_request_snapshots_by_usage_event_keys", _snapshots)
+
+    trace = await conversation_trace_service.get_conversation_trace("conv_1")
+
+    assert [call["usage_event_key"] for call in trace["calls"]] == ["usage_1", "usage_2"]
+    assert [call["request_snapshot"]["usage_event_key"] for call in trace["calls"]] == ["usage_1", "usage_2"]
+    assert [call["request_snapshot"]["provider_request"]["input"] for call in trace["calls"]] == [
+        "first delta",
+        "second delta",
+    ]
+
+
+async def test_conversation_trace_uses_call_id_for_legacy_usage_event(monkeypatch):
+    created_at = datetime(2026, 7, 6, 12, 0, tzinfo=timezone.utc)
+
+    async def _usage_events(_conversation_id):
+        return [{"id": 1, "usage_event_key": None, "conversation_id": "conv_1", "call_id": "call_legacy"}]
+
+    async def _parts(_conversation_id, part_types=None):
+        return []
+
+    async def _snapshots(_usage_event_keys):
+        assert set(_usage_event_keys) == set()
+        return {}
+
+    async def _legacy_snapshots(call_ids):
+        assert set(call_ids) == {"call_legacy"}
+        return {
+            "call_legacy": RequestSnapshot(
+                usage_event_key="snapshot_legacy",
+                call_id="call_legacy",
+                conversation_id="conv_1",
+                created_at=created_at,
+                params={},
+                system_hash="abc",
+                tools_hash=None,
+                system=[],
+                tools=None,
+                messages_hash="123",
+                reconstructed_messages=[],
+                reconstructed_messages_hash="123",
+                rebuild_hash_matched_at_capture=None,
+                fidelity="unknown",
+            )
+        }
+
+    monkeypatch.setattr(conversation_trace_service, "_load_usage_events", _usage_events)
+    monkeypatch.setattr(conversation_trace_service.ConversationService, "get_conversation_parts", _parts)
+    monkeypatch.setattr(conversation_trace_service, "get_request_snapshots_by_usage_event_keys", _snapshots)
+    monkeypatch.setattr(conversation_trace_service, "get_request_snapshots", _legacy_snapshots)
+
+    trace = await conversation_trace_service.get_conversation_trace("conv_1")
+
+    assert trace["calls"][0]["request_snapshot"]["usage_event_key"] == "snapshot_legacy"
+
+
+async def test_conversation_trace_keeps_nested_phases_attached_to_their_call(monkeypatch):
+    """A phase nested inside another phase still reports under its LLM call.
+
+    Phases nest, so an inner phase's ``parent_call_id`` is the enclosing phase
+    rather than the call. Bucketing on ``parent_call_id`` alone drops every
+    nested phase from the trace — the rows are written but never rendered.
+    ``root_call_id`` here is the root agent execution, which issued no LLM call
+    of its own, so it cannot stand in as the owner.
+    """
+    created_at = datetime(2026, 7, 6, 12, 0, tzinfo=timezone.utc)
+
+    async def _usage_events(_conversation_id):
+        return [
+            {
+                "id": 1,
+                "usage_event_key": "usage_1",
+                "conversation_id": "conv_1",
+                "call_id": "call_1",
+            }
+        ]
+
+    def _phase_part(part_id: str, call_id: str, parent_call_id: str, name: str) -> ConversationPartData:
+        return ConversationPartData(
+            id=part_id,
+            conversation_id="conv_1",
+            part_type="phase_request",
+            seq=1,
+            call_id=call_id,
+            parent_call_id=parent_call_id,
+            root_call_id="root_call",
+            tool_name=name,
+            status="completed",
+            started_at=created_at,
+            completed_at=created_at,
+        )
+
+    async def _parts(_conversation_id, part_types=None):
+        return [
+            _phase_part("p1", "call_1:phase:1", "call_1", "build_prompt_and_tools"),
+            _phase_part("p2", "call_1:phase:2", "call_1:phase:1", "build_system_messages"),
+            _phase_part("p3", "call_1:phase:3", "call_1:phase:2", "resolve_allowed_artifact_types"),
+        ]
+
+    async def _snapshots(_usage_event_keys):
+        return {}
+
+    monkeypatch.setattr(conversation_trace_service, "_load_usage_events", _usage_events)
+    monkeypatch.setattr(conversation_trace_service.ConversationService, "get_conversation_parts", _parts)
+    monkeypatch.setattr(conversation_trace_service, "get_request_snapshots_by_usage_event_keys", _snapshots)
+
+    trace = await conversation_trace_service.get_conversation_trace("conv_1")
+
+    phase_names = [phase["tool_name"] for phase in trace["calls"][0]["phase_timings"]]
+    assert phase_names == ["build_prompt_and_tools", "build_system_messages", "resolve_allowed_artifact_types"]
+
+
+async def test_conversation_trace_drops_phases_from_an_unrelated_call(monkeypatch):
+    """The parent walk must not adopt phases belonging to a call we are not rendering."""
+
+    async def _usage_events(_conversation_id):
+        return [{"id": 1, "usage_event_key": "usage_1", "conversation_id": "conv_1", "call_id": "call_1"}]
+
+    async def _parts(_conversation_id, part_types=None):
+        return [
+            ConversationPartData(
+                id="p1",
+                conversation_id="conv_1",
+                part_type="phase_request",
+                seq=1,
+                call_id="other_call:phase:1",
+                parent_call_id="other_call",
+                root_call_id="other_call",
+                tool_name="build_prompt_and_tools",
+                status="completed",
+            )
+        ]
+
+    async def _snapshots(_usage_event_keys):
+        return {}
+
+    monkeypatch.setattr(conversation_trace_service, "_load_usage_events", _usage_events)
+    monkeypatch.setattr(conversation_trace_service.ConversationService, "get_conversation_parts", _parts)
+    monkeypatch.setattr(conversation_trace_service, "get_request_snapshots_by_usage_event_keys", _snapshots)
+
+    trace = await conversation_trace_service.get_conversation_trace("conv_1")
+
+    assert trace["calls"][0]["phase_timings"] == []

@@ -15,12 +15,15 @@ import sqlalchemy as sa
 
 from framework.batch import job_store
 from framework.batch.job_store import (
+    FAIL_ON_STALE_RECOVERY_POLICY,
     SELF_MANAGED_JOB_MARKER,
     BatchJobAlreadyExists,
     BatchJobClaimLost,
     BatchJobOwnership,
     JobMetadata,
     RetryProcessingOutcome,
+    claim_submitted_provider_jobs,
+    complete_provider_batch_poll,
     create_claimed_job,
     create_job,
     mark_cancelled,
@@ -34,7 +37,6 @@ from framework.batch.job_store import (
     reset_failed_job_to_queued,
     retry_processing_job,
     save_results,
-    save_submitted_results,
 )
 from framework.database.connection import get_database
 from tests.utils.real_data_factory import RealTestDataFactory
@@ -498,20 +500,54 @@ async def test_expired_self_managed_job_is_failed_not_replayed(batch_job_id: str
 
 
 @pytest.mark.asyncio
+async def test_expired_fail_policy_job_is_failed_not_replayed(batch_job_id: str) -> None:
+    await create_job(
+        batch_job_id,
+        None,
+        [{"force_rebuild": False}],
+        JobMetadata(
+            operation="system_kb_reindex",
+            tenant_id=os.environ["TENANT"],
+            config={"stale_recovery_policy": FAIL_ON_STALE_RECOVERY_POLICY},
+        ),
+    )
+    claim = await mark_processing(batch_job_id)
+    assert claim is not None
+    await _expire(batch_job_id)
+
+    assert await recover_stale_batch_jobs(tenant_id=os.environ["TENANT"]) == 1
+    row = await _job_row(batch_job_id)
+    assert row["status"] == "failed"
+    assert row["processed_items"] == 1
+    assert row["abandonment_reason"] == "lease_expired"
+    assert await mark_processing(batch_job_id) is None
+
+
+@pytest.mark.asyncio
 async def test_provider_results_require_submitted_authority(batch_job_id: str) -> None:
     await _create_job(batch_job_id, execution_mode="provider_batch")
     claim = await mark_processing(batch_job_id)
     assert claim is not None
-    assert await mark_provider_batch_submitted(claim, {"provider_batch_id": "external-1"})
-    await save_submitted_results(
-        batch_job_id,
+    assert await mark_provider_batch_submitted(
+        claim,
+        {"provider": "openai", "provider_batch_id": "external-1"},
+    )
+    provider_claims = await claim_submitted_provider_jobs(tenant_id=os.environ["TENANT"])
+    provider_ownership = next(
+        provider_claim.ownership
+        for provider_claim in provider_claims
+        if provider_claim.ownership.job_id == batch_job_id
+    )
+    assert await complete_provider_batch_poll(
+        provider_ownership,
+        {"provider_status": "completed"},
         [{"index": 0, "success": True, "result": {"score": 0.8}, "error": None}],
     )
     assert (await _job_row(batch_job_id))["processed_items"] == 1
-    assert await mark_cancelled(batch_job_id, "cancel after provider result")
 
     with pytest.raises(BatchJobClaimLost):
-        await save_submitted_results(
-            batch_job_id,
+        await complete_provider_batch_poll(
+            provider_ownership,
+            {"provider_status": "completed"},
             [{"index": 0, "success": True, "result": {"late": True}, "error": None}],
         )

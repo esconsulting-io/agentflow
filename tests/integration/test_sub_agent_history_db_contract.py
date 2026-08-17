@@ -5,7 +5,6 @@ These tests exercise PostgreSQL-backed query behavior without mocks.
 """
 
 from datetime import timedelta
-import os
 
 import pytest
 
@@ -16,13 +15,12 @@ from framework.utils.datetime_utils import utc_now_naive
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.slow,
     pytest.mark.sub_agents,
 ]
 
 
 @pytest.fixture(autouse=True)
-async def _fresh_db_instance():
+async def _fresh_db_instance(requires_database):
     # Integration tests run with function-scoped event loops. Ensure cached
     # tenant DB instances are not reused across loops.
     await close_database()
@@ -57,10 +55,6 @@ def _make_part(
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(
-    not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-    reason="DATABASE_URL or TENANT not set",
-)
 async def test_get_sub_agent_history_parts_filters_by_agent_and_before_seq():
     db = await get_database()
     base_ts = utc_now_naive()

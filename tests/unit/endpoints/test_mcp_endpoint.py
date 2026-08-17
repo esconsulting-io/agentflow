@@ -115,6 +115,32 @@ def _discovery() -> McpDiscoveryResult:
     )
 
 
+def _imported_tool_configuration(
+    server_id: str,
+    *,
+    remote_tool_name: str = "return_policy",
+    catalog_status: str = "active",
+) -> dict[str, Any]:
+    return {
+        "display_name": "Return Policy",
+        "execution_timeout": 15.0,
+        "require_approval": False,
+        "mcp": {
+            "server_id": server_id,
+            "remote_tool_name": remote_tool_name,
+            "input_schema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+            "output_schema": None,
+            "tool_digest": "a" * 64,
+            "credential_scope_policy": "tenant_required",
+            "catalog_status": catalog_status,
+        },
+    }
+
+
 async def test_create_mcp_server_succeeds_without_leaking_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _create_server(**kwargs: Any) -> McpServerRecord:
         return _server(
@@ -586,7 +612,7 @@ async def test_discover_and_test_provision_missing_tools_to_main_agent(
                 id="tool-retail-return-policy",
                 name="mcp_retail_demo_return_policy",
                 is_active=True,
-                configuration={"mcp": {"remote_tool_name": "return_policy", "catalog_status": "active"}},
+                configuration=_imported_tool_configuration(server.id),
             )
         ]
 
@@ -614,7 +640,11 @@ async def test_discover_and_test_provision_missing_tools_to_main_agent(
     assert provision_calls[0]["created_by_user_id"] == canonical_test_user_id("svc|admin", kind="service")
     assert invalidated == ["x"]
     assert agent_cache_invalidated == ["x"]
-    assert response.json()["tools"][0]["imported_enabled"] is True
+    projected_tool = response.json()["tools"][0]
+    assert projected_tool["imported_tool_id"] == "tool-retail-return-policy"
+    assert projected_tool["imported_tool_name"] == "mcp_retail_demo_return_policy"
+    assert projected_tool["imported_enabled"] is True
+    assert projected_tool["catalog_status"] == "active"
 
 
 async def test_import_mcp_tool_invalidates_registry_before_response(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -983,7 +1013,7 @@ async def test_patch_mcp_server_with_stored_catalog_provisions_active_default_cr
                 id="tool-retail-return-policy",
                 name="mcp_retail_demo_return_policy",
                 is_active=True,
-                configuration={"mcp": {"remote_tool_name": "return_policy", "catalog_status": "active"}},
+                configuration=_imported_tool_configuration(server.id),
             )
         ]
 
@@ -1086,8 +1116,7 @@ ALLOWED_ORIGINS = "https://app.example.com"
 def _user_principal(
     *, user_id: str = canonical_test_user_id("auth0|user"), admin: bool = False
 ) -> AuthenticatedPrincipal:
-    """A user-token principal. ``admin=True`` uses the AgentFlow user-exchange
-    path so the tenant-admin gate passes without a Core API lookup."""
+    """A user-token principal with an optional signed tenant-admin permission."""
     return authenticated_principal_fixture(
         user_id=user_id,
         email="user@example.com",
@@ -1869,7 +1898,12 @@ async def test_provision_catalog_tools_skips_already_imported(monkeypatch: pytes
         return _FakeAgentCatalogDb("agent-main", assigned)
 
     async def _list_imported_tools(_server_id: str, **_kwargs: Any) -> list[Any]:
-        return [SimpleNamespace(configuration={"mcp": {"remote_tool_name": "return_policy", "server_id": server.id}})]
+        return [
+            SimpleNamespace(
+                id="tool-return-policy",
+                configuration=_imported_tool_configuration(server.id),
+            )
+        ]
 
     async def _import_tool(**_kwargs: Any) -> Any:  # pragma: no cover - must not run
         raise AssertionError("an already-imported tool must not be re-imported")
@@ -1893,6 +1927,39 @@ async def test_provision_catalog_tools_skips_already_imported(monkeypatch: pytes
     # Already-imported tools are left untouched so admin enable/assign overrides survive reconnect.
     assert provisioned == []
     assert assigned == []
+
+
+async def test_provision_catalog_tools_rejects_malformed_imported_configuration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = _oauth_server()
+
+    async def _get_database() -> _FakeAgentCatalogDb:
+        return _FakeAgentCatalogDb("agent-main", [])
+
+    async def _list_imported_tools(_server_id: str, **_kwargs: Any) -> list[Any]:
+        return [
+            SimpleNamespace(
+                id="malformed-tool",
+                configuration={"mcp": {"remote_tool_name": "return_policy"}},
+            )
+        ]
+
+    async def _import_tool(**_kwargs: Any) -> Any:  # pragma: no cover - must not run
+        raise AssertionError("malformed stored rows must fail before provisioning")
+
+    monkeypatch.setattr("framework.mcp.service.get_database", _get_database)
+    monkeypatch.setattr(McpService, "list_imported_tools", staticmethod(_list_imported_tools))
+    monkeypatch.setattr(McpService, "import_tool", staticmethod(_import_tool))
+
+    with pytest.raises(McpServiceError, match="malformed-tool.*Missing configuration.mcp keys"):
+        await McpService.provision_catalog_tools_to_agent(
+            server=server,
+            discovery=_discovery(),
+            created_by_user_id=canonical_test_user_id("auth0|admin"),
+            credential_scope_policy="tenant_required",
+            agent_name="MainAgent",
+        )
 
 
 async def test_provision_catalog_tools_returns_empty_when_agent_missing(monkeypatch: pytest.MonkeyPatch) -> None:

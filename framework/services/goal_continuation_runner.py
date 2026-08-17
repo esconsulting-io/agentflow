@@ -338,8 +338,6 @@ def _event_label(source: str, event_type: str) -> str:
     event_words = _humanize_identifier(event_type)
     if source == "mail" or "email" in event_words.lower():
         return event_words
-    if source == "syncly":
-        return event_words
     source_words = _humanize_identifier(source)
     event_words = event_words[:1].lower() + event_words[1:] if event_words else event_words
     return f"{source_words} {event_words}".strip()

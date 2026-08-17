@@ -281,6 +281,10 @@ def test_goal_mode_prompt_contains_stable_goal_instructions() -> None:
 
     assert prompt.startswith(f"<{GOAL_MODE_PROMPT_BLOCK_NAME}>")
     assert "This conversation has an active user goal." in prompt
+    assert (
+        "The goal journal and criteria are your plan. Do not create separate plan artifacts for goal work; "
+        "revise the journal (`update_goal_journal`) and criteria instead."
+    ) in prompt
     assert prompt.index("create_artifact_for_review") < prompt.index("If attention is present")
     assert "Load the goal-management skill" in prompt
     assert "checkpoint_goal for progress/evidence/user-attention/block/cancel states" in prompt
@@ -321,7 +325,7 @@ def test_goal_action_instruction_lines_include_durable_wait_contract() -> None:
     lines = goal_action_instruction_lines()
     prompt = "\n".join(lines)
 
-    assert len(lines) <= 18
+    assert len(lines) <= 19
     for required_term in (
         "goal-management",
         "update_goal",

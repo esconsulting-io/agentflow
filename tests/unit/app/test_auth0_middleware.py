@@ -40,6 +40,29 @@ def _principal(
     )
 
 
+def test_extract_token_scopes_combines_standard_and_namespaced_permissions():
+    claims = {
+        "scope": "agentflow:chat shared",
+        "permissions": ["agentflow:conversations", "shared"],
+        "https://useagentflow.co/permissions": ["agentflow:admin"],
+        "https://syncly.us/permissions": ["agentflow:branding:write"],
+    }
+
+    assert auth0_middleware._extract_token_scopes(claims) == [
+        "agentflow:chat",
+        "shared",
+        "agentflow:conversations",
+        "agentflow:admin",
+        "agentflow:branding:write",
+    ]
+
+
+def test_extract_token_scopes_accepts_nested_agentflow_permissions():
+    assert auth0_middleware._extract_token_scopes(
+        {"agentflow": {"permissions": ["agentflow:agent-identity:write"]}}
+    ) == ["agentflow:agent-identity:write"]
+
+
 def test_authenticated_principal_requires_provider_neutral_user_id():
     principal = _principal(user_id="oidc|user-1")
 
@@ -537,13 +560,14 @@ async def test_get_current_user_fails_closed_when_tenant_context_set_fails(monke
 
 
 @pytest.mark.asyncio
-async def test_get_current_user_sets_tenant_context_from_verified_jwt_claims(monkeypatch):
+async def test_get_current_user_sets_tenant_context_and_permissions_from_verified_jwt_claims(monkeypatch):
     async def fake_verify_user_token(_token: str) -> dict:
         return {
             "sub": canonical_test_user_id("auth0|user-1"),
             "email": "user@example.com",
             "name": "User Name",
             f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+            f"{auth0_middleware.AUTH0_KEY_PREFIX}permissions": ["agentflow:admin"],
         }
 
     seen: list[str | None] = []
@@ -559,6 +583,7 @@ async def test_get_current_user_sets_tenant_context_from_verified_jwt_claims(mon
     assert user.identity.subject == canonical_test_user_id("auth0|user-1")
     assert user.email == "user@example.com"
     assert user.tenant_name == "tenant-good"
+    assert user.token_scopes == ("agentflow:admin",)
     assert seen == ["tenant-good"]
 
 
@@ -881,6 +906,85 @@ async def test_get_current_principal_requires_machine_token_tenant_claim(monkeyp
 
     assert exc_info.value.status_code == 403
     assert exc_info.value.detail == "Machine token is missing required tenant claim."
+
+
+@pytest.mark.asyncio
+async def test_auth0_machine_token_accepts_signed_delegated_actor(monkeypatch, _reset_usage_context):
+    async def fake_verify_user_token(_token: str) -> dict:
+        raise HTTPException(status_code=401, detail="Invalid user token")
+
+    async def fake_verify_machine_token(_token: str) -> dict:
+        return {
+            "sub": "trusted-control-plane@clients",
+            "gty": "client-credentials",
+            "scope": "agentflow:delegate agentflow:conversations",
+            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+            f"{auth0_middleware.AUTH0_KEY_PREFIX}actor_user_id": "auth0|user-1",
+            f"{auth0_middleware.AUTH0_KEY_PREFIX}actor_issuer": "https://users.example.com/",
+            f"{auth0_middleware.AUTH0_KEY_PREFIX}actor_provider": "auth0",
+        }
+
+    monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
+    monkeypatch.setattr(auth0_middleware, "_verify_machine_token", fake_verify_machine_token)
+    monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
+
+    principal = await auth0_middleware.get_current_principal(
+        _request({"snc-tenant": "tenant-good"}),
+        _credentials(),
+        SecurityScopes(scopes=["agentflow:conversations"]),
+    )
+
+    assert principal.identity == PrincipalRef(
+        provider="auth0",
+        issuer="https://users.example.com",
+        subject="auth0|user-1",
+        kind="human",
+    )
+    assert principal.credential_identity == PrincipalRef(
+        provider="auth0",
+        issuer="https://tenant.auth0.test",
+        subject="trusted-control-plane@clients",
+        kind="service",
+    )
+    assert principal.delegated_actor is not None
+    assert principal.principal_type == "user"
+    assert principal.token_subject == "trusted-control-plane@clients"
+
+
+@pytest.mark.asyncio
+async def test_auth0_machine_delegation_requires_dedicated_scope(monkeypatch):
+    claims = {
+        "sub": "trusted-control-plane@clients",
+        "gty": "client-credentials",
+        "scope": "agentflow:conversations",
+        f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+        f"{auth0_middleware.AUTH0_KEY_PREFIX}actor_user_id": "auth0|user-1",
+        f"{auth0_middleware.AUTH0_KEY_PREFIX}actor_issuer": "https://users.example.com/",
+        f"{auth0_middleware.AUTH0_KEY_PREFIX}actor_provider": "auth0",
+    }
+
+    with pytest.raises(HTTPException) as exc_info:
+        await auth0_middleware._get_machine_principal(_request(), "token", claims=claims)
+
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.detail == "Machine token is missing required delegation scope: agentflow:delegate"
+
+
+@pytest.mark.asyncio
+async def test_auth0_machine_delegation_rejects_partial_actor_claims(monkeypatch):
+    claims = {
+        "sub": "trusted-control-plane@clients",
+        "gty": "client-credentials",
+        "scope": "agentflow:delegate agentflow:conversations",
+        f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+        f"{auth0_middleware.AUTH0_KEY_PREFIX}actor_user_id": "auth0|user-1",
+    }
+
+    with pytest.raises(HTTPException) as exc_info:
+        await auth0_middleware._get_machine_principal(_request(), "token", claims=claims)
+
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.detail == "Machine token includes incomplete delegated actor claims."
 
 
 @pytest.mark.asyncio

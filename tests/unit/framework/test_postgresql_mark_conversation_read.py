@@ -113,25 +113,32 @@ async def test_mark_conversation_read_sql_scopes_to_viewer_grants():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("user_id", "required_access_level", "expects_grants"),
-    [
-        ("auth0|owner", "owner", True),
-        (None, "viewer", False),
-    ],
-)
-async def test_verify_conversation_access_ignores_soft_delete_filter(user_id, required_access_level, expects_grants):
+async def test_verify_conversation_access_ignores_soft_delete_filter():
     captured: dict[str, object] = {}
     db = make_postgresql_db()
     db._async_session_factory = _FakeSessionFactory(captured, access_conversation_id="conv_exists")
 
     result = await db.verify_conversation_access(
         "conv_exists",
-        user_id,
-        required_access_level=required_access_level,
+        "auth0|owner",
+        required_access_level="owner",
     )
 
     assert result is True
     sql = str(captured["access_stmt"])
-    assert ("conversation_grants" in sql) is expects_grants
+    assert "conversation_grants" in sql
+    assert "conversations.is_active" not in sql
+
+
+@pytest.mark.asyncio
+async def test_conversation_exists_ignores_soft_delete_filter():
+    captured: dict[str, object] = {}
+    db = make_postgresql_db()
+    db._async_session_factory = _FakeSessionFactory(captured, access_conversation_id="conv_exists")
+
+    result = await db.conversation_exists("conv_exists")
+
+    assert result is True
+    sql = str(captured["access_stmt"])
+    assert "conversation_grants" not in sql
     assert "conversations.is_active" not in sql

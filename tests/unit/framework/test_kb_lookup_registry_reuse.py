@@ -215,13 +215,13 @@ async def test_two_retrievals_reuse_cached_kb_and_embedder(monkeypatch, _mock_em
     monkeypatch.setattr(KnowledgeBase, "load_from_database", staticmethod(_load_once))
 
     # Turn 1
-    kbs_turn1 = await retrieval_module._get_available_kbs()
+    kbs_turn1 = await retrieval_module._get_available_kbs(["kb-1"])
     assert [kb.id for kb in kbs_turn1] == ["kb-1"]
     assert kbs_turn1[0].updated_at is not None
     await kbs_turn1[0].embedder.embed_query("what is the policy?")
 
     # Turn 2 — same conversation, same query
-    kbs_turn2 = await retrieval_module._get_available_kbs()
+    kbs_turn2 = await retrieval_module._get_available_kbs(["kb-1"])
     assert [kb.id for kb in kbs_turn2] == ["kb-1"]
     await kbs_turn2[0].embedder.embed_query("what is the policy?")
 
@@ -257,10 +257,7 @@ async def test_load_from_database_hydrates_updated_at(monkeypatch):
         enrichment_completed_at=None,
         available=True,
     )
-    monkeypatch.setattr(
-        "framework.database.connection.get_database",
-        AsyncMock(return_value=_Db([record])),
-    )
+    monkeypatch.setattr("framework.knowledge.knowledge_base.get_database", AsyncMock(return_value=_Db([record])))
 
     kb = await KnowledgeBase.load_from_database(str(record.id))
 
@@ -296,18 +293,18 @@ async def test_kb_config_change_invalidates_cached_instance(monkeypatch, _mock_e
 
     monkeypatch.setattr(KnowledgeBase, "load_from_database", staticmethod(_load))
 
-    first = (await retrieval_module._get_available_kbs())[0]
+    first = (await retrieval_module._get_available_kbs(["kb-1"]))[0]
     first._vector_db = SimpleNamespace(close=AsyncMock())  # type: ignore[attr-defined]
 
     # No config change → cache hit, same instance, no extra load.
-    again = (await retrieval_module._get_available_kbs())[0]
+    again = (await retrieval_module._get_available_kbs(["kb-1"]))[0]
     assert again is first
     assert len(instances) == 1
 
     # Simulate a KB config update bumping the DB-managed updated_at.
     rows[0].updated_at = t0 + timedelta(minutes=5)
 
-    refreshed = (await retrieval_module._get_available_kbs())[0]
+    refreshed = (await retrieval_module._get_available_kbs(["kb-1"]))[0]
     assert refreshed is not first
     assert len(instances) == 2
     # The stale instance was evicted from the registry in favor of the fresh one.
@@ -380,7 +377,6 @@ async def test_concurrent_stale_runtime_loads_single_flight(monkeypatch):
         return fresh
 
     monkeypatch.setattr(KnowledgeBase, "load_from_database", staticmethod(_load))
-    monkeypatch.setattr(kb_lookup, "_is_currently_available", AsyncMock(return_value=True))
 
     tasks = [asyncio.create_task(kb_lookup._resolve_record(record, load_source=False)) for _ in range(8)]
     await load_started.wait()
@@ -405,7 +401,6 @@ async def test_source_loading_path_promotes_cached_runtime_instance(monkeypatch)
     built = _real_kb("kb-1", "KB One", updated_at, source_paths=["https://example.com/docs"])
     load = AsyncMock(return_value=built)
     monkeypatch.setattr(KnowledgeBase, "load_from_database", load)
-    monkeypatch.setattr(kb_lookup, "_is_currently_available", AsyncMock(return_value=True))
 
     runtime_kb = await kb_lookup._resolve_record(record, load_source=False)
     source_loaded_kb = await kb_lookup._resolve_record(record, load_source=True)
@@ -478,11 +473,11 @@ async def test_stale_refresh_failure_keeps_cached_kb_registered(monkeypatch, _mo
 
     monkeypatch.setattr(KnowledgeBase, "load_from_database", staticmethod(_load))
 
-    cached = (await retrieval_module._get_available_kbs())[0]
+    cached = (await retrieval_module._get_available_kbs(["kb-1"]))[0]
     assert cached is first
 
     rows[0].updated_at = t0 + timedelta(minutes=5)
-    after_failed_refresh = (await retrieval_module._get_available_kbs())[0]
+    after_failed_refresh = (await retrieval_module._get_available_kbs(["kb-1"]))[0]
 
     assert after_failed_refresh is first
     assert kb_registry.get_by_id("kb-1") is first
@@ -503,8 +498,6 @@ async def test_source_loading_promotion_failure_does_not_serve_runtime_only_cach
     cached._initialized = True
     cached.initialize = AsyncMock(side_effect=TimeoutError("source promotion failed"))  # type: ignore[method-assign]
     await kb_registry.register(cached, auto_initialize=False)
-
-    monkeypatch.setattr(kb_lookup, "_is_currently_available", AsyncMock(return_value=True))
 
     with pytest.raises(TimeoutError, match="source promotion failed"):
         await kb_lookup._resolve_record(_record("kb-1", "KB One", t0), load_source=True)
@@ -537,23 +530,6 @@ async def test_source_loading_failure_does_not_serve_runtime_only_cached_kb(monk
 
 
 @pytest.mark.asyncio
-async def test_unavailable_cached_kb_is_evicted_before_return(monkeypatch):
-    """A disabled KB must not survive a fresh availability re-check in cache."""
-    t0 = datetime(2026, 5, 16, 12, 0, 0, tzinfo=timezone.utc)
-    cached = _real_kb("kb-1", "KB One", t0)
-    cached.close = AsyncMock()  # type: ignore[method-assign]
-    await kb_registry.register(cached, auto_initialize=False)
-
-    monkeypatch.setattr(kb_lookup, "_is_currently_available", AsyncMock(return_value=False))
-
-    result = await kb_lookup._resolve_record(_record("kb-1", "KB One", t0), load_source=False)
-
-    assert result is None
-    assert kb_registry.get_by_id("kb-1") is None
-    cached.close.assert_awaited_once()  # type: ignore[attr-defined]
-
-
-@pytest.mark.asyncio
 async def test_cached_kb_with_naive_timestamp_can_still_be_reused(monkeypatch, _mock_embedding_io):
     """Write endpoints may leave cached timestamps naive; stale checks normalize to UTC."""
     set_full_context_fixture(
@@ -578,8 +554,8 @@ async def test_cached_kb_with_naive_timestamp_can_still_be_reused(monkeypatch, _
 
     monkeypatch.setattr(KnowledgeBase, "load_from_database", staticmethod(_load))
 
-    first = (await retrieval_module._get_available_kbs())[0]
-    second = (await retrieval_module._get_available_kbs())[0]
+    first = (await retrieval_module._get_available_kbs(["kb-1"]))[0]
+    second = (await retrieval_module._get_available_kbs(["kb-1"]))[0]
 
     assert first is second
     assert load_calls == 1

@@ -15,6 +15,7 @@ from app.endpoints.shared import BaseAgentRequest
 from framework.agent_request_options import AGENT_REQUEST_REASONING_EFFORT_VALUES
 from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
+from framework.agents.sub_agent import SubAgent
 from framework.execution.runtime_context import RuntimeContext
 from framework.llm import litellm_service
 from framework.llm.model_registry import get_model_spec, get_supported_model_ids
@@ -280,6 +281,31 @@ class TestAgentSelectedToolResolution:
         )
 
         assert "wait_until" in self.agent._tool_names_from_definitions(tools)
+
+    def test_fixture_mode_hides_tools_without_fixture_or_live_execution(self):
+        self._register_tool("unavailable_tool", "unavailable-tool-id")
+
+        tools = self.agent._resolve_selected_tool_definitions(
+            None,
+            request_context=RuntimeContext(eval_fixture_set="core"),
+        )
+
+        assert self.agent._tool_names_from_definitions(tools) == {
+            "search_web",
+            "send_slack_message",
+            "list_tasks",
+        }
+
+    def test_fixture_mode_keeps_delegated_agents_in_the_catalog(self):
+        child = SubAgent(name="RecordsAgent", description="Records")
+        self.agent.tool_manager.register_tool(child)
+
+        tools = self.agent._resolve_selected_tool_definitions(
+            None,
+            request_context=RuntimeContext(eval_fixture_set="core"),
+        )
+
+        assert "RecordsAgent" in self.agent._tool_names_from_definitions(tools)
 
     def test_selected_goal_mode_tool_still_obeys_runtime_visibility(self):
         self._register_goal_mode_tool()

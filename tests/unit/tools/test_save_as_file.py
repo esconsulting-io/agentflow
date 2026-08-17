@@ -901,13 +901,16 @@ async def test_infer_default_format(artifact_type: str, expected: str | None) ->
 
 async def test_infer_default_format_agrees_with_artifact_formats() -> None:
     """Every default format must be a legal pair for save_as_file."""
-    from framework.artifacts.attachment_formats import ARTIFACT_DEFAULT_FORMAT, ARTIFACT_FORMATS
+    from framework.artifacts.attachment_formats import artifact_export_formats
+    from framework.artifacts.defaults import load_artifact_defaults
 
-    for artifact_type, default_fmt in ARTIFACT_DEFAULT_FORMAT.items():
-        allowed = ARTIFACT_FORMATS.get(artifact_type)
-        assert allowed is not None, f"artifact_type {artifact_type!r} missing from ARTIFACT_FORMATS"
-        assert default_fmt in allowed, (
-            f"default format {default_fmt!r} for {artifact_type!r} is not in legal formats {sorted(allowed)}"
+    for default in load_artifact_defaults():
+        if default.default_export_format is None:
+            continue
+        allowed = artifact_export_formats(default.name)
+        assert default.default_export_format in allowed, (
+            f"default format {default.default_export_format!r} for {default.name!r} "
+            f"is not in legal formats {sorted(allowed)}"
         )
 
 
@@ -1049,34 +1052,6 @@ async def test_csv_export_neutralizes_formula_injection(
     assert lines[2].startswith("'+1+2")
     assert "'-2+3" in lines[2]
     assert lines[3] == "safe,ok"
-
-
-async def test_records_table_artifact_exports_as_tabular(
-    monkeypatch: pytest.MonkeyPatch,
-    memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
-) -> None:
-    """Regression: ``records_table`` is a real export source.
-
-    On pristine es/main it was absent from ``ARTIFACT_FORMATS`` and the
-    ``save_as_file`` builder, so ``records_table + xlsx`` was rejected.
-    """
-    _patch_tool_context(monkeypatch)
-    artifact = _make_artifact(
-        "records_table",
-        {"records": [{"name": "Acme", "arr": 1000}], "fields": ["name", "arr"], "total": 1},
-    )
-    with patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)):
-        result = await _save(
-            ref="art_records_table_test",
-            format="xlsx",
-        )
-
-    assert result["name"].endswith(".xlsx")
-    fetched = await ingestion_module.fetch_attachment_bytes(result["file_id"], tenant="tenant-a")
-    wb = load_workbook(io.BytesIO(fetched))
-    ws = wb.active
-    assert [c.value for c in ws[1]] == ["name", "arr"]
-    assert [c.value for c in ws[2]] == ["Acme", 1000]
 
 
 _DOCX_CONTENT_TYPE_FROM_TEST = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"

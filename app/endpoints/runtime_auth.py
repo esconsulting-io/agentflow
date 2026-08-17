@@ -206,6 +206,7 @@ def _effective_config_payload(effective_config: EffectiveScopedConfig | None) ->
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Runtime effective config violates the settings contract.",
         ) from exc
+    has_resource_binding_policy = bool(effective_config.resource_bindings)
     return jsonable_encoder(
         {
             "provider": effective_config.provider,
@@ -213,6 +214,17 @@ def _effective_config_payload(effective_config: EffectiveScopedConfig | None) ->
             "config": validated_config,
             "sources": [asdict(source) for source in effective_config.sources],
             "resourceBindings": [asdict(binding) for binding in effective_config.resource_bindings],
+            "resourceBindingSources": [asdict(source) for source in effective_config.resource_binding_sources],
+            "effectiveResourceBindings": (
+                [asdict(binding) for binding in effective_config.effective_resource_bindings]
+                if has_resource_binding_policy
+                else None
+            ),
+            "governedResourceTypes": (
+                sorted({binding.resource_type for binding in effective_config.resource_bindings})
+                if has_resource_binding_policy
+                else None
+            ),
         }
     )
 

@@ -9,7 +9,7 @@ DOCUMENT_TYPE_MAPPING = {
     # Text files
     ".txt": "text",
     ".log": "text",
-    ".csv": "text",
+    ".csv": "csv",
     # Markdown files
     ".md": "markdown",
     ".markdown": "markdown",
@@ -54,8 +54,9 @@ DOCUMENT_TYPE_MAPPING = {
     # Document files
     ".pdf": "pdf",
     ".docx": "docx",
-    ".rtf": "text",
-    ".odt": "text",
+    ".pptx": "powerpoint",
+    ".xlsx": "excel",
+    ".xls": "excel",
 }
 
 

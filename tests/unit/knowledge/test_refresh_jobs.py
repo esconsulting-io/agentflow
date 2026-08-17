@@ -66,6 +66,18 @@ class _FakeWebsiteKB:
         self.build_error = build_error
         self.last_force_rebuild: bool | None = None
 
+    def _create_chunking_config(self):
+        from framework.knowledge.chunking import ChunkingOverrides, parse_chunking_strategy, resolve_chunking_config
+
+        return resolve_chunking_config(
+            self.source_type,
+            ChunkingOverrides(
+                chunk_size=self.chunk_size,
+                overlap=self.overlap_percentage,
+                strategy=parse_chunking_strategy(self.chunking_strategy),
+            ),
+        )
+
     async def initialize(self, *, load_source: bool = True) -> None:
         self._initialized = True
 
@@ -88,7 +100,7 @@ def _job(job_id: str, *, tenant_id: str = "tenant-a", kb_id: str | None = None, 
         "metadata": {
             "operation": refresh.KB_REFRESH_OPERATION,
             "tenant_id": tenant_id,
-            "config": {"kb_id": kb_id or str(uuid4()), "force": False},
+            "config": {"kb_id": kb_id or str(uuid4())},
         },
     }
 
@@ -123,7 +135,9 @@ def test_refresh_response_rejects_uuid_constructor_type_error(monkeypatch: pytes
     monkeypatch.setattr(refresh_endpoint, "UUID", _UUIDProxy)
 
     with pytest.raises(HTTPException) as exc_info:
-        refresh_endpoint._strict_job_uuid({"id": "00000000-0000-0000-0000-000000000001"})
+        refresh_endpoint._strict_job_uuid(
+            {"id": "00000000-0000-0000-0000-000000000001"}, kind=refresh_endpoint._REFRESH_KIND
+        )
 
     assert exc_info.value.status_code == 500
     assert exc_info.value.detail == {
@@ -151,7 +165,7 @@ async def test_refresh_job_transitions_queued_processing_completed(monkeypatch: 
 
     await refresh.process_kb_refresh_job(
         ownership=make_batch_job_ownership("job-1"),
-        request_payload={"kb_id": kb.id, "force": False},
+        request_payload={"kb_id": kb.id},
         tenant_id="tenant-a",
     )
 
@@ -194,7 +208,7 @@ async def test_failed_refresh_redacts_error_and_keeps_existing_index(monkeypatch
     before = await kb.vector_db.document_count()
     await refresh.process_kb_refresh_job(
         ownership=make_batch_job_ownership("job-2"),
-        request_payload={"kb_id": kb.id, "force": True},
+        request_payload={"kb_id": kb.id},
         tenant_id="tenant-a",
     )
 
@@ -221,29 +235,34 @@ async def test_successful_rebuild_does_not_recount_published_index() -> None:
 
 
 @pytest.mark.asyncio
-async def test_invalid_refresh_force_marks_kb_failed(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_legacy_job_payload_with_force_key_still_refreshes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Queued rows written before the internal force flag was removed must keep working."""
     kb = _FakeWebsiteKB()
-    failed: list[str] = []
+    kb.vector_db.cache_fingerprint = refresh.build_kb_cache_fingerprint(kb)
+    persisted: list[dict[str, object]] = []
+
+    async def persist_status(_kb: object, **kwargs: object) -> None:
+        persisted.append(kwargs)
 
     monkeypatch.setattr(refresh, "set_current_tenant", lambda _tenant: None)
     monkeypatch.setattr(refresh.KnowledgeBase, "load_from_database", AsyncMock(return_value=kb))
-
-    async def mark_failed(ownership: SimpleNamespace, error: str) -> bool:
-        assert ownership.job_id == "job-invalid-force"
-        failed.append(error)
-        return True
-
+    monkeypatch.setattr(refresh, "_persist_website_status", persist_status)
+    monkeypatch.setattr(refresh, "save_results", AsyncMock())
+    mark_completed = AsyncMock(return_value=True)
+    mark_failed = AsyncMock()
+    monkeypatch.setattr(refresh, "mark_completed", mark_completed)
     monkeypatch.setattr(refresh, "mark_failed", mark_failed)
 
     await refresh.process_kb_refresh_job(
-        ownership=make_batch_job_ownership("job-invalid-force"),
+        ownership=make_batch_job_ownership("job-legacy-force"),
         request_payload={"kb_id": kb.id, "force": "true"},
         tenant_id="tenant-a",
     )
 
-    assert failed == ["Knowledge-base refresh failed: Refresh job has an invalid force flag"]
-    assert kb.source_config["website"]["processing_status"] == "failed"
-    assert kb.source_config["website"]["needs_refresh"] is False
+    assert kb.last_force_rebuild is True
+    assert [entry["status"] for entry in persisted] == ["processing", "processing", "completed"]
+    mark_completed.assert_awaited_once_with(make_batch_job_ownership("job-legacy-force"))
+    mark_failed.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -263,7 +282,7 @@ async def test_post_publish_finalization_failure_leaves_marker_for_reload_recove
 
     await refresh.process_kb_refresh_job(
         ownership=make_batch_job_ownership("job-post-publish"),
-        request_payload={"kb_id": kb.id, "force": False},
+        request_payload={"kb_id": kb.id},
         tenant_id="tenant-a",
     )
 
@@ -279,7 +298,7 @@ async def test_post_publish_finalization_failure_leaves_marker_for_reload_recove
 
     await refresh.process_kb_refresh_job(
         ownership=make_batch_job_ownership("job-post-publish"),
-        request_payload={"kb_id": kb.id, "force": False},
+        request_payload={"kb_id": kb.id},
         tenant_id="tenant-a",
     )
 
@@ -315,7 +334,7 @@ async def test_published_index_validation_failure_terminalizes_and_requires_retr
 
     await refresh.process_kb_refresh_job(
         ownership=make_batch_job_ownership("job-validation-failure"),
-        request_payload={"kb_id": kb.id, "force": True},
+        request_payload={"kb_id": kb.id},
         tenant_id="tenant-a",
     )
 
@@ -328,7 +347,7 @@ async def test_published_index_validation_failure_terminalizes_and_requires_retr
 async def test_duplicate_refresh_submit_returns_active_durable_job(monkeypatch: pytest.MonkeyPatch) -> None:
     class _Result:
         def first(self) -> SimpleNamespace:
-            return SimpleNamespace(id="existing-job", status="processing")
+            return SimpleNamespace(id="existing-job", status="processing", operation="kb_refresh")
 
     class _Session:
         def __init__(self) -> None:
@@ -360,7 +379,6 @@ async def test_duplicate_refresh_submit_returns_active_durable_job(monkeypatch: 
         kb=kb,
         user_id="user-a",
         tenant_id="tenant-a",
-        force=False,
     )
 
     assert submission.job_id == "existing-job"
@@ -376,7 +394,7 @@ async def test_refresh_submit_route_returns_accepted_durable_job(monkeypatch: py
     job_id = str(uuid4())
     current_user = _auth_user("tenant-a")
 
-    monkeypatch.setattr(refresh_endpoint, "_authorized_refresh_kb", AsyncMock(return_value=kb))
+    monkeypatch.setattr(refresh_endpoint, "get_authorized_kb_from_database", AsyncMock(return_value=kb))
     monkeypatch.setattr(
         refresh_endpoint,
         "submit_refresh_job",
@@ -406,7 +424,7 @@ async def test_refresh_status_route_rejects_unauthorized_knowledge_base(monkeypa
         assert write is False
         raise HTTPException(status_code=403, detail="forbidden")
 
-    monkeypatch.setattr(refresh_endpoint, "_authorized_refresh_kb", deny)
+    monkeypatch.setattr(refresh_endpoint, "get_authorized_kb_from_database", deny)
 
     with pytest.raises(HTTPException) as exc_info:
         await refresh_endpoint.get_knowledge_base_refresh_status(
@@ -423,7 +441,9 @@ def test_status_endpoint_rejects_wrong_tenant_job() -> None:
     job = _job(str(uuid4()), tenant_id="tenant-b", kb_id=kb_id)
 
     with pytest.raises(HTTPException) as exc_info:
-        refresh_endpoint._validated_refresh_job(job, kb_id=kb_id, tenant_id="tenant-a")
+        refresh_endpoint._validated_index_job(
+            job, kb_id=kb_id, tenant_id="tenant-a", kind=refresh_endpoint._REFRESH_KIND
+        )
 
     assert exc_info.value.status_code == 404
     assert exc_info.value.detail == {"code": "refresh_not_found", "message": "Refresh job not found"}
@@ -436,7 +456,7 @@ async def test_failed_status_response_is_redacted(monkeypatch: pytest.MonkeyPatc
     job = _job(job_id, kb_id=kb_id, status="failed")
     job["error"] = "provider returned api_key=plain-secret and Bearer abcdefghijklmnop"
 
-    response = await refresh_endpoint._refresh_response(job, kb_id=kb_id)
+    response = await refresh_endpoint._index_job_response(job, kb_id=kb_id, kind=refresh_endpoint._REFRESH_KIND)
 
     assert response.job_id == UUID(job_id)
     assert response.status.value == "failed"

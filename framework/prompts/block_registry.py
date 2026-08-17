@@ -65,6 +65,7 @@ _VALID_SCOPES: frozenset[str] = frozenset(get_args(PromptScope))
 _VALID_CACHE_SCOPES: frozenset[str] = frozenset(get_args(PromptBlockCacheScope))
 _VALID_AGENT_CACHE_SCOPES: frozenset[str] = frozenset(get_args(PromptBlockAgentCacheScope))
 _PROMPT_BLOCK_TAG_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
+_CONTEXT_SURFACE_PROMPT_BLOCK_NAMES = frozenset({"request_context", "system_reminders", "system_events"})
 _DEFAULT_TTL_SEC = 300
 _MAX_TTL_SEC = 3600
 _MAX_PROMPT_BLOCK_BODY_CHARS = 200_000
@@ -219,6 +220,8 @@ def _validate_prompt_block_tag_name(name: str) -> str:
         raise PromptBlockContractError("prompt block name cannot be empty")
     if name != name.strip():
         raise PromptBlockContractError("prompt block name cannot contain leading or trailing whitespace")
+    if name in _CONTEXT_SURFACE_PROMPT_BLOCK_NAMES:
+        raise PromptBlockContractError(f"Prompt block name {name!r} is reserved for a context surface envelope")
     if not _PROMPT_BLOCK_TAG_RE.fullmatch(name):
         raise PromptBlockContractError(
             f"Invalid prompt block name {name!r}. Names must be XML-tag-compatible "
@@ -400,6 +403,16 @@ class PromptBlockRegistration:
     scope: PromptScope | None = None
     tags: list[str] = field(default_factory=list)
     enabled: bool = True
+    default_enabled: bool = True
+    """When False, the block is excluded from every default composition
+    (``get_agent_blocks`` and ``default_prompt_block_ids``) while remaining
+    registered, catalog-visible, and explicitly enableable through a prompt
+    config that lists it."""
+    direct_only: bool = False
+    """When True, the block renders only at DIRECT invocation position (a
+    promoted sub-agent-as-root still counts as DIRECT); the runtime suppresses
+    it at DELEGATED position. The gate keys on invocation position, never on
+    class kind."""
     no_cache: bool = False
     """When True, ``build_blocks`` skips the per-block TTL cache for both reads
     and writes. Prefer ``scope_key`` over ``no_cache`` for blocks whose content
@@ -502,10 +515,10 @@ class PromptBlockRegistry:
     """Global registry for all prompt blocks.
 
     The block cache is **process-local**: it lives in ``self._cache`` as an
-    in-memory dict. This means preloads from ``POST /api/v1/agent/context/preload``
-    only benefit subsequent requests that land on the **same worker** — under a
-    round-robin load balancer, the first chat request on a different worker
-    pays the cold-build cost even if context preload already ran elsewhere.
+    in-memory dict. This means explicit context preloads only benefit subsequent
+    requests that land on the **same worker** — under a round-robin load balancer,
+    the first chat request on a different worker pays the cold-build cost even if
+    context preload already ran elsewhere.
 
     The trade-off is deliberate: backing this with Redis would cross-pollinate
     tenants' contextvar state (scope allowlists, agent_id bindings) and
@@ -549,6 +562,8 @@ class PromptBlockRegistry:
         agents: list[str] | None = None,
         roles: list[str] | None = None,
         order: int | None = None,
+        default_enabled: bool = True,
+        direct_only: bool = False,
     ) -> None:
         self._register(
             PromptBlockRegistration(
@@ -559,6 +574,8 @@ class PromptBlockRegistry:
                 content=content,
                 category=category,
                 configurable=True,
+                default_enabled=default_enabled,
+                direct_only=direct_only,
                 order=order,
                 message="system",
                 mode="cached",
@@ -1277,6 +1294,8 @@ def _is_same_prompt_block_source(existing: PromptBlockRegistration, incoming: Pr
         and existing.scope == incoming.scope
         and existing.tags == incoming.tags
         and existing.enabled == incoming.enabled
+        and existing.default_enabled == incoming.default_enabled
+        and existing.direct_only == incoming.direct_only
         and existing.no_cache == incoming.no_cache
         and existing.cache_scope == incoming.cache_scope
         and existing.agent_cache_scope == incoming.agent_cache_scope
@@ -1325,6 +1344,8 @@ def static_block(
     category: Category = "core",
     order: int | None = None,
     description: str = "",
+    default_enabled: bool = True,
+    direct_only: bool = False,
 ) -> str:
     """Register a static prompt block and return the content string.
 
@@ -1334,7 +1355,11 @@ def static_block(
 
     ``agents`` accepts exact agent names as ``list[str] | None``. ``roles``
     accepts exact :class:`ExecutionType` values such as ``"sub_agent"``.
-    Omit both to target all agents.
+    Omit both to target all agents. ``default_enabled=False`` keeps the block
+    registered and catalog-visible but out of every default composition; a
+    prompt config that explicitly lists it still renders it.
+    ``direct_only=True`` renders the block only at DIRECT invocation position;
+    the runtime suppresses it when the agent runs as a delegate.
 
     Usage::
 
@@ -1358,6 +1383,8 @@ def static_block(
         category=category,
         order=order,
         description=description,
+        default_enabled=default_enabled,
+        direct_only=direct_only,
     )
     return content
 

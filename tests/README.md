@@ -62,9 +62,11 @@ touch. A useful test should fail when a real workflow, contract, permission
 boundary, persistence rule, or streaming lifecycle breaks.
 
 Avoid status-only API tests, fake hard-coded IDs, print-only verdicts, assertions that accept any JSON shape,
-source-inspection meta-tests, and skips that hide missing setup. Once blocking CI selects a test, a runtime skip is a
-failure. Integration and system tests should create realistic data, validate state changes, and clean up after
-themselves. Retry, polling, and timeout tests should control time rather than sleep for production-scale durations.
+source-inspection meta-tests, local-state passthroughs that never reach a consumer-visible event/status/score, and
+skips that hide missing setup. Once blocking CI selects a test, a runtime skip is a failure. Integration and system
+tests should create realistic data, validate state changes, and clean up after themselves. Retry, polling, and timeout
+tests should control time rather than sleep for production-scale durations. See `tests/TESTING_GUIDELINES.md` for the
+`blocked` vs `user_stopped` regression lesson.
 
 When a tool's argument schema, runtime validation, or event envelope is part of the contract, invoke the decorated
 tool through `Tool.run(...)` with an explicit `ToolRuntimeContext`; calling the wrapped Python function directly does

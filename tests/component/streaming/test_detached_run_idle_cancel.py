@@ -39,7 +39,7 @@ from framework.cancellation import (
 )
 from framework.utils import detached_run_state
 
-pytestmark = [pytest.mark.core, pytest.mark.slow]
+pytestmark = [pytest.mark.core]
 
 # Sub-second so abandoned-run paths expire inside the test without slowing
 # the suite; the production default is 120s.

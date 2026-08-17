@@ -1,4 +1,3 @@
-import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
 import zipfile
@@ -6,8 +5,9 @@ import zipfile
 import pytest
 
 from framework.knowledge.base import BaseKnowledgeSource, SourceDocumentUnavailableError
-from framework.knowledge.chunking import get_document_type_config
+from framework.knowledge.chunking import BaseChunker, ChunkingOverrides, get_document_type_config
 from framework.knowledge.sources.file import FileKnowledgeSource
+from framework.knowledge.sources.url import UrlKnowledgeSource
 from framework.knowledge.sources.website import WebsiteKnowledgeSource
 
 pytestmark = pytest.mark.unit
@@ -17,16 +17,6 @@ class _EmptySource(BaseKnowledgeSource):
     async def load(self):
         if False:
             yield None
-
-
-def _url_source_class():
-    module_path = Path("framework/knowledge/sources/url.py")
-    spec = importlib.util.spec_from_file_location("_source_document_contract_url_source", module_path)
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.UrlKnowledgeSource
 
 
 def test_source_document_contract_rejects_missing_document() -> None:
@@ -46,7 +36,7 @@ def test_source_document_contract_rejects_conflicting_publication() -> None:
 
 @pytest.mark.asyncio
 async def test_url_loader_publishes_extraction_before_chunking(monkeypatch: pytest.MonkeyPatch) -> None:
-    source = _url_source_class()(
+    source = UrlKnowledgeSource(
         ["https://example.test"],
         chunking_config=get_document_type_config("url"),
         kb_metadata={"source_file": "caller-controlled-value"},
@@ -56,9 +46,11 @@ async def test_url_loader_publishes_extraction_before_chunking(monkeypatch: pyte
         assert url == "https://example.test"
         return "Exact extracted URL content", {"title": "Example"}
 
-    async def chunk(content: str, source_file: str, metadata: dict, *, enable_llm_enrichment: bool):
+    async def chunk(content: str, file_path, metadata: dict, *, enable_llm_enrichment: bool):
+        source_file = metadata["source_file"]
+        assert file_path is None  # URLs are not files; no file metadata extraction
         assert source.get_source_document(source_file).content == content
-        assert metadata["source_file"] == "https://example.test"
+        assert source_file == "https://example.test"
         assert enable_llm_enrichment is False
         return [
             SimpleNamespace(id="chunk", content="transformed chunk", metadata={}, token_count=2, character_count=17)
@@ -89,8 +81,11 @@ async def test_website_loader_publishes_each_extraction_before_chunking(monkeypa
         assert source.get_source_document(source_file).content == content
         assert source_file == "https://example.test/page"
         assert enable_llm_enrichment is False
+        # Real chunkers flatten the input metadata onto every chunk; mirror that here.
         return [
-            SimpleNamespace(id="chunk", content="transformed chunk", metadata={}, token_count=2, character_count=17)
+            SimpleNamespace(
+                id="chunk", content="transformed chunk", metadata={**metadata}, token_count=2, character_count=17
+            )
         ]
 
     monkeypatch.setattr(source, "_crawl_website", crawl)
@@ -100,6 +95,7 @@ async def test_website_loader_publishes_each_extraction_before_chunking(monkeypa
 
     assert len(documents) == 1
     assert source.get_source_document("https://example.test/page").content == "Exact extracted page content"
+    assert documents[0].metadata["document_id"] == "https://example.test/page"
 
 
 @pytest.mark.asyncio
@@ -111,19 +107,23 @@ async def test_file_loader_publishes_exact_path_before_chunking(
     source_path.write_text("Exact local source bytes")
     source = FileKnowledgeSource(
         [str(source_path)],
-        chunking_config=get_document_type_config("file"),
+        chunking_overrides=ChunkingOverrides(chunk_size=1200, overlap=0.15),
         kb_metadata={"source_file": "caller-controlled-value"},
     )
 
-    async def chunk(content: str, file_path: str, metadata: dict, *, enable_llm_enrichment: bool):
+    async def chunk(self, content: str, file_path: str, metadata: dict, *, enable_llm_enrichment: bool):
         source_document = source.get_source_document(file_path)
         assert source_document.local_path == source_path
         assert content == "Exact local source bytes"
         assert metadata["source_file"] == str(source_path)
         assert enable_llm_enrichment is False
-        return [SimpleNamespace(id="chunk", content="transformed chunk", metadata=metadata)]
+        return [
+            SimpleNamespace(
+                id="chunk", content="transformed chunk", metadata=metadata, token_count=2, character_count=17
+            )
+        ]
 
-    monkeypatch.setattr(source.chunker, "chunk_text_with_metadata", chunk)
+    monkeypatch.setattr(BaseChunker, "chunk_text_with_metadata", chunk)
 
     documents = [document async for document in source.load()]
 
@@ -142,19 +142,23 @@ async def test_file_loader_gives_archive_member_a_stable_source_identity(
 
     source = FileKnowledgeSource(
         [str(archive_path)],
-        chunking_config=get_document_type_config("file"),
+        chunking_overrides=ChunkingOverrides(chunk_size=1200, overlap=0.15),
     )
     stable_source_file = f"{archive_path}!/nested/report.txt"
 
-    async def chunk(content: str, local_path: str, metadata: dict, *, enable_llm_enrichment: bool):
+    async def chunk(self, content: str, local_path: str, metadata: dict, *, enable_llm_enrichment: bool):
         source_document = source.get_source_document(stable_source_file)
         assert source_document.local_path == Path(local_path)
         assert content == "Exact archive member bytes"
         assert metadata["source_file"] == stable_source_file
         assert enable_llm_enrichment is False
-        return [SimpleNamespace(id="chunk", content="transformed chunk", metadata=metadata)]
+        return [
+            SimpleNamespace(
+                id="chunk", content="transformed chunk", metadata=metadata, token_count=2, character_count=17
+            )
+        ]
 
-    monkeypatch.setattr(source.chunker, "chunk_text_with_metadata", chunk)
+    monkeypatch.setattr(BaseChunker, "chunk_text_with_metadata", chunk)
 
     documents = [document async for document in source.load()]
 

@@ -30,7 +30,6 @@ from app.endpoints.shared import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from config.settings import (
     DEFAULT_MAX_REFLECTION_ATTEMPTS,
-    DEFAULT_REFLECTION_LLM_MODEL,
 )
 from framework.agent_request_options import (
     AGENT_REQUEST_ID_LIST_MAX_ITEMS,
@@ -48,7 +47,12 @@ from framework.llm.model_registry import (
     validate_llm_config_update,
 )
 from framework.logging.enhanced_logger import get_logger
-from framework.models.agent_models import AGENT_TOOL_COUNT_DESCRIPTION, AgentConfig, ReflectionAttemptCount
+from framework.models.agent_models import (
+    AGENT_TOOL_COUNT_DESCRIPTION,
+    AgentConfig,
+    ReflectionAttemptCount,
+    ReflectionCriteria,
+)
 from framework.models.enums import ExecutionType
 from framework.models.memory_policy import MemoryPolicy
 from framework.models.prompt_chips import (
@@ -203,7 +207,13 @@ class SubAgentCreateRequest(_SubAgentAssignments):
     animation_type: str | None = Field(default=None, description="Icon animation type")
     enable_reflection: StrictBool = Field(default=False, description="Enable reflection capability")
     max_reflection_attempts: ReflectionAttemptCount = DEFAULT_MAX_REFLECTION_ATTEMPTS
-    reflection_model: JsonSchemaModelId = DEFAULT_REFLECTION_LLM_MODEL
+    # Omitted/null stores null (inherit the tenant/global judge); a concrete id
+    # pins this agent's judge (validated schema-capable).
+    reflection_model: JsonSchemaModelId | None = None
+    reflection_criteria: ReflectionCriteria | None = Field(
+        default=None,
+        description="Optional per-agent addendum appended to the reflection judge rubric.",
+    )
     require_approval: StrictBool = Field(default=False, description="Require approval before dispatch")
     voice: str = Field(default="default", description="Default response voice")
     style: str = Field(default="default", description="Default response structure")
@@ -298,6 +308,10 @@ class SubAgentUpdateRequest(_SubAgentAssignments):
     artifact_ids: list[str] | SkipJsonSchema[None] = Field(
         default=None, description="List of artifact type IDs to assign"
     )
+    guardrail_ids: list[str] | SkipJsonSchema[None] = Field(
+        default=None,
+        description="Exact guardrail slugs to assign",
+    )
     name: str | SkipJsonSchema[None] = None
     label: Annotated[str, Field(max_length=255)] | SkipJsonSchema[None] = Field(
         default=None,
@@ -312,7 +326,10 @@ class SubAgentUpdateRequest(_SubAgentAssignments):
     animation_type: str | SkipJsonSchema[None] = None
     enable_reflection: StrictBool | SkipJsonSchema[None] = None
     max_reflection_attempts: ReflectionAttemptCount | SkipJsonSchema[None] = None
-    reflection_model: JsonSchemaModelId | SkipJsonSchema[None] = None
+    # Null is a MEANINGFUL update here: it switches the agent to inherit the
+    # tenant/global judge. Exempted from the null-guard below.
+    reflection_model: JsonSchemaModelId | None = None
+    reflection_criteria: ReflectionCriteria | SkipJsonSchema[None] = None
     require_approval: StrictBool | SkipJsonSchema[None] = None
     voice: str | SkipJsonSchema[None] = None
     style: str | SkipJsonSchema[None] = None
@@ -322,9 +339,15 @@ class SubAgentUpdateRequest(_SubAgentAssignments):
     @model_validator(mode="after")
     def reject_ambiguous_null_updates(self) -> Self:
         assignment_fields = set(_SubAgentAssignments.model_fields)
+        # ``reflection_model`` is exempt: null is a real value (switch to
+        # inherit the tenant/global judge), not "leave unchanged".
+        # ``reflection_criteria`` is exempt too: null clears the rubric addendum.
+        assignment_fields |= {"guardrail_ids"}
         invalid_fields = sorted(
             field_name
-            for field_name in self.model_fields_set - assignment_fields - {"prompt_chips"}
+            for field_name in self.model_fields_set
+            - assignment_fields
+            - {"prompt_chips", "reflection_model", "reflection_criteria"}
             if getattr(self, field_name) is None
         )
         if invalid_fields:
@@ -332,6 +355,14 @@ class SubAgentUpdateRequest(_SubAgentAssignments):
                 f"Fields cannot be null; omit them to preserve existing values: {', '.join(invalid_fields)}"
             )
         return self
+
+    @field_validator("guardrail_ids")
+    @classmethod
+    def validate_guardrail_ids_setting(cls, value: list[str] | None) -> list[str] | None:
+        validated = cast(list[str] | None, validate_optional_id_list(value, "guardrail_ids"))
+        if validated is not None and len(validated) != len(set(validated)):
+            raise ValueError("'guardrail_ids' cannot contain duplicate values")
+        return validated
 
     @field_validator("name")
     @classmethod
@@ -388,7 +419,9 @@ class SubAgentResponse(BaseModel):
     tool_count: int = Field(description=AGENT_TOOL_COUNT_DESCRIPTION)
     enabled: bool
     enable_reflection: bool
-    reflection_model: JsonSchemaModelId
+    # Stored value: null for an inheriting agent, a concrete id when pinned.
+    reflection_model: JsonSchemaModelId | None
+    reflection_criteria: str | None
     require_approval: bool
     voice: str
     style: str
@@ -399,6 +432,7 @@ class SubAgentResponse(BaseModel):
     kb_ids: list[str]
     skill_ids: list[str]
     artifact_ids: list[str]
+    guardrail_ids: list[str]
     created_at: str
     updated_at: str
 
@@ -421,13 +455,16 @@ class SubAgentConfigResponse(BaseModel):
     prompt_chips_source: PromptChipSource
     default_prompt_chips: list[PromptChip]
     enable_reflection: bool
-    reflection_model: JsonSchemaModelId
+    # Stored value: null for an inheriting agent, a concrete id when pinned.
+    reflection_model: JsonSchemaModelId | None
+    reflection_criteria: str | None
     require_approval: bool
     max_reflection_attempts: int
     tool_ids: list[str]
     kb_ids: list[str]
     skill_ids: list[str]
     artifact_ids: list[str]
+    guardrail_ids: list[str]
     tool_count: int = Field(description=AGENT_TOOL_COUNT_DESCRIPTION)
     sub_agent_count: int
     parent_ids: list[str]
@@ -438,6 +475,7 @@ async def _build_sub_agent_response(
     kb_ids: list[str],
     skill_ids: list[str],
     artifact_ids: list[str],
+    guardrail_ids: list[str],
     tool_assignments: ActiveAgentToolAssignments,
     *,
     tenant_override: str | None | _Sentinel = _UNSET,
@@ -479,6 +517,7 @@ async def _build_sub_agent_response(
         enabled=enabled,
         enable_reflection=agent.enable_reflection,
         reflection_model=agent.reflection_model,
+        reflection_criteria=agent.reflection_criteria,
         require_approval=_require_approval_from_metadata(agent),
         voice=agent.voice,
         style=agent.style,
@@ -489,6 +528,7 @@ async def _build_sub_agent_response(
         kb_ids=kb_ids,
         skill_ids=skill_ids,
         artifact_ids=artifact_ids,
+        guardrail_ids=guardrail_ids,
         created_at=_agent_timestamp(agent.created_at, "created_at"),
         updated_at=_agent_timestamp(agent.updated_at, "updated_at"),
     )
@@ -497,25 +537,39 @@ async def _build_sub_agent_response(
 async def _load_sub_agent_assignments(
     db: Any,
     agent_id: str,
-) -> tuple[list[str], list[str], list[str], ActiveAgentToolAssignments]:
-    kb_ids, skill_ids, artifact_ids, tool_snapshots = await asyncio.gather(
+) -> tuple[list[str], list[str], list[str], list[str], ActiveAgentToolAssignments]:
+    kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_snapshots = await asyncio.gather(
         db.get_knowledge_bases(agent_id),
         db.get_skills(agent_id),
         db.get_artifacts(agent_id),
+        db.get_guardrails(agent_id),
         get_active_agent_tool_assignments(db, [agent_id]),
     )
-    return kb_ids, skill_ids, artifact_ids, require_active_agent_tool_assignments(tool_snapshots, agent_id)
+    return (
+        kb_ids,
+        skill_ids,
+        artifact_ids,
+        guardrail_ids,
+        require_active_agent_tool_assignments(tool_snapshots, agent_id),
+    )
 
 
 async def _load_list_sub_agent_assignments(
     db: Any,
     agent_ids: list[str],
-) -> dict[str, tuple[list[str], list[str], list[str], ActiveAgentToolAssignments]]:
+) -> dict[str, tuple[list[str], list[str], list[str], list[str], ActiveAgentToolAssignments]]:
     """Load each resource type once and omit children no longer active."""
-    kb_ids_by_agent_id, skill_ids_by_agent_id, artifact_ids_by_agent_id, tool_snapshots = await asyncio.gather(
+    (
+        kb_ids_by_agent_id,
+        skill_ids_by_agent_id,
+        artifact_ids_by_agent_id,
+        guardrail_ids_by_agent_id,
+        tool_snapshots,
+    ) = await asyncio.gather(
         db.get_knowledge_bases_by_agent_ids(agent_ids),
         db.get_skills_by_agent_ids(agent_ids),
         db.get_artifacts_by_agent_ids(agent_ids),
+        db.get_guardrails_by_agent_ids(agent_ids),
         get_active_agent_tool_assignments(db, agent_ids),
     )
     return {
@@ -523,6 +577,7 @@ async def _load_list_sub_agent_assignments(
             kb_ids_by_agent_id[agent_id],
             skill_ids_by_agent_id[agent_id],
             artifact_ids_by_agent_id[agent_id],
+            guardrail_ids_by_agent_id[agent_id],
             tool_snapshots[agent_id],
         )
         for agent_id in agent_ids
@@ -621,13 +676,14 @@ async def list_sub_agents(
         if assignments is None:
             logger.warning(f"Skipping sub-agent '{agent.id}' that became inactive while listing relationships")
             continue
-        kb_ids, skill_ids, artifact_ids, tool_assignments = assignments
+        kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_assignments = assignments
         result.append(
             await _build_sub_agent_response(
                 agent,
                 kb_ids,
                 skill_ids,
                 artifact_ids,
+                guardrail_ids,
                 tool_assignments,
                 tenant_override=overrides.get(agent.name),
                 enabled=enabled,
@@ -669,6 +725,7 @@ async def create_sub_agent(
             enable_reflection=request.enable_reflection,
             max_reflection_attempts=request.max_reflection_attempts,
             reflection_model=request.reflection_model,
+            reflection_criteria=request.reflection_criteria,
             require_approval=request.require_approval,
             voice=request.voice,
             style=request.style,
@@ -701,12 +758,13 @@ async def create_sub_agent(
     await _invalidate_subagent_runtime_caches(id, created.id, *(request.parent_ids or []))
 
     db = await get_database()
-    kb_ids, skill_ids, artifact_ids, tool_assignments = await _load_sub_agent_assignments(db, created.id)
+    kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_assignments = await _load_sub_agent_assignments(db, created.id)
     return await _build_sub_agent_response(
         created,
         kb_ids,
         skill_ids,
         artifact_ids,
+        guardrail_ids,
         tool_assignments,
     )
 
@@ -724,12 +782,13 @@ async def get_sub_agent(
     db = await get_database()
     agent = await _require_related_sub_agent(id, subagent_id)
 
-    kb_ids, skill_ids, artifact_ids, tool_assignments = await _load_sub_agent_assignments(db, agent.id)
+    kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_assignments = await _load_sub_agent_assignments(db, agent.id)
     return await _build_sub_agent_response(
         agent,
         kb_ids,
         skill_ids,
         artifact_ids,
+        guardrail_ids,
         tool_assignments,
     )
 
@@ -760,12 +819,13 @@ async def update_sub_agent_enabled(
 
     await _invalidate_subagent_runtime_caches(id, subagent_id)
 
-    kb_ids, skill_ids, artifact_ids, tool_assignments = await _load_sub_agent_assignments(db, agent.id)
+    kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_assignments = await _load_sub_agent_assignments(db, agent.id)
     return await _build_sub_agent_response(
         agent,
         kb_ids,
         skill_ids,
         artifact_ids,
+        guardrail_ids,
         tool_assignments,
         enabled=request.enabled,
     )
@@ -801,7 +861,7 @@ async def get_sub_agent_config(
         _load_sub_agent_assignments(db, subagent_id),
         SubAgentService.list_parent_agent_ids(subagent_id),
     )
-    kb_ids, skill_ids, artifact_ids, tool_assignments = assignment_ids
+    kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_assignments = assignment_ids
 
     sub_config = agent
     child_sub_agents = await SubAgentService.list_sub_agents(subagent_id)
@@ -820,12 +880,14 @@ async def get_sub_agent_config(
         default_prompt_chips=list(DEFAULT_PROMPT_CHIPS),
         enable_reflection=sub_config.enable_reflection,
         reflection_model=sub_config.reflection_model,
+        reflection_criteria=sub_config.reflection_criteria,
         require_approval=_require_approval_from_metadata(agent),
         max_reflection_attempts=sub_config.max_reflection_attempts,
         tool_ids=list(tool_assignments.tool_ids),
         kb_ids=kb_ids,
         skill_ids=skill_ids,
         artifact_ids=artifact_ids,
+        guardrail_ids=guardrail_ids,
         tool_count=tool_assignments.tool_count,
         sub_agent_count=len(child_sub_agents),
         parent_ids=parent_ids,
@@ -851,6 +913,15 @@ async def update_sub_agent(
         updates = request.model_dump(exclude_none=True)
         if "prompt_chips" in request.model_fields_set and request.prompt_chips is None:
             updates["prompt_chips"] = None
+        # Explicit null on reflection_model means "switch to inherit" — carry it
+        # through the exclude_none dump so the column is cleared, not preserved.
+        if "reflection_model" in request.model_fields_set and request.reflection_model is None:
+            updates["reflection_model"] = None
+        # Explicit null or empty string on reflection_criteria means "clear the
+        # rubric addendum" — store NULL so the cleared state is consistent, and
+        # carry it through the exclude_none dump.
+        if "reflection_criteria" in request.model_fields_set and not request.reflection_criteria:
+            updates["reflection_criteria"] = None
         updated = await SubAgentService.update_sub_agent(
             agent_id=subagent_id,
             updates=updates,
@@ -877,12 +948,13 @@ async def update_sub_agent(
     )
     if relationship_enabled is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sub-agent relationship not found")
-    kb_ids, skill_ids, artifact_ids, tool_assignments = assignment_ids
+    kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_assignments = assignment_ids
     return await _build_sub_agent_response(
         updated,
         kb_ids,
         skill_ids,
         artifact_ids,
+        guardrail_ids,
         tool_assignments,
         enabled=relationship_enabled,
     )

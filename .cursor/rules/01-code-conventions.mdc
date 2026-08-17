@@ -124,7 +124,7 @@ Treat a naming family as a small contract. Choose one vocabulary and grammar bef
 - Never commit credentials or API keys
 - `config/settings.py` — centralized settings with env var support
 - Hierarchy: settings -> environment variables -> defaults
-- `AGENTFLOW_BASE_CONTENT_PATHS` defines installation base content before framework built-ins; `AGENTFLOW_EXTENSION_CONTENT_PATHS` adds content after the effective base. Set `AGENTFLOW_STRICT_DISCOVERY=true` to
+- `AGENTFLOW_BASE_CONTENT_PATHS` defines installation base content before framework built-ins; configured `AgentFlowExtension.content_root` directories add content after the effective base. Set `AGENTFLOW_STRICT_DISCOVERY=true` to
   fail startup on discovery errors instead of logging and continuing.
 
 ## Security Notes
@@ -136,6 +136,38 @@ Treat a naming family as a small contract. Choose one vocabulary and grammar bef
   preserves LLM metric fields such as `input_tokens` while still redacting explicit secret/token keys.
 - Auth0 middleware in `app/middleware/` handles authentication
 - File uploads validated and sandboxed in `uploads/`
+
+## Caching In A Multi-Instance Deployment
+
+AgentFlow runs multiple replicas, each with its own process memory. A cache that is local-only is not
+invalidated by a write handled by a different replica — the writing replica clears itself and every other one
+keeps serving the stale value until its TTL expires. For anything a user can change and then immediately
+observe (artifact assignments, prompt blocks, tool availability), that is a visible bug: they make a change and
+the agent keeps behaving the old way on whichever replica takes the next turn.
+
+- **Local cache** is appropriate when the underlying read is cheap to repeat — a single indexed query — and the
+  entry is validated against a shared invalidation marker.
+- **Redis** owns the invalidation, not necessarily the value. The established pattern is
+  `framework/prompts/block_registry.py`: local TTL entries validated by one batched Redis `MGET` against
+  invalidation markers (`_DISTRIBUTED_TENANT_INVALIDATION_PREFIX` and siblings). A write bumps the marker; every
+  replica drops its local copy on the next read. Local speed, cross-replica correctness.
+- **Tenant id belongs in every cache key.** Omitting it leaks one tenant's data into another's request, which is
+  a security bug, not a performance bug. Prove it with a cross-tenant test.
+- Decide deliberately how a cache behaves when Redis is unavailable, and state the choice where it is
+  implemented. Never silently serve data you cannot prove is current.
+
+## Finish The Work
+
+Deliver the whole task, not the part that was easy to reach.
+
+- Do not leave work half-finished, stubbed, or "wired up but not tested". If it is not verified, it is not done.
+- If you deliberately leave something out, that decision needs a real reason — security, data integrity, an
+  external API contract you cannot prove is unused, or a scope call that is the user's to make. State what you
+  left and why, in the PR body and in the handoff. Silence about a gap is worse than the gap.
+- Finish every part that is not blocked. Scaling the work down is the user's call, not yours; report what is
+  incomplete rather than quietly narrowing.
+- Report outcomes as they are. If tests fail, say so with the output. If a step was skipped, say that. When
+  something is done and verified, say it plainly.
 
 ## Execution Protocol
 All `Agent` and `Tool` classes inherit from `Executable` (ABC, not Protocol) in `framework/models/executable.py`:

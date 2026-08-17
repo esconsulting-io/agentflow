@@ -429,22 +429,22 @@ async def bulk_respond_to_approvals(
                 result["error"] = "Approval request is expired, unavailable, or already processed"
             results.append(result)
 
-        except ApprovalNotFoundError as e:
-            results.append({"approval_id": approval_id, "success": False, "error": str(e)})
-        except ApprovalPermissionError as e:
-            results.append({"approval_id": approval_id, "success": False, "error": str(e)})
-        except ApprovalInvalidStatusError as e:
-            results.append({"approval_id": approval_id, "success": False, "error": str(e)})
-        except ApprovalOrphanedError as e:
+        except ApprovalNotFoundError:
+            results.append({"approval_id": approval_id, "success": False, "error": "Approval request not found"})
+        except ApprovalPermissionError:
             results.append(
-                {
-                    "approval_id": approval_id,
-                    "success": False,
-                    "error": str(e),
-                }
+                {"approval_id": approval_id, "success": False, "error": "Not authorized to respond to approval request"}
             )
-        except (RuntimeError, OSError) as e:
-            results.append({"approval_id": approval_id, "success": False, "error": str(e)})
+        except ApprovalInvalidStatusError:
+            results.append(
+                {"approval_id": approval_id, "success": False, "error": "Approval request has an invalid status"}
+            )
+        except ApprovalOrphanedError:
+            results.append(
+                {"approval_id": approval_id, "success": False, "error": "Approval request is no longer active"}
+            )
+        except (RuntimeError, OSError):
+            results.append({"approval_id": approval_id, "success": False, "error": "Failed to process approval"})
 
     successful = len([r for r in results if r.get("success", False)])
     failed = len(results) - successful

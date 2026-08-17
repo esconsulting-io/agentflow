@@ -9,7 +9,7 @@ import hashlib
 import ipaddress
 import json
 import re
-from typing import Any, Literal, TypeAlias, cast
+from typing import Any, Iterable, Literal, TypeAlias, cast
 from urllib.parse import parse_qsl, urlparse
 import uuid
 
@@ -588,7 +588,27 @@ class McpToolConfiguration:
         )
 
 
-def parse_mcp_tool_configuration(configuration: dict[str, Any]) -> McpToolConfiguration:
+@dataclass(frozen=True)
+class ImportedMcpTool:
+    """Strictly decoded imported-tool row plus its untouched outer configuration."""
+
+    tool: Any
+    configuration: dict[str, Any]
+    mcp: McpToolConfiguration
+
+    def configuration_with_catalog_status(self, catalog_status: CatalogStatus) -> dict[str, Any]:
+        next_status = cast(
+            CatalogStatus,
+            _require_literal(catalog_status, field_name="mcp.catalog_status", allowed=CATALOG_STATUSES),
+        )
+        updated_mcp_configuration = dict(self.configuration[MCP_CONFIG_KEY])
+        updated_mcp_configuration["catalog_status"] = next_status
+        updated_configuration = dict(self.configuration)
+        updated_configuration[MCP_CONFIG_KEY] = updated_mcp_configuration
+        return updated_configuration
+
+
+def parse_mcp_tool_configuration(configuration: Any) -> McpToolConfiguration:
     if not isinstance(configuration, dict):
         raise TypeError("Tool configuration must be an object")
     raw = configuration.get(MCP_CONFIG_KEY)
@@ -618,3 +638,24 @@ def parse_mcp_tool_configuration(configuration: dict[str, Any]) -> McpToolConfig
         credential_scope_policy=raw["credential_scope_policy"],
         catalog_status=raw["catalog_status"],
     )
+
+
+def index_imported_mcp_tools(tools: Iterable[Any]) -> dict[str, ImportedMcpTool]:
+    """Decode imported tool rows once and index them by exact remote tool name."""
+    indexed: dict[str, ImportedMcpTool] = {}
+    for tool in tools:
+        tool_id = str(getattr(tool, "id", "<unknown>"))
+        configuration = getattr(tool, "configuration", None)
+        try:
+            mcp_configuration = parse_mcp_tool_configuration(configuration)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Imported MCP tool '{tool_id}' has invalid configuration: {exc}") from exc
+        assert isinstance(configuration, dict)
+        if mcp_configuration.remote_tool_name in indexed:
+            raise ValueError(f"Imported MCP tools contain duplicate remote name '{mcp_configuration.remote_tool_name}'")
+        indexed[mcp_configuration.remote_tool_name] = ImportedMcpTool(
+            tool=tool,
+            configuration=configuration,
+            mcp=mcp_configuration,
+        )
+    return indexed

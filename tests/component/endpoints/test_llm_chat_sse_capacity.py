@@ -44,6 +44,7 @@ def _user_budget_exceeded() -> UserBudgetExceeded:
 @pytest.mark.asyncio
 async def test_llm_chat_streaming_acquires_sse_slot_before_response_creation():
     events: list[str] = []
+    lease = Mock()
 
     async def _create_chat_completion(**_kwargs):
         events.append("provider")
@@ -51,13 +52,14 @@ async def test_llm_chat_streaming_acquires_sse_slot_before_response_creation():
 
     service = SimpleNamespace(create_chat_completion=AsyncMock(side_effect=_create_chat_completion))
 
-    async def _acquire(*, tenant_id: str, user_id: str) -> bool:
+    async def _acquire(*, tenant_id: str, user_id: str):
         assert tenant_id == "tenant-a"
         assert user_id == canonical_test_user_id("auth0|u1")
         events.append("acquire")
-        return True
+        return lease
 
-    def _create_sse_response(_stream, **_kwargs):
+    def _create_sse_response(_stream, **kwargs):
+        assert kwargs["sse_lease"] is lease
         events.append("create")
         return SimpleNamespace(headers={})
 
@@ -80,7 +82,7 @@ async def test_llm_chat_streaming_rejects_at_capacity_without_creating_sse_respo
     with (
         patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
         patch.object(llm, "_resolve_request_model", new=AsyncMock(return_value="openai/gpt-5.4-mini")),
-        patch.object(llm, "try_acquire_sse_slot", new=AsyncMock(return_value=False)),
+        patch.object(llm, "try_acquire_sse_slot", new=AsyncMock(return_value=None)),
         patch.object(llm, "create_sse_response", Mock()) as create_sse_response,
         pytest.raises(HTTPException) as exc_info,
     ):
@@ -109,19 +111,19 @@ async def test_llm_chat_non_streaming_preserves_user_budget_exception():
 @pytest.mark.asyncio
 async def test_llm_chat_streaming_preserves_user_budget_exception_and_releases_slot():
     service = SimpleNamespace(create_chat_completion=AsyncMock(side_effect=_user_budget_exceeded()))
+    lease = Mock()
 
     with (
         patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
         patch.object(llm, "_resolve_request_model", new=AsyncMock(return_value="openai/gpt-5.4-mini")),
-        patch.object(llm, "try_acquire_sse_slot", new=AsyncMock(return_value=True)),
-        patch.object(llm, "release_sse_slot", Mock()) as release_sse_slot,
+        patch.object(llm, "try_acquire_sse_slot", new=AsyncMock(return_value=lease)),
         patch.object(llm, "create_sse_response", Mock()) as create_sse_response,
         pytest.raises(UserBudgetExceeded) as exc_info,
     ):
         await llm.llm_chat(_request(stream=True), current_user=_user())
 
     assert exc_info.value.user_id == canonical_test_user_id("auth0|u1")
-    release_sse_slot.assert_called_once_with()
+    lease.release.assert_called_once_with()
     create_sse_response.assert_not_called()
 
 
@@ -144,6 +146,7 @@ async def test_llm_chat_streaming_closes_provider_stream_when_sse_closes_before_
     provider_stream = _ClosableStream()
     service = SimpleNamespace(create_chat_completion=AsyncMock(return_value=provider_stream))
     captured_stream = None
+    lease = Mock()
 
     def _create_sse_response(stream, **_kwargs):
         nonlocal captured_stream
@@ -153,7 +156,7 @@ async def test_llm_chat_streaming_closes_provider_stream_when_sse_closes_before_
     with (
         patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
         patch.object(llm, "_resolve_request_model", new=AsyncMock(return_value="openai/gpt-5.4-mini")),
-        patch.object(llm, "try_acquire_sse_slot", new=AsyncMock(return_value=True)),
+        patch.object(llm, "try_acquire_sse_slot", new=AsyncMock(return_value=lease)),
         patch.object(llm, "create_sse_response", new=_create_sse_response),
     ):
         await llm.llm_chat(_request(stream=True), current_user=_user())

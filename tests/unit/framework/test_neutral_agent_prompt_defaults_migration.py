@@ -50,12 +50,10 @@ def _released_context_row(row_id: str, owner_agent_id: str) -> dict[str, object]
     )
 
 
-def test_migration_is_single_head_successor_and_pins_all_released_fingerprints() -> None:
+def test_migration_pins_all_released_fingerprints() -> None:
     module = _module()
 
-    assert module.revision == "0171_neutral_agent_prompt_defaults"
-    assert module.down_revision == "0170_goal_drift_flagged_event"
-    assert len(module._RELEASED_SUB_AGENT_CONTEXT_FINGERPRINTS) == 11
+    assert len(module._RELEASED_SUB_AGENT_CONTEXT_FINGERPRINTS) == 12
     assert len(module._RELEASED_SUB_AGENT_OVERVIEW_FINGERPRINTS) == 11
     assert (
         module._prompt_block_fingerprint(_released_context_row("sub", "agent-a"))

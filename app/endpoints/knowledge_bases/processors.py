@@ -5,25 +5,17 @@ Common functions used by both file and URL KB creation endpoints.
 Reduces code duplication and centralizes business logic.
 """
 
-import contextlib
 import json
 import math
-from pathlib import Path
 import re
 from typing import Any
 
 from fastapi import HTTPException
 
-from app.endpoints.knowledge_bases import logger
-from framework.knowledge.constants import DEFAULT_CHUNK_SIZE, MAX_CONFIGURABLE_CHUNK_SIZE, MIN_CONFIGURABLE_CHUNK_SIZE
-from framework.knowledge.creation_runtime import (
-    assign_kb_to_main_agent,
-    create_kb_instance,
-    process_and_index_kb,
-    register_kb_in_registry,
-)
+from framework.knowledge.constants import MAX_CONFIGURABLE_CHUNK_SIZE, MIN_CONFIGURABLE_CHUNK_SIZE
 from framework.knowledge.icon_contract import validate_kb_icon
-from framework.services import ServiceRegistry
+from framework.knowledge.sources.website import MAX_CRAWL_DELAY_SECONDS
+from framework.models.enums import AnimationType
 
 _UNSAFE_KB_NAME_RE = re.compile(r"[/\\\x00-\x1f]")
 MIN_KB_CHUNK_SIZE = MIN_CONFIGURABLE_CHUNK_SIZE
@@ -32,7 +24,7 @@ MIN_KB_CRAWL_DEPTH = 0
 MAX_KB_CRAWL_DEPTH = 10
 MAX_KB_CRAWL_PAGES = 100
 MIN_KB_CRAWL_DELAY_SECONDS = 0.0
-MAX_KB_CRAWL_DELAY_SECONDS = 10.0
+MAX_KB_CRAWL_DELAY_SECONDS = MAX_CRAWL_DELAY_SECONDS
 
 
 def validate_website_crawl_config(max_crawl_depth: int, max_crawl_pages: int, crawl_delay: float) -> None:
@@ -63,6 +55,25 @@ def validate_kb_icon_request(icon: str | None) -> None:
         raise HTTPException(status_code=422, detail=str(e)) from e
 
 
+def validate_kb_animation_type(value: str | None) -> str | None:
+    """Return the canonical animation type, rejecting values outside ``AnimationType``."""
+    if value is None:
+        return None
+    try:
+        return AnimationType(value).value
+    except ValueError as e:
+        supported = ", ".join(sorted(member.value for member in AnimationType))
+        raise ValueError(f"animation_type must be one of: {supported}; got {value!r}") from e
+
+
+def validate_kb_animation_type_request(animation_type: str | None) -> None:
+    """Reject unsupported KB animation types before any create-side effects."""
+    try:
+        validate_kb_animation_type(animation_type)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+
+
 def validate_chunking_strategy(chunking_strategy: str | None) -> None:
     """Validate user-provided chunking strategy names before persistence."""
     from framework.knowledge.chunking import parse_chunking_strategy
@@ -75,12 +86,16 @@ def validate_chunking_strategy(chunking_strategy: str | None) -> None:
 
 def validate_chunking_parameters(
     *,
-    chunk_size: int,
+    chunk_size: int | None,
     overlap_percentage: float,
     chunking_strategy: str | None = None,
 ) -> None:
-    """Validate chunking knobs shared by create and preview endpoints."""
-    if chunk_size < MIN_KB_CHUNK_SIZE or chunk_size > MAX_KB_CHUNK_SIZE:
+    """Validate chunking knobs shared by create and preview endpoints.
+
+    ``chunk_size=None`` means "auto" (per-file-type YAML default sizes); the
+    range check applies only to explicit sizes.
+    """
+    if chunk_size is not None and (chunk_size < MIN_KB_CHUNK_SIZE or chunk_size > MAX_KB_CHUNK_SIZE):
         raise HTTPException(
             status_code=400,
             detail=f"chunk_size must be between {MIN_KB_CHUNK_SIZE} and {MAX_KB_CHUNK_SIZE}",
@@ -98,7 +113,7 @@ def validate_chunking_parameters(
 async def validate_kb_config(
     name: str,
     description: str | None,
-    chunk_size: int,
+    chunk_size: int | None,
     overlap_percentage: float,
     vector_db_type: str,
     chunking_strategy: str | None = None,
@@ -109,7 +124,7 @@ async def validate_kb_config(
     Args:
         name: KB name
         description: KB description (optional)
-        chunk_size: Chunk size
+        chunk_size: Chunk size (None = auto per-file-type sizing)
         overlap_percentage: Overlap as percentage (0.0-1.0, e.g., 0.15 = 15%)
         vector_db_type: Vector DB type
         chunking_strategy: Optional chunking strategy name
@@ -154,7 +169,7 @@ async def validate_kb_config(
 
 def resolve_overlap_percentage(
     *,
-    chunk_size: int,
+    chunk_size: int | None,
     overlap_percentage: float,
     chunk_overlap: int | None = None,
 ) -> float:
@@ -164,6 +179,14 @@ def resolve_overlap_percentage(
             raise HTTPException(status_code=400, detail="overlap_percentage must be a finite number")
         return overlap_percentage
 
+    if chunk_size is None:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "chunk_overlap requires an explicit chunk_size; with auto chunk sizing "
+                "(chunk_size omitted or null) send overlap_percentage instead"
+            ),
+        )
     if chunk_size <= 0:
         raise HTTPException(status_code=400, detail="chunk_size must be greater than 0")
     if chunk_overlap < 0:
@@ -206,86 +229,6 @@ def parse_url_patterns(patterns: str | None, field_name: str) -> list[str] | Non
         validated.append(item)
 
     return validated or None
-
-
-def apply_adaptive_chunking_defaults(
-    source_type: str,
-    file_paths: list[str] | None = None,
-    chunk_size: int = DEFAULT_CHUNK_SIZE,
-    overlap_percentage: float = 0.15,
-    chunking_strategy: str | None = None,
-) -> tuple[int, float, str]:
-    """
-    Apply adaptive chunking defaults based on content type.
-
-    Only overrides chunk_size and strategy if user left defaults unchanged.
-    overlap_percentage is always passed through (user controls this).
-
-    Args:
-        source_type: Source type (file, pdf, docx, website, etc.)
-        file_paths: Optional file paths for analysis
-        chunk_size: Current chunk size
-        overlap_percentage: Overlap as percentage (0.15 = 15%)
-        chunking_strategy: Current chunking strategy
-
-    Returns:
-        Tuple of (chunk_size, overlap_percentage, chunking_strategy)
-    """
-    # Only override if using defaults
-    using_defaults = chunk_size == DEFAULT_CHUNK_SIZE and not chunking_strategy
-
-    if not using_defaults:
-        # User has customized - don't override
-        return chunk_size, overlap_percentage, chunking_strategy or "recursive"
-
-    # Analyze files if provided
-    if file_paths:
-        ext_counts: dict[str, int] = {}
-        total_size = 0
-
-        for p in file_paths:
-            with contextlib.suppress(Exception):
-                total_size += Path(p).stat().st_size
-
-            try:
-                ext = Path(p).suffix.lower().lstrip(".")
-                if ext:
-                    ext_counts[ext] = ext_counts.get(ext, 0) + 1
-            except (ValueError, OSError):
-                pass
-
-        # Find predominant extension
-        predominant_ext = ""
-        if ext_counts:
-            predominant_ext = max(ext_counts.items(), key=lambda kv: kv[1])[0]
-
-        # Apply heuristics (optimize chunk_size and strategy, keep user's overlap_percentage)
-        if predominant_ext in ("md", "markdown"):
-            return 1000, overlap_percentage, "markdown"
-        elif predominant_ext in ("html", "htm"):
-            return DEFAULT_CHUNK_SIZE, overlap_percentage, "html"
-        elif predominant_ext in ("json",):
-            return 800, overlap_percentage, "json"
-        elif predominant_ext in ("csv",):
-            return 800, overlap_percentage, "character"
-        elif predominant_ext in ("pdf", "doc", "docx", "rtf"):
-            return 1400, overlap_percentage, "recursive"
-        elif predominant_ext in ("py", "js", "ts", "java", "cpp", "c", "go", "rs"):
-            return 1500, overlap_percentage, "code"
-
-        # Check corpus size
-        size_mb = total_size / (1024 * 1024) if total_size else 0
-        if size_mb > 50:
-            # Large corpus - increase chunk size moderately
-            chunk_size = min(2000, max(chunk_size, 1500))
-            return chunk_size, overlap_percentage, "recursive"
-
-    # Website defaults
-    if source_type == "website":
-        return DEFAULT_CHUNK_SIZE, overlap_percentage, "html"
-
-    # Default for generic files
-    return DEFAULT_CHUNK_SIZE, overlap_percentage, "recursive"
 
 
 def parse_json_field(field_value: str | None, field_name: str) -> Any:
@@ -386,82 +329,14 @@ def parse_field_alphas(default_field_alphas: str | None) -> dict[str, float] | N
     return result
 
 
-async def generate_kb_description_if_missing(
-    description: str | None,
-    enable_llm_enrichment: bool,
-    saved_files: list[str],
-    tenant_id: str | None = None,
-) -> str:
-    """
-    Auto-generate KB description if missing and enrichment is enabled.
-
-    Args:
-        description: Current description (may be None/empty)
-        enable_llm_enrichment: Whether LLM enrichment is enabled
-        saved_files: List of file paths for analysis
-
-    Returns:
-        Description (original or generated)
-    """
-    if description and description.strip():
-        return description
-
-    if not enable_llm_enrichment or not saved_files:
-        return description or ""
-
-    try:
-        from config.settings import DEFAULT_ENRICHMENT_LLM_MODEL, DEFAULT_ENRICHMENT_LLM_TEMPERATURE
-        from framework.llm.litellm_service import LiteLLMService
-        from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
-
-        llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
-
-        # Sample file names for context
-        file_list_preview = "\n".join([f"- {Path(p).name}" for p in saved_files[:20]])
-
-        prompt = (
-            "You are summarizing a knowledge base composed of uploaded documents.\n"
-            "Write a concise 2-4 sentence description suitable for end-users.\n"
-            "Focus on what kinds of information the KB contains.\n\n"
-            f"Files (sample):\n{file_list_preview}\n\n"
-            "Return only the description."
-        )
-
-        completion = await llm_service.create_chat_completion(
-            messages=[{"role": "user", "content": prompt}],
-            model=DEFAULT_ENRICHMENT_LLM_MODEL,
-            temperature=DEFAULT_ENRICHMENT_LLM_TEMPERATURE,
-            stream=False,
-            tenant_id=tenant_id,
-            context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME),
-        )
-
-        if completion and hasattr(completion, "choices") and completion.choices:
-            generated = (completion.choices[0].message.content or "").strip()
-            if generated:
-                logger.info(f"Auto-generated KB description: {generated[:100]}...")
-                return generated
-
-    except (ConnectionError, TimeoutError, ValueError) as e:
-        logger.warning(f"Failed to auto-generate KB description: {e}")
-
-    return description or ""
-
-
 __all__ = [
     "validate_kb_config",
     "validate_chunking_parameters",
     "validate_chunking_strategy",
-    "apply_adaptive_chunking_defaults",
-    "create_kb_instance",
-    "process_and_index_kb",
     "parse_json_field",
     "parse_multi_vector_fields",
     "parse_field_alphas",
     "resolve_overlap_percentage",
     "parse_url_patterns",
     "validate_website_crawl_config",
-    "generate_kb_description_if_missing",
-    "assign_kb_to_main_agent",
-    "register_kb_in_registry",
 ]

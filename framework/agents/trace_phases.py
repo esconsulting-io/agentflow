@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
+import contextvars
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, TypeGuard
@@ -16,6 +17,22 @@ from framework.services.execution_service import ExecutionService
 
 TRACE_PHASE_ROLE = "phase"
 TRACE_PHASE_EXCEPTION_EVENTS_ATTR = "_agentflow_trace_phase_events"
+
+# Call ids of the phases currently open around the running code, outermost
+# first. A phase entered inside another phase's ``with`` block is a child of it,
+# so it parents to the innermost open phase rather than to the agent call —
+# without this every phase lands as a peer and a parent reads as its child's
+# sibling in the trace.
+#
+# This is a ContextVar rather than a list on the recorder because sibling
+# phases run concurrently: ``_build_run_state`` gathers the response-chain load
+# and memory management as separate tasks, and each task must inherit the stack
+# as it stood when the task was created instead of observing whatever the other
+# task has since pushed. ``asyncio`` copies the context per task, which gives
+# exactly that.
+_OPEN_PHASE_CALL_IDS: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar(
+    "agentflow_open_trace_phase_call_ids", default=()
+)
 
 
 def _now() -> datetime:
@@ -243,6 +260,48 @@ async def persist_trace_phase_completion(context: ExecutionContext, event: Event
     )
 
 
+class EnclosingTracePhase:
+    """The innermost trace phase that stayed open across every sampled moment.
+
+    ``completed_phase_events`` synthesizes a phase from start/end timestamps
+    recorded while the work ran, long after that work finished. Choosing a
+    parent when the phase is *constructed* would name whatever happens to be
+    open then, not what actually contained the work.
+
+    Feed every emitted event through ``observe`` and call ``sample`` at each
+    moment the recorded interval covers. ``call_id`` is then the innermost
+    phase whose own open interval spans the whole recorded interval: a phase
+    that closed part-way through is dropped rather than becoming a parent that
+    ends before its child does.
+    """
+
+    __slots__ = ("_open", "_enclosing")
+
+    def __init__(self) -> None:
+        self._open: list[str] = []
+        self._enclosing: list[str] | None = None
+
+    def observe(self, event: Event) -> None:
+        if not is_trace_phase_event(event):
+            return
+        if event.type == EventType.START:
+            self._open.append(event.call_id)
+        elif event.type == EventType.END and event.call_id in self._open:
+            self._open.remove(event.call_id)
+
+    def sample(self) -> None:
+        if self._enclosing is None:
+            self._enclosing = list(self._open)
+            return
+        still_open = set(self._open)
+        while self._enclosing and self._enclosing[-1] not in still_open:
+            self._enclosing.pop()
+
+    @property
+    def call_id(self) -> str | None:
+        return self._enclosing[-1] if self._enclosing else None
+
+
 def completed_phase_events(
     context: ExecutionContext,
     *,
@@ -253,6 +312,7 @@ def completed_phase_events(
     start_seq: int | None,
     result: dict[str, Any] | None = None,
     end_additional_data: dict[str, Any] | None = None,
+    parent_call_id: str | None = None,
 ) -> list[Event]:
     if started_at is None or ended_at is None or not _is_int_not_bool(start_seq):
         return []
@@ -264,7 +324,7 @@ def completed_phase_events(
         call_id=f"{context.call_id}:phase:{phase_start_seq}:{name.replace(' ', '_')}",
         name=name,
         label=label,
-        parent_call_id=context.call_id,
+        parent_call_id=parent_call_id if parent_call_id is not None else context.call_id,
         root_call_id=context.root_call_id,
         started_at=started_at,
         start_seq=phase_start_seq,
@@ -299,7 +359,18 @@ class TracePhaseRecorder:
         result: dict[str, Any] | None = None,
         parent_call_id: str | None = None,
     ) -> Iterator[TracePhase]:
-        phase = TracePhase.start(self.context, name, label, input_data=input_data, parent_call_id=parent_call_id)
+        open_phase_call_ids = _OPEN_PHASE_CALL_IDS.get()
+        # An explicit ``parent_call_id`` wins so a phase recorded across an
+        # await boundary (the memory manager's, handed the phase it belongs to)
+        # can still name its parent. Otherwise the enclosing phase owns it, and
+        # ``TracePhase.start`` falls back to the agent call when none is open.
+        effective_parent_call_id = parent_call_id
+        if effective_parent_call_id is None and open_phase_call_ids:
+            effective_parent_call_id = open_phase_call_ids[-1]
+        phase = TracePhase.start(
+            self.context, name, label, input_data=input_data, parent_call_id=effective_parent_call_id
+        )
+        stack_token = _OPEN_PHASE_CALL_IDS.set((*open_phase_call_ids, phase.call_id))
         success = True
         error_type: str | None = None
         error_message: str | None = None
@@ -313,6 +384,7 @@ class TracePhaseRecorder:
             caught_exc = exc
             raise
         finally:
+            _OPEN_PHASE_CALL_IDS.reset(stack_token)
             self.events.append(phase.start_event())
             self.events.append(
                 phase.end_event(

@@ -28,16 +28,17 @@ from framework.llm.litellm_service import LiteLLMService
 from framework.llm.model_registry import JsonSchemaModelId, supports_vision
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
-from framework.models.agent_models import ReflectionResult
+from framework.models.agent_models import ReflectionCriteria, ReflectionResult
 from framework.models.core_models import LLMParams
 from framework.prompts.templates import (
     REFLECTION_ANSWER_TEMPLATE,
     REFLECTION_CONVERSATION_TEMPLATE,
-    REFLECTION_RUBRIC,
     REFLECTION_USER_PREAMBLE,
+    build_reflection_rubric,
 )
 from framework.prompts.utils import format_conversation_history
 from framework.services.service_registry import ServiceRegistry
+from framework.services.tenant_llm_service import resolve_reflection_model
 from framework.tools.tool import Tool
 from framework.utils.serialization import safe_json_loads
 from framework.vision.content_parts import (
@@ -148,7 +149,8 @@ def _build_original_request_content(
 async def reflection(
     response: ReflectionResponse,
     original_query: ReflectionQuery,
-    reflection_model: JsonSchemaModelId,
+    reflection_model: JsonSchemaModelId | None = None,
+    reflection_criteria: ReflectionCriteria | None = None,
     *,
     runtime: ToolRuntimeContext,
 ) -> AsyncGenerator[ReflectionResult, None]:
@@ -174,10 +176,16 @@ async def reflection(
     # Get shared LLM service
     llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
 
-    # Sampling and output bounds remain platform-owned while the model is the
-    # agent's persisted reflection setting.
+    # Sampling and output bounds remain platform-owned; only the model id is
+    # overridden. Resolution enforces tenant enablement + strict-JSON-schema
+    # capability: the agent's persisted judge is used when the tenant still
+    # allows it, otherwise the tenant house default, the platform default, or
+    # the cheapest enabled schema-capable chat model — never a disabled,
+    # verdict-incapable, or arbitrarily expensive judge.
+    tenant_id = get_tenant_id()
+    resolved_model = await resolve_reflection_model(tenant_id, reflection_model)
     llm_config = DEFAULT_REFLECTION_LLM_CONFIG.copy()
-    llm_config["model"] = reflection_model
+    llm_config["model"] = resolved_model
 
     # Prepare conversation context. ``format_conversation_history`` applies the
     # single recency bound, so this is the only place the window is capped.
@@ -204,7 +212,7 @@ async def reflection(
     user_follow_up += REFLECTION_ANSWER_TEMPLATE.format(agent_answer=response)
 
     messages: list[dict[str, Any]] = [
-        {"role": "system", "content": REFLECTION_RUBRIC},
+        {"role": "system", "content": build_reflection_rubric(reflection_criteria)},
         {"role": "user", "content": request_content},
         {"role": "user", "content": user_follow_up},
     ]
@@ -218,7 +226,7 @@ async def reflection(
         temperature=params.temperature,
         response_format=params.response_format,
         stream=False,
-        tenant_id=get_tenant_id(),
+        tenant_id=tenant_id,
         require_vision_model=send_media,
         request_timeout=REFLECTION_JUDGE_REQUEST_TIMEOUT_SECONDS,
     )
@@ -241,7 +249,7 @@ async def reflection(
         logger.warning(
             "Reflection judge errored; approving draft under the fail-open policy",
             event="reflection.errored",
-            data={"model": reflection_model},
+            data={"model": resolved_model},
         )
         yield ReflectionResult(outcome="errored", critique="")
         return
@@ -249,7 +257,7 @@ async def reflection(
     logger.info(
         "Reflection assessment complete",
         event="reflection.assessment",
-        data={"outcome": result.outcome, "model": reflection_model},
+        data={"outcome": result.outcome, "model": resolved_model},
     )
 
     yield result

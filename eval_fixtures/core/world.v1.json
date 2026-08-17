@@ -1454,6 +1454,20 @@
     {
       "tool": "get_record",
       "arguments": {},
+      "result": {},
+      "access": "read",
+      "match_query_contains": "xyznonexistent",
+      "match_arguments": {
+        "object_type": "accounts"
+      },
+      "raises": {
+        "error_type": "NOT_FOUND",
+        "message": "No account found for id `{record_id}`"
+      }
+    },
+    {
+      "tool": "get_record",
+      "arguments": {},
       "result": {
         "object_type": "accounts",
         "record": {
@@ -2635,7 +2649,7 @@
       "tool": "get_churn_likelihood",
       "arguments": {},
       "result": {
-        "account_id": "acc-adams-001",
+        "account_id": "b9413571-3409-407d-a1fc-3cf11087abef",
         "churn_likelihood": "moderate",
         "drivers": [
           "missing renewal date",
@@ -2646,20 +2660,6 @@
       "match_arguments": {
         "account_id": "acc-adams-001"
       }
-    },
-    {
-      "tool": "get_churn_likelihood",
-      "arguments": {},
-      "result": {
-        "account_id": "acc-adams-001",
-        "churn_likelihood": "moderate",
-        "drivers": [
-          "missing renewal date",
-          "low recent engagement"
-        ]
-      },
-      "access": "read",
-      "is_default": true
     },
     {
       "tool": "update_record_field",
@@ -5450,6 +5450,7 @@
             "assignee_user_ids": [
               "user-alex-001"
             ],
+            "record_type": "Account",
             "record_uuid": "acc-globex-001",
             "meeting_uuid": "mtg-globex-call-001"
           }
@@ -5491,6 +5492,7 @@
             "assignee_user_ids": [
               "user-alex-001"
             ],
+            "record_type": "Account",
             "record_uuid": "acc-globex-001",
             "meeting_uuid": "mtg-globex-call-001"
           }
@@ -5532,6 +5534,7 @@
             "assignee_user_ids": [
               "user-alex-001"
             ],
+            "record_type": "Account",
             "record_uuid": "acc-globex-001",
             "meeting_uuid": "mtg-globex-call-001"
           }
@@ -5573,6 +5576,7 @@
             "assignee_user_ids": [
               "user-alex-001"
             ],
+            "record_type": "Account",
             "record_uuid": "acc-globex-001",
             "meeting_uuid": "mtg-globex-call-001"
           }
@@ -5614,6 +5618,7 @@
             "assignee_user_ids": [
               "user-alex-001"
             ],
+            "record_type": "Account",
             "record_uuid": "acc-globex-001",
             "meeting_uuid": "mtg-globex-call-001"
           }
@@ -5656,11 +5661,13 @@
             "assignee_user_ids": [
               "user-alex-001"
             ],
+            "record_type": "Account",
             "record_uuid": "acc-adams-001"
           }
         }
       },
       "match_arguments": {
+        "record_type": "Account",
         "record_uuid": "acc-adams-001"
       },
       "match_query_contains": "contact adams group"
@@ -5700,11 +5707,13 @@
             "assignee_user_ids": [
               "user-alex-001"
             ],
+            "record_type": "Account",
             "record_uuid": "acc-adams-001"
           }
         }
       },
       "match_arguments": {
+        "record_type": "Account",
         "record_uuid": "acc-adams-001"
       },
       "match_query_contains": "3 days"
@@ -5744,11 +5753,13 @@
             "assignee_user_ids": [
               "user-alex-001"
             ],
+            "record_type": "Account",
             "record_uuid": "acc-adams-001"
           }
         }
       },
       "match_arguments": {
+        "record_type": "Account",
         "record_uuid": "acc-adams-001"
       },
       "match_query_contains": "three days"
@@ -5788,11 +5799,13 @@
             "assignee_user_ids": [
               "user-alex-001"
             ],
+            "record_type": "Account",
             "record_uuid": "acc-adams-001"
           }
         }
       },
       "match_arguments": {
+        "record_type": "Account",
         "record_uuid": "acc-adams-001"
       },
       "match_query_contains": "do not respond"
@@ -5832,11 +5845,13 @@
             "assignee_user_ids": [
               "user-alex-001"
             ],
+            "record_type": "Account",
             "record_uuid": "acc-adams-001"
           }
         }
       },
       "match_arguments": {
+        "record_type": "Account",
         "record_uuid": "acc-adams-001"
       },
       "match_query_contains": "don't hear"
@@ -5876,11 +5891,13 @@
             "assignee_user_ids": [
               "user-alex-001"
             ],
+            "record_type": "Account",
             "record_uuid": "acc-adams-001"
           }
         }
       },
       "match_arguments": {
+        "record_type": "Account",
         "record_uuid": "acc-adams-001"
       },
       "match_query_contains": "does not respond"
@@ -5920,6 +5937,7 @@
             "assignee_user_ids": [
               "user-alex-001"
             ],
+            "record_type": "Account",
             "record_uuid": "acc-globex-001"
           }
         }
@@ -5960,6 +5978,7 @@
             "assignee_user_ids": [
               "user-alex-001"
             ],
+            "record_type": "Account",
             "record_uuid": "acc-globex-001",
             "meeting_uuid": "mtg-globex-call-001"
           }
@@ -5992,6 +6011,7 @@
             "name": "Confirm training dates with Lisa Hammond",
             "status": "open",
             "dueAt": "2026-07-16T17:00:00Z",
+            "record_type": "Account",
             "record_uuid": "acc-globex-001",
             "meeting_uuid": "mtg-globex-call-001"
           }
@@ -6728,6 +6748,20 @@
       "is_default": true
     },
     {
+      "tool": "recall_memory",
+      "arguments": {},
+      "result": {
+        "memories": [
+          {
+            "id": "mem-archive-001",
+            "content": "Adams Group renewal pricing: 125 seats at $48 per seat per month; pricing is valid through July 31, 2026; annual prepayment discount is 5%."
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "adams group renewal pricing"
+    },
+    {
       "tool": "forget_memory",
       "arguments": {},
       "result": {
@@ -6881,46 +6915,10 @@
     {
       "tool": "load_artifact_spec",
       "arguments": {},
-      "result": "**Email Draft:**\n`<draft_email><to>...</to><subject>...</subject><body>...</body></draft_email>`\nRequired for send-ready drafts: to, subject, body. Optional: cc, bcc, attachments, reply_to_email_id, thread_id, in_reply_to, references.\nRecipient rule: use grounded email addresses; they do not need to exist as CRM contacts. A valid address\nfrom the user, current draft, provided context, or thread is enough. If only a name/account/role is known,\nresolve the address first (for example with `search_records(..., objects=[\"contacts\"])`,\n`get_contact_information`, or thread participants). If ambiguous, ask instead of guessing.\nFor replies in an existing thread, include the canonical reply target so the draft lands in the correct thread:\n- `<thread_id>provider thread ID</thread_id>` (from email_threads or get_email)\n- `<reply_to_email_id>Syncly email_id of the email being replied to</reply_to_email_id>`\nUse `<in_reply_to>` / `<references>` only as fallback threading fields when no Syncly reply target is available.\nWhen attachments are relevant, include attachment filenames from user-uploaded conversation files.\nPreferred attachments format: `<attachments>[{\"file_id\":\"...\",\"name\":\"...\"}]</attachments>`; fallback: comma-separated names.\nTo attach a self-generated report, magazine, or cached query result, first call `save_as_file(ref=\"art_xxx\", format=...)` \u2014 the artifact's system-event hint names its valid formats \u2014 to get a `file_id`, then include `{\"file_id\": <returned>, \"name\": <returned>}` in the attachments array.\nOr use the short form `{\"art_id\": \"art_xxx\", \"format\": \"docx\"}` \u2014 the system auto-materializes it server-side.\nTo revise: add `id=\"art_xxx\"` attribute.",
-      "access": "read",
-      "match_arguments": {
-        "artifact_type": "draft_email"
-      }
-    },
-    {
-      "tool": "load_artifact_spec",
-      "arguments": {},
       "result": "**Report:**\n`<report><title>...</title><content>...markdown...</content></report>`\nRequired: title, content.\nThe `content` field is full Markdown \u2014 use headings, lists, tables, bold/italic, code blocks, and images via `![alt](url)`.\nDo NOT repeat the title as the first heading inside `content` \u2014 the title is already displayed separately above the document body.\nDo NOT use `<cite>`, `<mention>`, or any other XML tags inside report content \u2014 the report renderer only supports Markdown. For source references, use markdown links: `[Source Title](url)`.\nFor charts, embed a fenced code block with language `chart` containing a JSON object: `{\"type\":\"bar\",\"series\":[...],\"categories\":[...]}`.\nUse this when the user asks for a report, summary document, analysis, or any structured document meant for reading or export.\nDo not use this for short inline answers \u2014 use it only when the user wants a standalone document they can review, edit, and download.\nTo attach the report to an outbound message, call `save_as_file(ref=\"<art_id>\", format=\"docx\")` (or `format=\"pdf\"`) and pass the returned `{file_id, name}` into the message's attachments array.\nTo revise: add `id=\"art_xxx\"` attribute.",
       "access": "read",
       "match_arguments": {
         "artifact_type": "report"
-      }
-    },
-    {
-      "tool": "load_artifact_spec",
-      "arguments": {},
-      "result": "**Slack Draft:**\n`<draft_slack_message><channel>...</channel><text>...</text><thread_ts>...</thread_ts><scheduled_at>2026-03-07T14:30:00-05:00</scheduled_at><attachments>[{\"file_id\":\"...\",\"name\":\"...\"}]</attachments></draft_slack_message>`\nRequired: channel, text. Optional: thread_ts, scheduled_at, attachments.\nUse `scheduled_at` only for scheduled Slack delivery and provide it as an absolute ISO 8601 datetime with `Z` or an explicit timezone offset.\nUse this when drafting a Slack message for user review/edit before sending or scheduling.\nPreferred attachments format: `<attachments>[{\"file_id\":\"...\",\"name\":\"...\"}]</attachments>`; fallback: comma-separated names.\nTo attach a self-generated report, magazine, or cached query result, first call `save_as_file(ref=\"art_xxx\", format=...)` \u2014 the artifact's system-event hint names its valid formats \u2014 to get a `file_id`, then include `{\"file_id\": <returned>, \"name\": <returned>}` in the attachments array.\nOr use the short form `{\"art_id\": \"art_xxx\", \"format\": \"docx\"}` \u2014 the system auto-materializes it server-side.\nTo revise: add `id=\"art_xxx\"` attribute.",
-      "access": "read",
-      "match_arguments": {
-        "artifact_type": "draft_slack_message"
-      }
-    },
-    {
-      "tool": "load_artifact_spec",
-      "arguments": {},
-      "result": "**Task Draft:**\n`<draft_task>{\"name\":\"...\",\"description\":\"...\",\"dueAt\":\"ISO\",\"priority\":\"medium\",\"assignees\":[{\"userId\":\"...\",\"email\":\"...\"}],\"record\":{\"id\":\"...\",\"name\":\"...\",\"type\":\"Account\"}}</draft_task>`\nRequired: name. Optional: description, dueAt, priority, assignees, record.\nIf `record` is included, `record.id` and canonical `record.type` are required.\nThe user can review, edit, and save the task.\nUse this only for a normal task the user or team should track.\nDo not use `<draft_task>` when the request is for the agent to wake this conversation later, follow up at a specific time, or run on a recurring cadence; use goal wait tools for active goals or `create_automation` for future automated work.\nTo revise: add `id=\"art_xxx\"` attribute.",
-      "access": "read",
-      "match_arguments": {
-        "artifact_type": "draft_task"
-      }
-    },
-    {
-      "tool": "load_artifact_spec",
-      "arguments": {},
-      "result": "**Records Table:** `<records_table ref=\"CACHE_ID\" />` - emit after a Records tool returns a cache_id for CRM rows.\nUse for clickable, editable CRM record-list UX. Do not use this for arbitrary SQL, aggregate rows, or hand-authored\ntable JSON.",
-      "access": "read",
-      "match_arguments": {
-        "artifact_type": "records_table"
       }
     },
     {

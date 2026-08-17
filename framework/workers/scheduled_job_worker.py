@@ -17,13 +17,13 @@ import time
 from typing import Any
 from uuid import uuid4
 
-from croniter import croniter
 from sqlalchemy import text
 
 from framework.context.tool_context import service_principal_context
 from framework.database.connection import get_async_session, tenant_context
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
+from framework.utils.scheduled_job_time import calculate_next_run
 
 logger = get_logger()
 _metrics = MetricsClient.get()
@@ -39,6 +39,11 @@ STALE_QUEUED_EXECUTION_AFTER_SECONDS = POLL_TENANT_TIMEOUT_SECONDS + 300
 
 
 def register_job_handler(job_type: str, handler: JobHandler) -> None:
+    existing = _HANDLERS.get(job_type)
+    if existing is handler:
+        return
+    if existing is not None:
+        raise ValueError(f"scheduled job handler {job_type!r} is already registered")
     _HANDLERS[job_type] = handler
 
 
@@ -53,16 +58,6 @@ def _build_execution_key(job_id: str, scheduled_run_at: datetime) -> str:
     return f"{job_id}:{scheduled_utc.isoformat(timespec='seconds')}"
 
 
-def _calculate_next_run(schedule: str, tz: str) -> datetime:
-    """Return the next cron occurrence after now, preserving best-effort periodic semantics."""
-    from zoneinfo import ZoneInfo
-
-    local_tz = ZoneInfo(tz) if tz and tz != "UTC" else timezone.utc
-    now_local = datetime.now(local_tz)
-    cron = croniter(schedule, now_local)
-    return cron.get_next(datetime).astimezone(timezone.utc)
-
-
 async def _claim_due_jobs(tenant_id: str, *, limit: int = 10) -> list[dict[str, Any]]:
     """Atomically claim due jobs by scheduled occurrence.
 
@@ -74,6 +69,10 @@ async def _claim_due_jobs(tenant_id: str, *, limit: int = 10) -> list[dict[str, 
     """
     if limit < 1:
         raise ValueError("limit must be >= 1")
+
+    registered_job_types = sorted(_HANDLERS)
+    if not registered_job_types:
+        return []
 
     now = datetime.now(timezone.utc)
     claimed_jobs: list[dict[str, Any]] = []
@@ -88,12 +87,18 @@ async def _claim_due_jobs(tenant_id: str, *, limit: int = 10) -> list[dict[str, 
                     WHERE tenant_id = :tenant_id
                       AND active = true
                       AND next_run_at <= :now
+                      AND job_type = ANY(CAST(:registered_job_types AS text[]))
                     ORDER BY next_run_at ASC
                     LIMIT :limit
                     FOR UPDATE SKIP LOCKED
                     """
                 ),
-                {"tenant_id": tenant_id, "now": now, "limit": limit},
+                {
+                    "tenant_id": tenant_id,
+                    "now": now,
+                    "limit": limit,
+                    "registered_job_types": registered_job_types,
+                },
             )
             due_jobs = [dict(row) for row in result.mappings().all()]
 
@@ -110,7 +115,7 @@ async def _claim_due_jobs(tenant_id: str, *, limit: int = 10) -> list[dict[str, 
                     )
                     continue
                 scheduled_run_at = _normalize_scheduled_run_at(raw_scheduled_run_at)
-                next_run = _calculate_next_run(schedule, tz)
+                next_run = calculate_next_run(schedule, tz)
                 execution_key = _build_execution_key(job_id, scheduled_run_at)
                 exec_id = str(uuid4())
 
@@ -287,8 +292,44 @@ async def _update_job_after_run(job_id: str, duration_ms: int, error: str | None
         await session.commit()
 
 
+async def _warn_catalog_drift(tenant_id: str) -> None:
+    """Emit one WARN + counter when catalog job types are missing or inactive."""
+    from framework.services.scheduled_job_service import find_catalog_drift
+
+    try:
+        drift = await find_catalog_drift(tenant_id)
+    except Exception:
+        logger.error(
+            f"Scheduled job catalog drift check failed for tenant {tenant_id}",
+            event="worker.scheduled.catalog_drift_check_failed",
+            data={"tenant_id": tenant_id},
+            exc_info=True,
+        )
+        return
+
+    if not drift:
+        return
+
+    logger.warning(
+        f"Scheduled job catalog drift for tenant {tenant_id}: "
+        + ", ".join(f"{item['job_type']} ({item['reason']})" for item in drift),
+        event="worker.scheduled.catalog_drift",
+        data={
+            "tenant_id": tenant_id,
+            "drift": drift,
+            "drift_count": len(drift),
+        },
+    )
+    _metrics.increment(
+        "worker.scheduled.catalog_drift",
+        tags=[f"tenant:{tenant_id}"],
+    )
+
+
 async def poll_tenant(tenant_id: str) -> None:
     async with tenant_context(tenant_id):
+        await _warn_catalog_drift(tenant_id)
+
         reaped = await reap_stale_executions(tenant_id)
         if reaped:
             logger.warning(f"Reaped {reaped} stale scheduled job execution(s) for tenant {tenant_id}")
@@ -331,13 +372,11 @@ async def poll_tenant(tenant_id: str) -> None:
             error_msg: str | None = None
             result: dict[str, Any] | None = None
 
-            # Handlers that reach the warehouse (account research, recommendations)
-            # go through the GraphQL client, which authenticates from the tool-context
-            # principal — not the DB-routing ``tenant_context`` above. Scheduled jobs
-            # are tenant-wide with no delegated human, so run each handler as a
-            # tenant-scoped service principal (INTERNAL_API_TOKEN + snc-tenant +
-            # snc-userid=system@syncly.us). ``service_principal_context`` restores
-            # the prior tool-context on exit and leaves the DB-routing tenant untouched.
+            # Extension handlers may call tenant-scoped external services through the
+            # tool-context principal, independently of the DB-routing ``tenant_context``
+            # above. Run every handler as a tenant-scoped service principal;
+            # ``service_principal_context`` restores the prior tool context on exit and
+            # leaves the database-routing tenant untouched.
             try:
                 with service_principal_context(tenant_id):
                     handler_result = await asyncio.wait_for(handler(tenant_id, config), timeout=HANDLER_TIMEOUT_SECONDS)

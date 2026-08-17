@@ -44,7 +44,7 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.refresh import KB_REFRESH_OPERATION, reconcile_refresh_finalization
 from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
-from framework.utils.sse import create_sse_response, release_sse_slot, sse_slot_or_503, try_acquire_sse_slot
+from framework.utils.sse import acquire_sse_slot_or_503, create_sse_response, try_acquire_sse_slot
 
 router = APIRouter(
     prefix="/batches",
@@ -573,19 +573,20 @@ async def stream_batch_status(
         raise HTTPException(status_code=404, detail="Job not found")
     _require_batch_owner(job, current_user)
 
-    async with sse_slot_or_503(
+    sse_lease = await acquire_sse_slot_or_503(
         tenant_id=current_user.tenant_name,
         user_id=current_user.user_id,
         acquire=try_acquire_sse_slot,
-        release=release_sse_slot,
-    ) as sse_lease:
-        response = create_sse_response(
+    )
+    try:
+        return create_sse_response(
             _batch_status_events(batch_id, current_user=current_user, poll_interval=poll_interval),
             cancel_on_disconnect=False,
-            release_sse_slot_on_close=True,
+            sse_lease=sse_lease,
         )
-        sse_lease.handed_off = True
-        return response
+    except BaseException:
+        sse_lease.release()
+        raise
 
 
 @router.get(

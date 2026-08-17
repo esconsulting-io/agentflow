@@ -190,6 +190,7 @@ async def test_model_policy_snapshot_uses_exact_persisted_selection_in_one_query
                 [selected_model],
                 [non_chat_restriction],
                 default_agentflow_helper_models(),
+                None,
                 config,
             )
             for config in platform_configs
@@ -216,6 +217,7 @@ async def test_model_policy_snapshot_rejects_persisted_chat_deny_list() -> None:
                 ["openai/gpt-5.4"],
                 default_agentflow_helper_models(),
                 None,
+                None,
             )
         ],
     )
@@ -227,7 +229,7 @@ async def test_model_policy_snapshot_rejects_persisted_chat_deny_list() -> None:
 @pytest.mark.asyncio
 async def test_model_policy_snapshot_rejects_invalid_persisted_key_mode() -> None:
     service = TenantLLMService()
-    _stub_policy_query(service, [("unexpected", [], [], [], default_agentflow_helper_models(), None)])
+    _stub_policy_query(service, [("unexpected", [], [], [], default_agentflow_helper_models(), None, None)])
 
     with pytest.raises(ValueError, match="Invalid persisted LLM key mode"):
         await service.get_model_policy("tenant-a")

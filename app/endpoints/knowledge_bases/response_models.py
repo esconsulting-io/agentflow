@@ -49,6 +49,13 @@ class KnowledgeBaseSearchMetadataResponse(BaseModel):
     advanced_features: dict[str, Any] | None = None
     errors: list[KnowledgeBaseSearchErrorResponse] | None = None
     kb_timings: list[KnowledgeBaseSearchTimingResponse] | None = None
+    truncated: bool | None = Field(
+        default=None,
+        description=(
+            "Whether the evidence budget cut qualified results. Emitted by multi-KB fusion; "
+            "single-KB surfaces legitimately omit it (None)."
+        ),
+    )
 
 
 class KnowledgeBaseSearchDocumentResponse(BaseModel):
@@ -106,7 +113,7 @@ class KnowledgeBaseRefreshProgress(BaseModel):
 
 
 class KnowledgeBaseRefreshResult(BaseModel):
-    """Terminal result of a successful atomic refresh."""
+    """Terminal result of a successful refresh or reindex."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -115,11 +122,11 @@ class KnowledgeBaseRefreshResult(BaseModel):
 
 
 class KnowledgeBaseRefreshError(BaseModel):
-    """Safe, bounded terminal refresh failure."""
+    """Safe, bounded terminal refresh or reindex failure."""
 
     model_config = ConfigDict(extra="forbid")
 
-    code: Literal["refresh_failed", "refresh_cancelled"]
+    code: Literal["refresh_failed", "refresh_cancelled", "reindex_failed", "reindex_cancelled"]
     message: StrictStr = Field(..., max_length=1000)
 
 
@@ -181,7 +188,6 @@ class KnowledgeBaseCreateResponse(BaseModel):
     message: str = Field(..., description="Human-readable creation result")
     id: str = Field(..., description="Knowledge base ID")
     name: str = Field(..., description="Knowledge base name")
-    files_uploaded: int = Field(..., description="Number of files uploaded to backing storage")
     status: str = Field(..., description="Creation status")
     configuration: dict[str, Any] = Field(..., description="Persisted knowledge-base configuration")
     source_type: str = Field(..., description="Detected source type")
@@ -248,6 +254,7 @@ class KnowledgeBaseUpdateResponse(BaseModel):
     updated_fields: list[str] = Field(..., description="Fields changed by the request")
     configuration: dict[str, Any] = Field(..., description="Updated knowledge-base configuration")
     requires_refresh: bool | None = Field(None, description="Whether website changes require a refresh")
+    requires_reindex: bool = Field(..., description="Whether indexing-setting changes require a reindex")
 
 
 class KnowledgeBaseDocumentUploadResponse(BaseModel):

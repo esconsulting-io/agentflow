@@ -27,6 +27,7 @@ from framework.batch.job_store import (
     increment_child_message_wake_count,
     is_running_async_job_status,
     is_terminal_async_job_status,
+    list_runnable_sub_agent_jobs,
     mark_cancelled,
     public_async_job_status,
     sub_agent_async_job_id,
@@ -66,6 +67,9 @@ _MESSAGE_WAIT_MAX_SECONDS = 300.0
 _MESSAGE_WAIT_POLL_SECONDS = 0.75
 _MESSAGE_MAX_CHARS = 4000
 _PROGRESS_QUESTION_MAX_CHARS = 1000
+# Keep the structured error catalog small enough for the standard error envelope;
+# ``available_tasks_total`` and ``available_tasks_truncated`` expose the omitted tail.
+_MESSAGE_SUB_AGENT_AVAILABLE_TASK_LIMIT = 5
 _TASK_STATUS_NEXT_CHECK_SECONDS = 5
 _TASK_STALE_AFTER_SECONDS = 900
 # Per-delegation cap on how many times a running child may wake its parent.
@@ -478,7 +482,7 @@ async def get_sub_agent_progress(
             response["heartbeat_age_seconds"] = heartbeat_age
             response["stale"] = heartbeat_age > _TASK_STALE_AFTER_SECONDS
     if raw_status == "queued":
-        response["summary"] = "I have not started yet. The background sub-agent task is still queued."
+        response["summary"] = "The background sub-agent has not started yet. The task is still queued."
         response["summary_mode"] = "status"
         return response
     if is_terminal_async_job_status(raw_status):
@@ -499,7 +503,7 @@ async def get_sub_agent_progress(
     conversation_id = config.get("conversation_id")
     tool_call_id = config.get("tool_call_id")
     if not conversation_id or not tool_call_id:
-        response["summary"] = "I do not have conversation context available for this background task."
+        response["summary"] = "The background sub-agent has no conversation context available for this task."
         response["summary_mode"] = "unavailable"
         return response
 
@@ -513,13 +517,13 @@ async def get_sub_agent_progress(
     if execution_state is not None:
         response["execution_state"] = execution_state
     if not parts:
-        response["summary"] = "I do not have recorded activity yet."
+        response["summary"] = "The background sub-agent has no recorded activity yet."
         response["summary_mode"] = "unavailable"
         return response
 
     context_messages = _build_progress_context(parts)
     if not context_messages:
-        response["summary"] = "I do not have summarizable activity yet."
+        response["summary"] = "The background sub-agent has no summarizable activity yet."
         response["summary_mode"] = "unavailable"
         return response
 
@@ -557,7 +561,7 @@ async def get_sub_agent_progress(
 
     # The progress answer is itself LLM-written text that flows back into the
     # parent agent's context — scrub it like any other historical assistant text.
-    response["summary"] = sanitize_assistant_artifacts(summary.strip()) or "I am still working."
+    response["summary"] = sanitize_assistant_artifacts(summary.strip()) or "The background sub-agent is still working."
     return response
 
 
@@ -606,7 +610,65 @@ async def message_sub_agent(
 
     job = await get_status(task_id)
     if not job:
-        raise ToolError(f"Background task not found: {task_id}")
+        # Agents commonly pass a sub-agent display label (e.g. "Research Agent") as the
+        # task_id. The lookup MUST fail exactly — no fuzzy match or alias resolution —
+        # but the error contract needs to give the model the exact ids it can pass so
+        # it can self-correct instead of retrying the same wrong label. Enumerate the
+        # runnable set scoped to this parent+conversation from the authoritative
+        # batch_jobs catalog and surface it as machine-readable details.
+        current_conversation_id = _runtime_conversation_id(runtime)
+        parent_agent_id = runtime.identity.agent_id
+        current_user_id = runtime.identity.user_id
+        current_tenant_id = runtime.identity.tenant_id
+        available: list[dict[str, str]] = []
+        available_total = 0
+        if (
+            isinstance(current_conversation_id, str)
+            and current_conversation_id
+            and isinstance(parent_agent_id, str)
+            and parent_agent_id
+            and isinstance(current_user_id, str)
+            and current_user_id
+            and isinstance(current_tenant_id, str)
+            and current_tenant_id
+        ):
+            available, available_total = await list_runnable_sub_agent_jobs(
+                user_id=current_user_id,
+                tenant_id=current_tenant_id,
+                conversation_id=current_conversation_id,
+                agent_id=parent_agent_id,
+                limit=_MESSAGE_SUB_AGENT_AVAILABLE_TASK_LIMIT,
+            )
+            available.sort(key=lambda entry: entry["task_id"])
+        available_truncated = available_total > len(available)
+        if available:
+            listed = ", ".join(
+                f"{entry['task_id']} ({entry['tool_name']})" if entry.get("tool_name") else entry["task_id"]
+                for entry in available
+            )
+            catalog_scope = f"showing {len(available)} of {available_total}" if available_truncated else "showing all"
+            not_found_message = (
+                f"Background task not found: {task_id!r}. Pass the exact task_id string returned by "
+                f"the delegation tool result, not a display label. Runnable sub-agent tasks in this "
+                f"conversation ({catalog_scope}): {listed}."
+            )
+        else:
+            not_found_message = (
+                f"Background task not found: {task_id!r}. Pass the exact task_id string returned by "
+                f"the delegation tool result, not a display label. No runnable sub-agent tasks exist "
+                f"in this conversation right now."
+            )
+        raise ToolError(
+            not_found_message,
+            tool_name="message_sub_agent",
+            error_type="VALIDATION_ERROR",
+            details={
+                "requested_task_id": task_id,
+                "available_tasks": available,
+                "available_tasks_total": available_total,
+                "available_tasks_truncated": available_truncated,
+            },
+        )
 
     try:
         config = _extract_job_config(

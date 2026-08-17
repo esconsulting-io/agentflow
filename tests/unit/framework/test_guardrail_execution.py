@@ -75,7 +75,7 @@ async def test_resolve_execution_plan_partitions_stage_and_mode(monkeypatch) -> 
 
 
 @pytest.mark.asyncio
-async def test_resolve_execution_plan_uses_tenant_configured_cadence(monkeypatch) -> None:
+async def test_resolve_execution_plan_uses_assigned_instance_cadence(monkeypatch) -> None:
     rows = [
         _row(
             "pii_detection",

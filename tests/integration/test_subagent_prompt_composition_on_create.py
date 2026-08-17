@@ -228,7 +228,10 @@ async def test_create_with_create_mutation_persists_agent_owned_block() -> None:
     try:
         db = await get_database()
         parent_id = await _create_parent_agent(db)
-        new_block_id = "role"
+        # ``role`` became a global (all-agents) registered block with the
+        # position-gating change, so a tenant "create" mutation for that name
+        # is now correctly rejected as a collision; use an unregistered name.
+        new_block_id = "tenant_custom_role"
         body = "Integration-test custom role sentinel."
         mutation = {
             "action": "create",

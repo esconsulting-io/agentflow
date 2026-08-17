@@ -50,7 +50,7 @@ pytestmark = [
 
 
 async def _seed_conversation(tenant: str, *, conversation_id: str, user_id: str) -> None:
-    grant_id = "cg_" + hashlib.md5(f"{conversation_id}:owner:{user_id}".encode()).hexdigest()
+    grant_id = "cg_" + hashlib.sha256(f"{conversation_id}:owner:{user_id}".encode()).hexdigest()[:32]
     set_current_tenant(tenant)
     try:
         db = await get_database()

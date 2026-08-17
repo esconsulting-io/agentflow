@@ -36,7 +36,10 @@ def client() -> TestClient:
     async def _current_user() -> AuthenticatedPrincipal:
         set_current_tenant("test")
         return authenticated_principal_fixture(
-            user_id=canonical_test_user_id("auth0|test"), email="test@example.com", tenant_name="test"
+            user_id=canonical_test_user_id("auth0|test"),
+            email="test@example.com",
+            tenant_name="test",
+            token_scopes=("agentflow:admin",),
         )
 
     previous = app.dependency_overrides.get(get_current_user)
@@ -700,7 +703,7 @@ def test_website_preview_uses_crawler_source_and_shared_pattern_validation(
             )
 
     monkeypatch.setattr(preview_module, "assert_url_fetch_allowed", _allow_url)
-    monkeypatch.setattr("framework.knowledge.sources.website.WebsiteKnowledgeSource", _FakeWebsiteSource)
+    monkeypatch.setattr("app.endpoints.knowledge_bases.preview.WebsiteKnowledgeSource", _FakeWebsiteSource)
 
     response = client.post(
         "/api/v1/knowledge-bases/website-preview",
@@ -728,6 +731,9 @@ def test_website_preview_uses_crawler_source_and_shared_pattern_validation(
     assert source_kwargs["url"] == "https://docs.example.test"
     assert source_kwargs["max_depth"] == 2
     assert source_kwargs["max_pages"] == 5
+    # Interactive previews bound the robots.txt Crawl-delay contribution to the
+    # preview pacing cap; real crawls keep the crawler's 10s max.
+    assert source_kwargs["max_robots_crawl_delay"] == 1.0
     assert source_kwargs["include_patterns"] == ["docs", "pricing"]
     assert source_kwargs["exclude_patterns"] == ["archive"]
     assert body["suggestions"]["llm_enrichment_recommended"] is True
@@ -751,7 +757,7 @@ def test_website_preview_maps_terminal_ingestion_failure_to_502(
             yield  # pragma: no cover
 
     monkeypatch.setattr(preview_module, "assert_url_fetch_allowed", _allow_url)
-    monkeypatch.setattr("framework.knowledge.sources.website.WebsiteKnowledgeSource", _FailingWebsiteSource)
+    monkeypatch.setattr("app.endpoints.knowledge_bases.preview.WebsiteKnowledgeSource", _FailingWebsiteSource)
 
     response = client.post(
         "/api/v1/knowledge-bases/website-preview",

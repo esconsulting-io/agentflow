@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass
-import logging
 import re
 
 from bs4 import BeautifulSoup, Tag
 from bs4.element import NavigableString
 
-logger = logging.getLogger(__name__)
+from framework.logging.enhanced_logger import get_logger
+
+logger = get_logger()
 
 _CONTENT_ROOT_SELECTORS = (
     "main",

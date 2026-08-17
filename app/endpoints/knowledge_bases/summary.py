@@ -5,6 +5,7 @@ from fastapi import Depends, Path  # type: ignore
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.utils.file_utils import get_file_metadata
 
 
 @router.get("/{id}/summary")
@@ -18,10 +19,7 @@ async def get_kb_content_summary(
     files_data: list[dict] = []
     for file_path in kb.source_paths:
         try:
-            from framework.utils.file_utils import get_file_metadata
-
-            file_info = await get_file_metadata(file_path)
-            files_data.append(file_info)
+            files_data.append(get_file_metadata(file_path))
         except OSError as e:
             logger.warning(f"Could not get file info for '{file_path}': {e}")
 

@@ -58,6 +58,7 @@ async def seed_default_guardrails_for_agent(
         return len(default_definitions)
 
     selected = set(guardrail_ids)
+    await db.validate_guardrail_assignments_in_session(session, agent_id, list(guardrail_ids))
     for guardrail_id in guardrail_ids:
         await db.assign_guardrail_if_absent_in_session(session, agent_id, guardrail_id)
     for definition in load_guardrail_definitions():

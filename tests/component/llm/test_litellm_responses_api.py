@@ -8,7 +8,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from litellm.exceptions import ContextWindowExceededError, RateLimitError
+from litellm.exceptions import BadRequestError, ContextWindowExceededError, RateLimitError
 import pytest
 
 from framework.llm.litellm_service import (
@@ -17,10 +17,16 @@ from framework.llm.litellm_service import (
     LLMProtocolError,
     RedactedProviderDiagnosticError,
 )
+from framework.models.enums import MessageRole
 
 
-class FakePreviousResponseNotFoundError(Exception):
-    pass
+def previous_response_not_found_error(message: str, *, body: dict | None = None) -> BadRequestError:
+    return BadRequestError(
+        message=message,
+        model="grok-4-1-fast-non-reasoning",
+        llm_provider="xai",
+        body=body,
+    )
 
 
 SLACK_GET_MESSAGE_TOOL = {
@@ -179,12 +185,12 @@ class TestMessagesToResponsesInput:
             {"type": "function_call_output", "call_id": "call_abc", "output": '{"temp": 72}'},
         ]
 
-    def test_enum_role_converted(self):
+    def test_rejects_arbitrary_value_object_as_role(self):
         class FakeRole:
             value = "user"
 
-        result = LiteLLMService._messages_to_responses_input([{"role": FakeRole(), "content": "test"}])
-        assert result == [{"role": "user", "content": "test"}]
+        with pytest.raises(ValueError, match="Unsupported message role for Responses API"):
+            LiteLLMService._messages_to_responses_input([{"role": FakeRole(), "content": "test"}])
 
     def test_assistant_reasoning_content_not_round_tripped_on_responses_path(self):
         # Only OpenAI/xAI reach _messages_to_responses_input (see the
@@ -445,6 +451,43 @@ class TestStreamAdapter:
         with pytest.raises(LLMProtocolError, match="provider failure event"):
             async for _ in service._adapt_responses_stream(fake_stream(), {}, model="openai/gpt-5.4"):
                 pass
+
+    @pytest.mark.parametrize(
+        "failure_event",
+        [
+            SimpleNamespace(
+                type="error",
+                error=SimpleNamespace(
+                    type="insufficient_quota",
+                    code="credit_balance_exhausted",
+                    message="You have no credits remaining.",
+                ),
+            ),
+            SimpleNamespace(
+                type="response.failed",
+                response=SimpleNamespace(
+                    error=SimpleNamespace(
+                        type="insufficient_quota",
+                        code="credit_balance_exhausted",
+                        message="You have no credits remaining.",
+                    ),
+                ),
+            ),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_response_credit_failure_preserves_provider_classification_metadata(self, failure_event):
+        async def fake_stream():
+            yield failure_event
+
+        service = LiteLLMService()
+        with pytest.raises(LLMProtocolError) as exc_info:
+            async for _ in service._adapt_responses_stream(fake_stream(), {}, model="openai/gpt-5.4"):
+                pass
+
+        assert exc_info.value.provider_error_type == "insufficient_quota"
+        assert exc_info.value.provider_error_code == "credit_balance_exhausted"
+        assert exc_info.value.model == "openai/gpt-5.4"
 
     @pytest.mark.asyncio
     async def test_single_content_part_has_no_extra_separator(self):
@@ -1687,6 +1730,99 @@ class TestCreateResponse:
             )
 
     @pytest.mark.asyncio
+    async def test_non_stream_response_uses_the_shared_handler_selected_after_governance(self):
+        """Credential/capacity waits must not leave the provider call holding a stale handler."""
+        service = LiteLLMService()
+        stale_handler = object()
+        current_handler = {"value": stale_handler}
+        replacement_handler = object()
+        fake_result = SimpleNamespace(
+            id="resp_xai",
+            output_text="ok",
+            output=[],
+            usage=SimpleNamespace(input_tokens=1, output_tokens=1),
+        )
+
+        async def resolve_governance(*_args, **_kwargs):
+            current_handler["value"] = replacement_handler
+            return SimpleNamespace(
+                credentials=SimpleNamespace(params={}),
+                budget_reservations=SimpleNamespace(has_reservations=False),
+            )
+
+        with (
+            mocked_non_stream_responses(fake_result) as mock_litellm,
+            patch(
+                "framework.llm.litellm_service._resolve_litellm_credentials_with_governance",
+                new=resolve_governance,
+            ),
+            patch(
+                "framework.llm.litellm_service._install_shared_http_client_for_request",
+                side_effect=lambda *_args, **_kwargs: current_handler["value"],
+            ),
+        ):
+            await service.create_response(
+                messages=[{"role": "user", "content": "hi"}],
+                model="xai/grok-4",
+                temperature=0.7,
+                stream=False,
+                response_metadata={},
+            )
+
+        assert mock_litellm.aresponses.call_args.kwargs["client"] is replacement_handler
+
+    @pytest.mark.asyncio
+    async def test_stream_retry_reacquires_the_shared_responses_handler(self):
+        """A pool rebuilt after one failed open must be used by the next provider attempt."""
+        service = LiteLLMService()
+        first_handler = object()
+        current_handler = {"value": first_handler}
+        replacement_handler = object()
+
+        async def fake_stream():
+            yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="ok")
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_test", output=[]),
+            )
+
+        async def reopen_after_pool_rebuild(open_fn, *, response_metadata=None):  # noqa: ARG001
+            try:
+                return await open_fn()
+            except OSError:
+                current_handler["value"] = replacement_handler
+                return await open_fn()
+
+        with (
+            patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
+            patch.object(service, "_open_stream_with_retry", new=reopen_after_pool_rebuild),
+            patch(
+                "framework.llm.litellm_service._install_shared_http_client_for_request",
+                side_effect=lambda *_args, **_kwargs: current_handler["value"],
+            ),
+        ):
+            mock_litellm.aresponses = AsyncMock(side_effect=[OSError("connection dropped"), fake_stream()])
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+
+            stream = await service.create_response(
+                messages=[{"role": "user", "content": "hi"}],
+                model="openai/gpt-5.4",
+                temperature=0.7,
+                stream=True,
+                response_metadata={},
+            )
+            async for _ in stream:
+                pass
+
+        assert [call.kwargs["client"] for call in mock_litellm.aresponses.call_args_list] == [
+            first_handler,
+            replacement_handler,
+        ]
+
+    @pytest.mark.asyncio
     async def test_max_tokens_maps_to_max_output_tokens_on_responses_path(self):
         """max_tokens becomes max_output_tokens on the aresponses() path; None sends no cap."""
         service = LiteLLMService()
@@ -1743,7 +1879,10 @@ class TestCreateResponse:
                 response=SimpleNamespace(id="resp_chain", output=[]),
             )
 
-        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+        with (
+            patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
+            patch("framework.llm.litellm_service.record_llm_request_snapshot", new=AsyncMock()) as snapshot,
+        ):
             mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
             mock_litellm.num_retries = 3
             mock_litellm.request_timeout = 60
@@ -1752,10 +1891,10 @@ class TestCreateResponse:
 
             stream = await service.create_response(
                 messages=[
-                    {"role": "system", "content": "Be helpful"},
-                    {"role": "user", "content": "first question"},
-                    {"role": "assistant", "content": "first answer"},
-                    {"role": "user", "content": "follow-up"},
+                    {"role": MessageRole.SYSTEM, "content": "Be helpful"},
+                    {"role": MessageRole.USER, "content": "first question"},
+                    {"role": MessageRole.ASSISTANT, "content": "first answer"},
+                    {"role": MessageRole.USER, "content": "follow-up"},
                 ],
                 model="openai/gpt-5.4",
                 temperature=0.7,
@@ -1767,12 +1906,16 @@ class TestCreateResponse:
 
             call_kwargs = mock_litellm.aresponses.call_args[1]
             assert call_kwargs["previous_response_id"] == "resp_prev"
+            assert type(call_kwargs["input"][0]["role"]) is str
             assert call_kwargs["input"] == [
                 {
                     "role": "user",
                     "content": "follow-up",
                 }
             ]
+            provider_request = snapshot.await_args.kwargs["params"]["provider_request"]
+            assert provider_request["previous_response_id"] == "resp_prev"
+            assert provider_request["input"] == call_kwargs["input"]
 
     @pytest.mark.asyncio
     async def test_previous_response_id_ignored_for_non_native_provider(self):
@@ -2264,7 +2407,14 @@ class TestCreateResponse:
             ]
 
     @pytest.mark.asyncio
-    async def test_previous_response_id_not_found_raises_specific_error(self):
+    @pytest.mark.parametrize(
+        "provider_error_message",
+        [
+            "Response with id=resp_prev not found",
+            "Previous response with id 'resp_prev' not found.",
+        ],
+    )
+    async def test_previous_response_id_not_found_raises_specific_error(self, provider_error_message):
         """Missing chained response ids surface as invalid continuation pointers."""
         service = LiteLLMService()
 
@@ -2272,9 +2422,7 @@ class TestCreateResponse:
             patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
             patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
         ):
-            mock_litellm.aresponses = AsyncMock(
-                side_effect=FakePreviousResponseNotFoundError("Response with id=resp_prev not found")
-            )
+            mock_litellm.aresponses = AsyncMock(side_effect=previous_response_not_found_error(provider_error_message))
             mock_litellm.num_retries = 3
             mock_litellm.request_timeout = 60
             mock_litellm.max_budget = 100
@@ -2311,7 +2459,15 @@ class TestCreateResponse:
             patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
         ):
             mock_litellm.aresponses = AsyncMock(
-                side_effect=FakePreviousResponseNotFoundError("Response with id=resp_prev not found")
+                side_effect=previous_response_not_found_error(
+                    "request rejected",
+                    body={
+                        "code": "previous_response_not_found",
+                        "message": "request rejected",
+                        "param": "previous_response_id",
+                        "type": "invalid_request_error",
+                    },
+                )
             )
             mock_litellm.num_retries = 3
             mock_litellm.request_timeout = 60
@@ -2382,7 +2538,7 @@ class TestCreateResponse:
             patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
             patch("framework.llm.litellm_service.build_input_data", return_value=[]),
             patch("framework.llm.litellm_service.start_span"),
-            patch("framework.llm.litellm_service._emit_llm_histograms_async"),
+            patch("framework.llm.litellm_service._emit_llm_histograms_async") as emit_metrics,
             patch("framework.observability.metrics.MetricsClient.get"),
         ):
             mock_litellm.aresponses = AsyncMock(return_value=fake_result)
@@ -2401,6 +2557,9 @@ class TestCreateResponse:
             )
 
         assert mock_litellm.aresponses.call_args.kwargs["service_tier"] == "flex"
+        emitted_histograms = [call.kwargs["histograms"] for call in emit_metrics.call_args_list]
+        assert any("llm.completion_seconds" in histograms for histograms in emitted_histograms)
+        assert all("llm.ttft_seconds" not in histograms for histograms in emitted_histograms)
         assert compute_cost.call_args.kwargs["service_tier"] == "default"
         usage_event.assert_awaited_once()
         pricing_basis = usage_event.await_args.kwargs["pricing_basis"]
@@ -3006,7 +3165,7 @@ class TestCreateResponse:
             assert call_kwargs["max_output_tokens"] == 96
             assert call_kwargs["reasoning"] == {"effort": "none", "summary": "auto"}
             assert call_kwargs["reasoning_effort"] == "none"
-            fields = response_metadata["_trace_diagnostics"]["open_model_stream"]["fields"]
+            fields = response_metadata["_trace_diagnostics"]["prepare_model_stream"]["fields"]
             assert fields["reasoning_disabled_reason"] == "low_reasoning_tight_output_budget"
 
     @pytest.mark.asyncio

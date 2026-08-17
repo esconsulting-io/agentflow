@@ -39,6 +39,21 @@ def test_default_sub_agent_uses_standard_message_schema():
         assert field_name not in openai_schema["properties"]
 
 
+def test_default_sub_agent_compacts_nullable_tool_schema_without_dropping_constraints():
+    schema = DefaultSubAgent().input_schema_openai
+
+    assert schema["properties"]["temperature"] == {
+        "type": ["number", "null"],
+        "default": None,
+        "minimum": 0.0,
+        "maximum": 2.0,
+        "description": "Temperature override.",
+    }
+    assert schema["properties"]["voice"]["type"] == ["string", "null"]
+    assert schema["properties"]["voice"]["enum"]
+    assert schema["properties"]["blocking"]["default"] is True
+
+
 @pytest.mark.asyncio
 async def test_default_sub_agent_forwards_plain_message_without_prompt_override(monkeypatch):
     sub_agent = DefaultSubAgent()

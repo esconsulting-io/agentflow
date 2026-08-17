@@ -181,6 +181,10 @@ async def test_happy_path_council_size_2_rounds_1():
     assert all(r["type"] == "artifact_progress" for r in results[:-1] if "phase" in r)
     result_deltas = [r for r in results if r.get("type") == "artifact_result_delta"]
     assert result_deltas
+    assert {delta["artifact_type"] for delta in result_deltas} == {"model_council"}
+    progress_deltas = [r for r in results if r.get("type") == "artifact_progress"]
+    assert progress_deltas
+    assert {delta["artifact_type"] for delta in progress_deltas} == {"model_council"}
     assert result_deltas[-1]["state"]["stream_status"] == "complete"
     assert result_deltas[-1]["content"]["synthesis"] == "The Council recommends X."
     # Each phase transition must have been yielded at least once.

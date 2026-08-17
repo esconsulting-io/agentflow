@@ -14,9 +14,10 @@ from framework.llm.helper_models import default_agentflow_helper_models
 from framework.llm.model_registry import (
     ModelSpec,
     clear_spec_overrides,
+    get_supported_model_ids,
     set_catalog_model_specs,
 )
-from framework.services.bedrock_llm import BedrockDiscoveredModel
+from framework.services.bedrock_llm import BEDROCK_DISCOVERED_MODEL_IDS_KEY, BedrockDiscoveredModel
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 _MACHINE_USER_ID = PrincipalRef(
@@ -84,13 +85,6 @@ def test_resolve_llm_api_key_requires_authentication(monkeypatch):
 
     assert response.status_code == 401
     assert response.json() == {"detail": "Authentication required"}
-
-
-def _allow_user_admin(monkeypatch):
-    monkeypatch.setattr(
-        "app.endpoints.principal_guards.get_user_permission_type",
-        AsyncMock(return_value="admin"),
-    )
 
 
 def test_resolve_llm_api_key_uses_principal_tenant_scope(monkeypatch):
@@ -191,6 +185,7 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
             SimpleNamespace(
                 mode="platform",
                 allowed_models=frozenset(),
+                default_reflection_model=None,
                 enabled_models=frozenset({"openai/gpt-5.4-mini"}),
                 disabled_providers=frozenset(),
                 disabled_models=frozenset(),
@@ -212,6 +207,8 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
         "enabled_models": ["openai/gpt-5.4-mini"],
         "available_chat_models": ["openai/gpt-5.4-mini"],
         "helper_models": _HELPER_MODELS,
+        "default_reflection_model": None,
+        "resolved_reflection_model": "openai/gpt-5.4-mini",
         "disabled_providers": [],
         "provider_options": expected_provider_options,
     }
@@ -221,6 +218,48 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
     assert "perplexity" not in returned_providers
     assert "reddit" not in returned_providers
     assert "theirstack" not in returned_providers
+
+
+def test_get_llm_configuration_hides_stale_helper_and_reflection_models(monkeypatch):
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _machine_principal
+    client = TestClient(app)
+    stale_model = "anthropic/claude-sonnet-4-20250514"
+    current_model = "openai/gpt-5.4-mini"
+    helper_models = dict.fromkeys(_HELPER_MODELS, stale_model)
+    tenant_service = AsyncMock()
+    tenant_service.get_model_configuration_snapshot = AsyncMock(
+        return_value=(
+            [],
+            SimpleNamespace(
+                mode="platform",
+                allowed_models=frozenset(),
+                default_reflection_model=stale_model,
+                enabled_models=frozenset({current_model, stale_model}),
+                disabled_providers=frozenset(),
+                disabled_models=frozenset(),
+                is_model_enabled=lambda model_id: model_id in {current_model, stale_model},
+            ),
+            helper_models,
+        )
+    )
+    monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
+    set_catalog_model_specs(
+        overrides={},
+        discovered={},
+        available_model_ids={current_model},
+        snapshot_id="catalog:test",
+    )
+    try:
+        response = client.get("/llm/config")
+    finally:
+        clear_spec_overrides()
+
+    assert response.status_code == 200
+    body = response.json()
+    assert all(model is None for model in body["helper_models"].values())
+    assert body["default_reflection_model"] is None
+    assert body["resolved_reflection_model"] is None
 
 
 def test_configuration_response_does_not_claim_missing_tenant_key():
@@ -236,6 +275,33 @@ def test_configuration_response_does_not_claim_missing_tenant_key():
     )
 
     assert llm._configuration_response(config).has_custom_key is False
+
+
+def test_configuration_response_hides_models_missing_from_live_catalog():
+    current_model = "openai/gpt-5.4-mini"
+    sunset_model = "anthropic/claude-sonnet-4-20250514"
+    config = SimpleNamespace(
+        uuid="cfg-live-filter",
+        provider="openai",
+        key_source="tenant",
+        encrypted_api_key="encrypted-openai",
+        model_preferences={},
+        allowed_models=[current_model, sunset_model],
+        key_last_four="test",
+        is_active=True,
+    )
+    set_catalog_model_specs(
+        overrides={},
+        discovered={},
+        available_model_ids={current_model},
+        snapshot_id="catalog:test",
+    )
+    try:
+        response = llm._configuration_response(config)
+    finally:
+        clear_spec_overrides()
+
+    assert response.allowed_models == [current_model]
 
 
 def test_byo_model_category_distinguishes_provider_locked_models():
@@ -287,7 +353,6 @@ def test_save_llm_configuration_rejects_non_admin_user_principal():
 
 
 def test_save_llm_configuration_rejects_default_models(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -306,7 +371,6 @@ def test_save_llm_configuration_rejects_default_models(monkeypatch):
 
 
 def test_save_llm_configuration_creates_config_for_user_principal(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -358,7 +422,6 @@ def test_save_llm_configuration_creates_config_for_user_principal(monkeypatch):
 
 
 def test_save_llm_configuration_creates_bedrock_api_key_config(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -373,6 +436,7 @@ def test_save_llm_configuration_creates_bedrock_api_key_config(monkeypatch):
         model_preferences={
             llm.BEDROCK_AUTH_MODE_KEY: "api_key",
             llm.BEDROCK_REGION_KEY: "us-east-1",
+            BEDROCK_DISCOVERED_MODEL_IDS_KEY: ["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"],
         },
         allowed_models=["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"],
         key_last_four="test",
@@ -401,6 +465,7 @@ def test_save_llm_configuration_creates_bedrock_api_key_config(monkeypatch):
         "model_preferences": {
             llm.BEDROCK_AUTH_MODE_KEY: "api_key",
             llm.BEDROCK_REGION_KEY: "us-east-1",
+            BEDROCK_DISCOVERED_MODEL_IDS_KEY: ["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"],
         },
         "allowed_models": ["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"],
         "key_last_four": "test",
@@ -423,7 +488,6 @@ def test_save_llm_configuration_creates_bedrock_api_key_config(monkeypatch):
 
 
 def test_save_llm_configuration_rejects_bedrock_region_update_without_credentials(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -466,7 +530,6 @@ def test_save_llm_configuration_rejects_bedrock_region_update_without_credential
 
 
 def test_save_llm_configuration_updates_existing_config_case_insensitive_provider(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -531,7 +594,6 @@ def test_save_llm_configuration_updates_existing_config_case_insensitive_provide
 def test_save_llm_configuration_rejects_external_provider(monkeypatch):
     # External providers are decoupled: they are now configured via
     # /api/v1/integrations and must be rejected on the LLM-config endpoint.
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -559,7 +621,6 @@ def test_save_llm_configuration_rejects_external_provider_before_model_preferenc
     # Even with model_preferences present, an external provider is rejected with
     # the integrations-decoupling error (external providers never reach the
     # LLM-provider model-preference path).
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -581,7 +642,6 @@ def test_save_llm_configuration_rejects_external_provider_before_model_preferenc
 
 
 def test_set_llm_key_mode_for_admin_user(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -602,7 +662,6 @@ def test_set_llm_key_mode_for_admin_user(monkeypatch):
 
 
 def test_set_llm_key_mode_returns_validation_error(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -630,6 +689,7 @@ def test_set_llm_model_availability_for_admin_user(monkeypatch):
             SimpleNamespace(
                 mode="platform",
                 allowed_models=frozenset(),
+                default_reflection_model=None,
                 enabled_models=frozenset({"anthropic/claude-haiku-4-5-20251001"}),
                 disabled_providers=frozenset({"xai"}),
                 disabled_models=frozenset(),
@@ -673,6 +733,7 @@ def test_set_llm_model_availability_accepts_openrouter_provider(monkeypatch):
             SimpleNamespace(
                 mode="platform",
                 allowed_models=frozenset(),
+                default_reflection_model=None,
                 enabled_models=frozenset({"openrouter/openai/gpt-5.4-nano"}),
                 disabled_providers=frozenset({"openrouter"}),
                 disabled_models=frozenset(),
@@ -729,7 +790,6 @@ def test_set_llm_model_availability_rejects_disabled_model_payload():
 
 
 def test_set_llm_model_availability_returns_validation_error(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -756,6 +816,7 @@ def test_set_llm_helper_models_saves_the_complete_admin_assignment(monkeypatch):
             SimpleNamespace(
                 mode="platform",
                 allowed_models=frozenset(),
+                default_reflection_model=None,
                 enabled_models=frozenset({"openai/gpt-5.4-mini"}),
                 disabled_providers=frozenset(),
                 disabled_models=frozenset(),
@@ -780,8 +841,27 @@ def test_set_llm_helper_models_saves_the_complete_admin_assignment(monkeypatch):
     )
 
 
+def test_set_llm_reflection_default_returns_unprocessable_for_invalid_model(monkeypatch):
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    tenant_service = AsyncMock()
+    tenant_service.set_default_reflection_model = AsyncMock(
+        side_effect=ValueError("Model 'openai/not-in-the-catalog' is not available in this tenant.")
+    )
+    monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
+
+    response = client.put(
+        "/llm/config/reflection-default",
+        json={"default_reflection_model": "openai/not-in-the-catalog"},
+    )
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": "Model 'openai/not-in-the-catalog' is not available in this tenant."}
+
+
 def test_delete_llm_configuration_returns_validation_error(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -802,7 +882,6 @@ def test_delete_llm_configuration_returns_validation_error(monkeypatch):
 
 
 def test_test_api_key_uses_current_grok_default_for_xai(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -828,7 +907,6 @@ def test_test_api_key_uses_current_grok_default_for_xai(monkeypatch):
 
 
 def test_model_options_include_cost_metadata_without_routing_defaults(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -862,6 +940,10 @@ def test_model_options_include_cost_metadata_without_routing_defaults(monkeypatc
                     supports_tools=False,
                 ),
             },
+            available_model_ids=(
+                set(get_supported_model_ids()) - {"anthropic/claude-sonnet-4-20250514"}
+                | {"openai/text-embedding-3-small"}
+            ),
             snapshot_id="catalog:test",
         )
 
@@ -877,7 +959,7 @@ def test_model_options_include_cost_metadata_without_routing_defaults(monkeypatc
         model for model in body["agentflow_catalog_models"] if model["id"] == "openrouter/openai/gpt-5.4-nano"
     )
     discovered_model = next(
-        model for model in body["agentflow_catalog_models"] if model["id"] == "openrouter/example/future-model"
+        model for model in body["byo_credential_models"] if model["id"] == "openrouter/example/future-model"
     )
     assert gpt_model["cost_per_1k_tokens"]["input"] > 0
     assert gpt_model["context_window"] > 0
@@ -885,7 +967,9 @@ def test_model_options_include_cost_metadata_without_routing_defaults(monkeypatc
     assert openrouter_model["provider"] == "openrouter"
     assert openrouter_model["category"] == "chat"
     assert discovered_model["catalog_source"] == "openrouter"
+    assert not any(model["id"] == "openrouter/example/future-model" for model in body["agentflow_catalog_models"])
     assert not any(model["id"] == "openrouter/example/no-tools" for model in body["agentflow_catalog_models"])
+    assert not any(model["id"] == "anthropic/claude-sonnet-4-20250514" for model in body["agentflow_catalog_models"])
     assert not any(model["id"] == "openrouter/example/no-tools" for model in body["byo_credential_models"])
     assert any(model["provider"] == "bedrock" for model in body["agentflow_catalog_models"])
     assert any(model["category"] == "embedding" for model in body["byo_credential_models"])
@@ -896,7 +980,6 @@ def test_model_options_include_cost_metadata_without_routing_defaults(monkeypatc
 
 
 def test_model_options_uses_saved_bedrock_catalog_without_refresh(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -933,7 +1016,6 @@ def test_model_options_uses_saved_bedrock_catalog_without_refresh(monkeypatch):
 
 
 def test_model_options_refreshes_saved_bedrock_catalog(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -965,7 +1047,6 @@ def test_model_options_refreshes_saved_bedrock_catalog(monkeypatch):
 
 
 def test_model_options_refresh_surfaces_saved_bedrock_discovery_failure(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -983,7 +1064,6 @@ def test_model_options_refresh_surfaces_saved_bedrock_discovery_failure(monkeypa
 
 
 def test_discover_model_options_uses_unsaved_bedrock_credentials(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1025,7 +1105,6 @@ def test_discover_model_options_uses_unsaved_bedrock_credentials(monkeypatch):
 
 
 def test_test_api_key_validates_requested_chat_and_embedding_models(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1067,7 +1146,6 @@ def test_test_api_key_validates_requested_chat_and_embedding_models(monkeypatch)
 
 
 def test_test_api_key_validates_bedrock_aws_credentials(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1121,7 +1199,6 @@ def test_test_api_key_validates_bedrock_aws_credentials(monkeypatch):
 
 
 def test_test_api_key_rejects_bedrock_model_not_returned_by_discovery(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1152,7 +1229,6 @@ def test_test_api_key_rejects_bedrock_model_not_returned_by_discovery(monkeypatc
 
 
 def test_test_api_key_rejects_bedrock_model_outside_supported_catalog(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1183,7 +1259,6 @@ def test_test_api_key_rejects_bedrock_model_outside_supported_catalog(monkeypatc
 
 
 def test_test_api_key_requires_priced_bedrock_model_for_default_test(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1210,7 +1285,6 @@ def test_test_api_key_requires_priced_bedrock_model_for_default_test(monkeypatch
 
 
 def test_test_api_key_limits_requested_model_count(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1244,7 +1318,6 @@ def test_test_api_key_limits_requested_model_count(monkeypatch):
 
 
 def test_test_api_key_rejects_model_outside_provider(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1268,7 +1341,6 @@ def test_test_api_key_rejects_model_outside_provider(monkeypatch):
 
 
 def test_test_api_key_rejects_legacy_singular_model_field(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1286,7 +1358,6 @@ def test_test_api_key_rejects_legacy_singular_model_field(monkeypatch):
 
 
 def test_test_api_key_rejects_blank_requested_model(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1305,7 +1376,6 @@ def test_test_api_key_rejects_blank_requested_model(monkeypatch):
 
 
 def test_test_api_key_rejects_duplicate_requested_model(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1327,7 +1397,6 @@ def test_test_api_key_rejects_duplicate_requested_model(monkeypatch):
 
 
 def test_test_api_key_rejects_blank_api_key(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)

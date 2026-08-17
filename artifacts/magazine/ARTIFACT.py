@@ -38,16 +38,18 @@ MAGAZINE_PROGRESS_UPDATES = (
     stream_result=False,
     progress_updates=MAGAZINE_PROGRESS_UPDATES,
     progress_update_interval_bytes=1600,
-    description="A rich, self-contained HTML magazine rendered inline as a durable artifact. Emit <magazine> for editorial layouts, account overviews, and visual presentations (load the account-magazine skill first for design); not for short answers or simple tables.",
+    export_formats=("html",),
+    default_export_format="html",
+    new_agent_order=80,
+    description="A rich, self-contained HTML magazine rendered inline as a durable artifact. Emit <magazine> for editorial layouts and visual presentations; not for short answers or simple tables.",
     agent=["MainAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """**Magazine:**
     `<magazine><!DOCTYPE html><html>...</html></magazine>`
     Required: a complete, self-contained HTML document inside the `magazine` tag.
-    Use for rich editorial layouts, account overviews, and visual presentations.
+    Use for rich editorial layouts and visual presentations.
     The HTML renders in an isolated iframe with full CSS support.
-    Load the `account-magazine` skill for design instructions before composing.
     Do not use this for short inline answers or simple tables.
     To attach the magazine to an outbound message, call `save_as_file(ref="<art_id>", format="html")` and pass the returned `{file_id, name}` into the message's attachments array.
     To revise: add `id="art_xxx"` attribute.
