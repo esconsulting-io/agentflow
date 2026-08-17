@@ -1,18 +1,23 @@
-"""Unit tests for the new attachment parsers (HTML, Markdown).
+"""Unit tests for attachment parser routing and format-specific behavior.
 
 Markdown reuses ``TextParser`` directly; the round-trip just verifies the
 registry routes ``.md`` to it. The HTML parser is a fresh implementation —
-exercise tag stripping, title extraction, and the script/style scrub.
+exercise tag stripping, title extraction, and the script/style scrub. The XLS
+fixture proves the legacy BIFF format reaches agent-facing parsed content.
 """
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
-from framework.attachments.parsers import PARSER_REGISTRY, ExcelParser, HTMLParser, JSONParser, TextParser, get_parser
+from framework.attachments.parsers import PARSER_REGISTRY, HTMLParser, JSONParser, TextParser, get_parser
 from framework.models.enums import FileType
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+_LEGACY_XLS_FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "attachments" / "legacy_workbook.xls"
 
 
 def test_md_routes_to_text_parser() -> None:
@@ -26,9 +31,15 @@ def test_html_routes_to_html_parser() -> None:
     assert isinstance(PARSER_REGISTRY[FileType.HTML], HTMLParser)
 
 
-def test_xls_routes_to_excel_parser() -> None:
-    assert isinstance(PARSER_REGISTRY[FileType.XLS], ExcelParser)
-    assert isinstance(PARSER_REGISTRY[FileType.XLSX], ExcelParser)
+@pytest.mark.asyncio
+async def test_xls_parser_reads_legacy_workbook() -> None:
+    result = await get_parser(str(_LEGACY_XLS_FIXTURE)).parse(str(_LEGACY_XLS_FIXTURE))
+
+    assert result["structured"] == {"sheets": ["Legacy Sales"]}
+    assert "EMEA" in result["text"]
+    assert "1250" in result["text"]
+    assert "APAC" in result["text"]
+    assert "980" in result["text"]
 
 
 @pytest.mark.asyncio
@@ -195,7 +206,7 @@ async def test_json_parser_handles_missing_file(tmp_path) -> None:
     assert "No such file" in result["text"] or "cannot find" in result["text"]
 
 
-def test_filetype_enum_includes_html_and_md() -> None:
+def test_filetype_enum_includes_attachment_extensions() -> None:
     assert FileType.is_supported(".html")
     assert FileType.is_supported(".md")
     assert FileType.is_supported(".xls")
