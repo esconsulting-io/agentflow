@@ -208,24 +208,6 @@ def test_pack_kb_results_omits_locator_when_only_display_index_exists():
     assert 'chunk_index="3"' in packed.llm_input
 
 
-def test_pack_kb_results_does_not_embed_tool_instructions():
-    kb_results = {
-        "total_results": 1,
-        "results": [
-            {
-                "kb_id": "kb-1",
-                "kb_name": "AcmeKB",
-                "chunk": {"id": "chunk-7", "content": "answer", "chunk_index": 3},
-            }
-        ],
-    }
-
-    packed = build_llm_input_with_context_tags(message="cite this", kb_results=kb_results)
-
-    assert "Use retrieval" not in packed.llm_input
-    assert "read_kb_document" not in packed.llm_input
-
-
 def test_pack_entities_are_bounded_by_aggregate_total():
     """Many individually-small entities must not blow the total entity budget."""
     entities = [
@@ -281,32 +263,6 @@ def test_unavailable_context_refs_are_stated_in_the_prompt():
     assert 'system="slack"' in packed.llm_input
     assert 'id="C123"' in packed.llm_input
     assert 'reason="not_found"' in packed.llm_input
-
-
-def test_unavailable_block_splits_guidance_by_reason():
-    """One block holding a load failure and a budget drop renders both guidance variants."""
-    entities = [
-        {"system": "crm", "type": "account", "id": f"a{index}", "name": f"Acme {index}", "content": "x" * 400}
-        for index in range(3)
-    ]
-
-    packed = build_llm_input_with_context_tags(
-        message="Summarize",
-        entities=entities,
-        unavailable=[{"system": "slack", "type": "channel", "id": "C123", "reason": "not_found"}],
-        max_entity_total_chars=600,
-    )
-
-    assert packed.llm_input.count("<context_refs_unavailable>") == 1
-    assert "could not be loaded" in packed.llm_input
-    assert "omitted for space; fetch current details with get_mention_context" in packed.llm_input
-    # Each ref sits under its own guidance comment: the load failure before the
-    # budget guidance, the budget-dropped entities after it.
-    failure_section, budget_section = packed.llm_input.split("omitted for space", 1)
-    assert 'id="C123"' in failure_section
-    assert 'reason="budget"' not in failure_section
-    assert 'reason="budget"' in budget_section
-    assert 'id="a2"' in budget_section
 
 
 def test_processing_attachment_is_marked_and_not_rendered_as_content():

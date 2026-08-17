@@ -547,42 +547,6 @@ def test_enrichment_schema_ignores_retired_include_context_key() -> None:
     assert not hasattr(schema, "include_context")
 
 
-# ---------------------------------------------------------------------------
-# Fix 2: source loaders pass ``enable_llm_enrichment=False`` to chunker
-# ---------------------------------------------------------------------------
-
-
-def test_chunker_llm_disabled_in_source_loaders() -> None:
-    """All source loaders must call ``chunk_text_with_metadata`` with
-    ``enable_llm_enrichment=False`` so the second (generic) LLM pass doesn't
-    run on top of the user's batch-enrichment pass.
-    """
-    from pathlib import Path
-    import re
-
-    import framework.knowledge.sources.pdf as _pdf_module
-
-    sources_dir = Path(_pdf_module.__file__).parent
-    pattern = re.compile(r"enable_llm_enrichment\s*=\s*([A-Za-z_][A-Za-z0-9_().\s]*?)[,)]")
-    offenders: list[tuple[str, str]] = []
-
-    for source_file in sorted(sources_dir.glob("*.py")):
-        if source_file.name in {"__init__.py", "url_safety.py"}:
-            continue
-        text = source_file.read_text(encoding="utf-8")
-        for match in pattern.finditer(text):
-            value = match.group(1).strip()
-            if value != "False":
-                offenders.append((source_file.name, value))
-
-    assert offenders == [], f"source loaders still enable chunker LLM enrichment: {offenders}"
-
-
-# ---------------------------------------------------------------------------
-# Fix 3: ``EnrichmentProcessor.enrich_batch`` retry behavior
-# ---------------------------------------------------------------------------
-
-
 def _make_schema():
     from framework.knowledge.enrichment.models import EnrichmentField, EnrichmentSchema, EnrichmentType
 

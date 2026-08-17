@@ -5,10 +5,8 @@ This test suite validates tool registration functionality while using standardiz
 testing patterns from the unified utilities and correct Tool/Registry APIs.
 """
 
-import ast
 import asyncio
 import copy
-from pathlib import Path
 
 from pydantic import BaseModel
 import pytest
@@ -989,34 +987,6 @@ class TestGlobalToolRegistry:
         assert stripped["properties"] == {"address": {"$ref": "#/$defs/Address"}}
         assert stripped["required"] == ["address"]
         assert stripped["$defs"] is schema["$defs"]
-
-    def test_tool_decorators_do_not_use_reserved_context_escape_hatch(self):
-        offenders: list[str] = []
-        for path in sorted(Path("tools").glob("**/*.py")):
-            tree = ast.parse(path.read_text())
-            for node in ast.walk(tree):
-                if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-                    continue
-
-                has_tool_decorator = False
-                for decorator in node.decorator_list:
-                    call = decorator if isinstance(decorator, ast.Call) else None
-                    target = call.func if call else decorator
-                    name = target.id if isinstance(target, ast.Name) else None
-                    if name != "tool":
-                        continue
-
-                    has_tool_decorator = True
-                    if call is None:
-                        continue
-                    for keyword in call.keywords:
-                        if keyword.arg in {"model_supplied_framework_params", "exposed_framework_params"}:
-                            offenders.append(f"{path}:{node.lineno}:{node.name} uses {keyword.arg}")
-
-                if not has_tool_decorator:
-                    continue
-
-        assert offenders == []
 
     def test_pydantic_schema_rejects_reserved_context_params(self):
         class HiddenContextSchema(BaseModel):

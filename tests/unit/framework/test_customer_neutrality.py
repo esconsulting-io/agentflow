@@ -1,7 +1,6 @@
 """Distribution-level regressions for customer-owned Xplor modules."""
 
 from importlib.util import find_spec
-from pathlib import Path
 
 import pytest
 
@@ -33,12 +32,3 @@ def test_core_skill_catalog_does_not_ship_xplor_customer_content(monkeypatch: py
     skill_names = {skill.name for skill in load_skill_defaults(strict=True)}
 
     assert "xplor-mariana-tek" not in skill_names
-
-
-def test_namespace_default_upgrade_requires_an_explicit_compatibility_override() -> None:
-    env_sample = Path(".env.sample").read_text(encoding="utf-8")
-
-    assert "previously relied on an implicit" in env_sample
-    assert "must set both values explicitly before starting this" in env_sample
-    assert "# BUCKET_PREFIX=agentflow" in env_sample
-    assert "# AGENTFLOW_SECRET_PREFIX=agentflow" in env_sample

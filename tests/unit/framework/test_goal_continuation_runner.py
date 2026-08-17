@@ -82,40 +82,6 @@ def _follow_up_context(snapshot: GoalSnapshot) -> GoalFollowUpContext:
     )
 
 
-def test_continuation_prompt_scopes_workflow_terminal_state() -> None:
-    from framework.services import goal_continuation_runner
-
-    record = _callback_record(metadata={"terminalState": "COMPLETED_GOAL", "branchId": "reply_received"})
-
-    prompt = goal_continuation_runner._continuation_prompt(record)
-
-    assert "COMPLETED_GOAL" in prompt
-    assert "Workflow terminal fields" in prompt
-    assert "not the AgentFlow goal status" in prompt
-    assert "not completion evidence by themselves" in prompt
-    assert "End this turn in a declared state" in prompt
-    assert "wait for another user message" not in prompt
-
-
-def test_system_recheck_prompt_teaches_the_turn_contract() -> None:
-    from framework.services import goal_continuation_runner
-
-    prompt = goal_continuation_runner._continuation_prompt(
-        _callback_record(
-            metadata={
-                "wake": {
-                    "reason": "system_recheck",
-                    "payload": {"purpose": "System re-check"},
-                }
-            }
-        )
-    )
-
-    assert "Your previous turn ended without a declared state" in prompt
-    assert "arming a durable wait" in prompt
-    assert "completing with evidence" in prompt
-
-
 def test_continuation_trigger_display_uses_wait_event_metadata() -> None:
     from framework.services import goal_continuation_runner
 

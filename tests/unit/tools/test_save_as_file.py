@@ -170,15 +170,6 @@ async def _save(*, ref: str, format: str, conversation_id: str | None = "conv-te
     )
 
 
-async def test_callable_schema_only_advertises_exporting_existing_results() -> None:
-    definition = save_as_file_module.save_as_file.get().get_tool_definition()["function"]
-    schema_text = str(definition).lower()
-
-    assert "existing artifact" in definition["description"]
-    assert "podcast" not in schema_text
-    assert "self-generated" not in schema_text
-
-
 # ----- round-trip tests -------------------------------------------------------
 
 

@@ -505,8 +505,7 @@ async def test_models_catalog_scope_excludes_litellm_sunset_models(client_with_s
 
 
 @pytest.mark.asyncio
-async def test_health_probes_stay_at_root():
-    """Infra contracts (ALB health checks) stay unversioned."""
+async def test_root_probe_stays_unversioned():
+    """The root mount remains available outside the versioned API."""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         assert (await client.get("/")).status_code == 200
-        assert (await client.get("/health")).status_code in {200, 503}

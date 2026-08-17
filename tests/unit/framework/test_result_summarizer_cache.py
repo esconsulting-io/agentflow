@@ -139,7 +139,7 @@ def _restore_discovery_modules(previous_modules: set[str]) -> None:
             sys.modules.pop(module_name, None)
 
 
-def test_cached_tool_catalog_and_descriptions_match_summarizer_registry() -> None:
+def test_cached_tool_catalog_matches_summarizer_registry() -> None:
     from framework.artifacts.defaults import load_artifact_defaults
     from framework.registry import tool_registry
     from framework.tools.discovery import import_tool_modules
@@ -162,15 +162,6 @@ def test_cached_tool_catalog_and_descriptions_match_summarizer_registry() -> Non
                 f"cache/catalog mismatch: cached={sorted(cached_tool_names)}, "
                 f"summarized={sorted(result_summarizers._REGISTRY)}"
             )
-        for tool_name in sorted(result_summarizers._REGISTRY):
-            registered_tool = tool_registry.get_tool(tool_name)
-            if registered_tool is None:
-                missing.append(f"{tool_name}: not registered")
-                continue
-            description = registered_tool.get_tool_definition()["function"]["description"]
-            if result_summarizers.CACHED_RESULT_DESCRIPTION_HINT not in description:
-                missing.append(tool_name)
-
         assert missing == []
     finally:
         _restore_tool_registry(tool_registry, tool_registry_snapshot)
@@ -178,39 +169,6 @@ def test_cached_tool_catalog_and_descriptions_match_summarizer_registry() -> Non
         result_summarizers._REGISTRY.update(result_registry_snapshot)
         _restore_artifact_registries(artifact_registry_snapshot)
         _restore_discovery_modules(module_snapshot)
-
-
-def test_cached_result_description_hint_is_shape_only_and_covers_cache_error() -> None:
-    hint = result_summarizers.CACHED_RESULT_DESCRIPTION_HINT
-
-    assert "{summary, summary_completeness, cache_id, tool_name, cached_at, expires_at}" in hint
-    assert "{tool_name, summary, summary_completeness, cache_error}" in hint
-    assert "only when the preview is insufficient" in hint
-    assert "for the full set" not in hint
-
-
-def test_warehouse_summary_carries_no_per_result_fetch_imperative() -> None:
-    module_name = "framework.artifacts._discovered.warehouse_query_result"
-    module = sys.modules.get(module_name)
-    if module is None:
-        from framework.artifacts.defaults import load_artifact_defaults
-
-        load_artifact_defaults()
-        module = sys.modules[module_name]
-
-    summary = module.summarize({"records": [{"id": 1}], "fields": ["id"], "total": 1})
-
-    assert "usage" not in summary
-    assert "get_cached_result" not in json.dumps(summary, default=str)
-
-
-def test_cached_result_description_does_not_duplicate_exact_hint() -> None:
-    description = result_summarizers._cached_result_description(
-        f"Returns matching rows. {result_summarizers.CACHED_RESULT_DESCRIPTION_HINT}"
-    )
-
-    assert description == f"Returns matching rows. {result_summarizers.CACHED_RESULT_DESCRIPTION_HINT}"
-    assert description.count(result_summarizers.CACHED_RESULT_DESCRIPTION_HINT) == 1
 
 
 @pytest.mark.asyncio

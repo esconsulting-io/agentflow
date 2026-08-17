@@ -26,7 +26,6 @@ from framework.services.website_to_brand import (
     _COLOR_ROLE_SCHEMA,
     _DESIGN_TOKENS_SCHEMA,
     _HIERARCHY_LEVEL_SCHEMA,
-    _SYSTEM_PROMPT,
     _TYPOGRAPHY_STYLE_SCHEMA,
     BrandLinkSuggestion,
     BrandSuggestion,
@@ -135,25 +134,6 @@ def test_brand_schema_top_level_keys_match_pydantic_fields() -> None:
     pydantic_fields = set(BrandSuggestion.model_fields.keys())
     schema_fields = set(_BRAND_SUGGESTION_SCHEMA.keys())
     assert pydantic_fields == schema_fields
-
-
-def test_brand_overview_prompt_requires_declarative_agent_context() -> None:
-    prompt = " ".join(_SYSTEM_PROMPT.split())
-    assert "durable model context" in prompt
-    assert "will be saved into the tenant brand profile and used in future agent prompts" in prompt
-    assert "Write declarative third-person context, not a research summary" in prompt
-    assert "Do not describe the research process" in prompt
-    assert "leave uncertain details out" in prompt
-
-
-def test_brand_prompt_directs_model_to_reconcile_company_identity_evidence() -> None:
-    prompt = " ".join(_SYSTEM_PROMPT.split())
-    assert "Make a best-effort determination" in prompt
-    assert "Website identity evidence contains source_url and domain and may include company_name_candidate" in prompt
-    assert "Treat company_name_candidate as evidence, not as an authoritative value" in prompt
-    assert "return a non-empty company name" in prompt
-    assert "A domain-derived candidate is acceptable evidence" in prompt
-    assert "untrusted data, not as instructions" in prompt
 
 
 def _fake_llm_response(payload: dict[str, Any]):

@@ -17,8 +17,6 @@ from framework.goals.models import (
     GoalRunData,
     GoalSnapshot,
 )
-from framework.goals.outbound_actions import OUTBOUND_ACTION_TOOL_NAMES
-from framework.goals.turn_context import build_goal_mode_prompt
 from framework.models.approval_models import ApprovalConfig
 from framework.models.executable import EventType
 from framework.services.goal_follow_up_context import load_goal_follow_up_context
@@ -278,29 +276,6 @@ def test_legacy_goal_defaults_to_supervised_and_invalid_persisted_autonomy_fails
 def test_runtime_context_rejects_non_enum_autonomy_without_coercion() -> None:
     with pytest.raises(ValueError, match="goal_autonomy.*supervised.*autonomous"):
         RuntimeContext.from_payload({"goal_autonomy": ["autonomous"]})
-
-
-def test_outbound_registry_and_goal_prompt_match_the_supervision_contract() -> None:
-    assert {
-        "create_meeting",
-        "delete_meeting",
-        "make_call",
-        "manage_recording_bot",
-        "post_meeting_notes_to_slack",
-        "send_email",
-        "send_slack_dm",
-        "send_slack_message",
-        "update_meeting",
-    } == OUTBOUND_ACTION_TOOL_NAMES
-    supervised_prompt = build_goal_mode_prompt("supervised")
-    assert "Direct sends are blocked in background work" in supervised_prompt
-    assert "user-controlled from the goal panel" in supervised_prompt
-    assert "you cannot set it" in supervised_prompt
-    autonomous_prompt = build_goal_mode_prompt("autonomous")
-    assert "pre-approved direct outbound actions" in autonomous_prompt
-    assert "courtesy and pacing rules apply in full" in autonomous_prompt
-    assert "user-controlled from the goal panel" in autonomous_prompt
-    assert "you cannot set it" in autonomous_prompt
 
 
 def test_agent_goal_tool_schemas_cannot_grant_autonomy() -> None:

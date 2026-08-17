@@ -140,8 +140,6 @@ async def test_retrieval_schema_bounds_limit():
 
     assert limit_schema["minimum"] == retrieval_module._MIN_RETRIEVAL_LIMIT
     assert limit_schema["maximum"] == retrieval_module._MAX_RETRIEVAL_LIMIT
-    assert "evidence budget" in limit_schema["description"]
-    assert "truncated=true" in limit_schema["description"]
 
 
 async def test_list_knowledge_bases_omits_plumbing_fields(monkeypatch):

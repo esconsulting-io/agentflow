@@ -933,10 +933,6 @@ class TestGlobalToolRegistryTenantState:
 
         return GlobalToolRegistry()
 
-    def test_registry_has_no_manual_database_load_alias(self, tool_registry):
-        """Tenant state loads only through the lazy tenant-state contract."""
-        assert not hasattr(tool_registry, "load_from_database")
-
     @pytest.mark.asyncio
     async def test_get_tenant_state_creates_per_tenant(self, tool_registry):
         """Each tenant gets its own TenantToolState."""

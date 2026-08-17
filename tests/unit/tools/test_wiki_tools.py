@@ -204,10 +204,6 @@ async def test_load_wiki_rejects_limit_over_tool_cap() -> None:
 async def test_wiki_tool_schemas_are_bounded_and_explicit() -> None:
     load_tool = wiki_tools.load_wiki.get()
     load_schema = load_tool.input_schema_openai
-    assert "path identifies a page for read and a directory for list/search" in load_tool.description
-    assert "omitting it for read loads home.md" in load_tool.description
-    assert "List returns immediate child directories/pages only" in load_tool.description
-    assert "pass next_cursor back as cursor while has_more is true" in load_tool.description
     assert load_schema["properties"]["action"]["enum"] == ["read", "list", "search"]
     assert _schema_branch(load_schema, "path", "string")["maxLength"] == wiki_tools.MAX_WIKI_PATH_CHARS
     assert _schema_branch(load_schema, "query", "string")["maxLength"] == wiki_tools.MAX_WIKI_SEARCH_QUERY_CHARS

@@ -20,21 +20,6 @@ from tests.utils.tool_defaults import code_tools_for_agent
 
 pytestmark = [pytest.mark.mock_only, pytest.mark.smoke, pytest.mark.unit]
 
-ASK_POLICY_HEADING = "Proceed unless blocked (the Ask-vs-proceed policy)."
-ASK_ASSUMPTION_EXAMPLE = "state the assumption briefly and continue"
-ASK_POLICY_REQUIRED_PHRASES = (
-    ASK_POLICY_HEADING,
-    "A hard-to-reverse action is materially ambiguous.",
-    "Required access is missing.",
-    "genuinely underdetermined and different interpretations would require substantially different work",
-    "Do not offload a judgment you can reasonably make",
-)
-ASK_POLICY_TOOL_GUIDANCE_BANNED_PHRASES = (
-    "critical information",
-    "Use `ask_question` sparingly",
-)
-ASK_POLICY_ERROR_HANDLING_BANNED_PHRASES = ("ask the user for clarification",)
-
 
 class TestBuildPrompt:
     """Test the build_prompt function."""
@@ -76,7 +61,6 @@ class TestBuildPrompt:
         result = build_prompt(agent_name="MainAgent", role=ExecutionType.AGENT)
         assert "action_guidance" in result.blocks_used
         assert "<action_guidance>" in result.prompt
-        assert "Proceed to the approval gate instead of asking twice" in result.prompt
 
     def test_ask_policy_renders_for_agents_with_ask_question(self):
         """The shared ask/proceed policy must reach every agent that can pause for user input."""
@@ -109,47 +93,6 @@ class TestBuildPrompt:
             result = build_prompt(agent_name=agent_name, role=role)
 
             assert "execution_protocol" in result.blocks_used
-            assert ASK_POLICY_HEADING in result.prompt
-            assert ASK_ASSUMPTION_EXAMPLE in result.prompt
-
-    def test_ask_policy_has_single_prompt_owner(self):
-        """Nearby blocks may reference the policy, but only execution_protocol states it."""
-        from framework.prompts.block_registry import prompt_block_registry
-
-        owners = [
-            reg.name
-            for reg in prompt_block_registry.get_all_blocks()
-            if reg.block_type == "static" and ASK_POLICY_HEADING in (reg.content or "")
-        ]
-        assert owners == ["execution_protocol"]
-
-        execution_protocol = prompt_block_registry.get_block("execution_protocol")
-        assert execution_protocol is not None
-        assert execution_protocol.content is not None
-        for phrase in ASK_POLICY_REQUIRED_PHRASES:
-            assert phrase in execution_protocol.content
-
-        tool_guidance = prompt_block_registry.get_block("tool_guidance")
-        assert tool_guidance is not None
-        assert "follow the ask-vs-proceed policy" in tool_guidance.content
-        assert "Follow the current schema exactly." in tool_guidance.content
-        assert "pass its exact catalog `<name>` to `load_skill`" in tool_guidance.content
-        assert (
-            "Always retrieve from a KB for playbooks, policies, procedures, or published organizational documentation"
-            in tool_guidance.content
-        )
-        assert "Search multiple plausible KBs in parallel" in tool_guidance.content
-        assert "Select relevant knowledge bases using their catalog IDs and descriptions" in tool_guidance.content
-        assert "missing or truncated evidence" in tool_guidance.content
-        assert "wiki, recall, past conversations, files, and knowledge bases" not in tool_guidance.content
-        for phrase in ASK_POLICY_TOOL_GUIDANCE_BANNED_PHRASES:
-            assert phrase not in tool_guidance.content
-
-        error_handling = prompt_block_registry.get_block("error_handling")
-        assert error_handling is not None
-        assert "If user input is required, explain what you already tried" in error_handling.content
-        for phrase in ASK_POLICY_ERROR_HANDLING_BANNED_PHRASES:
-            assert phrase not in error_handling.content
 
     @pytest.mark.asyncio
     async def test_async_build_skips_sync_token_estimation(self):

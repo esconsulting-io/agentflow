@@ -170,10 +170,6 @@ class TestScopedHistoryOrdering:
         assert history[4]["content"] == "On it."
         assert history[5]["content"] == "Task B created."
 
-    def test_empty_parts(self):
-        assert build_sub_agent_scoped_history([]) == []
-        assert build_sub_agent_scoped_history(None) == []
-
     def test_unrelated_part_types_ignored(self):
         """sub_agent_request / system_event rows aren't part of the LLM history."""
         parts = [

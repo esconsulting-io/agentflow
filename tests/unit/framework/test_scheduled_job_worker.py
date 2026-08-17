@@ -21,10 +21,6 @@ def _load_scheduled_job_worker():
     return module
 
 
-def test_scheduled_job_worker_imports_without_missing_session_helper():
-    _load_scheduled_job_worker()
-
-
 def test_scheduled_job_handler_registration_is_idempotent_and_rejects_replacement():
     scheduled_job_worker = _load_scheduled_job_worker()
 

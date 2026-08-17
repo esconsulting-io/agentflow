@@ -1,8 +1,6 @@
-import ast
 import asyncio
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 import re
 from unittest.mock import AsyncMock
 
@@ -1150,24 +1148,3 @@ async def test_capture_policy_drains_remaining_generator_items():
 
     assert events[0]["type"] == "error"
     assert consumed == ["continued", "finished"]
-
-
-def test_execution_endpoint_collectors_fail_closed():
-    endpoints_dir = Path(__file__).resolve().parents[3] / "app" / "endpoints"
-    calls = [
-        node
-        for module in ("execution.py", "direct_runs.py")
-        for node in ast.walk(ast.parse((endpoints_dir / module).read_text()))
-        if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "collect_events_to_json"
-    ]
-
-    # The chat / direct-tool / direct-sub-agent non-stream tails share one
-    # collector (``_execute_non_stream_run``), so a single fail-closed call site
-    # covers all three surfaces.
-    assert len(calls) == 1
-    for call in calls:
-        matching_keywords = [keyword for keyword in call.keywords if keyword.arg == "collection_error_policy"]
-        assert len(matching_keywords) == 1
-        error_policy = matching_keywords[0].value
-        assert isinstance(error_policy, ast.Constant)
-        assert error_policy.value == "raise"

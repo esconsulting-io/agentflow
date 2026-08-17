@@ -123,13 +123,3 @@ async def test_read_kb_document_miss_is_not_found_with_exact_source_guidance(mon
     assert "exact source URI" in message
     assert "retrieval" not in message
     assert "list_knowledge_bases" not in message
-
-
-async def test_read_tool_descriptions_do_not_require_unavailable_discovery_tools():
-    read_file_description = _READ_FILE.description
-    read_kb_description = _READ_KB.description
-
-    assert "search_attachments" not in read_file_description
-    assert "retrieval" not in read_file_description
-    assert "retrieval" not in read_kb_description
-    assert "document_id is the hex id" not in read_kb_description

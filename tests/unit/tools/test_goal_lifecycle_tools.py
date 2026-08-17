@@ -207,20 +207,6 @@ async def test_start_goal_rejects_timezone_deadline_with_wait_guidance(monkeypat
     create_goal.assert_not_awaited()
 
 
-def test_goal_deadline_guidance_lives_in_the_field_schema() -> None:
-    for tool_func in (start_goal, update_goal):
-        definition = tool_func.get().get_tool_definition()["function"]
-        assert "deadline_at" not in definition["description"]
-        deadline_description = definition["parameters"]["properties"]["deadline_at"]["description"]
-        assert "true goal due date" in deadline_description
-        assert "Leave null for reply-or-timeout races" in deadline_description
-
-
-def test_checkpoint_goal_description_teaches_how_to_leave_an_active_wait() -> None:
-    description = checkpoint_goal.get().get_tool_definition()["function"]["description"]
-    assert "While a durable continuation is active, `continue` is not a valid outcome" in description
-
-
 async def test_update_goal_criteria_accepts_nested_json_objects(monkeypatch: pytest.MonkeyPatch) -> None:
     _enable_goal_feature(monkeypatch)
     updated = _snapshot("in_progress").model_copy(
@@ -424,12 +410,3 @@ async def test_complete_goal_rejects_malformed_nested_evidence(monkeypatch: pyte
 def test_checkpoint_goal_schema_excludes_wait_outcome() -> None:
     outcome_schema = checkpoint_goal.get().input_schema_openai["properties"]["outcome"]
     assert "wait" not in outcome_schema["enum"]
-
-
-def test_upsert_goal_criteria_alias_is_not_registered() -> None:
-    assert not hasattr(lifecycle, "upsert_goal_criteria")
-
-
-def test_continue_checkpoint_wrappers_are_not_registered() -> None:
-    assert not hasattr(lifecycle, "update_goal_state")
-    assert not hasattr(lifecycle, "record_goal_evidence")

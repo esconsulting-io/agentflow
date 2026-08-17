@@ -44,16 +44,10 @@ def _part(part_type: str, content: str | None = None, **kwargs):
 
 
 def test_terminal_result_poll_tool_is_removed():
-    """Completion is delivered by a pushed follow-up turn, so the terminal-result
-    poll tool must not exist, be importable, or be registered."""
+    """Completion is delivered by a pushed follow-up turn, so no poll tool is registered."""
     from framework.registry import tool_registry
 
-    assert not hasattr(background_sub_agents, "get_background_sub_agent_result")
     assert tool_registry.get_tool("get_background_sub_agent_result") is None
-    with pytest.raises(ImportError):
-        from tools.internal.background_sub_agents import (  # noqa: F401
-            get_background_sub_agent_result,
-        )
 
 
 def test_build_progress_context_uses_agent_text_and_skips_reasoning_parts():

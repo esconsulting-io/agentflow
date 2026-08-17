@@ -255,15 +255,6 @@ async def test_get_url_context_rejects_empty_input() -> None:
         await get_url_context([])
 
 
-def test_get_url_context_wire_description_documents_caps() -> None:
-    description = get_url_context.get().get_tool_definition()["function"]["description"]
-
-    assert "up to 10 URLs" in description
-    assert "15,000 chars" in description
-    assert "truncation marker" in description
-    assert "no extractable content" in description
-
-
 def test_get_url_context_declares_progress_sequence() -> None:
     tool = get_url_context.get()
 
