@@ -1575,6 +1575,21 @@ class SubAgentCallRequest(BaseAgentRequest):
             raise ValueError("'response_variants' is not supported for sub-agent calls")
         return None
 
+    @field_validator("callback_url", "callback_secret")
+    @classmethod
+    def reject_completion_callback(cls, value: str | None, info: ValidationInfo) -> None:
+        """Completion callbacks are wired on the chat surface only.
+
+        These fields are inherited from ``BaseAgentRequest``, and this endpoint
+        never registers them — it would accept the pair, validate it, start a
+        run, and deliver nothing, leaving a caller that parked on the callback
+        waiting out its whole deadline. That silent drop is strictly worse than
+        a 422, so reject here until the surface actually registers one.
+        """
+        if value is not None:
+            raise ValueError(f"'{info.field_name}' is not supported for sub-agent calls")
+        return None
+
 
 class ReflectionCapabilityRequest(BaseModel):
     """Request model for the reflection capability endpoint.
