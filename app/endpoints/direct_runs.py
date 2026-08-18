@@ -788,7 +788,11 @@ async def run_sub_agent_directly(
         tag_span("conversation_id", conversation_id)
 
         if not is_new_conversation and not request.regenerate_after_user_part_id:
-            existing_response = await _existing_chat_response_payload(conversation_id, message_id)
+            existing_response = await _existing_chat_response_payload(
+                conversation_id,
+                message_id,
+                user_id=current_user.user_id,
+            )
             if existing_response is not None:
                 response = await _existing_chat_turn_response(
                     existing_response=existing_response,
@@ -882,7 +886,11 @@ async def run_sub_agent_directly(
             # instead of surfacing a raw 409.
             if request.regenerate_after_user_part_id or not _is_duplicate_user_message_error(exc):
                 raise
-            existing_response = await _existing_chat_response_payload(conversation_id, message_id)
+            existing_response = await _existing_chat_response_payload(
+                conversation_id,
+                message_id,
+                user_id=current_user.user_id,
+            )
             if existing_response is None:
                 raise
             response = await _existing_chat_turn_response(

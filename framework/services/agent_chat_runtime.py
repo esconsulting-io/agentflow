@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 import contextlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from typing import Any, Protocol
 import uuid
@@ -68,6 +68,22 @@ class AgentChatEventSink(Protocol):
 
     async def finish(self) -> None:
         """Signal transport completion."""
+
+
+def _attach_budget_warning(event: Any, warning: dict[str, Any]) -> Any:
+    """Attach a viewer-scoped warning to the root terminal event."""
+    if isinstance(event, Event):
+        content = dict(event.content) if isinstance(event.content, dict) else {"result": event.content}
+        content["budget_warning"] = warning
+        return replace(event, content=content)
+    if isinstance(event, dict):
+        projected = dict(event)
+        raw_content = projected.get("content")
+        content = dict(raw_content) if isinstance(raw_content, dict) else {"result": raw_content}
+        content["budget_warning"] = warning
+        projected["content"] = content
+        return projected
+    return event
 
 
 # Ceiling for the coarse interval at which the consume loop flushes a progress
@@ -343,6 +359,14 @@ def root_end_terminal_status(event: Any, root_call_id: str | None) -> tuple[str,
             "root_call_id": effective_root_call_id,
         }
     return status, error_info
+
+
+def is_root_end_event(event: Any, root_call_id: str | None) -> bool:
+    if event_type_value(event) != EventType.END.value:
+        return False
+    call_id, _, event_root_call_id = event_call_ids(event)
+    effective_root_call_id = root_call_id or event_root_call_id
+    return bool(call_id and effective_root_call_id and call_id == effective_root_call_id)
 
 
 def root_end_cancelled_info(event: Any, root_call_id: str | None) -> dict[str, Any] | None:
@@ -699,6 +723,7 @@ async def consume_agent_chat_stream(
     schedule_memory_func: Callable[..., Any] | None = None,
     record_markers_func: Callable[..., Any] | None = None,
     review_goal_after_run_func: Callable[..., Any] | None = None,
+    budget_warning_func: Callable[[], Awaitable[dict[str, Any] | None]] | None = None,
 ) -> AgentChatConsumptionResult:
     """Consume an agent stream while preserving durable run cleanup.
 
@@ -712,6 +737,7 @@ async def consume_agent_chat_stream(
     schedule_memory_creation_func = schedule_memory_func or schedule_memory_creation
     record_markers = record_markers_func or record_conversation_run_event_markers
     review_goal_after_run = review_goal_after_run_func or review_goal_after_run_best_effort
+    budget_warning_attached = False
     run_freshness_stop = asyncio.Event()
     run_freshness_task: asyncio.Task[None] | None = None
     workflow_llmobs_handle = start_llmobs_span(
@@ -779,6 +805,22 @@ async def consume_agent_chat_stream(
             elif truncation_info := root_max_turns_truncation_info(event, root_call_id):
                 error_info = truncation_info
                 final_status = "failed"
+            if (
+                final_status == "completed"
+                and is_root_end_event(event, root_call_id)
+                and budget_warning_func is not None
+                and not budget_warning_attached
+            ):
+                try:
+                    budget_warning = await budget_warning_func()
+                    if budget_warning is not None:
+                        event = _attach_budget_warning(event, budget_warning)
+                        budget_warning_attached = True
+                except Exception as warning_exc:  # noqa: BLE001 - warnings never fail a completed turn
+                    logger.warning(
+                        f"Failed to project budget warning for conversation_id={conversation_id}: {warning_exc}",
+                        event="budget_warning.stream_projection_failed",
+                    )
             if not sink_failed:
                 try:
                     await sink.publish(event)

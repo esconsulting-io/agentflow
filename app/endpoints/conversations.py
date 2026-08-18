@@ -111,6 +111,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.observability.tracing import tag_span
 from framework.services.access_control_service import require_conversation_access
 from framework.services.agent_lab_conversations import contains_agent_lab_metadata, is_agent_lab_child_conversation
+from framework.services.budget_warning_service import list_for_viewer as list_budget_warnings_for_viewer
 from framework.services.conversation_info_service import get_conversation_info
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_stream_signatures import pending_execution_signature
@@ -961,6 +962,7 @@ def _build_timeline_from_parts(
     conversation_metadata: dict[str, Any] | None = None,
     runs: list[ConversationRunData] | None = None,
     memory_recall_viewer_user_id: str | None = None,
+    budget_warnings_by_part_id: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Build UI-ready messages from conversation_parts rows.
 
@@ -974,6 +976,7 @@ def _build_timeline_from_parts(
         conversation_metadata,
         runs_by_message_id,
         memory_recall_viewer_user_id=memory_recall_viewer_user_id,
+        budget_warnings_by_part_id=budget_warnings_by_part_id,
     ).build()
 
 
@@ -1383,6 +1386,7 @@ async def _build_conversation_stream_change_state(conversation_id: str, user_id:
             limit=None,
         ),
     )
+    budget_warnings = await list_budget_warnings_for_viewer(conversation_id, user_id)
     runs, active_runs = run_result
     active_run_ids = [run.id for run in active_runs]
     pending_execution_count = parts_stats.get("pending_execution_count") or 0
@@ -1413,6 +1417,7 @@ async def _build_conversation_stream_change_state(conversation_id: str, user_id:
             "pending_execution_signature": parts_stats.get("pending_execution_signature"),
             "marker_signatures": [_conversation_marker_to_response(marker).model_dump() for marker in markers],
             "conversation_replay_version": int(getattr(conversation, "replay_version", 0) or 0),
+            "budget_warning_signatures": budget_warnings,
         },
     }
 
@@ -1452,12 +1457,14 @@ async def _build_conversation_stream_snapshot(
         parts_result,
         run_result_value,
         markers_result,
+        budget_warnings_result,
     ) = await asyncio.gather(
         db.get_conversation_metrics(conversation_id),
         db.get_conversation_attachments(conversation_id),
         ConversationService.get_conversation_parts(conversation_id, limit=None),
         run_result_source,
         marker_source,
+        list_budget_warnings_for_viewer(conversation_id, user_id),
         return_exceptions=True,
     )
     metrics = _unwrap_gathered_result(metrics_result)
@@ -1465,6 +1472,7 @@ async def _build_conversation_stream_snapshot(
     parts = _unwrap_gathered_result(parts_result)
     run_result = _unwrap_gathered_result(run_result_value)
     markers = _unwrap_gathered_result(markers_result)
+    budget_warnings = _unwrap_gathered_result(budget_warnings_result)
     attention_status = _attention_status_from_active_markers(markers)
     runs, active_runs = run_result
 
@@ -1475,6 +1483,7 @@ async def _build_conversation_stream_snapshot(
         conversation_metadata=conversation.metadata,
         runs=runs,
         memory_recall_viewer_user_id=user_id,
+        budget_warnings_by_part_id=budget_warnings,
     )
     streaming_parts = [part for part in parts if _is_streaming_conversation_part(part)]
     pending_execution_parts = [part for part in parts if _is_pending_execution_part(part)]
@@ -1527,6 +1536,7 @@ async def _build_conversation_stream_snapshot(
             "pending_execution_signature": pending_execution_signature(pending_execution_parts),
             "marker_signatures": marker_payloads,
             "conversation_replay_version": int(getattr(conversation, "replay_version", 0) or 0),
+            "budget_warning_signatures": budget_warnings,
         },
     }
 
@@ -2978,7 +2988,7 @@ async def get_conversation_timeline(
         raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
 
     db = await get_database()
-    metrics, attachments, conv_parts, markers, runs = await asyncio.gather(
+    metrics, attachments, conv_parts, markers, runs, budget_warnings = await asyncio.gather(
         db.get_conversation_metrics(conversation_id),
         db.get_conversation_attachments(conversation_id),
         ConversationService.get_conversation_parts(conversation_id, limit=None),
@@ -2989,6 +2999,7 @@ async def get_conversation_timeline(
             limit=None,
         ),
         ConversationService.list_runs(conversation_id, limit=CONVERSATION_GUARDRAIL_REVIEW_RUN_LIMIT),
+        list_budget_warnings_for_viewer(conversation_id, current_user.user_id),
     )
     ui_messages = _build_timeline_from_parts(
         parts=conv_parts,
@@ -2997,6 +3008,7 @@ async def get_conversation_timeline(
         conversation_metadata=conversation.metadata,
         runs=runs,
         memory_recall_viewer_user_id=current_user.user_id,
+        budget_warnings_by_part_id=budget_warnings,
     )
 
     conversation_payload = _conversation_metadata_payload(conversation)

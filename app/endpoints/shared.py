@@ -111,6 +111,7 @@ from framework.services.agent_resource_tool_requirements import (
     attach_agent_resource_with_required_tools as attach_agent_resource_with_required_tools_in_transaction,
 )
 from framework.services.artifact_service import ArtifactService
+from framework.services.budget_warning_service import get_for_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.tools.integration_dependencies import (
@@ -2720,7 +2721,12 @@ def _public_agent_text_response_payload(assistant_payload: dict[str, Any]) -> di
     }
 
 
-async def _existing_chat_response_payload(conversation_id: str, message_id: str) -> dict[str, Any] | None:
+async def _existing_chat_response_payload(
+    conversation_id: str,
+    message_id: str,
+    *,
+    user_id: str | None = None,
+) -> dict[str, Any] | None:
     existing_part = await ConversationService.get_conversation_part(message_id)
     if existing_part is None or existing_part.conversation_id != conversation_id:
         return None
@@ -2744,6 +2750,7 @@ async def _existing_chat_response_payload(conversation_id: str, message_id: str)
         conversation_id,
         assistant_payload.get("assistant_message"),
     )
+    budget_warning = await get_for_turn(conversation_id, user_id, root_call_id) if user_id and root_call_id else None
     response = {
         "success": True,
         "events": [],
@@ -2757,6 +2764,8 @@ async def _existing_chat_response_payload(conversation_id: str, message_id: str)
         **_public_agent_text_response_payload(assistant_payload),
         **artifacts_payload,
     }
+    if budget_warning is not None:
+        response["budget_warning"] = budget_warning
     if not in_progress:
         updated_context = _workflow_updated_context_from_events(
             events=[],
@@ -2783,7 +2792,7 @@ def _existing_chat_stream_event(existing_response: dict[str, Any]) -> dict[str, 
         "run_status": existing_response.get("run_status"),
         "message": "Message has already been accepted. Use the conversation stream to recover the current state.",
     }
-    for key in ("assistant_message", "assistant_part_id", "error"):
+    for key in ("assistant_message", "assistant_part_id", "error", "budget_warning"):
         if key in existing_response:
             content[key] = existing_response[key]
     return {

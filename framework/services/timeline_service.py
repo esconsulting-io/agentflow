@@ -384,6 +384,7 @@ class TimelineBuilder:
         conversation_metadata: dict[str, Any] | None = None,
         runs_by_message_id: dict[str, ConversationRunData] | None = None,
         memory_recall_viewer_user_id: str | None = None,
+        budget_warnings_by_part_id: dict[str, dict[str, Any]] | None = None,
     ) -> None:
         self._parts = parts
         self._metrics = metrics
@@ -391,6 +392,7 @@ class TimelineBuilder:
         self._conversation_metadata = conversation_metadata or {}
         self._runs_by_message_id = runs_by_message_id or {}
         self._memory_recall_viewer_user_id = memory_recall_viewer_user_id
+        self._budget_warnings_by_part_id = budget_warnings_by_part_id or {}
 
         # Lookup tables built during _prepare()
         self._attachments_by_id: dict[str, list[dict[str, Any]]] = {}
@@ -1170,6 +1172,17 @@ class TimelineBuilder:
             ):
                 asst_metadata["compare_group_id"] = compare_group_id
                 asst_metadata["variant_index"] = compare_variant_index(root_call_id)
+
+        budget_warning = next(
+            (
+                self._budget_warnings_by_part_id[part.id]
+                for part in reversed(all_agent_parts)
+                if part.id in self._budget_warnings_by_part_id
+            ),
+            None,
+        )
+        if budget_warning is not None:
+            asst_metadata["budget_warning"] = budget_warning
 
         asst_msg: dict[str, Any] = {
             "type": "message",
