@@ -2457,6 +2457,7 @@ async def _chat_with_agent_impl(
     credentials: HTTPAuthorizationCredentials | None,
     machine_scope_overrides: tuple[str, ...] | None = None,
     eval_fixture_set: str | None = None,
+    eval_guardrails_enabled: bool | None = None,
     allow_root_agent_switch: bool = False,
     request_started_at: float | None = None,
 ) -> Any:
@@ -2467,6 +2468,11 @@ async def _chat_with_agent_impl(
     supported.
     """
     request_started_at = _request_start_stamp(request_started_at)
+    from framework.evals.actor import principal_for_eval_fixture
+
+    current_user = principal_for_eval_fixture(current_user, fixture_set=eval_fixture_set)
+    if eval_fixture_set is not None and eval_guardrails_enabled is None:
+        eval_guardrails_enabled = False
     preflight_started_at = time.perf_counter()
     # Preflight is the serial chain between request receipt and the concurrent
     # preparation gather: lock, auth, conversation resolution, dedup replay,
@@ -2863,6 +2869,7 @@ async def _chat_with_agent_impl(
                         variant_targets=(
                             () if compare_slots is None else _compare_variant_guardrail_targets(compare_slots)
                         ),
+                        eval_guardrails_enabled=eval_guardrails_enabled,
                     )
                     dispatch_ms = _record_agent_run_dispatch_latency(
                         prepared_run.request_context,
@@ -3070,6 +3077,7 @@ async def _chat_with_agent_impl(
             target_user_seq=prepared_run.initial_seq - 1,
             target_assistant_seq=prepared_run.initial_seq,
             model_policy_overlay=runtime_model_policy_overlay(current_user),
+            eval_guardrails_enabled=eval_guardrails_enabled,
         )
         dispatch_ms = _record_agent_run_dispatch_latency(
             prepared_run.request_context,

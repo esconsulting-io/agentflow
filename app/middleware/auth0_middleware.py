@@ -1358,6 +1358,24 @@ def _get_dev_user(request: Request | None = None) -> AuthenticatedPrincipal:
     )
 
 
+def _dev_bypass_principal_for_request(request: Request | None) -> AuthenticatedPrincipal:
+    """Return the local-dev principal, remapped to the eval actor when requested.
+
+    Eval remapping may change identity, name, and email. It must not change the
+    tenant already resolved for this request.
+    """
+    from framework.evals.actor import principal_for_eval_fixture_request
+
+    base_user = _get_dev_user(request)
+    dev_user = principal_for_eval_fixture_request(base_user, request)
+    if dev_user.tenant_name != base_user.tenant_name:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Dev bypass tenant is invalid.",
+        )
+    return dev_user
+
+
 def is_delegated_principal(principal: AuthenticatedPrincipal) -> bool:
     return principal.delegated_actor is not None
 
@@ -1407,7 +1425,7 @@ async def _get_current_user(
     # - If credentials ARE provided, prefer real Auth0-derived identity (dynamic per user).
     if settings.DEV_AUTH_BYPASS and not credentials:
         logger.debug("Dev auth bypass enabled (no credentials) - returning mock dev user")
-        dev_user = _get_dev_user(request)
+        dev_user = _dev_bypass_principal_for_request(request)
         _apply_tenant_context(
             dev_user.tenant_name,
             invalid_detail="Dev bypass tenant is invalid.",
@@ -1656,7 +1674,7 @@ async def get_optional_user(
     """
     # Dev mode bypass only when no real credentials are provided
     if settings.DEV_AUTH_BYPASS and not credentials:
-        dev_user = _get_dev_user(request)
+        dev_user = _dev_bypass_principal_for_request(request)
         _apply_tenant_context(
             dev_user.tenant_name,
             invalid_detail="Dev bypass tenant is invalid.",

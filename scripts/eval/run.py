@@ -53,9 +53,11 @@ from app.schemas.internal_evals import EvalGoalTurnResponse
 from framework.evals.dispatcher import get_fixture_initial_state_value
 from scripts.eval.models import EvalDataset, EvalRunResult
 from scripts.eval.utils import (
+    _artifact_delta_score,
+    _preferred_email_body,
     assess_cache_hydration,
-    extract_artifact_content_from_events,
     extract_artifact_marker_refs,
+    extract_artifact_snapshot_from_events,
     list_remote_scenarios,
     load_eval_scenarios,
     load_local_eval_scenarios,
@@ -78,6 +80,7 @@ DEFAULT_CLIENT_TIMEZONE = os.environ.get("EVAL_CLIENT_TIMEZONE", "UTC")
 SNC_TENANT_HEADER = "snc-tenant"
 SNC_USERID_HEADER = "snc-userid"
 EVAL_FIXTURE_SET_HEADER = "X-AgentFlow-Eval-Fixture-Set"
+EVAL_GUARDRAILS_HEADER = "X-AgentFlow-Eval-Guardrails"
 STATIC_AGENT_IDS_BY_NAME = {
     "MainAgent": "314c9222-262c-4110-822f-f81e34b7859f",
     "RecordsAgent": "beab2b99-2910-41b1-ac20-d97128819c39",
@@ -462,10 +465,16 @@ def _with_fixture_set(
         raise ValueError(
             "--fixture-set requires scoped M2M auth, or --auth-mode none against a server with DEV_AUTH_BYPASS enabled"
         )
+    from framework.evals.actor import eval_actor_request_headers
+
     return AuthContext(
         mode=context.mode,
         endpoint_prefix=context.endpoint_prefix,
-        headers={**context.headers, EVAL_FIXTURE_SET_HEADER: fixture_set},
+        headers={
+            **context.headers,
+            EVAL_FIXTURE_SET_HEADER: fixture_set,
+            **eval_actor_request_headers(auth_mode=context.mode),
+        },
     )
 
 
@@ -906,6 +915,8 @@ def _trace_record(result: EvalRunResult) -> dict:
         "root_agent_name": result.root_agent_name,
         "turn_target_agent_name": result.turn_target_agent_name,
         "user_input": result.user_message,
+        "reference_response": result.reference_response,
+        "reference_tool_calls": result.reference_tool_calls,
         "final_response": result.response,
         "error": result.error,
         "status": result.status,
@@ -970,16 +981,61 @@ def _artifact_content_is_usable(artifact_type: str, content: dict) -> bool:
     return any(value not in (None, "", {}, []) for value in content.values())
 
 
-def _summarize_artifact_content(artifact_type: str, content: dict) -> str:
+def _merge_draft_email_content(
+    *,
+    fetched: dict | None,
+    streamed: dict | None,
+    preview: dict | None,
+    fetched_state: dict | None = None,
+    streamed_state: dict | None = None,
+) -> dict | None:
+    """Pick the richest draft_email snapshot available to eval scoring/judging."""
+    scored: list[tuple[int, dict]] = []
+    if isinstance(fetched, dict) and _artifact_content_is_usable("draft_email", fetched):
+        scored.append((_artifact_delta_score(fetched, fetched_state or {}), fetched))
+    if isinstance(streamed, dict) and _artifact_content_is_usable("draft_email", streamed):
+        scored.append((_artifact_delta_score(streamed, streamed_state or {}), streamed))
+    merged = dict(max(scored, key=lambda item: item[0])[1] if scored else {})
+    preferred_body = _preferred_email_body(
+        merged.get("body"),
+        fetched.get("body") if isinstance(fetched, dict) else None,
+        streamed.get("body") if isinstance(streamed, dict) else None,
+        preview.get("body_preview") if isinstance(preview, dict) else None,
+    )
+    if preferred_body:
+        merged["body"] = preferred_body
+    if isinstance(preview, dict):
+        if not merged.get("subject") and isinstance(preview.get("title"), str) and preview["title"].strip():
+            merged["subject"] = preview["title"].strip()
+        preview_to = preview.get("to")
+        if not merged.get("to") and isinstance(preview_to, str) and preview_to.strip() and preview_to != "?":
+            merged["to"] = preview_to.strip()
+        body_preview = preview.get("body_preview")
+        if not merged.get("body") and isinstance(body_preview, str) and body_preview.strip():
+            merged["body"] = body_preview.strip()
+    return merged if _artifact_content_is_usable("draft_email", merged) else None
+
+
+def _summarize_artifact_content(
+    artifact_type: str,
+    content: dict,
+    *,
+    preview: dict | None = None,
+) -> str:
     """Build a human-readable summary from artifact content for eval scoring."""
     if artifact_type == "draft_email":
+        if isinstance(preview, dict):
+            body_preview = preview.get("body_preview")
+            if not content.get("body") and isinstance(body_preview, str) and body_preview.strip():
+                content = {**content, "body": body_preview.strip()}
         parts = []
-        if content.get("to"):
-            parts.append(f"To: {content['to']}")
-        if content.get("subject"):
-            parts.append(f"Subject: {content['subject']}")
+        for key, label in (("to", "To"), ("cc", "Cc"), ("bcc", "Bcc"), ("subject", "Subject")):
+            value = content.get(key)
+            if isinstance(value, str) and value.strip() and value.strip() != "?":
+                parts.append(f"{label}: {value.strip()}")
         if content.get("body"):
-            parts.append(f"Body: {content['body']}")
+            parts.append("Body:")
+            parts.append(str(content["body"]))
         return "[Email Draft]\n" + "\n".join(parts) if parts else "[Email Draft] (empty)"
 
     if artifact_type == "draft_task":
@@ -1010,6 +1066,35 @@ def _summarize_artifact_content(artifact_type: str, content: dict) -> str:
     return f"[{artifact_type}]\n" + "\n".join(summary_parts[:10]) if summary_parts else f"[{artifact_type}] (empty)"
 
 
+def _artifact_stream_error_summary(artifact_type: str, state: dict) -> str:
+    """Describe an incomplete or failed artifact stream for eval scoring."""
+    failure_reason = state.get("failure_reason")
+    stream_status = state.get("stream_status")
+    if isinstance(failure_reason, str) and failure_reason.strip():
+        return f"[{artifact_type}] (stream error: {failure_reason.strip()})"
+    if isinstance(stream_status, str) and stream_status.strip():
+        return f"[{artifact_type}] (stream status: {stream_status.strip()})"
+    return f"[{artifact_type}] (stream incomplete)"
+
+
+def _artifact_preview_summary(artifact_type: str, preview: dict) -> str | None:
+    """Build a short summary from artifact preview metadata when content is empty."""
+    if artifact_type == "draft_email":
+        content = _merge_draft_email_content(fetched=None, streamed=None, preview=preview)
+        if content is not None:
+            return _summarize_artifact_content(artifact_type, content, preview=preview)
+    title = preview.get("title")
+    subtitle = preview.get("subtitle")
+    parts: list[str] = []
+    if isinstance(title, str) and title.strip():
+        parts.append(title.strip())
+    if isinstance(subtitle, str) and subtitle.strip():
+        parts.append(subtitle.strip())
+    if not parts:
+        return None
+    return f"[{artifact_type}]\n" + "\n".join(parts)
+
+
 async def _fetch_artifact_summaries(
     client: httpx.AsyncClient,
     base_url: str,
@@ -1025,26 +1110,63 @@ async def _fetch_artifact_summaries(
 
     summaries: list[str] = []
     for artifact_type, artifact_id in artifact_refs:
-        content: dict | None = None
+        fetched_content: dict | None = None
+        streamed_content: dict | None = None
+        streamed_state: dict | None = None
+        artifact_state: dict | None = None
+        artifact_preview: dict | None = None
         fetch_failed = False
         try:
             resp = await client.get(f"{base_url}/api/v1/artifacts/{artifact_id}", headers=headers, timeout=10.0)
             if resp.status_code == 200:
-                fetched = resp.json().get("content", {})
+                payload = resp.json()
+                fetched = payload.get("content", {})
+                state = payload.get("state")
+                preview = payload.get("preview")
+                if isinstance(state, dict):
+                    artifact_state = state
+                if isinstance(preview, dict):
+                    artifact_preview = preview
                 if isinstance(fetched, dict) and _artifact_content_is_usable(artifact_type, fetched):
-                    content = fetched
+                    fetched_content = fetched
             else:
                 fetch_failed = True
         except (httpx.HTTPError, KeyError, ValueError):
             fetch_failed = True
 
-        if content is None and events:
-            streamed = extract_artifact_content_from_events(events, artifact_id)
-            if isinstance(streamed, dict) and _artifact_content_is_usable(artifact_type, streamed):
-                content = streamed
+        if events:
+            streamed = extract_artifact_snapshot_from_events(events, artifact_id)
+            if isinstance(streamed, dict):
+                candidate_content = streamed.get("content")
+                streamed_state = streamed.get("state")
+                streamed_preview = streamed.get("preview")
+                if isinstance(candidate_content, dict) and _artifact_content_is_usable(
+                    artifact_type, candidate_content
+                ):
+                    streamed_content = candidate_content
+                if artifact_state is None and isinstance(streamed_state, dict):
+                    artifact_state = streamed_state
+                if artifact_preview is None and isinstance(streamed_preview, dict):
+                    artifact_preview = streamed_preview
+
+        if artifact_type == "draft_email":
+            content = _merge_draft_email_content(
+                fetched=fetched_content,
+                streamed=streamed_content,
+                preview=artifact_preview,
+                fetched_state=artifact_state if fetched_content is not None else None,
+                streamed_state=streamed_state if isinstance(streamed_state, dict) else None,
+            )
+        else:
+            content = fetched_content or streamed_content
 
         if content is not None:
-            summaries.append(_summarize_artifact_content(artifact_type, content))
+            summaries.append(_summarize_artifact_content(artifact_type, content, preview=artifact_preview))
+        elif artifact_preview is not None:
+            preview_summary = _artifact_preview_summary(artifact_type, artifact_preview)
+            summaries.append(preview_summary or _summarize_artifact_content(artifact_type, {}))
+        elif isinstance(artifact_state, dict) and artifact_state.get("stream_status") == "error":
+            summaries.append(_artifact_stream_error_summary(artifact_type, artifact_state))
         elif fetch_failed:
             summaries.append(f"[{artifact_type}] (fetch failed)")
         else:
@@ -1073,6 +1195,7 @@ async def _replay_turn(
     temperature: float | None,
     client_timezone: str = DEFAULT_CLIENT_TIMEZONE,
     timeout_s: float = DEFAULT_TURN_TIMEOUT_S,
+    guardrails_enabled: bool = False,
 ) -> EvalRunResult:
     """POST to the real chat endpoint and parse the response."""
     message_id = f"eval_msg_{uuid.uuid4().hex[:12]}"
@@ -1098,6 +1221,8 @@ async def _replay_turn(
         body["temperature"] = temperature
 
     headers: dict[str, str] = {"Content-Type": "application/json", **auth_context.headers}
+    if EVAL_FIXTURE_SET_HEADER in headers:
+        headers[EVAL_GUARDRAILS_HEADER] = "enabled" if guardrails_enabled else "disabled"
 
     start = time.perf_counter()
     response_text = ""
@@ -1783,11 +1908,15 @@ async def _replay_work_item(
                     temperature=args.temperature,
                     client_timezone=args.client_timezone,
                     timeout_s=args.timeout,
+                    guardrails_enabled=dataset.guardrails_enabled,
                 )
             can_continue_conversation = _enforce_conversation_continuity(
                 result,
                 has_followup_turn=turn_index + 1 < len(dataset.turns),
             )
+
+            result.reference_response = turn.reference_response
+            result.reference_tool_calls = list(turn.reference_tool_calls)
 
             description = f"{_tsv_cell(turn.user_message[:60])} - {args.tag}"
             async with write_lock:

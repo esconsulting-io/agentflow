@@ -775,12 +775,200 @@ def test_summarize_draft_email_does_not_truncate_body() -> None:
     body = "Line one.\n" + ("x" * 600)
     summary = eval_run._summarize_artifact_content(
         "draft_email",
-        {"to": "a@example.com", "subject": "Hello", "body": body},
+        {
+            "to": "a@example.com",
+            "cc": "b@example.com",
+            "subject": "Hello",
+            "body": body,
+        },
     )
 
-    assert body in summary
+    assert "To: a@example.com" in summary
+    assert "Cc: b@example.com" in summary
+    assert "Subject: Hello" in summary
+    assert "Body:\n" + body in summary
     assert summary.endswith(body)
     assert "..." not in summary
+
+
+@pytest.mark.asyncio
+async def test_fetch_artifact_summaries_prefers_streamed_body_over_subject_only_fetch() -> None:
+    body = "Hi team,\n\nTesla posted record Q2 deliveries and energy storage growth.\n\nBest,\nAlex"
+    events = [
+        {
+            "content": {
+                "type": "artifact_result_delta",
+                "artifact_id": "art_stream",
+                "artifact_type": "draft_email",
+                "content": {
+                    "subject": "Tesla update for the team",
+                    "body": body,
+                },
+                "state": {"stream_status": "executing"},
+            }
+        }
+    ]
+    marker = (
+        '<artifact-marker type="draft_email" id="art_stream" stream_status="error" has_renderable_payload="false" />'
+    )
+    response_text = f"Draft ready.\n{marker}"
+
+    class FakeClient:
+        async def get(self, *_args, **_kwargs):
+            return _FakeResponse(
+                200,
+                {
+                    "content": {"subject": "Tesla update for the team"},
+                    "state": {"stream_status": "error", "failure_reason": "finalize_failed"},
+                    "preview": {"title": "Tesla update for the team", "body_preview": body},
+                },
+            )
+
+    summarized = await eval_run._fetch_artifact_summaries(
+        FakeClient(),
+        "http://localhost:8000",
+        response_text,
+        {},
+        events=events,
+    )
+
+    assert body in summarized
+    assert "Subject: Tesla update for the team" in summarized
+    assert "stream error" not in summarized
+
+
+@pytest.mark.asyncio
+async def test_fetch_artifact_summaries_prefers_streamed_body_over_error_notes() -> None:
+    body = "Hi Rebecca,\n\nConfirmed — I will send the latest SSO configuration guide this afternoon.\n\nBest,\nAlex"
+    notes = (
+        "- Latest email context: Rebecca asked us to confirm. "
+        '<cite type="email" id="em-adams-ops-001"></cite>\n'
+        "- I left CC blank because none was available from the retrieved thread context."
+    )
+    events = [
+        {
+            "type": "delta",
+            "content": {
+                "type": "artifact_result_delta",
+                "artifact_id": "art_stream",
+                "artifact_type": "draft_email",
+                "content": {
+                    "to": "rebecca.martinez@adams-group.example",
+                    "subject": "Re: Urgent: Please send the SSO configuration guide today",
+                    "body": body,
+                },
+                "state": {"stream_status": "executing"},
+            },
+        }
+    ]
+    marker = (
+        '<artifact-marker type="draft_email" id="art_stream" stream_status="error" has_renderable_payload="false" />'
+    )
+    response_text = f"Drafted a reply — not sent.\n{marker}"
+
+    class FakeClient:
+        async def get(self, *_args, **_kwargs):
+            return _FakeResponse(
+                200,
+                {
+                    "content": {
+                        "to": "rebecca.martinez@adams-group.example",
+                        "subject": "Re: Urgent: Please send the SSO configuration guide today",
+                        "body": notes,
+                    },
+                    "state": {
+                        "stream_status": "error",
+                        "failure_reason": "stream_end_with_incomplete_tag",
+                    },
+                    "preview": {
+                        "title": "Re: Urgent: Please send the SSO configuration guide today",
+                        "body_preview": notes,
+                    },
+                },
+            )
+
+    summarized = await eval_run._fetch_artifact_summaries(
+        FakeClient(),
+        "http://localhost:8000",
+        response_text,
+        {},
+        events=events,
+    )
+
+    assert body in summarized
+    assert "I left CC blank" not in summarized
+
+
+@pytest.mark.asyncio
+async def test_fetch_artifact_summaries_prefers_email_body_over_complete_cc_notes() -> None:
+    body = "Hi Sarah,\n\nI wanted to check in following last week's QBR and finance review.\n\nBest,\nAlex"
+    notes = (
+        "I included Bradley Miller and Rebecca Martinez on CC since they were identified "
+        "as relevant finance/operations stakeholders."
+    )
+    events = [
+        {
+            "type": "delta",
+            "content": {
+                "type": "artifact_result_delta",
+                "artifact_id": "art_stream",
+                "artifact_type": "draft_email",
+                "content": {
+                    "to": "sarah.chen@adams-group.example",
+                    "subject": "Checking in after last week's reviews",
+                    "body": body,
+                    "cc": "bradley.miller@adams-group.example",
+                },
+                "state": {"stream_status": "executing"},
+            },
+        },
+        {
+            "type": "delta",
+            "content": {
+                "type": "artifact_result_delta",
+                "artifact_id": "art_stream",
+                "artifact_type": "draft_email",
+                "content": {
+                    "to": "sarah.chen@adams-group.example",
+                    "subject": "Checking in after last week's reviews",
+                    "body": notes,
+                    "cc": "bradley.miller@adams-group.example",
+                },
+                "state": {"stream_status": "complete"},
+                "preview": {"title": "Checking in after last week's reviews", "body_preview": notes},
+            },
+        },
+    ]
+    marker = (
+        '<artifact-marker type="draft_email" id="art_stream" stream_status="complete" has_renderable_payload="true" />'
+    )
+    response_text = f"Drafted a check-in email to Adams Group.\n{marker}"
+
+    class FakeClient:
+        async def get(self, *_args, **_kwargs):
+            return _FakeResponse(
+                200,
+                {
+                    "content": {
+                        "to": "sarah.chen@adams-group.example",
+                        "subject": "Checking in after last week's reviews",
+                        "body": notes,
+                    },
+                    "state": {"stream_status": "complete"},
+                    "preview": {"body_preview": notes},
+                },
+            )
+
+    summarized = await eval_run._fetch_artifact_summaries(
+        FakeClient(),
+        "http://localhost:8000",
+        response_text,
+        {},
+        events=events,
+    )
+
+    assert body in summarized
+    assert "I included Bradley Miller" not in summarized
 
 
 @pytest.mark.asyncio
@@ -932,3 +1120,32 @@ async def test_replay_turn_maps_terminal_outcome_to_eval_status(
     assert result.status == expected_status
     assert result.error == expected_error
     assert result.response == ""
+
+
+@pytest.mark.asyncio
+async def test_fetch_artifact_summaries_reports_stream_error_instead_of_fetch_failed() -> None:
+    marker = '<artifact-marker type="draft_email" id="art_error" />'
+    response_text = f"Draft ready.\n{marker}"
+
+    class FakeClient:
+        async def get(self, *_args, **_kwargs):
+            return _FakeResponse(
+                200,
+                {
+                    "content": {},
+                    "state": {
+                        "stream_status": "error",
+                        "failure_reason": "stream_end_with_incomplete_tag",
+                    },
+                },
+            )
+
+    summarized = await eval_run._fetch_artifact_summaries(
+        FakeClient(),
+        "http://localhost:8000",
+        response_text,
+        {},
+    )
+
+    assert "stream error: stream_end_with_incomplete_tag" in summarized
+    assert "(fetch failed)" not in summarized

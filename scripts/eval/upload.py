@@ -53,6 +53,7 @@ MAX_TRACE_BODY_BYTES = 10 * 1024 * 1024
 TRACE_UPLOAD_ATTEMPTS = 3
 _TRACE_TRUNCATION_MAX_STRING_FLOOR = 256
 _TRACE_TRUNCATION_MAX_STRING_CEILING = 200_000
+_STREAMING_EVENT_TYPES = frozenset({"delta"})
 
 
 @dataclass(frozen=True)
@@ -136,6 +137,44 @@ def _extract_run_metadata(
     return Counter(models).most_common(1)[0][0], cached_total, cache_write_total
 
 
+def _trace_lookup(traces: list[dict] | None) -> dict[tuple[str, int, int], dict]:
+    """Index traces by dashboard (scenario_id, turn_index, run_index)."""
+    lookup: dict[tuple[str, int, int], dict] = {}
+    for trace in traces or []:
+        if not isinstance(trace, dict):
+            continue
+        try:
+            scenario_id, turn_index, run_index = _trace_upload_identity(trace)
+        except ValueError:
+            continue
+        lookup[(scenario_id, turn_index, run_index)] = trace
+        try:
+            rooted_id, _, _ = _trace_upload_identity(trace, preserve_root=True)
+        except ValueError:
+            continue
+        if rooted_id != scenario_id:
+            lookup.setdefault((rooted_id, turn_index, run_index), trace)
+    return lookup
+
+
+def _snapshot_from_trace(trace: dict | None) -> tuple[str, str, str]:
+    """Return (user_message, expected_response, expected_tool_calls_json) from a trace."""
+    if not trace:
+        return "", "", "[]"
+    user_message = trace.get("user_input") or trace.get("user_message") or ""
+    if not isinstance(user_message, str):
+        user_message = ""
+    expected_response = trace.get("reference_response") or trace.get("expected_response") or ""
+    if not isinstance(expected_response, str):
+        expected_response = ""
+    tool_calls = trace.get("reference_tool_calls") or trace.get("expected_tool_calls") or []
+    if isinstance(tool_calls, str):
+        tool_calls_json = tool_calls if tool_calls.strip() else "[]"
+    else:
+        tool_calls_json = json.dumps(tool_calls if isinstance(tool_calls, list) else [])
+    return user_message, expected_response, tool_calls_json
+
+
 def build_run_payload(
     scored_tsv: str,
     run_log: str | None,
@@ -148,6 +187,7 @@ def build_run_payload(
     rows = parse_scored_tsv(scored_tsv)
     require_columns(rows, SCORED_REQUIRED_COLUMNS)
     log_entries = parse_run_log(run_log) if run_log else {}
+    trace_by_identity = _trace_lookup(traces)
     score_identity_counts = Counter(
         (
             dashboard_scenario_id(row["eval_id"]),
@@ -166,6 +206,8 @@ def build_run_payload(
             scenario_id = disambiguated_dashboard_scenario_id(eval_id)
 
         log_entry = log_entries.get(run_log_key(eval_id, int(row["run_index"])), {})
+        trace = trace_by_identity.get((scenario_id, turn_index, int(row["run_index"])))
+        user_message, expected_response, expected_tool_calls = _snapshot_from_trace(trace)
 
         scores.append(
             {
@@ -193,6 +235,9 @@ def build_run_payload(
                 "actual_sub_agent_calls": json.dumps(parse_logged_calls(log_entry, "sub_agent_calls")),
                 "actual_task_calls": json.dumps(parse_logged_calls(log_entry, "task_calls")),
                 "actual_response": log_entry.get("response", "")[:5000],
+                "user_message": user_message[:5000],
+                "expected_response": expected_response[:5000],
+                "expected_tool_calls": expected_tool_calls,
                 "critique": row.get("critique", "")[:2000],
                 "error": log_entry.get("error", ""),
             }
@@ -323,6 +368,35 @@ def _trace_truncation_marker(
     }
 
 
+def _compact_trace_for_upload(trace: dict) -> dict:
+    """Drop streaming token deltas so an oversized trace can still be uploaded.
+
+    Start/end/error events and top-level fields (including ``final_response``)
+    are kept. The dashboard timeline reconstructs tool I/O from those events.
+    """
+    events = trace.get("events")
+    if not isinstance(events, list):
+        return trace
+
+    kept: list[object] = []
+    dropped = 0
+    for event in events:
+        if isinstance(event, dict) and event.get("type") in _STREAMING_EVENT_TYPES:
+            dropped += 1
+            continue
+        kept.append(event)
+    if dropped == 0:
+        return trace
+
+    compacted = dict(trace)
+    compacted["events"] = kept
+    meta = dict(compacted["trace_compacted"]) if isinstance(compacted.get("trace_compacted"), dict) else {}
+    meta["reason"] = "size_limit"
+    meta["dropped_delta_events"] = dropped
+    compacted["trace_compacted"] = meta
+    return compacted
+
+
 def _prepare_trace_for_upload(
     trace: dict,
     *,
@@ -344,6 +418,17 @@ def _prepare_trace_for_upload(
     attempt = fits(full_redacted)
     if attempt is not None:
         return full_redacted, attempt[0], attempt[1], None
+
+    compacted = _compact_trace_for_upload(full_redacted)
+    if compacted is not full_redacted:
+        compacted = dict(compacted)
+        meta = dict(compacted.get("trace_compacted") or {})
+        meta["original_byte_size"] = original_byte_size
+        meta["max_byte_size"] = max_bytes
+        compacted["trace_compacted"] = meta
+        attempt = fits(compacted)
+        if attempt is not None:
+            return compacted, attempt[0], attempt[1], compacted["trace_compacted"]
 
     def with_truncation_meta(candidate: dict, max_string: int) -> dict:
         truncated_trace = dict(candidate)

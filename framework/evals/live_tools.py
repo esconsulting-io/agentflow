@@ -1,4 +1,9 @@
-"""Tools that may reach the public internet during fixture-backed evaluation."""
+"""Tools that may reach the public internet during fixture-backed evaluation.
+
+Live-external research tools use fixture stubs whenever the active fixture world
+defines that tool, matching other eval tools. Worlds that omit a live-external tool
+still execute the real implementation (for example ``demo`` has no ``search_web``).
+"""
 
 from __future__ import annotations
 
@@ -54,6 +59,10 @@ def should_execute_real_tool(tool_name: str, *, fixture_set: str | None = None) 
                 if not isinstance(policy, EvalFixtureToolPolicy):
                     raise EvalFixtureSetError("eval fixture live_tool_policy must return EvalFixtureToolPolicy or None")
                 return policy == EvalFixtureToolPolicy.LIVE
+        if is_live_external_tool(tool_name):
+            from framework.evals.dispatcher import fixture_set_includes_tool
+
+            return not fixture_set_includes_tool(fixture_set, tool_name)
     return is_live_external_tool(tool_name)
 
 

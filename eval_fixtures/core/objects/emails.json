@@ -28,7 +28,7 @@
       ]
     },
     "thread-adams-ops-001": {
-      "eval_description": "Urgent Adams Group implementation issue from Rebecca Martinez",
+      "eval_description": "Urgent Adams Group request from Rebecca Martinez for the SSO configuration guide",
       "account_id": "acc-adams-001",
       "email_count": 1,
       "search_queries": ["adams group"],
@@ -135,8 +135,8 @@
       "search_queries": ["adams group", "budget proposal"]
     },
     "em-adams-ops-001": {
-      "eval_description": "Urgent Adams Group message from Rebecca Martinez requiring a reply",
-      "subject": "Urgent: SSO rollout blocked for regional team",
+      "eval_description": "Urgent Adams Group request from Rebecca Martinez for the SSO configuration guide",
+      "subject": "Urgent: Please send the SSO configuration guide today",
       "from": "rebecca.martinez@adams-group.example",
       "from_name": "Rebecca Martinez",
       "direction": "INBOUND",
@@ -145,7 +145,7 @@
       "account_id": "acc-adams-001",
       "needs_reply": true,
       "urgency": "high",
-      "body": "Our regional team cannot complete SSO setup. Please confirm today who can join a troubleshooting call and whether the configuration guide has changed.",
+      "body": "Our regional team is starting SSO setup today. Please confirm you'll send the latest configuration guide this afternoon.",
       "search_queries": ["adams group", "rebecca martinez"]
     },
     "em-adams-finance-001": {
@@ -200,7 +200,7 @@
       "thread_id": "thread-northwind-001",
       "account_id": "acc-northwind-001",
       "needs_reply": true,
-      "body": "Can we confirm the renewal timeline for our enterprise agreement?",
+      "body": "Hi Alex — sharing the updated renewal paperwork for our records. Can you confirm receipt?",
       "search_queries": ["northwind"]
     },
     "em-acme-001": {
@@ -218,5 +218,6 @@
     }
   },
   "empty_search_query": "nowhere.invalid",
-  "empty_search_queries": ["globex", "meridian"]
+  "empty_search_queries": ["globex", "meridian"],
+  "empty_account_ids": ["acc-globex-001", "acc-meridian-001"]
 }

@@ -51,6 +51,7 @@ from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactPresentationContractError, ArtifactService
 from framework.streaming.artifact_parsers import (
     SELF_CLOSING_TAGS,
+    coalesce_draft_email_content,
     get_all_buffered_tags,
     get_artifact_types,
     get_streaming_artifact_types,
@@ -1698,6 +1699,27 @@ class ArtifactMiddleware:
             return any(self._is_non_empty_value(v) for v in value)
         return True
 
+    def _streaming_artifact_is_deliverable(self, artifact_type: str | None, content: dict[str, Any]) -> bool:
+        """Return True when a mid-tag flush still has a user-reviewable draft."""
+        if not artifact_type or not isinstance(content, dict) or content.get("parse_error"):
+            return False
+        if artifact_type == "draft_email":
+            body = content.get("body")
+            if not isinstance(body, str) or not body.strip():
+                return False
+            to_value = content.get("to")
+            has_to = bool(str(to_value).strip()) if to_value not in (None, "") else False
+            subject = content.get("subject")
+            has_subject = isinstance(subject, str) and bool(subject.strip())
+            return has_to or has_subject
+        if artifact_type == "draft_task":
+            title = content.get("title")
+            return isinstance(title, str) and bool(title.strip())
+        if artifact_type == "draft_meeting_invite":
+            title = content.get("title")
+            return (isinstance(title, str) and bool(title.strip())) or bool(content.get("start_time"))
+        return False
+
     def _compute_generic_render_meta(self, content: dict[str, Any]) -> tuple[bool, int]:
         if not isinstance(content, dict):
             return (False, 0)
@@ -1716,6 +1738,11 @@ class ArtifactMiddleware:
     def _raise_if_parse_error(self, artifact_type: str, content: dict[str, Any]) -> None:
         if isinstance(content, dict) and content.get("parse_error"):
             raise ValueError(f"Failed to parse {artifact_type} artifact: {content['parse_error']}")
+
+    def _normalize_parsed_artifact_content(self, artifact_type: str, content: dict[str, Any]) -> dict[str, Any]:
+        if artifact_type == "draft_email":
+            return coalesce_draft_email_content(content)
+        return content
 
     def _parse_partial_streaming_artifact_content(
         self,
@@ -2142,6 +2169,45 @@ class ArtifactMiddleware:
                 f"Failed to persist partial {artifact_type}:{artifact_id} content during rescue ({failure_reason}): {e}"
             )
 
+    async def _complete_deliverable_partial_artifact(self, content: dict[str, Any]) -> str:
+        """Persist a reviewable draft that is only missing its closing tag."""
+        await self._await_partial_artifact_write()
+        artifact_id = self.active_artifact_id
+        artifact_type = self.tag_type
+        if not artifact_id or not artifact_type:
+            raise ValueError("Deliverable partial artifact requires an active streaming artifact")
+
+        await ArtifactService.update_artifact_content(
+            artifact_id=artifact_id,
+            content=content,
+            updated_by_part_id=self.message_id,
+            validate_content=False,
+            bump_conversation_activity=False,
+        )
+        terminal_stream_status = self._validate_stream_status_transition("complete")
+        terminal_state = self._terminal_artifact_state(artifact_type, "complete")
+        await ArtifactService.update_artifact_state(
+            artifact_id=artifact_id,
+            state=terminal_state,
+        )
+        self._queue_artifact_result_delta(
+            artifact_id=artifact_id,
+            artifact_type=artifact_type,
+            content=content,
+            state=terminal_state,
+        )
+        self.current_artifact_stream_status = terminal_stream_status
+        marker = self._emit_artifact_marker_if_changed(
+            artifact_type=artifact_type,
+            artifact_id=artifact_id,
+            stream_status="complete",
+            has_renderable_payload=True,
+        )
+        self.buffer = ""
+        self._clear_pending_partial_tag_scan()
+        self._reset_current_tag_state()
+        return marker
+
     async def _rescue_partial_artifact(self, failure_reason: str, *, stream_status: str = "error") -> str:
         """Persist the partial artifact, drain the buffer, and return the fallback payload.
 
@@ -2354,6 +2420,7 @@ class ArtifactMiddleware:
 
         content = parse_artifact_xml(artifact_type, artifact_xml)
         self._raise_if_parse_error(artifact_type, content)
+        content = self._normalize_parsed_artifact_content(artifact_type, content)
         if artifact_type in _ATTACHMENT_CARRIER_TYPES:
             content = await self._enrich_attachment_carrying_content(artifact_type, content)
 
@@ -2430,6 +2497,7 @@ class ArtifactMiddleware:
         # Parse the artifact content
         content = parse_artifact_xml(self.tag_type, artifact_xml)
         self._raise_if_parse_error(self.tag_type, content)
+        content = self._normalize_parsed_artifact_content(self.tag_type, content)
 
         # Enrich draft-artifact attachments with file metadata + auto-materialize art_id refs.
         if self.tag_type in _ATTACHMENT_CARRIER_TYPES:
@@ -2520,9 +2588,28 @@ class ArtifactMiddleware:
             Any remaining buffer content
         """
         if self.in_tag:
-            # Stream ended mid-tag: rescue the partial artifact by persisting
-            # what we've buffered so far. Artifact tags emit only a terminal
-            # error marker; UI-only tags are closed and flushed as before.
+            # Models often omit the closing artifact tag after a complete draft.
+            # If to/subject/body are already parseable, finalize as complete so
+            # the user (and eval capture) keep the reviewable card.
+            if self._is_streaming_artifact() and self.active_artifact_id and self.tag_type:
+                synthetic_xml = self.buffer + self._synthesize_close_tag()
+                try:
+                    content = self._parse_partial_streaming_artifact_content(self.tag_type, synthetic_xml)
+                    content = self._normalize_parsed_artifact_content(self.tag_type, content)
+                except (ValueError, TypeError, RuntimeError):
+                    content = {}
+                if self._streaming_artifact_is_deliverable(self.tag_type, content):
+                    try:
+                        return await self._complete_deliverable_partial_artifact(content)
+                    except (ValueError, TypeError, RuntimeError) as exc:
+                        logger.warning(
+                            f"Failed to complete deliverable {self.tag_type} on stream end: {exc}",
+                            event="artifact.stream.deliverable_complete_failed",
+                            data={
+                                "conversation_id": self.conversation_id,
+                                "message_id": self.message_id,
+                            },
+                        )
             logger.warning(f"Stream ended with incomplete {self.tag_type} tag")
             return await self._rescue_partial_artifact("stream_end_with_incomplete_tag")
 

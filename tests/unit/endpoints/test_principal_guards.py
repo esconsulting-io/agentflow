@@ -9,6 +9,7 @@ from app.endpoints import principal_guards
 from app.endpoints.principal_guards import (
     AGENT_IDENTITY_WRITE_SCOPE,
     BRANDING_WRITE_SCOPE,
+    is_dev_bypass_principal,
     is_tenant_admin_principal,
     is_tenant_admin_user_principal,
     principal_has_scope,
@@ -19,7 +20,7 @@ from app.endpoints.principal_guards import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.identity.principal import PrincipalRef
-from tests.fixtures.principals import authenticated_principal_fixture
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
 def _principal(
@@ -311,3 +312,43 @@ def test_principal_has_scope_accepts_hierarchical_wildcards():
     assert principal_has_scope(principal, "agentflow:conversations:all")
     assert principal_has_scope(principal, "agentflow:conversations:debug")
     assert not principal_has_scope(principal, "agentflow:llm-key:resolve")
+
+
+def test_is_dev_bypass_principal_accepts_agentflow_dev_provider(monkeypatch):
+    monkeypatch.setattr(principal_guards.settings, "DEV_AUTH_BYPASS", True)
+    principal = authenticated_principal_fixture(
+        user_id=canonical_test_user_id("user-alex-001"),
+        email="alex.morgan@example.com",
+        tenant_name="syncly",
+        name="Alex Morgan",
+    )
+    principal = principal.model_copy(
+        update={
+            "identity": PrincipalRef(
+                provider="agentflow-dev",
+                issuer="agentflow://local-development",
+                subject="user-alex-001",
+                kind="human",
+            )
+        }
+    )
+
+    assert is_dev_bypass_principal(principal)
+
+
+def test_is_dev_bypass_principal_rejects_agentflow_dev_from_foreign_issuer(monkeypatch):
+    monkeypatch.setattr(principal_guards.settings, "DEV_AUTH_BYPASS", True)
+    principal = authenticated_principal_fixture(
+        user_id=canonical_test_user_id("user-alex-001"),
+        email="alex.morgan@example.com",
+        tenant_name="syncly",
+        name="Alex Morgan",
+        identity=PrincipalRef(
+            provider="agentflow-dev",
+            issuer="https://identity.example.test",
+            subject="user-alex-001",
+            kind="human",
+        ),
+    )
+
+    assert is_dev_bypass_principal(principal) is False

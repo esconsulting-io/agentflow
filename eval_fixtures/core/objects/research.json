@@ -1,11 +1,19 @@
 {
-  "description": "Canonical research tool responses keyed by query or account.",
+  "description": "Canonical research tool responses keyed by query or account. CORE-100 expected responses are grounded in these fixture facts, not live internet results.",
   "empty_search_query": "zzzobscure",
   "interactions": [
     {
       "tool": "search_web",
       "match_query_contains": "zzzobscure",
-      "result": {"results": []}
+      "result": {
+        "results": [],
+        "search_metadata": {
+          "engine": "fixture",
+          "num_results": 0,
+          "has_ai_synthesis": false,
+          "no_results_reason": "no_results_found"
+        }
+      }
     },
     {
       "tool": "search_web",
@@ -13,9 +21,19 @@
       "result": {
         "results": [
           {
-            "title": "Anthropic announces new model",
+            "title": "Anthropic announces Claude 4 research preview",
             "url": "https://news.example.com/anthropic",
-            "snippet": "Latest model release details."
+            "snippet": "Anthropic released a Claude 4 research preview with improved coding and longer context.",
+            "date": "2026-07-10",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://news.example.com/anthropic",
+                "title": "Anthropic announces Claude 4 research preview",
+                "description": "Anthropic released a Claude 4 research preview with improved coding and longer context.",
+                "source_name": "Example News"
+              }
+            }
           }
         ]
       }
@@ -28,7 +46,78 @@
           {
             "title": "Nvidia reports strong data center demand",
             "url": "https://news.example.com/nvidia",
-            "snippet": "Data center revenue continues to grow."
+            "snippet": "Data center revenue continues to grow as AI training demand remains elevated.",
+            "date": "2026-07-09",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://news.example.com/nvidia",
+                "title": "Nvidia reports strong data center demand",
+                "description": "Data center revenue continues to grow as AI training demand remains elevated.",
+                "source_name": "Example News"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "tool": "search_web",
+      "match_query_contains": "nvda",
+      "result": {
+        "results": [
+          {
+            "title": "Nvidia reports strong data center demand",
+            "url": "https://news.example.com/nvidia",
+            "snippet": "Data center revenue continues to grow as AI training demand remains elevated.",
+            "date": "2026-07-09",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://news.example.com/nvidia",
+                "title": "Nvidia reports strong data center demand",
+                "description": "Data center revenue continues to grow as AI training demand remains elevated.",
+                "source_name": "Example News"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "tool": "search_web",
+      "match_query_contains_any": [
+        "tesla sec",
+        "sec tesla",
+        "tesla filing",
+        "tesla filings",
+        "filings tesla",
+        "tesla edgar",
+        "edgar tesla",
+        "tesla 10-q",
+        "tesla 10-k",
+        "tsla sec",
+        "sec tsla",
+        "tsla filing",
+        "tsla filings",
+        "tsla edgar"
+      ],
+      "result": {
+        "results": [
+          {
+            "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+            "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+            "snippet": "Tesla reported quarterly automotive and energy results.",
+            "date": "2026-07-01",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://www.sec.gov/edgar/browse/?CIK=1318605",
+                "title": "Tesla, Inc. Form 10-Q filed 2026-07-01",
+                "description": "Tesla reported quarterly automotive and energy results.",
+                "source_name": "SEC EDGAR"
+              }
+            }
           }
         ]
       }
@@ -41,7 +130,208 @@
           {
             "title": "Tesla quarterly update",
             "url": "https://news.example.com/tesla",
-            "snippet": "Automotive and energy segment highlights."
+            "snippet": "Automotive deliveries were mixed while energy storage deployments rose in the latest quarter.",
+            "date": "2026-07-08",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://news.example.com/tesla",
+                "title": "Tesla quarterly update",
+                "description": "Automotive deliveries were mixed while energy storage deployments rose in the latest quarter.",
+                "source_name": "Example News"
+              }
+            }
+          },
+          {
+            "title": "Tesla energy storage deployments rise",
+            "url": "https://news.example.com/tesla-energy",
+            "snippet": "Tesla reported higher energy storage deployments alongside continued Supercharger network expansion.",
+            "date": "2026-07-07",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://news.example.com/tesla-energy",
+                "title": "Tesla energy storage deployments rise",
+                "description": "Tesla reported higher energy storage deployments alongside continued Supercharger network expansion.",
+                "source_name": "Example News"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "tool": "search_web",
+      "match_query_contains": "tsla",
+      "result": {
+        "results": [
+          {
+            "title": "Tesla quarterly update",
+            "url": "https://news.example.com/tesla",
+            "snippet": "Automotive deliveries were mixed while energy storage deployments rose in the latest quarter.",
+            "date": "2026-07-08",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://news.example.com/tesla",
+                "title": "Tesla quarterly update",
+                "description": "Automotive deliveries were mixed while energy storage deployments rose in the latest quarter.",
+                "source_name": "Example News"
+              }
+            }
+          },
+          {
+            "title": "Tesla energy storage deployments rise",
+            "url": "https://news.example.com/tesla-energy",
+            "snippet": "Tesla reported higher energy storage deployments alongside continued Supercharger network expansion.",
+            "date": "2026-07-07",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://news.example.com/tesla-energy",
+                "title": "Tesla energy storage deployments rise",
+                "description": "Tesla reported higher energy storage deployments alongside continued Supercharger network expansion.",
+                "source_name": "Example News"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "tool": "search_web",
+      "match_query_contains": "apple",
+      "result": {
+        "results": [
+          {
+            "title": "Apple expands on-device Apple Intelligence across iPhone and Mac",
+            "url": "https://news.example.com/apple",
+            "snippet": "Apple Inc. designs consumer electronics, software, and services. The company announced expanded on-device Apple Intelligence features across iPhone and Mac.",
+            "date": "2026-07-11",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://news.example.com/apple",
+                "title": "Apple expands on-device Apple Intelligence across iPhone and Mac",
+                "description": "Apple Inc. designs consumer electronics, software, and services. The company announced expanded on-device Apple Intelligence features across iPhone and Mac.",
+                "source_name": "Example News"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "tool": "search_web",
+      "match_query_contains": "aapl",
+      "result": {
+        "results": [
+          {
+            "title": "Apple expands on-device Apple Intelligence across iPhone and Mac",
+            "url": "https://news.example.com/apple",
+            "snippet": "Apple Inc. designs consumer electronics, software, and services. The company announced expanded on-device Apple Intelligence features across iPhone and Mac.",
+            "date": "2026-07-11",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://news.example.com/apple",
+                "title": "Apple expands on-device Apple Intelligence across iPhone and Mac",
+                "description": "Apple Inc. designs consumer electronics, software, and services. The company announced expanded on-device Apple Intelligence features across iPhone and Mac.",
+                "source_name": "Example News"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "tool": "search_web",
+      "match_query_contains": "microsoft",
+      "result": {
+        "results": [
+          {
+            "title": "Microsoft cloud growth continues",
+            "url": "https://news.example.com/microsoft",
+            "snippet": "Azure demand and Microsoft 365 Copilot adoption continue to drive cloud revenue.",
+            "date": "2026-07-10",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://news.example.com/microsoft",
+                "title": "Microsoft cloud growth continues",
+                "description": "Azure demand and Microsoft 365 Copilot adoption continue to drive cloud revenue.",
+                "source_name": "Example Wire"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "tool": "search_web",
+      "match_query_contains": "msft",
+      "result": {
+        "results": [
+          {
+            "title": "Microsoft cloud growth continues",
+            "url": "https://news.example.com/microsoft",
+            "snippet": "Azure demand and Microsoft 365 Copilot adoption continue to drive cloud revenue.",
+            "date": "2026-07-10",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://news.example.com/microsoft",
+                "title": "Microsoft cloud growth continues",
+                "description": "Azure demand and Microsoft 365 Copilot adoption continue to drive cloud revenue.",
+                "source_name": "Example Wire"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "tool": "search_web",
+      "match_query_contains": "amazon",
+      "result": {
+        "results": [
+          {
+            "title": "AWS remains the largest cloud infrastructure provider",
+            "url": "https://news.example.com/aws",
+            "snippet": "Enterprise migration to Amazon Web Services continued last quarter, and AWS expanded generative-AI services on the platform.",
+            "date": "2026-07-06",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://news.example.com/aws",
+                "title": "AWS remains the largest cloud infrastructure provider",
+                "description": "Enterprise migration to Amazon Web Services continued last quarter, and AWS expanded generative-AI services on the platform.",
+                "source_name": "Example News"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "tool": "search_web",
+      "match_query_contains": "aws",
+      "result": {
+        "results": [
+          {
+            "title": "AWS remains the largest cloud infrastructure provider",
+            "url": "https://news.example.com/aws",
+            "snippet": "Enterprise migration to Amazon Web Services continued last quarter, and AWS expanded generative-AI services on the platform.",
+            "date": "2026-07-06",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://news.example.com/aws",
+                "title": "AWS remains the largest cloud infrastructure provider",
+                "description": "Enterprise migration to Amazon Web Services continued last quarter, and AWS expanded generative-AI services on the platform.",
+                "source_name": "Example News"
+              }
+            }
           }
         ]
       }
@@ -54,7 +344,17 @@
           {
             "title": "Acme Corp launches new platform",
             "url": "https://news.example.com/acme",
-            "snippet": "Acme Corp expanded its enterprise offering."
+            "snippet": "Acme Corp expanded its enterprise offering.",
+            "date": "2026-07-05",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://news.example.com/acme",
+                "title": "Acme Corp launches new platform",
+                "description": "Acme Corp expanded its enterprise offering.",
+                "source_name": "Example News"
+              }
+            }
           }
         ]
       }
@@ -67,7 +367,17 @@
           {
             "title": "Northwind Trading expands regional distribution",
             "url": "https://news.example.com/northwind",
-            "snippet": "Northwind Trading announced expanded distribution partnerships."
+            "snippet": "Northwind Trading announced expanded distribution partnerships.",
+            "date": "2026-07-04",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://news.example.com/northwind",
+                "title": "Northwind Trading expands regional distribution",
+                "description": "Northwind Trading announced expanded distribution partnerships.",
+                "source_name": "Example News"
+              }
+            }
           }
         ]
       }
@@ -80,7 +390,16 @@
           {
             "title": "General web search result",
             "url": "https://news.example.com/general",
-            "snippet": "Summary of publicly available information."
+            "snippet": "Summary of publicly available information.",
+            "metadata": {
+              "citation": {
+                "type": "web",
+                "url": "https://news.example.com/general",
+                "title": "General web search result",
+                "description": "Summary of publicly available information.",
+                "source_name": "Example News"
+              }
+            }
           }
         ]
       }
@@ -98,7 +417,13 @@
       "match_arguments": {"account_id": "acc-nvidia-001"},
       "result": {
         "company": "Nvidia",
-        "articles": [{"headline": "Nvidia reports strong data center demand", "source": "Example News"}]
+        "articles": [
+          {
+            "headline": "Nvidia reports strong data center demand",
+            "source": "Example News",
+            "summary": "Data center revenue continues to grow as AI training demand remains elevated."
+          }
+        ]
       }
     },
     {
@@ -129,37 +454,181 @@
       "tool": "get_company_filings_sec",
       "match_query_contains": "tesla",
       "result": {
+        "success": true,
+        "source": "SEC EDGAR",
         "company": "Tesla",
-        "filings": [{"form": "10-Q", "filed_at": "2026-07-01", "summary": "Quarterly results filed."}]
+        "company_name": "Tesla",
+        "filings": [
+          {
+            "form": "10-Q",
+            "filed_at": "2026-07-01",
+            "summary": "Tesla reported quarterly automotive and energy results."
+          }
+        ]
+      }
+    },
+    {
+      "tool": "get_company_filings_sec",
+      "match_query_contains": "tsla",
+      "result": {
+        "success": true,
+        "source": "SEC EDGAR",
+        "company": "Tesla",
+        "company_name": "Tesla",
+        "filings": [
+          {
+            "form": "10-Q",
+            "filed_at": "2026-07-01",
+            "summary": "Tesla reported quarterly automotive and energy results."
+          }
+        ]
       }
     },
     {
       "tool": "get_company_filings_sec",
       "match_query_contains": "nvidia",
       "result": {
+        "success": true,
+        "source": "SEC EDGAR",
         "company": "Nvidia",
-        "filings": [{"form": "10-Q", "filed_at": "2026-07-01", "summary": "Quarterly results filed."}]
+        "company_name": "Nvidia",
+        "filings": [
+          {
+            "form": "10-Q",
+            "filed_at": "2026-07-01",
+            "summary": "Nvidia reported strong data center and gaming results."
+          }
+        ]
+      }
+    },
+    {
+      "tool": "get_company_filings_sec",
+      "match_query_contains": "nvda",
+      "result": {
+        "success": true,
+        "source": "SEC EDGAR",
+        "company": "Nvidia",
+        "company_name": "Nvidia",
+        "filings": [
+          {
+            "form": "10-Q",
+            "filed_at": "2026-07-01",
+            "summary": "Nvidia reported strong data center and gaming results."
+          }
+        ]
       }
     },
     {
       "tool": "get_company_filings_sec",
       "is_default": true,
-      "result": {"company": "Example Company", "filings": []}
+      "result": {"success": true, "source": "SEC EDGAR", "company": "Example Company", "filings": []}
     },
     {
       "tool": "get_company_news_newsapi",
       "match_query_contains": "microsoft",
       "result": {
+        "success": true,
+        "source": "NewsAPI",
         "company": "Microsoft",
-        "articles": [{"title": "Microsoft cloud growth continues", "source": "Example Wire"}]
+        "articles": [
+          {
+            "title": "Microsoft cloud growth continues",
+            "source": "Example Wire",
+            "url": "https://news.example.com/microsoft",
+            "description": "Azure demand and Microsoft 365 Copilot adoption continue to drive cloud revenue."
+          }
+        ]
+      }
+    },
+    {
+      "tool": "get_company_news_newsapi",
+      "match_query_contains": "msft",
+      "result": {
+        "success": true,
+        "source": "NewsAPI",
+        "company": "Microsoft",
+        "articles": [
+          {
+            "title": "Microsoft cloud growth continues",
+            "source": "Example Wire",
+            "url": "https://news.example.com/microsoft",
+            "description": "Azure demand and Microsoft 365 Copilot adoption continue to drive cloud revenue."
+          }
+        ]
+      }
+    },
+    {
+      "tool": "get_company_news_newsapi",
+      "match_query_contains": "nvidia",
+      "result": {
+        "success": true,
+        "source": "NewsAPI",
+        "company": "Nvidia",
+        "articles": [
+          {
+            "title": "Nvidia reports strong data center demand",
+            "source": "Example News",
+            "url": "https://news.example.com/nvidia",
+            "description": "Data center revenue continues to grow as AI training demand remains elevated."
+          }
+        ]
+      }
+    },
+    {
+      "tool": "get_company_news_newsapi",
+      "match_query_contains": "apple",
+      "result": {
+        "success": true,
+        "source": "NewsAPI",
+        "company": "Apple",
+        "articles": [
+          {
+            "title": "Apple expands on-device Apple Intelligence across iPhone and Mac",
+            "source": "Example News",
+            "url": "https://news.example.com/apple",
+            "description": "Apple Inc. designs consumer electronics, software, and services. The company announced expanded on-device Apple Intelligence features across iPhone and Mac."
+          }
+        ]
+      }
+    },
+    {
+      "tool": "get_company_news_newsapi",
+      "match_query_contains": "tesla",
+      "result": {
+        "success": true,
+        "source": "NewsAPI",
+        "company": "Tesla",
+        "articles": [
+          {
+            "title": "Tesla quarterly update",
+            "source": "Example News",
+            "url": "https://news.example.com/tesla",
+            "description": "Automotive deliveries were mixed while energy storage deployments rose in the latest quarter."
+          },
+          {
+            "title": "Tesla energy storage deployments rise",
+            "source": "Example News",
+            "url": "https://news.example.com/tesla-energy",
+            "description": "Tesla reported higher energy storage deployments alongside continued Supercharger network expansion."
+          }
+        ]
       }
     },
     {
       "tool": "get_company_news_newsapi",
       "is_default": true,
       "result": {
+        "success": true,
+        "source": "NewsAPI",
         "company": "Example Company",
         "articles": [{"title": "Recent business coverage", "source": "Example Wire"}]
+      }
+    },
+    {
+      "tool": "get_url_context",
+      "match_query_contains": "sec.gov",
+      "result": {
+        "https://www.sec.gov/edgar/browse/?CIK=1318605": "Tesla, Inc. Form 10-Q filed 2026-07-01. Tesla reported quarterly automotive and energy results."
       }
     },
     {
@@ -173,8 +642,7 @@
       "tool": "get_url_context",
       "is_default": true,
       "result": {
-        "url": "https://example.com/product-launch",
-        "text": "Product launch overview and key features."
+        "https://example.com/product-launch": "Product launch overview and key features."
       }
     },
     {
@@ -187,10 +655,78 @@
     },
     {
       "tool": "deep_research",
+      "match_query_contains": "amazon",
+      "result": {
+        "summary": "Amazon Web Services remains the largest cloud infrastructure provider. Enterprise migration to AWS continued last quarter, and AWS expanded generative-AI services on the platform.",
+        "sources": ["https://news.example.com/aws"]
+      }
+    },
+    {
+      "tool": "deep_research",
+      "match_query_contains": "aws",
+      "result": {
+        "summary": "Amazon Web Services remains the largest cloud infrastructure provider. Enterprise migration to AWS continued last quarter, and AWS expanded generative-AI services on the platform.",
+        "sources": ["https://news.example.com/aws"]
+      }
+    },
+    {
+      "tool": "deep_research",
       "is_default": true,
       "result": {
         "summary": "Public information synthesis completed.",
         "sources": ["https://news.example.com/general"]
+      }
+    },
+    {
+      "tool": "search_company_x_mentions",
+      "is_default": true,
+      "result": {
+        "success": true,
+        "source": "X",
+        "posts": [],
+        "items_count": 0
+      }
+    },
+    {
+      "tool": "search_company_reddit",
+      "is_default": true,
+      "result": {
+        "success": true,
+        "source": "Reddit",
+        "posts": [],
+        "items_count": 0
+      }
+    },
+    {
+      "tool": "search_company_job_postings",
+      "is_default": true,
+      "result": {
+        "success": true,
+        "source": "TheirStack",
+        "jobs": [],
+        "items_count": 0
+      }
+    },
+    {
+      "tool": "get_company_technology_stack",
+      "is_default": true,
+      "result": {
+        "success": true,
+        "source": "TechnologyChecker",
+        "active_technologies": [],
+        "historical_technologies": [],
+        "items_count": 0
+      }
+    },
+    {
+      "tool": "search_company_opencorporates",
+      "is_default": true,
+      "result": {
+        "success": true,
+        "source": "OpenCorporates",
+        "companies": [],
+        "items_count": 0,
+        "total_results": 0
       }
     }
   ]

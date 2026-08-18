@@ -22,25 +22,38 @@ _REFERENCE_DATETIME = datetime(2026, 7, 15, 12, 0, 0, tzinfo=timezone.utc)
 
 
 def _resolve_customer_fixture_keys(request: EvalFixtureArgumentRequest) -> Mapping[str, object]:
-    from framework.evals.fixture_accounts import normalize_eval_tool_args, resolve_fixture_record_key
+    from framework.evals.fixture_accounts import (
+        normalize_eval_tool_args,
+        resolve_fixture_record_key,
+        resolve_named_account_key,
+    )
 
     arguments = dict(request.arguments)
     if request.phase == EvalFixtureArgumentPhase.PRE_VALIDATION:
         return normalize_eval_tool_args(request.tool_name, arguments)
 
+    if request.tool_name == "record_metric_drilldown":
+        account_id = arguments.get("account_id")
+        if isinstance(account_id, str) and not arguments.get("record_id"):
+            arguments["record_id"] = account_id
+
     lookup_targets = (
-        ("account_id", request.initial_state.get("accounts")),
-        ("record_id", request.initial_state.get("accounts")),
-        ("contact_id", request.initial_state.get("contacts")),
+        ("account_id", request.initial_state.get("accounts"), True),
+        ("record_id", request.initial_state.get("accounts"), True),
+        ("contact_id", request.initial_state.get("contacts"), False),
     )
-    for argument_name, raw_records in lookup_targets:
+    for argument_name, raw_records, named_account in lookup_targets:
         if not isinstance(raw_records, dict):
             continue
         value = arguments.get(argument_name)
         if not isinstance(value, str):
             continue
         try:
-            resolved = resolve_fixture_record_key(value, records=raw_records)
+            resolved = (
+                resolve_named_account_key(value, accounts=raw_records)
+                if named_account
+                else resolve_fixture_record_key(value, records=raw_records)
+            )
         except Exception:  # noqa: BLE001 - malformed fixture state does not rewrite valid runtime arguments
             continue
         if resolved is not None:
@@ -71,6 +84,9 @@ def _core_reference_guidance() -> EvalFixtureReferenceGuidance:
             "- CRM account notes: when the user asks to add a note to a CRM account, call `update_record` "
             "on the account's writable `notes` field after confirming it with `get_record_fields`. Do not "
             "use crm_change artifacts or refuse the write because notes are prose.\n"
+            "- Company filings: `get_company_filings_sec` is the dedicated SEC/EDGAR tool. "
+            "`search_web` queries about SEC filings also return the fixture filing rows for that company; "
+            "do not conclude filings are unavailable from general Tesla/Nvidia news hits.\n"
             "</eval_fixture_mode>"
         ),
     )

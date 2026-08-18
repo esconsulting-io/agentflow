@@ -29,6 +29,8 @@ AGENT_IDENTITY_WRITE_SCOPE = "agentflow:agent-identity:write"
 # coincidentally ``dev|local-dev-user`` (e.g. via a custom database
 # connection) would inherit tenant-admin in production.
 _DEV_BYPASS_USER_ID = "dev|local-dev-user"
+_DEV_BYPASS_PROVIDER = "agentflow-dev"
+_DEV_BYPASS_ISSUER = "agentflow://local-development"
 
 
 def scope_values_include_scope(scopes: tuple[str, ...] | list[str], required_scope: str) -> bool:
@@ -62,7 +64,13 @@ def _machine_has_scope(current_principal: AuthenticatedPrincipal, required_scope
 
 
 def is_dev_bypass_principal(current_principal: AuthenticatedPrincipal) -> bool:
-    return current_principal.identity.subject == _DEV_BYPASS_USER_ID and settings.DEV_AUTH_BYPASS
+    if not settings.DEV_AUTH_BYPASS:
+        return False
+    identity = current_principal.identity
+    if identity.subject == _DEV_BYPASS_USER_ID:
+        return True
+    # ``snc-userid`` can replace the subject while the local-dev issuer stays put.
+    return identity.provider == _DEV_BYPASS_PROVIDER and identity.issuer == _DEV_BYPASS_ISSUER
 
 
 def require_machine_principal(current_principal: AuthenticatedPrincipal, *, detail: str) -> None:

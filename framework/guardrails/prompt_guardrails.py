@@ -165,9 +165,15 @@ async def prepare_prompt_guardrails(
     target_assistant_seq: int,
     model_policy_overlay: RuntimeModelPolicyOverlay | None = None,
     variant_targets: tuple[tuple[str, int], ...] = (),
+    eval_guardrails_enabled: bool | None = None,
 ) -> GuardrailExecutionPlan:
     """Resolve one run plan, then launch only its background prompt checks."""
-    from framework.guardrails.execution import resolve_guardrail_execution_plan
+    from framework.evals.context import eval_guardrails_enabled as active_eval_guardrails_enabled
+    from framework.guardrails.execution import GuardrailExecutionPlan, resolve_guardrail_execution_plan
+
+    enabled = eval_guardrails_enabled if eval_guardrails_enabled is not None else active_eval_guardrails_enabled()
+    if enabled is False:
+        return GuardrailExecutionPlan()
 
     job = PromptGuardrailJob(
         tenant=tenant,

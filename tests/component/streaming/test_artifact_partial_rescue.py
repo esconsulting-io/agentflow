@@ -274,6 +274,45 @@ class TestRescueOnStreamEnd:
         assert middleware.buffer == ""
 
     @pytest.mark.asyncio
+    async def test_flush_completes_deliverable_draft_missing_only_close_tag(
+        self,
+        monkeypatch,
+    ):
+        captured = _install_artifact_fakes(monkeypatch, artifact_id="art_rescue_flush_complete_001")
+        # draft_email is a tenant/eval artifact, not a code default. Force the
+        # streaming path so flush can complete a reviewable draft missing only
+        # its closing tag.
+        middleware = ArtifactMiddleware(
+            conversation_id="conv_rescue_stream_end",
+            message_id="msg_rescue_stream_end",
+            force_streaming_artifact_types={"draft_email"},
+        )
+
+        await middleware.process_chunk("Draft begins: <draft_email>")
+        await middleware.process_chunk(
+            "<to>rebecca.martinez@adams-group.example</to>"
+            "<subject>Re: Urgent: Please send the SSO configuration guide today</subject>"
+            "<body>Hi Rebecca,\n\nConfirmed — I will send the latest SSO guide this afternoon.\n\nBest,\nAlex</body>"
+        )
+        assert middleware.in_tag is True
+
+        flushed = await middleware.flush()
+
+        expected_complete_marker = artifact_marker(
+            artifact_type="draft_email",
+            artifact_id="art_rescue_flush_complete_001",
+            stream_status="complete",
+            has_renderable_payload=True,
+        )
+        assert flushed == expected_complete_marker
+        assert captured["content_updates"]
+        assert "Hi Rebecca" in captured["content_updates"][-1]["content"]["body"]
+        complete_states = [u for u in captured["state_updates"] if u["state"].get("stream_status") == "complete"]
+        assert complete_states
+        assert middleware.in_tag is False
+        assert middleware.buffer == ""
+
+    @pytest.mark.asyncio
     async def test_flush_drops_held_back_partial_tag_prefix(self, middleware, monkeypatch):
         """A buffered, never-completed opener must not leak on clean stream end.
 
