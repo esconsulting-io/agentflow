@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from sqlalchemy.exc import SQLAlchemyError
 
 from framework.agents._models import (
     ChatTurnPayload,
@@ -21,7 +22,7 @@ from framework.llm.litellm_service import LiteLLMService, StreamIdleTimeout
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.services.artifact_service import ArtifactPresentationContractError
 from framework.services.outbox_handlers import HANDLER_RECORD_AGENT_TEXT_SEGMENT
-from framework.streaming.artifact_middleware import ArtifactMiddleware
+from framework.streaming.artifact_middleware import ArtifactFinalizationError, ArtifactMiddleware
 from framework.utils.event_collection import collect_events_to_json
 from tests.utils.mock_services import MockLLMService
 
@@ -1796,46 +1797,91 @@ def _install_agent_artifact_fakes(monkeypatch, *, artifact_id: str) -> dict:
     return captured
 
 
+async def _persistence_failure_stream():
+    yield _content_chunk("Before the draft: ")
+    yield _content_chunk("<report><title>Hi</title><content>Hello</content></report> after the draft.")
+
+
 @pytest.mark.asyncio
-async def test_streaming_artifact_finalize_failure_can_still_emit_error_marker(monkeypatch):
-    states: list[dict] = []
-
-    async def fake_update_artifact_content_state_with_context(**_kwargs):
-        raise RuntimeError("db write failed")
-
-    async def fake_update_artifact_state(artifact_id: str, state: dict):
-        states.append(state)
-        return SimpleNamespace(id=artifact_id, state=state)
+@pytest.mark.parametrize(
+    ("failure", "failure_reason"),
+    [
+        pytest.param(SQLAlchemyError("db write failed"), "artifact_persistence_failed", id="sqlalchemy"),
+        pytest.param(RuntimeError("tenant context unavailable"), "artifact_finalization_failed", id="runtime"),
+    ],
+)
+async def test_streaming_artifact_finalization_failure_continues_with_trailing_prose(
+    monkeypatch,
+    failure: Exception,
+    failure_reason: str,
+):
+    captured = _install_agent_artifact_fakes(monkeypatch, artifact_id="art_finalize")
+    update_artifact_content_state_with_context = AsyncMock(side_effect=failure)
+    create_artifact_with_context = AsyncMock()
 
     monkeypatch.setattr(
         "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content_state_with_context",
-        fake_update_artifact_content_state_with_context,
+        update_artifact_content_state_with_context,
     )
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactService.update_artifact_state",
-        fake_update_artifact_state,
+        "framework.streaming.artifact_middleware.ArtifactService.create_artifact_with_context",
+        create_artifact_with_context,
     )
 
-    middleware = ArtifactMiddleware(conversation_id="conv_finalize", message_id="msg_finalize")
+    llm_service = SimpleNamespace(
+        create_response=AsyncMock(return_value=_persistence_failure_stream()),
+    )
+    agent = Agent(name="ArtifactPersistenceAgent", llm_service=llm_service)
+    context = ExecutionContext(
+        call_id="call_finalize",
+        root_call_id="call_finalize",
+        conversation_id="conv_finalize",
+        message_id="message_finalize",
+    )
+
+    terminal_payloads: list[ChatTurnPayload] = []
+    async for _event, payload in agent.chat(
+        messages=[{"role": "user", "content": "draft a report"}],
+        context=context,
+    ):
+        if payload is not None:
+            terminal_payloads.append(payload)
+
+    assert len(terminal_payloads) == 1
+    final_response = terminal_payloads[0].final_response
+    error_marker_start = final_response.index('<artifact-marker type="report" id="art_finalize" stream_status="error"')
+    assert final_response.index("Before the draft: ") < error_marker_start
+    assert error_marker_start < final_response.index(" after the draft.")
+    assert f'failure_reason="{failure_reason}"' in final_response[error_marker_start:]
+    assert captured["states"][-1]["stream_status"] == "error"
+    assert captured["states"][-1]["failure_reason"] == failure_reason
+    create_artifact_with_context.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_streaming_artifact_missing_active_row_does_not_fall_back_to_create(monkeypatch):
+    middleware = ArtifactMiddleware(conversation_id="conv_missing", message_id="msg_missing")
     middleware.in_tag = True
     middleware.tag_type = "report"
     middleware.tag_start = "<report>"
-    middleware.active_artifact_id = "art_finalize"
+    middleware.active_artifact_id = "art_missing"
     middleware.current_artifact_stream_status = "executing"
 
-    with pytest.raises(RuntimeError, match="db write failed"):
-        await middleware._finalize_streaming_artifact("<report><title>Hi</title><content>Hello</content></report>")
-
-    assert middleware.current_artifact_stream_status == "executing"
-
-    marker = await middleware._mark_incomplete_streaming_artifact_as_error(
-        "finalize_failed",
-        extra_state={"failure_reason": "finalize_failed"},
+    update_artifact_content_state_with_context = AsyncMock(return_value=None)
+    create_artifact = AsyncMock()
+    monkeypatch.setattr(
+        "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content_state_with_context",
+        update_artifact_content_state_with_context,
+    )
+    monkeypatch.setattr(
+        "framework.streaming.artifact_middleware.ArtifactService.create_artifact_with_context",
+        create_artifact,
     )
 
-    assert states[-1]["stream_status"] == "error"
-    assert states[-1]["failure_reason"] == "finalize_failed"
-    assert 'stream_status="error"' in marker
+    with pytest.raises(ArtifactFinalizationError, match="disappeared during finalization"):
+        await middleware._finalize_streaming_artifact("<report><title>Hi</title><content>Hello</content></report>")
+
+    create_artifact.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -10,7 +10,7 @@ Two categories of tags are handled:
 1. Artifacts (draft_email, draft_meeting_invite):
    Creates DB records, emits self-closing
    ``<artifact-marker type="..." id="..." stream_status="..." has_renderable_payload="..." />``
-   markers.
+   markers, with an optional ``failure_reason`` on terminal failures.
 2. Buffered UI Components (timeline, task_list, etc.): Emits the opening tag as a loading shell, then
    buffers the body until the closing tag arrives
    Unbuffered UI tags (tables/charts) pass through
@@ -28,6 +28,8 @@ import json
 import re
 import time
 from typing import Any
+
+from sqlalchemy.exc import SQLAlchemyError
 
 from framework.artifacts.defaults import ArtifactDefault, get_artifact_default
 from framework.artifacts.markers import (
@@ -236,6 +238,13 @@ ALLOWED_STREAM_STATUS_TRANSITIONS: dict[str | None, set[str]] = {
 # its review-marker suppression gate: an artifact in one of these states is
 # never projected as an actionable draft.
 TERMINAL_UNUSABLE_STREAM_STATUS = "error"
+ARTIFACT_PERSISTENCE_FAILURE_REASON = "artifact_persistence_failed"
+ARTIFACT_CONTENT_FAILURE_REASON = "artifact_content_invalid"
+ARTIFACT_FINALIZATION_FAILURE_REASON = "artifact_finalization_failed"
+
+
+class ArtifactFinalizationError(RuntimeError):
+    """Raised when an in-flight artifact cannot be finalized for its active row."""
 
 
 def terminal_artifact_state(artifact_type: str, stream_status: str) -> dict[str, Any]:
@@ -281,7 +290,7 @@ async def supersede_streamed_artifacts(artifact_ids: list[str]) -> None:
                 artifact_id=artifact_id,
                 state=terminal_artifact_state(artifact.artifact_type, TERMINAL_UNUSABLE_STREAM_STATUS),
             )
-        except (ValueError, TypeError, RuntimeError) as e:
+        except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:
             logger.warning(
                 f"Failed to supersede rejected-draft artifact {artifact_id}: {e}",
                 exc_info=True,
@@ -1457,12 +1466,33 @@ class ArtifactMiddleware:
                         output = artifact_ref
                     else:
                         output = await self._create_or_update_artifact(tag_xml)
-                except (ValueError, TypeError, RuntimeError) as e:
-                    logger.error(f"Failed to create artifact: {e}")
+                except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:
+                    if isinstance(e, (ArtifactFinalizationError, SQLAlchemyError)):
+                        failure_reason = ARTIFACT_PERSISTENCE_FAILURE_REASON
+                        failure_event = "artifact.stream.persistence_failed"
+                    elif isinstance(e, (ValueError, TypeError)):
+                        failure_reason = ARTIFACT_CONTENT_FAILURE_REASON
+                        failure_event = "artifact.stream.content_invalid"
+                    else:
+                        failure_reason = ARTIFACT_FINALIZATION_FAILURE_REASON
+                        failure_event = "artifact.stream.finalization_failed"
+                    logger.error(
+                        "Artifact finalization failed",
+                        event=failure_event,
+                        data={
+                            "artifact_type": self.tag_type,
+                            "artifact_id": self.active_artifact_id,
+                            "conversation_id": self.conversation_id,
+                            "message_id": self.message_id,
+                            "exception_type": type(e).__name__,
+                            "failure_reason": failure_reason,
+                        },
+                    )
                     if self._is_streaming_artifact() and self.active_artifact_id:
                         error_marker = await self._mark_incomplete_streaming_artifact_as_error(
-                            "finalize_failed",
-                            extra_state={"failure_reason": "finalize_failed"},
+                            failure_reason,
+                            extra_state={"failure_reason": failure_reason},
+                            marker_failure_reason=failure_reason,
                         )
                         output = error_marker
                     else:
@@ -1764,11 +1794,13 @@ class ArtifactMiddleware:
         artifact_id: str,
         stream_status: str,
         has_renderable_payload: bool,
+        failure_reason: str | None = None,
     ) -> str:
         if not artifact_type or not artifact_id:
             raise ValueError("artifact_type and artifact_id are required for artifact markers")
 
         normalized_status = self._normalize_stream_status(stream_status)
+        failure_attribute = f' failure_reason="{html.escape(failure_reason, quote=True)}"' if failure_reason else ""
 
         return (
             f"<{ARTIFACT_MARKER_TAG_NAME}"
@@ -1776,6 +1808,7 @@ class ArtifactMiddleware:
             f' id="{html.escape(artifact_id, quote=True)}"'
             f' stream_status="{normalized_status}"'
             f' has_renderable_payload="{str(has_renderable_payload).lower()}"'
+            f"{failure_attribute}"
             f" />"
         )
 
@@ -1786,12 +1819,14 @@ class ArtifactMiddleware:
         artifact_id: str,
         stream_status: str,
         has_renderable_payload: bool,
+        failure_reason: str | None = None,
     ) -> str:
         marker = self._build_artifact_marker(
             artifact_type=artifact_type,
             artifact_id=artifact_id,
             stream_status=stream_status,
             has_renderable_payload=has_renderable_payload,
+            failure_reason=failure_reason,
         )
         if marker == self.last_emitted_artifact_marker:
             return ""
@@ -1839,7 +1874,7 @@ class ArtifactMiddleware:
                     state={"stream_status": "executing"},
                 )
                 self.artifact_execution_marked = True
-            except (TypeError, RuntimeError) as e:
+            except (TypeError, RuntimeError, SQLAlchemyError) as e:
                 logger.warning(f"Failed to mark streaming artifact as executing: {e}")
         partial_content = self._parse_partial_streaming_artifact_content(
             artifact_type,
@@ -1948,7 +1983,7 @@ class ArtifactMiddleware:
                 validate_content=False,
                 bump_conversation_activity=False,
             )
-        except (asyncio.CancelledError, ValueError, TypeError, RuntimeError) as e:
+        except (asyncio.CancelledError, ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:
             logger.warning(f"Failed to persist partial {artifact_type} payload: {e}")
 
     def _schedule_partial_artifact_write(
@@ -2044,7 +2079,7 @@ class ArtifactMiddleware:
                 artifact_id=self.active_artifact_id,
                 state=state_update,
             )
-        except (TypeError, RuntimeError, ValueError) as e:
+        except (TypeError, RuntimeError, ValueError, SQLAlchemyError) as e:
             logger.warning(f"Failed to persist {self.tag_type} artifact progress: {e}")
             return ""
 
@@ -2071,6 +2106,7 @@ class ArtifactMiddleware:
         *,
         extra_state: dict[str, Any] | None = None,
         stream_status: str = "error",
+        marker_failure_reason: str | None = None,
     ) -> str:
         """Mark the active streaming artifact terminal and return its marker.
 
@@ -2106,10 +2142,19 @@ class ArtifactMiddleware:
                 artifact_id=artifact_id,
                 state=state_update,
             )
-        except (ValueError, TypeError, RuntimeError) as e:
+        except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:
             logger.warning(
                 f"Failed to mark incomplete streaming artifact as {stream_status} for "
-                f"{artifact_type}:{artifact_id} ({reason}): {e}"
+                f"{artifact_type}:{artifact_id} ({reason})",
+                event="artifact.stream.terminal_state_persist_failed",
+                data={
+                    "artifact_type": artifact_type,
+                    "artifact_id": artifact_id,
+                    "stream_status": stream_status,
+                    "failure_reason": reason,
+                    "exception_type": type(e).__name__,
+                },
+                exc_info=True,
             )
 
         return self._build_artifact_marker(
@@ -2117,6 +2162,7 @@ class ArtifactMiddleware:
             artifact_id=artifact_id,
             stream_status=stream_status,
             has_renderable_payload=False,
+            failure_reason=marker_failure_reason,
         )
 
     def _synthesize_close_tag(self) -> str:
@@ -2164,9 +2210,17 @@ class ArtifactMiddleware:
                 validate_content=False,
                 bump_conversation_activity=False,
             )
-        except (ValueError, TypeError, RuntimeError) as e:
+        except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:
             logger.warning(
-                f"Failed to persist partial {artifact_type}:{artifact_id} content during rescue ({failure_reason}): {e}"
+                f"Failed to persist partial {artifact_type}:{artifact_id} content during rescue ({failure_reason})",
+                event="artifact.stream.partial_content_persist_failed",
+                data={
+                    "artifact_type": artifact_type,
+                    "artifact_id": artifact_id,
+                    "failure_reason": failure_reason,
+                    "exception_type": type(e).__name__,
+                },
+                exc_info=True,
             )
 
     async def _complete_deliverable_partial_artifact(self, content: dict[str, Any]) -> str:
@@ -2240,7 +2294,7 @@ class ArtifactMiddleware:
                     synthetic = f"{synthetic}{close}"
                 try:
                     output = await self._create_or_update_artifact(synthetic)
-                except (ValueError, TypeError, RuntimeError) as exc:
+                except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as exc:
                     logger.error(f"Failed to rescue non-streaming {self.tag_type} artifact ({failure_reason}): {exc}")
                     output = f"\n\n[Failed to persist `{self.tag_type}` artifact: {exc}]\n"
             else:
@@ -2383,7 +2437,7 @@ class ArtifactMiddleware:
                     state=initial_state,
                     validate_content=False,
                 )
-        except (ValueError, TypeError, RuntimeError) as e:
+        except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:
             logger.warning(f"Failed to initialize streaming artifact: {e}")
             return ""
 
@@ -2457,6 +2511,10 @@ class ArtifactMiddleware:
                     stream_status="complete",
                     has_renderable_payload=has_renderable_payload,
                 )
+
+            raise ArtifactFinalizationError(
+                f"Active streaming artifact {artifact_id!r} disappeared during finalization"
+            )
 
         # Fallback to close-time create/update if the streaming artifact id is unavailable.
         return await self._create_or_update_artifact(artifact_xml, stream_status="complete")

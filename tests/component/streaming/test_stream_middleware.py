@@ -2863,6 +2863,7 @@ class TestArtifactWorkflowHardeningRegression:
 
         assert middleware.in_tag is False
         assert 'stream_status="error"' in out
+        assert 'failure_reason="artifact_content_invalid"' in out
         assert "broken" not in out
         assert "<report>" not in out
         assert any(s["state"].get("stream_status") == "error" for s in captured["state_updates"])
