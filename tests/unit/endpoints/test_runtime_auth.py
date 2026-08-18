@@ -43,6 +43,10 @@ class _FakeRuntimeAuthProvider:
             user_id="plugin-mapped-user-99",
             email="runtime@example.com",
             display_name="Runtime User",
+            claims={
+                "given_name": "Ada",
+                "family_name": "Lovelace",
+            },
             scopes=self.scopes,
             metadata={
                 "product_id": "demo-product",
@@ -220,6 +224,7 @@ def _test_app(effective_service: _FakeEffectiveConfigService) -> FastAPI:
             "userId": current_user.user_id,
             "runtimeProvider": current_user.runtime_provider,
             "accountId": current_user.account_id,
+            "name": current_user.name,
             "context": runtime_auth.runtime_scoped_context_from_principal(current_user),
         }
 
@@ -297,6 +302,7 @@ async def test_runtime_exchange_issues_scoped_session_for_existing_principal(con
     )
     assert probe_body["runtimeProvider"] == "fake"
     assert probe_body["accountId"] == "demo-account"
+    assert probe_body["name"] == "Runtime User"
     assert probe_body["context"]["effectiveConfig"]["features"]["runtimeScoped"] is True
 
 

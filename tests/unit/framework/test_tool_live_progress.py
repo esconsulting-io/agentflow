@@ -4,16 +4,18 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from framework.artifacts.progress import (
+    ARTIFACT_PROGRESS_CONTENT_TYPE,
+    ARTIFACT_RESULT_DELTA_CONTENT_TYPE,
+    ArtifactProgress,
+    ArtifactResultDelta,
+)
 from framework.exceptions import FrameworkError
 from framework.models.executable import Event, EventType
 from framework.services.execution_service import ExecutionService
 from framework.tools.progress import (
-    ARTIFACT_PROGRESS_CONTENT_TYPE,
-    ARTIFACT_RESULT_DELTA_CONTENT_TYPE,
     TOOL_PROGRESS_CONTENT_TYPE,
     TOOL_RESULT_DELTA_CONTENT_TYPE,
-    ArtifactProgress,
-    ArtifactResultDelta,
     ToolProgress,
     ToolResultDelta,
     persist_live_stream_delta,

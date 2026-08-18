@@ -37,6 +37,7 @@ from pydantic import Field
 from agents.model_council_agent import ModelCouncilAgent
 from config.settings import LLM_LONG_TOOL_REQUEST_TIMEOUT
 from framework import ToolRuntimeContext, tool
+from framework.artifacts.progress import ArtifactProgress
 from framework.cancellation import OperationCancelled
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
@@ -46,7 +47,6 @@ from framework.models.executable import EventType
 from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService
 from framework.services.service_registry import ServiceRegistry
-from framework.tools.progress import ArtifactProgress
 from framework.utils.event_collection import get_end_event_result, visible_text_delta
 from tools.internal._model_council_personas import (
     CAST_ASSEMBLED_TEMPLATE,

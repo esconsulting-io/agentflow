@@ -12,12 +12,12 @@ from pydantic import Field
 
 from config.settings import LLM_LONG_TOOL_REQUEST_TIMEOUT
 from framework import ToolRuntimeContext, tool
+from framework.artifacts.progress import ArtifactProgress
 from framework.cancellation import OperationCancelled
 from framework.exceptions import ToolError
 from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService
 from framework.services.service_registry import ServiceRegistry
-from framework.tools.progress import ArtifactProgress
 from tools.internal._model_council_personas import DELIBERATION_STYLES
 from tools.internal._model_election_prompts import build_vote_prompt, build_vote_response_format, render_ballot_question
 from tools.internal._model_panel_artifacts import (

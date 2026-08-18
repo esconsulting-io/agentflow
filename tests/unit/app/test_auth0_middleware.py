@@ -339,6 +339,8 @@ async def test_get_current_user_accepts_auth_service_user_token(monkeypatch):
             "sub": canonical_test_user_id("auth0|user-1"),
             "email": "user@example.com",
             "name": "User Name",
+            "given_name": "Ada",
+            "family_name": "Lovelace",
             "token_use": "UsEr_ExChAnGe",
             "tenant": "tenant-good",
             "account_id": "acct-1",
@@ -370,6 +372,7 @@ async def test_get_current_user_accepts_auth_service_user_token(monkeypatch):
     assert principal.principal_type == "user"
     assert principal.identity.subject == canonical_test_user_id("auth0|user-1")
     assert principal.token_subject == canonical_test_user_id("auth0|user-1")
+    assert principal.name == "User Name"
     assert principal.tenant_name == "tenant-good"
     assert principal.account_id == "acct-1"
     assert principal.authorized_account_id == "root-acct"
@@ -566,6 +569,10 @@ async def test_get_current_user_sets_tenant_context_and_permissions_from_verifie
             "sub": canonical_test_user_id("auth0|user-1"),
             "email": "user@example.com",
             "name": "User Name",
+            "given_name": "Ada",
+            "family_name": "Lovelace",
+            "firstName": "Unsupported",
+            "lastName": "Alias",
             f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
             f"{auth0_middleware.AUTH0_KEY_PREFIX}permissions": ["agentflow:admin"],
         }
@@ -582,6 +589,7 @@ async def test_get_current_user_sets_tenant_context_and_permissions_from_verifie
 
     assert user.identity.subject == canonical_test_user_id("auth0|user-1")
     assert user.email == "user@example.com"
+    assert user.name == "User Name"
     assert user.tenant_name == "tenant-good"
     assert user.token_scopes == ("agentflow:admin",)
     assert seen == ["tenant-good"]
@@ -810,6 +818,8 @@ async def test_get_current_user_accepts_optional_profile_claims(monkeypatch):
     async def fake_verify_user_token(_token: str) -> dict:
         return {
             "sub": canonical_test_user_id("auth0|user-1"),
+            "given_name": "Ada",
+            "family_name": "Lovelace",
             f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
         }
 
@@ -825,7 +835,7 @@ async def test_get_current_user_accepts_optional_profile_claims(monkeypatch):
 
     assert user.identity.subject == canonical_test_user_id("auth0|user-1")
     assert user.email is None
-    assert user.name is None
+    assert user.name == "Ada Lovelace"
     assert user.tenant_name == "tenant-good"
     assert seen["tenant"] == "tenant-good"
 
@@ -1825,8 +1835,40 @@ async def test_runtime_session_uses_signed_canonical_user_id(monkeypatch, _reset
 
     assert user.identity.subject == "oidc|originating-user"
     assert user.token_subject == "oidc|originating-user"
+    assert user.name == "Runtime User"
     assert get_usage_principal_id() == user.user_id
     assert tenant_context == ("tenant-good", user.user_id)
+
+
+@pytest.mark.asyncio
+async def test_runtime_session_does_not_use_email_as_missing_name(monkeypatch, _reset_usage_context):
+    async def fake_verify_runtime_session_token(_token: str, *, unverified_claims: dict | None = None) -> dict:
+        return {
+            "iss": "agentflow://runtime",
+            "sub": "runtime-provider|credential-subject",
+            "user_id": PrincipalRef(
+                provider="oidc",
+                issuer="https://login.example.com/",
+                subject="oidc|originating-user",
+                kind="human",
+            ).user_id,
+            "email": "runtime@example.com",
+            "tenant": "tenant-good",
+            "principal_type": "user",
+            "principal_provider": "oidc",
+            "principal_issuer": "https://login.example.com/",
+            "principal_subject": "oidc|originating-user",
+            "runtime": {"principal": {"email": "runtime@example.com"}},
+        }
+
+    monkeypatch.setattr(auth0_middleware, "_verify_runtime_session_token", fake_verify_runtime_session_token)
+    monkeypatch.setattr(auth0_middleware, "_matches_configured_runtime_session_issuer", lambda _claims: True)
+    monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
+
+    user = await auth0_middleware.get_current_user(_request(), _credentials())
+
+    assert user.email == "runtime@example.com"
+    assert user.name is None
 
 
 @pytest.mark.asyncio

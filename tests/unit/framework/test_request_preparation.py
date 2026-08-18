@@ -50,7 +50,11 @@ async def test_fetch_user_profile_is_empty_without_registered_provider(
 async def test_fetch_user_profile_uses_registered_provider(
     isolated_request_user_profile_provider,
 ) -> None:
-    expected = RequestUserProfile(title="Director", department="Product", is_manager=True)
+    expected = RequestUserProfile(
+        title="Director",
+        department="Product",
+        is_manager=True,
+    )
 
     async def provide_profile() -> RequestUserProfile:
         return expected
@@ -64,7 +68,8 @@ async def test_fetch_user_profile_uses_registered_provider(
         client_timezone="America/New_York",
         user_profile=expected,
     )
-    assert (context.user_title, context.user_department, context.user_is_manager) == (
+    assert (context.user_name, context.user_title, context.user_department, context.user_is_manager) == (
+        "Test User",
         "Director",
         "Product",
         True,
@@ -460,7 +465,10 @@ def test_build_request_context_extracts_personalization_profile_fields():
             },
         },
         client_timezone="America/New_York",
-        user_profile=RequestUserProfile(title="Account Executive", is_manager=True),
+        user_profile=RequestUserProfile(
+            title="Account Executive",
+            is_manager=True,
+        ),
     )
 
     assert context.personalization == {
@@ -469,3 +477,33 @@ def test_build_request_context_extracts_personalization_profile_fields():
         "role": "Head of Sales",
         "location": "Remote (EU)",
     }
+    assert context.user_name == "Test User"
+
+
+def test_build_request_context_keeps_authenticated_name_with_extension_profile_fields():
+    context = _build_request_context(
+        current_user=SimpleNamespace(
+            tenant_name="tenant-a",
+            name="Authenticated Display",
+            email="test@example.com",
+        ),
+        user_settings={"capabilities": {"memoryEnabled": True}},
+        client_timezone="America/New_York",
+        user_profile=RequestUserProfile(title="Core", department="Profile"),
+    )
+
+    assert context.user_name == "Authenticated Display"
+    assert context.user_title == "Core"
+    assert context.user_department == "Profile"
+
+
+def test_runtime_context_serializes_identity_fields():
+    context = RuntimeContext(
+        user_name="Ada Lovelace",
+    )
+
+    payload = context.to_payload()
+    restored = RuntimeContext.from_payload(payload)
+
+    assert payload["user_name"] == "Ada Lovelace"
+    assert restored.user_name == "Ada Lovelace"

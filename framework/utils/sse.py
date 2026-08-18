@@ -21,11 +21,11 @@ import uuid
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 
+from framework.artifacts.progress import ARTIFACT_RESULT_DELTA_CONTENT_TYPE, ArtifactResultDelta
 from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.context_usage import public_context_usage_from_metrics
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
-from framework.tools.progress import ARTIFACT_RESULT_DELTA_CONTENT_TYPE, ArtifactResultDelta
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.kwargs_utils import build_call_id
 

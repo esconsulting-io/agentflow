@@ -3,17 +3,56 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from framework.artifacts.defaults import ArtifactDefault, ProgressPhrase, get_artifact_default
+from framework.artifacts.markers import ARTIFACT_ID_PATTERN
+from framework.artifacts.specs import ARTIFACT_TYPE_MAX_LENGTH, ARTIFACT_TYPE_PATTERN
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
-from framework.tools.progress import ArtifactProgress, ArtifactResultDelta
 from framework.utils.datetime_utils import iso_or_none
 
 logger = get_logger()
 _TRUNCATION_MARKER = "\n\n[truncated]"
 MIN_TRUNCATED_ARTIFACT_TEXT_LIMIT = len(_TRUNCATION_MARKER)
+ARTIFACT_PROGRESS_CONTENT_TYPE = "artifact_progress"
+ARTIFACT_RESULT_DELTA_CONTENT_TYPE = "artifact_result_delta"
+
+
+class _ArtifactLivePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class ArtifactProgress(_ArtifactLivePayload):
+    """Structured progress payload for updating durable artifact state.
+
+    This does not present the artifact. A tool's ordinary terminal result
+    returns ``artifact_ids`` for the agent to consider presenting.
+    """
+
+    type: Literal["artifact_progress"] = ARTIFACT_PROGRESS_CONTENT_TYPE
+    artifact_id: str = Field(pattern=ARTIFACT_ID_PATTERN.pattern)
+    artifact_type: str = Field(pattern=ARTIFACT_TYPE_PATTERN.pattern, max_length=ARTIFACT_TYPE_MAX_LENGTH)
+    phase: str
+    status: str | None = None
+
+
+class ArtifactResultDelta(_ArtifactLivePayload):
+    """Structured partial result used to keep a durable artifact cache current."""
+
+    type: Literal["artifact_result_delta"] = ARTIFACT_RESULT_DELTA_CONTENT_TYPE
+    artifact_id: str = Field(pattern=ARTIFACT_ID_PATTERN.pattern)
+    artifact_type: str = Field(pattern=ARTIFACT_TYPE_PATTERN.pattern, max_length=ARTIFACT_TYPE_MAX_LENGTH)
+    conversation_id: str = Field(min_length=1)
+    content: dict[str, Any]
+    state: dict[str, Any] | None = None
+    preview: dict[str, Any] | None = None
+    created_by_part_id: str | None = None
+    updated_by_part_id: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
 
 
 class ArtifactProgressContractError(ToolError):

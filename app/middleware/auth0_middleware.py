@@ -21,7 +21,12 @@ from config.settings import AUTH0_CLAIM_KEY, AUTH0_CLAIM_NAMESPACE, local_develo
 from framework.context.tool_context import set_auth_principal, set_tenant_context
 from framework.database.connection import set_current_tenant, validate_tenant_name
 from framework.execution.scoped_runtime import validate_runtime_effective_config
-from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor, PrincipalRef
+from framework.identity.principal import (
+    AuthenticatedPrincipal,
+    DelegatedActor,
+    PrincipalRef,
+    extract_standard_profile_name,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.timeout_utils import run_with_timeout
 
@@ -916,12 +921,10 @@ async def _build_auth_service_principal(
     )
 
     client_id = str(claims.get("azp") or claims.get("client_id") or "").strip() or None
-    name = (
-        str(claims.get("name") or "").strip()
-        or str(claims.get("nickname") or "").strip()
-        or (client_id if principal_type == "machine" else None)
-        or None
-    )
+    if principal_type == "user":
+        name = extract_standard_profile_name(claims)
+    else:
+        name = str(claims.get("name") or "").strip() or (client_id if principal_type == "machine" else None) or None
     email = str(claims.get("email") or "").strip() or None
     token_use = _auth_service_token_use(claims) or None
 
@@ -1016,7 +1019,7 @@ async def _build_runtime_session_principal(
     )
 
     email = str(claims.get("email") or runtime_principal.get("email") or "").strip() or None
-    name = str(claims.get("name") or runtime_principal.get("displayName") or "").strip() or email
+    name = str(claims.get("name") or runtime_principal.get("displayName") or "").strip() or None
     runtime_provider = str(runtime_context.get("provider") or claims.get("provider") or "").strip() or None
     scope_path = runtime_context.get("scopePath")
     if not isinstance(scope_path, list):
@@ -1215,17 +1218,9 @@ async def _build_user_principal(
 
     email = user_info.get("email")
     email = email.strip() if isinstance(email, str) and email.strip() else None
-    name = (
-        user_info.get("name")
-        or " ".join(
-            [
-                (user_info.get("given_name") or "").strip(),
-                (user_info.get("family_name") or "").strip(),
-            ]
-        ).strip()
-        or user_info.get("nickname")
-        or None
-    )
+    # These are the standard OIDC/Auth0 profile claim names. Provider-specific
+    # application fields belong in an extension request-profile provider.
+    name = extract_standard_profile_name(user_info)
 
     # Extract tenant from custom claims (matches core API)
     claim_data = user_info.get(AUTH0_CLAIM_KEY, {})

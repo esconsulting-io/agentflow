@@ -4,9 +4,8 @@ from pathlib import Path
 from pydantic import ValidationError
 import pytest
 
+from framework.artifacts.progress import ArtifactProgress, ArtifactResultDelta
 from framework.tools.progress import (
-    ArtifactProgress,
-    ArtifactResultDelta,
     ToolProgress,
     ToolResultDelta,
     get_live_stream_content_type,

@@ -885,6 +885,14 @@ def summarize(content):
         assert framework_only == default_call
 
 
+def test_core_draft_email_artifact_is_owned_by_main_agent(isolated_registries):
+    from framework.artifacts.defaults import _DEFAULTS, _default_artifacts_root, load_artifact_defaults
+
+    load_artifact_defaults(root=_default_artifacts_root(), strict=True)
+
+    assert _DEFAULTS["draft_email"].default_agents == ["MainAgent"]
+
+
 # Bound at test-collection time so the monkeypatched lambda can still reach the
 # real scanner without recursing into itself.
 from framework.artifacts.defaults import _scan_artifact_root as _real_scan  # noqa: E402

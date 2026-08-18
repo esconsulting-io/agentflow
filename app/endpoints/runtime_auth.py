@@ -28,7 +28,7 @@ from app.middleware.auth0_middleware import (
 import config.settings as config_settings
 from framework.database.connection import validate_tenant_name
 from framework.execution.scoped_runtime import validate_runtime_effective_config
-from framework.identity.principal import PrincipalRef
+from framework.identity.principal import PrincipalRef, extract_standard_profile_name
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import AuthPrincipal, ScopePath, ScopeRef, TenantMapping
 from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
@@ -140,6 +140,7 @@ def _account_id(principal: AuthPrincipal) -> str | None:
 
 
 def _principal_payload(principal: AuthPrincipal) -> dict[str, Any]:
+    name = _principal_profile(principal)
     return jsonable_encoder(
         {
             "provider": principal.provider,
@@ -150,11 +151,15 @@ def _principal_payload(principal: AuthPrincipal) -> dict[str, Any]:
             "tenantId": principal.tenant_id,
             "userId": principal.user_id,
             "email": principal.email,
-            "displayName": principal.display_name,
+            "displayName": name,
             "scopes": list(principal.scopes),
             "metadata": dict(principal.metadata or {}),
         }
     )
+
+
+def _principal_profile(principal: AuthPrincipal) -> str | None:
+    return principal.display_name or extract_standard_profile_name(principal.claims)
 
 
 def _scope_ref_payload(ref: ScopeRef) -> dict[str, Any]:
@@ -422,6 +427,7 @@ def _issue_runtime_session(
         subject=principal.subject,
         kind="service" if principal_type == "machine" else "human",
     )
+    name = _principal_profile(principal)
     claims = {
         "iss": _runtime_session_issuers()[0],
         "aud": _runtime_session_audiences()[0],
@@ -433,7 +439,7 @@ def _issue_runtime_session(
         "principal_issuer": principal_ref.issuer,
         "principal_subject": principal_ref.subject,
         "email": principal.email,
-        "name": principal.display_name,
+        "name": name,
         "tenant": tenant_name,
         "provider": principal.provider,
         "principal_type": principal_type,
