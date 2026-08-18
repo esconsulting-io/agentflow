@@ -182,6 +182,8 @@ def build_run_payload(
     tag: str,
     commit_sha: str,
     traces: list[dict] | None = None,
+    judge_model: str = "",
+    replay_id: str = "",
 ) -> dict:
     """Build the JSON payload for POST /api/runs."""
     rows = parse_scored_tsv(scored_tsv)
@@ -252,6 +254,8 @@ def build_run_payload(
         "commit_sha": commit_sha,
         "status": "running",
         "model": model,
+        "judge_model": judge_model,
+        "replay_id": replay_id,
         "cached_tokens": cached_tokens,
         "cache_write_tokens": cache_write_tokens,
         "scores": scores,
@@ -663,6 +667,16 @@ def main():
     parser.add_argument("--tag", required=True, help="Run tag (e.g. baseline, iter_1)")
     parser.add_argument("--commit", default="", help="Git commit SHA")
     parser.add_argument("--api-base", default=None, help="Dashboard API base URL override")
+    parser.add_argument(
+        "--judge-model",
+        default="",
+        help="LLM judge model id stored on the dashboard run",
+    )
+    parser.add_argument(
+        "--replay-id",
+        default="",
+        help="Shared id linking judge uploads of the same agent replay",
+    )
     args = parser.parse_args()
 
     if not os.path.exists(args.scored):
@@ -696,6 +710,8 @@ def main():
         tag=args.tag,
         commit_sha=args.commit,
         traces=traces,
+        judge_model=args.judge_model.strip(),
+        replay_id=args.replay_id.strip(),
     )
 
     try:

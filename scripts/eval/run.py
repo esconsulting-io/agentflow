@@ -77,6 +77,7 @@ DEFAULT_TURN_TIMEOUT_S = float(os.environ.get("EVAL_TURN_TIMEOUT_S", "600"))
 DEFAULT_SERVER_WAIT_S = float(os.environ.get("EVAL_SERVER_WAIT_SECONDS", "120"))
 SERVER_CHECK_INTERVAL_S = 2.0
 DEFAULT_CLIENT_TIMEZONE = os.environ.get("EVAL_CLIENT_TIMEZONE", "UTC")
+REASONING_EFFORTS = frozenset({"none", "low", "medium", "high", "xhigh", "max"})
 SNC_TENANT_HEADER = "snc-tenant"
 SNC_USERID_HEADER = "snc-userid"
 EVAL_FIXTURE_SET_HEADER = "X-AgentFlow-Eval-Fixture-Set"
@@ -89,6 +90,56 @@ STATIC_AGENT_IDS_BY_NAME = {
     "TasksAgent": "962341f9-0471-476f-84dd-3e3bd3c32cb0",
     "ResearchAgent": "3f26857d-3c31-46ee-aabb-c48cc1738f95",
 }
+
+# ---------------------------------------------------------------------------
+# Model + reasoning targets
+# ---------------------------------------------------------------------------
+
+
+def parse_model_target(value: str | None) -> tuple[str | None, str | None]:
+    """Split ``provider/model@effort`` into a catalog id and reasoning effort."""
+    if value is None:
+        return None, None
+    trimmed = value.strip()
+    if not trimmed:
+        return None, None
+    if "@" not in trimmed:
+        return trimmed, None
+    catalog_id, _sep, effort = trimmed.rpartition("@")
+    if catalog_id and "/" in catalog_id and effort in REASONING_EFFORTS:
+        return catalog_id, effort
+    return trimmed, None
+
+
+def format_model_target(model: str, reasoning_effort: str | None) -> str:
+    """Encode a catalog model and optional reasoning effort for storage/display."""
+    catalog_id, _existing = parse_model_target(model)
+    if catalog_id is None:
+        catalog_id = model.strip()
+    if not catalog_id or not reasoning_effort:
+        return catalog_id
+    return f"{catalog_id}@{reasoning_effort}"
+
+
+def resolve_model_target(model: str | None, reasoning_effort: str | None) -> tuple[str | None, str | None]:
+    """Return the catalog model id and reasoning effort from CLI flags.
+
+    ``--model openai/gpt-5.4@high`` and ``--reasoning-effort high`` are equivalent.
+    Conflicting values are rejected.
+    """
+    catalog_id, encoded_effort = parse_model_target(model)
+    explicit = None
+    if isinstance(reasoning_effort, str) and reasoning_effort.strip():
+        explicit = reasoning_effort.strip()
+    if explicit is not None and explicit not in REASONING_EFFORTS:
+        supported = ", ".join(sorted(REASONING_EFFORTS))
+        raise ValueError(f"reasoning_effort must be one of: {supported}")
+    if encoded_effort and explicit and encoded_effort != explicit:
+        raise ValueError(
+            f"Conflicting reasoning effort: model target has '{encoded_effort}' but --reasoning-effort is '{explicit}'"
+        )
+    return catalog_id, explicit or encoded_effort
+
 
 # ---------------------------------------------------------------------------
 # Preflight checks
@@ -1196,6 +1247,7 @@ async def _replay_turn(
     client_timezone: str = DEFAULT_CLIENT_TIMEZONE,
     timeout_s: float = DEFAULT_TURN_TIMEOUT_S,
     guardrails_enabled: bool = False,
+    reasoning_effort: str | None = None,
 ) -> EvalRunResult:
     """POST to the real chat endpoint and parse the response."""
     message_id = f"eval_msg_{uuid.uuid4().hex[:12]}"
@@ -1217,6 +1269,8 @@ async def _replay_turn(
         body["conversation_id"] = conversation_id
     if model:
         body["model"] = model
+    if reasoning_effort:
+        body["reasoning_effort"] = reasoning_effort
     if temperature is not None:
         body["temperature"] = temperature
 
@@ -1361,7 +1415,7 @@ async def _replay_turn(
         cost_usd=total_cost,
         tokens_in=tokens_in,
         tokens_out=tokens_out,
-        model=model_used,
+        model=format_model_target(model_used, reasoning_effort) if reasoning_effort else model_used,
         tag=tag,
         status="blocked" if blocked else "crash" if (error_msg and not response_text) else tag,
         error="blocked" if blocked else error_msg,
@@ -1909,6 +1963,7 @@ async def _replay_work_item(
                     client_timezone=args.client_timezone,
                     timeout_s=args.timeout,
                     guardrails_enabled=dataset.guardrails_enabled,
+                    reasoning_effort=args.reasoning_effort,
                 )
             can_continue_conversation = _enforce_conversation_continuity(
                 result,
@@ -1995,7 +2050,14 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--model",
         default=os.environ.get("EVAL_MODEL"),
-        help="Model override for replay (default: EVAL_MODEL env or agent config)",
+        help="Model override for replay (default: EVAL_MODEL env or agent config). "
+        "May be encoded as provider/model@effort.",
+    )
+    parser.add_argument(
+        "--reasoning-effort",
+        default=os.environ.get("EVAL_REASONING_EFFORT") or None,
+        choices=sorted(REASONING_EFFORTS),
+        help="Reasoning effort override for replay (none/low/medium/high/xhigh/max)",
     )
     parser.add_argument("--temperature", type=float, default=None, help="Temperature override")
     parser.add_argument(
@@ -2110,6 +2172,12 @@ async def main():
         sys.exit(1)
     if args.concurrency < 1:
         print(f"ERROR: --concurrency must be >= 1, got {args.concurrency}", file=sys.stderr)
+        sys.exit(1)
+
+    try:
+        args.model, args.reasoning_effort = resolve_model_target(args.model, args.reasoning_effort)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
         sys.exit(1)
 
     if args.list_scenarios:

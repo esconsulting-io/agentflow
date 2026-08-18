@@ -703,3 +703,45 @@ def test_load_trace_jsonl_rejects_malformed_lines(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match=r"results\.traces\.jsonl:2"):
         upload_module.load_trace_jsonl(str(trace_path))
+
+
+def test_build_run_payload_includes_judge_model_and_replay_id(tmp_path: Path) -> None:
+    scored_path = tmp_path / "scored.tsv"
+    scored_path.write_text(
+        "\n".join(
+            [
+                "\t".join(
+                    [
+                        "eval_id",
+                        "run_index",
+                        "quality",
+                        "correctness",
+                        "completeness",
+                        "tool_selection",
+                        "formatting",
+                        "safety",
+                        "passed",
+                        "primary_failure",
+                        "latency_ms",
+                        "cost_usd",
+                        "critique",
+                    ]
+                ),
+                "\t".join(["scenario_a_t0", "0", "1", "1", "1", "1", "1", "1", "true", "none", "10", "0.01", "ok"]),
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    payload = upload_module.build_run_payload(
+        scored_tsv=str(scored_path),
+        run_log=None,
+        dataset_id="core_100",
+        tag="dashboard_tag_gpt_5_4",
+        commit_sha="abc123",
+        judge_model="openai/gpt-5.4",
+        replay_id="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+    )
+
+    assert payload["judge_model"] == "openai/gpt-5.4"
+    assert payload["replay_id"] == "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"

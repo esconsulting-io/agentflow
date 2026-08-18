@@ -52,6 +52,7 @@ from scripts.eval.utils import (  # noqa: E402
 
 DEFAULT_POLL_SECONDS = 5.0
 UPLOAD_RUN_ID_RE = re.compile(r"Uploaded run ([^\s]+) to")
+DEFAULT_JUDGE_MODEL = os.environ.get("EVAL_JUDGE_MODEL", "openai/gpt-5.4")
 # Matches dashboard ids (foo__root_mainagent_t0) and bundled local paths
 # (local/core_100/foo__root_mainagent_t0).
 _RESULTS_EVAL_ID_RE = re.compile(r"^.+__root_[a-zA-Z0-9-]+_t\d+$")
@@ -206,6 +207,33 @@ def _repeat_count(config: dict[str, Any]) -> int:
         value = int(raw.strip())
         return value if value >= 1 else 1
     return 1
+
+
+def _slug_for_tag(value: str) -> str:
+    slug = re.sub(r"[^a-zA-Z0-9]+", "_", value).strip("_")[:40]
+    return slug or "default"
+
+
+def _judge_models(config: dict[str, Any]) -> list[str]:
+    raw = config.get("judge_models")
+    models: list[str] = []
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, str) and item.strip():
+                models.append(item.strip())
+    if not models:
+        single = config.get("judge_model")
+        if isinstance(single, str) and single.strip():
+            models.append(single.strip())
+    if not models:
+        models.append(DEFAULT_JUDGE_MODEL)
+    unique: list[str] = []
+    seen: set[str] = set()
+    for model in models:
+        if model not in seen:
+            seen.add(model)
+            unique.append(model)
+    return unique
 
 
 def _local_dataset_path(dataset_id: str) -> Path | None:
@@ -583,6 +611,7 @@ def _build_judge_cmd(
     results_path: Path,
     scored_path: Path,
     config: dict[str, Any],
+    judge_model: str | None = None,
 ) -> list[str]:
     dataset_file = _resolve_dataset_file(job, config)
     if dataset_file:
@@ -610,9 +639,13 @@ def _build_judge_cmd(
             str(scored_path),
         ]
 
-    judge_model = config.get("judge_model")
-    if isinstance(judge_model, str) and judge_model.strip():
-        cmd.extend(["--judge-model", judge_model.strip()])
+    resolved_judge = judge_model.strip() if isinstance(judge_model, str) and judge_model.strip() else None
+    if resolved_judge is None:
+        config_judge = config.get("judge_model")
+        if isinstance(config_judge, str) and config_judge.strip():
+            resolved_judge = config_judge.strip()
+    if resolved_judge:
+        cmd.extend(["--judge-model", resolved_judge])
 
     judge_concurrency = config.get("judge_concurrency")
     if isinstance(judge_concurrency, int) and judge_concurrency > 1:
@@ -627,6 +660,11 @@ def _build_upload_cmd(
     _config: dict[str, Any],
     commit: str,
     api_base: str,
+    *,
+    tag: str | None = None,
+    judge_model: str | None = None,
+    replay_id: str | None = None,
+    include_traces: bool = True,
 ) -> list[str]:
     output_dir = scored_path.parent
     run_log = output_dir / "results.log"
@@ -640,15 +678,19 @@ def _build_upload_cmd(
         "--dataset-id",
         job.dataset_id,
         "--tag",
-        job.tag,
+        tag or job.tag,
         "--commit",
         commit,
         "--api-base",
         api_base,
     ]
+    if isinstance(judge_model, str) and judge_model.strip():
+        cmd.extend(["--judge-model", judge_model.strip()])
+    if isinstance(replay_id, str) and replay_id.strip():
+        cmd.extend(["--replay-id", replay_id.strip()])
     if run_log.is_file():
         cmd.extend(["--run-log", str(run_log)])
-    if trace_jsonl.is_file():
+    if include_traces and trace_jsonl.is_file():
         cmd.extend(["--trace-jsonl", str(trace_jsonl)])
     return cmd
 
@@ -688,7 +730,6 @@ def execute_job(client: DashboardClient, job: EvalJob) -> None:
     output_dir = Path(default_eval_artifact_dir()) / "runner" / job.id
     output_dir.mkdir(parents=True, exist_ok=True)
     results_path = output_dir / "results.tsv"
-    scored_path = output_dir / "scored.tsv"
     total = _estimate_total_scenarios(job.dataset_id, config)
 
     client.patch_job(
@@ -732,26 +773,81 @@ def execute_job(client: DashboardClient, job: EvalJob) -> None:
         )
         return
 
-    client.patch_job(
-        job.id,
-        status="running",
-        phase="judge",
-        progress={"phase": "judge", "message": "Scoring with LLM judge"},
-    )
+    judges = _judge_models(config)
+    upload_enabled = config.get("upload", True)
+    run_id: str | None = None
+    commit = _resolve_git_commit()
+    api_base = resolve_dashboard_url(config.get("dashboard_url"))
 
-    judge_cmd = _build_judge_cmd(job, results_path, scored_path, config)
-    judge_code, _judge_output = _run_subprocess(judge_cmd, config=config)
-    if judge_code != 0:
+    for index, judge_model in enumerate(judges):
+        scored_name = "scored.tsv" if len(judges) == 1 else f"scored_{_slug_for_tag(judge_model)}.tsv"
+        scored_path = output_dir / scored_name
+        judge_label = f"{judge_model} ({index + 1}/{len(judges)})"
         client.patch_job(
             job.id,
-            status="failed",
-            phase="done",
-            error_message=f"Judge failed with exit code {judge_code}",
-            progress={"phase": "judge", "message": "Judge failed"},
+            status="running",
+            phase="judge",
+            progress={
+                "phase": "judge",
+                "message": f"Scoring with LLM judge {judge_label}",
+            },
         )
-        return
 
-    upload_enabled = config.get("upload", True)
+        judge_cmd = _build_judge_cmd(job, results_path, scored_path, config, judge_model=judge_model)
+        judge_code, _judge_output = _run_subprocess(judge_cmd, config=config)
+        if judge_code != 0:
+            client.patch_job(
+                job.id,
+                status="failed",
+                phase="done",
+                error_message=f"Judge {judge_model} failed with exit code {judge_code}",
+                progress={"phase": "judge", "message": f"Judge failed ({judge_model})"},
+            )
+            return
+
+        if upload_enabled is False:
+            continue
+
+        upload_tag = job.tag if len(judges) == 1 else f"{job.tag}_{_slug_for_tag(judge_model)}"
+        client.patch_job(
+            job.id,
+            status="running",
+            phase="upload",
+            progress={
+                "phase": "upload",
+                "message": f"Uploading {judge_label} to dashboard",
+            },
+        )
+        upload_cmd = _build_upload_cmd(
+            job,
+            scored_path,
+            config,
+            commit,
+            api_base,
+            tag=upload_tag,
+            judge_model=judge_model,
+            replay_id=job.id,
+            include_traces=index == 0,
+        )
+        upload_code, upload_output = _run_subprocess(upload_cmd, config=config)
+        if upload_code != 0:
+            client.patch_job(
+                job.id,
+                status="failed",
+                phase="done",
+                error_message=_extract_error_message(
+                    upload_output,
+                    f"Upload failed with exit code {upload_code} ({judge_model})",
+                ),
+                progress={"phase": "upload", "message": f"Upload failed ({judge_model})"},
+            )
+            return
+
+        if run_id is None:
+            match = UPLOAD_RUN_ID_RE.search(upload_output)
+            if match:
+                run_id = match.group(1)
+
     if upload_enabled is False:
         client.patch_job(
             job.id,
@@ -760,35 +856,6 @@ def execute_job(client: DashboardClient, job: EvalJob) -> None:
             progress={"phase": "done", "message": "Completed (upload skipped)"},
         )
         return
-
-    client.patch_job(
-        job.id,
-        status="running",
-        phase="upload",
-        progress={"phase": "upload", "message": "Uploading results to dashboard"},
-    )
-
-    commit = _resolve_git_commit()
-    api_base = resolve_dashboard_url(config.get("dashboard_url"))
-    upload_cmd = _build_upload_cmd(job, scored_path, config, commit, api_base)
-    upload_code, upload_output = _run_subprocess(upload_cmd, config=config)
-    if upload_code != 0:
-        client.patch_job(
-            job.id,
-            status="failed",
-            phase="done",
-            error_message=_extract_error_message(
-                upload_output,
-                f"Upload failed with exit code {upload_code}",
-            ),
-            progress={"phase": "upload", "message": "Upload failed"},
-        )
-        return
-
-    run_id: str | None = None
-    match = UPLOAD_RUN_ID_RE.search(upload_output)
-    if match:
-        run_id = match.group(1)
 
     client.patch_job(
         job.id,
