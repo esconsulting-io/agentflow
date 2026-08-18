@@ -891,6 +891,38 @@ async def test_get_model_policy_ignores_external_api_key_configs() -> None:
 
 
 @pytest.mark.asyncio
+async def test_get_model_policy_ignores_dormant_byo_config_in_platform_mode() -> None:
+    service = TenantLLMService()
+    service._load_model_policy_inputs = AsyncMock(
+        return_value=(
+            SimpleNamespace(
+                mode="platform",
+                disabled_providers=frozenset(),
+                enabled_models=frozenset({"openai/gpt-5.4-mini"}),
+                disabled_models=frozenset(),
+            ),
+            [
+                SimpleNamespace(
+                    key_source="tenant",
+                    provider="openai",
+                    encrypted_api_key="encrypted-openai",
+                    allowed_models=["openai/gpt-5.4-mini-2026-03-17"],
+                    model_preferences=None,
+                )
+            ],
+            dict.fromkeys(default_agentflow_helper_models()),
+            None,
+        )
+    )
+
+    policy = await service.get_model_policy("tenant-a")
+
+    assert policy.mode == "platform"
+    assert policy.configured_providers == frozenset()
+    assert policy.allowed_models == frozenset()
+
+
+@pytest.mark.asyncio
 async def test_get_model_policy_preserves_non_chat_restrictions() -> None:
     embedding_model = "openai/text-embedding-3-large"
     service = TenantLLMService()

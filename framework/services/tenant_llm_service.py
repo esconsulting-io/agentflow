@@ -551,6 +551,9 @@ class TenantLLMService:
     def _build_model_policy_from_configs(
         self, mode: Literal["platform", "byo"], configs: list[LLMConfigurationModel]
     ) -> TenantModelPolicy:
+        if mode == "platform":
+            return TenantModelPolicy(mode=mode, configured_providers=frozenset(), allowed_models=frozenset())
+
         configured_providers: set[str] = set()
         allowed_models: set[str] = set()
         for config in configs:
