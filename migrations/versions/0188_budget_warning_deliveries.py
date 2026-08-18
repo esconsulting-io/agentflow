@@ -6,8 +6,8 @@ from alembic import op
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
-revision = "0187_budget_warning_deliveries"
-down_revision = "0186_merge_guardrail_and_snapshot_heads"
+revision = "0188_budget_warning_deliveries"
+down_revision = "0187_retire_atscale_demo_artifact"
 branch_labels = None
 depends_on = None
 

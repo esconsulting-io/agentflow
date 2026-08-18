@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from sqlalchemy import select
 from sqlalchemy.dialects import postgresql
@@ -228,7 +228,7 @@ async def list_for_viewer(conversation_id: str, user_id: str) -> dict[str, dict[
         )
         async with db.async_session_factory() as session:
             rows = list((await session.execute(statement)).scalars())
-        return {row.assistant_part_id: _delivery_payload(row) for row in rows}
+        return {cast(str, row.assistant_part_id): _delivery_payload(row) for row in rows}
     except Exception as exc:  # noqa: BLE001 - missing warning state must not hide the conversation
         logger.warning(
             f"Budget warning delivery lookup failed for conversation={conversation_id}: {exc}",
