@@ -404,7 +404,7 @@ async def test_real_legacy_0182_monthly_spend_marker_upgrades_to_current_head() 
         engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
         with engine.connect() as connection:
             assert connection.scalar(sa.text("SELECT version_num FROM alembic_version")) == (
-                "0187_retire_atscale_demo_artifact"
+                "0188_budget_warning_deliveries"
             )
             assert sa.inspect(connection).has_table("llm_monthly_spend")
         engine.dispose()
