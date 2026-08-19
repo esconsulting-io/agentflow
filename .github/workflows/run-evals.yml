@@ -1,0 +1,107 @@
+name: Run evals
+
+on:
+  workflow_dispatch:
+    inputs:
+      batch_id:
+        description: "Optional eval_job_batches id to annotate with this GitHub Actions URL"
+        required: false
+        type: string
+  schedule:
+    - cron: "*/15 * * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eval-runner-prod
+  cancel-in-progress: false
+
+jobs:
+  run-evals:
+    name: Drain eval queue
+    if: github.repository == 'esconsulting-io/agentflow'
+    runs-on: ubicloud-standard-2
+    environment: evals
+    timeout-minutes: 360
+    env:
+      EVALS_DASHBOARD_URL: ${{ vars.EVALS_DASHBOARD_URL }}
+      EVALS_API_TOKEN: ${{ secrets.EVALS_API_TOKEN }}
+      CF_ACCESS_CLIENT_ID: ${{ vars.CF_ACCESS_CLIENT_ID }}
+      CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+      EVAL_BASE_URL: ${{ vars.EVAL_BASE_URL }}
+      EVAL_RUNNER_FORCE_BASE_URL: ${{ vars.EVAL_BASE_URL }}
+      EVAL_AUTH_MODE: m2m
+      EVAL_M2M_TENANT: ${{ vars.EVAL_M2M_TENANT }}
+      EVAL_M2M_USER_ID: ${{ vars.EVAL_M2M_USER_ID }}
+      EVAL_M2M_CLIENT_ID: ${{ secrets.EVAL_M2M_CLIENT_ID }}
+      EVAL_M2M_CLIENT_SECRET: ${{ secrets.EVAL_M2M_CLIENT_SECRET }}
+      EVAL_M2M_AUDIENCE: ${{ vars.EVAL_M2M_AUDIENCE }}
+      EVAL_M2M_SCOPE: ${{ vars.EVAL_M2M_SCOPE }}
+      EVAL_M2M_TOKEN_URL: ${{ vars.EVAL_M2M_TOKEN_URL }}
+      AGENTFLOW_M2M_AUTH0_DOMAIN: ${{ vars.AGENTFLOW_M2M_AUTH0_DOMAIN }}
+      EVAL_JUDGE_MODEL: ${{ vars.EVAL_JUDGE_MODEL }}
+      EVAL_JUDGE_API_KEY: ${{ secrets.EVAL_JUDGE_API_KEY }}
+      EVAL_JUDGE_OPENAI_API_KEY: ${{ secrets.EVAL_JUDGE_OPENAI_API_KEY }}
+      EVAL_JUDGE_ANTHROPIC_API_KEY: ${{ secrets.EVAL_JUDGE_ANTHROPIC_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      EVAL_RUNNER_ID: github-actions-${{ github.run_id }}
+      BATCH_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.batch_id || '' }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Verify eval runner credentials
+        run: |
+          set -euo pipefail
+          missing=()
+          for key in EVALS_DASHBOARD_URL EVALS_API_TOKEN CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET EVAL_BASE_URL; do
+            if [ -z "${!key:-}" ]; then
+              missing+=("$key")
+            fi
+          done
+          for key in EVAL_M2M_TENANT EVAL_M2M_USER_ID EVAL_M2M_CLIENT_ID EVAL_M2M_CLIENT_SECRET EVAL_M2M_AUDIENCE; do
+            if [ -z "${!key:-}" ]; then
+              missing+=("$key")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Missing required evals GitHub environment configuration: ${missing[*]}"
+            exit 1
+          fi
+
+      - name: Annotate dashboard batch with this run
+        if: env.BATCH_ID != ''
+        run: |
+          set -euo pipefail
+          DASHBOARD="${EVALS_DASHBOARD_URL%/}"
+          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          echo "Linking batch ${BATCH_ID} to ${RUN_URL}"
+          curl -fsS -X PATCH \
+            -H "Authorization: Bearer ${EVALS_API_TOKEN}" \
+            -H "CF-Access-Client-Id: ${CF_ACCESS_CLIENT_ID}" \
+            -H "CF-Access-Client-Secret: ${CF_ACCESS_CLIENT_SECRET}" \
+            -H "Content-Type: application/json" \
+            -d "{\"github_run_url\":\"${RUN_URL}\"}" \
+            "${DASHBOARD}/eval-runner/batches?id=${BATCH_ID}"
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version-file: ".python-version"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Sync project environment
+        run: uv sync --locked
+
+      - name: Drain eval job queue
+        run: uv run python -m scripts.eval.local_runner --until-idle

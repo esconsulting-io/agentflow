@@ -17,6 +17,11 @@ Usage:
     EVALS_DASHBOARD_URL=http://localhost:8787/api \\
     EVALS_API_TOKEN=local-dev-token \\
     uv run python -m scripts.eval.local_runner
+
+GitHub Actions (hosted dashboard) drains the queue against a live tenant:
+
+    EVAL_RUNNER_FORCE_BASE_URL=$EVAL_BASE_URL \\
+    uv run python -m scripts.eval.local_runner --until-idle
 """
 
 from __future__ import annotations
@@ -428,7 +433,25 @@ def _extract_error_message(output: str, fallback: str) -> str:
     return fallback
 
 
+def _forced_runner_base_url() -> str | None:
+    """Hosted CI override so queued localhost job configs cannot leak into GHA."""
+    forced = os.environ.get("EVAL_RUNNER_FORCE_BASE_URL", "").strip()
+    return forced.rstrip("/") if forced else None
+
+
+def _effective_job_config(config: dict[str, Any]) -> dict[str, Any]:
+    effective = dict(config)
+    forced = _forced_runner_base_url()
+    if forced:
+        effective["base_url"] = forced
+        effective["auth_mode"] = "m2m"
+    return effective
+
+
 def _resolve_base_url(config: dict[str, Any]) -> str:
+    forced = _forced_runner_base_url()
+    if forced:
+        return forced
     raw = config.get("base_url")
     if isinstance(raw, str) and raw.strip():
         return raw.strip().rstrip("/")
@@ -534,6 +557,8 @@ def _m2m_configured() -> bool:
 
 
 def _resolve_auth_mode(config: dict[str, Any]) -> str:
+    if _forced_runner_base_url():
+        return "m2m"
     raw = config.get("auth_mode")
     mode = raw.strip().lower() if isinstance(raw, str) and raw.strip() else "auto"
     if mode == "m2m" and not _m2m_configured():
@@ -733,7 +758,7 @@ def _run_subprocess(cmd: list[str], *, config: dict[str, Any]) -> tuple[int, str
 
 
 def execute_job(client: DashboardClient, job: EvalJob) -> None:
-    config = job.config
+    config = _effective_job_config(job.config)
     base_url = _resolve_base_url(config)
     health_error = _check_agentflow_health(base_url)
     if health_error:
@@ -964,21 +989,30 @@ def run_daemon(
     api_base: str | None,
     runner_id: str,
     once: bool,
+    until_idle: bool = False,
     job_concurrency: int = DEFAULT_JOB_CONCURRENCY,
 ) -> int:
     client = DashboardClient(api_base=api_base, runner_id=runner_id)
     workers = 1 if once else max(1, job_concurrency)
-    print(f"Eval runner started (poll={poll_seconds}s, jobs={workers}, dashboard={client.base}, id={runner_id})")
+    mode = "once" if once else "until-idle" if until_idle else "daemon"
     print(
-        "Tip: start AgentFlow with `make dev-db-eval` (no hot reload) before long CORE-100 batches.",
-        file=sys.stderr,
+        f"Eval runner started (mode={mode}, poll={poll_seconds}s, jobs={workers}, "
+        f"dashboard={client.base}, id={runner_id})"
     )
-    if "syncly-prod.workers.dev" in client.base:
+    forced = _forced_runner_base_url()
+    if forced:
+        print(f"Forcing AgentFlow base URL to {forced} (EVAL_RUNNER_FORCE_BASE_URL)", file=sys.stderr)
+    else:
         print(
-            "WARNING: Using production dashboard. Eval-runner APIs may 404 until deployed. "
-            "For local dev: EVALS_DASHBOARD_URL=http://localhost:8787/api",
+            "Tip: start AgentFlow with `make dev-db-eval` (no hot reload) before long CORE-100 batches.",
             file=sys.stderr,
         )
+        if "syncly-prod.workers.dev" in client.base:
+            print(
+                "WARNING: Using production dashboard from a local runner. "
+                "For local dashboard: EVALS_DASHBOARD_URL=http://localhost:8787/api",
+                file=sys.stderr,
+            )
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
         in_flight: set[Future[None]] = set()
@@ -1013,6 +1047,10 @@ def run_daemon(
                     future.result()
                 if claimed == 0:
                     print("No pending jobs")
+                return 0
+
+            if until_idle and not in_flight and claimed == 0:
+                print("Queue idle")
                 return 0
 
             if in_flight:
@@ -1052,8 +1090,16 @@ def main() -> int:
         action="store_true",
         help="Process at most one job (or tick schedules) then exit",
     )
+    parser.add_argument(
+        "--until-idle",
+        action="store_true",
+        help="Tick schedules, drain pending jobs, then exit when the queue is idle",
+    )
     args = parser.parse_args()
 
+    if args.once and args.until_idle:
+        print("ERROR: --once and --until-idle cannot be combined", file=sys.stderr)
+        return 2
     if args.poll_seconds <= 0:
         print("ERROR: --poll-seconds must be > 0", file=sys.stderr)
         return 2
@@ -1066,6 +1112,7 @@ def main() -> int:
         api_base=args.api_base,
         runner_id=args.runner_id,
         once=args.once,
+        until_idle=args.until_idle,
         job_concurrency=args.job_concurrency,
     )
 

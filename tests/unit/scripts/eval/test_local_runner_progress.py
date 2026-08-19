@@ -142,6 +142,30 @@ def test_build_run_cmd_forwards_repeat_flag() -> None:
     assert cmd[cmd.index("--repeat") + 1] == "3"
 
 
+def test_forced_base_url_overrides_localhost_job_config(monkeypatch) -> None:
+    monkeypatch.setenv("EVAL_RUNNER_FORCE_BASE_URL", "https://agent.example.com/")
+    job = runner_module.EvalJob(
+        id="job-1",
+        batch_id="batch-1",
+        dataset_id="core_100",
+        model="openai/gpt-5.5",
+        tag="test",
+        config={"base_url": "http://localhost:8001", "auth_mode": "none", "repeat": 1},
+    )
+    effective = runner_module._effective_job_config(job.config)
+    assert effective["base_url"] == "https://agent.example.com"
+    assert effective["auth_mode"] == "m2m"
+    cmd = runner_module._build_run_cmd(job, Path("/tmp/results.tsv"), effective)
+    assert cmd[cmd.index("--base-url") + 1] == "https://agent.example.com"
+    assert cmd[cmd.index("--auth-mode") + 1] == "m2m"
+
+
+def test_resolve_base_url_prefers_job_config_without_force(monkeypatch) -> None:
+    monkeypatch.delenv("EVAL_RUNNER_FORCE_BASE_URL", raising=False)
+    monkeypatch.setenv("EVAL_BASE_URL", "https://agent.from-env.example.com")
+    assert runner_module._resolve_base_url({"base_url": "http://localhost:8001"}) == "http://localhost:8001"
+
+
 def test_build_run_cmd_forwards_encoded_model_target() -> None:
     job = runner_module.EvalJob(
         id="job-1",
