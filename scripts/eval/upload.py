@@ -76,6 +76,26 @@ def _eval_id_scenario_and_turn(eval_id: str) -> tuple[str, int]:
     return dashboard_scenario_id(eval_id), turn_index if turn_index is not None else 0
 
 
+def _non_negative_int(*values: object) -> int:
+    """Return the first parseable non-negative integer, else 0."""
+    for value in values:
+        if value is None or value == "":
+            continue
+        try:
+            parsed = int(str(value).strip())
+        except (TypeError, ValueError):
+            continue
+        return parsed if parsed > 0 else 0
+    return 0
+
+
+def _trace_metrics(trace: dict | None) -> dict:
+    if not isinstance(trace, dict):
+        return {}
+    metrics = trace.get("metrics")
+    return metrics if isinstance(metrics, dict) else {}
+
+
 def _cache_tokens_from_trace(trace: dict) -> tuple[int, int]:
     """Sum cache read/write tokens from all trace event payloads."""
     cached = 0
@@ -232,6 +252,14 @@ def build_run_payload(
                 ),
                 "latency_ms": float(row.get("latency_ms", 0)),
                 "cost_usd": float(row.get("cost_usd", 0)),
+                "tokens_in": _non_negative_int(
+                    log_entry.get("tokens_in"),
+                    _trace_metrics(trace).get("tokens_in"),
+                ),
+                "tokens_out": _non_negative_int(
+                    log_entry.get("tokens_out"),
+                    _trace_metrics(trace).get("tokens_out"),
+                ),
                 "actual_tool_calls": json.dumps(parse_logged_calls(log_entry, "tools_called")),
                 "actual_direct_tool_calls": json.dumps(parse_logged_calls(log_entry, "direct_tool_calls")),
                 "actual_sub_agent_calls": json.dumps(parse_logged_calls(log_entry, "sub_agent_calls")),

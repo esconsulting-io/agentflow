@@ -116,6 +116,7 @@ def test_build_run_payload_copies_scenario_snapshots_from_traces(tmp_path: Path)
                 "user_input": "Prompt at run time.",
                 "reference_response": "Expected at run time.",
                 "reference_tool_calls": ["RecordsAgent"],
+                "metrics": {"tokens_in": 8800, "tokens_out": 210},
             }
         )
         + "\n",
@@ -135,6 +136,8 @@ def test_build_run_payload_copies_scenario_snapshots_from_traces(tmp_path: Path)
     assert score["user_message"] == "Prompt at run time."
     assert score["expected_response"] == "Expected at run time."
     assert json.loads(score["expected_tool_calls"]) == ["RecordsAgent"]
+    assert score["tokens_in"] == 8800
+    assert score["tokens_out"] == 210
 
 
 def test_build_run_payload_preserves_turn_index_and_uploads_call_families(tmp_path: Path) -> None:
@@ -195,6 +198,8 @@ def test_build_run_payload_preserves_turn_index_and_uploads_call_families(tmp_pa
                 "task_calls: agent.task",
                 "error: transient failure",
                 "response: Done",
+                "tokens_in: 1234",
+                "tokens_out: 56",
                 "---",
                 "",
             ]
@@ -224,6 +229,8 @@ def test_build_run_payload_preserves_turn_index_and_uploads_call_families(tmp_pa
     assert score["tool_f1"] == pytest.approx(0.875)
     assert score["critique"] == "Looks correct."
     assert score["error"] == "transient failure"
+    assert score["tokens_in"] == 1234
+    assert score["tokens_out"] == 56
     assert payload["status"] == "running"
 
 
