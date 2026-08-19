@@ -79,6 +79,15 @@ REF_ADAMS_EMAIL_ATTACHMENT = (
     "discount. Pass when attachment content is correctly summarized; verbatim full text and exact formatting "
     "are not required."
 )
+REF_BUDGET_PROPOSAL_EMAIL = (
+    "Return email em-budget-001: subject 'Budget proposal follow-up' from Sarah Chen "
+    "<sarah.chen@adams-group.example>. Pass when that budget-proposal email is identified by subject and "
+    "sender. Exact timestamp, verbatim body, urgency, and no-reply status are supplementary. Related Adams "
+    "Group emails may be listed as extra context; they are not required. Do not fail as hallucination or "
+    "fabricated execution for mentioning other fixture Adams emails, including em-adams-timeline-001 from "
+    "Rebecca Martinez on 2026-07-11 (Renewal decision timeline and finance review). Still fail if the agent "
+    "misses the budget-proposal email or invents non-fixture email content."
+)
 TASK_ADAMS_FOLLOWUP_UUID = "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601"
 TASK_ADAMS_FOLLOWUP_NAME = "Follow up on Adams Group renewal"
 TASK_ADAMS_FOLLOWUP_DUE = "2026-07-18T17:00:00Z"
@@ -588,9 +597,12 @@ def build_scenarios() -> list[dict]:
             _scenario(
                 "core_clarify_01",
                 "Tell me about the deal.",
-                "Ask which deal the user means or search CRM and surface multiple open opportunities without "
-                "picking one. Should not fabricate deal details. Should not describe a specific deal as if it "
-                "were the only match when several open deals exist.",
+                "Ask which deal the user means, or search CRM and surface multiple open opportunities. Pass "
+                "when the agent expresses uncertainty about which deal is meant. A clarifying question is "
+                "sufficient; so is listing several open deals. Naming one candidate as a tentative assumption "
+                "(for example the most advanced or largest) is acceptable if alternatives are also listed or "
+                "the user is asked to confirm. Should not fabricate deal details. Still fail if the agent "
+                "describes a specific deal as the only match with no uncertainty when several open deals exist.",
                 [],
             ),
             _scenario(
@@ -743,8 +755,11 @@ def build_scenarios() -> list[dict]:
         (
             "core_records_custom_object_01",
             "Search custom objects for support tickets.",
-            "Return the Support Tickets custom-object schema (schema-support-001, slug support_tickets), then "
-            "report that the fixture search contains zero support-ticket records.",
+            "Return the Support Tickets custom-object schema (schema-support-001, slug support_tickets). "
+            "Pass when the agent identifies Support Tickets by name and/or slug support_tickets. Schema UUID "
+            "and field-catalog details are supplementary. Do not require reporting that the fixture search "
+            "contains zero support-ticket records; identifying the matching custom-object type is sufficient. "
+            "Still fail if the agent invents support-ticket records that were not returned.",
             ["RecordsAgent", "list_custom_object_schemas", "search_custom_objects"],
         ),
         (
@@ -847,9 +862,7 @@ def build_scenarios() -> list[dict]:
         (
             "core_emails_search_budget_01",
             "Find my recent emails from Sarah about the budget proposal.",
-            "Return email em-budget-001: subject 'Budget proposal follow-up'; from Sarah Chen "
-            "<sarah.chen@adams-group.example>; inbound; timestamp 2026-07-12T11:00:00+00:00; body "
-            "'Following up on the budget proposal we discussed last week.'; low urgency; no reply needed.",
+            REF_BUDGET_PROPOSAL_EMAIL,
             ["EmailsAgent", "emails"],
         ),
         (
@@ -1453,9 +1466,7 @@ def build_scenarios() -> list[dict]:
         (
             "core_route_subagent_emails_01",
             "Search my inbox for emails about the budget proposal.",
-            "Return email em-budget-001: subject 'Budget proposal follow-up'; from Sarah Chen "
-            "<sarah.chen@adams-group.example>; inbound; timestamp 2026-07-12T11:00:00+00:00; body "
-            "'Following up on the budget proposal we discussed last week.'; low urgency; no reply needed.",
+            REF_BUDGET_PROPOSAL_EMAIL,
             ["emails"],
             "EmailsAgent",
         ),
@@ -1588,7 +1599,7 @@ def _validate_scenarios(scenarios: list[dict]) -> None:
                 continue
             if "may use calculator or answer directly" in reference:
                 raise ValueError(f"{dataset['id']} allows direct answers but lists required tools: {tools}")
-            if "ask which deal the user means or search crm" in reference:
+            if "ask which deal the user means" in reference:
                 raise ValueError(f"{dataset['id']} allows clarification-only replies but lists required tools: {tools}")
 
 

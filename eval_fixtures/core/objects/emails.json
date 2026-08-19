@@ -31,7 +31,7 @@
       "eval_description": "Urgent Adams Group request from Rebecca Martinez for the SSO configuration guide",
       "account_id": "acc-adams-001",
       "email_count": 1,
-      "search_queries": ["adams group"],
+      "search_queries": ["adams group", "rebecca martinez"],
       "participants": [
         {
           "name": "Rebecca Martinez",
@@ -70,7 +70,7 @@
       "eval_description": "Adams Group email mentioning Bradley Miller's decision timeline",
       "account_id": "acc-adams-001",
       "email_count": 1,
-      "search_queries": ["adams group", "bradley miller"],
+      "search_queries": ["adams group", "bradley miller", "rebecca martinez"],
       "participants": [
         {
           "name": "Rebecca Martinez",
@@ -188,7 +188,7 @@
       "needs_reply": false,
       "urgency": "normal",
       "body": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21.",
-      "search_queries": ["adams group", "bradley miller", "renewal decision timeline"]
+      "search_queries": ["adams group", "bradley miller", "rebecca martinez", "renewal decision timeline"]
     },
     "em-northwind-001": {
       "eval_description": "Northwind Trading renewal timeline email from John Mitchell",

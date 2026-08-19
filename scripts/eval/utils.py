@@ -849,7 +849,7 @@ def format_tool_log_for_judge(
     actual_tool_log: list[str],
     trace_entry: dict[str, Any] | None = None,
     *,
-    max_output_chars: int = 1500,
+    max_output_chars: int = 4000,
 ) -> str:
     """Format executed tools plus trace outputs for the LLM judge."""
     outputs: list[tuple[str, str]] = []

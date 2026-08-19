@@ -4180,10 +4180,21 @@
             "needs_reply": true,
             "urgency": "high",
             "body_preview": "Our regional team is starting SSO setup today. Please confirm you'll send the latest configuration guide this afternoon."
+          },
+          {
+            "email_id": "em-adams-timeline-001",
+            "subject": "Renewal decision timeline and finance review",
+            "from": "rebecca.martinez@adams-group.example",
+            "from_name": "Rebecca Martinez",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-11T14:00:00+00:00",
+            "needs_reply": false,
+            "urgency": "normal",
+            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21."
           }
         ],
-        "count": 1,
-        "total": 1,
+        "count": 2,
+        "total": 2,
         "scope": "self",
         "pagination": {
           "offset": 0,
@@ -4915,6 +4926,63 @@
       },
       "access": "read",
       "match_query_contains": "budget proposal"
+    },
+    {
+      "tool": "email_threads",
+      "arguments": {},
+      "result": {
+        "threads": [
+          {
+            "thread_id": "thread-adams-ops-001",
+            "email_count": 1,
+            "last_email_timestamp": "2026-07-15T08:30:00+00:00",
+            "from": "rebecca.martinez@adams-group.example",
+            "subject": "Urgent: Please send the SSO configuration guide today",
+            "emails": [
+              {
+                "email_id": "em-adams-ops-001",
+                "subject": "Urgent: Please send the SSO configuration guide today"
+              }
+            ],
+            "from_name": "Rebecca Martinez",
+            "participants": [
+              {
+                "name": "Rebecca Martinez",
+                "email": "rebecca.martinez@adams-group.example",
+                "account_id": "acc-adams-001"
+              }
+            ]
+          },
+          {
+            "thread_id": "thread-adams-timeline-001",
+            "email_count": 1,
+            "last_email_timestamp": "2026-07-11T14:00:00+00:00",
+            "from": "rebecca.martinez@adams-group.example",
+            "subject": "Renewal decision timeline and finance review",
+            "emails": [
+              {
+                "email_id": "em-adams-timeline-001",
+                "subject": "Renewal decision timeline and finance review"
+              }
+            ],
+            "from_name": "Rebecca Martinez",
+            "participants": [
+              {
+                "name": "Rebecca Martinez",
+                "email": "rebecca.martinez@adams-group.example",
+                "account_id": "acc-adams-001"
+              }
+            ]
+          }
+        ],
+        "count": 2,
+        "pagination": {
+          "offset": 0,
+          "limit": 25
+        }
+      },
+      "access": "read",
+      "match_query_contains": "rebecca martinez"
     },
     {
       "tool": "email_threads",

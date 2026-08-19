@@ -1300,6 +1300,17 @@ async def test_core_fixture_email_rules_avoid_budget_adams_ambiguity():
         "Bradley Miller",
     }
 
+    rebecca = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-email-rebecca",
+        tool_name="emails",
+        arguments={"query": "emails from Rebecca Martinez"},
+    )
+    assert {email["email_id"] for email in rebecca["emails"]} == {
+        "em-adams-ops-001",
+        "em-adams-timeline-001",
+    }
+
 
 @pytest.mark.asyncio
 async def test_core_fixture_thread_participants_match_exact_thread_id():
@@ -2177,6 +2188,11 @@ def test_core_100_generation_is_deterministic_and_retires_onboarding_contract() 
     metric_ref = metric["turns"][0]["reference_response"]
     assert "The pass/fail rule is only this" in metric_ref
     assert "Do not fail for listing the two meetings oldest-first" in metric_ref
+
+    budget_email = next(scenario for scenario in first if scenario["id"] == "core_route_subagent_emails_01")
+    budget_ref = budget_email["turns"][0]["reference_response"]
+    assert "Do not fail as hallucination or fabricated execution" in budget_ref
+    assert "em-adams-timeline-001" in budget_ref
 
     kb_catalog = fixture["initial_state"]["knowledge_bases"]
     assert [kb["name"] for kb in kb_catalog] == [

@@ -192,6 +192,98 @@ def test_format_tool_log_for_judge_includes_email_query_args():
     assert '"count":0' in formatted.replace(" ", "")
 
 
+def test_format_tool_log_for_judge_keeps_full_adams_email_search():
+    emails = [
+        {
+            "email_id": "em-adams-ops-001",
+            "subject": "Urgent: Please send the SSO configuration guide today",
+            "from": "rebecca.martinez@adams-group.example",
+            "from_name": "Rebecca Martinez",
+            "timestamp": "2026-07-15T08:30:00+00:00",
+            "body_preview": (
+                "Our regional team is starting SSO setup today. Please confirm you'll send the "
+                "latest configuration guide this afternoon."
+            ),
+        },
+        {
+            "email_id": "em-adams-finance-001",
+            "subject": "Finance approval needed by Friday",
+            "from": "bradley.miller@adams-group.example",
+            "from_name": "Bradley Miller",
+            "timestamp": "2026-07-14T16:00:00+00:00",
+            "body_preview": (
+                "Finance can approve the renewal this week if we receive the final pricing "
+                "breakdown and payment terms by Friday."
+            ),
+        },
+        {
+            "email_id": "em-adams-001",
+            "subject": "Re: Pricing question for Adams Group",
+            "from": "sarah.chen@adams-group.example",
+            "from_name": "Sarah Chen",
+            "timestamp": "2026-07-14T10:00:00+00:00",
+            "body_preview": "Can you confirm whether the renewal pricing holds for our current seat count?",
+        },
+        {
+            "email_id": "em-adams-fyi-001",
+            "subject": "FYI: Updated implementation roster",
+            "from": "sarah.chen@adams-group.example",
+            "from_name": "Sarah Chen",
+            "timestamp": "2026-07-13T15:00:00+00:00",
+            "body_preview": "Sharing the updated implementation roster for your records. No action is needed.",
+        },
+        {
+            "email_id": "em-budget-001",
+            "subject": "Budget proposal follow-up",
+            "from": "sarah.chen@adams-group.example",
+            "from_name": "Sarah Chen",
+            "timestamp": "2026-07-12T11:00:00+00:00",
+            "body_preview": "Following up on the budget proposal we discussed last week.",
+        },
+        {
+            "email_id": "em-adams-timeline-001",
+            "subject": "Renewal decision timeline and finance review",
+            "from": "rebecca.martinez@adams-group.example",
+            "from_name": "Rebecca Martinez",
+            "timestamp": "2026-07-11T14:00:00+00:00",
+            "body_preview": (
+                "Bradley Miller is leading the finance review. He expects to finish pricing "
+                "validation by July 18 and present a recommendation to the executive team on July 21."
+            ),
+        },
+    ]
+    payload = {"emails": emails, "count": 6, "total": 6}
+    assert len(json.dumps(payload, ensure_ascii=False, separators=(",", ":"))) > 1500
+
+    formatted = format_tool_log_for_judge(
+        ["emails"],
+        {
+            "events": [
+                {
+                    "type": "start",
+                    "call_id": "tool_1",
+                    "content": {
+                        "name": "emails",
+                        "role": "tool",
+                        "input": json.dumps({"query": "Adams Group"}),
+                    },
+                    "metadata": {"call_type": "tool"},
+                },
+                {
+                    "type": "end",
+                    "call_id": "tool_1",
+                    "content": {"result": payload},
+                    "metadata": {"call_type": "tool"},
+                },
+            ]
+        },
+    )
+
+    assert "em-adams-timeline-001" in formatted
+    assert "Renewal decision timeline and finance review" in formatted
+    assert "..." not in formatted
+
+
 def test_format_tool_log_for_judge_falls_back_to_tool_names_without_trace():
     assert format_tool_log_for_judge(["MeetingsAgent", "manage_recording_bot"], None) == (
         "MeetingsAgent, manage_recording_bot"
