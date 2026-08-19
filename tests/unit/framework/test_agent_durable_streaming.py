@@ -337,6 +337,45 @@ async def test_sse_tool_call_deltas_emit_preparing_progress_before_stream_comple
 
 
 @pytest.mark.asyncio
+async def test_agent_lab_emits_model_request_assembly_before_provider_phase():
+    agent = Agent(
+        name="TracePreparationAgent",
+        llm_service=_ToolCallDeltaOnlyLLMService(),
+        llm_config={"model": "openai/gpt-5.4", "temperature": 0.0},
+    )
+    context = ExecutionContext(
+        call_id="call_trace_preparation",
+        root_call_id="call_trace_preparation",
+        conversation_id="conv_trace_preparation",
+        persist_trace_phases=True,
+        conversation_history=[{"role": "user", "content": "Look this up."}],
+    )
+
+    events = [
+        event
+        async for event, _payload in agent._process_chat_turn(
+            context,
+            response_chain=_NoopResponseChain(),
+            tools=[],
+            durable_stream=False,
+        )
+        if event is not None
+    ]
+    phase_names = [
+        event.metadata.additional_data["phase_name"]
+        for event in events
+        if event.type == EventType.START and event.metadata and event.metadata.additional_data.get("trace_phase")
+    ]
+    assert phase_names == [
+        "prepare_model_request",
+        "prepare_model_stream",
+        "stream_model_response",
+        "finalize_model_response",
+        "record_response_chain",
+    ]
+
+
+@pytest.mark.asyncio
 async def test_sse_tool_call_preparing_progress_dedupes_interleaved_delta_orders():
     chunks = [
         _tool_call_chunk(
@@ -634,13 +673,22 @@ async def test_process_chat_turn_passes_refreshed_system_messages_to_chat(monkey
     monkeypatch.setattr(agent, "_refresh_user_memory_for_model_call", refresh)
     monkeypatch.setattr(agent, "chat", fake_chat)
 
-    async for _event, _result in agent._process_chat_turn(
+    events = []
+    async for event, _result in agent._process_chat_turn(
         context,
         request_context=request_context,
         system_messages=original_messages,
         durable_stream=False,
     ):
-        pass
+        if event is not None:
+            events.append(event)
+
+    refresh_events = [
+        event
+        for event in events
+        if event.metadata is not None and event.metadata.additional_data.get("phase_name") == "refresh_user_memory"
+    ]
+    assert [event.type for event in refresh_events] == [EventType.START, EventType.END]
 
     assert captured["system_messages"] is refreshed_messages
     refresh.assert_awaited_once_with(
@@ -772,7 +820,7 @@ async def test_process_chat_turn_forwards_live_artifact_progress_delta(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_process_chat_turn_emits_reasoning_and_text_trace_phases(monkeypatch, _stub_trace_phase_persistence):
+async def test_process_chat_turn_emits_reasoning_and_text_trace_phases(monkeypatch):
     agent = Agent(name="ReasoningAgent")
     context = ExecutionContext(
         call_id="call_1",
@@ -804,7 +852,6 @@ async def test_process_chat_turn_emits_reasoning_and_text_trace_phases(monkeypat
     async for event, _maybe_result in agent._process_chat_turn(context):
         if event is not None:
             events.append(event)
-
     phase_starts = [
         event
         for event in events
@@ -815,9 +862,6 @@ async def test_process_chat_turn_emits_reasoning_and_text_trace_phases(monkeypat
     assert phase_names == ["reasoning_output", "text_output"]
     assert phase_starts[0].metadata.additional_data["call_type"] == "phase"
     assert phase_starts[0].metadata.show_in_timeline is False
-    persisted_phase_seqs = [call.kwargs["seq"] for call in _stub_trace_phase_persistence.await_args_list]
-    assert persisted_phase_seqs == [4, 6]
-    assert not {2, 3}.intersection(persisted_phase_seqs)
 
 
 @pytest.mark.asyncio

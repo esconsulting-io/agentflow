@@ -91,6 +91,10 @@ class _SimpleAgent(Executable):
         )
 
 
+class _SimpleSubAgent(_SimpleAgent):
+    _role = ExecutionType.SUB_AGENT
+
+
 class _NestedTracePhaseTool(Executable):
     _role = ExecutionType.TOOL
 
@@ -871,15 +875,52 @@ async def test_executable_run_emits_finalize_execution_trace_phase(monkeypatch):
     phase_start_index = events.index(phase_starts[0])
     phase_end_index = events.index(phase_ends[0])
 
-    assert [event.content["name"] for event in phase_starts] == ["finalize_execution"]
+    assert [event.content["name"] for event in phase_starts] == ["finalize_execution", "persist_trace_phase"]
     assert phase_starts[0].parent_call_id == "finalize_phase"
+    assert phase_starts[1].parent_call_id == "finalize_phase"
     assert phase_starts[0].metadata.show_in_timeline is False
     assert phase_start_index < phase_end_index < terminal_end_index
-    assert record_trace_phase.await_args.kwargs["phase_name"] == "finalize_execution"
+    assert {call.kwargs["phase_name"] for call in record_trace_phase.await_args_list} == {
+        "finalize_execution",
+        "persist_trace_phase",
+    }
 
 
 @pytest.mark.asyncio
-async def test_tool_run_omits_finalize_execution_trace_phase(monkeypatch):
+async def test_nested_sub_agent_persists_prepare_execution_trace_phase(monkeypatch):
+    record_trace_phase = AsyncMock()
+    monkeypatch.setattr("framework.agents.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
+
+    sub_agent = _SimpleSubAgent(name="prepare_execution_agent")
+
+    events = [
+        event
+        async for event in sub_agent.run(
+            input="{}",
+            stream=True,
+            verbose=True,
+            call_id="prepare_execution_call",
+            parent_call_id="parent_call",
+            root_call_id="parent_call",
+            conversation_id="conv_1",
+            persist_trace_phases=True,
+        )
+    ]
+    phase_names = [
+        call.kwargs["phase_name"] for call in record_trace_phase.await_args_list if call.kwargs.get("phase_name")
+    ]
+    assert set(phase_names) == {"prepare_execution", "finalize_execution", "persist_trace_phase"}
+    assert len(phase_names) == 3
+    lifecycle_start = next(event for event in events if event.call_id == "prepare_execution_call")
+    prepare_record = next(
+        call for call in record_trace_phase.await_args_list if call.kwargs.get("phase_name") == "prepare_execution"
+    )
+    assert prepare_record.kwargs["started_at"] == lifecycle_start.timestamp
+    assert events[-1].type == EventType.END
+
+
+@pytest.mark.asyncio
+async def test_nested_tool_run_persists_finalize_execution_trace_phase(monkeypatch):
     record_trace_phase = AsyncMock()
     monkeypatch.setattr("framework.agents.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
 
@@ -894,6 +935,7 @@ async def test_tool_run_omits_finalize_execution_trace_phase(monkeypatch):
             verbose=True,
             call_id="finalize_phase_tool",
             conversation_id="conv_1",
+            persist_trace_phases=True,
         )
     ]
 
@@ -905,8 +947,10 @@ async def test_tool_run_omits_finalize_execution_trace_phase(monkeypatch):
         and event.metadata.additional_data.get("trace_phase") is True
         and event.metadata.additional_data.get("phase_name") == "finalize_execution"
     ]
-    assert phase_events == []
-    assert record_trace_phase.await_count == 0
+    assert len(phase_events) == 2
+    assert "finalize_execution" in {
+        call.kwargs["phase_name"] for call in record_trace_phase.await_args_list if call.kwargs.get("phase_name")
+    }
 
 
 @pytest.mark.asyncio
@@ -928,7 +972,7 @@ async def test_finalize_execution_trace_persistence_failure_does_not_block_termi
         )
     ]
 
-    assert record_trace_phase.await_count == 1
+    assert record_trace_phase.await_count == 2
     assert events[-1].type == EventType.END
     assert events[-1].call_id == "finalize_phase_persist_failure"
 
@@ -1011,7 +1055,9 @@ async def test_non_stream_aggregation_excludes_reasoning_case_insensitively():
         )
     ]
 
-    end_event = next(event for event in events if event.type == EventType.END)
+    end_event = next(
+        event for event in events if event.type == EventType.END and event.call_id == "mixed_case_reasoning"
+    )
     assert end_event.content["result"] == "visible answer"
 
 

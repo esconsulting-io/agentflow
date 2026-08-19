@@ -56,7 +56,6 @@ from framework.agents.trace_phases import (
     TracePhaseRecorder,
     completed_phase_events,
     is_trace_phase_event,
-    persist_trace_phase_completion,
     trace_phase_events_from_exception,
 )
 from framework.artifacts import Artifact, is_llm_authored_artifact_type, list_artifact_names, list_artifacts
@@ -564,13 +563,6 @@ def _build_final_response_delta(context: ExecutionContext, turn_result: ChatTurn
     )
 
 
-async def _persist_trace_phase_completion_safe(context: ExecutionContext, event: Event) -> None:
-    try:
-        await persist_trace_phase_completion(context, event)
-    except Exception as exc:  # noqa: BLE001 - diagnostic traces must not break the agent stream
-        _record_context_error(context, "Agent.persist trace phase", exc)
-
-
 def _record_trace_phase_duration_metric(context: ExecutionContext, event: Event) -> None:
     if event.type != EventType.END or not is_trace_phase_event(event) or not isinstance(event.content, dict):
         return
@@ -586,27 +578,15 @@ def _record_trace_phase_duration_metric(context: ExecutionContext, event: Event)
 
 
 def _dispatch_trace_phase_completion(context: ExecutionContext, event: Event) -> None:
-    """Persist a completed trace phase off the event-stream critical path.
+    """Record a completed trace phase's duration without writing it.
 
-    The pre-first-token phases (``prepare_model_stream``,
-    ``open_provider_stream``) end before any content delta is yielded, so
-    awaiting their DB write inline gates the first token on a sequential
-    round-trip. Trace-phase rows carry explicit ``seq``/``response_seq``, so
-    timeline rehydration does not depend on write order — backgrounding changes
-    no correctness semantics. Failures are still recorded on the context inside
-    ``_persist_trace_phase_completion_safe``. Only END trace-phase events ever
-    reach a DB write in ``persist_trace_phase_completion``; gating here keeps
-    the per-delta hot path from spawning no-op tasks.
+    Persistence belongs to the owning ``Executable.run`` boundary. Keeping
+    this dispatcher metric-only prevents internal generator boundaries from
+    duplicating or losing phase writes.
     """
     if event.type != EventType.END or not is_trace_phase_event(event):
         return
     _record_trace_phase_duration_metric(context, event)
-    if not context.persist_trace_phases:
-        return
-    fire_and_forget(
-        _persist_trace_phase_completion_safe(context, event),
-        description="trace phase persistence",
-    )
 
 
 def _latency_stage_value_ms(value: Any) -> float | None:
@@ -736,7 +716,7 @@ async def _complete_trace_phase(
     *,
     result: dict[str, Any] | None = None,
     success: bool = True,
-    exc: Exception | None = None,
+    exc: BaseException | None = None,
 ) -> Event:
     end_event = phase.end_event(
         context,
@@ -746,7 +726,6 @@ async def _complete_trace_phase(
         error_message=str(exc) if exc else None,
     )
     _record_trace_phase_duration_metric(context, end_event)
-    await _persist_trace_phase_completion_safe(context, end_event)
     return end_event
 
 
@@ -1487,6 +1466,8 @@ class Agent(PromptMixin, Executable):
         """
         if request_context is None:
             request_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
+        chat_prepare_phase = TracePhase.start(context, "prepare_model_request", "Prepare model request")
+        yield chat_prepare_phase.start_event(), None
         if params is None:
             params = LLMCallOverrides()
         if tools is None:
@@ -1584,6 +1565,7 @@ class Agent(PromptMixin, Executable):
         }
         if params.response_format is not None:
             create_response_kwargs["response_format"] = params.response_format
+        yield await _complete_trace_phase(context, chat_prepare_phase), None
 
         async def _build_context_usage_snapshot(
             *,
@@ -2148,6 +2130,16 @@ class Agent(PromptMixin, Executable):
                     None,
                 )
                 raise
+            response_finalize_phase = None
+            if context.persist_trace_phases:
+                response_finalize_phase = TracePhase.start(
+                    context,
+                    "finalize_model_response",
+                    "Finalize model response",
+                    parent_call_id=model_stream_phase.call_id,
+                )
+                yield response_finalize_phase.start_event(), None
+
             # ``flush()`` handles incomplete tags via _rescue_partial_artifact;
             # any exception escaping here points at a persistence/rescue bug —
             # let it propagate instead of silently discarding the artifact.
@@ -2215,6 +2207,8 @@ class Agent(PromptMixin, Executable):
                 section_name=_STREAM_MODEL_RESPONSE_DIAGNOSTIC,
             ):
                 yield diagnostic_event, None
+            if response_finalize_phase is not None:
+                yield response_finalize_phase.end_event(context), None
             yield (
                 model_stream_phase.end_event(
                     context,
@@ -2682,11 +2676,28 @@ class Agent(PromptMixin, Executable):
                 if terminal_checkpoint and raise_on_failure:
                     raise
 
-        system_messages = await self._refresh_user_memory_for_model_call(
-            request_context=request_context,
-            system_messages=system_messages,
-            response_chain=response_chain,
+        should_refresh_user_memory = (
+            request_context is not None
+            and system_messages is not None
+            and self._should_refresh_user_memory(request_context)
         )
+        if should_refresh_user_memory:
+            refresh_memory_phase = TracePhase.start(
+                context,
+                "refresh_user_memory",
+                "Refresh user memory",
+            )
+            yield refresh_memory_phase.start_event(), None
+            try:
+                system_messages = await self._refresh_user_memory_for_model_call(
+                    request_context=request_context,
+                    system_messages=system_messages,
+                    response_chain=response_chain,
+                )
+            except (Exception, asyncio.CancelledError) as exc:
+                yield await _complete_trace_phase(context, refresh_memory_phase, success=False, exc=exc), None
+                raise
+            yield await _complete_trace_phase(context, refresh_memory_phase), None
 
         try:
             async for event, payload in self.chat(
@@ -2867,7 +2878,7 @@ class Agent(PromptMixin, Executable):
             result={"characters": len(turn_reasoning or reasoning_buffer)},
             parent_call_id=reasoning_enclosing_phase.call_id,
         ):
-            await _persist_trace_phase_completion_safe(context, phase_event)
+            _dispatch_trace_phase_completion(context, phase_event)
             yield phase_event, None
 
         for phase_event in completed_phase_events(
@@ -2886,7 +2897,7 @@ class Agent(PromptMixin, Executable):
             end_additional_data={RESULT_SEGMENT_BOUNDARY_KEY: context.call_id},
             parent_call_id=content_enclosing_phase.call_id,
         ):
-            await _persist_trace_phase_completion_safe(context, phase_event)
+            _dispatch_trace_phase_completion(context, phase_event)
             yield phase_event, None
 
         yield (
@@ -3018,6 +3029,9 @@ class Agent(PromptMixin, Executable):
                 guardrail_user_prompt=guardrail_user_prompt,
             )
         except _PromptGuardrailError as exc:
+            for trace_event in trace_phase_events_from_exception(exc):
+                _dispatch_trace_phase_completion(context, trace_event)
+                yield trace_event
             yield Event.error(
                 call_id=context.call_id,
                 error_message=str(exc),
@@ -3028,6 +3042,11 @@ class Agent(PromptMixin, Executable):
                 metadata=context.metadata,
             )
             return
+        except asyncio.CancelledError as exc:
+            for trace_event in trace_phase_events_from_exception(exc):
+                _dispatch_trace_phase_completion(context, trace_event)
+                yield trace_event
+            raise
         except HistoryBudgetExceeded as exc:
             for trace_event in trace_phase_events_from_exception(exc):
                 _dispatch_trace_phase_completion(context, trace_event)
@@ -3077,23 +3096,43 @@ class Agent(PromptMixin, Executable):
             # The LLMObs span close stays synchronous — it's a local in-process
             # annotation/close with no I/O and must run on every exit (success,
             # exception, generator close) so the trace tree is consistent.
-            final_duration_seconds = time.perf_counter() - run_state.execution_start
-            context.add_custom_metric(
-                "turn_budget",
-                {
-                    **run_state.turn_budget.to_audit_dict(turn=run_state.turn_state.turn),
-                    "empty_response_retries": run_state.turn_state.empty_response_retries,
-                    "turn_stream_retries": run_state.turn_state.turn_stream_retries,
-                    "total_turn_stream_retries": run_state.turn_state.total_turn_stream_retries,
-                },
+            finalization_metrics_phase = TracePhase.start(
+                context,
+                "finalize_turn_metrics",
+                "Finalize turn metrics",
             )
-            context.finalize_execution_metrics = functools.partial(
-                self._log_final_metrics,
-                context=context,
-                run_state=run_state,
-                duration_seconds=final_duration_seconds,
+            yield finalization_metrics_phase.start_event()
+            try:
+                final_duration_seconds = time.perf_counter() - run_state.execution_start
+                context.add_custom_metric(
+                    "turn_budget",
+                    {
+                        **run_state.turn_budget.to_audit_dict(turn=run_state.turn_state.turn),
+                        "empty_response_retries": run_state.turn_state.empty_response_retries,
+                        "turn_stream_retries": run_state.turn_state.turn_stream_retries,
+                        "total_turn_stream_retries": run_state.turn_state.total_turn_stream_retries,
+                    },
+                )
+                context.finalize_execution_metrics = functools.partial(
+                    self._log_final_metrics,
+                    context=context,
+                    run_state=run_state,
+                    duration_seconds=final_duration_seconds,
+                )
+            except (Exception, asyncio.CancelledError) as exc:
+                yield await _complete_trace_phase(context, finalization_metrics_phase, success=False, exc=exc)
+                raise
+            yield await _complete_trace_phase(context, finalization_metrics_phase)
+            close_llmobs_phase = TracePhase.start(
+                context,
+                "close_llmobs_span",
+                "Close observability span",
             )
-            self._close_llmobs_span(context=context, run_state=run_state)
+            yield close_llmobs_phase.start_event()
+            try:
+                self._close_llmobs_span(context=context, run_state=run_state)
+            finally:
+                yield await _complete_trace_phase(context, close_llmobs_phase, result={"closed": True})
 
     async def _resolve_and_enforce_prompt_guardrails(
         self,
@@ -3284,15 +3323,23 @@ class Agent(PromptMixin, Executable):
             if message.get("role") in (MessageRole.USER, MessageRole.USER.value)
             and not message.get(INJECTED_CONTINUATION_KEY)
         )
-        guardrail_execution_plan = await self._resolve_and_enforce_prompt_guardrails(
-            content=input,
-            user_prompt=guardrail_user_prompt,
-            context=context,
-            execution_plan=guardrail_execution_plan,
-            prompt_background_job_scheduled=prompt_background_job_scheduled,
-            run_id=guardrail_run_id,
-            is_first_message=user_turn_count == 0,
-        )
+        prompt_guardrail_result: dict[str, Any] = {}
+        with trace_recorder.capture(
+            "enforce_prompt_guardrails",
+            "Enforce prompt guardrails",
+            result=prompt_guardrail_result,
+        ):
+            guardrail_execution_plan = await self._resolve_and_enforce_prompt_guardrails(
+                content=input,
+                user_prompt=guardrail_user_prompt,
+                context=context,
+                execution_plan=guardrail_execution_plan,
+                prompt_background_job_scheduled=prompt_background_job_scheduled,
+                run_id=guardrail_run_id,
+                is_first_message=user_turn_count == 0,
+            )
+            prompt_guardrail_result["blocking_count"] = len(guardrail_execution_plan.prompt_blocking)
+            prompt_guardrail_result["background_count"] = len(guardrail_execution_plan.prompt_background)
 
         normalized_model = (
             normalize_supported_model_id(model, field_name="model override") if model is not None else None
@@ -3629,14 +3676,43 @@ class Agent(PromptMixin, Executable):
                 # processing — so it would otherwise be stranded. Re-check once
                 # before exiting and take one more turn to append it. Bounded so
                 # repeated external input cannot uncap the run.
-                if (
-                    run_state.turn_budget.can_recheck_completion_continuation()
-                    and await self._has_pending_continuation_parts(
-                        context=context,
-                        run_state=run_state,
-                        conversation_part_ids_appended_as_continuations=conversation_part_ids_appended_as_continuations,
+                can_recheck_completion = run_state.turn_budget.can_recheck_completion_continuation()
+                completion_check_possible = context.conversation_id is not None and (
+                    (context.parent_call_id is None and run_state.root_user_message_seq is not None)
+                    or (context.parent_call_id is not None and not run_state.is_blocking_sub_agent)
+                )
+                pending_completion_continuation = False
+                completion_check_phase = None
+                if can_recheck_completion and completion_check_possible:
+                    completion_check_phase = TracePhase.start(
+                        context,
+                        "check_completion_continuations",
+                        "Check completion continuations",
+                        input_data={"turn": ts.turn},
                     )
-                ):
+                    yield completion_check_phase.start_event()
+                    completion_check_error: BaseException | None = None
+                    try:
+                        (
+                            pending_completion_continuation,
+                            completion_check_error,
+                        ) = await self._has_pending_continuation_parts(
+                            context=context,
+                            run_state=run_state,
+                            conversation_part_ids_appended_as_continuations=conversation_part_ids_appended_as_continuations,
+                        )
+                    except asyncio.CancelledError as exc:
+                        completion_check_error = exc
+                    yield await _complete_trace_phase(
+                        context,
+                        completion_check_phase,
+                        result={"turn": ts.turn, "pending": pending_completion_continuation},
+                        success=completion_check_error is None,
+                        exc=completion_check_error,
+                    )
+                    if isinstance(completion_check_error, asyncio.CancelledError):
+                        raise completion_check_error
+                if can_recheck_completion and pending_completion_continuation:
                     run_state.turn_budget.record_completion_continuation_recheck(ts.turn)
                     continue
                 ts.completed = True
@@ -3677,7 +3753,7 @@ class Agent(PromptMixin, Executable):
         context: ExecutionContext,
         run_state: _RunState,
         conversation_part_ids_appended_as_continuations: set[str],
-    ) -> bool:
+    ) -> tuple[bool, Exception | None]:
         """Whether external input not yet appended as a continuation is pending.
 
         Mirrors the turn-top gates in ``_run_turn``. Used on the completion seam
@@ -3689,13 +3765,13 @@ class Agent(PromptMixin, Executable):
           can be a ``message_sub_agent`` target.
 
         Best-effort: a query failure reports "none pending" so it can never wedge
-        the loop.
+        the loop, and returns the error for the trace phase to expose.
         """
         if context.conversation_id is None:
-            return False
+            return False, None
         if context.parent_call_id is None:
             if run_state.root_user_message_seq is None:
-                return False
+                return False, None
             try:
                 pending_artifact_action_parts = await ConversationService.get_root_artifact_action_parts_after_seq(
                     conversation_id=context.conversation_id,
@@ -3708,10 +3784,10 @@ class Agent(PromptMixin, Executable):
                     event="agent.completion_artifact_action_recheck.failed",
                     data={"conversation_id": context.conversation_id, "call_id": context.call_id, "error": str(exc)},
                 )
-                return False
-            return bool(pending_artifact_action_parts)
+                return False, exc
+            return bool(pending_artifact_action_parts), None
         if run_state.is_blocking_sub_agent:
-            return False
+            return False, None
         assert context.conversation_id is not None
         try:
             pending_injection_parts = await ConversationService.get_pending_injections(
@@ -3725,8 +3801,8 @@ class Agent(PromptMixin, Executable):
                 event="agent.completion_continuation_recheck.failed",
                 data={"conversation_id": context.conversation_id, "call_id": context.call_id, "error": str(exc)},
             )
-            return False
-        return bool(pending_injection_parts)
+            return False, exc
+        return bool(pending_injection_parts), None
 
     async def _emit_turn_retry_backoff(
         self,
@@ -3750,7 +3826,7 @@ class Agent(PromptMixin, Executable):
         yield self._turn_status_event(context, dict(status_content))
         try:
             await asyncio.sleep(backoff_seconds)
-        except Exception as exc:
+        except (Exception, asyncio.CancelledError) as exc:
             yield await _complete_trace_phase(context, retry_phase, success=False, exc=exc)
             raise
         yield await _complete_trace_phase(context, retry_phase, result={"attempt": attempt})
@@ -3793,18 +3869,47 @@ class Agent(PromptMixin, Executable):
             context.add_custom_metric("pending_injections_initial_skip", True)
             should_check_pending_injections = False
 
+        turn_continuation_phase = None
+        # A delegated continuation query may reserve the child's fresh seq
+        # block before the next assistant message. Emitting a phase START
+        # before that reservation would consume the block's first sequence and
+        # change the persisted assistant ordering. Root artifact-action reads
+        # do not reserve a child block, so they can be traced at this boundary.
+        if (
+            not should_check_pending_injections
+            and context.parent_call_id is None
+            and context.conversation_id
+            and run_state.root_user_message_seq is not None
+        ):
+            turn_continuation_phase = TracePhase.start(
+                context,
+                "check_turn_continuations",
+                "Check turn continuations",
+                input_data={"turn": ts.turn},
+            )
+            yield turn_continuation_phase.start_event(), None
+
         if should_check_pending_injections:
             # ``should_check_pending_injections`` is only True when
             # ``conversation_id`` is set (see its definition above); narrow it
             # for the service calls below.
             assert context.conversation_id is not None
+            pending_injection_phase = TracePhase.start(
+                context,
+                "check_pending_injections",
+                "Check pending injections",
+                input_data={"turn": ts.turn},
+            )
+            yield pending_injection_phase.start_event(), None
+            injected_parts = []
+            continuation_seq_start = None
+            pending_injection_error: BaseException | None = None
             try:
                 injected_parts = await ConversationService.get_pending_injections(
                     conversation_id=context.conversation_id,
                     parent_call_id=context.call_id,
                     exclude_part_ids=conversation_part_ids_appended_as_continuations,
                 )
-                continuation_seq_start = None
                 if injected_parts:
                     continuation_seq_start = await ConversationService.reserve_conversation_part_seq_block(
                         context.conversation_id
@@ -3828,16 +3933,34 @@ class Agent(PromptMixin, Executable):
                     extra_metadata = part.extra_metadata if isinstance(part.extra_metadata, dict) else {}
                     if extra_metadata.get("continue_after_reply", False):
                         ts.continue_after_parent_message_reply = True
-                if continuation_seq_start is not None:
-                    # Injected parent messages reserve only their own row. The
-                    # sub-agent needs a fresh owned block before writing the
-                    # reply/continuation; using part.seq + 1 would step into a
-                    # range the database can hand to another writer.
-                    context.seq_counter = max(context.seq_counter, continuation_seq_start)
+            except asyncio.CancelledError as exc:
+                pending_injection_error = exc
             except Exception as exc:  # noqa: BLE001 — must not crash the loop
+                pending_injection_error = exc
                 logger.warning(
                     f"Injection check failed (conversation={context.conversation_id}, call={context.call_id}): {exc}"
                 )
+            # The phase must close before adopting a reserved continuation
+            # block: TracePhase.end_event consumes a sequence, while the child
+            # reply must retain the block's first sequence for its own part.
+            yield (
+                await _complete_trace_phase(
+                    context,
+                    pending_injection_phase,
+                    result={"turn": ts.turn, "injection_count": len(injected_parts)},
+                    success=pending_injection_error is None,
+                    exc=pending_injection_error,
+                ),
+                None,
+            )
+            if isinstance(pending_injection_error, asyncio.CancelledError):
+                raise pending_injection_error
+            if continuation_seq_start is not None:
+                # Injected parent messages reserve only their own row. The
+                # sub-agent needs a fresh owned block before writing the
+                # reply/continuation; using part.seq + 1 would step into a
+                # range the database can hand to another writer.
+                context.seq_counter = max(context.seq_counter, continuation_seq_start)
 
         # Root scope: deliver user-authored artifact actions that landed mid-turn.
         # The root history is rebuilt once at setup, so without this rail a
@@ -3847,6 +3970,7 @@ class Agent(PromptMixin, Executable):
         # ``artifact_action`` system events appended past the root user-message seq
         # and append them as user-role continuations, exactly as sub-agent
         # injections are appended above, so hydration/compaction handle them.
+        turn_continuation_error: BaseException | None = None
         if context.parent_call_id is None and context.conversation_id and run_state.root_user_message_seq is not None:
             try:
                 artifact_action_parts = await ConversationService.get_root_artifact_action_parts_after_seq(
@@ -3869,12 +3993,29 @@ class Agent(PromptMixin, Executable):
                         artifact_action_continuation_message[SEQ_KEY] = part.seq
                     context.conversation_history.append(artifact_action_continuation_message)
                     conversation_part_ids_appended_as_continuations.add(part.id)
+            except asyncio.CancelledError as exc:
+                turn_continuation_error = exc
             except Exception as exc:  # noqa: BLE001 — must not crash the loop
+                turn_continuation_error = exc
                 logger.warning(
                     "Mid-turn artifact-action delivery failed",
                     event="agent.artifact_action_delivery.failed",
                     data={"conversation_id": context.conversation_id, "call_id": context.call_id, "error": str(exc)},
                 )
+
+        if turn_continuation_phase is not None:
+            yield (
+                await _complete_trace_phase(
+                    context,
+                    turn_continuation_phase,
+                    result={"turn": ts.turn},
+                    success=turn_continuation_error is None,
+                    exc=turn_continuation_error,
+                ),
+                None,
+            )
+            if isinstance(turn_continuation_error, asyncio.CancelledError):
+                raise turn_continuation_error
 
         # A candidate stays private until every blocking final-response check
         # approves it. Tool-call preambles are released once the turn is known
@@ -4096,19 +4237,31 @@ class Agent(PromptMixin, Executable):
 
         if turn_result.content:
             assessment = None
-            async for assessment_event, assessment_result in self._assess_final_candidate(
-                context=context,
-                run_state=run_state,
-                turn_result=turn_result,
-                response_format=response_format,
-                response_guardrails=response_guardrails,
-                will_reflect=will_reflect,
-                response_guardrail_attempts=ts.response_guardrail_attempts,
-            ):
-                if assessment_event is not None:
-                    yield assessment_event, None
-                if assessment_result is not None:
-                    assessment = assessment_result
+            assessment_phase = TracePhase.start(
+                context,
+                "assess_final_response",
+                "Assess final response",
+                input_data={"turn": ts.turn},
+            )
+            yield assessment_phase.start_event(), None
+            try:
+                async for assessment_event, assessment_result in self._assess_final_candidate(
+                    context=context,
+                    run_state=run_state,
+                    turn_result=turn_result,
+                    response_format=response_format,
+                    response_guardrails=response_guardrails,
+                    will_reflect=will_reflect,
+                    response_guardrail_attempts=ts.response_guardrail_attempts,
+                ):
+                    if assessment_event is not None:
+                        yield assessment_event, None
+                    if assessment_result is not None:
+                        assessment = assessment_result
+            except (Exception, asyncio.CancelledError) as exc:
+                yield await _complete_trace_phase(context, assessment_phase, success=False, exc=exc), None
+                raise
+            yield await _complete_trace_phase(context, assessment_phase), None
             if assessment is None:
                 raise RuntimeError("Final candidate assessment did not return a result")
             ts.response_guardrail_attempts = assessment.response_guardrail_attempts
@@ -4464,7 +4617,7 @@ class Agent(PromptMixin, Executable):
             finally:
                 if persistence_gather is not None:
                     await persistence_gather
-        except Exception as exc:
+        except (Exception, asyncio.CancelledError) as exc:
             yield await _complete_trace_phase(
                 context,
                 dispatch_phase,
@@ -4656,6 +4809,16 @@ class Agent(PromptMixin, Executable):
                 )
                 return
 
+        response_guardrail_phase = None
+        if response_guardrails:
+            response_guardrail_phase = TracePhase.start(
+                context,
+                "evaluate_response_guardrails",
+                "Evaluate response guardrails",
+                input_data={"attempt": response_guardrail_attempts + 1},
+            )
+            yield response_guardrail_phase.start_event(), None
+
         response_guardrail_started_at = time.perf_counter()
         response_guardrail_task = (
             asyncio.create_task(
@@ -4757,13 +4920,7 @@ class Agent(PromptMixin, Executable):
                             yield event, None
                         if refinement is not None:
                             reflection_request = refinement
-            except asyncio.CancelledError:
-                if response_guardrail_task is not None:
-                    if not response_guardrail_task.done():
-                        response_guardrail_task.cancel()
-                    await asyncio.gather(response_guardrail_task, return_exceptions=True)
-                raise
-            except Exception as exc:
+            except (Exception, asyncio.CancelledError) as exc:
                 if response_guardrail_task is not None:
                     if not response_guardrail_task.done():
                         response_guardrail_task.cancel()
@@ -4790,7 +4947,29 @@ class Agent(PromptMixin, Executable):
                 started_at=response_guardrail_started_at,
                 task=response_guardrail_task,
             )
-        except _ResponseGuardrailEvaluationError:
+        except asyncio.CancelledError as exc:
+            if response_guardrail_phase is not None:
+                yield (
+                    await _complete_trace_phase(
+                        context,
+                        response_guardrail_phase,
+                        success=False,
+                        exc=exc,
+                    ),
+                    None,
+                )
+            raise
+        except _ResponseGuardrailEvaluationError as exc:
+            if response_guardrail_phase is not None:
+                yield (
+                    await _complete_trace_phase(
+                        context,
+                        response_guardrail_phase,
+                        success=False,
+                        exc=exc,
+                    ),
+                    None,
+                )
             await self._discard_candidate_response(
                 context=context,
                 run_state=run_state,
@@ -4806,6 +4985,15 @@ class Agent(PromptMixin, Executable):
                 ),
             )
             return
+        if response_guardrail_phase is not None:
+            yield (
+                await _complete_trace_phase(
+                    context,
+                    response_guardrail_phase,
+                    result={"passed": evaluation.passed},
+                ),
+                None,
+            )
 
         guardrail_rejected = not evaluation.passed
         if not reflection_rejected and not guardrail_rejected:

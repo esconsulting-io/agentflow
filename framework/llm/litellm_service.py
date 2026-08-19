@@ -442,6 +442,7 @@ def _start_diagnostic_span(
     input_data: dict[str, Any] | None = None,
     started_at: datetime | None = None,
     started_perf: float | None = None,
+    parent_span_id: int | None = None,
 ) -> dict[str, Any] | None:
     """Open a diagnostic span, defaulting to "starting now".
 
@@ -464,7 +465,9 @@ def _start_diagnostic_span(
         # Persisted, unlike the ``_``-prefixed keys, because the consumer that
         # turns spans into phases needs them to rebuild the tree.
         "span_id": span_id,
-        "parent_span_id": open_span_ids[-1] if open_span_ids else None,
+        "parent_span_id": parent_span_id
+        if parent_span_id is not None
+        else (open_span_ids[-1] if open_span_ids else None),
         "_started_perf": time.perf_counter() if started_perf is None else started_perf,
         "_section_payload": section_payload,
     }
@@ -2903,6 +2906,20 @@ async def check_and_reserve_tenant_capacity(
         budget_result["reserved"] = True
         if budget_span is not None:
             budget_span["result"] = dict(budget_result)
+
+    async def _release_budget_reservation_bundle_with_trace(
+        reservations: _BudgetReservationBundle,
+        *,
+        response_metadata: dict[str, Any] | None,
+    ) -> None:
+        with _diagnostic_span(
+            response_metadata,
+            _PREPARE_MODEL_STREAM_DIAGNOSTIC,
+            "release_budget_reservation",
+            "Release budget reservation",
+        ):
+            await _release_budget_reservation_bundle(reservations, operation="rate_limit_reservation")
+
     try:
         rate_limit_result: dict[str, Any] = {
             "has_user_id": bool(user_id),
@@ -2921,8 +2938,15 @@ async def check_and_reserve_tenant_capacity(
             if rate_limit_span is not None:
                 rate_limit_span["result"] = dict(rate_limit_result)
     except (asyncio.CancelledError, Exception):
-        await _release_budget_reservation_bundle(reservations, operation="rate_limit_reservation")
+        await _release_budget_reservation_bundle_with_trace(
+            reservations,
+            response_metadata=response_metadata,
+        )
         raise
+    await _release_budget_reservation_bundle_with_trace(
+        reservations,
+        response_metadata=response_metadata,
+    )
     return reservations
 
 
@@ -4035,6 +4059,7 @@ class LiteLLMService:
         first_token_time: float | None,
         usage_event_key: str | None = None,
         budget_reservations: _BudgetReservationBundle | None = None,
+        parent_span_id: int | None = None,
     ) -> _StreamAccountingResult:
         usage_cost_span = _start_diagnostic_span(
             response_metadata,
@@ -4042,6 +4067,7 @@ class LiteLLMService:
             "usage_cost_accounting",
             "Usage/cost accounting",
             input_data={"model": model, "operation": llmobs_operation},
+            parent_span_id=parent_span_id,
         )
         input_cost: float | None = None
         output_cost: float | None = None
@@ -4380,6 +4406,7 @@ class LiteLLMService:
             "First chunk wait",
             input_data={"model": model, "operation": llmobs_operation},
         )
+        stream_processing_span: dict[str, Any] | None = None
         _set_diagnostic_fields(
             response_metadata,
             _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
@@ -4437,6 +4464,13 @@ class LiteLLMService:
                         result={"chunk_received": True, "provider_chunk_count": provider_chunk_count},
                     )
                     first_chunk_wait_span = None
+                    stream_processing_span = _start_diagnostic_span(
+                        response_metadata,
+                        _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
+                        "stream_processing",
+                        "Process provider stream",
+                        input_data={"model": model, "operation": llmobs_operation},
+                    )
                 seen_first_chunk = True
                 last_stream_chunk_for_protocol_gate = chunk
 
@@ -4710,6 +4744,7 @@ class LiteLLMService:
                         input_data={"model": model, "operation": llmobs_operation},
                         started_at=last_content_chunk_at,
                         started_perf=last_content_chunk_perf,
+                        parent_span_id=provider_stream_span.get("span_id") if provider_stream_span else None,
                     ),
                     success=completed,
                     error=None if completed else stream_exception,
@@ -4727,6 +4762,7 @@ class LiteLLMService:
                         input_data={"model": model, "operation": llmobs_operation},
                         started_at=last_activity_at,
                         started_perf=last_activity_perf,
+                        parent_span_id=provider_stream_span.get("span_id") if provider_stream_span else None,
                     ),
                     success=completed,
                     error=None if completed else stream_exception,
@@ -4742,29 +4778,40 @@ class LiteLLMService:
                 },
             )
 
-            accounting = await self._record_stream_usage_accounting(
-                response_metadata=response_metadata,
-                last_chunk_usage=last_chunk_usage,
-                messages=messages,
-                collected_content=collected_content,
-                collected_reasoning=collected_reasoning,
-                tool_call_slots=tool_call_slots,
-                model=model,
-                observed_model=observed_model,
-                context=context,
-                reasoning_effort=reasoning_effort,
-                requested_service_tier=service_tier,
-                actual_service_tier=observed_service_tier,
-                provider_reported_service_tier=provider_reported_service_tier,
-                llmobs_operation=llmobs_operation,
-                tenant_id=tenant_id,
-                completed=completed,
-                stream_error_type=stream_error_type,
-                stream_start=stream_start,
-                first_token_time=first_token_time,
-                usage_event_key=usage_event_key,
-                budget_reservations=budget_reservations,
-            )
+            try:
+                accounting = await self._record_stream_usage_accounting(
+                    response_metadata=response_metadata,
+                    last_chunk_usage=last_chunk_usage,
+                    messages=messages,
+                    collected_content=collected_content,
+                    collected_reasoning=collected_reasoning,
+                    tool_call_slots=tool_call_slots,
+                    model=model,
+                    observed_model=observed_model,
+                    context=context,
+                    reasoning_effort=reasoning_effort,
+                    requested_service_tier=service_tier,
+                    actual_service_tier=observed_service_tier,
+                    provider_reported_service_tier=provider_reported_service_tier,
+                    llmobs_operation=llmobs_operation,
+                    tenant_id=tenant_id,
+                    completed=completed,
+                    stream_error_type=stream_error_type,
+                    stream_start=stream_start,
+                    first_token_time=first_token_time,
+                    usage_event_key=usage_event_key,
+                    budget_reservations=budget_reservations,
+                    parent_span_id=stream_processing_span.get("span_id") if stream_processing_span else None,
+                )
+            except BaseException as accounting_error:
+                _finish_diagnostic_span(
+                    stream_processing_span,
+                    success=False,
+                    error=accounting_error,
+                    result={"provider_chunk_count": provider_chunk_count},
+                )
+                stream_processing_span = None
+                raise
 
             try:
                 if span is not None:
@@ -4810,6 +4857,12 @@ class LiteLLMService:
                 total_cost=float(accounting.total_cost or 0.0),
                 adapter_processing_ms=int(adapter_processing_seconds * 1000),
                 stream_consumption_ms=int(max(0.0, time.perf_counter() - stream_iteration_start) * 1000),
+            )
+            _finish_diagnostic_span(
+                stream_processing_span,
+                success=completed,
+                error=None if completed else stream_exception,
+                result={"provider_chunk_count": provider_chunk_count},
             )
 
     async def create_chat_completion(
@@ -5233,27 +5286,33 @@ class LiteLLMService:
 
         # Capture the provider request before provider output can advance the
         # conversation. The snapshot is durable for root and delegated calls.
-        await record_llm_request_snapshot(
-            tenant_id=tenant_id,
-            context=context,
-            usage_event_key=usage_event_key,
-            messages=messages,
-            tools=tools,
-            params={
-                "model": target_model,
-                "stream": stream,
-                "temperature": litellm_params.get("temperature"),
-                "max_tokens": litellm_params.get("max_tokens"),
-                "top_p": litellm_params.get("top_p"),
-                "frequency_penalty": litellm_params.get("frequency_penalty"),
-                "presence_penalty": litellm_params.get("presence_penalty"),
-                "reasoning_effort": sent_reasoning_effort,
-                "tool_choice": litellm_params.get("tool_choice"),
-                "service_tier": effective_service_tier,
-                "response_format": litellm_params.get("response_format"),
-                "provider_request": snapshot_provider_request,
-            },
-        )
+        with _diagnostic_span(
+            response_metadata,
+            _PREPARE_MODEL_STREAM_DIAGNOSTIC,
+            "record_llm_request_snapshot",
+            "Record LLM request snapshot",
+        ):
+            await record_llm_request_snapshot(
+                tenant_id=tenant_id,
+                context=context,
+                usage_event_key=usage_event_key,
+                messages=messages,
+                tools=tools,
+                params={
+                    "model": target_model,
+                    "stream": stream,
+                    "temperature": litellm_params.get("temperature"),
+                    "max_tokens": litellm_params.get("max_tokens"),
+                    "top_p": litellm_params.get("top_p"),
+                    "frequency_penalty": litellm_params.get("frequency_penalty"),
+                    "presence_penalty": litellm_params.get("presence_penalty"),
+                    "reasoning_effort": sent_reasoning_effort,
+                    "tool_choice": litellm_params.get("tool_choice"),
+                    "service_tier": effective_service_tier,
+                    "response_format": litellm_params.get("response_format"),
+                    "provider_request": snapshot_provider_request,
+                },
+            )
 
         _llm_span_tags = {
             "llm.model": target_model,
@@ -6955,27 +7014,33 @@ class LiteLLMService:
 
         # Capture the provider request before provider output can advance the
         # conversation. The snapshot is durable for root and delegated calls.
-        await record_llm_request_snapshot(
-            tenant_id=tenant_id,
-            context=context,
-            usage_event_key=usage_event_key,
-            messages=messages,
-            tools=tools,
-            params={
-                "api": "responses",
-                "model": target_model,
-                "stream": stream,
-                "temperature": params.get("temperature"),
-                "max_tokens": max_tokens,
-                "top_p": params.get("top_p"),
-                "reasoning_effort": sent_reasoning_effort,
-                "tool_choice": params.get("tool_choice"),
-                "service_tier": effective_service_tier,
-                "response_format": response_format,
-                "uses_previous_response_id": bool(previous_response_id),
-                "provider_request": snapshot_provider_request,
-            },
-        )
+        with _diagnostic_span(
+            response_metadata,
+            _PREPARE_MODEL_STREAM_DIAGNOSTIC,
+            "record_llm_request_snapshot",
+            "Record LLM request snapshot",
+        ):
+            await record_llm_request_snapshot(
+                tenant_id=tenant_id,
+                context=context,
+                usage_event_key=usage_event_key,
+                messages=messages,
+                tools=tools,
+                params={
+                    "api": "responses",
+                    "model": target_model,
+                    "stream": stream,
+                    "temperature": params.get("temperature"),
+                    "max_tokens": max_tokens,
+                    "top_p": params.get("top_p"),
+                    "reasoning_effort": sent_reasoning_effort,
+                    "tool_choice": params.get("tool_choice"),
+                    "service_tier": effective_service_tier,
+                    "response_format": response_format,
+                    "uses_previous_response_id": bool(previous_response_id),
+                    "provider_request": snapshot_provider_request,
+                },
+            )
 
         _set_diagnostic_fields(
             response_metadata,

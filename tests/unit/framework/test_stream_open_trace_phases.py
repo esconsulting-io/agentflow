@@ -19,6 +19,7 @@ from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import (
     _OPEN_PROVIDER_STREAM_DIAGNOSTIC,
     _PREPARE_MODEL_STREAM_DIAGNOSTIC,
+    _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
     Agent,
 )
 from framework.llm import litellm_service
@@ -218,6 +219,14 @@ def _assert_provider_span_is_isolated(response_metadata: dict, *, operation: str
     assert "open_provider_stream" not in prepare_names
 
 
+def _assert_stream_processing_covers_the_post_first_chunk_window(response_metadata: dict) -> None:
+    spans = _section_spans(response_metadata, _STREAM_MODEL_RESPONSE_DIAGNOSTIC)
+    provider_span = next(span for span in spans if span["name"] == "provider_stream_duration")
+    processing_span = next(span for span in spans if span["name"] == "stream_processing")
+    assert processing_span["parent_span_id"] == provider_span["span_id"]
+    assert processing_span["success"] is True
+
+
 @pytest.mark.asyncio
 async def test_responses_api_path_records_open_provider_stream_in_its_own_section():
     service = LiteLLMService()
@@ -274,3 +283,4 @@ async def test_chat_completions_path_records_open_provider_stream_in_its_own_sec
             pass
 
     _assert_provider_span_is_isolated(response_metadata, operation="chat_completion")
+    _assert_stream_processing_covers_the_post_first_chunk_window(response_metadata)

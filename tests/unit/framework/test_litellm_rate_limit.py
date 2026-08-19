@@ -271,6 +271,9 @@ async def test_rate_limit_reservation_is_traced_on_both_the_admit_and_the_block_
     assert admitted_span["result"]["reserved"] is True
     assert admitted_span["success"] is True
     assert admitted_span["duration_ms"] >= 0
+    release_span = _prepare_stream_span(admitted, "release_budget_reservation")
+    assert release_span["success"] is True
+    assert release_span["duration_ms"] >= 0
 
     # Second request in the same window exceeds the tenant's RPM of 1.
     blocked: dict = {}
@@ -281,3 +284,6 @@ async def test_rate_limit_reservation_is_traced_on_both_the_admit_and_the_block_
     assert blocked_span["success"] is False
     assert blocked_span["error_type"] == "LLMRateLimitExceeded"
     assert blocked_span["result"] == {}
+    release_span = _prepare_stream_span(blocked, "release_budget_reservation")
+    assert release_span["success"] is True
+    assert release_span["duration_ms"] >= 0

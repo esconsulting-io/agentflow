@@ -385,12 +385,18 @@ async def test_closing_live_open_diagnostics_cancels_provider_and_waiter():
         response_chain=_NoopResponseChain(),
         tools=[],
     )
-    first_event, _payload = await stream.__anext__()
-    assert first_event is not None
-    prepare_end, _payload = await stream.__anext__()
-    assert prepare_end is not None
-    provider_start, _payload = await stream.__anext__()
-    assert provider_start is not None
+    phase_events: list[Event] = []
+    while True:
+        event, _payload = await stream.__anext__()
+        assert event is not None
+        phase_events.append(event)
+        phase_name = event.metadata.additional_data.get("phase_name") if event.metadata else None
+        if phase_name == "open_provider_stream" and event.type == EventType.START:
+            break
+    assert [event.metadata.additional_data.get("phase_name") for event in phase_events[:2]] == [
+        "prepare_model_request",
+        "prepare_model_request",
+    ]
     waiting_next = asyncio.create_task(stream.__anext__())
     await asyncio.sleep(0)
     await asyncio.sleep(0)

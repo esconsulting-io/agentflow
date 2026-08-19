@@ -285,6 +285,7 @@ async def test_wrap_stream_with_metrics_records_trace_diagnostics():
         "stream_drain",
         "provider_stream_duration",
         "usage_cost_accounting",
+        "stream_processing",
     ]
     assert all(span["success"] is True for span in stream_diagnostics["spans"])
 
@@ -298,13 +299,14 @@ async def test_wrap_stream_with_metrics_records_trace_diagnostics():
     spans_by_name = {span["name"]: span for span in stream_diagnostics["spans"]}
     assert spans_by_name["first_chunk_wait"]["parent_span_id"] == spans_by_name["provider_stream_duration"]["span_id"]
     assert spans_by_name["provider_stream_duration"]["parent_span_id"] is None
-    # The drain is part of the stream, so it nests under it rather than
-    # appearing beside it as unrelated time.
+    # Provider-owned tail work stays under the provider envelope. Usage accounting
+    # starts after that envelope closes and belongs to stream processing instead.
     assert spans_by_name["stream_drain"]["parent_span_id"] == spans_by_name["provider_stream_duration"]["span_id"]
     assert (
         spans_by_name["post_answer_generation"]["parent_span_id"]
         == spans_by_name["provider_stream_duration"]["span_id"]
     )
+    assert spans_by_name["usage_cost_accounting"]["parent_span_id"] == spans_by_name["stream_processing"]["span_id"]
     # It starts at the last content chunk and runs to the end of the stream, so
     # it can never begin before the first chunk arrived.
     assert spans_by_name["stream_drain"]["started_at"] >= spans_by_name["first_chunk_wait"]["started_at"]

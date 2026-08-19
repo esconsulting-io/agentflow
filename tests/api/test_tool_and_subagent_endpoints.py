@@ -409,7 +409,11 @@ async def test_subagent_run_aggregated_events(test_registry, monkeypatch):
         assert not non_root_lifecycle_events, non_root_lifecycle_events
         trace_phase_events = [e for e in data["events"] if e.get("metadata", {}).get("trace_phase") is True]
         assert trace_phase_events
-        assert all(e.get("parent_call_id") == runtime_call_id for e in trace_phase_events)
+        phase_call_ids = {e.get("call_id") for e in trace_phase_events}
+        assert all(
+            e.get("parent_call_id") == runtime_call_id or e.get("parent_call_id") in phase_call_ids
+            for e in trace_phase_events
+        )
         assert len(user_parts) == 1
         assert user_parts[0]["conversation_id"] == "conv_subagent01"
         assert user_parts[0]["part_id"] == "m1"

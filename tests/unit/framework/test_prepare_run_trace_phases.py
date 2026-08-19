@@ -5,28 +5,27 @@ A trace phase costs two ``conversation_parts`` rows, two
 ``agent_lab_trace_phase_payloads`` rows, and a session from the deliberately
 tiny per-tenant pool — so a phase only earns its place if the work it wraps
 can actually take time. Everything ``_prepare_run`` records here awaits I/O or
-contended work; the LLMObs span open it also performs is a synchronous
-in-process ddtrace call that is 0ms by construction, so it is deliberately
-*not* a phase.
+contended work; the LLMObs span open is a synchronous in-process ddtrace call
+and remains outside the phase list.
 """
 
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import Any
 
 import pytest
 
 from framework.agents._models import RuntimeContextInvariants
-from framework.agents.agent import Agent
+from framework.agents.agent import Agent, _PromptGuardrailError
 from framework.execution.runtime_context import RuntimeContext
-from framework.models.executable import ExecutionContext
+from framework.models.executable import EventType, ExecutionContext
 
 pytestmark = pytest.mark.unit
 
 _EXPECTED_PHASES = {
     "prepare_request_context",
     "resolve_model_policy",
+    "enforce_prompt_guardrails",
     "load_memory_and_response_chain",
     "load_response_chain",
     "manage_conversation_history",
@@ -44,7 +43,7 @@ def prepared_agent(monkeypatch) -> Agent:
         return request_context
 
     async def _guardrails(**_kwargs):
-        return SimpleNamespace(prompt_blocking=(), response_blocking=())
+        return SimpleNamespace(prompt_blocking=(), prompt_background=(), response_blocking=())
 
     async def _resolve_tenant_model(*_args, **_kwargs):
         return SimpleNamespace(model=agent.config.llm_config["model"], fallback_reason=None)
@@ -71,7 +70,7 @@ def prepared_agent(monkeypatch) -> Agent:
     return agent
 
 
-async def _prepare_run_phase_names(agent: Agent) -> set[str]:
+async def _prepare_run_trace_events(agent: Agent):
     context = ExecutionContext(call_id="setup_call", root_call_id="setup_call")
     run_state = await agent._prepare_run(
         input="hello",
@@ -97,12 +96,17 @@ async def _prepare_run_phase_names(agent: Agent) -> set[str]:
         last_response_prechecked=True,
         allow_background_cold_start_summary=False,
     )
-    names: set[str] = set()
-    for event in run_state.trace_events:
-        additional: dict[str, Any] = event.metadata.additional_data
-        if additional.get("trace_phase") is True:
-            names.add(additional["phase_name"])
-    return names
+    return run_state.trace_events
+
+
+def _phase_events(events, event_type: EventType, phase_name: str):  # noqa: ANN001
+    return [
+        event
+        for event in events
+        if event.type == event_type
+        and event.metadata is not None
+        and event.metadata.additional_data.get("phase_name") == phase_name
+    ]
 
 
 @pytest.mark.asyncio
@@ -114,13 +118,36 @@ async def test_prepare_run_traces_every_phase_that_can_block(prepared_agent):
     of the turn, and it is the parent call_id its compaction sub-phases hang
     off.
     """
-    assert await _prepare_run_phase_names(prepared_agent) == _EXPECTED_PHASES
+    events = await _prepare_run_trace_events(prepared_agent)
+    phase_names = {
+        event.metadata.additional_data["phase_name"]
+        for event in events
+        if event.metadata is not None and event.metadata.additional_data.get("trace_phase") is True
+    }
+    assert phase_names == _EXPECTED_PHASES
+    for phase_name in _EXPECTED_PHASES:
+        assert len(_phase_events(events, EventType.START, phase_name)) == 1
+        assert len(_phase_events(events, EventType.END, phase_name)) == 1
+    prompt_guardrail_end = _phase_events(events, EventType.END, "enforce_prompt_guardrails")[0]
+    assert prompt_guardrail_end.content["result"] == {"blocking_count": 0, "background_count": 0}
 
 
 @pytest.mark.asyncio
-async def test_prepare_run_does_not_trace_the_synchronous_llmobs_span_open(prepared_agent):
-    """``start_llmobs_span`` is an in-process ddtrace call with no I/O and no
-    await, so it is 0ms by construction. Recording it wrote two trace rows per
-    agent run to measure nothing.
-    """
-    assert "start_agent_observability" not in await _prepare_run_phase_names(prepared_agent)
+async def test_prompt_guardrail_failure_keeps_its_trace_phase(prepared_agent, monkeypatch):
+    async def _fail_guardrails(**_kwargs):
+        raise _PromptGuardrailError("PromptGuardrailBlockedError", "blocked")
+
+    monkeypatch.setattr(prepared_agent, "_resolve_and_enforce_prompt_guardrails", _fail_guardrails)
+    context = ExecutionContext(call_id="guardrail_call", root_call_id="guardrail_call")
+
+    events = [event async for event in prepared_agent._do("hello", context)]
+
+    phase_events = [
+        event
+        for event in events
+        if event.metadata is not None
+        and event.metadata.additional_data.get("phase_name") == "enforce_prompt_guardrails"
+    ]
+    assert [event.type for event in phase_events] == [EventType.START, EventType.END]
+    assert phase_events[-1].content["success"] is False
+    assert events[-1].type == EventType.ERROR

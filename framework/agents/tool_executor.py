@@ -17,7 +17,7 @@ from framework.agents.conversation_memory import HistoryBudgetExceeded, count_me
 from framework.agents.history_rebuilder import get_sub_agent_scoped_history_cached
 from framework.agents.hydration_retention import evict_stale_tool_results
 from framework.agents.message_seq import SEQ_KEY, message_seq
-from framework.agents.trace_phases import TracePhase, TracePhaseRecorder, persist_trace_phase_completion
+from framework.agents.trace_phases import TracePhase, TracePhaseRecorder, queue_trace_phase_persistence
 from framework.batch.job_store import (
     SUB_AGENT_ASYNC_JOB_ID_PREFIX,
     TOOL_ASYNC_JOB_ID_PREFIX,
@@ -482,6 +482,7 @@ class _ToolCallBatch:
     turn_reasoning_items: dict[str, Any] | None
     turn_reasoning_anchor_call_id: str | None
     assistant_tool_turn_index: int = 0
+    trace_parent_call_id: str | None = None
 
 
 async def _cache_tool_result(
@@ -802,6 +803,7 @@ async def _consume_runner_events(
     emit_synthetic_progress: bool,
     event_timeout: float | None,
     persist_foreground_interaction: Callable[[Event, ExecutionContext], None],
+    runner_start_phase: TracePhase | None = None,
 ) -> _RunnerConsumptionResult:
     result = _RunnerConsumptionResult()
     if emit_synthetic_progress:
@@ -831,8 +833,30 @@ async def _consume_runner_events(
                         timeout=next_event_timeout,
                     )
             except StopAsyncIteration:
+                if runner_start_phase is not None:
+                    await event_queue.put(
+                        runner_start_phase.end_event(
+                            context,
+                            result={"started": False},
+                            success=False,
+                            error_type="RunnerStoppedBeforeStart",
+                            error_message="Runner stopped before emitting its first event",
+                        )
+                    )
+                    runner_start_phase = None
                 break
-            except asyncio.TimeoutError:
+            except asyncio.TimeoutError as exc:
+                if runner_start_phase is not None:
+                    await event_queue.put(
+                        runner_start_phase.end_event(
+                            context,
+                            result={"started": False},
+                            success=False,
+                            error_type=type(exc).__name__,
+                            error_message=str(exc),
+                        )
+                    )
+                    runner_start_phase = None
                 logger.error(
                     f"Tool/sub-agent {tool_name} ({tool_call_id}) timed out waiting for next event",
                     data={
@@ -844,6 +868,23 @@ async def _consume_runner_events(
                 raise TimeoutError(
                     f"Tool '{tool_name}' timed out after {event_timeout}s without producing events"
                 ) from None
+            except (Exception, asyncio.CancelledError) as exc:
+                if runner_start_phase is not None:
+                    await event_queue.put(
+                        runner_start_phase.end_event(
+                            context,
+                            result={"started": False},
+                            success=False,
+                            error_type=type(exc).__name__,
+                            error_message=str(exc),
+                        )
+                    )
+                    runner_start_phase = None
+                raise
+
+            if runner_start_phase is not None:
+                await event_queue.put(runner_start_phase.end_event(context, result={"started": True}))
+                runner_start_phase = None
 
             # Reassign seq from parent context to ensure global ordering. Tools/sub-agents
             # create their own ExecutionContext with seq starting at 0, which would cause
@@ -1144,34 +1185,6 @@ def _execution_timeout_seconds(tool_obj: Any, default_timeout: float) -> float:
     return max(timeout, default_timeout)
 
 
-def _persist_dispatch_child_phase(context: ExecutionContext, event: Event) -> None:
-    """Persist one dispatch child phase off the tool-execution critical path.
-
-    Trace-phase rows carry explicit ``seq``/``response_seq``, so rehydration does
-    not depend on write order. Backgrounding the write keeps a concurrent tool
-    batch from serialising on N diagnostic INSERTs against the small per-tenant
-    pool. Failures land on the context error channel, never on the tool result.
-    """
-    if event.type != EventType.END or not context.persist_trace_phases or not context.conversation_id:
-        return
-
-    async def _persist() -> None:
-        try:
-            await persist_trace_phase_completion(context, event)
-        except Exception as exc:  # noqa: BLE001 — diagnostics must never break a tool turn
-            _record_context_error(context, "ToolExecutor.persist trace phase", exc)
-
-    coro = _persist()
-    try:
-        fire_and_forget(coro, description="dispatch trace phase persistence")
-    except RuntimeError as exc:
-        # Phases close in a ``finally`` that can run while the task is being
-        # torn down; scheduling onto a loop that is already closing must not
-        # replace the exception that is unwinding through it.
-        coro.close()
-        _record_context_error(context, "ToolExecutor.schedule trace phase persistence", exc)
-
-
 @dataclasses.dataclass
 class _DispatchChildSpan:
     """Handle for an open dispatch child phase.
@@ -1199,35 +1212,6 @@ class _DispatchChildSpan:
         self.error_message = error_message
 
 
-def _mark_tool_span_outcome(
-    span: _DispatchChildSpan,
-    tool_result: dict[str, Any] | None,
-    tool_name: str | None,
-) -> None:
-    """Copy a tool's recorded outcome onto its dispatch span."""
-    display_name = tool_name or "<unknown>"
-    if tool_result is None:
-        span.fail("ToolResultMissing", f"Tool '{display_name}' produced no recorded result")
-        return
-    payload = tool_result.get("result")
-    # A user-stopped tool is recorded as a successful result row (the cancelled
-    # outcome IS the result), so reading ``success`` alone would draw a green
-    # span over work that never finished.
-    if isinstance(payload, dict) and (
-        payload.get("cancelled") is True or payload.get("terminal_outcome") == TERMINAL_OUTCOME_USER_STOPPED
-    ):
-        span.fail("OperationCancelled", f"Tool '{display_name}' was stopped before it completed")
-        return
-    if tool_result.get("success"):
-        return
-    error_type = payload.get("error_type") if isinstance(payload, dict) else None
-    error_message = payload.get("error_message") if isinstance(payload, dict) else None
-    span.fail(
-        error_type if isinstance(error_type, str) and error_type else "ToolExecutionFailed",
-        error_message if isinstance(error_message, str) and error_message else f"Tool '{display_name}' failed",
-    )
-
-
 def _drain_dispatch_phase_events(
     context: ExecutionContext,
     recorder: TracePhaseRecorder | None,
@@ -1235,13 +1219,11 @@ def _drain_dispatch_phase_events(
 ) -> list[Event]:
     """Return the phase events collected around one awaited block, inner first.
 
-    ``phase_events`` came from ``_dispatch_child_phase``, which already persisted
-    its own completion; only the recorder's inner phases still need a row. Both
-    lists are fully populated on the success and the failure path alike.
+    Both lists are fully populated on the success and the failure path alike.
     """
     inner_events = list(recorder.events) if recorder is not None else []
     for event in inner_events:
-        _persist_dispatch_child_phase(context, event)
+        queue_trace_phase_persistence(context, event)
     return inner_events + phase_events
 
 
@@ -1287,7 +1269,7 @@ async def _dispatch_child_phase(
             error_message=span.error_message,
         )
         emit(end_event)
-        _persist_dispatch_child_phase(context, end_event)
+        queue_trace_phase_persistence(context, end_event)
 
 
 async def _emit_non_blocking_start(
@@ -1619,11 +1601,13 @@ class ToolExecutor:
             request_context=request_context,
             turn_reasoning_items=turn_reasoning_items,
             turn_reasoning_anchor_call_id=turn_reasoning_anchor_call_id,
+            trace_parent_call_id=trace_parent_call_id,
         )
 
         from framework.observability.tracing import start_span as _te_start_span
 
         spawned_tasks: list[asyncio.Task[Any]] = []
+        dispatch_finalize_phase: TracePhase | None = None
         _te_dispatch_cm = _te_start_span(
             "tool_executor.dispatch",
             resource=f"{len(tool_calls)}_tools",
@@ -1636,7 +1620,17 @@ class ToolExecutor:
             tool_semaphore = asyncio.Semaphore(MAX_CONCURRENT_TOOLS)
 
             async def _mark_tool_task_complete() -> None:
+                nonlocal dispatch_finalize_phase
                 batch.completed_count += 1
+                if batch.completed_count == batch.expected_tools and batch.trace_parent_call_id is not None:
+                    dispatch_finalize_phase = TracePhase.start(
+                        context,
+                        "finalize_tool_dispatch",
+                        "Finalize tool dispatch",
+                        parent_call_id=batch.trace_parent_call_id,
+                        input_data={"tool_call_count": batch.expected_tools},
+                    )
+                    _enqueue_event_nowait(dispatch_finalize_phase.start_event())
                 if batch.completed_count == batch.expected_tools:
                     # Best-effort, non-blocking: under the shielded finalize a
                     # blocking put on a full queue would stall teardown. The drain
@@ -1697,15 +1691,14 @@ class ToolExecutor:
                 # entry already keeps history/DB consistent, so the event only
                 # unsticks the client spinner. Trace phases: a diagnostic span
                 # must never stall a tool task, and its row is written
-                # independently by ``_persist_dispatch_child_phase``, so a
-                # dropped stream event costs live visibility only.
+                # by the owning ``Executable.run`` boundary, so a dropped
+                # stream event costs live visibility only.
                 with contextlib.suppress(asyncio.QueueFull):
                     batch.event_queue.put_nowait(event)
 
             async def _run_throttled(call: dict[str, Any]) -> None:
                 # ``tool_calls`` is the filtered well-formed set, so both are present.
                 call_tool_name = _tool_call_function_name(call)
-                call_id = call["id"]
                 try:
                     # A tool only waits for a slot when the batch is wider than
                     # the concurrency cap. Opening this span unconditionally
@@ -1734,17 +1727,8 @@ class ToolExecutor:
                             _enqueue_event_nowait(slot_wait_phase.start_event())
                             slot_wait_end_event = slot_wait_phase.end_event(context)
                             _enqueue_event_nowait(slot_wait_end_event)
-                            _persist_dispatch_child_phase(context, slot_wait_end_event)
-                        async with _dispatch_child_phase(
-                            context=context,
-                            parent_call_id=trace_parent_call_id,
-                            emit=_enqueue_event_nowait,
-                            name="dispatch_tool",
-                            label=call_tool_name or "Tool call",
-                            input_data={"tool_name": call_tool_name, "tool_call_id": call_id},
-                        ) as tool_span:
-                            await self._run_single_tool(call, batch)
-                            _mark_tool_span_outcome(tool_span, batch.tool_results.get(call_id), call_tool_name)
+                            queue_trace_phase_persistence(context, slot_wait_end_event)
+                        await self._run_single_tool(call, batch)
                 except Exception as exc:  # noqa: BLE001 — wrapper failures must not wedge the event drain
                     _record_context_error(context, "ToolExecutor._run_throttled", exc)
                 finally:
@@ -1878,109 +1862,139 @@ class ToolExecutor:
             except (ValueError, TypeError, RuntimeError):
                 pass
 
-        # Update conversation history with tool results
-        def _tool_history_seq(tool_call_id: str) -> int | None:
-            if tool_call_id in batch.tool_response_part_seqs:
-                return batch.tool_response_part_seqs[tool_call_id]
-            return batch.tool_request_part_seqs.get(tool_call_id)
+        # The queue sentinel means every tool task has finished. Teardown of the
+        # queue and the dispatch span still runs before history reconstruction,
+        # so keep that serial seam out of the untraced runtime bucket.
+        if dispatch_finalize_phase is not None:
+            dispatch_finalize_end = dispatch_finalize_phase.end_event(context)
+            queue_trace_phase_persistence(context, dispatch_finalize_end)
+            yield dispatch_finalize_end
 
-        def _sort_key(call: dict[str, Any]) -> tuple[int, str]:
-            cid = call["id"]
-            seq = _tool_history_seq(cid)
-            return (seq if seq is not None else 0, cid)
+        # Rebuild the tool-result history before the memory manager compacts it.
+        # This is serial work after the concurrent tools complete, so it must not
+        # be included in any tool's own duration.
+        history_rebuild_phase_events: list[Event] = []
+        try:
+            async with _dispatch_child_phase(
+                context=context,
+                parent_call_id=trace_parent_call_id,
+                emit=history_rebuild_phase_events.append,
+                name="rebuild_tool_result_history",
+                label="Rebuild tool-result history",
+                input_data={"tool_call_count": len(tool_calls)},
+            ) as history_rebuild_span:
+                # Update conversation history with tool results
+                def _tool_history_seq(tool_call_id: str) -> int | None:
+                    if tool_call_id in batch.tool_response_part_seqs:
+                        return batch.tool_response_part_seqs[tool_call_id]
+                    return batch.tool_request_part_seqs.get(tool_call_id)
 
-        # ``tool_calls`` is the filtered well-formed set: every entry has a
-        # non-empty string ``id``, so each appended ``tool`` result row matches
-        # a ``tool_calls`` entry on the assistant message built above.
-        for tool_call in sorted(tool_calls, key=_sort_key):
-            tool_call_id = tool_call["id"]
-            result = batch.tool_results.get(tool_call_id)
-            if result:
-                llm_result = result["result"]
-                tool_name = result.get("tool_name")
-                cached = result.get("cached_summary")
-                retrieval_source = _tool_result_retrieval_source_or_none(tool_call_id, result)
-                # Live retrieval intentionally does not wait for the async outbox
-                # apply. The response write is already durably queued; if the next
-                # model round-trip wins the race, get_cached_result raises the
-                # documented retryable ToolResultNotReady error.
-                history_result = cached if cached is not None else llm_result
-                if retrieval_source == _response_part_type_for_dispatch(True):
-                    history_result = sub_agent_result_for_parent(history_result)
-                active_model = batch.params.model or context.active_model
-                is_success = result["success"]
-                is_kb_document_result = tool_name == "read_kb_document" and is_success
-                if tool_name == "read_file" and is_success:
-                    arguments = tool_call["function"]["arguments"]
-                    if not isinstance(arguments, str):
-                        raise RuntimeError("Executed tool call arguments must be a JSON string")
-                    parsed_arguments = json.loads(arguments)
-                    if not isinstance(parsed_arguments, dict):
-                        raise RuntimeError("Executed tool call arguments must decode to an object")
-                    path = parsed_arguments.get("path")
-                    if not isinstance(path, str):
-                        raise RuntimeError("Executed read_file path must be a string")
-                    is_kb_document_result = path.startswith("kb://")
-                if is_kb_document_result and isinstance(history_result, str) and active_model:
-                    try:
-                        request_messages = list(context.conversation_history)
-                        request_messages.extend(system_messages or [])
-                        request_messages.extend(runtime_context_messages or [])
-                        if tools:
-                            request_messages.append(
-                                {
-                                    "role": MessageRole.SYSTEM,
-                                    "content": json.dumps(tools, ensure_ascii=False),
-                                }
-                            )
-                        occupied_context_tokens = await count_message_tokens(request_messages, active_model)
-                    except Exception as exc:  # noqa: BLE001 - return a compact error instead of unmeasured source text
-                        logger.warning(f"Unable to determine KB document context budget: {exc}")
-                        history_result = kb_document_context_budget_unavailable()
-                    else:
-                        history_result = await asyncio.to_thread(
-                            fit_kb_document_result_to_context_window,
+                def _sort_key(call: dict[str, Any]) -> tuple[int, str]:
+                    cid = call["id"]
+                    seq = _tool_history_seq(cid)
+                    return (seq if seq is not None else 0, cid)
+
+                # ``tool_calls`` is the filtered well-formed set: every entry has a
+                # non-empty string ``id``, so each appended ``tool`` result row matches
+                # a ``tool_calls`` entry on the assistant message built above.
+                for tool_call in sorted(tool_calls, key=_sort_key):
+                    tool_call_id = tool_call["id"]
+                    result = batch.tool_results.get(tool_call_id)
+                    if result:
+                        llm_result = result["result"]
+                        tool_name = result.get("tool_name")
+                        cached = result.get("cached_summary")
+                        retrieval_source = _tool_result_retrieval_source_or_none(tool_call_id, result)
+                        # Live retrieval intentionally does not wait for the async outbox
+                        # apply. The response write is already durably queued; if the next
+                        # model round-trip wins the race, get_cached_result raises the
+                        # documented retryable ToolResultNotReady error.
+                        history_result = cached if cached is not None else llm_result
+                        if retrieval_source == _response_part_type_for_dispatch(True):
+                            history_result = sub_agent_result_for_parent(history_result)
+                        active_model = batch.params.model or context.active_model
+                        is_success = result["success"]
+                        is_kb_document_result = tool_name == "read_kb_document" and is_success
+                        if tool_name == "read_file" and is_success:
+                            arguments = tool_call["function"]["arguments"]
+                            if not isinstance(arguments, str):
+                                raise RuntimeError("Executed tool call arguments must be a JSON string")
+                            parsed_arguments = json.loads(arguments)
+                            if not isinstance(parsed_arguments, dict):
+                                raise RuntimeError("Executed tool call arguments must decode to an object")
+                            path = parsed_arguments.get("path")
+                            if not isinstance(path, str):
+                                raise RuntimeError("Executed read_file path must be a string")
+                            is_kb_document_result = path.startswith("kb://")
+                        if is_kb_document_result and isinstance(history_result, str) and active_model:
+                            try:
+                                request_messages = list(context.conversation_history)
+                                request_messages.extend(system_messages or [])
+                                request_messages.extend(runtime_context_messages or [])
+                                if tools:
+                                    request_messages.append(
+                                        {
+                                            "role": MessageRole.SYSTEM,
+                                            "content": json.dumps(tools, ensure_ascii=False),
+                                        }
+                                    )
+                                occupied_context_tokens = await count_message_tokens(request_messages, active_model)
+                            except Exception as exc:  # noqa: BLE001 - return a compact error instead of unmeasured source text
+                                logger.warning(f"Unable to determine KB document context budget: {exc}")
+                                history_result = kb_document_context_budget_unavailable()
+                            else:
+                                history_result = await asyncio.to_thread(
+                                    fit_kb_document_result_to_context_window,
+                                    history_result,
+                                    model=active_model,
+                                    occupied_context_tokens=occupied_context_tokens,
+                                    response_reserve_tokens=response_reserve_tokens,
+                                )
+                        content_for_history = tool_result_to_json_string(
                             history_result,
-                            model=active_model,
-                            occupied_context_tokens=occupied_context_tokens,
-                            response_reserve_tokens=response_reserve_tokens,
+                            tool_name=tool_name,
+                            tool_call_id=tool_call_id,
+                            error_result=not result.get("success", True),
+                            include_retrieval_hint=retrieval_source is not None,
+                            retrieval_source=retrieval_source,
                         )
-                content_for_history = tool_result_to_json_string(
-                    history_result,
-                    tool_name=tool_name,
-                    tool_call_id=tool_call_id,
-                    error_result=not result.get("success", True),
-                    include_retrieval_hint=retrieval_source is not None,
-                    retrieval_source=retrieval_source,
-                )
-                self._append_history_message(
-                    context,
-                    {
-                        "role": MessageRole.TOOL,
-                        "tool_call_id": tool_call_id,
-                        "name": result["tool_name"],
-                        "content": content_for_history,
-                    },
-                    seq=_tool_history_seq(tool_call_id),
-                )
+                        self._append_history_message(
+                            context,
+                            {
+                                "role": MessageRole.TOOL,
+                                "tool_call_id": tool_call_id,
+                                "name": result["tool_name"],
+                                "content": content_for_history,
+                            },
+                            seq=_tool_history_seq(tool_call_id),
+                        )
 
-        # The assistant tool-call turn was appended before any tool ran, so its
-        # source seq (the earliest persisted tool_request row) is only known
-        # now. Stamp it on the message itself when it lacks one.
-        if (
-            batch.tool_request_part_seqs
-            and 0 <= assistant_tool_turn_index < len(context.conversation_history)
-            and message_seq(context.conversation_history[assistant_tool_turn_index]) is None
-        ):
-            context.conversation_history[assistant_tool_turn_index] = {
-                **context.conversation_history[assistant_tool_turn_index],
-                SEQ_KEY: min(batch.tool_request_part_seqs.values()),
-            }
+                # The assistant tool-call turn was appended before any tool ran, so its
+                # source seq (the earliest persisted tool_request row) is only known
+                # now. Stamp it on the message itself when it lacks one.
+                if (
+                    batch.tool_request_part_seqs
+                    and 0 <= assistant_tool_turn_index < len(context.conversation_history)
+                    and message_seq(context.conversation_history[assistant_tool_turn_index]) is None
+                ):
+                    context.conversation_history[assistant_tool_turn_index] = {
+                        **context.conversation_history[assistant_tool_turn_index],
+                        SEQ_KEY: min(batch.tool_request_part_seqs.values()),
+                    }
 
-        evict_stale_tool_results(
-            context.conversation_history,
-            conversation_id=context.conversation_id,
-        )
+                evict_stale_tool_results(
+                    context.conversation_history,
+                    conversation_id=context.conversation_id,
+                )
+                history_rebuild_span.result["tool_result_count"] = len(batch.tool_results)
+        except (Exception, asyncio.CancelledError):
+            for trace_event in history_rebuild_phase_events:
+                queue_trace_phase_persistence(context, trace_event)
+                yield trace_event
+            raise
+        for trace_event in history_rebuild_phase_events:
+            queue_trace_phase_persistence(context, trace_event)
+            yield trace_event
 
         if context.cancellation_token and context.cancellation_token.is_set():
             return
@@ -2754,7 +2768,11 @@ class ToolExecutor:
 
         return make_runner, dispatch_extra_config
 
-    async def _run_single_tool(self, tool_call: dict[str, Any], batch: _ToolCallBatch) -> None:
+    async def _run_single_tool(
+        self,
+        tool_call: dict[str, Any],
+        batch: _ToolCallBatch,
+    ) -> None:
         """Execute a single tool call, emitting events to ``batch.event_queue``."""
         context = batch.context
         raw_tool_name = (tool_call.get("function") or {}).get("name")
@@ -2765,6 +2783,7 @@ class ToolExecutor:
         tool_args: dict[str, Any] = {}
         final_result: Any = None
         runner = None
+        runner_start_phase: TracePhase | None = None
         tool_obj: Any = None
         is_sub_agent = False
         display_metadata: dict[str, Any] | None = None
@@ -2870,6 +2889,10 @@ class ToolExecutor:
                 _record_context_error(context, "ExecutionService.start_execution_part", e)
             finally:
                 _start_part_coro = None
+
+        def _emit_trace_phase(event: Event) -> None:
+            with contextlib.suppress(asyncio.QueueFull):
+                batch.event_queue.put_nowait(event)
 
         async def _record_cancelled_tool_result() -> None:
             nonlocal final_result, terminal_end_seen, terminal_event_seen, terminal_outcome, terminal_part_seq
@@ -3041,7 +3064,18 @@ class ToolExecutor:
                 raise OperationCancelled(tool_call_id)
 
             if tool_blocking:
-                await _await_tool_start()
+                if _start_part_coro is not None and batch.trace_parent_call_id is not None:
+                    async with _dispatch_child_phase(
+                        context=context,
+                        parent_call_id=batch.trace_parent_call_id,
+                        emit=_emit_trace_phase,
+                        name="start_execution_part",
+                        label="Start execution part",
+                        input_data={"tool_name": tool_name, "tool_call_id": tool_call_id},
+                    ):
+                        await _await_tool_start()
+                else:
+                    await _await_tool_start()
 
             sub_agent_approval_terminal_event = None
             if tool_blocking and is_sub_agent:
@@ -3067,17 +3101,35 @@ class ToolExecutor:
             # ``extra_config`` payload, then a single non-blocking dispatch path
             # and a single in-process runner path consume them below.
             if is_sub_agent and sub_agent_approval_terminal_event is None:
-                make_runner, dispatch_extra_config, sub_agent_setup_task = await self._build_sub_agent_runner(
-                    batch,
-                    sub_agent=tool_obj,
-                    tool_name=tool_name,
-                    tool_call_id=tool_call_id,
-                    raw_args=raw_args,
-                    tool_args=tool_args,
-                    sub_agent_control_field_names=sub_agent_control_field_names,
-                    start_part_coro=_start_part_coro,
-                    execution_part_started=execution_part_started,
-                )
+                setup_phase_events: list[Event] = []
+                try:
+                    async with _dispatch_child_phase(
+                        context=context,
+                        parent_call_id=batch.trace_parent_call_id,
+                        emit=setup_phase_events.append,
+                        name="prepare_sub_agent",
+                        label="Prepare sub-agent",
+                        input_data={"tool_name": tool_name, "tool_call_id": tool_call_id},
+                    ) as setup_span:
+                        make_runner, dispatch_extra_config, sub_agent_setup_task = await self._build_sub_agent_runner(
+                            batch,
+                            sub_agent=tool_obj,
+                            tool_name=tool_name,
+                            tool_call_id=tool_call_id,
+                            raw_args=raw_args,
+                            tool_args=tool_args,
+                            sub_agent_control_field_names=sub_agent_control_field_names,
+                            start_part_coro=_start_part_coro,
+                            execution_part_started=execution_part_started,
+                        )
+                        setup_span.result["history_message_count"] = len(
+                            dispatch_extra_config.get("scoped_history", [])
+                        )
+                        await _await_sub_agent_setup(raise_on_error=True)
+                finally:
+                    for setup_phase_event in setup_phase_events:
+                        with contextlib.suppress(asyncio.QueueFull):
+                            batch.event_queue.put_nowait(setup_phase_event)
                 if effective_approval and effective_approval.enabled:
                     dispatch_extra_config["approval_config"] = effective_approval.model_dump(mode="json")
             elif not is_sub_agent and tool_obj is not None:
@@ -3093,9 +3145,6 @@ class ToolExecutor:
 
             if sub_agent_approval_terminal_event is None and not tool_blocking:
                 if is_sub_agent:
-                    # Sub-agent setup writes must be durable before the
-                    # background job is enqueued; tools have no setup task.
-                    await _await_sub_agent_setup(raise_on_error=True)
                     logger.info(
                         f"Dispatching non-blocking sub-agent '{tool_name}' "
                         f"(call_id={tool_call_id}, depth={context.depth})",
@@ -3120,11 +3169,8 @@ class ToolExecutor:
                 )
                 return
 
-            # Blocking: build the in-process runner. Sub-agent setup writes are
-            # awaited first (no-op for tools) so replayed history is durable
-            # before it streams.
-            if sub_agent_approval_terminal_event is None and is_sub_agent:
-                await _await_sub_agent_setup(raise_on_error=True)
+            # Blocking: build the in-process runner. Sub-agent setup writes were
+            # awaited while preparing the runner, before it can stream.
             runner = None if sub_agent_approval_terminal_event is not None else make_runner()
             if runner is not None:
                 from config.settings import DEFAULT_TOOL_TIMEOUT
@@ -3147,6 +3193,16 @@ class ToolExecutor:
                     "event_timeout": _event_timeout,
                     "persist_foreground_interaction": self._persist_foreground_interaction,
                 }
+                if is_sub_agent and batch.trace_parent_call_id is not None:
+                    runner_start_phase = TracePhase.start(
+                        context,
+                        "start_sub_agent_execution",
+                        "Start sub-agent execution",
+                        input_data={"tool_name": tool_name, "tool_call_id": tool_call_id},
+                        parent_call_id=batch.trace_parent_call_id,
+                    )
+                    await batch.event_queue.put(runner_start_phase.start_event())
+                    consume_kwargs["runner_start_phase"] = runner_start_phase
                 if is_sub_agent:
                     child_id = self._require_sub_agent_id(tool_obj, tool_name)
                     execution_guard_context = self._build_sub_agent_execution_guard(child_id)

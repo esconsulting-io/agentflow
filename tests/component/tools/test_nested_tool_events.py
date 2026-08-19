@@ -75,6 +75,7 @@ class TestNestedToolEventStreaming:
             message_id="test-message",
             conversation_history=[],
         )
+        context.persist_trace_phases = True
 
         # Sub-agent dispatch goes through ToolExecutor; the registered
         # sub-agent surface only exists so the LLM sees a tool schema.
@@ -137,6 +138,14 @@ class TestNestedToolEventStreaming:
         assert len(tool_related_events) > 0, (
             f"Should have tool-related events for nested execution visibility, got {len(tool_related_events)}"
         )
+
+        phase_names = {
+            event.metadata.additional_data["phase_name"]
+            for event in events
+            if event.metadata and event.metadata.additional_data.get("trace_phase") is True
+        }
+        assert "execute_tool" in phase_names
+        assert "prepare_tool_execution" in phase_names
 
         # Test 4: RESULT PASSTHROUGH - This tests the second bug we fixed
         # Before our fix: Sub-agent results wouldn't reach the main agent

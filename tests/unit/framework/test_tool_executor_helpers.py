@@ -1899,8 +1899,17 @@ async def test_sub_agent_scoped_history_read_failure_blocks_dispatch(
         call_id="call_scoped_history_failure",
         arguments=json.dumps({"message": "now do the same breakdown for Q2", "blocking": blocking}),
     )
+    trace_parent_call_id = "agent_trace:phase:7:dispatch_tool_calls"
 
-    events = [event async for event in executor.execute(tool_calls=[tool_call], context=ctx, content="")]
+    events = [
+        event
+        async for event in executor.execute(
+            tool_calls=[tool_call],
+            context=ctx,
+            content="",
+            trace_parent_call_id=trace_parent_call_id,
+        )
+    ]
 
     assert sub_agent.run_count == 0
     create_job.assert_not_awaited()
@@ -1919,6 +1928,17 @@ async def test_sub_agent_scoped_history_read_failure_blocks_dispatch(
     assert executor.captured_batch.tool_results["call_scoped_history_failure"]["success"] is False
     persistence_errors = ctx.get_custom_metrics().get("persistence_errors", [])
     assert any(error["op"] == "get_sub_agent_scoped_history_cached" for error in persistence_errors)
+    setup_phase_ends = [
+        event
+        for event in events
+        if event.type == EventType.END
+        and event.metadata is not None
+        and (event.metadata.additional_data or {}).get("phase_name") == "prepare_sub_agent"
+    ]
+    assert len(setup_phase_ends) == 1
+    assert setup_phase_ends[0].parent_call_id == trace_parent_call_id
+    assert setup_phase_ends[0].content["success"] is False
+    assert setup_phase_ends[0].content["error_type"] == "ToolExecutionError"
 
 
 @pytest.mark.asyncio
@@ -1988,13 +2008,16 @@ async def test_sub_agent_first_invocation_keeps_empty_history_fast_path(monkeypa
         ]
     )
 
-    async for _event in executor.execute(
-        tool_calls=[tool_call],
-        context=ctx,
-        content="",
-        request_context=request_context,
-    ):
-        pass
+    events = [
+        event
+        async for event in executor.execute(
+            tool_calls=[tool_call],
+            context=ctx,
+            content="",
+            request_context=request_context,
+            trace_parent_call_id="agent_trace:phase:7:dispatch_tool_calls",
+        )
+    ]
 
     assert sub_agent.run_count == 1
     # The child owns its recall policy. With auto-recall disabled it receives
@@ -2008,6 +2031,18 @@ async def test_sub_agent_first_invocation_keeps_empty_history_fast_path(monkeypa
     get_history.assert_not_awaited()
     assert record_delegated_query.await_args.kwargs["user_turn_metadata"] is None
     assert ctx.get_custom_metrics()["sub_agent_scoped_history_empty_fast_path"] is True
+    setup_phase_ends = [
+        event
+        for event in events
+        if event.type == EventType.END
+        and event.metadata is not None
+        and (event.metadata.additional_data or {}).get("trace_phase") is True
+        and (event.metadata.additional_data or {}).get("phase_name") == "prepare_sub_agent"
+    ]
+    assert len(setup_phase_ends) == 1
+    assert setup_phase_ends[0].parent_call_id == "agent_trace:phase:7:dispatch_tool_calls"
+    assert setup_phase_ends[0].content["success"] is True
+    assert setup_phase_ends[0].content["result"]["history_message_count"] == 0
 
 
 @pytest.mark.asyncio

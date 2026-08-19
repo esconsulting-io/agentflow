@@ -224,6 +224,8 @@ class ExecutionContext:
     assistant_message_state_part_id: str | None = None
     assistant_message_state: str | None = None
     persist_trace_phases: bool = False
+    trace_phase_persistence_tasks: list[asyncio.Task[Any]] = field(default_factory=list, repr=False)
+    trace_phase_persistence_call_ids: set[str] = field(default_factory=set, repr=False)
     # ``time.perf_counter()`` stamped when the HTTP request was received, so the
     # run can measure user-perceived TTFT across the whole request rather than
     # only the provider stream window. Set on request-backed root runs; ``None``
@@ -718,22 +720,43 @@ class Executable(ABC):
         ):
             context.metadata = context.metadata.with_content_type("markdown")
         context.metadata = self._metadata_with_contract_fields(context.metadata)
+        from framework.agents.trace_phases import queue_trace_phase_persistence
+
+        execution_setup_phase = None
+        execution_start_event = None
+        if verbose or parent_call_id is None:
+            # Create the lifecycle event before the first yield. A caller can
+            # take an observable amount of time to request the next event from
+            # this generator, and nested setup owns that interval too.
+            execution_start_event = Event.start(
+                call_id=call_id,
+                name=self.name,
+                role=self.role,
+                input=input,
+                parent_call_id=parent_call_id,
+                root_call_id=context.root_call_id,
+                metadata=context.metadata,
+                seq=context.next_seq(),
+            )
+
+        if parent_call_id is not None and (
+            self.role == ExecutionType.SUB_AGENT or (self.role == ExecutionType.TOOL and context.persist_trace_phases)
+        ):
+            from framework.agents.trace_phases import TracePhase
+
+            execution_setup_phase = TracePhase.start(context, "prepare_execution", "Prepare execution")
+            if execution_start_event is not None:
+                execution_setup_phase = replace(
+                    execution_setup_phase,
+                    started_at=execution_start_event.timestamp,
+                )
 
         try:
             # Emit START for the root execution regardless of verbose so clients can
             # reliably bind stream lifecycle to a call_id. Nested START events remain
             # gated by verbose to avoid exposing tool/sub-agent containers when verbose=False.
-            if verbose or parent_call_id is None:
-                yield Event.start(
-                    call_id=call_id,
-                    name=self.name,
-                    role=self.role,
-                    input=input,
-                    parent_call_id=parent_call_id,
-                    root_call_id=context.root_call_id,
-                    metadata=context.metadata,
-                    seq=context.next_seq(),
-                )
+            if execution_start_event is not None:
+                yield execution_start_event
         except BaseException:
             if owns_registration:
                 await deregister_call(call_id)
@@ -814,6 +837,12 @@ class Executable(ABC):
                 await deregister_call(call_id)
             raise
 
+        if execution_setup_phase is not None:
+            yield execution_setup_phase.start_event()
+            execution_setup_end = execution_setup_phase.end_event(context)
+            queue_trace_phase_persistence(context, execution_setup_end)
+            yield execution_setup_end
+
         try:
             full_result: list[Any] = []
             full_result_segments: list[list[str]] = []
@@ -859,6 +888,13 @@ class Executable(ABC):
                     is_live_stream_delta = is_live_stream_content_type(content_type)
                     is_live_output_event = bool(event_additional_data.get("live_output")) or is_live_stream_delta
                     is_trace_phase_event = event_additional_data.get("trace_phase") is True
+
+                    if (
+                        is_trace_phase_event
+                        and event.type == EventType.END
+                        and event.call_id.startswith(f"{call_id}:phase:")
+                    ):
+                        queue_trace_phase_persistence(context, event)
 
                     # Determine if this event should be yielded to the client
                     should_yield = False
@@ -1160,6 +1196,13 @@ class Executable(ABC):
             finalization_started_at = datetime.now(timezone.utc)
             finalization_start_seq = context.seq_counter
 
+            trace_phase_tasks = context.trace_phase_persistence_tasks
+            context.trace_phase_persistence_tasks = []
+            if trace_phase_tasks:
+                # Keep writes off the hot path, but finish them before the terminal
+                # event so timeline rehydration sees the complete waterfall.
+                await asyncio.gather(*trace_phase_tasks, return_exceptions=True)
+
             # Only deregister if we registered (not using parent's token)
             if owns_registration:
                 await deregister_call(call_id)
@@ -1365,11 +1408,15 @@ class Executable(ABC):
         if success or terminal_outcome is not None:
             if (
                 success
-                and self.role in (ExecutionType.AGENT, ExecutionType.SUB_AGENT)
                 and finalization_started_at is not None
                 and finalization_completed_at is not None
+                and (self.role in (ExecutionType.AGENT, ExecutionType.SUB_AGENT) or context.persist_trace_phases)
             ):
-                from framework.agents.trace_phases import completed_phase_events, persist_trace_phase_completion
+                from framework.agents.trace_phases import (
+                    TracePhase,
+                    completed_phase_events,
+                    persist_trace_phase_completion,
+                )
 
                 # No ``parent_call_id`` override: this phase measures the ``finally``
                 # block above, which runs after ``aclosing(self._do(...))`` has closed
@@ -1385,8 +1432,33 @@ class Executable(ABC):
                     start_seq=finalization_start_seq,
                     result={"success": success},
                 ):
-                    with contextlib.suppress(Exception):
-                        await persist_trace_phase_completion(context, trace_event)
+                    trace_phase_task = queue_trace_phase_persistence(context, trace_event)
+                    if trace_phase_task is not None:
+                        trace_persistence_phase = TracePhase.start(
+                            context,
+                            "persist_trace_phase",
+                            "Persist trace phase",
+                            input_data={"phase_name": "finalize_execution"},
+                        )
+                        yield trace_persistence_phase.start_event()
+                        persistence_result = await asyncio.gather(trace_phase_task, return_exceptions=True)
+                        persistence_error = persistence_result[0] if persistence_result else None
+                        trace_persistence_end = trace_persistence_phase.end_event(
+                            context,
+                            result={"phase_name": "finalize_execution"},
+                            success=not isinstance(persistence_error, BaseException),
+                            error_type=type(persistence_error).__name__
+                            if isinstance(persistence_error, BaseException)
+                            else None,
+                            error_message=str(persistence_error)
+                            if isinstance(persistence_error, BaseException)
+                            else None,
+                        )
+                        await asyncio.gather(
+                            persist_trace_phase_completion(context, trace_persistence_end),
+                            return_exceptions=True,
+                        )
+                        yield trace_persistence_end
                     yield trace_event
 
             end_metadata = context.metadata

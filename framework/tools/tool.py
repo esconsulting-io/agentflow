@@ -2007,41 +2007,64 @@ class Tool(Executable):
         elif runtime.cancellation_token is not context.cancellation_token:
             raise ValueError(f"Tool {self.name!r} runtime cancellation_token does not match execution context")
 
-        validated_args = self._parse_and_validate_input(
-            input,
-            eval_fixture_set=runtime.client.eval_fixture_set,
-        )
+        from framework.agents.trace_phases import TracePhase
 
-        enforce_unattended_goal_outbound_policy(
-            tool_name=self.name,
-            goal_mode_active=runtime.client.goal_mode_active,
-            goal_unattended=runtime.client.goal_unattended,
-            goal_autonomy_value=runtime.client.goal_autonomy,
-        )
-
-        # Optional pre-approval gate (e.g. Linear OAuth). Runs under a short
-        # runtime bind, then exits before any approval wait.
-        pre_approval_check = self.pre_approval_check
-        if callable(pre_approval_check) and runtime.client.eval_fixture_set is None:
-            with tool_runtime_scope(runtime):
-                await pre_approval_check(validated_args, runtime)
-
-        # 2. Handle approval if required (per-agent override takes priority)
-        approval_terminal_payload = None
-        approval_terminal_metadata = None
-        if runtime.client.eval_fixture_set is None:
-            async for event in self._handle_approval_workflow(
-                validated_args,
+        prepare_phase = None
+        if context.persist_trace_phases:
+            prepare_phase = TracePhase.start(
                 context,
-                runtime,
-                approval_config_override=approval_override,
-                on_approved=on_approved,
-            ):
-                yield event
-                approval_terminal_payload = approval_terminal_payload_from_event(event)
-                if approval_terminal_payload is not None:
-                    approval_terminal_metadata = event.metadata
-                    break
+                "prepare_tool_execution",
+                "Prepare tool execution",
+                input_data={"tool_name": self.name},
+            )
+            yield prepare_phase.start_event()
+        try:
+            validated_args = self._parse_and_validate_input(
+                input,
+                eval_fixture_set=runtime.client.eval_fixture_set,
+            )
+
+            enforce_unattended_goal_outbound_policy(
+                tool_name=self.name,
+                goal_mode_active=runtime.client.goal_mode_active,
+                goal_unattended=runtime.client.goal_unattended,
+                goal_autonomy_value=runtime.client.goal_autonomy,
+            )
+
+            # Optional pre-approval gate (e.g. Linear OAuth). Runs under a short
+            # runtime bind, then exits before any approval wait.
+            pre_approval_check = self.pre_approval_check
+            if callable(pre_approval_check) and runtime.client.eval_fixture_set is None:
+                with tool_runtime_scope(runtime):
+                    await pre_approval_check(validated_args, runtime)
+
+            # 2. Handle approval if required (per-agent override takes priority)
+            approval_terminal_payload = None
+            approval_terminal_metadata = None
+            if runtime.client.eval_fixture_set is None:
+                async for event in self._handle_approval_workflow(
+                    validated_args,
+                    context,
+                    runtime,
+                    approval_config_override=approval_override,
+                    on_approved=on_approved,
+                ):
+                    yield event
+                    approval_terminal_payload = approval_terminal_payload_from_event(event)
+                    if approval_terminal_payload is not None:
+                        approval_terminal_metadata = event.metadata
+                        break
+        except (Exception, asyncio.CancelledError) as exc:
+            if prepare_phase is not None:
+                yield prepare_phase.end_event(
+                    context,
+                    success=False,
+                    error_type=type(exc).__name__,
+                    error_message=str(exc),
+                )
+            raise
+        if prepare_phase is not None:
+            yield prepare_phase.end_event(context, result={"tool_name": self.name})
         if approval_terminal_payload is not None:
             yield Event.delta(
                 call_id=context.call_id,
@@ -2063,16 +2086,38 @@ class Tool(Executable):
         # synchronously from ``_execute_with_retry`` and only do work when
         # consumed — so the emitter must stay alive through that consumption,
         # not stop the moment the retry coroutine returns.
-        async with contextlib.AsyncExitStack() as execution_stack:
-            if execution_guard is not None and runtime.client.eval_fixture_set is None:
-                await execution_stack.enter_async_context(execution_guard)
-            async for event in self._drive_with_progress_emission(
-                validated_args,
+        execute_phase = None
+        if context.persist_trace_phases:
+            execute_phase = TracePhase.start(
                 context,
-                runtime,
-                execution_timeout_override=execution_timeout_override,
-            ):
-                yield event
+                "execute_tool",
+                "Execute tool",
+                input_data={"tool_name": self.name},
+            )
+            yield execute_phase.start_event()
+        try:
+            async with contextlib.AsyncExitStack() as execution_stack:
+                if execution_guard is not None and runtime.client.eval_fixture_set is None:
+                    await execution_stack.enter_async_context(execution_guard)
+                async for event in self._drive_with_progress_emission(
+                    validated_args,
+                    context,
+                    runtime,
+                    execution_timeout_override=execution_timeout_override,
+                ):
+                    yield event
+        except (Exception, asyncio.CancelledError) as exc:
+            if execute_phase is not None:
+                yield execute_phase.end_event(
+                    context,
+                    result={"tool_name": self.name},
+                    success=False,
+                    error_type=type(exc).__name__,
+                    error_message=str(exc),
+                )
+            raise
+        if execute_phase is not None:
+            yield execute_phase.end_event(context, result={"tool_name": self.name})
 
     async def _drive_with_progress_emission(
         self,

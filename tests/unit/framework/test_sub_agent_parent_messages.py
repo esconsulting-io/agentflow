@@ -74,13 +74,6 @@ def reserved_seq_blocks(monkeypatch):
     return blocks
 
 
-@pytest.fixture(autouse=True)
-def trace_phase_persistence(monkeypatch):
-    record_trace_phase = AsyncMock()
-    monkeypatch.setattr("framework.agents.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
-    return record_trace_phase
-
-
 async def _collect_outcomes(
     sub_agent: SubAgent, context: ExecutionContext, run_state: _RunState, appended_part_ids: set[str]
 ):
@@ -244,7 +237,7 @@ async def test_non_blocking_sub_agent_polls_pending_injections(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_final_response_persistence_is_trace_phased(monkeypatch, trace_phase_persistence):
+async def test_final_response_is_trace_phased(monkeypatch):
     sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3)
     context = _sub_agent_context()
     context.persist_trace_phases = True
@@ -276,21 +269,18 @@ async def test_final_response_persistence_is_trace_phased(monkeypatch, trace_pha
     monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
 
     events, outcomes = await _collect_events_and_outcomes(sub_agent, context, run_state, appended_part_ids=set())
-
     phase_starts = [
         event.content["name"]
         for event in events
         if event.type == EventType.START and isinstance(event.content, dict) and event.content.get("role") == "phase"
     ]
-    persisted_phase_names = [call.kwargs["phase_name"] for call in trace_phase_persistence.await_args_list]
 
     assert outcomes == [TurnOutcome.COMPLETED]
     assert "persist_final_response" in phase_starts
-    assert "persist_final_response" in persisted_phase_names
 
 
 @pytest.mark.asyncio
-async def test_empty_response_retry_backoff_is_trace_phased(monkeypatch, trace_phase_persistence):
+async def test_empty_response_retry_backoff_is_trace_phased(monkeypatch):
     sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3)
     context = _sub_agent_context()
     context.persist_trace_phases = True
@@ -320,17 +310,14 @@ async def test_empty_response_retry_backoff_is_trace_phased(monkeypatch, trace_p
     monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
 
     events, outcomes = await _collect_events_and_outcomes(sub_agent, context, run_state, appended_part_ids=set())
-
     phase_starts = [
         event.content["name"]
         for event in events
         if event.type == EventType.START and isinstance(event.content, dict) and event.content.get("role") == "phase"
     ]
-    persisted_phase_names = [call.kwargs["phase_name"] for call in trace_phase_persistence.await_args_list]
 
     assert outcomes == [TurnOutcome.CONTINUE]
     assert "empty_response_retry" in phase_starts
-    assert "empty_response_retry" in persisted_phase_names
     sleep.assert_awaited_once_with(0.25)
 
 
@@ -478,14 +465,70 @@ async def test_parent_message_reply_reserves_fresh_continuation_seq_block(monkey
     monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
     monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
 
-    outcomes = await _collect_outcomes(sub_agent, context, run_state, appended_part_ids=set())
+    events, outcomes = await _collect_events_and_outcomes(sub_agent, context, run_state, appended_part_ids=set())
 
     assert outcomes == [TurnOutcome.CONTINUE]
     assert reserved_seq_blocks == [("conv_1", None, 1000)]
     assert assistant_start_seqs == [1000]
-    # Assistant content consumes 1000; the persisted final-response trace phase
-    # owns the following start/end seqs.
-    assert context.seq_counter == 1003
+    # Assistant content consumes 1000; the assessment and persisted final-response
+    # trace phases own the following start/end seqs.
+    assert context.seq_counter == 1005
+    pending_phase_ends = [
+        event
+        for event in events
+        if event.type == EventType.END
+        and event.metadata is not None
+        and event.metadata.additional_data.get("phase_name") == "check_pending_injections"
+    ]
+    assert len(pending_phase_ends) == 1
+    assert pending_phase_ends[0].content["result"]["injection_count"] == 1
+    assert pending_phase_ends[0].content["success"] is True
+
+
+@pytest.mark.asyncio
+async def test_pending_injection_failure_is_traced_without_crashing_the_turn(monkeypatch):
+    sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3)
+    context = _sub_agent_context()
+    run_state = _run_state()
+
+    async def _get_pending_injections(**_kwargs):
+        raise RuntimeError("database unavailable")
+
+    async def _fake_process_chat_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
+        yield (
+            None,
+            ChatTurnResult(
+                content="Continuing the delegated task.",
+                tool_calls=[],
+                reasoning="",
+                content_start_seq=context.next_seq(),
+                reasoning_start_seq=None,
+            ),
+        )
+
+    async def _fake_persist_final(self, **_kwargs):  # noqa: ANN001
+        return None
+
+    monkeypatch.setattr(
+        "framework.agents.agent.ConversationService.get_pending_injections",
+        _get_pending_injections,
+    )
+    monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
+    monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
+
+    events, outcomes = await _collect_events_and_outcomes(sub_agent, context, run_state, appended_part_ids=set())
+
+    assert outcomes == [TurnOutcome.COMPLETED]
+    phase_ends = [
+        event
+        for event in events
+        if event.type == EventType.END
+        and event.metadata is not None
+        and event.metadata.additional_data.get("phase_name") == "check_pending_injections"
+    ]
+    assert len(phase_ends) == 1
+    assert phase_ends[0].content["success"] is False
+    assert phase_ends[0].content["error_type"] == "RuntimeError"
 
 
 @pytest.mark.asyncio
