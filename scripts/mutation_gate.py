@@ -118,8 +118,8 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M6-metrics-always-success",
         "framework/models/executable.py",
-        "success=success,",
-        "success=True,",
+        "finalize_metrics(\n                            success=success,",
+        "finalize_metrics(\n                            success=True,",
         "Every run records success=True: failures vanish from metrics and alerting.",
         ("tests/unit/framework/test_execution_metrics_single_row.py",),
     ),

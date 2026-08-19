@@ -431,6 +431,7 @@ _OPEN_DIAGNOSTIC_SPAN_IDS: contextvars.ContextVar[tuple[int, ...]] = contextvars
     "agentflow_open_diagnostic_span_ids", default=()
 )
 _diagnostic_span_ids = itertools.count(1)
+_PARENT_SPAN_UNSET = object()
 
 
 def _start_diagnostic_span(
@@ -442,7 +443,7 @@ def _start_diagnostic_span(
     input_data: dict[str, Any] | None = None,
     started_at: datetime | None = None,
     started_perf: float | None = None,
-    parent_span_id: int | None = None,
+    parent_span_id: int | None | object = _PARENT_SPAN_UNSET,
 ) -> dict[str, Any] | None:
     """Open a diagnostic span, defaulting to "starting now".
 
@@ -465,9 +466,9 @@ def _start_diagnostic_span(
         # Persisted, unlike the ``_``-prefixed keys, because the consumer that
         # turns spans into phases needs them to rebuild the tree.
         "span_id": span_id,
-        "parent_span_id": parent_span_id
-        if parent_span_id is not None
-        else (open_span_ids[-1] if open_span_ids else None),
+        "parent_span_id": (
+            (open_span_ids[-1] if open_span_ids else None) if parent_span_id is _PARENT_SPAN_UNSET else parent_span_id
+        ),
         "_started_perf": time.perf_counter() if started_perf is None else started_perf,
         "_section_payload": section_payload,
     }
@@ -4318,6 +4319,72 @@ class LiteLLMService:
         finally:
             finish_llm_span(llmobs_span)
 
+    def _finalize_stream_observability(
+        self,
+        *,
+        response_metadata: dict[str, Any],
+        completed: bool,
+        llmobs_span: LLMObsSpanHandle | None,
+        llmobs_input_data: list[dict[str, Any]] | None,
+        llmobs_model_provider: str | None,
+        llmobs_operation: str,
+        llmobs_reasoning_summary: str | None,
+        collected_content: list[str],
+        collected_reasoning: list[str],
+        tool_call_slots: dict[int | str, dict[str, Any]],
+        model: str,
+        stream: bool,
+        first_token_time: float | None,
+        stream_start: float,
+        accounting: _StreamAccountingResult,
+        provider_chunk_count: int,
+        emitted_chunk_count: int,
+        adapter_processing_seconds: float,
+        stream_consumption_start: float,
+    ) -> None:
+        try:
+            self._finalize_stream_llmobs(
+                response_metadata=response_metadata,
+                completed=completed,
+                llmobs_span=llmobs_span,
+                llmobs_input_data=llmobs_input_data,
+                llmobs_model_provider=llmobs_model_provider,
+                llmobs_operation=llmobs_operation,
+                llmobs_reasoning_summary=llmobs_reasoning_summary,
+                collected_content=collected_content,
+                collected_reasoning=collected_reasoning,
+                tool_call_slots=tool_call_slots,
+                model=model,
+                stream=stream,
+                first_token_time=first_token_time,
+                stream_start=stream_start,
+                accounting=accounting,
+            )
+            _set_diagnostic_fields(
+                response_metadata,
+                _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
+                provider_chunk_count=provider_chunk_count,
+                emitted_chunk_count=emitted_chunk_count,
+                output_chunk_count=emitted_chunk_count,
+                input_tokens=int(accounting.input_tokens or 0),
+                output_tokens=int(accounting.output_tokens or 0),
+                reasoning_tokens=int(accounting.reasoning_tokens or 0),
+                total_tokens=int((accounting.input_tokens or 0) + (accounting.output_tokens or 0)),
+                total_cost=float(accounting.total_cost or 0.0),
+                adapter_processing_ms=int(adapter_processing_seconds * 1000),
+                stream_consumption_ms=int(max(0.0, time.perf_counter() - stream_consumption_start) * 1000),
+            )
+        except Exception as observability_error:  # noqa: BLE001 — telemetry must not mask a completed stream
+            logger.warning(
+                "Streaming observability finalization failed",
+                event="llm.stream.observability_finalization_failed",
+                data={
+                    "model": model,
+                    "operation": llmobs_operation,
+                    "error": _redact_provider_diagnostic(observability_error),
+                },
+            )
+
     async def _wrap_stream_with_metrics(
         self,
         stream_generator,
@@ -4470,6 +4537,10 @@ class LiteLLMService:
                         "stream_processing",
                         "Process provider stream",
                         input_data={"model": model, "operation": llmobs_operation},
+                        # This span continues through usage accounting and
+                        # observability teardown after the provider envelope
+                        # closes, so it is a sibling of that envelope.
+                        parent_span_id=None,
                     )
                 seen_first_chunk = True
                 last_stream_chunk_for_protocol_gate = chunk
@@ -4708,6 +4779,15 @@ class LiteLLMService:
                     error=stream_exception,
                     result={"chunk_received": False, "provider_chunk_count": provider_chunk_count},
                 )
+            if stream_processing_span is None:
+                stream_processing_span = _start_diagnostic_span(
+                    response_metadata,
+                    _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
+                    "stream_processing",
+                    "Process provider stream",
+                    input_data={"model": model, "operation": llmobs_operation},
+                    parent_span_id=None,
+                )
             # Both recorded while ``provider_stream_span`` is still open so they
             # land as its children, and both are backdated: neither boundary is
             # recognisable until the stream ends.
@@ -4803,67 +4883,68 @@ class LiteLLMService:
                     budget_reservations=budget_reservations,
                     parent_span_id=stream_processing_span.get("span_id") if stream_processing_span else None,
                 )
-            except BaseException as accounting_error:
+            except (Exception, asyncio.CancelledError) as accounting_error:
                 _finish_diagnostic_span(
                     stream_processing_span,
                     success=False,
-                    error=accounting_error,
+                    error=stream_exception or accounting_error,
                     result={"provider_chunk_count": provider_chunk_count},
                 )
                 stream_processing_span = None
+                if isinstance(accounting_error, asyncio.CancelledError):
+                    raise accounting_error
+                if stream_exception is not None:
+                    raise stream_exception from accounting_error
                 raise
 
+            observability_error: BaseException | None = None
             try:
-                if span is not None:
-                    span.set_tag("llm.input_tokens", accounting.input_tokens)
-                    span.set_tag("llm.output_tokens", accounting.output_tokens)
-                    if accounting.total_cost is not None:
-                        span.set_tag("llm.cost", accounting.total_cost)
-                    if first_token_time is not None:
-                        span.set_tag("llm.ttft_seconds", first_token_time - stream_start)
-                if span_cm is not None:
-                    span_cm.__exit__(None, None, None)
-            except (ConnectionError, TimeoutError, ValueError, RuntimeError):
-                pass
+                try:
+                    if span is not None:
+                        span.set_tag("llm.input_tokens", accounting.input_tokens)
+                        span.set_tag("llm.output_tokens", accounting.output_tokens)
+                        if accounting.total_cost is not None:
+                            span.set_tag("llm.cost", accounting.total_cost)
+                        if first_token_time is not None:
+                            span.set_tag("llm.ttft_seconds", first_token_time - stream_start)
+                    if span_cm is not None:
+                        span_cm.__exit__(None, None, None)
+                except (ConnectionError, TimeoutError, ValueError, RuntimeError):
+                    pass
 
-            self._finalize_stream_llmobs(
-                response_metadata=response_metadata,
-                completed=completed,
-                llmobs_span=llmobs_span,
-                llmobs_input_data=llmobs_input_data,
-                llmobs_model_provider=llmobs_model_provider,
-                llmobs_operation=llmobs_operation,
-                llmobs_reasoning_summary=llmobs_reasoning_summary,
-                collected_content=collected_content,
-                collected_reasoning=collected_reasoning,
-                tool_call_slots=tool_call_slots,
-                model=model,
-                stream=stream,
-                first_token_time=first_token_time,
-                stream_start=stream_start,
-                accounting=accounting,
-            )
-
-            _set_diagnostic_fields(
-                response_metadata,
-                _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
-                provider_chunk_count=provider_chunk_count,
-                emitted_chunk_count=emitted_chunk_count,
-                output_chunk_count=emitted_chunk_count,
-                input_tokens=int(accounting.input_tokens or 0),
-                output_tokens=int(accounting.output_tokens or 0),
-                reasoning_tokens=int(accounting.reasoning_tokens or 0),
-                total_tokens=int((accounting.input_tokens or 0) + (accounting.output_tokens or 0)),
-                total_cost=float(accounting.total_cost or 0.0),
-                adapter_processing_ms=int(adapter_processing_seconds * 1000),
-                stream_consumption_ms=int(max(0.0, time.perf_counter() - stream_iteration_start) * 1000),
-            )
-            _finish_diagnostic_span(
-                stream_processing_span,
-                success=completed,
-                error=None if completed else stream_exception,
-                result={"provider_chunk_count": provider_chunk_count},
-            )
+                self._finalize_stream_observability(
+                    response_metadata=response_metadata,
+                    completed=completed,
+                    llmobs_span=llmobs_span,
+                    llmobs_input_data=llmobs_input_data,
+                    llmobs_model_provider=llmobs_model_provider,
+                    llmobs_operation=llmobs_operation,
+                    llmobs_reasoning_summary=llmobs_reasoning_summary,
+                    collected_content=collected_content,
+                    collected_reasoning=collected_reasoning,
+                    tool_call_slots=tool_call_slots,
+                    model=model,
+                    stream=stream,
+                    first_token_time=first_token_time,
+                    stream_start=stream_start,
+                    accounting=accounting,
+                    provider_chunk_count=provider_chunk_count,
+                    emitted_chunk_count=emitted_chunk_count,
+                    adapter_processing_seconds=adapter_processing_seconds,
+                    stream_consumption_start=stream_iteration_start,
+                )
+            except asyncio.CancelledError as error:
+                observability_error = error
+                if stream_exception is not None:
+                    raise stream_exception from error
+                raise
+            finally:
+                _finish_diagnostic_span(
+                    stream_processing_span,
+                    success=completed and observability_error is None,
+                    error=stream_exception or observability_error,
+                    result={"provider_chunk_count": provider_chunk_count},
+                )
 
     async def create_chat_completion(
         self,

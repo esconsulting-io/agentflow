@@ -95,6 +95,31 @@ class _SimpleSubAgent(_SimpleAgent):
     _role = ExecutionType.SUB_AGENT
 
 
+class _ControlledSubAgent(_SimpleSubAgent):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def _do(self, input: str, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:
+        self.entered.set()
+        await self.release.wait()
+        async for event in super()._do(input, context, **kwargs):
+            yield event
+
+
+class _FailingSubAgent(_SimpleSubAgent):
+    async def _do(self, _input: str, _context: ExecutionContext, **_kwargs) -> AsyncIterator[Event]:
+        raise RuntimeError("sub-agent failed before emitting an event")
+        yield  # pragma: no cover
+
+
+class _CancelledSubAgent(_SimpleSubAgent):
+    async def _do(self, _input: str, _context: ExecutionContext, **_kwargs) -> AsyncIterator[Event]:
+        raise asyncio.CancelledError
+        yield  # pragma: no cover
+
+
 class _NestedTracePhaseTool(Executable):
     _role = ExecutionType.TOOL
 
@@ -891,21 +916,24 @@ async def test_nested_sub_agent_persists_prepare_execution_trace_phase(monkeypat
     record_trace_phase = AsyncMock()
     monkeypatch.setattr("framework.agents.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
 
-    sub_agent = _SimpleSubAgent(name="prepare_execution_agent")
-
-    events = [
-        event
-        async for event in sub_agent.run(
-            input="{}",
-            stream=True,
-            verbose=True,
-            call_id="prepare_execution_call",
-            parent_call_id="parent_call",
-            root_call_id="parent_call",
-            conversation_id="conv_1",
-            persist_trace_phases=True,
-        )
-    ]
+    sub_agent = _ControlledSubAgent(name="prepare_execution_agent")
+    event_stream = sub_agent.run(
+        input="{}",
+        stream=True,
+        verbose=True,
+        call_id="prepare_execution_call",
+        parent_call_id="parent_call",
+        root_call_id="parent_call",
+        conversation_id="conv_1",
+        persist_trace_phases=True,
+    )
+    events = [await anext(event_stream), await anext(event_stream)]
+    next_event = asyncio.create_task(anext(event_stream))
+    await sub_agent.entered.wait()
+    assert not next_event.done()
+    sub_agent.release.set()
+    events.append(await next_event)
+    events.extend([event async for event in event_stream])
     phase_names = [
         call.kwargs["phase_name"] for call in record_trace_phase.await_args_list if call.kwargs.get("phase_name")
     ]
@@ -916,7 +944,71 @@ async def test_nested_sub_agent_persists_prepare_execution_trace_phase(monkeypat
         call for call in record_trace_phase.await_args_list if call.kwargs.get("phase_name") == "prepare_execution"
     )
     assert prepare_record.kwargs["started_at"] == lifecycle_start.timestamp
+    prepare_events = [
+        event
+        for event in events
+        if event.metadata and event.metadata.additional_data.get("phase_name") == "prepare_execution"
+    ]
+    assert [event.type for event in prepare_events] == [EventType.START, EventType.END]
+    assert prepare_events[-1].content["success"] is True
     assert events[-1].type == EventType.END
+
+
+@pytest.mark.asyncio
+async def test_nested_sub_agent_closes_prepare_execution_when_do_fails(monkeypatch):
+    record_trace_phase = AsyncMock()
+    monkeypatch.setattr("framework.agents.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
+
+    events = [
+        event
+        async for event in _FailingSubAgent(name="failing_prepare_execution_agent").run(
+            input="{}",
+            stream=True,
+            verbose=True,
+            call_id="failing_prepare_execution_call",
+            parent_call_id="parent_call",
+            root_call_id="parent_call",
+            conversation_id="conv_1",
+            persist_trace_phases=True,
+        )
+    ]
+
+    prepare_events = [
+        event
+        for event in events
+        if event.metadata and event.metadata.additional_data.get("phase_name") == "prepare_execution"
+    ]
+    assert [event.type for event in prepare_events] == [EventType.START, EventType.END]
+    assert prepare_events[-1].content["success"] is False
+    assert events[-1].type == EventType.ERROR
+
+
+@pytest.mark.asyncio
+async def test_nested_sub_agent_closes_prepare_execution_when_cancelled(monkeypatch):
+    record_trace_phase = AsyncMock()
+    monkeypatch.setattr("framework.agents.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
+
+    events = []
+    with pytest.raises(asyncio.CancelledError):
+        async for event in _CancelledSubAgent(name="cancelled_prepare_execution_agent").run(
+            input="{}",
+            stream=True,
+            verbose=True,
+            call_id="cancelled_prepare_execution_call",
+            parent_call_id="parent_call",
+            root_call_id="parent_call",
+            conversation_id="conv_1",
+            persist_trace_phases=True,
+        ):
+            events.append(event)
+
+    prepare_events = [
+        event
+        for event in events
+        if event.metadata and event.metadata.additional_data.get("phase_name") == "prepare_execution"
+    ]
+    assert [event.type for event in prepare_events] == [EventType.START, EventType.END]
+    assert prepare_events[-1].content["success"] is False
 
 
 @pytest.mark.asyncio

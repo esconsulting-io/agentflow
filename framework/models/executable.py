@@ -751,6 +751,26 @@ class Executable(ABC):
                     started_at=execution_start_event.timestamp,
                 )
 
+        def close_execution_setup_phase(
+            *,
+            success: bool = True,
+            error_type: str | None = None,
+            error_message: str | None = None,
+        ) -> Event | None:
+            nonlocal execution_setup_phase
+            if execution_setup_phase is None:
+                return None
+            phase = execution_setup_phase
+            execution_setup_phase = None
+            end_event = phase.end_event(
+                context,
+                success=success,
+                error_type=error_type,
+                error_message=error_message,
+            )
+            queue_trace_phase_persistence(context, end_event)
+            return end_event
+
         try:
             # Emit START for the root execution regardless of verbose so clients can
             # reliably bind stream lifecycle to a call_id. Nested START events remain
@@ -839,9 +859,6 @@ class Executable(ABC):
 
         if execution_setup_phase is not None:
             yield execution_setup_phase.start_event()
-            execution_setup_end = execution_setup_phase.end_event(context)
-            queue_trace_phase_persistence(context, execution_setup_end)
-            yield execution_setup_end
 
         try:
             full_result: list[Any] = []
@@ -858,6 +875,9 @@ class Executable(ABC):
             # nondeterministically.
             async with contextlib.aclosing(self._do(input, context, **kwargs)) as _do_stream:
                 async for event in _do_stream:
+                    setup_end_event = close_execution_setup_phase()
+                    if setup_end_event is not None:
+                        yield setup_end_event
                     is_nested_call = event.call_id != call_id
                     is_this_call = not is_nested_call
 
@@ -976,6 +996,10 @@ class Executable(ABC):
                     elif event_additional_data.get(RESULT_SEGMENT_BOUNDARY_KEY) == call_id:
                         current_result_segment = None
 
+                setup_end_event = close_execution_setup_phase()
+                if setup_end_event is not None:
+                    yield setup_end_event
+
             if full_result_segments and not saw_non_string_result_delta:
                 segment_results = [self._aggregate_deltas(segment) for segment in full_result_segments]
                 final_result = segment_results[0] if len(segment_results) == 1 else "\n\n".join(segment_results)
@@ -1000,6 +1024,14 @@ class Executable(ABC):
             cancel_outcome = cancelled.terminal_outcome
             terminal_error_type = "OperationCancelled"
             terminal_error_message = "Operation cancelled by user request"
+
+            setup_end_event = close_execution_setup_phase(
+                success=False,
+                error_type=terminal_error_type,
+                error_message=terminal_error_message,
+            )
+            if setup_end_event is not None:
+                yield setup_end_event
 
             try:
                 _obs_span_cm.__exit__(*sys.exc_info())
@@ -1058,6 +1090,13 @@ class Executable(ABC):
             final_result = None
             terminal_error_type = "CancelledError"
             terminal_error_message = "Execution task was cancelled"
+            setup_end_event = close_execution_setup_phase(
+                success=False,
+                error_type=terminal_error_type,
+                error_message=terminal_error_message,
+            )
+            if setup_end_event is not None:
+                yield setup_end_event
             raise
 
         except GeneratorExit:
@@ -1066,6 +1105,11 @@ class Executable(ABC):
             final_result = None
             terminal_error_type = "GeneratorExit"
             terminal_error_message = "Execution stream was closed before completion"
+            close_execution_setup_phase(
+                success=False,
+                error_type=terminal_error_type,
+                error_message=terminal_error_message,
+            )
             raise
 
         except Exception as e:  # noqa: BLE001 — top-level execution catch-all; CancelledError handled above
@@ -1086,6 +1130,14 @@ class Executable(ABC):
                 terminal_error_message = e.message
             else:
                 terminal_error_message = str(e)
+
+            setup_end_event = close_execution_setup_phase(
+                success=False,
+                error_type=terminal_error_type,
+                error_message=terminal_error_message,
+            )
+            if setup_end_event is not None:
+                yield setup_end_event
 
             try:
                 _obs_span_cm.__exit__(*sys.exc_info())
