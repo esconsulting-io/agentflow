@@ -4,11 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       batch_id:
-        description: "Optional eval_job_batches id to annotate with this GitHub Actions URL"
+        description: "Optional dashboard batch id to attach this Actions URL to. Leave blank to drain whatever is already queued."
         required: false
         type: string
-  schedule:
-    - cron: "*/15 * * * *"
 
 permissions:
   contents: read
@@ -29,17 +27,21 @@ jobs:
       EVALS_API_TOKEN: ${{ secrets.EVALS_API_TOKEN }}
       CF_ACCESS_CLIENT_ID: ${{ vars.CF_ACCESS_CLIENT_ID }}
       CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
-      EVAL_BASE_URL: ${{ vars.EVAL_BASE_URL }}
-      EVAL_RUNNER_FORCE_BASE_URL: ${{ vars.EVAL_BASE_URL }}
+      EVAL_BASE_URL: ${{ vars.EVAL_BASE_URL || vars.AGENTFLOW_URL }}
+      EVAL_RUNNER_FORCE_BASE_URL: ${{ vars.EVAL_BASE_URL || vars.AGENTFLOW_URL }}
+      AGENTFLOW_URL: ${{ vars.EVAL_BASE_URL || vars.AGENTFLOW_URL }}
       EVAL_AUTH_MODE: m2m
       EVAL_M2M_TENANT: ${{ vars.EVAL_M2M_TENANT }}
       EVAL_M2M_USER_ID: ${{ vars.EVAL_M2M_USER_ID }}
-      EVAL_M2M_CLIENT_ID: ${{ secrets.EVAL_M2M_CLIENT_ID }}
-      EVAL_M2M_CLIENT_SECRET: ${{ secrets.EVAL_M2M_CLIENT_SECRET }}
-      EVAL_M2M_AUDIENCE: ${{ vars.EVAL_M2M_AUDIENCE }}
+      EVAL_M2M_CLIENT_ID: ${{ secrets.EVAL_M2M_CLIENT_ID || vars.AGENTFLOW_M2M_AUTH0_CLIENT_ID }}
+      EVAL_M2M_CLIENT_SECRET: ${{ secrets.EVAL_M2M_CLIENT_SECRET || secrets.AGENTFLOW_M2M_AUTH0_CLIENT_SECRET }}
+      EVAL_M2M_AUDIENCE: ${{ vars.EVAL_M2M_AUDIENCE || vars.AGENTFLOW_M2M_AUTH0_AUDIENCE }}
       EVAL_M2M_SCOPE: ${{ vars.EVAL_M2M_SCOPE }}
       EVAL_M2M_TOKEN_URL: ${{ vars.EVAL_M2M_TOKEN_URL }}
       AGENTFLOW_M2M_AUTH0_DOMAIN: ${{ vars.AGENTFLOW_M2M_AUTH0_DOMAIN }}
+      AGENTFLOW_M2M_AUTH0_CLIENT_ID: ${{ vars.AGENTFLOW_M2M_AUTH0_CLIENT_ID }}
+      AGENTFLOW_M2M_AUTH0_CLIENT_SECRET: ${{ secrets.AGENTFLOW_M2M_AUTH0_CLIENT_SECRET }}
+      AGENTFLOW_M2M_AUTH0_AUDIENCE: ${{ vars.AGENTFLOW_M2M_AUTH0_AUDIENCE }}
       EVAL_JUDGE_MODEL: ${{ vars.EVAL_JUDGE_MODEL }}
       EVAL_JUDGE_API_KEY: ${{ secrets.EVAL_JUDGE_API_KEY }}
       EVAL_JUDGE_OPENAI_API_KEY: ${{ secrets.EVAL_JUDGE_OPENAI_API_KEY }}
@@ -59,20 +61,38 @@ jobs:
         run: |
           set -euo pipefail
           missing=()
-          for key in EVALS_DASHBOARD_URL EVALS_API_TOKEN CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET EVAL_BASE_URL; do
+          require() {
+            local key="$1"
             if [ -z "${!key:-}" ]; then
               missing+=("$key")
             fi
-          done
-          for key in EVAL_M2M_TENANT EVAL_M2M_USER_ID EVAL_M2M_CLIENT_ID EVAL_M2M_CLIENT_SECRET EVAL_M2M_AUDIENCE; do
-            if [ -z "${!key:-}" ]; then
-              missing+=("$key")
-            fi
-          done
+          }
+
+          require EVALS_DASHBOARD_URL
+          require EVAL_BASE_URL
+          require EVAL_M2M_TENANT
+          require EVAL_M2M_USER_ID
+          require EVAL_M2M_AUDIENCE
+
+          if [ -z "${EVALS_API_TOKEN:-}" ] && { [ -z "${CF_ACCESS_CLIENT_ID:-}" ] || [ -z "${CF_ACCESS_CLIENT_SECRET:-}" ]; }; then
+            missing+=("EVALS_API_TOKEN or CF_ACCESS_CLIENT_ID+CF_ACCESS_CLIENT_SECRET")
+          fi
+          if [ -z "${EVAL_M2M_CLIENT_ID:-}" ]; then
+            missing+=("EVAL_M2M_CLIENT_ID or AGENTFLOW_M2M_AUTH0_CLIENT_ID")
+          fi
+          if [ -z "${EVAL_M2M_CLIENT_SECRET:-}" ]; then
+            missing+=("EVAL_M2M_CLIENT_SECRET or AGENTFLOW_M2M_AUTH0_CLIENT_SECRET")
+          fi
+
           if [ "${#missing[@]}" -gt 0 ]; then
             echo "::error::Missing required evals GitHub environment configuration: ${missing[*]}"
+            echo "Add these on esconsulting-io/agentflow → Settings → Environments → evals."
             exit 1
           fi
+
+          echo "Dashboard: ${EVALS_DASHBOARD_URL}"
+          echo "AgentFlow: ${EVAL_BASE_URL}"
+          echo "Tenant: ${EVAL_M2M_TENANT}"
 
       - name: Annotate dashboard batch with this run
         if: env.BATCH_ID != ''
@@ -81,13 +101,22 @@ jobs:
           DASHBOARD="${EVALS_DASHBOARD_URL%/}"
           RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           echo "Linking batch ${BATCH_ID} to ${RUN_URL}"
-          curl -fsS -X PATCH \
-            -H "Authorization: Bearer ${EVALS_API_TOKEN}" \
-            -H "CF-Access-Client-Id: ${CF_ACCESS_CLIENT_ID}" \
-            -H "CF-Access-Client-Secret: ${CF_ACCESS_CLIENT_SECRET}" \
-            -H "Content-Type: application/json" \
-            -d "{\"github_run_url\":\"${RUN_URL}\"}" \
-            "${DASHBOARD}/eval-runner/batches?id=${BATCH_ID}"
+          curl_args=(
+            -fsS
+            -X PATCH
+            -H "Content-Type: application/json"
+            -d "{\"github_run_url\":\"${RUN_URL}\"}"
+          )
+          if [ -n "${EVALS_API_TOKEN:-}" ]; then
+            curl_args+=(-H "Authorization: Bearer ${EVALS_API_TOKEN}")
+          fi
+          if [ -n "${CF_ACCESS_CLIENT_ID:-}" ] && [ -n "${CF_ACCESS_CLIENT_SECRET:-}" ]; then
+            curl_args+=(
+              -H "CF-Access-Client-Id: ${CF_ACCESS_CLIENT_ID}"
+              -H "CF-Access-Client-Secret: ${CF_ACCESS_CLIENT_SECRET}"
+            )
+          fi
+          curl "${curl_args[@]}" "${DASHBOARD}/eval-runner/batches?id=${BATCH_ID}"
 
       - name: Set up Python
         uses: actions/setup-python@v6
