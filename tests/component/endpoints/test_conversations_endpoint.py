@@ -524,9 +524,11 @@ def test_list_all_conversations_returns_paginated_results():
     assert body["conversations"][1]["attention_status"] is None
     list_conversations.assert_awaited_once_with(
         user_id=canonical_test_user_id("auth0|user_test"),
+        owner_user_id=None,
         limit=10,
         offset=0,
         agent_id=None,
+        feedback=None,
         origin_type=None,
         context_ref_filter=None,
         exclude_origin_type=None,
@@ -538,7 +540,9 @@ def test_list_all_conversations_returns_paginated_results():
     )
     count_conversations.assert_awaited_once_with(
         user_id=canonical_test_user_id("auth0|user_test"),
+        owner_user_id=None,
         agent_id=None,
+        feedback=None,
         origin_type=None,
         context_ref_filter=None,
         exclude_origin_type=None,
@@ -780,7 +784,9 @@ def test_list_tenant_scope_conversations_applies_all_filters_to_page_and_total()
     }
     expected_filters = {
         "user_id": None,
+        "owner_user_id": None,
         "agent_id": "agent_1",
+        "feedback": None,
         "origin_type": "workflow_chat,user_chat",
         "context_ref_filter": expected_filter,
         "exclude_origin_type": "system_chat",
@@ -793,6 +799,84 @@ def test_list_tenant_scope_conversations_applies_all_filters_to_page_and_total()
     assert mock_list.await_args.kwargs == {**expected_filters, "limit": 1, "offset": 0}
     assert mock_count.await_args.kwargs == expected_filters
     mock_get_agent.assert_awaited_once_with("agent_1")
+
+
+def test_list_tenant_scope_conversations_supports_admin_review_filters_and_summary():
+    app = _build_test_app(_test_machine_with_all_conversations_scope)
+    client = TestClient(app)
+    owner_user_id = canonical_test_user_id("auth0|owner")
+    conversation = _make_conversation(owner_user_id=owner_user_id, agent_id="agent_review")
+    conversation.has_positive_feedback = True
+    conversation.has_negative_feedback = True
+
+    with (
+        patch.object(
+            conversations.ConversationService,
+            "list_conversations",
+            new=AsyncMock(return_value=[conversation]),
+        ) as mock_list,
+        patch.object(
+            conversations.ConversationService,
+            "count_conversations",
+            new=AsyncMock(return_value=1),
+        ) as mock_count,
+        patch.object(
+            conversations,
+            "get_agent_by_id",
+            new=AsyncMock(return_value=SimpleNamespace(id="agent_review")),
+        ),
+    ):
+        response = client.get(
+            "/conversations",
+            params={
+                "scope": "tenant",
+                "owner_user_id": owner_user_id,
+                "agent_id": "agent_review",
+                "feedback": "negative",
+            },
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["conversations"][0]["owner_user_id"] == owner_user_id
+    assert body["conversations"][0]["feedback_summary"] == {"positive": True, "negative": True}
+    assert mock_list.await_args.kwargs["owner_user_id"] == owner_user_id
+    assert mock_list.await_args.kwargs["feedback"] == "negative"
+    assert mock_count.await_args.kwargs["owner_user_id"] == owner_user_id
+    assert mock_count.await_args.kwargs["feedback"] == "negative"
+
+
+def test_list_tenant_scope_conversations_supports_multiple_owner_filters():
+    app = _build_test_app(_test_machine_with_all_conversations_scope)
+    client = TestClient(app)
+    owner_user_ids = [
+        canonical_test_user_id("auth0|owner_1"),
+        canonical_test_user_id("auth0|owner_2"),
+    ]
+
+    with (
+        patch.object(
+            conversations.ConversationService,
+            "list_conversations",
+            new=AsyncMock(return_value=[]),
+        ) as mock_list,
+        patch.object(
+            conversations.ConversationService,
+            "count_conversations",
+            new=AsyncMock(return_value=0),
+        ) as mock_count,
+    ):
+        response = client.get(
+            "/conversations",
+            params={
+                "scope": "tenant",
+                "owner_user_ids": ",".join(owner_user_ids),
+            },
+        )
+
+    assert response.status_code == 200
+    assert mock_list.await_args.kwargs["owner_user_ids"] == owner_user_ids
+    assert mock_count.await_args.kwargs["owner_user_ids"] == owner_user_ids
 
 
 def test_list_conversations_rejects_partial_context_ref_filter():
@@ -1274,6 +1358,28 @@ def test_get_conversation_returns_metadata_only():
     assert "messages" not in body
 
 
+def test_get_conversation_tenant_scope_skips_user_grants():
+    app = _build_test_app(_test_admin_user)
+    client = TestClient(app)
+    conv = _make_conversation(conversation_id="conv_tenant_meta")
+    tenant_guard = AsyncMock(return_value=None)
+    visible_guard = AsyncMock(side_effect=AssertionError("tenant reads must not use user grants"))
+    get_conversation_mock = AsyncMock(return_value=conv)
+
+    with (
+        patch.object(conversations, "_require_tenant_scope_conversation_access", new=tenant_guard),
+        patch.object(conversations, "require_conversation_access", new=visible_guard),
+        patch.object(conversations.ConversationService, "get_conversation", new=get_conversation_mock),
+        patch.object(conversations.ConversationService, "get_attention_status", new=AsyncMock(return_value=None)),
+    ):
+        response = client.get("/conversations/conv_tenant_meta", params={"scope": "tenant"})
+
+    assert response.status_code == 200
+    tenant_guard.assert_awaited_once()
+    visible_guard.assert_not_awaited()
+    get_conversation_mock.assert_awaited_once_with("conv_tenant_meta", user_id=None)
+
+
 def test_list_conversation_messages_returns_flat_user_and_assistant_rows():
     app = _build_test_app(_test_user)
     client = TestClient(app)
@@ -1734,6 +1840,35 @@ def test_get_conversation_timeline_returns_correct_structure():
         {"id": "prompt_blocks", "label": "Prompt blocks", "tokens": 900, "item_count": 3},
         {"id": "tools", "label": "Tools", "tokens": 300, "item_count": 12},
     ]
+
+
+def test_get_conversation_timeline_tenant_scope_skips_user_grants():
+    app = _build_test_app(_test_admin_user)
+    client = TestClient(app)
+    conv = _make_conversation(conversation_id="conv_tenant_timeline")
+    mock_db = AsyncMock()
+    mock_db.get_conversation_metrics = AsyncMock(return_value=[])
+    mock_db.get_conversation_attachments = AsyncMock(return_value=[])
+    tenant_guard = AsyncMock(return_value=None)
+    visible_guard = AsyncMock(side_effect=AssertionError("tenant reads must not use user grants"))
+
+    with (
+        patch.object(conversations, "_require_tenant_scope_conversation_access", new=tenant_guard),
+        patch.object(conversations, "require_conversation_access", new=visible_guard),
+        patch.object(conversations.ConversationService, "get_conversation", new=AsyncMock(return_value=conv)),
+        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+        patch.object(conversations.ConversationService, "get_conversation_parts", new=AsyncMock(return_value=[])),
+        patch.object(conversations.ConversationService, "list_markers", new=AsyncMock(return_value=[])),
+        patch.object(conversations.ConversationService, "list_runs", new=AsyncMock(return_value=[])),
+    ):
+        response = client.get(
+            "/conversations/conv_tenant_timeline/timeline",
+            params={"scope": "tenant"},
+        )
+
+    assert response.status_code == 200
+    tenant_guard.assert_awaited_once()
+    visible_guard.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -3168,6 +3303,46 @@ def test_update_conversation_part_feedback_sets_assistant_feedback():
             "feedback_updated_at": ANY,
         },
     )
+
+
+def test_update_conversation_part_feedback_tenant_scope_skips_user_grants():
+    app = _build_test_app(_test_admin_user)
+    client = TestClient(app)
+
+    agent_part = _make_part(part_id="p_agent", part_type="agent_text", seq=1, content="Hello")
+    updated_part = _make_part(
+        part_id="p_agent",
+        part_type="agent_text",
+        seq=1,
+        content="Hello",
+        feedback="thumbs_up",
+        feedback_updated_at=datetime(2026, 4, 24, 12, 0, tzinfo=timezone.utc),
+    )
+    mock_db = AsyncMock()
+    mock_db.update_conversation_part = AsyncMock(return_value=updated_part)
+    tenant_guard = AsyncMock(return_value=None)
+    visible_guard = AsyncMock(side_effect=AssertionError("tenant writes must not use user grants"))
+
+    with (
+        patch.object(conversations, "_require_tenant_scope_conversation_access", new=tenant_guard),
+        patch.object(conversations, "require_conversation_access", new=visible_guard),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation_parts",
+            new=AsyncMock(return_value=[agent_part]),
+        ),
+        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+    ):
+        response = client.patch(
+            "/conversations/conv_feedback/parts/p_agent/feedback",
+            params={"scope": "tenant"},
+            json={"feedback": "thumbs_up"},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["feedback"] == "thumbs_up"
+    tenant_guard.assert_awaited_once()
+    visible_guard.assert_not_awaited()
 
 
 def test_update_conversation_part_feedback_rejects_user_part():

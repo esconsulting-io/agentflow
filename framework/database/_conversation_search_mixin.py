@@ -473,6 +473,30 @@ class _ConversationSearchMixin:
             if isinstance(last_read_at, datetime)
         }
 
+    async def _conversation_feedback_summary(
+        self,
+        session: AsyncSession,
+        conversation_ids: list[str],
+    ) -> dict[str, tuple[bool, bool]]:
+        if not conversation_ids:
+            return {}
+        result = await session.execute(
+            select(ConversationPart.conversation_id, ConversationPart.feedback).where(
+                ConversationPart.conversation_id.in_(conversation_ids),
+                ConversationPart.part_type == AGENT_TEXT_PART_TYPE,
+                ConversationPart.feedback.in_(("thumbs_up", "thumbs_down")),
+                *visible_root_message_part_filter(),
+            )
+        )
+        summary: dict[str, tuple[bool, bool]] = {}
+        for conversation_id, feedback in result.all():
+            positive, negative = summary.get(str(conversation_id), (False, False))
+            summary[str(conversation_id)] = (
+                positive or feedback == "thumbs_up",
+                negative or feedback == "thumbs_down",
+            )
+        return summary
+
     async def _list_conversation_data_with_run_flags(
         self,
         session: AsyncSession,
@@ -491,6 +515,7 @@ class _ConversationSearchMixin:
             conv_ids,
             user_id=attention_user_id,
         )
+        feedback_summary = await self._conversation_feedback_summary(session, conv_ids)
         return [
             self._conversation_to_data(
                 conv,
@@ -499,6 +524,8 @@ class _ConversationSearchMixin:
                 attention_status=attention_statuses.get(conv.id),
                 last_read_at=read_states.get(conv.id),
                 access_level=access_levels.get(conv.id),
+                has_positive_feedback=feedback_summary.get(conv.id, (False, False))[0],
+                has_negative_feedback=feedback_summary.get(conv.id, (False, False))[1],
             )
             for conv in conversations
         ]

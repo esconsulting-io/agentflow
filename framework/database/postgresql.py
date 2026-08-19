@@ -41,6 +41,7 @@ from framework.database._postgresql_helpers import (
 from framework.database._wiki_mixin import _WikiMixin
 from framework.database.agent_mapping import agent_model_to_config
 from framework.database.base import (
+    AGENT_TEXT_PART_TYPE,
     CONVERSATION_ATTENTION_PRIORITIES,
     CONVERSATION_ATTENTION_STATUSES,
     CONVERSATION_GRANT_ACCESS_LEVELS,
@@ -100,6 +101,7 @@ from framework.database.migration_models import (
     PromptBlock,
     PromptConfig,
     UserSettings,
+    visible_root_message_part_filter,
 )
 from framework.exceptions import ArtifactActionEventLimitError
 from framework.logging.enhanced_logger import get_logger
@@ -377,7 +379,10 @@ class PostgreSQLDatabase(
         self,
         *,
         user_id: str | None = None,
+        owner_user_id: str | None = None,
+        owner_user_ids: Sequence[str] | None = None,
         agent_id: str | None = None,
+        feedback: str | None = None,
         origin_type: str | None = None,
         metadata_key: str | None = None,
         metadata_contains: dict[str, Any] | None = None,
@@ -407,8 +412,35 @@ class PostgreSQLDatabase(
         if user_id:
             filters.append(self._conversation_grant_exists(user_id=user_id, required_access_level="viewer"))
 
+        if owner_user_id is not None:
+            filters.append(Conversation.owner_user_id == owner_user_id)
+        if owner_user_ids is not None:
+            filters.append(Conversation.owner_user_id.in_(owner_user_ids))
+
         if agent_id:
             filters.append(Conversation.agent_id == agent_id)
+
+        if feedback is not None:
+            positive_feedback = exists().where(
+                ConversationPart.conversation_id == Conversation.id,
+                ConversationPart.part_type == AGENT_TEXT_PART_TYPE,
+                *visible_root_message_part_filter(),
+                ConversationPart.feedback == "thumbs_up",
+            )
+            negative_feedback = exists().where(
+                ConversationPart.conversation_id == Conversation.id,
+                ConversationPart.part_type == AGENT_TEXT_PART_TYPE,
+                *visible_root_message_part_filter(),
+                ConversationPart.feedback == "thumbs_down",
+            )
+            if feedback == "positive":
+                filters.append(positive_feedback)
+            elif feedback == "negative":
+                filters.append(negative_feedback)
+            elif feedback == "none":
+                filters.append(and_(~positive_feedback, ~negative_feedback))
+            else:
+                raise ValueError(f"Unsupported conversation feedback filter: {feedback}")
 
         if len(included_origin_types) == 1:
             filters.append(Conversation.origin_type == included_origin_types[0])
@@ -967,6 +999,9 @@ class PostgreSQLDatabase(
         access_level: str | None = None,
         unread: bool | None = None,
         viewer_user_id: str | None = None,
+        owner_user_id: str | None = None,
+        owner_user_ids: Sequence[str] | None = None,
+        feedback: str | None = None,
     ) -> list[ConversationData]:
         """List conversations with pagination, optionally filtered by grant-visible user."""
         try:
@@ -974,7 +1009,10 @@ class PostgreSQLDatabase(
                 stmt = select(Conversation).where(
                     *self._conversation_list_filters(
                         user_id=user_id,
+                        owner_user_id=owner_user_id,
+                        owner_user_ids=owner_user_ids,
                         agent_id=agent_id,
+                        feedback=feedback,
                         origin_type=origin_type,
                         metadata_key=metadata_key,
                         metadata_contains=metadata_contains,
@@ -988,7 +1026,7 @@ class PostgreSQLDatabase(
                     )
                 )
 
-                stmt = stmt.order_by(desc(Conversation.updated_at)).limit(limit).offset(offset)
+                stmt = stmt.order_by(desc(Conversation.updated_at), desc(Conversation.id)).limit(limit).offset(offset)
                 result = await session.execute(stmt)
                 conversations = result.scalars().all()
 
@@ -1016,6 +1054,9 @@ class PostgreSQLDatabase(
         access_level: str | None = None,
         unread: bool | None = None,
         viewer_user_id: str | None = None,
+        owner_user_id: str | None = None,
+        owner_user_ids: Sequence[str] | None = None,
+        feedback: str | None = None,
     ) -> int:
         """Count conversations matching list_conversations filters."""
         try:
@@ -1026,7 +1067,10 @@ class PostgreSQLDatabase(
                     .where(
                         *self._conversation_list_filters(
                             user_id=user_id,
+                            owner_user_id=owner_user_id,
+                            owner_user_ids=owner_user_ids,
                             agent_id=agent_id,
+                            feedback=feedback,
                             origin_type=origin_type,
                             metadata_key=metadata_key,
                             metadata_contains=metadata_contains,
@@ -4154,6 +4198,8 @@ class PostgreSQLDatabase(
         attention_status: str | None = None,
         last_read_at: datetime | None = None,
         access_level: str | None = None,
+        has_positive_feedback: bool = False,
+        has_negative_feedback: bool = False,
     ) -> ConversationData:
         return ConversationData(
             id=db_conversation.id,
@@ -4176,6 +4222,8 @@ class PostgreSQLDatabase(
             message_count=message_count,
             attention_status=attention_status,
             access_level=access_level,
+            has_positive_feedback=has_positive_feedback,
+            has_negative_feedback=has_negative_feedback,
         )
 
     @staticmethod

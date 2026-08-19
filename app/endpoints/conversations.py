@@ -107,6 +107,7 @@ from framework.guardrails.review import (
     guardrail_review_from_run_metadata,
     index_runs_by_message_id,
 )
+from framework.identity.principal import parse_canonical_principal_id
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.tracing import tag_span
 from framework.services.access_control_service import require_conversation_access
@@ -817,6 +818,7 @@ class ConversationSummary(BaseModel):
     id: str
     title: str | None
     agent_id: str | None
+    owner_user_id: str | None = None
     created_at: str
     updated_at: str
     is_active: bool
@@ -827,6 +829,7 @@ class ConversationSummary(BaseModel):
     last_message_at: str | None = Field(default=None, description=_LAST_MESSAGE_AT_DESCRIPTION)
     has_active_generation: bool = False
     message_count: int | None = None
+    feedback_summary: dict[str, bool] = Field(default_factory=lambda: {"positive": False, "negative": False})
     attention_status: Literal["needs_approval", "needs_reply", "needs_review"] | None = None
     has_active_goal: bool = False
     active_goal_id: str | None = None
@@ -1027,7 +1030,37 @@ def _conversation_summary_payload(conversation: Any) -> dict[str, Any]:
     """Return the list-summary variant of the shared conversation metadata shape."""
     payload = _conversation_metadata_payload(conversation)
     payload["title"] = payload["title"] or "New Conversation"
+    payload["feedback_summary"] = {
+        "positive": bool(getattr(conversation, "has_positive_feedback", False)),
+        "negative": bool(getattr(conversation, "has_negative_feedback", False)),
+    }
     return payload
+
+
+def _validate_owner_user_id_filter(owner_user_id: str | None) -> str | None:
+    if owner_user_id is None:
+        return None
+    try:
+        return parse_canonical_principal_id(owner_user_id).user_id
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="owner_user_id must be a canonical principal ID") from exc
+
+
+def _validate_owner_user_ids_filter(owner_user_ids: str | None) -> list[str] | None:
+    if owner_user_ids is None:
+        return None
+    values = [value.strip() for value in owner_user_ids.split(",")]
+    if not values or any(not value for value in values):
+        raise HTTPException(status_code=400, detail="owner_user_ids must contain canonical principal IDs")
+    try:
+        for value in values:
+            parse_canonical_principal_id(value)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="owner_user_ids must contain canonical principal IDs",
+        ) from exc
+    return values
 
 
 def _conversation_grant_response(grant: ConversationGrantData) -> ConversationGrantResponse:
@@ -2056,7 +2089,16 @@ async def list_all_conversations(
     ),
     limit: int = Query(50, ge=1, le=100, description="Number of conversations to return"),
     offset: int = Query(0, ge=0, description="Number of conversations to skip"),
+    owner_user_id: str | None = None,
+    owner_user_ids: Annotated[
+        str | None,
+        Query(description="Comma-separated canonical principal IDs to filter by conversation owner"),
+    ] = None,
     agent_id: str | None = Query(None, description="Filter by agent ID"),
+    feedback: Literal["positive", "negative", "none"] | None = Query(
+        None,
+        description="Filter by response feedback: positive, negative, or none",
+    ),
     scope: Literal["visible", "tenant"] = Query(
         "visible",
         description="visible returns conversations granted to the caller; tenant requires admin or tenant-scope access",
@@ -2112,6 +2154,10 @@ async def list_all_conversations(
     else:
         _require_conversation_api_access(current_user)
     try:
+        owner_user_id = _validate_owner_user_id_filter(owner_user_id)
+        validated_owner_user_ids = _validate_owner_user_ids_filter(owner_user_ids)
+        if owner_user_id is not None and validated_owner_user_ids is not None:
+            raise HTTPException(status_code=400, detail="Use either owner_user_id or owner_user_ids, not both")
         validate_conversation_origin_type_filter(origin_type)
         validate_conversation_origin_type_filter(exclude_origin_type, field_name="exclude_origin_type")
     except ValueError as exc:
@@ -2125,33 +2171,29 @@ async def list_all_conversations(
         relationship=context_ref_relationship,
     )
     user_filter = None if scope == "tenant" else current_user.user_id
+    list_kwargs: dict[str, Any] = {
+        "user_id": user_filter,
+        "owner_user_id": owner_user_id,
+        "limit": limit,
+        "offset": offset,
+        "agent_id": agent_id,
+        "feedback": feedback,
+        "origin_type": origin_type,
+        "context_ref_filter": context_ref_filter,
+        "exclude_origin_type": exclude_origin_type,
+        "attention_status": attention_status,
+        "attention_user_id": current_user.user_id,
+        "access_level": access_level,
+        "unread": unread,
+        "viewer_user_id": current_user.user_id,
+    }
+    count_kwargs: dict[str, Any] = {key: value for key, value in list_kwargs.items() if key not in {"limit", "offset"}}
+    if validated_owner_user_ids is not None:
+        list_kwargs["owner_user_ids"] = validated_owner_user_ids
+        count_kwargs["owner_user_ids"] = validated_owner_user_ids
     conversations, total = await asyncio.gather(
-        ConversationService.list_conversations(
-            user_id=user_filter,
-            limit=limit,
-            offset=offset,
-            agent_id=agent_id,
-            origin_type=origin_type,
-            context_ref_filter=context_ref_filter,
-            exclude_origin_type=exclude_origin_type,
-            attention_status=attention_status,
-            attention_user_id=current_user.user_id,
-            access_level=access_level,
-            unread=unread,
-            viewer_user_id=current_user.user_id,
-        ),
-        ConversationService.count_conversations(
-            user_id=user_filter,
-            agent_id=agent_id,
-            origin_type=origin_type,
-            context_ref_filter=context_ref_filter,
-            exclude_origin_type=exclude_origin_type,
-            attention_status=attention_status,
-            attention_user_id=current_user.user_id,
-            access_level=access_level,
-            unread=unread,
-            viewer_user_id=current_user.user_id,
-        ),
+        ConversationService.list_conversations(**list_kwargs),
+        ConversationService.count_conversations(**count_kwargs),
     )
 
     return ConversationListResponse(
@@ -2277,20 +2319,27 @@ async def search_conversations(
 async def get_conversation(
     conversation_id: str = Path(..., description="The conversation ID"),
     current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
+    scope: Literal["visible", "tenant"] = Query(
+        "visible",
+        description="visible returns conversations granted to the caller; tenant requires admin or tenant-scope access",
+    ),
 ):
     """Get conversation metadata only (no messages or timeline).
 
     Cheap lookup for polling whether a conversation has been updated. For the
     full message history use ``/timeline``.
     """
-    await require_conversation_access(
-        conversation_id,
-        current_user.user_id,
-    )
+    if scope == "tenant":
+        await _require_tenant_scope_conversation_access(current_user)
+    else:
+        await require_conversation_access(
+            conversation_id,
+            current_user.user_id,
+        )
 
     conversation = await ConversationService.get_conversation(
         conversation_id,
-        user_id=current_user.user_id,
+        user_id=None if scope == "tenant" else current_user.user_id,
     )
     if not conversation:
         raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
@@ -2960,6 +3009,10 @@ async def add_conversation_message(
 async def get_conversation_timeline(
     conversation_id: str = Path(..., description="The conversation ID"),
     current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
+    scope: Literal["visible", "tenant"] = Query(
+        "visible",
+        description="visible returns conversations granted to the caller; tenant requires admin or tenant-scope access",
+    ),
 ):
     """
     Get a canonical UI-ready conversation timeline.
@@ -2968,10 +3021,13 @@ async def get_conversation_timeline(
     - user-visible messages ordered by seq
     - timeline events (tool/sub-agent containers) attached per assistant message, ordered by seq
     """
-    await require_conversation_access(
-        conversation_id,
-        current_user.user_id,
-    )
+    if scope == "tenant":
+        await _require_tenant_scope_conversation_access(current_user)
+    else:
+        await require_conversation_access(
+            conversation_id,
+            current_user.user_id,
+        )
 
     conversation = await ConversationService.get_conversation(conversation_id)
     if not conversation:
@@ -3097,14 +3153,21 @@ async def update_conversation_part_feedback(
     payload: ConversationPartFeedbackRequest,
     conversation_id: str = Path(..., description="The conversation ID"),
     part_id: str = Path(..., description="The conversation part ID"),
+    scope: Literal["visible", "tenant"] = Query(
+        "visible",
+        description="visible updates conversations the caller can edit; tenant requires admin or tenant-scope access",
+    ),
     current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ) -> ConversationPartFeedbackResponse:
     """Set or clear thumbs feedback for an assistant message."""
-    await require_conversation_access(
-        conversation_id,
-        current_user.user_id,
-        required_access_level="editor",
-    )
+    if scope == "tenant":
+        await _require_tenant_scope_conversation_access(current_user)
+    else:
+        await require_conversation_access(
+            conversation_id,
+            current_user.user_id,
+            required_access_level="editor",
+        )
 
     conv_parts = await ConversationService.get_conversation_parts(conversation_id, limit=None)
     part = next((p for p in conv_parts if p.id == part_id), None)

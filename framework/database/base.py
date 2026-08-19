@@ -334,6 +334,8 @@ class ConversationData(BaseModel):
     structural_version: int = 0
     has_active_generation: bool = False
     message_count: int | None = None
+    has_positive_feedback: bool = False
+    has_negative_feedback: bool = False
     attention_status: ConversationAttentionStatus | None = None
     access_level: ConversationGrantAccessLevel | None = None
     access_grants: list["ConversationGrantData"] = Field(default_factory=list)

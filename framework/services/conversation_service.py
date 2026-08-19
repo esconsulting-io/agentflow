@@ -44,6 +44,7 @@ from framework.database.base import (
 )
 from framework.database.connection import get_database
 from framework.goals.metadata import validate_goal_metadata_update
+from framework.identity.principal import parse_canonical_principal_id
 from framework.llm.utils import RESPONSE_CHAINING_PROVIDERS
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.context_aggregation import (
@@ -124,6 +125,34 @@ def _validate_conversation_list_read_filters(
         raise ValueError("access_level filter requires a viewer user id")
     if unread is not None and viewer_user_id is None:
         raise ValueError("unread filter requires a viewer user id")
+
+
+def _validate_conversation_owner_filter(owner_user_id: str | None) -> str | None:
+    if owner_user_id is None:
+        return None
+    try:
+        return parse_canonical_principal_id(owner_user_id).user_id
+    except ValueError as exc:
+        raise ValueError("owner_user_id must be a canonical principal ID") from exc
+
+
+def _validate_conversation_owner_ids_filter(owner_user_ids: Sequence[str] | None) -> list[str] | None:
+    if owner_user_ids is None:
+        return None
+    if not owner_user_ids:
+        raise ValueError("owner_user_ids must contain canonical principal IDs")
+    try:
+        return [parse_canonical_principal_id(owner_user_id).user_id for owner_user_id in owner_user_ids]
+    except ValueError as exc:
+        raise ValueError("owner_user_ids must contain canonical principal IDs") from exc
+
+
+def _validate_conversation_feedback_filter(feedback: str | None) -> str | None:
+    if feedback is None:
+        return None
+    if feedback not in {"positive", "negative", "none"}:
+        raise ValueError(f"Unsupported conversation feedback filter: {feedback}")
+    return feedback
 
 
 def _validate_conversation_metadata_key_filter(metadata_key: str | None) -> None:
@@ -451,12 +480,20 @@ class ConversationService:
         access_level: str | None = None,
         unread: bool | None = None,
         viewer_user_id: str | None = None,
+        owner_user_id: str | None = None,
+        owner_user_ids: Sequence[str] | None = None,
+        feedback: str | None = None,
     ) -> list[ConversationData]:
         """List conversations with pagination."""
         validate_conversation_origin_type_filter(origin_type)
         validate_conversation_origin_type_filter(exclude_origin_type, field_name="exclude_origin_type")
         _validate_conversation_metadata_key_filter(metadata_key)
         _validate_conversation_metadata_contains_filter(metadata_contains)
+        owner_user_id = _validate_conversation_owner_filter(owner_user_id)
+        owner_user_ids = _validate_conversation_owner_ids_filter(owner_user_ids)
+        if owner_user_id is not None and owner_user_ids is not None:
+            raise ValueError("Use either owner_user_id or owner_user_ids, not both")
+        feedback = _validate_conversation_feedback_filter(feedback)
         if attention_status is not None and attention_status not in CONVERSATION_ATTENTION_STATUSES:
             raise ValueError(f"Unsupported conversation attention status: {attention_status}")
         resolved_attention_user_id = attention_user_id if attention_user_id is not None else user_id
@@ -471,22 +508,27 @@ class ConversationService:
             viewer_user_id=resolved_viewer_user_id,
         )
         db = await get_database()
-        return await db.list_conversations(
-            user_id=user_id,
-            limit=limit,
-            offset=offset,
-            agent_id=agent_id,
-            origin_type=origin_type,
-            metadata_key=metadata_key,
-            metadata_contains=metadata_contains,
-            context_ref_filter=context_ref_filter,
-            exclude_origin_type=exclude_origin_type,
-            attention_status=attention_status,
-            attention_user_id=resolved_attention_user_id,
-            access_level=access_level,
-            unread=unread,
-            viewer_user_id=resolved_viewer_user_id,
-        )
+        list_kwargs = {
+            "user_id": user_id,
+            "owner_user_id": owner_user_id,
+            "limit": limit,
+            "offset": offset,
+            "agent_id": agent_id,
+            "feedback": feedback,
+            "origin_type": origin_type,
+            "metadata_key": metadata_key,
+            "metadata_contains": metadata_contains,
+            "context_ref_filter": context_ref_filter,
+            "exclude_origin_type": exclude_origin_type,
+            "attention_status": attention_status,
+            "attention_user_id": resolved_attention_user_id,
+            "access_level": access_level,
+            "unread": unread,
+            "viewer_user_id": resolved_viewer_user_id,
+        }
+        if owner_user_ids is not None:
+            list_kwargs["owner_user_ids"] = owner_user_ids
+        return await db.list_conversations(**list_kwargs)
 
     @staticmethod
     async def count_conversations(
@@ -502,12 +544,20 @@ class ConversationService:
         access_level: str | None = None,
         unread: bool | None = None,
         viewer_user_id: str | None = None,
+        owner_user_id: str | None = None,
+        owner_user_ids: Sequence[str] | None = None,
+        feedback: str | None = None,
     ) -> int:
         """Count conversations matching list_conversations filters."""
         validate_conversation_origin_type_filter(origin_type)
         validate_conversation_origin_type_filter(exclude_origin_type, field_name="exclude_origin_type")
         _validate_conversation_metadata_key_filter(metadata_key)
         _validate_conversation_metadata_contains_filter(metadata_contains)
+        owner_user_id = _validate_conversation_owner_filter(owner_user_id)
+        owner_user_ids = _validate_conversation_owner_ids_filter(owner_user_ids)
+        if owner_user_id is not None and owner_user_ids is not None:
+            raise ValueError("Use either owner_user_id or owner_user_ids, not both")
+        feedback = _validate_conversation_feedback_filter(feedback)
         if attention_status is not None and attention_status not in CONVERSATION_ATTENTION_STATUSES:
             raise ValueError(f"Unsupported conversation attention status: {attention_status}")
         resolved_attention_user_id = attention_user_id if attention_user_id is not None else user_id
@@ -522,20 +572,25 @@ class ConversationService:
             viewer_user_id=resolved_viewer_user_id,
         )
         db = await get_database()
-        return await db.count_conversations(
-            user_id=user_id,
-            agent_id=agent_id,
-            origin_type=origin_type,
-            metadata_key=metadata_key,
-            metadata_contains=metadata_contains,
-            context_ref_filter=context_ref_filter,
-            exclude_origin_type=exclude_origin_type,
-            attention_status=attention_status,
-            attention_user_id=resolved_attention_user_id,
-            access_level=access_level,
-            unread=unread,
-            viewer_user_id=resolved_viewer_user_id,
-        )
+        count_kwargs = {
+            "user_id": user_id,
+            "owner_user_id": owner_user_id,
+            "agent_id": agent_id,
+            "feedback": feedback,
+            "origin_type": origin_type,
+            "metadata_key": metadata_key,
+            "metadata_contains": metadata_contains,
+            "context_ref_filter": context_ref_filter,
+            "exclude_origin_type": exclude_origin_type,
+            "attention_status": attention_status,
+            "attention_user_id": resolved_attention_user_id,
+            "access_level": access_level,
+            "unread": unread,
+            "viewer_user_id": resolved_viewer_user_id,
+        }
+        if owner_user_ids is not None:
+            count_kwargs["owner_user_ids"] = owner_user_ids
+        return await db.count_conversations(**count_kwargs)
 
     @staticmethod
     async def count_conversation_inbox(

@@ -35,6 +35,7 @@ async def test_list_conversation_data_with_run_flags_marks_busy_rows():
     db._conversation_ids_with_active_agent_run = AsyncMock(return_value={"conv_busy"})
     db._conversation_message_counts = AsyncMock(return_value={"conv_busy": 3, "conv_idle": 0})
     db._conversation_attention_statuses = AsyncMock(return_value={})
+    db._conversation_feedback_summary = AsyncMock(return_value={})
 
     result = await db._list_conversation_data_with_run_flags(
         session=AsyncMock(),

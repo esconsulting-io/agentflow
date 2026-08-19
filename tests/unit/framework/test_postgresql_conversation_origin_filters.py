@@ -18,6 +18,7 @@ from framework.database.migration_models import (
     visible_root_message_part_filter,
 )
 import framework.database.postgresql as postgresql_module
+from tests.fixtures.principals import canonical_test_user_id
 from tests.utils.postgresql_helpers import compile_postgresql_sql, make_postgresql_db
 
 
@@ -96,6 +97,11 @@ class _CapturingSession:
         self.statement = statement
         self.statements.append((statement, params))
         return _EmptyExecuteResult()
+
+    async def scalar(self, statement):
+        self.statement = statement
+        self.statements.append((statement, None))
+        return 0
 
 
 class _SessionContext:
@@ -182,6 +188,65 @@ async def test_list_conversations_filters_by_metadata_containment() -> None:
     assert "conversations.extra_metadata @> " in sql
     assert "agent_lab" in compiled.params.values()
     assert {"agent_lab": {"record_type": "session"}} in compiled.params.values()
+
+
+@pytest.mark.asyncio
+async def test_list_and_count_conversations_share_admin_review_filters() -> None:
+    db = make_postgresql_db()
+    owner_user_id = canonical_test_user_id("auth0|owner")
+    list_session = _CapturingSession()
+    db._async_session_factory = lambda: _SessionContext(list_session)  # type: ignore[assignment]
+
+    await db.list_conversations(
+        owner_user_id=owner_user_id,
+        agent_id="agent_review",
+        feedback="positive",
+    )
+
+    list_sql = compile_postgresql_sql(list_session.statement)
+    assert "conversations.owner_user_id =" in list_sql
+    assert "conversations.agent_id = 'agent_review'" in list_sql
+    assert "conversation_parts.feedback = 'thumbs_up'" in list_sql
+    assert "ORDER BY conversations.updated_at DESC, conversations.id DESC" in list_sql
+
+    count_session = _CapturingSession()
+    db._async_session_factory = lambda: _SessionContext(count_session)  # type: ignore[assignment]
+    await db.count_conversations(
+        owner_user_id=owner_user_id,
+        agent_id="agent_review",
+        feedback="positive",
+    )
+
+    count_sql = compile_postgresql_sql(count_session.statement)
+    assert "conversations.owner_user_id =" in count_sql
+    assert "conversations.agent_id = 'agent_review'" in count_sql
+    assert "conversation_parts.feedback = 'thumbs_up'" in count_sql
+
+
+@pytest.mark.parametrize(
+    ("feedback", "expected", "unexpected"),
+    [
+        pytest.param("positive", "conversation_parts.feedback = 'thumbs_up'", "thumbs_down", id="positive"),
+        pytest.param("negative", "conversation_parts.feedback = 'thumbs_down'", "thumbs_up", id="negative"),
+        pytest.param("none", "conversation_parts.feedback = 'thumbs_up'", "", id="none"),
+    ],
+)
+def test_conversation_feedback_filter_has_expected_existence_semantics(
+    feedback: str,
+    expected: str,
+    unexpected: str,
+) -> None:
+    db = make_postgresql_db()
+    stmt = select(Conversation.id).where(*db._conversation_list_filters(feedback=feedback))
+    sql = compile_postgresql_sql(stmt)
+
+    assert expected in sql
+    if feedback == "none":
+        assert "conversation_parts.feedback NOT IN" not in sql
+        assert sql.count("conversation_parts.feedback = 'thumbs_up'") == 1
+        assert sql.count("conversation_parts.feedback = 'thumbs_down'") == 1
+    else:
+        assert unexpected not in sql
 
 
 @pytest.mark.asyncio
