@@ -2990,6 +2990,48 @@ async def test_raised_tool_exception_serializes_compact_error_without_traceback(
 
 
 @pytest.mark.asyncio
+async def test_mcp_auth_exception_preserves_only_safe_jit_connection_details():
+    class _McpAuthError(RuntimeError):
+        error_type = "MCP_AUTH_REQUIRED"
+        details = {
+            "auth_type": "oauth",
+            "credential_scope": "user",
+            "reason": "missing_credential",
+            "resume_safe": True,
+            "server_id": "server-1",
+            "server_name": "Linear",
+            "provider_token": "must-not-leak",
+        }
+
+    class _McpAuthTool(_RaisingTool):
+        def run(self, **_kwargs):
+            raise _McpAuthError("Connect your account")
+
+    executor = _CapturingToolExecutor(
+        tool_manager=_SingleToolManager(_McpAuthTool(name="mcp_linear")),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(call_id="agent_call", root_call_id="agent_call", verbose=True)
+
+    async for _ in executor.execute(tool_calls=[_tool_call("mcp_linear")], context=ctx):
+        pass
+
+    tool_message = next(message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL)
+    decoded = json.loads(tool_message["content"])
+    assert decoded["error_type"] == "MCP_AUTH_REQUIRED"
+    assert decoded["details"] == {
+        "auth_type": "oauth",
+        "credential_scope": "user",
+        "reason": "missing_credential",
+        "resume_safe": True,
+        "server_id": "server-1",
+        "server_name": "Linear",
+    }
+    assert "provider_token" not in decoded["details"]
+
+
+@pytest.mark.asyncio
 async def test_terminal_error_event_with_extra_fields_remains_failure(monkeypatch):
     cache_calls: list[dict[str, Any]] = []
 

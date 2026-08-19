@@ -194,13 +194,23 @@ async def lifespan(app: FastAPI):
         app.state.worker_tasks.append(asyncio.create_task(_run_outbox_worker()))
         logger.info("Persistence outbox worker started")
 
-        from config.settings import MCP_TOKEN_REFRESH_WORKER_ENABLED
+        from config.settings import (
+            MCP_TOKEN_REFRESH_WORKER_ENABLED,
+            MCP_TOOL_PROJECTION_REFRESH_WORKER_ENABLED,
+        )
 
         if MCP_TOKEN_REFRESH_WORKER_ENABLED:
             app.state.worker_tasks.append(asyncio.create_task(_run_mcp_token_refresh_worker()))
             logger.info("MCP OAuth token refresh worker started")
         else:
             logger.info("MCP OAuth token refresh worker disabled (MCP_TOKEN_REFRESH_WORKER_ENABLED=false)")
+        if MCP_TOOL_PROJECTION_REFRESH_WORKER_ENABLED:
+            app.state.worker_tasks.append(asyncio.create_task(_run_mcp_projection_refresh_worker()))
+            logger.info("MCP user tool projection refresh worker started")
+        else:
+            logger.info(
+                "MCP user tool projection refresh worker disabled (MCP_TOOL_PROJECTION_REFRESH_WORKER_ENABLED=false)"
+            )
     else:
         logger.info(f"Background workers disabled (WORKER_MODE={worker_mode})")
 
@@ -782,6 +792,38 @@ async def _run_mcp_token_refresh_worker() -> None:
             logger.error("MCP token refresh worker poll error", exc_info=True)
 
         await asyncio.sleep(POLL_INTERVAL)
+
+
+async def _run_mcp_projection_refresh_worker() -> None:
+    """Refresh stale per-user MCP projections across initialized tenants."""
+    from config.settings import MCP_TOOL_PROJECTION_REFRESH_WORKER_INTERVAL_SECONDS
+    from framework.workers.mcp_projection_refresh_worker import poll_tenant
+
+    poll_interval = MCP_TOOL_PROJECTION_REFRESH_WORKER_INTERVAL_SECONDS
+    per_tenant_timeout = 120
+    semaphore = asyncio.Semaphore(_WORKER_CONCURRENCY)
+
+    while True:
+        try:
+            tenant_names = _get_all_tenant_names()
+
+            async def poll_one(name: str) -> None:
+                async with semaphore:
+                    try:
+                        await asyncio.wait_for(poll_tenant(name), timeout=per_tenant_timeout)
+                    except asyncio.TimeoutError:
+                        logger.warning(f"MCP projection refresh worker poll timed out for tenant {name}")
+                    except Exception:
+                        logger.error(f"MCP projection refresh worker poll failed for tenant {name}", exc_info=True)
+
+            if tenant_names:
+                await asyncio.gather(*(poll_one(name) for name in sorted(tenant_names)))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.error("MCP projection refresh worker poll error", exc_info=True)
+
+        await asyncio.sleep(poll_interval)
 
 
 async def _cleanup_services():

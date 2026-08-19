@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -17,6 +18,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from framework.mcp.client import DiscoveredMcpTool, McpClientError, McpDiscoveryResult
 from framework.mcp.credentials import McpCredentialRecord, McpCredentialSummaryRecord
 from framework.mcp.models import McpServerRecord
+from framework.mcp.oauth_flow import McpOauthFlowError
 from framework.mcp.service import McpService, McpServiceError
 from framework.mcp.token_refresh import McpReauthRequiredError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -148,6 +150,7 @@ async def test_create_mcp_server_succeeds_without_leaking_credentials(monkeypatc
             display_name=kwargs["display_name"],
             icon=kwargs["icon"],
             endpoint_url=kwargs["endpoint_url"],
+            auth_type=kwargs["auth_type"],
             allowed_credential_scopes=tuple(kwargs["allowed_credential_scopes"]),
             default_credential_scope=kwargs["default_credential_scope"],
         )
@@ -166,6 +169,7 @@ async def test_create_mcp_server_succeeds_without_leaking_credentials(monkeypatc
                 "display_name": "Retail Demo",
                 "icon": "https://example.com/datadog.svg",
                 "endpoint_url": "https://mcpdemo.tools/mcp",
+                "auth_type": "none",
                 "allowed_credential_scopes": ["tenant"],
                 "default_credential_scope": "tenant",
             },
@@ -177,6 +181,81 @@ async def test_create_mcp_server_succeeds_without_leaking_credentials(monkeypatc
     assert body["icon"] == "https://example.com/datadog.svg"
     assert body["credentials"] == []
     assert "payload" not in body
+
+
+async def test_create_mcp_server_infers_oauth_for_legacy_clients_that_omit_auth_type(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    async def _create_server(**kwargs: Any) -> McpServerRecord:
+        captured.update(kwargs)
+        return _server(
+            auth_type=kwargs["auth_type"],
+            allowed_credential_scopes=tuple(kwargs["allowed_credential_scopes"]),
+            default_credential_scope=kwargs["default_credential_scope"],
+        )
+
+    monkeypatch.setattr(McpService, "create_server", _create_server)
+
+    async def _list_credentials(**_kwargs: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(McpService, "list_credentials", _list_credentials)
+
+    async with _client(_principal()) as client:
+        response = await client.post(
+            "/api/v1/mcp/servers",
+            json={
+                "name": "legacy_oauth",
+                "display_name": "Legacy OAuth",
+                "endpoint_url": "https://mcpdemo.tools/mcp",
+                "allowed_credential_scopes": ["user"],
+                "default_credential_scope": "user",
+                "oauth_issuer": "https://auth.example.com",
+                "oauth_client_id": "legacy-client",
+            },
+        )
+
+    assert response.status_code == 201, response.text
+    assert captured["auth_type"] == "oauth"
+
+
+async def test_create_mcp_server_normalizes_legacy_ambiguous_scopes_to_no_auth(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    async def _create_server(**kwargs: Any) -> McpServerRecord:
+        captured.update(kwargs)
+        return _server(
+            auth_type=kwargs["auth_type"],
+            allowed_credential_scopes=tuple(kwargs["allowed_credential_scopes"]),
+            default_credential_scope=kwargs["default_credential_scope"],
+        )
+
+    async def _list_credentials(**_kwargs: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(McpService, "create_server", _create_server)
+    monkeypatch.setattr(McpService, "list_credentials", _list_credentials)
+
+    async with _client(_principal()) as client:
+        response = await client.post(
+            "/api/v1/mcp/servers",
+            json={
+                "name": "legacy_ambiguous",
+                "display_name": "Legacy Ambiguous",
+                "endpoint_url": "https://mcpdemo.tools/mcp",
+                "allowed_credential_scopes": ["tenant", "user"],
+                "default_credential_scope": "tenant",
+            },
+        )
+
+    assert response.status_code == 201, response.text
+    assert captured["auth_type"] == "none"
+    assert captured["allowed_credential_scopes"] == ("tenant",)
+    assert captured["default_credential_scope"] == "tenant"
 
 
 async def test_list_mcp_servers_batches_lookups_for_all_servers(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -235,6 +314,355 @@ async def test_list_mcp_servers_batches_lookups_for_all_servers(monkeypatch: pyt
     assert credential_calls == [([server.id for server in servers], principal.user_id)]
 
 
+async def test_list_mcp_connections_exposes_only_current_user_connection_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    principal = _principal(
+        principal_type="user",
+        scopes=["tools:read"],
+        user_id=canonical_test_user_id("auth0|bridge-user"),
+    )
+    server = _server(
+        auth_type="oauth",
+        allowed_credential_scopes=("user",),
+        default_credential_scope="user",
+        oauth_client_id="sensitive-client-id",
+        oauth_issuer="https://private.example",
+        endpoint_url="https://private.example/mcp",
+    )
+    own_summary = McpCredentialSummaryRecord(
+        server_id=server.id,
+        credential_scope="user",
+        user_id=principal.user_id,
+        auth_type="oauth",
+        status="active",
+        background_safe=False,
+        refreshable=True,
+    )
+
+    async def _list_servers() -> list[McpServerRecord]:
+        return [server]
+
+    async def _list_visible_credentials(
+        *, server_ids: list[str], user_id: str | None
+    ) -> dict[str, list[McpCredentialSummaryRecord]]:
+        assert server_ids == [server.id]
+        assert user_id == principal.user_id
+        return {server.id: [own_summary]}
+
+    monkeypatch.setattr(McpService, "list_servers", _list_servers)
+    monkeypatch.setattr(
+        McpService,
+        "list_visible_credential_summaries_by_server",
+        _list_visible_credentials,
+    )
+
+    async with _client(principal) as client:
+        response = await client.get("/api/v1/mcp/connections")
+
+    assert response.status_code == 200, response.text
+    assert response.json() == [
+        {
+            "id": server.id,
+            "display_name": server.display_name,
+            "description": None,
+            "icon": None,
+            "status": "active",
+            "auth_type": "oauth",
+            "credential": {
+                "credential_scope": "user",
+                "user_id": principal.user_id,
+                "auth_type": "oauth",
+                "status": "active",
+                "background_safe": False,
+                "refreshable": True,
+            },
+        }
+    ]
+    assert "endpoint_url" not in response.json()[0]
+    assert "oauth_client_id" not in response.json()[0]
+
+
+async def test_direct_oauth_start_binds_bridge_principal_and_agentflow_callback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    principal = _principal(principal_type="user", user_id=canonical_test_user_id("auth0|bridge-user"))
+    server = _server(
+        auth_type="oauth",
+        allowed_credential_scopes=("user",),
+        default_credential_scope="user",
+    )
+    captured: dict[str, Any] = {}
+
+    async def _get_server(server_id: str) -> McpServerRecord:
+        assert server_id == server.id
+        return server
+
+    async def _start_authorization(**kwargs: Any) -> Any:
+        captured.update(kwargs)
+        return SimpleNamespace(
+            authorization_url="https://provider.example/authorize",
+            state="agentflow.nonce.signature",
+            expires_at=datetime.now(timezone.utc) + timedelta(minutes=10),
+        )
+
+    monkeypatch.setattr(McpService, "get_server", _get_server)
+    monkeypatch.setattr(mcp_endpoint_module, "start_authorization", _start_authorization)
+    monkeypatch.setattr(
+        mcp_endpoint_module.settings,
+        "MCP_OAUTH_PUBLIC_CALLBACK_URL",
+        "https://agentflow.example.com/api/v1/mcp/oauth/callback",
+    )
+    monkeypatch.setattr(
+        mcp_endpoint_module.settings,
+        "MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS",
+        "https://agentflow.example.com",
+    )
+
+    async with _client(principal) as client:
+        response = await client.post(
+            f"/api/v1/mcp/servers/{server.id}/oauth/flows",
+            json={"launch_id": "00000000-0000-4000-8000-000000000001"},
+        )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["flow_id"] == "agentflow.nonce.signature"
+    assert captured["credential_scope"] == "user"
+    assert captured["user_id"] == principal.user_id
+    assert captured["direct_callback_tenant"] == principal.tenant_name
+    assert str(captured["launch_id"]) == "00000000-0000-4000-8000-000000000001"
+    assert captured["redirect_uri"] == "https://agentflow.example.com/api/v1/mcp/oauth/callback"
+
+
+async def test_oauth_popup_launch_returns_only_provider_url_without_user_auth(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _launch(*, launch_id: uuid.UUID) -> str:
+        assert str(launch_id) == "00000000-0000-4000-8000-000000000001"
+        return "https://provider.example/authorize?state=opaque"
+
+    monkeypatch.setattr(mcp_endpoint_module, "get_oauth_launch_url", _launch)
+
+    async with _client(None) as client:
+        response = await client.get("/api/v1/mcp/oauth/launches/00000000-0000-4000-8000-000000000001")
+
+    assert response.status_code == 200
+    assert response.json() == {"authorization_url": "https://provider.example/authorize?state=opaque"}
+
+
+def test_pending_projection_is_not_exposed_as_a_public_credential_status() -> None:
+    credential = replace(
+        _oauth_credential(str(uuid.uuid4()), scope="user", user_id=canonical_test_user_id("auth0|owner")),
+        status="pending_projection",
+    )
+
+    assert mcp_endpoint_module._credential_summary_response(credential).status == "disabled"
+    assert mcp_endpoint_module._credential_response(credential).status == "disabled"
+
+
+async def test_direct_oauth_poll_is_visible_only_to_initiating_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    owner = _principal(principal_type="user", user_id=canonical_test_user_id("auth0|owner"))
+
+    async def _status(*, state: str) -> Any:
+        assert state == "flow-1"
+        return SimpleNamespace(user_id=owner.user_id, credential_scope="user", flow_status="completed")
+
+    monkeypatch.setattr(mcp_endpoint_module, "get_oauth_flow_status", _status)
+
+    async with _client(owner) as client:
+        owner_response = await client.get("/api/v1/mcp/oauth/flows/flow-1")
+    assert owner_response.status_code == 200
+    assert owner_response.json() == {"status": "completed"}
+
+    intruder = _principal(principal_type="user", user_id=canonical_test_user_id("auth0|intruder"))
+    async with _client(intruder) as client:
+        intruder_response = await client.get("/api/v1/mcp/oauth/flows/flow-1")
+    assert intruder_response.status_code == 403
+
+
+async def test_direct_oauth_callback_exchanges_server_side_without_bridge_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = _server(
+        auth_type="oauth",
+        allowed_credential_scopes=("user",),
+        default_credential_scope="user",
+    )
+    credential = McpCredentialRecord(
+        id=str(uuid.uuid4()),
+        server_id=server.id,
+        credential_scope="user",
+        user_id=canonical_test_user_id("auth0|owner"),
+        auth_type="oauth",
+        encrypted_payload="encrypted",
+        status="active",
+        oauth_grant_id=str(uuid.uuid4()),
+    )
+    exchanged: dict[str, Any] = {}
+    projected: dict[str, Any] = {}
+    provisioned: dict[str, Any] = {}
+    completed: list[str] = []
+    discovery = McpDiscoveryResult(
+        server_name="retail_demo",
+        server_version="1.0.0",
+        protocol_version="2025-11-25",
+        tools=[],
+        catalog_digest="a" * 64,
+    )
+
+    @asynccontextmanager
+    async def _tenant_context(tenant: str) -> AsyncIterator[None]:
+        assert tenant == "agentflow"
+        yield
+
+    async def _peek(*, state: str) -> Any:
+        assert state == "signed-state"
+        return SimpleNamespace(
+            server_id=server.id,
+            credential_scope="user",
+            user_id=credential.user_id,
+            redirect_uri="http://test/api/v1/mcp/oauth/callback",
+        )
+
+    async def _get_server(server_id: str) -> McpServerRecord:
+        assert server_id == server.id
+        return server
+
+    async def _complete(**kwargs: Any) -> Any:
+        exchanged.update(kwargs)
+        return SimpleNamespace(credential=credential)
+
+    async def _complete_projection(
+        **kwargs: Any,
+    ) -> tuple[McpCredentialRecord, McpDiscoveryResult]:
+        projected.update(kwargs)
+        completed.append(kwargs["state"])
+        return credential, discovery
+
+    async def _provision(**kwargs: Any) -> None:
+        provisioned.update(kwargs)
+
+    monkeypatch.setattr(mcp_endpoint_module, "tenant_from_direct_callback_state", lambda _state: "agentflow")
+    monkeypatch.setattr(mcp_endpoint_module, "tenant_context", _tenant_context)
+    monkeypatch.setattr(mcp_endpoint_module, "peek_oauth_state", _peek)
+    monkeypatch.setattr(McpService, "get_server", _get_server)
+    monkeypatch.setattr(mcp_endpoint_module, "exchange_authorization_pending_completion", _complete)
+    monkeypatch.setattr(mcp_endpoint_module, "_complete_user_oauth_projection", _complete_projection)
+    monkeypatch.setattr(mcp_endpoint_module, "_provision_user_mcp_tools_best_effort", _provision)
+    monkeypatch.setattr(mcp_endpoint_module, "headers_for_credential", lambda *_args, **_kwargs: {})
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.get(
+            "/api/v1/mcp/oauth/callback",
+            params={"state": "signed-state", "code": "provider-code"},
+        )
+
+    assert response.status_code == 200, response.text
+    assert "window.close()" in response.text
+    assert "This window will close automatically." in response.text
+    assert "script-src 'nonce-" in response.headers["content-security-policy"]
+    assert exchanged["credential_scope"] == "user"
+    assert exchanged["user_id"] == credential.user_id
+    assert exchanged["code"] == "provider-code"
+    assert exchanged["background_safe"] is False
+    assert projected == {
+        "state": "signed-state",
+        "server": server,
+        "credential": credential,
+        "user_id": credential.user_id,
+        "headers": {},
+    }
+    assert completed == ["signed-state"]
+    assert provisioned == {
+        "server": server,
+        "discovery": discovery,
+        "user_id": credential.user_id,
+    }
+
+
+async def test_oauth_completion_stores_neutral_catalog_and_user_projection_atomically(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = _server(
+        auth_type="oauth",
+        allowed_credential_scopes=("user",),
+        default_credential_scope="user",
+    )
+    pending = replace(
+        _oauth_credential(
+            server.id,
+            scope="user",
+            user_id=canonical_test_user_id("auth0|owner"),
+        ),
+        status="pending_projection",
+    )
+    active = replace(pending, status="active")
+    discovery = _discovery()
+    calls: list[str] = []
+
+    class FakeSession:
+        async def commit(self) -> None:
+            calls.append("commit")
+
+    session = FakeSession()
+
+    class SessionContext:
+        async def __aenter__(self) -> FakeSession:
+            return session
+
+        async def __aexit__(self, *_args: Any) -> None:
+            return None
+
+    async def _database() -> Any:
+        return SimpleNamespace(async_session_factory=SessionContext)
+
+    async def _discover(_url: str, *, headers: dict[str, str]) -> McpDiscoveryResult:
+        assert headers == {"Authorization": "Bearer user"}
+        calls.append("discover")
+        return discovery
+
+    async def _catalog(_server_id: str, **kwargs: Any) -> None:
+        assert kwargs == {"discovery": discovery, "session": session}
+        calls.append("catalog")
+
+    async def _projection(**kwargs: Any) -> None:
+        assert kwargs["server_id"] == server.id
+        assert kwargs["user_id"] == pending.user_id
+        assert kwargs["credential_grant_id"] == pending.oauth_grant_id
+        assert kwargs["discovery"] is discovery
+        assert kwargs["session"] is session
+        calls.append("projection")
+
+    async def _activate(**kwargs: Any) -> McpCredentialRecord:
+        assert kwargs["session"] is session
+        calls.append("activate")
+        return active
+
+    async def _mark_completed(*, state: str, session: Any) -> None:
+        assert state == "signed-state"
+        assert session is not None
+        calls.append("complete")
+
+    monkeypatch.setattr(mcp_endpoint_module, "get_database", _database)
+    monkeypatch.setattr(McpService, "discover_url", _discover)
+    monkeypatch.setattr(McpService, "merge_user_discovery_into_catalog", _catalog)
+    monkeypatch.setattr(McpService, "replace_user_tool_access", _projection)
+    monkeypatch.setattr(McpService, "activate_oauth_grant", _activate)
+    monkeypatch.setattr(mcp_endpoint_module, "mark_oauth_flow_completed", _mark_completed)
+
+    result = await mcp_endpoint_module._complete_user_oauth_projection(
+        state="signed-state",
+        server=server,
+        credential=pending,
+        user_id=pending.user_id or "",
+        headers={"Authorization": "Bearer user"},
+    )
+
+    assert result == (active, discovery)
+    assert calls == ["discover", "catalog", "projection", "activate", "complete", "commit"]
+
+
 async def test_list_mcp_catalog_returns_only_installable_validation_statuses() -> None:
     async with _client(_principal()) as client:
         response = await client.get("/api/v1/mcp/catalog")
@@ -266,6 +694,7 @@ async def test_install_mcp_catalog_supported_item_creates_server_and_returns_oau
             name=kwargs["name"],
             display_name=kwargs["display_name"],
             endpoint_url=kwargs["endpoint_url"],
+            auth_type=kwargs["auth_type"],
             allowed_credential_scopes=tuple(kwargs["allowed_credential_scopes"]),
             default_credential_scope=kwargs["default_credential_scope"],
         )
@@ -300,8 +729,9 @@ async def test_install_mcp_catalog_supported_item_creates_server_and_returns_oau
             "description": "Linear's hosted MCP server for issues, projects, and workspace context.",
             "icon": "https://linear.app/favicon.ico",
             "endpoint_url": "https://mcp.linear.app/mcp",
-            "allowed_credential_scopes": ("tenant", "user"),
-            "default_credential_scope": "tenant",
+            "auth_type": "oauth",
+            "allowed_credential_scopes": ("user",),
+            "default_credential_scope": "user",
             "tenant_context_header": None,
         }
     ]
@@ -391,7 +821,8 @@ async def test_install_mcp_catalog_existing_server_updates_metadata(
                 "description": "Notion's hosted MCP server for workspace content.",
                 "icon": "https://www.notion.so/images/favicon.ico",
                 "endpoint_url": "https://mcp.notion.com/mcp",
-                "allowed_credential_scopes": ("tenant", "user"),
+                "auth_type": "oauth",
+                "allowed_credential_scopes": ("user",),
                 "default_credential_scope": "user",
                 "tenant_context_header": None,
                 "status": "active",
@@ -475,6 +906,7 @@ async def test_create_mcp_server_rejects_machine_without_tool_write_scope() -> N
                 "name": "retail_demo",
                 "display_name": "Retail Demo",
                 "endpoint_url": "https://mcpdemo.tools/mcp",
+                "auth_type": "none",
             },
         )
 
@@ -515,6 +947,7 @@ async def test_create_mcp_server_duplicate_maps_to_conflict(monkeypatch: pytest.
                 "name": "retail_demo",
                 "display_name": "Retail Demo",
                 "endpoint_url": "https://mcpdemo.tools/mcp",
+                "auth_type": "none",
             },
         )
 
@@ -579,6 +1012,62 @@ async def test_discover_mcp_server_returns_catalog_contract(monkeypatch: pytest.
     assert body["server_name"] == "mcp-retail-server"
     assert body["tools"][0]["remote_tool_name"] == "return_policy"
     assert body["tools"][0]["imported_enabled"] is False
+
+
+async def test_get_mcp_server_catalog_returns_persisted_discovery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    discovery = _discovery()
+    server = _server(last_catalog=discovery.catalog_payload())
+
+    async def _get_server(_server_id: str) -> McpServerRecord:
+        return server
+
+    async def _list_imported_tools(_server_id: str) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(McpService, "get_server", _get_server)
+    monkeypatch.setattr(McpService, "list_imported_tools", _list_imported_tools)
+
+    async with _client(_principal()) as client:
+        response = await client.get(f"/api/v1/mcp/servers/{server.id}/catalog")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["catalog_digest"] == discovery.catalog_digest
+    assert response.json()["tools"][0]["remote_tool_name"] == "return_policy"
+
+
+async def test_get_mcp_server_catalog_reports_missing_persisted_discovery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = _server(last_catalog=None)
+
+    async def _get_server(_server_id: str) -> McpServerRecord:
+        return server
+
+    monkeypatch.setattr(McpService, "get_server", _get_server)
+
+    async with _client(_principal()) as client:
+        response = await client.get(f"/api/v1/mcp/servers/{server.id}/catalog")
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "MCP server has no discovered catalog"
+
+
+async def test_get_mcp_server_catalog_requires_admin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = _server(last_catalog=_discovery().catalog_payload())
+
+    async def _get_server(_server_id: str) -> McpServerRecord:
+        return server
+
+    monkeypatch.setattr(McpService, "get_server", _get_server)
+
+    async with _client(_principal(scopes=["chat:read"])) as client:
+        response = await client.get(f"/api/v1/mcp/servers/{server.id}/catalog")
+
+    assert response.status_code == 403
 
 
 @pytest.mark.parametrize("route", ["discover", "test"])
@@ -869,6 +1358,7 @@ async def test_create_mcp_server_with_oauth_round_trips_without_leaking_secret(
             name=kwargs["name"],
             display_name=kwargs["display_name"],
             endpoint_url=kwargs["endpoint_url"],
+            auth_type=kwargs["auth_type"],
             allowed_credential_scopes=tuple(kwargs["allowed_credential_scopes"]),
             default_credential_scope=kwargs["default_credential_scope"],
             oauth_issuer=kwargs["oauth_issuer"],
@@ -890,6 +1380,9 @@ async def test_create_mcp_server_with_oauth_round_trips_without_leaking_secret(
                 "name": "retail_demo",
                 "display_name": "Retail Demo",
                 "endpoint_url": "https://mcpdemo.tools/mcp",
+                "auth_type": "oauth",
+                "allowed_credential_scopes": ["user"],
+                "default_credential_scope": "user",
                 "oauth_issuer": "https://auth.tools/",
                 "oauth_client_id": "client-abc",
                 "oauth_client_secret": "super-secret-value",
@@ -943,6 +1436,9 @@ async def test_patch_mcp_server_oauth_fields_round_trip_without_leaking_secret(
     async def _update_server(_server_id: str, **kwargs: Any) -> McpServerRecord:
         captured.update(kwargs)
         return _server(
+            auth_type="oauth",
+            allowed_credential_scopes=("user",),
+            default_credential_scope="user",
             oauth_issuer="https://auth.tools/",
             oauth_client_id="client-xyz",
             oauth_scopes="read",
@@ -968,6 +1464,9 @@ async def test_patch_mcp_server_oauth_fields_round_trip_without_leaking_secret(
         response = await client.patch(
             f"/api/v1/mcp/servers/{uuid.uuid4()}",
             json={
+                "auth_type": "oauth",
+                "allowed_credential_scopes": ["user"],
+                "default_credential_scope": "user",
                 "oauth_issuer": "https://auth.tools/",
                 "oauth_client_id": "client-xyz",
                 "oauth_client_secret": "rotated-secret",
@@ -1130,6 +1629,7 @@ def _user_principal(
 
 def _oauth_server(**overrides: Any) -> McpServerRecord:
     return _server(
+        auth_type="oauth",
         oauth_issuer="https://auth.example.com",
         oauth_client_id="client-abc",
         **overrides,
@@ -1163,7 +1663,7 @@ async def test_oauth_start_persists_and_returns_url(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(McpService, "get_server", _get_server)
     monkeypatch.setattr(mcp_endpoint_module, "start_authorization", _start)
 
-    async with _client(_principal()) as client:
+    async with _client(_user_principal(user_id=canonical_test_user_id("auth0|alice"))) as client:
         response = await client.post(
             f"/api/v1/mcp/servers/{server.id}/oauth/start",
             json={"redirect_uri": REDIRECT_URI},
@@ -1173,9 +1673,8 @@ async def test_oauth_start_persists_and_returns_url(monkeypatch: pytest.MonkeyPa
     body = response.json()
     assert "code_challenge_method=S256" in body["authorization_url"]
     assert body["state"] == "st"
-    # tenant default scope, no user binding for an admin machine principal.
-    assert captured["credential_scope"] == "tenant"
-    assert captured["user_id"] is None
+    assert captured["credential_scope"] == "user"
+    assert captured["user_id"] == canonical_test_user_id("auth0|alice")
 
 
 async def test_oauth_start_requires_configured_origins(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1191,7 +1690,7 @@ async def test_oauth_start_requires_configured_origins(monkeypatch: pytest.Monke
     monkeypatch.setattr(McpService, "get_server", _get_server)
     monkeypatch.setattr(mcp_endpoint_module, "start_authorization", _start)
 
-    async with _client(_principal()) as client:
+    async with _client(_user_principal()) as client:
         response = await client.post(
             f"/api/v1/mcp/servers/{server.id}/oauth/start",
             json={"redirect_uri": REDIRECT_URI},
@@ -1210,7 +1709,7 @@ async def test_oauth_start_rejects_wrong_origin(monkeypatch: pytest.MonkeyPatch)
 
     monkeypatch.setattr(McpService, "get_server", _get_server)
 
-    async with _client(_principal()) as client:
+    async with _client(_user_principal()) as client:
         response = await client.post(
             f"/api/v1/mcp/servers/{server.id}/oauth/start",
             json={"redirect_uri": "https://evil.example.com/cb"},
@@ -1237,7 +1736,8 @@ async def test_oauth_start_user_cannot_request_tenant_scope(monkeypatch: pytest.
             json={"credential_scope": "tenant", "redirect_uri": REDIRECT_URI},
         )
 
-    assert response.status_code == 403
+    assert response.status_code == 422
+    assert "always user-owned" in response.text
 
 
 async def test_oauth_start_user_scope_binds_caller(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1300,6 +1800,7 @@ def _oauth_credential(server_id: str, *, scope: str = "tenant", user_id: str | N
         status="active",
         background_safe=scope == "tenant",
         refreshable=True,
+        oauth_grant_id=str(uuid.uuid4()),
     )
 
 
@@ -1310,33 +1811,43 @@ async def test_oauth_exchange_persists_credential(monkeypatch: pytest.MonkeyPatc
         return server
 
     async def _peek(*, state: str) -> Any:
-        return SimpleNamespace(server_id=server.id, credential_scope="tenant", user_id=None, redirect_uri=REDIRECT_URI)
+        return SimpleNamespace(
+            server_id=server.id,
+            credential_scope="user",
+            user_id=canonical_test_user_id("auth0|alice"),
+            redirect_uri=REDIRECT_URI,
+        )
 
     captured: dict[str, Any] = {}
 
     async def _complete(**kwargs: Any) -> Any:
         captured.update(kwargs)
-        return SimpleNamespace(credential=_oauth_credential(server.id, scope="tenant"))
-
-    provisioned: dict[str, Any] = {}
-
-    async def _auto_provision(*, server_id: str, credential: Any, tenant_id: str | None, actor_user_id: str) -> None:
-        provisioned.update(
-            {
-                "server_id": server_id,
-                "credential": credential,
-                "tenant_id": tenant_id,
-                "actor_user_id": actor_user_id,
-            }
+        return SimpleNamespace(
+            credential=_oauth_credential(server.id, scope="user", user_id=canonical_test_user_id("auth0|alice"))
         )
+
+    projected: dict[str, Any] = {}
+    provisioned: dict[str, Any] = {}
+    discovery = _discovery()
+
+    async def _complete_projection(
+        **kwargs: Any,
+    ) -> tuple[McpCredentialRecord, McpDiscoveryResult]:
+        projected.update(kwargs)
+        return kwargs["credential"], discovery
+
+    async def _provision(**kwargs: Any) -> None:
+        provisioned.update(kwargs)
 
     monkeypatch.setattr(McpService, "get_server", _get_server)
     monkeypatch.setattr(mcp_endpoint_module, "peek_oauth_state", _peek)
-    monkeypatch.setattr(mcp_endpoint_module, "complete_authorization", _complete)
-    monkeypatch.setattr(mcp_endpoint_module, "_auto_provision_mcp_after_credential_change", _auto_provision)
+    monkeypatch.setattr(mcp_endpoint_module, "exchange_authorization_pending_completion", _complete)
+    monkeypatch.setattr(mcp_endpoint_module, "_complete_user_oauth_projection", _complete_projection)
+    monkeypatch.setattr(mcp_endpoint_module, "_provision_user_mcp_tools_best_effort", _provision)
+    monkeypatch.setattr(mcp_endpoint_module, "headers_for_credential", lambda *_args, **_kwargs: {})
     monkeypatch.setattr(mcp_endpoint_module.tool_registry, "invalidate_tenant_state", lambda: None)
 
-    async with _client(_principal()) as client:
+    async with _client(_user_principal(user_id=canonical_test_user_id("auth0|alice"))) as client:
         response = await client.post(
             f"/api/v1/mcp/servers/{server.id}/oauth/exchange",
             json={"code": "auth-code", "state": "st", "redirect_uri": REDIRECT_URI},
@@ -1345,15 +1856,137 @@ async def test_oauth_exchange_persists_credential(monkeypatch: pytest.MonkeyPatc
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["auth_type"] == "oauth"
-    assert body["credential_scope"] == "tenant"
-    assert captured["credential_scope"] == "tenant"
+    assert body["credential_scope"] == "user"
+    assert body["status"] == "active"
+    assert captured["credential_scope"] == "user"
     # Authorization code is never echoed to the client.
     assert "auth-code" not in response.text
-    # A successful exchange kicks off best-effort auto-provisioning (discover + import +
-    # enable + assign) so the admin does not have to wire tools up by hand.
-    assert provisioned["server_id"] == server.id
-    assert provisioned["credential"].credential_scope == "tenant"
-    assert provisioned["actor_user_id"] == canonical_test_user_id("svc|admin", kind="service")
+    # A successful exchange refreshes the connected user's tool projection without
+    # requiring another request from the customer app.
+    assert projected["state"] == "st"
+    assert projected["server"] is server
+    assert projected["credential"].credential_scope == "user"
+    assert projected["user_id"] == canonical_test_user_id("auth0|alice")
+    assert provisioned == {
+        "server": server,
+        "discovery": discovery,
+        "user_id": canonical_test_user_id("auth0|alice"),
+    }
+
+
+async def test_oauth_exchange_projection_failure_disables_only_its_grant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = _oauth_server()
+    credential = _oauth_credential(
+        server.id,
+        scope="user",
+        user_id=canonical_test_user_id("auth0|alice"),
+    )
+    disabled: list[tuple[str, str]] = []
+    failed: list[str] = []
+
+    async def _get_server(_server_id: str) -> McpServerRecord:
+        return server
+
+    async def _peek(*, state: str) -> Any:
+        return SimpleNamespace(
+            server_id=server.id,
+            credential_scope="user",
+            user_id=credential.user_id,
+            redirect_uri=REDIRECT_URI,
+        )
+
+    async def _complete(**_kwargs: Any) -> Any:
+        return SimpleNamespace(credential=credential)
+
+    async def _projection_failure(**_kwargs: Any) -> McpDiscoveryResult:
+        raise McpServiceError("projection write failed")
+
+    async def _disable(*, server: McpServerRecord, credential: McpCredentialRecord) -> None:
+        disabled.append((credential.id, credential.oauth_grant_id or ""))
+
+    async def _mark_failed(*, state: str, reason: str, only_unconsumed: bool) -> None:
+        assert reason == "exchange_failed"
+        assert only_unconsumed is False
+        failed.append(state)
+
+    monkeypatch.setattr(McpService, "get_server", _get_server)
+    monkeypatch.setattr(mcp_endpoint_module, "peek_oauth_state", _peek)
+    monkeypatch.setattr(mcp_endpoint_module, "exchange_authorization_pending_completion", _complete)
+    monkeypatch.setattr(mcp_endpoint_module, "_complete_user_oauth_projection", _projection_failure)
+    monkeypatch.setattr(mcp_endpoint_module, "_disable_failed_user_oauth_grant", _disable)
+    monkeypatch.setattr(mcp_endpoint_module, "mark_oauth_flow_failed", _mark_failed)
+    monkeypatch.setattr(mcp_endpoint_module, "headers_for_credential", lambda *_args, **_kwargs: {})
+
+    async with _client(_user_principal(user_id=credential.user_id or "")) as client:
+        response = await client.post(
+            f"/api/v1/mcp/servers/{server.id}/oauth/exchange",
+            json={"code": "auth-code", "state": "st", "redirect_uri": REDIRECT_URI},
+        )
+
+    assert response.status_code == 422
+    assert disabled == [(credential.id, credential.oauth_grant_id)]
+    assert failed == ["st"]
+
+
+async def test_oauth_exchange_completion_guard_failure_disables_its_pending_grant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = _oauth_server()
+    credential = replace(
+        _oauth_credential(
+            server.id,
+            scope="user",
+            user_id=canonical_test_user_id("auth0|alice"),
+        ),
+        status="pending_projection",
+    )
+    disabled: list[tuple[str, str]] = []
+    failed: list[str] = []
+
+    async def _get_server(_server_id: str) -> McpServerRecord:
+        return server
+
+    async def _peek(*, state: str) -> Any:
+        return SimpleNamespace(
+            server_id=server.id,
+            credential_scope="user",
+            user_id=credential.user_id,
+            redirect_uri=REDIRECT_URI,
+        )
+
+    async def _complete(**_kwargs: Any) -> Any:
+        return SimpleNamespace(credential=credential)
+
+    async def _completion_guard_failure(**_kwargs: Any) -> McpCredentialRecord:
+        raise McpOauthFlowError("OAuth flow is no longer pending")
+
+    async def _disable(*, server: McpServerRecord, credential: McpCredentialRecord) -> None:
+        disabled.append((credential.id, credential.oauth_grant_id or ""))
+
+    async def _mark_failed(*, state: str, reason: str, only_unconsumed: bool) -> None:
+        assert reason == "exchange_failed"
+        assert only_unconsumed is False
+        failed.append(state)
+
+    monkeypatch.setattr(McpService, "get_server", _get_server)
+    monkeypatch.setattr(mcp_endpoint_module, "peek_oauth_state", _peek)
+    monkeypatch.setattr(mcp_endpoint_module, "exchange_authorization_pending_completion", _complete)
+    monkeypatch.setattr(mcp_endpoint_module, "_complete_user_oauth_projection", _completion_guard_failure)
+    monkeypatch.setattr(mcp_endpoint_module, "_disable_failed_user_oauth_grant", _disable)
+    monkeypatch.setattr(mcp_endpoint_module, "mark_oauth_flow_failed", _mark_failed)
+    monkeypatch.setattr(mcp_endpoint_module, "headers_for_credential", lambda *_args, **_kwargs: {})
+
+    async with _client(_user_principal(user_id=credential.user_id or "")) as client:
+        response = await client.post(
+            f"/api/v1/mcp/servers/{server.id}/oauth/exchange",
+            json={"code": "auth-code", "state": "st", "redirect_uri": REDIRECT_URI},
+        )
+
+    assert response.status_code == 422
+    assert disabled == [(credential.id, credential.oauth_grant_id)]
+    assert failed == ["st"]
 
 
 async def test_oauth_exchange_rejects_unknown_state(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1397,7 +2030,7 @@ async def test_oauth_exchange_rejects_different_user(monkeypatch: pytest.MonkeyP
 
     monkeypatch.setattr(McpService, "get_server", _get_server)
     monkeypatch.setattr(mcp_endpoint_module, "peek_oauth_state", _peek)
-    monkeypatch.setattr(mcp_endpoint_module, "complete_authorization", _complete)
+    monkeypatch.setattr(mcp_endpoint_module, "exchange_authorization_pending_completion", _complete)
 
     async with _client(_user_principal(user_id=canonical_test_user_id("auth0|intruder"))) as client:
         response = await client.post(
@@ -1416,7 +2049,12 @@ async def test_oauth_exchange_maps_flow_error_to_redacted_422(monkeypatch: pytes
         return server
 
     async def _peek(*, state: str) -> Any:
-        return SimpleNamespace(server_id=server.id, credential_scope="tenant", user_id=None, redirect_uri=REDIRECT_URI)
+        return SimpleNamespace(
+            server_id=server.id,
+            credential_scope="user",
+            user_id=canonical_test_user_id("auth0|alice"),
+            redirect_uri=REDIRECT_URI,
+        )
 
     async def _complete(**_kwargs: Any) -> Any:
         from framework.mcp.oauth_flow import McpOauthFlowError
@@ -1425,9 +2063,9 @@ async def test_oauth_exchange_maps_flow_error_to_redacted_422(monkeypatch: pytes
 
     monkeypatch.setattr(McpService, "get_server", _get_server)
     monkeypatch.setattr(mcp_endpoint_module, "peek_oauth_state", _peek)
-    monkeypatch.setattr(mcp_endpoint_module, "complete_authorization", _complete)
+    monkeypatch.setattr(mcp_endpoint_module, "exchange_authorization_pending_completion", _complete)
 
-    async with _client(_principal()) as client:
+    async with _client(_user_principal(user_id=canonical_test_user_id("auth0|alice"))) as client:
         response = await client.post(
             f"/api/v1/mcp/servers/{server.id}/oauth/exchange",
             json={"code": "c", "state": "st", "redirect_uri": REDIRECT_URI},
@@ -1516,6 +2154,7 @@ def _runtime_oauth_credential(server_id: str, *, status: str = "active", expirin
         background_safe=True,
         refreshable=True,
         token_expires_at=token_expires_at,
+        oauth_grant_id=str(uuid.uuid4()),
     )
 
 
@@ -1624,14 +2263,15 @@ async def test_discover_401_from_server_flips_needs_reauth_and_409(
     async def _discover_server(_server_id: str, *, headers: dict[str, str]) -> McpDiscoveryResult:
         raise McpClientError("MCP server rejected the configured credentials", status_code=401)
 
-    async def _set_needs_reauth(*, server_id, credential_id, session=None):  # noqa: ANN001
+    async def _set_needs_reauth(*, server_id, credential_id, oauth_grant_id, session=None):  # noqa: ANN001
+        assert oauth_grant_id == credential.oauth_grant_id
         flipped.append(credential_id)
         return True
 
     monkeypatch.setattr(McpService, "get_server", _get_server)
     monkeypatch.setattr(McpService, "get_runtime_credential", _get_runtime_credential)
     monkeypatch.setattr(McpService, "discover_server", _discover_server)
-    monkeypatch.setattr(McpService, "set_credential_needs_reauth", staticmethod(_set_needs_reauth))
+    monkeypatch.setattr(McpService, "set_oauth_grant_needs_reauth", staticmethod(_set_needs_reauth))
 
     async with _client(_principal()) as client:
         response = await client.post(f"/api/v1/mcp/servers/{server.id}/discover", json={})
@@ -1755,6 +2395,51 @@ async def test_auto_provision_discovers_and_provisions_for_active_credential(
     assert agent_cache_invalidated == ["x"]
 
 
+async def test_user_oauth_connection_updates_only_that_users_tool_projection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = _oauth_server(
+        allowed_credential_scopes=("user",),
+        default_credential_scope="user",
+    )
+    credential = _oauth_credential(
+        server.id,
+        scope="user",
+        user_id=canonical_test_user_id("auth0|member"),
+    )
+    projected: dict[str, Any] = {}
+
+    async def _get_server(_server_id: str) -> McpServerRecord:
+        return server
+
+    async def _discover_user(server_id: str, **kwargs: Any) -> McpDiscoveryResult:
+        projected.update({"server_id": server_id, **kwargs})
+        return _discovery()
+
+    async def _forbidden(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("a regular user OAuth connection must not mutate the tenant catalog or agent")
+
+    monkeypatch.setattr(McpService, "get_server", _get_server)
+    monkeypatch.setattr(McpService, "discover_user_tools", _discover_user)
+    monkeypatch.setattr(McpService, "discover_server", _forbidden)
+    monkeypatch.setattr(mcp_endpoint_module, "_provision_mcp_discovery_to_main_agent", _forbidden)
+    monkeypatch.setattr(mcp_endpoint_module, "headers_for_credential", lambda *_args, **_kwargs: {})
+
+    await mcp_endpoint_module._auto_provision_mcp_after_credential_change(
+        server_id=server.id,
+        credential=credential,
+        tenant_id="agentflow",
+        actor_user_id=credential.user_id or "",
+    )
+
+    assert projected == {
+        "server_id": server.id,
+        "user_id": credential.user_id,
+        "credential_grant_id": credential.oauth_grant_id,
+        "headers": {},
+    }
+
+
 async def test_auto_provision_skips_inactive_credential(monkeypatch: pytest.MonkeyPatch) -> None:
     server = _oauth_server()
     credential = _runtime_oauth_credential(server.id, status="needs_reauth", expiring=False)
@@ -1786,13 +2471,14 @@ async def test_auto_provision_swallows_discovery_failure(
     async def _discover_server(_server_id: str, *, headers: dict[str, str]) -> McpDiscoveryResult:
         raise McpClientError("remote unreachable", status_code=503)
 
-    async def _set_needs_reauth(*, server_id, credential_id, session=None):  # noqa: ANN001
+    async def _set_needs_reauth(*, server_id, credential_id, oauth_grant_id, session=None):  # noqa: ANN001
+        assert oauth_grant_id == credential.oauth_grant_id
         flipped.append(credential_id)
         return True
 
     monkeypatch.setattr(McpService, "get_server", _get_server)
     monkeypatch.setattr(McpService, "discover_server", _discover_server)
-    monkeypatch.setattr(McpService, "set_credential_needs_reauth", staticmethod(_set_needs_reauth))
+    monkeypatch.setattr(McpService, "set_oauth_grant_needs_reauth", staticmethod(_set_needs_reauth))
 
     # A committed credential write must never be turned into an error by best-effort
     # provisioning; a non-401 failure also leaves the credential untouched.
@@ -1818,13 +2504,14 @@ async def test_auto_provision_401_flips_needs_reauth(
     async def _discover_server(_server_id: str, *, headers: dict[str, str]) -> McpDiscoveryResult:
         raise McpClientError("MCP server rejected the configured credentials", status_code=401)
 
-    async def _set_needs_reauth(*, server_id, credential_id, session=None):  # noqa: ANN001
+    async def _set_needs_reauth(*, server_id, credential_id, oauth_grant_id, session=None):  # noqa: ANN001
+        assert oauth_grant_id == credential.oauth_grant_id
         flipped.append(credential_id)
         return True
 
     monkeypatch.setattr(McpService, "get_server", _get_server)
     monkeypatch.setattr(McpService, "discover_server", _discover_server)
-    monkeypatch.setattr(McpService, "set_credential_needs_reauth", staticmethod(_set_needs_reauth))
+    monkeypatch.setattr(McpService, "set_oauth_grant_needs_reauth", staticmethod(_set_needs_reauth))
 
     await mcp_endpoint_module._auto_provision_mcp_after_credential_change(
         server_id=server.id,

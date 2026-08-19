@@ -296,6 +296,24 @@ MCP_TOKEN_REFRESH_WORKER_INTERVAL_SECONDS = _positive_int_env("MCP_TOKEN_REFRESH
 # Refresh credentials that expire within this lead time on each scan.
 MCP_TOKEN_REFRESH_LEAD_SECONDS = _positive_int_env("MCP_TOKEN_REFRESH_LEAD_SECONDS", "600")
 
+# Per-user MCP tool projections are refreshed independently from OAuth tokens.
+# Conversation startup performs a bounded refresh for selected MCP servers, and
+# worker replicas keep active grants warm between conversations.
+MCP_TOOL_PROJECTION_TTL_SECONDS = _positive_int_env("MCP_TOOL_PROJECTION_TTL_SECONDS", "900")
+# A stale projection should trigger refresh, not immediately revoke access when
+# the provider or refresh worker has a transient outage. Exact grant IDs and
+# schema digests remain mandatory throughout this bounded grace period.
+MCP_TOOL_PROJECTION_MAX_STALE_SECONDS = _positive_int_env("MCP_TOOL_PROJECTION_MAX_STALE_SECONDS", "86400")
+MCP_TOOL_PROJECTION_CONVERSATION_LIMIT = _positive_int_env("MCP_TOOL_PROJECTION_CONVERSATION_LIMIT", "4")
+MCP_TOOL_PROJECTION_REFRESH_WORKER_ENABLED = os.getenv(
+    "MCP_TOOL_PROJECTION_REFRESH_WORKER_ENABLED", "true"
+).strip().lower() in {"1", "true", "yes", "on"}
+MCP_TOOL_PROJECTION_REFRESH_WORKER_INTERVAL_SECONDS = _positive_int_env(
+    "MCP_TOOL_PROJECTION_REFRESH_WORKER_INTERVAL_SECONDS", "60"
+)
+MCP_TOOL_PROJECTION_REFRESH_BATCH_SIZE = _positive_int_env("MCP_TOOL_PROJECTION_REFRESH_BATCH_SIZE", "100")
+MCP_TOOL_PROJECTION_REFRESH_CONCURRENCY = _positive_int_env("MCP_TOOL_PROJECTION_REFRESH_CONCURRENCY", "8")
+
 # ============ LLM REQUEST SNAPSHOTS ============
 # Durable capture of the assembled request input (system/developer prefix,
 # serialized tool schema, and the provider request) for every LLM call, enqueued
@@ -566,6 +584,7 @@ class Settings(BaseSettings):
     # an exact member of this list. Empty (the default) disables the flow and the
     # start endpoint returns 422 telling the operator to configure it.
     MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS: str = ""
+    MCP_OAUTH_PUBLIC_CALLBACK_URL: str = ""
 
     # Vapi Voice Calling
     VAPI_API_KEY: str | None = None

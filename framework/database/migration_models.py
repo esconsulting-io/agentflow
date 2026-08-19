@@ -1844,6 +1844,7 @@ class McpServer(Base):
     icon = Column(String(2048), nullable=True)
     endpoint_url = Column(Text, nullable=False)
     status = Column(String(32), nullable=False, server_default="active")
+    auth_type = Column(String(64), nullable=False)
     allowed_credential_scopes = Column(postgresql.ARRAY(String(16)), nullable=False)
     default_credential_scope = Column(String(16), nullable=False)
     tenant_context_header = Column(String(255), nullable=True)
@@ -1859,6 +1860,14 @@ class McpServer(Base):
 
     __table_args__ = (
         CheckConstraint("status IN ('active', 'disabled')", name="check_mcp_servers_status"),
+        CheckConstraint("auth_type IN ('none', 'static_headers', 'oauth')", name="check_mcp_servers_auth_type"),
+        CheckConstraint(
+            "(auth_type = 'oauth' AND allowed_credential_scopes = ARRAY['user']::varchar[] "
+            "AND default_credential_scope = 'user') OR "
+            "(auth_type IN ('none', 'static_headers') AND allowed_credential_scopes = ARRAY['tenant']::varchar[] "
+            "AND default_credential_scope = 'tenant')",
+            name="check_mcp_servers_auth_scope_ownership",
+        ),
         CheckConstraint(
             "cardinality(allowed_credential_scopes) > 0 "
             "AND allowed_credential_scopes <@ ARRAY['tenant', 'user']::varchar[]",
@@ -1889,6 +1898,8 @@ class McpCredential(Base):
     background_safe = Column(Boolean, nullable=False, server_default=sa.text("false"))
     refreshable = Column(Boolean, nullable=False, server_default=sa.text("false"))
     token_expires_at = Column(DateTime, nullable=True)
+    oauth_grant_id = Column(postgresql.UUID(as_uuid=True), nullable=True)
+    tool_projection_refreshed_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
 
@@ -1904,11 +1915,17 @@ class McpCredential(Base):
             name="check_mcp_credentials_auth_type",
         ),
         CheckConstraint(
-            "status IN ('active', 'disabled', 'needs_reauth')",
+            "status IN ('active', 'disabled', 'needs_reauth', 'pending_projection')",
             name="check_mcp_credentials_status",
         ),
         Index("idx_mcp_credentials_server", "server_id"),
         Index("idx_mcp_credentials_user", "user_id"),
+        Index(
+            "idx_mcp_credentials_projection_refresh_due",
+            "tool_projection_refreshed_at",
+            "updated_at",
+            postgresql_where=sa.text("auth_type = 'oauth' AND credential_scope = 'user' AND status = 'active'"),
+        ),
         Index(
             "uq_mcp_credentials_server_scope_user",
             "server_id",
@@ -1919,13 +1936,41 @@ class McpCredential(Base):
     )
 
 
+class McpUserToolAccess(Base):
+    """Last tool catalog observed through one user's OAuth credential."""
+
+    __tablename__ = "mcp_user_tool_access"
+
+    server_id = Column(
+        postgresql.UUID(as_uuid=True),
+        ForeignKey("mcp_servers.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    user_id = Column(String(255), primary_key=True)
+    remote_tool_name = Column(String(255), primary_key=True)
+    tool_digest = Column(String(64), nullable=False)
+    credential_grant_id = Column(postgresql.UUID(as_uuid=True), nullable=False)
+    discovered_at = Column(DateTime, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint(
+            "user_id = btrim(user_id) AND user_id <> ''",
+            name="check_mcp_user_tool_access_user_id",
+        ),
+        CheckConstraint(
+            "tool_digest ~ '^[0-9a-f]{64}$'",
+            name="check_mcp_user_tool_access_digest",
+        ),
+    )
+
+
 class McpOauthState(Base):
     """Short-lived MCP OAuth authorization-flow state."""
 
     __tablename__ = "mcp_oauth_states"
     __mapper_args__ = {"eager_defaults": True}
 
-    state = Column(String(128), primary_key=True)
+    state = Column(String(255), primary_key=True)
     server_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("mcp_servers.id", ondelete="CASCADE"), nullable=False)
     credential_scope = Column(String(16), nullable=False)
     user_id = Column(String(255), nullable=True)
@@ -1933,10 +1978,16 @@ class McpOauthState(Base):
     encrypted_payload = Column(JSONB, nullable=False)
     expires_at = Column(DateTime, nullable=False)
     consumed_at = Column(DateTime, nullable=True)
+    flow_status = Column(String(16), nullable=False, default="pending")
+    failure_reason = Column(String(64), nullable=True)
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
 
     __table_args__ = (
         CheckConstraint("credential_scope IN ('tenant', 'user')", name="check_mcp_oauth_states_scope"),
+        CheckConstraint(
+            "flow_status IN ('pending', 'completed', 'failed')",
+            name="check_mcp_oauth_states_flow_status",
+        ),
         CheckConstraint(
             "(credential_scope = 'tenant' AND user_id IS NULL) OR "
             "(credential_scope = 'user' AND user_id IS NOT NULL AND user_id = btrim(user_id) AND user_id <> '')",

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI
 from httpx import ASGITransport, AsyncClient
+import jwt
 import pytest
 
 from app.endpoints import runtime_auth
@@ -48,10 +50,15 @@ class _FakeRuntimeAuthProvider:
                 "family_name": "Lovelace",
             },
             scopes=self.scopes,
+            # The provider owns its vocabulary and declares its own public surface.
+            # source_token and untrusted_internal_value are deliberately undeclared.
+            public_metadata_keys=("product_id", "account_id", "account_name"),
             metadata={
                 "product_id": "demo-product",
                 "account_id": "demo-account",
                 "account_name": "Demo Account",
+                "source_token": "external-runtime-token",
+                "untrusted_internal_value": "must-not-reach-browser",
             },
         )
 
@@ -263,12 +270,13 @@ async def test_runtime_exchange_issues_scoped_session_for_existing_principal(con
     assert body["tenant"] == "runtime_tenant"
     assert body["accountId"] == "demo-account"
     assert body["capabilities"] == {
-        "canManageTenant": True,
-        "canManageBranding": True,
-        "canManageAgentIdentity": True,
+        "canManageTenant": False,
+        "canManageBranding": False,
+        "canManageAgentIdentity": False,
         "canChat": True,
         "canUseConversations": True,
     }
+    assert body["scope"] == "agentflow:conversations agentflow:agent:chat"
     assert body["scopedContext"]["scopePath"][-1]["scopeId"] == "demo-account"
     assert body["scopedContext"]["effectiveConfig"] == {
         "features": {"runtimeScoped": True},
@@ -276,6 +284,19 @@ async def test_runtime_exchange_issues_scoped_session_for_existing_principal(con
     }
     assert body["scopedContext"]["effectiveConfigDetail"]["effectiveResourceBindings"] is None
     assert body["scopedContext"]["effectiveConfigDetail"]["governedResourceTypes"] is None
+    assert "source_token" not in body["scopedContext"]["metadata"]
+    assert "source_token" not in body["scopedContext"]["principal"]["metadata"]
+    assert "untrusted_internal_value" not in body["scopedContext"]["metadata"]
+    assert "external-runtime-token" not in response.text
+    claims = jwt.decode(
+        body["accessToken"],
+        "test-runtime-session-secret-32-bytes",
+        algorithms=["HS256"],
+        audience="agentflow-api-test",
+        issuer="agentflow-runtime-test",
+    )
+    assert "external-runtime-token" not in str(claims)
+    assert "source_token" not in str(claims)
     assert effective_service.calls == [
         {
             "provider": "fake",
@@ -502,47 +523,19 @@ async def test_runtime_exchange_accepts_authorization_bearer_token(configured_ru
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("scopes", "expected"),
+    "provider_scopes",
     [
-        (
-            (BRANDING_WRITE_SCOPE, AGENT_IDENTITY_WRITE_SCOPE),
-            {
-                "canManageTenant": False,
-                "canManageBranding": True,
-                "canManageAgentIdentity": True,
-                "canChat": False,
-                "canUseConversations": False,
-            },
-        ),
-        (
-            ("agentflow:*",),
-            {
-                "canManageTenant": True,
-                "canManageBranding": True,
-                "canManageAgentIdentity": True,
-                "canChat": True,
-                "canUseConversations": True,
-            },
-        ),
-        (
-            ("agentflow:conversations",),
-            {
-                "canManageTenant": False,
-                "canManageBranding": False,
-                "canManageAgentIdentity": False,
-                "canChat": False,
-                "canUseConversations": True,
-            },
-        ),
+        (BRANDING_WRITE_SCOPE, AGENT_IDENTITY_WRITE_SCOPE),
+        ("agentflow:*",),
+        ("agentflow:conversations",),
     ],
     ids=["narrow-settings", "wildcard", "ordinary"],
 )
-async def test_runtime_exchange_reports_tenant_setting_capabilities(
+async def test_runtime_exchange_does_not_promote_provider_scopes_when_config_is_empty(
     configured_runtime,
-    scopes: tuple[str, ...],
-    expected: dict[str, bool],
+    provider_scopes: tuple[str, ...],
 ):
-    configured_runtime.scopes = scopes
+    configured_runtime.scopes = provider_scopes
     app = _test_app(_FakeEffectiveConfigService())
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -552,4 +545,57 @@ async def test_runtime_exchange_reports_tenant_setting_capabilities(
         )
 
     assert response.status_code == 200, response.text
-    assert response.json()["capabilities"] == expected
+    assert response.json()["scope"] == "agentflow:conversations agentflow:agent:chat"
+    assert response.json()["capabilities"] == {
+        "canManageTenant": False,
+        "canManageBranding": False,
+        "canManageAgentIdentity": False,
+        "canChat": True,
+        "canUseConversations": True,
+    }
+
+
+class TestRuntimePrincipalMetadataIsProviderOwned:
+    """Core must not know provider scope vocabulary.
+
+    Regression coverage: core previously hardcoded an allowlist of Xplor terms
+    (hq_id, product_id, product_account_id, xas_account_id) to decide what
+    entered a browser session. Providers own their vocabulary; core forwards
+    exactly what a provider declares public and interprets none of it.
+    """
+
+    @staticmethod
+    def _principal(**overrides: object) -> AuthPrincipal:
+        defaults: dict[str, object] = {
+            "provider": "fake",
+            "issuer": "https://issuer.example",
+            "subject": "user-1",
+            "metadata": {"alpha": "a", "beta": "b", "secret": "must-not-leak"},
+            "public_metadata_keys": ("alpha", "beta"),
+        }
+        defaults.update(overrides)
+        return AuthPrincipal(**defaults)  # type: ignore[arg-type]
+
+    def test_forwards_only_the_keys_the_provider_declares(self) -> None:
+        result = runtime_auth._runtime_principal_metadata(self._principal())
+
+        assert result == {"alpha": "a", "beta": "b"}
+
+    def test_a_provider_declaring_nothing_exposes_nothing(self) -> None:
+        result = runtime_auth._runtime_principal_metadata(self._principal(public_metadata_keys=()))
+
+        assert result == {}
+
+    def test_declared_but_absent_keys_are_skipped(self) -> None:
+        result = runtime_auth._runtime_principal_metadata(self._principal(public_metadata_keys=("alpha", "never_set")))
+
+        assert result == {"alpha": "a"}
+
+    def test_core_holds_no_provider_vocabulary(self) -> None:
+        source = Path(runtime_auth.__file__).read_text(encoding="utf-8")
+
+        # Scoped to what this change removed. The pre-existing account concept
+        # (accountId wire field, _account_id metadata lookup) is tracked
+        # separately and deliberately not asserted here.
+        for term in ("hq_id", "hq_name", "product_id", "product_name", "xas_account_id"):
+            assert term not in source, f"core must not reference provider term {term!r}"

@@ -16,15 +16,14 @@ from framework.mcp.client import McpClientError, StreamableHttpMcpClient
 from framework.mcp.credentials import (
     McpCredentialError,
     McpCredentialRecord,
-    choose_credential_scope,
     headers_for_credential,
 )
 from framework.mcp.models import (
     CredentialScope,
     McpServerRecord,
     McpToolConfiguration,
+    credential_scope_for_auth_type,
     parse_mcp_tool_configuration,
-    validate_credential_scope_allowed,
 )
 from framework.mcp.token_refresh import (
     McpReauthRequiredError,
@@ -62,8 +61,35 @@ class _ResolvedCredentialContext:
     """
 
     headers: dict[str, str]
-    credential: McpCredentialRecord
-    credential_scope: CredentialScope
+    credential: McpCredentialRecord | None
+    credential_scope: CredentialScope | None
+
+
+class _McpAuthRequiredError(McpCredentialError):
+    def __init__(
+        self,
+        *,
+        server: McpServerRecord,
+        reason: str,
+        resume_safe: bool,
+        error_type: str = "MCP_AUTH_REQUIRED",
+    ) -> None:
+        super().__init__(f"Connect {server.display_name} to continue")
+        self.server = server
+        self.reason = reason
+        self.resume_safe = resume_safe
+        self.error_type = error_type
+
+    @property
+    def details(self) -> dict[str, Any]:
+        return {
+            "auth_type": self.server.auth_type,
+            "credential_scope": credential_scope_for_auth_type(self.server.auth_type),
+            "reason": self.reason,
+            "resume_safe": self.resume_safe,
+            "server_id": self.server.id,
+            "server_name": self.server.name,
+        }
 
 
 class McpTool(Tool):
@@ -199,15 +225,26 @@ class McpTool(Tool):
         context: ExecutionContext,
         runtime: ToolRuntimeContext,
     ) -> _ResolvedCredentialContext:
-        explicit_user_credential = runtime.client.mcp_use_user_credential
-        credential_scope = choose_credential_scope(
-            policy=self.mcp_config.credential_scope_policy,
-            explicit_user_credential=explicit_user_credential,
-        )
-        validate_credential_scope_allowed(
-            credential_scope=credential_scope,
-            allowed_credential_scopes=server.allowed_credential_scopes,
-        )
+        credential_scope = credential_scope_for_auth_type(server.auth_type)
+        if credential_scope is None:
+            headers = {}
+            if server.tenant_context_header:
+                if not context.tenant_id:
+                    raise McpCredentialError("MCP tenant context header requires a runtime tenant_id")
+                headers[server.tenant_context_header] = context.tenant_id
+            return _ResolvedCredentialContext(headers=headers, credential=None, credential_scope=None)
+        if server.auth_type == "oauth" and (
+            not runtime.client.interactive
+            or runtime.client.automated
+            or runtime.client.goal_unattended
+            or self.supports_async
+        ):
+            raise _McpAuthRequiredError(
+                server=server,
+                reason="interactive_only",
+                resume_safe=False,
+                error_type="MCP_INTERACTIVE_AUTH_REQUIRED",
+            )
         user_id = runtime.identity.user_id
         if credential_scope == "user" and not user_id:
             raise McpCredentialError("User-scoped MCP credentials require a runtime user_id")
@@ -220,7 +257,15 @@ class McpTool(Tool):
             user_id=user_id if credential_scope == "user" else None,
         )
         if credential is None:
+            if server.auth_type == "oauth":
+                raise _McpAuthRequiredError(
+                    server=server,
+                    reason="missing_credential",
+                    resume_safe=True,
+                )
             raise McpCredentialError(f"MCP {credential_scope} credential is not configured for server '{server.name}'")
+        if credential.auth_type != server.auth_type:
+            raise McpCredentialError(f"MCP credential auth type does not match server '{server.name}' auth method")
 
         # A grant already flipped to needs_reauth must surface the scope-aware
         # reauth signal regardless of token expiry, not a generic
@@ -231,6 +276,24 @@ class McpTool(Tool):
                 server_name=server.name,
                 credential_scope=credential_scope,
             )
+
+        if credential.auth_type == "oauth":
+            if not user_id:
+                raise McpCredentialError("OAuth credentials require a runtime user_id")
+            if credential.oauth_grant_id is None:
+                raise McpCredentialError("OAuth credential is missing its grant identity")
+            has_tool_access = await McpService.user_can_access_tool(
+                self,
+                user_id=user_id,
+                credential_grant_id=credential.oauth_grant_id,
+            )
+            if not has_tool_access:
+                raise _McpAuthRequiredError(
+                    server=server,
+                    reason="tool_not_available",
+                    resume_safe=False,
+                    error_type="MCP_TOOL_NOT_AVAILABLE",
+                )
 
         # Proactively refresh oauth credentials at/near expiry before building
         # headers. The locked refresh is safe alongside the background worker and
@@ -271,14 +334,19 @@ class McpTool(Tool):
         decision, not a dead token, so the status is left untouched and the
         generic error path handles it.
         """
-        if resolved.credential.auth_type != "oauth" or exc.status_code != 401:
+        if resolved.credential is None or resolved.credential.auth_type != "oauth" or exc.status_code != 401:
             return
         from framework.mcp.service import McpService
 
-        await McpService.set_credential_needs_reauth(
+        if resolved.credential.oauth_grant_id is None:
+            raise McpCredentialError("OAuth credential is missing its grant identity")
+        marked = await McpService.set_oauth_grant_needs_reauth(
             server_id=server.id,
             credential_id=resolved.credential.id,
+            oauth_grant_id=resolved.credential.oauth_grant_id,
         )
+        if not marked:
+            return
         raise McpReauthRequiredError(
             server_id=server.id,
             server_name=server.name,
@@ -377,9 +445,23 @@ class McpTool(Tool):
                 is_retryable=False,
                 error_type="MCP_REAUTH_REQUIRED",
                 details={
+                    "auth_type": "oauth",
                     "server_id": exc.server_id,
+                    "server_name": exc.server_name,
                     "credential_scope": exc.credential_scope,
+                    "reason": "reauth_required",
+                    "resume_safe": False,
                 },
+            ) from exc
+        except _McpAuthRequiredError as exc:
+            raise ToolExecutionError(
+                message=redact_text(str(exc)),
+                tool_name=self.name,
+                inputs=redact_value(validated_args),
+                execution_id=context.call_id,
+                is_retryable=False,
+                error_type=exc.error_type,
+                details=exc.details,
             ) from exc
         except (McpClientError, McpCredentialError, McpTokenRefreshError, ValueError, TypeError) as exc:
             raise ToolExecutionError(

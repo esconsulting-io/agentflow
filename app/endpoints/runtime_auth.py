@@ -117,8 +117,6 @@ def _session_scopes(principal: AuthPrincipal) -> tuple[str, ...]:
     raw_scopes = config_settings.settings.AGENTFLOW_RUNTIME_SESSION_SCOPES
     scopes = tuple(item for item in str(raw_scopes or "").split() if item)
     if not scopes:
-        scopes = tuple(scope for scope in principal.scopes if scope)
-    if not scopes:
         scopes = DEFAULT_RUNTIME_SESSION_SCOPES
     return tuple(dict.fromkeys(scopes))
 
@@ -139,6 +137,17 @@ def _account_id(principal: AuthPrincipal) -> str | None:
     return None
 
 
+def _runtime_principal_metadata(principal: AuthPrincipal) -> dict[str, Any]:
+    """Return provider metadata that is safe to embed in a browser session.
+
+    The provider declares which of its own metadata keys are public. Core does
+    not interpret provider vocabulary, so a provider that declares nothing
+    exposes nothing rather than inheriting another provider's allowlist.
+    """
+    metadata = dict(principal.metadata or {})
+    return {key: metadata[key] for key in principal.public_metadata_keys if key in metadata}
+
+
 def _principal_payload(principal: AuthPrincipal) -> dict[str, Any]:
     name = _principal_profile(principal)
     return jsonable_encoder(
@@ -153,7 +162,7 @@ def _principal_payload(principal: AuthPrincipal) -> dict[str, Any]:
             "email": principal.email,
             "displayName": name,
             "scopes": list(principal.scopes),
-            "metadata": dict(principal.metadata or {}),
+            "metadata": _runtime_principal_metadata(principal),
         }
     )
 
@@ -404,7 +413,7 @@ def _scoped_context(
                 "reason": fallback_reason,
             },
             "warnings": list(warnings),
-            "metadata": dict(principal.metadata or {}),
+            "metadata": _runtime_principal_metadata(principal),
         }
     )
 

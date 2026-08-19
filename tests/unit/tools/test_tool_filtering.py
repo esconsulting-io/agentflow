@@ -14,11 +14,14 @@ import pytest
 from app.endpoints.shared import BaseAgentRequest
 from framework.agent_request_options import AGENT_REQUEST_REASONING_EFFORT_VALUES
 from framework.agents._models import LLMCallOverrides
+import framework.agents.agent as agent_module
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.execution.runtime_context import RuntimeContext
 from framework.llm import litellm_service
 from framework.llm.model_registry import get_model_spec, get_supported_model_ids
+from framework.mcp.runtime_tool import McpTool
+from framework.mcp.service import McpService
 from framework.models.enums import ExecutionType
 from framework.models.executable import ExecutionContext
 from framework.tools.tool import Tool
@@ -197,6 +200,106 @@ class TestAgentSelectedToolResolution:
 
     def _register_goal_mode_tool(self) -> None:
         self._register_tool("wait_until", "goal-tool-123", runtime_visibility="goal_mode")
+
+    @pytest.mark.asyncio
+    async def test_user_scoped_mcp_projection_filters_llm_tool_definitions(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        mcp_tool = McpTool(
+            name="mcp_private_records",
+            description="Private records",
+            mcp_config={
+                "server_id": "d392c4bf-ef59-4508-b80d-580f6c27af6d",
+                "remote_tool_name": "private_records",
+                "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+                "output_schema": None,
+                "tool_digest": "a" * 64,
+                "credential_scope_policy": "user_required",
+                "catalog_status": "active",
+            },
+            require_approval=False,
+        )
+        self.agent.tool_manager.register_tool(mcp_tool)
+
+        async def _visible_for_user(tools, *, user_id, session=None):  # noqa: ANN001, ARG001
+            assert {tool.name for tool in tools} == {"mcp_private_records"}
+            assert user_id == "canonical-user-a"
+            return set()
+
+        monkeypatch.setattr(McpService, "resolve_user_visible_tool_names", _visible_for_user)
+
+        definitions = self.agent._resolve_selected_tool_definitions(None)
+        visible_names = await self.agent._resolve_user_visible_mcp_tool_names(
+            definitions,
+            user_id="canonical-user-a",
+        )
+        filtered = self.agent._filter_mcp_tool_definitions_by_name(
+            definitions,
+            visible_mcp_tool_names=visible_names,
+        )
+
+        assert "mcp_private_records" not in self.agent._tool_names_from_definitions(filtered)
+        assert self.agent._tool_names_from_definitions(filtered) == {
+            "search_web",
+            "send_slack_message",
+            "list_tasks",
+        }
+
+    @pytest.mark.asyncio
+    async def test_conversation_start_refreshes_only_selected_stale_mcp_servers(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        mcp_tool = McpTool(
+            name="mcp_private_records",
+            description="Private records",
+            mcp_config={
+                "server_id": "d392c4bf-ef59-4508-b80d-580f6c27af6d",
+                "remote_tool_name": "private_records",
+                "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+                "output_schema": None,
+                "tool_digest": "a" * 64,
+                "credential_scope_policy": "user_required",
+                "catalog_status": "active",
+            },
+            require_approval=False,
+        )
+        self.agent.tool_manager.register_tool(mcp_tool)
+        candidate = SimpleNamespace(server_id=mcp_tool.mcp_config.server_id, id="credential-a")
+        calls: list[tuple[str, object]] = []
+
+        async def _candidates(**kwargs):  # noqa: ANN003, ANN202
+            calls.append(("candidates", kwargs))
+            return [candidate]
+
+        async def _refresh(**kwargs):  # noqa: ANN003, ANN202
+            calls.append(("refresh", kwargs))
+            return 1
+
+        async def _visible(tools, *, user_id, session=None):  # noqa: ANN001, ANN202, ARG001
+            calls.append(("visible", user_id))
+            return {tool.name for tool in tools}
+
+        monkeypatch.setattr(agent_module, "get_tenant_id", lambda: "tenant-a")
+        monkeypatch.setattr(McpService, "list_oauth_projection_refresh_candidates", _candidates)
+        monkeypatch.setattr(McpService, "resolve_user_visible_tool_names", _visible)
+        monkeypatch.setattr("framework.mcp.projection_refresh.refresh_projection_candidates", _refresh)
+
+        definitions = self.agent._resolve_selected_tool_definitions(None)
+        visible = await self.agent._resolve_user_visible_mcp_tool_names(
+            definitions,
+            user_id="canonical-user-a",
+        )
+
+        assert visible == {"mcp_private_records"}
+        candidate_kwargs = calls[0][1]
+        assert isinstance(candidate_kwargs, dict)
+        assert candidate_kwargs["user_id"] == "canonical-user-a"
+        assert candidate_kwargs["server_ids"] == [mcp_tool.mcp_config.server_id]
+        refresh_kwargs = calls[1][1]
+        assert isinstance(refresh_kwargs, dict)
+        assert refresh_kwargs["credentials"] == [candidate]
+        assert refresh_kwargs["tenant_id"] == "tenant-a"
+        assert refresh_kwargs["reason"] == "conversation_start"
 
     def test_goal_mode_tools_hidden_without_goal_runtime_context(self):
         self._register_goal_mode_tool()

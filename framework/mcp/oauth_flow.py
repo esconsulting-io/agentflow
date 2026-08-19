@@ -20,9 +20,13 @@ from __future__ import annotations
 import base64
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+import hashlib
+import hmac
+import os
 import secrets
-from typing import Any, cast
+from typing import Any, Literal, cast
 from urllib.parse import quote, urlencode, urlsplit
+from uuid import UUID
 
 import httpx
 from mcp.client.auth import PKCEParameters
@@ -43,7 +47,7 @@ import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.connection import get_database
+from framework.database.connection import get_database, validate_tenant_name
 from framework.database.migration_models import McpOauthState
 from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 from framework.logging.enhanced_logger import get_logger
@@ -60,14 +64,76 @@ from framework.mcp.models import (
 from framework.mcp.service import McpService, McpServiceError
 from framework.security.redaction import redact_text
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
+from framework.utils.redis_pool import get_shared_redis
 
 logger = get_logger()
 
 OAUTH_STATE_TTL_SECONDS = 10 * 60
+_OAUTH_LAUNCH_KEY_PREFIX = "agentflow:mcp:oauth-launch:"
 _STATE_INSERT_ATTEMPTS = 3
 _HTTP_TIMEOUT_SECONDS = 15.0
 _CLIENT_NAME = "AgentFlow"
 _TOKEN_AUTH_PREFERENCE = ("client_secret_basic", "client_secret_post", "none")
+
+
+def _oauth_state_signing_key(*, tenant: str) -> bytes:
+    signing_secret = os.getenv("MCP_OAUTH_STATE_SIGNING_SECRET")
+    if signing_secret:
+        master_key = signing_secret.encode("utf-8")
+    else:
+        encryption_key = os.getenv("ENCRYPTION_KEY")
+        if not encryption_key:
+            raise _redacted("MCP OAuth state signing is not configured")
+        master_key = hmac.new(
+            encryption_key.encode("utf-8"),
+            b"agentflow:mcp:oauth-state-signing:master:v1",
+            hashlib.sha256,
+        ).digest()
+    return hmac.new(
+        master_key,
+        f"agentflow:mcp:oauth-state-signing:tenant:v1:{tenant}".encode(),
+        hashlib.sha256,
+    ).digest()
+
+
+def build_direct_callback_state(*, tenant_id: str) -> str:
+    """Build an opaque, signed state that can safely select the tenant DB at callback."""
+    tenant = validate_tenant_name(tenant_id)
+    nonce = secrets.token_urlsafe(32)
+    payload = f"{tenant}.{nonce}"
+    signature = (
+        base64.urlsafe_b64encode(
+            hmac.new(_oauth_state_signing_key(tenant=tenant), payload.encode("utf-8"), hashlib.sha256).digest()
+        )
+        .decode("ascii")
+        .rstrip("=")
+    )
+    return f"{payload}.{signature}"
+
+
+def tenant_from_direct_callback_state(state: str) -> str | None:
+    """Verify direct-callback state before trusting its tenant routing hint."""
+    if not isinstance(state, str):
+        return None
+    parts = state.split(".")
+    if len(parts) != 3:
+        return None
+    tenant, nonce, supplied = parts
+    if not nonce or not supplied:
+        return None
+    try:
+        tenant = validate_tenant_name(tenant)
+    except ValueError:
+        return None
+    payload = f"{tenant}.{nonce}"
+    expected = (
+        base64.urlsafe_b64encode(
+            hmac.new(_oauth_state_signing_key(tenant=tenant), payload.encode("utf-8"), hashlib.sha256).digest()
+        )
+        .decode("ascii")
+        .rstrip("=")
+    )
+    return tenant if hmac.compare_digest(supplied, expected) else None
 
 
 class McpOauthFlowError(ValueError):
@@ -80,6 +146,29 @@ class McpOauthFlowError(ValueError):
 
 def _redacted(message: str) -> McpOauthFlowError:
     return McpOauthFlowError(redact_text(message))
+
+
+def _provider_oauth_error(response: httpx.Response) -> str:
+    """Summarize an OAuth error response so failures are diagnosable.
+
+    RFC 6749 section 5.2 error bodies carry the only machine-readable reason a
+    provider rejected a request. Without it every failure collapses to a bare
+    status code. Only the ``error``/``error_description`` fields are read, and
+    the result is redacted by the caller.
+    """
+    try:
+        payload = response.json()
+    except ValueError:
+        return "no OAuth error body"
+    if not isinstance(payload, dict):
+        return "no OAuth error body"
+    code = payload.get("error")
+    if not isinstance(code, str) or not code:
+        return "no OAuth error body"
+    description = payload.get("error_description")
+    if isinstance(description, str) and description:
+        return f"{code}: {description}"
+    return code
 
 
 _LOCALHOST_HOSTNAMES = frozenset({"localhost", "127.0.0.1", "::1"})
@@ -439,14 +528,16 @@ async def start_authorization(
     credential_scope: CredentialScope,
     user_id: str | None,
     redirect_uri: str,
+    direct_callback_tenant: str | None = None,
+    launch_id: UUID | None = None,
     client: httpx.AsyncClient | None = None,
     session: AsyncSession | None = None,
 ) -> StartAuthorizationResult:
     """Begin the authorization-code flow: discover, resolve client, persist state, build URL."""
-    if credential_scope == "tenant" and user_id is not None:
-        raise _redacted("Tenant-scoped MCP OAuth flows must not bind a user_id")
-    if credential_scope == "user" and (not isinstance(user_id, str) or user_id != user_id.strip() or not user_id):
-        raise _redacted("User-scoped MCP OAuth flows require a non-empty user_id")
+    if server.auth_type != "oauth":
+        raise _redacted("This MCP server does not use OAuth")
+    if credential_scope != "user" or not isinstance(user_id, str) or user_id != user_id.strip() or not user_id:
+        raise _redacted("MCP OAuth authorization must be bound to a user principal")
     if not isinstance(redirect_uri, str) or not redirect_uri:
         raise _redacted("redirect_uri must be a non-empty string")
 
@@ -485,10 +576,29 @@ async def start_authorization(
     expires_at_aware = utc_now_aware() + timedelta(seconds=OAUTH_STATE_TTL_SECONDS)
     expires_at_naive = now_naive + timedelta(seconds=OAUTH_STATE_TTL_SECONDS)
 
-    async def persist(session: AsyncSession) -> str:
+    def authorization_url_for_state(state: str) -> str:
+        auth_params: dict[str, str] = {
+            "response_type": "code",
+            "client_id": str(resolved.client_info.client_id),
+            "redirect_uri": redirect_uri,
+            "state": state,
+            "code_challenge": pkce.code_challenge,
+            "code_challenge_method": "S256",
+            "resource": resource,
+        }
+        if scope:
+            auth_params["scope"] = scope
+        return f"{discovered.authorization_endpoint}?{urlencode(auth_params)}"
+
+    async def persist(session: AsyncSession) -> tuple[str, str]:
         await _delete_expired_states(session, now_naive=now_naive)
         for _attempt in range(_STATE_INSERT_ATTEMPTS):
-            state = secrets.token_urlsafe(48)
+            state = (
+                build_direct_callback_state(tenant_id=direct_callback_tenant)
+                if direct_callback_tenant is not None
+                else secrets.token_urlsafe(48)
+            )
+            authorization_url = authorization_url_for_state(state)
             session.add(
                 McpOauthState(
                     state=state,
@@ -503,34 +613,49 @@ async def start_authorization(
             )
             try:
                 await session.commit()
-                return state
+                return state, authorization_url
             except IntegrityError:
                 await session.rollback()
         raise _redacted("Could not allocate a unique MCP OAuth state")
 
     if session is not None:
-        state = await persist(session)
+        state, authorization_url = await persist(session)
     else:
         async with (await get_database()).async_session_factory() as raw_session:
-            state = await persist(cast(AsyncSession, raw_session))
-
-    auth_params: dict[str, str] = {
-        "response_type": "code",
-        "client_id": str(resolved.client_info.client_id),
-        "redirect_uri": redirect_uri,
-        "state": state,
-        "code_challenge": pkce.code_challenge,
-        "code_challenge_method": "S256",
-        "resource": resource,
-    }
-    if scope:
-        auth_params["scope"] = scope
-    authorization_url = f"{discovered.authorization_endpoint}?{urlencode(auth_params)}"
+            state, authorization_url = await persist(cast(AsyncSession, raw_session))
+    if launch_id is not None:
+        redis = await get_shared_redis()
+        if redis is None:
+            raise _redacted("MCP OAuth popup launch storage is unavailable")
+        try:
+            stored = await redis.set(
+                f"{_OAUTH_LAUNCH_KEY_PREFIX}{launch_id}",
+                authorization_url,
+                ex=OAUTH_STATE_TTL_SECONDS,
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise _redacted("MCP OAuth popup launch storage is unavailable") from exc
+        if stored is not True:
+            raise _redacted("MCP OAuth popup launch storage is unavailable")
     return StartAuthorizationResult(
         authorization_url=authorization_url,
         state=state,
         expires_at=expires_at_aware,
     )
+
+
+async def get_oauth_launch_url(*, launch_id: UUID, session: AsyncSession | None = None) -> str | None:
+    """Consume the provider URL for a short-lived popup launch bearer ID."""
+    del session  # Kept only for source compatibility; launch state is global.
+    redis = await get_shared_redis()
+    if redis is None:
+        return None
+    try:
+        value = await redis.getdel(f"{_OAUTH_LAUNCH_KEY_PREFIX}{launch_id}")
+    except Exception:  # noqa: BLE001
+        logger.exception("Failed to consume MCP OAuth popup launch")
+        return None
+    return value if isinstance(value, str) and value else None
 
 
 @dataclass(frozen=True)
@@ -541,15 +666,15 @@ class OauthStateBinding:
     credential_scope: CredentialScope
     user_id: str | None
     redirect_uri: str
+    flow_status: Literal["pending", "completed", "failed"] = "pending"
 
 
-async def peek_oauth_state(*, state: str, session: AsyncSession | None = None) -> OauthStateBinding | None:
-    """Return the non-secret binding of an OAuth state row without consuming it.
-
-    Used by the exchange endpoint to authorize the caller against the scope and
-    initiator that *started* the flow before attempting consume-once exchange.
-    Returns ``None`` when the state is unknown, already consumed, or expired.
-    """
+async def _read_oauth_state_binding(
+    *,
+    state: str,
+    include_consumed: bool,
+    session: AsyncSession | None,
+) -> OauthStateBinding | None:
     if not isinstance(state, str) or not state:
         return None
     now_naive = utc_now_naive()
@@ -557,19 +682,25 @@ async def peek_oauth_state(*, state: str, session: AsyncSession | None = None) -
     async def fetch(read_session: AsyncSession) -> OauthStateBinding | None:
         result = await read_session.execute(sa.select(McpOauthState).where(McpOauthState.state == state))
         row: Any = result.scalar_one_or_none()
-        if row is None or row.consumed_at is not None or row.expires_at <= now_naive:
+        if row is None or row.expires_at <= now_naive or (not include_consumed and row.consumed_at is not None):
             return None
         return OauthStateBinding(
             server_id=str(row.server_id),
             credential_scope=cast(CredentialScope, row.credential_scope),
             user_id=row.user_id,
             redirect_uri=row.redirect_uri,
+            flow_status=cast(Literal["pending", "completed", "failed"], getattr(row, "flow_status", "pending")),
         )
 
     if session is not None:
         return await fetch(session)
     async with (await get_database()).async_session_factory() as raw_session:
         return await fetch(cast(AsyncSession, raw_session))
+
+
+async def peek_oauth_state(*, state: str, session: AsyncSession | None = None) -> OauthStateBinding | None:
+    """Return an unconsumed, unexpired flow binding for exchange authorization."""
+    return await _read_oauth_state_binding(state=state, include_consumed=False, session=session)
 
 
 @dataclass(frozen=True)
@@ -584,6 +715,7 @@ class _ConsumedState:
     authorization_server: str | None
     resource: str | None
     scopes: str | None
+    state_row: Any
 
 
 async def _consume_state(
@@ -638,6 +770,7 @@ async def _consume_state(
         authorization_server=authorization_server if isinstance(authorization_server, str) else None,
         resource=resource if isinstance(resource, str) else None,
         scopes=scopes if isinstance(scopes, str) else None,
+        state_row=row,
     )
 
 
@@ -659,9 +792,14 @@ def apply_client_authentication(
         encoded_secret = quote(str(client_info.client_secret), safe="")
         credentials = base64.b64encode(f"{encoded_id}:{encoded_secret}".encode()).decode()
         headers["Authorization"] = f"Basic {credentials}"
+        # RFC 6749 section 2.3: a client MUST NOT use more than one authentication
+        # method. Sending client_id in the body alongside the Basic header reads as
+        # a second method and is rejected (Linear: "Client must not use multiple
+        # authentication methods").
+        data.pop("client_id", None)
     elif auth_method == "client_secret_post" and client_info.client_secret:
         data["client_secret"] = str(client_info.client_secret)
-    # auth_method == "none": no client authentication added.
+    # auth_method == "none": client_id stays in the body as the sole identifier.
 
 
 def _prepare_token_request(
@@ -725,7 +863,7 @@ class CompleteAuthorizationResult:
     credential: McpCredentialRecord
 
 
-async def complete_authorization(
+async def _exchange_authorization(
     *,
     server: McpServerRecord,
     credential_scope: CredentialScope,
@@ -738,12 +876,15 @@ async def complete_authorization(
     session: AsyncSession | None = None,
 ) -> CompleteAuthorizationResult:
     """Consume the OAuth state, exchange the code, and persist the credential."""
+    del background_safe  # OAuth grants are intentionally interactive-only.
+    if server.auth_type != "oauth":
+        raise _redacted("This MCP server does not use OAuth")
+    if credential_scope != "user":
+        raise _redacted("MCP OAuth authorization must be bound to a user principal")
     if not isinstance(code, str) or not code:
         raise _redacted("Authorization code must be a non-empty string")
     if not isinstance(state, str) or not state:
         raise _redacted("OAuth state must be a non-empty string")
-    if credential_scope == "tenant" and user_id is not None:
-        raise _redacted("Tenant-scoped MCP OAuth flows must not bind a user_id")
     if credential_scope == "user" and (not isinstance(user_id, str) or user_id != user_id.strip() or not user_id):
         raise _redacted("User-scoped MCP OAuth flows require a non-empty user_id")
 
@@ -771,7 +912,9 @@ async def complete_authorization(
             if owns_client:
                 await http.aclose()
         if response.status_code != 200:
-            raise _redacted(f"OAuth token exchange failed: HTTP {response.status_code}")
+            raise _redacted(
+                f"OAuth token exchange failed: HTTP {response.status_code}: {_provider_oauth_error(response)}"
+            )
         try:
             token = OAuthToken.model_validate_json(response.content)
         except ValueError as exc:
@@ -788,7 +931,7 @@ async def complete_authorization(
         if "expires_at" in payload["tokens"]:
             parse_oauth_expires_at(payload["tokens"]["expires_at"])
 
-        resolved_background_safe = True if credential_scope == "tenant" else bool(background_safe)
+        resolved_background_safe = False
         try:
             credential = await McpService.upsert_credential(
                 server_id=server.id,
@@ -796,9 +939,9 @@ async def complete_authorization(
                 user_id=user_id,
                 auth_type="oauth",
                 payload=payload,
-                background_safe=resolved_background_safe,
+                background_safe=False,
                 refreshable=bool(token.refresh_token),
-                status="active",
+                status="pending_projection",
                 session=active_session,
             )
         except McpServiceError as exc:
@@ -825,3 +968,88 @@ async def complete_authorization(
         },
     )
     return CompleteAuthorizationResult(credential=credential)
+
+
+async def exchange_authorization_pending_completion(
+    *,
+    server: McpServerRecord,
+    credential_scope: CredentialScope,
+    user_id: str | None,
+    code: str,
+    state: str,
+    redirect_uri: str,
+    background_safe: bool = False,
+    client: httpx.AsyncClient | None = None,
+    session: AsyncSession | None = None,
+) -> CompleteAuthorizationResult:
+    """Exchange and persist while leaving a direct flow pending for projection discovery."""
+    return await _exchange_authorization(
+        server=server,
+        credential_scope=credential_scope,
+        user_id=user_id,
+        code=code,
+        state=state,
+        redirect_uri=redirect_uri,
+        background_safe=background_safe,
+        client=client,
+        session=session,
+    )
+
+
+async def get_oauth_flow_status(*, state: str, session: AsyncSession | None = None) -> OauthStateBinding | None:
+    """Read a flow binding including terminal rows for owner-authenticated polling."""
+    return await _read_oauth_state_binding(state=state, include_consumed=True, session=session)
+
+
+async def mark_oauth_flow_failed(
+    *,
+    state: str,
+    reason: str,
+    only_unconsumed: bool = False,
+    session: AsyncSession | None = None,
+) -> None:
+    """Mark a pending direct-callback flow failed without exposing provider diagnostics."""
+    safe_reason = reason if reason in {"provider_denied", "exchange_failed", "invalid_callback"} else "exchange_failed"
+
+    async def mark(write_session: AsyncSession) -> None:
+        conditions = [McpOauthState.state == state, McpOauthState.flow_status == "pending"]
+        if only_unconsumed:
+            conditions.append(McpOauthState.consumed_at.is_(None))
+        await write_session.execute(
+            sa.update(McpOauthState)
+            .where(*conditions)
+            .values(flow_status="failed", failure_reason=safe_reason, consumed_at=utc_now_naive())
+        )
+
+    if session is not None:
+        await mark(session)
+        return
+    async with (await get_database()).async_session_factory() as raw_session:
+        active = cast(AsyncSession, raw_session)
+        await mark(active)
+        await active.commit()
+
+
+async def mark_oauth_flow_completed(*, state: str, session: AsyncSession | None = None) -> None:
+    """Mark a consumed direct flow complete after its user tool projection is stored."""
+
+    async def mark(write_session: AsyncSession) -> None:
+        result = await write_session.execute(
+            sa.update(McpOauthState)
+            .where(
+                McpOauthState.state == state,
+                McpOauthState.flow_status == "pending",
+                McpOauthState.consumed_at.is_not(None),
+            )
+            .values(flow_status="completed", failure_reason=None)
+        )
+        if result.rowcount != 1:
+            raise McpOauthFlowError("MCP OAuth flow changed before completion")
+
+    if session is not None:
+        await mark(session)
+        return
+    async with (await get_database()).async_session_factory() as raw_session:
+        active = cast(AsyncSession, raw_session)
+        await mark(active)
+        await active.commit()

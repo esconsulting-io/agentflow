@@ -3251,6 +3251,29 @@ class ToolExecutor:
                 "error_message": redact_text(_exception_message(e)),
                 "error_type": redact_text(getattr(e, "error_type", type(e).__name__), max_chars=256),
             }
+            safe_mcp_details: dict[str, Any] | None = None
+            if error_result["error_type"] in {
+                "MCP_AUTH_REQUIRED",
+                "MCP_REAUTH_REQUIRED",
+                "MCP_INTERACTIVE_AUTH_REQUIRED",
+            }:
+                raw_details = getattr(e, "details", None)
+                if isinstance(raw_details, dict):
+                    allowed_keys = {
+                        "auth_type",
+                        "credential_scope",
+                        "reason",
+                        "resume_safe",
+                        "server_id",
+                        "server_name",
+                    }
+                    safe_mcp_details = {
+                        key: value
+                        for key, value in raw_details.items()
+                        if key in allowed_keys and isinstance(value, (str, bool))
+                    }
+                    if safe_mcp_details:
+                        error_result["details"] = safe_mcp_details
             if error_terminal_outcome is not None:
                 error_result["terminal_outcome"] = error_terminal_outcome
 
@@ -3280,6 +3303,7 @@ class ToolExecutor:
                     else context.metadata
                 ),
                 seq=terminal_part_seq,
+                details=safe_mcp_details,
             )
             await _emit_terminal_error_once(error_event)
 

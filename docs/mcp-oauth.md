@@ -84,6 +84,13 @@ simply running the start/exchange flow again — it replaces the credential in p
 - CORS: client origins outside the default regex need `CORS_ALLOWED_ORIGINS` (exact CSV) or
   `CORS_ALLOWED_ORIGIN_REGEX` (full replacement). Apps that proxy AgentFlow through their own
   backend/worker (the `agentflow-chat` pattern) don't need CORS changes.
+- `MCP_OAUTH_STATE_SIGNING_SECRET` — dedicated secret for direct-callback tenant-routing state.
+  AgentFlow derives a separate per-tenant signing key from this secret. If omitted, it first
+  derives a domain-separated master from `ENCRYPTION_KEY`; it never reuses the raw encryption
+  key as an HMAC key.
+- `REDIS_URL` — required for cross-origin popup launches. The provider authorization URL is held
+  only under an opaque launch ID, expires after 10 minutes, and is atomically consumed on first
+  read. It is not persisted in tenant tables or retained as authorization history.
 - Token refresh tuning: `MCP_TOKEN_REFRESH_WORKER_ENABLED` (default true),
   `MCP_TOKEN_REFRESH_WORKER_INTERVAL_SECONDS` (120), `MCP_TOKEN_REFRESH_LEAD_SECONDS` (600).
 - Servers that don't support RFC 7591 dynamic client registration need the pre-registered client

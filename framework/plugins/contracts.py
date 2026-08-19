@@ -37,6 +37,10 @@ class AuthPrincipal(_StrictContractModel):
     scopes: tuple[str, ...] = ()
     claims: dict[str, Any] = Field(default_factory=dict)
     metadata: dict[str, Any] = Field(default_factory=dict)
+    #: Metadata keys the provider considers safe to embed in a browser session.
+    #: Provider vocabulary is provider-owned: core forwards exactly these keys and
+    #: never interprets their names. A provider that declares none exposes none.
+    public_metadata_keys: tuple[str, ...] = ()
 
     @field_validator("provider", "issuer", "subject")
     @classmethod
@@ -55,6 +59,13 @@ class AuthPrincipal(_StrictContractModel):
     def _scope_values(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         for scope in value:
             _non_empty(scope, field_name="scopes")
+        return value
+
+    @field_validator("public_metadata_keys")
+    @classmethod
+    def _public_metadata_key_values(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        for key in value:
+            _non_empty(key, field_name="public_metadata_keys")
         return value
 
 

@@ -497,6 +497,7 @@ class Event:
         root_call_id: str | None = None,
         metadata: EventMetadata | None = None,
         seq: int | None = None,
+        details: dict[str, Any] | None = None,
     ) -> "Event":
         """Create an error event."""
         return cls(
@@ -504,7 +505,11 @@ class Event:
             call_id,
             parent_call_id,
             root_call_id,
-            {"error_message": error_message, "error_type": error_type},
+            {
+                "error_message": error_message,
+                "error_type": error_type,
+                **({"details": details} if details else {}),
+            },
             (metadata or EventMetadata(content_type="json")).with_content_type("json"),
             seq=seq,
         )

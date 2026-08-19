@@ -257,7 +257,9 @@ async def _perform_refresh(
 
     if response.status_code != 200:
         if _is_definitive_invalid_grant(response):
-            await _mark_needs_reauth(server=server, credential=current, session=session)
+            marked = await _mark_needs_reauth(server=server, credential=current, session=session)
+            if not marked:
+                raise McpTokenRefreshError("OAuth credential changed while its token was refreshing")
             raise McpReauthRequiredError(
                 server_id=server.id, server_name=server.name, credential_scope=current.credential_scope
             )
@@ -270,17 +272,19 @@ async def _perform_refresh(
 
     next_payload = _next_payload_from_refresh(token=token, previous_payload=payload)
     try:
-        refreshed = await McpService.upsert_credential(
+        refreshed = await McpService.update_credential(
             server_id=server.id,
-            credential_scope=current.credential_scope,
-            user_id=current.user_id,
+            credential_id=current.id,
             auth_type="oauth",
             payload=next_payload,
+            status="active",
             background_safe=current.background_safe,
             refreshable=True,
-            status="active",
+            expected_oauth_grant_id=current.oauth_grant_id,
             session=session,
         )
+        if refreshed is None:
+            raise McpServiceError("OAuth credential changed while its token was refreshing")
     except McpServiceError as exc:
         raise McpTokenRefreshError(redact_text(f"Failed to persist refreshed MCP OAuth credential: {exc}")) from exc
 
@@ -302,12 +306,15 @@ async def _mark_needs_reauth(
     server: McpServerRecord,
     credential: McpCredentialRecord,
     session: AsyncSession | None,
-) -> None:
+) -> bool:
     """Flip a credential to ``needs_reauth`` so it can no longer be used at runtime."""
     try:
-        await McpService.set_credential_needs_reauth(
+        if credential.oauth_grant_id is None:
+            raise McpServiceError("OAuth credential is missing its grant identity")
+        return await McpService.set_oauth_grant_needs_reauth(
             server_id=server.id,
             credential_id=credential.id,
+            oauth_grant_id=credential.oauth_grant_id,
             session=session,
         )
     except McpServiceError:
@@ -317,6 +324,7 @@ async def _mark_needs_reauth(
             data={"server_id": server.id, "credential_scope": credential.credential_scope},
             exc_info=True,
         )
+        return False
 
 
 async def refresh_oauth_credential(

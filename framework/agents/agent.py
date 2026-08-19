@@ -65,6 +65,7 @@ from framework.context.tool_context import (
     get_agent_id,
     get_agent_name,
     get_tenant_id,
+    get_user_id,
     set_agent_id,
     set_agent_name,
     set_tools,
@@ -1362,6 +1363,70 @@ class Agent(PromptMixin, Executable):
         if not changed:
             return tools
         return filtered
+
+    async def _resolve_user_visible_mcp_tool_names(
+        self,
+        tools: list[dict[str, Any]],
+        *,
+        user_id: str | None,
+    ) -> set[str]:
+        from framework.mcp.runtime_tool import McpTool
+        from framework.mcp.service import McpService
+
+        mcp_tools = []
+        for runtime_name in self._tool_names_from_definitions(tools):
+            runtime_tool = self.tool_manager.get_tool(runtime_name)
+            if isinstance(runtime_tool, McpTool):
+                mcp_tools.append(runtime_tool)
+        tenant_id = get_tenant_id()
+        if user_id is not None and tenant_id is not None and mcp_tools:
+            from config.settings import (
+                MCP_TOOL_PROJECTION_CONVERSATION_LIMIT,
+                MCP_TOOL_PROJECTION_REFRESH_CONCURRENCY,
+                MCP_TOOL_PROJECTION_TTL_SECONDS,
+            )
+            from framework.mcp.projection_refresh import refresh_projection_candidates
+
+            server_ids = sorted({tool.mcp_config.server_id for tool in mcp_tools})
+            stale = await McpService.list_oauth_projection_refresh_candidates(
+                stale_after_seconds=MCP_TOOL_PROJECTION_TTL_SECONDS,
+                limit=MCP_TOOL_PROJECTION_CONVERSATION_LIMIT,
+                user_id=user_id,
+                server_ids=server_ids,
+            )
+            await refresh_projection_candidates(
+                credentials=stale,
+                tenant_id=tenant_id,
+                concurrency=min(
+                    MCP_TOOL_PROJECTION_REFRESH_CONCURRENCY,
+                    MCP_TOOL_PROJECTION_CONVERSATION_LIMIT,
+                ),
+                reason="conversation_start",
+            )
+        return await McpService.resolve_user_visible_tool_names(mcp_tools, user_id=user_id)
+
+    def _filter_mcp_tool_definitions_by_name(
+        self,
+        tools: list[dict[str, Any]],
+        *,
+        visible_mcp_tool_names: set[str],
+    ) -> list[dict[str, Any]]:
+        from framework.mcp.runtime_tool import McpTool
+
+        filtered: list[dict[str, Any]] = []
+        changed = False
+        for definition in tools:
+            function = definition.get("function") if isinstance(definition, dict) else None
+            provider_name = function.get("name") if isinstance(function, dict) else None
+            runtime_name = (
+                self.tool_manager.resolve_tool_name(provider_name) if isinstance(provider_name, str) else None
+            )
+            runtime_tool = self.tool_manager.get_tool(runtime_name) if runtime_name is not None else None
+            if isinstance(runtime_tool, McpTool) and runtime_name not in visible_mcp_tool_names:
+                changed = True
+                continue
+            filtered.append(definition)
+        return filtered if changed else tools
 
     def _tool_names_from_definitions(self, tools: list[dict[str, Any]] | None) -> set[str]:
         names: set[str] = set()
@@ -3281,11 +3346,23 @@ class Agent(PromptMixin, Executable):
             result=request_context_result,
         ):
             cached_tools = self._resolve_selected_tool_definitions(selected_tools, request_context=request_context)
+            visible_mcp_tool_names = await self._resolve_user_visible_mcp_tool_names(
+                cached_tools,
+                user_id=get_user_id(),
+            )
+            cached_tools = self._filter_mcp_tool_definitions_by_name(
+                cached_tools,
+                visible_mcp_tool_names=visible_mcp_tool_names,
+            )
             allowed_tool_names = self._tool_names_from_definitions(cached_tools)
             set_tools(allowed_tool_names)
             request_context = await self._prepare_request_context(request_context, context)
             request_context_result["context_blocks_injected"] = request_context.context_blocks_injected
             cached_tools = self._resolve_selected_tool_definitions(selected_tools, request_context=request_context)
+            cached_tools = self._filter_mcp_tool_definitions_by_name(
+                cached_tools,
+                visible_mcp_tool_names=visible_mcp_tool_names,
+            )
             allowed_tool_names = self._tool_names_from_definitions(cached_tools)
             set_tools(allowed_tool_names)
         _record_request_context_custom_metrics(context, request_context)

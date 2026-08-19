@@ -143,6 +143,8 @@ class McpCredentialRecord:
     background_safe: bool = False
     refreshable: bool = False
     token_expires_at: datetime | None = None
+    oauth_grant_id: str | None = None
+    tool_projection_refreshed_at: datetime | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -168,6 +170,18 @@ class McpCredentialRecord:
             raise McpCredentialError(f"MCP auth_type {self.auth_type} requires encrypted_payload")
         if self.token_expires_at is not None and not isinstance(self.token_expires_at, datetime):
             raise McpCredentialError("MCP token_expires_at must be a datetime when provided")
+        if self.tool_projection_refreshed_at is not None and not isinstance(
+            self.tool_projection_refreshed_at, datetime
+        ):
+            raise McpCredentialError("MCP tool_projection_refreshed_at must be a datetime when provided")
+        if self.oauth_grant_id is not None:
+            object.__setattr__(
+                self,
+                "oauth_grant_id",
+                validate_uuid_string(self.oauth_grant_id, field_name="credential.oauth_grant_id"),
+            )
+        if self.auth_type != "oauth" and self.oauth_grant_id is not None:
+            raise McpCredentialError("Only OAuth credentials may include oauth_grant_id")
 
     def plaintext_payload(self) -> dict[str, Any] | None:
         return decrypt_mcp_credential_payload(self.encrypted_payload)
@@ -271,13 +285,17 @@ def headers_for_credential(
     supports_async: bool,
     tenant_id: str | None = None,
     tenant_context_header: str | None = None,
+    allow_pending_projection: bool = False,
 ) -> dict[str, str]:
     if not isinstance(credential_scope, str) or credential_scope not in CREDENTIAL_SCOPES:
         raise McpCredentialError(f"Invalid MCP credential_scope: {credential_scope!r}")
     strategy = cast(AuthType, credential.auth_type)
     if not isinstance(strategy, str) or strategy not in AUTH_TYPES:
         raise McpCredentialError(f"Unsupported MCP auth type: {strategy!r}")
-    if credential.status != "active":
+    pending_oauth_discovery = (
+        allow_pending_projection and credential.status == "pending_projection" and credential.auth_type == "oauth"
+    )
+    if credential.status != "active" and not pending_oauth_discovery:
         raise McpCredentialError(f"MCP credential is not active: {credential.status}")
     if credential.credential_scope != credential_scope:
         raise McpCredentialError("MCP credential scope mismatch")

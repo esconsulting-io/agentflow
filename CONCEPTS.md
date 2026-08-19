@@ -51,3 +51,19 @@ The platform-owned `execution_protocol` block containing universal task-completi
 ## Instructions block
 
 Optional user-authored guidance stored as the `instructions` block in an agent's namespace. It is not seeded for new agents and remains in the library, unselected, when the composition is reset.
+
+## MCP server configuration
+
+Tenant-owned configuration that makes an MCP server available and declares its authentication method. An OAuth MCP server can be enabled without any administrator connecting an account. Static-header credentials belong to the tenant; no-auth servers have no credential.
+
+## MCP user connection
+
+One user's OAuth grant for one tenant-configured MCP server. Administrator privileges do not change its ownership: an administrator who connects is still an individual user, and the grant is never shared with the tenant.
+
+## MCP tool catalog
+
+Tenant-local, access-neutral metadata describing tools exposed by an approved MCP server. Catalog presence and agent assignment do not grant access to an OAuth MCP tool.
+
+## MCP user tool projection
+
+The exact MCP tools observed through one user's current OAuth grant. For OAuth MCP servers, this projection determines which catalog tools may enter that user's conversation and execute. Static-header and no-auth MCP tools remain tenant-visible, and non-MCP tools are unaffected by this projection.
