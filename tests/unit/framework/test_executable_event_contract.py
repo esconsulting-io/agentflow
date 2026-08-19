@@ -955,6 +955,41 @@ async def test_nested_sub_agent_persists_prepare_execution_trace_phase(monkeypat
 
 
 @pytest.mark.asyncio
+async def test_nested_sub_agent_backdates_prepare_execution_to_dispatch_start(monkeypatch):
+    record_trace_phase = AsyncMock()
+    monkeypatch.setattr("framework.agents.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
+
+    execution_started_at = datetime.now(timezone.utc) - timedelta(milliseconds=800)
+    events = [
+        event
+        async for event in _SimpleSubAgent(name="backdated_prepare_execution_agent").run(
+            input="{}",
+            stream=True,
+            verbose=False,
+            call_id="backdated_prepare_execution_call",
+            parent_call_id="parent_call",
+            root_call_id="parent_call",
+            conversation_id="conv_1",
+            persist_trace_phases=True,
+            execution_started_at=execution_started_at,
+        )
+    ]
+
+    prepare_end = next(
+        event
+        for event in events
+        if event.type == EventType.END
+        and event.metadata
+        and event.metadata.additional_data.get("phase_name") == "prepare_execution"
+    )
+    assert prepare_end.content["started_at"] == execution_started_at.isoformat()
+    prepare_record = next(
+        call for call in record_trace_phase.await_args_list if call.kwargs.get("phase_name") == "prepare_execution"
+    )
+    assert prepare_record.kwargs["started_at"] == execution_started_at
+
+
+@pytest.mark.asyncio
 async def test_nested_sub_agent_closes_prepare_execution_when_do_fails(monkeypatch):
     record_trace_phase = AsyncMock()
     monkeypatch.setattr("framework.agents.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)

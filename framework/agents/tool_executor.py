@@ -5,6 +5,7 @@ import asyncio
 from collections.abc import Awaitable, Callable, Iterator
 import contextlib
 import dataclasses
+from datetime import datetime
 import json
 import os
 import time
@@ -116,7 +117,7 @@ from framework.tools.result_serialization import (
 from framework.tools.result_summarizers import cache_large_result
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
 from framework.utils.async_tasks import fire_and_forget
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -2568,6 +2569,7 @@ class ToolExecutor:
         sub_agent_control_field_names: frozenset[str],
         start_part_coro: Any | None,
         execution_part_started: bool,
+        execution_started_at: datetime | None = None,
     ) -> tuple[
         Callable[[], Any],
         dict[str, Any],
@@ -2675,6 +2677,7 @@ class ToolExecutor:
             "mcp_use_user_credential": batch.mcp_use_user_credential,
             "cancellation_token": context.cancellation_token,
             "persist_trace_phases": context.persist_trace_phases,
+            "execution_started_at": execution_started_at,
             "skip_initial_pending_injection_check": True,
             "is_blocking_sub_agent": True,
             "depth": context.depth + 1,
@@ -2712,6 +2715,7 @@ class ToolExecutor:
         tool_name: str,
         tool_call_id: str,
         raw_args: str,
+        execution_started_at: datetime | None = None,
     ) -> tuple[Callable[[], Any], dict[str, Any]]:
         """Resolve a plain-tool dispatch: in-process runner factory and the
         background job ``extra_config`` payload.
@@ -2747,6 +2751,7 @@ class ToolExecutor:
             "runtime": runtime,
             "cancellation_token": context.cancellation_token,
             "persist_trace_phases": context.persist_trace_phases,
+            "execution_started_at": execution_started_at,
         }
         if self.tool_manager.has_approval_override(tool_name):
             run_kwargs["approval_config_override"] = self.tool_manager.get_approval_override(tool_name)
@@ -2806,6 +2811,7 @@ class ToolExecutor:
         runner_consumption_result: _RunnerConsumptionResult | None = None
         tool_result_ready_time: float | None = None
         result_cache_duration_ms: int | None = None
+        execution_started_at: datetime | None = None
         tool_call_signature: tuple[str, str] | None = None
         emit_synthetic_terminal_progress = False
 
@@ -3028,6 +3034,7 @@ class ToolExecutor:
                         if request_extra_metadata is None:
                             request_extra_metadata = {}
                         request_extra_metadata["thought_signature"] = thought_signature
+                    execution_started_at = utc_now_aware()
                     _start_part_coro = asyncio.create_task(
                         ExecutionService.start_execution_part(
                             call_id=tool_call_id,
@@ -3121,6 +3128,7 @@ class ToolExecutor:
                             sub_agent_control_field_names=sub_agent_control_field_names,
                             start_part_coro=_start_part_coro,
                             execution_part_started=execution_part_started,
+                            execution_started_at=execution_started_at,
                         )
                         setup_span.result["history_message_count"] = len(
                             dispatch_extra_config.get("scoped_history", [])
@@ -3139,6 +3147,7 @@ class ToolExecutor:
                     tool_name=tool_name,
                     tool_call_id=tool_call_id,
                     raw_args=raw_args,
+                    execution_started_at=execution_started_at,
                 )
             elif sub_agent_approval_terminal_event is None:
                 raise ValueError(f"Unknown tool or sub-agent: {tool_name}")

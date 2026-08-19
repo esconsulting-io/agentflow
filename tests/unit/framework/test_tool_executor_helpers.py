@@ -6,6 +6,7 @@ dispatch scaffolding — a plain ``ExecutionContext`` is enough.
 """
 
 import asyncio
+from datetime import datetime
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -2024,6 +2025,7 @@ async def test_sub_agent_first_invocation_keeps_empty_history_fast_path(monkeypa
     # no parent recall and performs no recall query.
     recall_archival.assert_not_awaited()
     assert sub_agent.run_kwargs is not None
+    assert isinstance(sub_agent.run_kwargs["execution_started_at"], datetime)
     child_context = sub_agent.run_kwargs["request_context"]
     assert child_context.archival_recall_items == []
     assert len(request_context.archival_recall_items) == 2

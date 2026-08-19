@@ -677,6 +677,11 @@ class Executable(ABC):
         request_started_at = kwargs.pop("request_started_at", None)
         if request_started_at is not None and type(request_started_at) is not float:
             raise ValueError("request_started_at must be a float perf_counter stamp or None")
+        execution_started_at = kwargs.pop("execution_started_at", None)
+        if execution_started_at is not None and not isinstance(execution_started_at, datetime):
+            raise ValueError("execution_started_at must be a datetime or None")
+        if execution_started_at is not None and execution_started_at.tzinfo is None:
+            raise ValueError("execution_started_at must be timezone-aware")
 
         # If external cancellation token provided, use it; otherwise register our own
         if cancellation_token is not None:
@@ -745,7 +750,12 @@ class Executable(ABC):
             from framework.agents.trace_phases import TracePhase
 
             execution_setup_phase = TracePhase.start(context, "prepare_execution", "Prepare execution")
-            if execution_start_event is not None:
+            if execution_started_at is not None:
+                execution_setup_phase = replace(
+                    execution_setup_phase,
+                    started_at=execution_started_at,
+                )
+            elif execution_start_event is not None:
                 execution_setup_phase = replace(
                     execution_setup_phase,
                     started_at=execution_start_event.timestamp,
