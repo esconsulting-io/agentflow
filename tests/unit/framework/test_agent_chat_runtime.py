@@ -4,9 +4,10 @@ import asyncio
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
+from sqlalchemy.exc import SQLAlchemyError
 
 from framework.models.executable import Event, EventMetadata, EventType
 from framework.services import agent_chat_runtime
@@ -741,6 +742,70 @@ async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypa
     assert annotated_spans[-1]["output_data"] == {"final_status": "completed"}
     assert annotated_spans[-1]["tags"] == {"root_call_id": "root", "final_status": "completed"}
     assert closed_spans == [True]
+
+
+@pytest.mark.asyncio
+async def test_consume_agent_chat_stream_publishes_approval_when_marker_projection_fails(monkeypatch) -> None:
+    finalized: dict[str, Any] = {}
+    marker_projection = AsyncMock(side_effect=SQLAlchemyError("marker store unavailable"))
+    logger_warning = Mock()
+    span = SimpleNamespace(annotate=Mock(), close=Mock())
+
+    async def finish_run(**kwargs: Any) -> None:
+        finalized.update(kwargs)
+
+    monkeypatch.setattr(agent_chat_runtime.ConversationService, "project_marker_and_run_status", marker_projection)
+    monkeypatch.setattr(agent_chat_runtime.logger, "warning", logger_warning)
+    monkeypatch.setattr(agent_chat_runtime, "finish_conversation_run_best_effort", finish_run)
+    monkeypatch.setattr(agent_chat_runtime, "schedule_memory_creation", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(agent_chat_runtime, "resolve_ml_app", lambda: "agentflow-test")
+    monkeypatch.setattr(agent_chat_runtime, "start_llmobs_span", lambda *_args, **_kwargs: span)
+
+    approval_event = Event(
+        EventType.APPROVAL_REQUIRED,
+        call_id="approval-call",
+        parent_call_id="root",
+        root_call_id="root",
+        content={"id": "approval-123"},
+        seq=1,
+    )
+    sink = CollectingSink()
+    result = await agent_chat_runtime.consume_agent_chat_stream(
+        event_generator=_events(
+            approval_event,
+            Event(EventType.END, call_id="root", content={"result": "ok"}),
+        ),
+        sink=sink,
+        conversation_id="conv_123",
+        user_id="auth0|u",
+        tenant_name="tenant-a",
+        agent_id="agent_123",
+        root_call_id="root",
+        lock_lease=None,
+        conversation_run_id="run_123",
+    )
+
+    assert result.status == "completed"
+    assert [event.type for event in sink.events] == [EventType.APPROVAL_REQUIRED, EventType.END]
+    assert sink.finished is True
+    assert finalized["status"] == "completed"
+    marker_projection.assert_awaited_once()
+    warning = logger_warning.call_args
+    assert warning.args == ("Failed to project needs_approval marker/run status",)
+    assert warning.kwargs["event"] == "conversation_marker_projection_failed"
+    assert warning.kwargs["conversation_id"] == "conv_123"
+    assert warning.kwargs["call_id"] == "approval-call"
+    assert warning.kwargs["exc_info"] is True
+    assert warning.kwargs["data"] == {
+        "operation": "project",
+        "kind": "needs_approval",
+        "marker_id": agent_chat_runtime.conversation_interaction_marker_id(
+            "conv_123", "needs_approval", "approval-123"
+        ),
+        "request_id": "approval-123",
+        "run_id": "run_123",
+        "exception_type": "SQLAlchemyError",
+    }
 
 
 @pytest.mark.asyncio

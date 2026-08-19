@@ -601,9 +601,10 @@ async def record_conversation_run_event_markers(
             raw_event_type == EventType.APPROVAL_PENDING.value and content.get("escalated") is True
         ):
             marker_value["escalated"] = True
+        marker_id = conversation_interaction_marker_id(conversation_id, kind, request_id)
         try:
             await ConversationService.project_marker_and_run_status(
-                marker_id=conversation_interaction_marker_id(conversation_id, kind, request_id),
+                marker_id=marker_id,
                 conversation_id=conversation_id,
                 user_id=user_id,
                 kind=kind,
@@ -613,8 +614,22 @@ async def record_conversation_run_event_markers(
                 source_id=request_id,
                 value=marker_value,
             )
-        except Exception as e:  # noqa: BLE001
-            logger.warning(f"Failed to project {kind} marker/run status for request {request_id}: {e}")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                f"Failed to project {kind} marker/run status",
+                event="conversation_marker_projection_failed",
+                data={
+                    "operation": "project",
+                    "kind": kind,
+                    "marker_id": marker_id,
+                    "request_id": request_id,
+                    "run_id": run_id,
+                    "exception_type": type(exc).__name__,
+                },
+                conversation_id=conversation_id,
+                call_id=call_id,
+                exc_info=True,
+            )
         return
 
     kind = _interaction_marker_kind(raw_event_type)
@@ -627,8 +642,21 @@ async def record_conversation_run_event_markers(
             marker_state="resolved",
             run_id=run_id,
         )
-    except Exception as e:  # noqa: BLE001
-        logger.warning(f"Failed to resolve {kind} marker/run status {marker_id}: {e}")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            f"Failed to resolve {kind} marker/run status",
+            event="conversation_marker_projection_failed",
+            data={
+                "operation": "resolve",
+                "kind": kind,
+                "marker_id": marker_id,
+                "request_id": request_id,
+                "run_id": run_id,
+                "exception_type": type(exc).__name__,
+            },
+            conversation_id=conversation_id,
+            exc_info=True,
+        )
 
 
 class _DetachedProgressHeartbeat:
