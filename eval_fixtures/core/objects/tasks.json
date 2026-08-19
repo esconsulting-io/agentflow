@@ -49,8 +49,7 @@
         "globex industries about their contract",
         "globex industries contract",
         "globex contract",
-        "follow up with globex",
-        "renewal terms"
+        "follow up with globex"
       ]
     },
     {
@@ -131,6 +130,24 @@
         "anything i owe",
         "email commitments",
         "owe adams group"
+      ]
+    },
+    {
+      "eval_description": "Adams Group renewal pricing reply from email triage",
+      "uuid": "aabbccdd-eeff-4001-8002-001122334456",
+      "name": "Confirm Adams Group renewal pricing for current seat count",
+      "description": "Confirm whether the renewal pricing holds for Adams Group's current seat count.",
+      "priority": "medium",
+      "record_type": "Account",
+      "record_uuid": "acc-adams-001",
+      "match_arguments": {
+        "record_type": "Account",
+        "record_uuid": "acc-adams-001"
+      },
+      "match_query_contains_any": [
+        "confirm adams group renewal pricing",
+        "renewal pricing for current seat count",
+        "confirm renewal pricing"
       ]
     },
     {

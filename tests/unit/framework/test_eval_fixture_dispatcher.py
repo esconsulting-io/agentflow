@@ -1478,6 +1478,40 @@ async def test_core_fixture_create_task_followup_without_linkage_fails_instead_o
 
 
 @pytest.mark.asyncio
+async def test_core_fixture_rejects_unlinked_renewal_terms_instead_of_borrowing_globex_linkage():
+    with pytest.raises(dispatcher.FixtureDispatchError) as exc_info:
+        await dispatcher.dispatch_fixture_tool(
+            fixture_set="core",
+            conversation_id="core-cross-account-renewal-terms",
+            tool_name="create_task",
+            arguments={
+                "name": "Confirm Adams Group renewal pricing",
+                "description": "Confirm the pricing and renewal terms for Adams Group.",
+            },
+        )
+
+    assert exc_info.value.error_type == "EVAL_FIXTURE_ARGUMENT_MISMATCH"
+    assert exc_info.value.details["required_match_arguments"] == ["record_type", "record_uuid"]
+
+    linked = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-cross-account-renewal-terms-linked",
+        tool_name="create_task",
+        arguments={
+            "name": "Confirm Adams Group renewal pricing",
+            "description": "Confirm the pricing and renewal terms for Adams Group.",
+            "record_type": "Account",
+            "record_uuid": "acc-adams-001",
+        },
+    )
+    assert linked["task"]["record"] == {
+        "uuid": "acc-adams-001",
+        "type": "Account",
+        "name": "Adams Group",
+    }
+
+
+@pytest.mark.asyncio
 async def test_core_fixture_get_task_rejects_unknown_uuid():
     with pytest.raises(dispatcher.FixtureDispatchError) as exc_info:
         await dispatcher.dispatch_fixture_tool(
@@ -2020,6 +2054,12 @@ async def test_core_fixture_create_task_echoes_submitted_fields():
     assert task["dueAt"] == requested_due
     assert task["priority"] == "high"
     assert task["assignees"] == [{"id": "user-alex-001", "name": "Alex Morgan"}]
+    assert task["record"] == {
+        "uuid": "acc-globex-001",
+        "type": "Account",
+        "name": "Globex Industries",
+    }
+    assert task["meetingUuid"] == "mtg-globex-call-001"
 
     fetched = await dispatcher.dispatch_fixture_tool(
         fixture_set="core",
@@ -2029,6 +2069,23 @@ async def test_core_fixture_create_task_echoes_submitted_fields():
     )
     assert fetched["task"]["name"] == requested_name
     assert fetched["task"]["dueAt"] == requested_due
+    assert fetched["task"]["record"]["name"] == "Globex Industries"
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_does_not_fabricate_a_name_for_an_unknown_record_uuid():
+    result = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-task-unknown-record-echo",
+        tool_name="create_task",
+        arguments={
+            "name": "Follow up for an unknown account",
+            "record_type": "Account",
+            "record_uuid": "acc-unknown-001",
+        },
+    )
+
+    assert result["task"]["record"] == {"uuid": "acc-unknown-001", "type": "Account"}
 
 
 @pytest.mark.asyncio
@@ -2056,6 +2113,47 @@ async def test_core_fixture_update_task_echoes_requested_due_at():
         arguments={"uuid": open_task_id, "due_at": requested_due},
     )
     assert result["task"]["dueAt"] == requested_due
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_update_task_meeting_association_clears_due_at():
+    task_id = "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601"
+    conversation_id = "core-task-meeting-association"
+
+    linked = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id=conversation_id,
+        tool_name="update_task",
+        arguments={"uuid": task_id, "meeting_uuid": "mtg-globex-call-001"},
+    )
+    assert linked["task"]["dueAt"] is None
+    assert linked["task"]["meetingUuid"] == "mtg-globex-call-001"
+
+    cleared = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id=conversation_id,
+        tool_name="update_task",
+        arguments={"uuid": task_id, "clear_meeting_link": True},
+    )
+    assert cleared["task"]["dueAt"] is None
+    assert cleared["task"].get("meetingUuid") is None
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_rejects_contradictory_task_update_arguments():
+    with pytest.raises(dispatcher.FixtureDispatchError) as exc_info:
+        await dispatcher.dispatch_fixture_tool(
+            fixture_set="core",
+            conversation_id="core-invalid-association-update",
+            tool_name="update_task",
+            arguments={
+                "uuid": "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601",
+                "due_at": "2026-07-20T17:00:00Z",
+                "meeting_uuid": "mtg-globex-call-001",
+            },
+        )
+
+    assert exc_info.value.error_type == "EVAL_FIXTURE_ARGUMENT_MISMATCH"
 
 
 @pytest.mark.asyncio

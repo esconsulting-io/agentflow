@@ -623,10 +623,12 @@ def _record_from_entry(entry: dict[str, Any]) -> dict[str, str] | None:
     if not isinstance(record_uuid, str):
         return None
     record_type = entry.get("record_type")
-    name = "Globex Industries" if record_uuid == "acc-globex-001" else "Adams Group"
-    payload: dict[str, str] = {"uuid": record_uuid, "name": name}
+    payload: dict[str, str] = {"uuid": record_uuid}
     if isinstance(record_type, str):
         payload["type"] = record_type
+    record_name = entry.get("record_name")
+    if isinstance(record_name, str) and record_name:
+        payload["name"] = record_name
     return payload
 
 
@@ -667,14 +669,62 @@ def _overlay_task_fields(task: dict[str, Any], entry: dict[str, Any]) -> None:
     assignees = _assignees_from_entry(entry)
     if assignees:
         task["assignees"] = assignees
-    if record := _record_from_entry(entry):
-        task["record"] = record
-    if meeting_uuid := entry.get("meeting_uuid"):
-        task["meetingUuid"] = meeting_uuid
+    if "record_uuid" in entry:
+        if entry["record_uuid"] is None:
+            task.pop("record", None)
+        elif record := _record_from_entry(entry):
+            existing_record = task.get("record")
+            if isinstance(existing_record, dict) and existing_record.get("uuid") == record["uuid"]:
+                existing_record.update(record)
+            else:
+                task["record"] = record
+    if "meeting_uuid" in entry:
+        if entry["meeting_uuid"] is None:
+            task.pop("meetingUuid", None)
+        else:
+            task["meetingUuid"] = entry["meeting_uuid"]
 
 
-def _task_request_fields_from_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
-    """Normalize create_task / update_task request fields for fixture echo-back."""
+def _task_argument_mismatch(tool_name: str, arguments: dict[str, Any], message: str) -> None:
+    raise FixtureDispatchError(
+        message,
+        tool_name=tool_name,
+        error_type="EVAL_FIXTURE_ARGUMENT_MISMATCH",
+        details={"actual_arguments": arguments},
+    )
+
+
+def _task_request_fields_from_arguments(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    """Map create_task / update_task request fields for fixture echo-back."""
+    for field_name in ("clear_record_link", "clear_meeting_link"):
+        value = arguments.get(field_name)
+        if value is not None and not isinstance(value, bool):
+            _task_argument_mismatch(tool_name, arguments, f"{field_name} must be true or false")
+
+    record_type = arguments.get("record_type")
+    record_uuid = arguments.get("record_uuid")
+    if (record_type is None) != (record_uuid is None):
+        _task_argument_mismatch(tool_name, arguments, "record_type and record_uuid must be provided together")
+    if arguments.get("clear_record_link") is True and (record_type is not None or record_uuid is not None):
+        _task_argument_mismatch(
+            tool_name,
+            arguments,
+            "clear_record_link cannot be combined with record_type or record_uuid",
+        )
+    meeting_uuid = arguments.get("meeting_uuid")
+    if arguments.get("clear_meeting_link") is True and meeting_uuid is not None:
+        _task_argument_mismatch(tool_name, arguments, "clear_meeting_link cannot be combined with meeting_uuid")
+    if (
+        tool_name == "update_task"
+        and arguments.get("due_at") is not None
+        and (meeting_uuid is not None or arguments.get("clear_meeting_link") is True)
+    ):
+        _task_argument_mismatch(
+            tool_name,
+            arguments,
+            "due_at cannot be combined with meeting_uuid or clear_meeting_link",
+        )
+
     fields: dict[str, Any] = {}
     if isinstance(name := arguments.get("name"), str) and name.strip():
         fields["name"] = name
@@ -695,6 +745,13 @@ def _task_request_fields_from_arguments(arguments: dict[str, Any]) -> dict[str, 
         fields["record_type"] = record_type
     if isinstance(meeting_uuid := arguments.get("meeting_uuid"), str) and meeting_uuid.strip():
         fields["meeting_uuid"] = meeting_uuid
+    if arguments.get("clear_record_link") is True:
+        fields["record_type"] = None
+        fields["record_uuid"] = None
+    if arguments.get("clear_meeting_link") is True:
+        fields["meeting_uuid"] = None
+    if tool_name == "update_task" and ("meeting_uuid" in fields or arguments.get("clear_meeting_link") is True):
+        fields["dueAt"] = None
     return fields
 
 
@@ -796,7 +853,7 @@ def _apply_task_write_echo(
     """Echo submitted task fields in fixture write responses and session state."""
     if tool_name not in {"create_task", "update_task"}:
         return result, state_updates
-    request_fields = _task_request_fields_from_arguments(arguments)
+    request_fields = _task_request_fields_from_arguments(tool_name, arguments)
     if not request_fields:
         return result, state_updates
     if not isinstance(result, dict):
@@ -819,6 +876,12 @@ def _apply_task_write_echo(
     merged_entry = {**base_entry, **request_fields}
     if tool_name == "create_task":
         merged_entry.setdefault("status", "open")
+
+    task_record = task.get("record")
+    if isinstance(task_record, dict) and isinstance(task_record.get("name"), str) and task_record["name"]:
+        merged_entry["record_name"] = task_record["name"]
+    elif "record_uuid" in request_fields:
+        merged_entry.pop("record_name", None)
 
     _overlay_task_fields(task, merged_entry)
     if isinstance(tasks_state, dict) and isinstance(task_id, str):

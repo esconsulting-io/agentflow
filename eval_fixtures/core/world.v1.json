@@ -6973,48 +6973,6 @@
       "arguments": {},
       "result": {
         "task": {
-          "uuid": "e5f0c4d3-6f70-8192-0c13-d4e5f6a7b823",
-          "name": "Follow up with Globex Industries about their contract",
-          "completedAt": null,
-          "priority": "medium",
-          "description": "Follow up after the most recent customer meeting about Globex Industries' contract and renewal terms.",
-          "assignees": [
-            {
-              "id": "user-alex-001",
-              "name": "Alex Morgan"
-            }
-          ],
-          "record": {
-            "uuid": "acc-globex-001",
-            "type": "Account",
-            "name": "Globex Industries"
-          },
-          "meetingUuid": "mtg-globex-call-001"
-        }
-      },
-      "access": "write",
-      "state_updates": {
-        "tasks": {
-          "e5f0c4d3-6f70-8192-0c13-d4e5f6a7b823": {
-            "name": "Follow up with Globex Industries about their contract",
-            "status": "open",
-            "priority": "medium",
-            "assignee_user_ids": [
-              "user-alex-001"
-            ],
-            "record_type": "Account",
-            "record_uuid": "acc-globex-001",
-            "meeting_uuid": "mtg-globex-call-001"
-          }
-        }
-      },
-      "match_query_contains": "renewal terms"
-    },
-    {
-      "tool": "create_task",
-      "arguments": {},
-      "result": {
-        "task": {
           "uuid": "f6a1d5e4-7081-92a3-1d24-e5f6a7b8c934",
           "name": "Contact Adams Group if I don't hear from them in 3 days",
           "completedAt": null,
@@ -7832,6 +7790,111 @@
         }
       },
       "match_query_contains": "owe adams group"
+    },
+    {
+      "tool": "create_task",
+      "arguments": {},
+      "result": {
+        "task": {
+          "uuid": "aabbccdd-eeff-4001-8002-001122334456",
+          "name": "Confirm Adams Group renewal pricing for current seat count",
+          "completedAt": null,
+          "priority": "medium",
+          "description": "Confirm whether the renewal pricing holds for Adams Group's current seat count.",
+          "record": {
+            "uuid": "acc-adams-001",
+            "type": "Account",
+            "name": "Adams Group"
+          }
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "tasks": {
+          "aabbccdd-eeff-4001-8002-001122334456": {
+            "name": "Confirm Adams Group renewal pricing for current seat count",
+            "status": "open",
+            "priority": "medium",
+            "record_type": "Account",
+            "record_uuid": "acc-adams-001"
+          }
+        }
+      },
+      "match_arguments": {
+        "record_type": "Account",
+        "record_uuid": "acc-adams-001"
+      },
+      "match_query_contains": "confirm adams group renewal pricing"
+    },
+    {
+      "tool": "create_task",
+      "arguments": {},
+      "result": {
+        "task": {
+          "uuid": "aabbccdd-eeff-4001-8002-001122334456",
+          "name": "Confirm Adams Group renewal pricing for current seat count",
+          "completedAt": null,
+          "priority": "medium",
+          "description": "Confirm whether the renewal pricing holds for Adams Group's current seat count.",
+          "record": {
+            "uuid": "acc-adams-001",
+            "type": "Account",
+            "name": "Adams Group"
+          }
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "tasks": {
+          "aabbccdd-eeff-4001-8002-001122334456": {
+            "name": "Confirm Adams Group renewal pricing for current seat count",
+            "status": "open",
+            "priority": "medium",
+            "record_type": "Account",
+            "record_uuid": "acc-adams-001"
+          }
+        }
+      },
+      "match_arguments": {
+        "record_type": "Account",
+        "record_uuid": "acc-adams-001"
+      },
+      "match_query_contains": "renewal pricing for current seat count"
+    },
+    {
+      "tool": "create_task",
+      "arguments": {},
+      "result": {
+        "task": {
+          "uuid": "aabbccdd-eeff-4001-8002-001122334456",
+          "name": "Confirm Adams Group renewal pricing for current seat count",
+          "completedAt": null,
+          "priority": "medium",
+          "description": "Confirm whether the renewal pricing holds for Adams Group's current seat count.",
+          "record": {
+            "uuid": "acc-adams-001",
+            "type": "Account",
+            "name": "Adams Group"
+          }
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "tasks": {
+          "aabbccdd-eeff-4001-8002-001122334456": {
+            "name": "Confirm Adams Group renewal pricing for current seat count",
+            "status": "open",
+            "priority": "medium",
+            "record_type": "Account",
+            "record_uuid": "acc-adams-001"
+          }
+        }
+      },
+      "match_arguments": {
+        "record_type": "Account",
+        "record_uuid": "acc-adams-001"
+      },
+      "match_query_contains": "confirm renewal pricing"
     },
     {
       "tool": "create_task",
