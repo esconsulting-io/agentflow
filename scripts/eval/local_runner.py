@@ -1,8 +1,9 @@
 """Local eval runner daemon for the AgentFlow Evals dashboard.
 
-Polls the eval dashboard for pending jobs, executes run -> judge -> upload,
-and reports progress back. Also ticks due schedules so recurring evals enqueue
-automatically.
+Polls the eval dashboard for pending jobs, executes run once, then judge +
+upload per selected judge (each upload is its own dashboard run sharing
+replay_id). Reports progress back. Also ticks due schedules so recurring
+evals enqueue automatically.
 
 Usage:
     # Terminal 1: dashboard + D1
@@ -21,6 +22,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 import contextlib
 from dataclasses import dataclass
 from functools import lru_cache
@@ -51,6 +53,7 @@ from scripts.eval.utils import (  # noqa: E402
 )
 
 DEFAULT_POLL_SECONDS = 5.0
+DEFAULT_JOB_CONCURRENCY = 2
 UPLOAD_RUN_ID_RE = re.compile(r"Uploaded run ([^\s]+) to")
 DEFAULT_JUDGE_MODEL = os.environ.get("EVAL_JUDGE_MODEL", "openai/gpt-5.4")
 # Matches dashboard ids (foo__root_mainagent_t0) and bundled local paths
@@ -214,6 +217,13 @@ def _slug_for_tag(value: str) -> str:
     return slug or "default"
 
 
+def _judge_run_tag(job_tag: str, judge_model: str, *, judge_count: int) -> str:
+    """Give each judge its own dashboard run tag when a job scores more than one."""
+    if judge_count <= 1:
+        return job_tag
+    return f"{job_tag}_{_slug_for_tag(judge_model)}"
+
+
 def _judge_models(config: dict[str, Any]) -> list[str]:
     raw = config.get("judge_models")
     models: list[str] = []
@@ -234,6 +244,11 @@ def _judge_models(config: dict[str, Any]) -> list[str]:
             seen.add(model)
             unique.append(model)
     return unique
+
+
+def _job_replay_id(job: EvalJob) -> str:
+    """Dashboard replay_id is the job that produced the agent transcript."""
+    return job.id
 
 
 def _local_dataset_path(dataset_id: str) -> Path | None:
@@ -685,7 +700,12 @@ def _build_upload_cmd(
         api_base,
     ]
     if isinstance(judge_model, str) and judge_model.strip():
-        cmd.extend(["--judge-model", judge_model.strip()])
+        resolved_judge = judge_model.strip()
+    else:
+        config_judge = _config.get("judge_model")
+        resolved_judge = config_judge.strip() if isinstance(config_judge, str) and config_judge.strip() else None
+    if resolved_judge:
+        cmd.extend(["--judge-model", resolved_judge])
     if isinstance(replay_id, str) and replay_id.strip():
         cmd.extend(["--replay-id", replay_id.strip()])
     if run_log.is_file():
@@ -774,8 +794,12 @@ def execute_job(client: DashboardClient, job: EvalJob) -> None:
         return
 
     judges = _judge_models(config)
+    print(
+        f"Scoring {len(judges)} judge(s) on the same replay for job {job.id}: {', '.join(judges)}",
+        flush=True,
+    )
     upload_enabled = config.get("upload", True)
-    run_id: str | None = None
+    uploaded_runs: list[dict[str, str]] = []
     commit = _resolve_git_commit()
     api_base = resolve_dashboard_url(config.get("dashboard_url"))
 
@@ -808,7 +832,7 @@ def execute_job(client: DashboardClient, job: EvalJob) -> None:
         if upload_enabled is False:
             continue
 
-        upload_tag = job.tag if len(judges) == 1 else f"{job.tag}_{_slug_for_tag(judge_model)}"
+        upload_tag = _judge_run_tag(job.tag, judge_model, judge_count=len(judges))
         client.patch_job(
             job.id,
             status="running",
@@ -826,8 +850,8 @@ def execute_job(client: DashboardClient, job: EvalJob) -> None:
             api_base,
             tag=upload_tag,
             judge_model=judge_model,
-            replay_id=job.id,
-            include_traces=index == 0,
+            replay_id=_job_replay_id(job),
+            include_traces=True,
         )
         upload_code, upload_output = _run_subprocess(upload_cmd, config=config)
         if upload_code != 0:
@@ -843,10 +867,25 @@ def execute_job(client: DashboardClient, job: EvalJob) -> None:
             )
             return
 
-        if run_id is None:
-            match = UPLOAD_RUN_ID_RE.search(upload_output)
-            if match:
-                run_id = match.group(1)
+        match = UPLOAD_RUN_ID_RE.search(upload_output)
+        if match:
+            uploaded_runs.append({"judge_model": judge_model, "run_id": match.group(1)})
+            remaining = len(judges) - (index + 1)
+            client.patch_job(
+                job.id,
+                status="running",
+                phase="upload",
+                run_id=uploaded_runs[0]["run_id"],
+                progress={
+                    "phase": "upload",
+                    "message": (
+                        f"Uploaded {judge_label}"
+                        if remaining == 0
+                        else f"Uploaded {judge_label}; {remaining} judge run{'s' if remaining != 1 else ''} remaining"
+                    ),
+                    "run_ids": list(uploaded_runs),
+                },
+            )
 
     if upload_enabled is False:
         client.patch_job(
@@ -857,13 +896,66 @@ def execute_job(client: DashboardClient, job: EvalJob) -> None:
         )
         return
 
+    run_id = uploaded_runs[0]["run_id"] if uploaded_runs else None
+    if len(uploaded_runs) != len(judges):
+        client.patch_job(
+            job.id,
+            status="failed",
+            phase="done",
+            run_id=run_id,
+            error_message=(f"Expected {len(judges)} judge uploads, got {len(uploaded_runs)}"),
+            progress={
+                "phase": "upload",
+                "message": f"Missing judge uploads ({len(uploaded_runs)}/{len(judges)})",
+                "run_ids": uploaded_runs,
+            },
+        )
+        return
+
     client.patch_job(
         job.id,
         status="completed",
         phase="done",
         run_id=run_id,
-        progress={"phase": "done", "message": "Completed"},
+        progress={
+            "phase": "done",
+            "message": f"Completed ({len(uploaded_runs)} judge run{'s' if len(uploaded_runs) != 1 else ''})",
+            "run_ids": uploaded_runs,
+        },
     )
+
+
+def _run_claimed_job(client: DashboardClient, job: EvalJob) -> None:
+    repeat = _repeat_count(job.config)
+    repeat_label = f" repeat={repeat}" if repeat > 1 else ""
+    judges = _judge_models(job.config)
+    judge_label = f" judges={','.join(judges)}" if judges else ""
+    print(
+        f"Running job {job.id}: dataset={job.dataset_id} model={job.model or 'default'}"
+        f"{repeat_label}{judge_label} tag={job.tag}"
+    )
+    try:
+        execute_job(client, job)
+        print(f"Job {job.id} finished")
+    except httpx.HTTPError as exc:
+        print(f"Failed to update job status: {exc}", file=sys.stderr)
+    except OSError as exc:
+        with contextlib.suppress(httpx.HTTPError):
+            client.patch_job(
+                job.id,
+                status="failed",
+                phase="done",
+                error_message=str(exc),
+            )
+        print(f"Job {job.id} failed: {exc}", file=sys.stderr)
+
+
+def _claim_next_job(client: DashboardClient) -> EvalJob | None:
+    try:
+        return client.claim_job()
+    except httpx.HTTPError as exc:
+        print(f"Claim failed: {exc}", file=sys.stderr)
+        return None
 
 
 def run_daemon(
@@ -872,9 +964,11 @@ def run_daemon(
     api_base: str | None,
     runner_id: str,
     once: bool,
+    job_concurrency: int = DEFAULT_JOB_CONCURRENCY,
 ) -> int:
     client = DashboardClient(api_base=api_base, runner_id=runner_id)
-    print(f"Eval runner started (poll={poll_seconds}s, dashboard={client.base}, id={runner_id})")
+    workers = 1 if once else max(1, job_concurrency)
+    print(f"Eval runner started (poll={poll_seconds}s, jobs={workers}, dashboard={client.base}, id={runner_id})")
     print(
         "Tip: start AgentFlow with `make dev-db-eval` (no hot reload) before long CORE-100 batches.",
         file=sys.stderr,
@@ -886,49 +980,47 @@ def run_daemon(
             file=sys.stderr,
         )
 
-    while True:
-        try:
-            enqueued = client.tick_schedules()
-            if enqueued:
-                print(f"Enqueued {enqueued} scheduled batch(es)")
-        except httpx.HTTPError as exc:
-            print(f"Schedule tick failed: {exc}", file=sys.stderr)
-
-        try:
-            job = client.claim_job()
-        except httpx.HTTPError as exc:
-            print(f"Claim failed: {exc}", file=sys.stderr)
-            job = None
-
-        if job:
-            repeat = _repeat_count(job.config)
-            repeat_label = f" repeat={repeat}" if repeat > 1 else ""
-            print(
-                f"Running job {job.id}: dataset={job.dataset_id} model={job.model or 'default'}"
-                f"{repeat_label} tag={job.tag}"
-            )
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        in_flight: set[Future[None]] = set()
+        while True:
             try:
-                execute_job(client, job)
-                print(f"Job {job.id} finished")
+                enqueued = client.tick_schedules()
+                if enqueued:
+                    print(f"Enqueued {enqueued} scheduled batch(es)")
             except httpx.HTTPError as exc:
-                print(f"Failed to update job status: {exc}", file=sys.stderr)
-            except OSError as exc:
-                with contextlib.suppress(httpx.HTTPError):
-                    client.patch_job(
-                        job.id,
-                        status="failed",
-                        phase="done",
-                        error_message=str(exc),
-                    )
-                print(f"Job {job.id} failed: {exc}", file=sys.stderr)
+                print(f"Schedule tick failed: {exc}", file=sys.stderr)
+
+            still_running: set[Future[None]] = set()
+            for future in in_flight:
+                if future.done():
+                    future.result()
+                else:
+                    still_running.add(future)
+            in_flight = still_running
+
+            claimed = 0
+            while len(in_flight) < workers:
+                job = _claim_next_job(client)
+                if not job:
+                    break
+                in_flight.add(pool.submit(_run_claimed_job, client, job))
+                claimed += 1
+                if once:
+                    break
+
             if once:
+                for future in in_flight:
+                    future.result()
+                if claimed == 0:
+                    print("No pending jobs")
                 return 0
 
-        if once and not job:
-            print("No pending jobs")
-            return 0
-
-        time.sleep(poll_seconds)
+            if in_flight:
+                done, in_flight = wait(in_flight, timeout=poll_seconds, return_when=FIRST_COMPLETED)
+                for future in done:
+                    future.result()
+            else:
+                time.sleep(poll_seconds)
 
 
 def main() -> int:
@@ -950,6 +1042,12 @@ def main() -> int:
         help="Runner identity recorded on claimed jobs",
     )
     parser.add_argument(
+        "--job-concurrency",
+        type=int,
+        default=int(os.environ.get("EVAL_RUNNER_JOB_CONCURRENCY", DEFAULT_JOB_CONCURRENCY)),
+        help="How many eval jobs to run at once (agent replays can overlap)",
+    )
+    parser.add_argument(
         "--once",
         action="store_true",
         help="Process at most one job (or tick schedules) then exit",
@@ -959,12 +1057,16 @@ def main() -> int:
     if args.poll_seconds <= 0:
         print("ERROR: --poll-seconds must be > 0", file=sys.stderr)
         return 2
+    if args.job_concurrency < 1:
+        print("ERROR: --job-concurrency must be >= 1", file=sys.stderr)
+        return 2
 
     return run_daemon(
         poll_seconds=args.poll_seconds,
         api_base=args.api_base,
         runner_id=args.runner_id,
         once=args.once,
+        job_concurrency=args.job_concurrency,
     )
 
 

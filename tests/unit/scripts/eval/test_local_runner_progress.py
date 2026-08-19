@@ -172,6 +172,31 @@ def test_judge_models_reads_list_and_falls_back_to_default() -> None:
     assert runner_module._judge_models({}) == [runner_module.DEFAULT_JUDGE_MODEL]
 
 
+def test_job_replay_id_is_the_job_that_ran_the_agent() -> None:
+    job = runner_module.EvalJob(
+        id="job-1",
+        batch_id="batch-1",
+        dataset_id="core_100",
+        model="openai/gpt-5.5",
+        tag="test",
+        config={"replay_id": "should-not-override-the-actual-replay"},
+    )
+    assert runner_module._job_replay_id(job) == "job-1"
+
+
+def test_judge_run_tag_is_unique_per_judge_when_a_job_has_several() -> None:
+    tag = "dashboard_abc_core_100_gpt_5_5"
+    assert runner_module._judge_run_tag(tag, "openai/gpt-5.4", judge_count=1) == tag
+    assert runner_module._judge_run_tag(tag, "openai/gpt-5.4", judge_count=2) == f"{tag}_openai_gpt_5_4"
+    assert (
+        runner_module._judge_run_tag(tag, "anthropic/claude-sonnet-4-6", judge_count=2)
+        == f"{tag}_anthropic_claude_sonnet_4_6"
+    )
+    assert runner_module._judge_run_tag(tag, "openai/gpt-5.4", judge_count=2) != runner_module._judge_run_tag(
+        tag, "anthropic/claude-sonnet-4-6", judge_count=2
+    )
+
+
 def test_build_judge_cmd_passes_explicit_judge_model() -> None:
     job = runner_module.EvalJob(
         id="job-1",
