@@ -477,11 +477,8 @@ def test_internal_eval_models_allows_machine_principal(monkeypatch):
     app.dependency_overrides[execution.get_current_principal] = _machine_principal
     client = TestClient(app)
 
-    monkeypatch.setattr(
-        internal_evals,
-        "catalog_model_payloads",
-        lambda: [{"id": "openai/gpt-5.4", "name": "GPT-5.4", "provider": "openai"}],
-    )
+    tenant_payloads = AsyncMock(return_value=[{"id": "openai/gpt-5.4", "name": "GPT-5.4", "provider": "openai"}])
+    monkeypatch.setattr(internal_evals, "tenant_model_payloads", tenant_payloads)
 
     response = client.get("/internal/evals/models")
 
@@ -489,6 +486,7 @@ def test_internal_eval_models_allows_machine_principal(monkeypatch):
     assert response.json() == {
         "models": [{"id": "openai/gpt-5.4", "name": "GPT-5.4", "provider": "openai"}],
     }
+    tenant_payloads.assert_awaited_once()
 
 
 def test_internal_eval_models_rejects_user_principal(monkeypatch):
@@ -498,8 +496,8 @@ def test_internal_eval_models_rejects_user_principal(monkeypatch):
 
     monkeypatch.setattr(
         internal_evals,
-        "catalog_model_payloads",
-        lambda: [{"id": "openai/gpt-5.4", "name": "GPT-5.4", "provider": "openai"}],
+        "tenant_model_payloads",
+        AsyncMock(return_value=[{"id": "openai/gpt-5.4", "name": "GPT-5.4", "provider": "openai"}]),
     )
 
     response = client.get("/internal/evals/models")

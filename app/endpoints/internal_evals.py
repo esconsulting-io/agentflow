@@ -8,7 +8,7 @@ from pydantic import BaseModel
 from starlette.requests import Request as StarletteRequest
 
 from app.endpoints.execution import _chat_with_agent_impl, internal_router
-from app.endpoints.meta import catalog_model_payloads
+from app.endpoints.meta import tenant_model_payloads
 from app.endpoints.principal_guards import (
     MACHINE_EVAL_AGENTS_SCOPE,
     MACHINE_EVAL_CHAT_SCOPE,
@@ -305,13 +305,13 @@ async def list_eval_agents_internal(
 async def list_eval_models_internal(
     current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
 ):
-    """List the AgentFlow chat catalog for machine-authenticated eval dashboards."""
+    """List tenant-enabled chat models for machine-authenticated eval dashboards."""
     require_scoped_machine_principal(
         current_principal,
         required_scope=MACHINE_EVAL_AGENTS_SCOPE,
         detail="Internal eval models endpoint requires a machine principal.",
     )
-    return {"models": catalog_model_payloads()}
+    return {"models": await tenant_model_payloads(current_principal)}
 
 
 # --- Tool execution ---
