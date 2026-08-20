@@ -650,9 +650,20 @@ async def test_record_llm_usage_binds_aware_created_at() -> None:
 
     captured: dict[str, object] = {}
 
+    class _InsertedRow:
+        """Stands in for the RETURNING row of a successful insert."""
+
+        @staticmethod
+        def scalar_one_or_none():
+            return "evt-1"
+
     class _CapturingSession:
         async def execute(self, _statement, params):
             captured.update(params)
+            # The writer reads the RETURNING row to tell an insert from an
+            # ON CONFLICT no-op; reporting the insert keeps this test on the
+            # single statement whose binds it exists to check.
+            return _InsertedRow()
 
     created_at_iso = "2026-07-07T13:00:00+00:00"
     await _record_llm_usage(

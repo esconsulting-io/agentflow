@@ -22,6 +22,7 @@ from framework.attachments import get_attachment_content, get_attachment_metadat
 from framework.attachments.metadata import metadata_conversation_id
 from framework.context.tool_context import (
     get_agent_id,
+    get_auth_principal,
     get_conversation_id,
     get_is_tenant_admin,
     get_knowledge_bases,
@@ -31,6 +32,7 @@ from framework.context.tool_context import (
 from framework.database.connection import get_database
 from framework.decorators import tool
 from framework.exceptions import ToolError
+from framework.execution.scoped_runtime import runtime_managed_file_is_enabled
 from framework.knowledge.access_policy import can_read_knowledge_base
 from framework.knowledge.citation_locator import parse_kb_document_locator
 from framework.knowledge.kb_document_lookup import lookup_kb_document_reference
@@ -320,6 +322,13 @@ async def _read_kb_document(
         file_path=None,
     )
     if reference is None:
+        raise _not_found_error(tool_name=tool_name, message=_KB_DOCUMENT_NOT_FOUND_MESSAGE)
+    if not runtime_managed_file_is_enabled(
+        get_auth_principal(),
+        kb_id=kb_id,
+        document_id=reference["document_id"],
+        resource_name=str(reference.get("source_file") or reference.get("file_path") or document_id),
+    ):
         raise _not_found_error(tool_name=tool_name, message=_KB_DOCUMENT_NOT_FOUND_MESSAGE)
 
     tenant = get_tenant_id()

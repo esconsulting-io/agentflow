@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from pydantic import ValidationError
 import pytest
 
+from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY
 from framework.goals.metadata import validate_goal_metadata_update
 from framework.goals.models import (
     GoalCheckpoint,
@@ -80,6 +81,28 @@ def test_goal_creation_contracts_require_non_system_actor_ids() -> None:
 def test_goal_details_update_requires_meaningful_definition_change() -> None:
     with pytest.raises(ValidationError, match="must include objective"):
         GoalDetailsUpdate(expected_version=1, actor_type="agent", summary="No change.")
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        lambda: GoalDetailsUpdate(
+            expected_version=1,
+            actor_type="agent",
+            summary="Replace attribution.",
+            metadata={GOAL_BUDGET_CONTEXT_METADATA_KEY: {}},
+        ),
+        lambda: GoalCheckpoint(
+            expected_version=1,
+            outcome="continue",
+            actor_type="agent",
+            metadata={GOAL_BUDGET_CONTEXT_METADATA_KEY: {}},
+        ),
+    ],
+)
+def test_goal_mutations_cannot_replace_server_issued_budget_context(payload) -> None:
+    with pytest.raises(ValidationError, match="cannot replace the server-issued goal budget context"):
+        payload()
 
 
 def test_goal_details_update_rejects_ambiguous_deadline_update() -> None:

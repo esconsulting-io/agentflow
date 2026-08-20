@@ -18,7 +18,7 @@ from collections.abc import Callable, Sequence
 import hashlib
 from typing import Any
 
-from framework.context.tool_context import get_agent_id, get_tools
+from framework.context.tool_context import get_agent_id, get_auth_principal, get_tools
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
@@ -75,12 +75,13 @@ def make_scope_key(
     def _key() -> str:
         agent_token = get_agent_id() or "_"
         scope = scope_getter()
+        policy_token = _runtime_policy_token()
         if extra_scope_getter is None and scope is None:
-            return f"agent:{agent_token}:scope:all"
+            return f"agent:{agent_token}:scope:all:policy:{policy_token}"
         scope_token = _scope_token(scope)
         if extra_scope_getter is not None:
             scope_token = f"{scope_token}:{_scope_token(extra_scope_getter())}"
-        return f"agent:{agent_token}:scope:{scope_token}"
+        return f"agent:{agent_token}:scope:{scope_token}:policy:{policy_token}"
 
     return _key
 
@@ -95,12 +96,39 @@ def _scope_token(scope: object) -> str:
     return hashlib.blake2b(token.encode("utf-8"), digest_size=8).hexdigest()
 
 
+def _runtime_policy_token() -> str:
+    principal = get_auth_principal()
+    claims = getattr(principal, "token_claims", None)
+    if not isinstance(claims, dict):
+        return "none"
+    identity = claims.get("policy_snapshot_digest") or claims.get("policy_snapshot_id")
+    return _scope_token(identity) if identity else "none"
+
+
+def filter_runtime_resource_catalog(catalog: Sequence[Any], *, resource_type: str) -> list[Any]:
+    """Remove signed-policy denials before catalog content enters the model prompt."""
+    from framework.execution.scoped_runtime import runtime_resource_is_enabled
+
+    principal = get_auth_principal()
+    return [
+        resource
+        for resource in catalog
+        if runtime_resource_is_enabled(
+            principal,
+            resource_type=resource_type,
+            resource_id=str(getattr(resource, "id", "")) or None,
+            resource_name=str(getattr(resource, "name", "")),
+        )
+    ]
+
+
 async def render_catalog_block(
     *,
     resource_label: str,
     list_func: Callable[..., Any],
     scope_getter: Callable[[], list[str] | None],
     render_xml: Callable[[Sequence[Any]], str],
+    runtime_resource_type: str | None = None,
 ) -> str:
     """Fetch the catalog for the bound agent + scope, render via ``render_xml``.
 
@@ -118,6 +146,8 @@ async def render_catalog_block(
         safe_increment("prompt_block.catalog_fetch_failed", tags=[f"resource:{resource_label}"])
         logger.debug(f"DB {resource_label} fetch skipped for agent_id={agent_id}: {e}")
         raise SkipPromptBlockCache("", reason=f"{resource_label} catalog fetch failed") from e
+    if runtime_resource_type is not None:
+        catalog = filter_runtime_resource_catalog(catalog, resource_type=runtime_resource_type)
     if not catalog:
         raise PromptBlockEmpty()
     return render_xml(catalog)

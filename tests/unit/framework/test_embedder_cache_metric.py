@@ -45,7 +45,7 @@ def _build_embedder() -> LiteLLMEmbedder:
 
 
 @pytest.mark.asyncio
-async def test_embed_query_cache_miss_emits_miss_metric(_mock_metrics_client, _mock_budget):
+async def test_embed_query_cache_miss_emits_miss_metric(admitted_budget_context, _mock_metrics_client, _mock_budget):
     embedder = _build_embedder()
 
     async def _fake_aembedding(**_kwargs):

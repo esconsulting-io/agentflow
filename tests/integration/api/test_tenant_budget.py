@@ -26,6 +26,8 @@ seeded NULL row.
 from __future__ import annotations
 
 import contextlib
+from datetime import datetime, timezone
+from decimal import Decimal
 import os
 
 from httpx import ASGITransport, AsyncClient
@@ -35,6 +37,11 @@ import sqlalchemy as sa
 from app.asgi import app
 from app.middleware.auth0_middleware import get_current_user
 from config.settings import LLM_BUDGET_PER_TENANT, LLM_BUDGET_PER_USER
+from framework.budget.grant_repository import provision_budget_counters_in_session
+from framework.budget.identity import BudgetPeriod
+from framework.budget.policy_store import get_active_budget_policy_in_session
+from framework.budget.providers import tenant_budget_context
+from framework.budget.resolution import BudgetAttemptDimensions, resolve_budget_counters
 from framework.context.tool_context import current_auth_principal
 from framework.database.connection import get_database, set_current_tenant
 from framework.llm import litellm_service
@@ -57,6 +64,11 @@ from framework.services.user_budget_service import (
     set_user_monthly_budget,
 )
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.integration.api.canonical_usage_columns import (
+    CANONICAL_USAGE_COLUMNS_SQL,
+    CANONICAL_USAGE_VALUES_SQL,
+    canonical_usage_params,
+)
 
 pytestmark = [
     pytest.mark.integration,
@@ -131,6 +143,13 @@ async def _reset_budget_row() -> None:
     async with db.async_session_factory() as session:
         await session.execute(
             sa.text(
+                "UPDATE budget_policy_active SET active_version = 1, lock_version = lock_version + 1, "
+                "updated_at = now() WHERE policy_id = 'default'"
+            )
+        )
+        await session.execute(sa.text("DELETE FROM budget_policy_versions WHERE policy_id = 'default' AND version > 1"))
+        await session.execute(
+            sa.text(
                 "UPDATE tenant_config SET monthly_budget_usd = NULL, updated_by_user_id = NULL "
                 "WHERE id = CAST(:id AS UUID)"
             ),
@@ -173,16 +192,27 @@ async def _insert_usage_event(
                     tenant_name, user_id, principal_type, provider, model_name,
                     input_tokens, output_tokens, cached_tokens, cache_write_tokens, reasoning_tokens,
                     input_cost_usd, output_cost_usd, cached_cost_usd, cache_write_cost_usd,
-                    total_cost_usd, pricing_version, success, metadata
+                    total_cost_usd, pricing_version, success, metadata,
+                    """
+                + CANONICAL_USAGE_COLUMNS_SQL
+                + """
                 ) VALUES (
                     :tenant_name, :user_id, 'human', 'openai', 'openai/gpt-5.4-mini',
                     1, 1, 0, 0, 0,
                     0, :total_cost_usd, 0, 0,
-                    :total_cost_usd, 'test-pricing', true, '{}'::jsonb
+                    :total_cost_usd, 'test-pricing', true, '{}'::jsonb,
+                    """
+                + CANONICAL_USAGE_VALUES_SQL
+                + """
                 )
                 """
             ),
-            {"tenant_name": tenant, "user_id": user_id, "total_cost_usd": total_cost_usd},
+            {
+                "tenant_name": tenant,
+                "user_id": user_id,
+                "total_cost_usd": total_cost_usd,
+                **canonical_usage_params(tenant_name=tenant, created_at=None),
+            },
         )
         await session.commit()
 
@@ -253,6 +283,18 @@ async def test_get_returns_env_fallback_when_no_override(authed_client):
     assert body["period_resets_at"].endswith("Z")
 
 
+async def test_budget_usage_returns_rollup_contract_and_live_primary_status(authed_client):
+    async with authed_client as client:
+        resp = await client.get("/api/v1/admin/budget/usage", params={"days": 7})
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["reporting_only"] is True
+    assert body["primary_budget"]["effective_cap_usd"] == pytest.approx(LLM_BUDGET_PER_TENANT)
+    assert isinstance(body["rollups"], list)
+    assert isinstance(body["lineage"], list)
+
+
 async def test_put_sets_value_and_get_reflects(authed_client):
     async with authed_client as client:
         put_resp = await client.put("/api/v1/admin/budget", json={"tenant_cap_usd": 42.5})
@@ -262,6 +304,65 @@ async def test_put_sets_value_and_get_reflects(authed_client):
         get_resp = await client.get("/api/v1/admin/budget")
     assert get_resp.status_code == 200
     assert get_resp.json()["tenant_cap_usd"] == pytest.approx(42.5)
+
+
+async def test_lowering_cap_below_authorized_cost_reports_immediate_hard_stop(authed_client):
+    context = tenant_budget_context(TENANT)
+    period_start = BudgetPeriod.from_instant(datetime.now(timezone.utc)).period_start
+    counter_key: str | None = None
+    try:
+        async with authed_client as client:
+            seeded = await client.put("/api/v1/admin/budget", json={"tenant_cap_usd": 100.0})
+            assert seeded.status_code == 200, seeded.text
+
+            db = await get_database()
+            async with db.async_session_factory() as session:
+                active = await get_active_budget_policy_in_session(session, policy_id="default")
+                specs = resolve_budget_counters(
+                    budget_context=context,
+                    policy=active.document.model_copy(update={"user_budget_enabled": False}),
+                    reservation_usd=Decimal("1"),
+                    attempt_dimensions=BudgetAttemptDimensions(),
+                )
+                counter_key = specs[0].counter_key
+                await provision_budget_counters_in_session(
+                    session,
+                    period_start=period_start,
+                    budget_context=context,
+                    counter_specs=specs,
+                    policy_id=active.policy_id,
+                    policy_version=active.version,
+                    policy_digest=active.digest,
+                )
+                await session.execute(
+                    sa.text(
+                        "UPDATE budget_monthly_balances SET committed_cost_usd = 75 "
+                        "WHERE period_start = :period_start AND counter_key = :counter_key"
+                    ),
+                    {"period_start": period_start, "counter_key": counter_key},
+                )
+                await session.commit()
+
+            lowered = await client.put("/api/v1/admin/budget", json={"tenant_cap_usd": 50.0})
+
+        assert lowered.status_code == 200, lowered.text
+        primary = lowered.json()["primary_budget"]
+        assert primary["effective_cap_usd"] == pytest.approx(50.0)
+        assert primary["authorized_monthly_cost_usd"] == pytest.approx(75.0)
+        assert primary["remaining_usd"] == 0
+        assert primary["over_limit"] is True
+    finally:
+        if counter_key is not None:
+            db = await get_database()
+            async with db.async_session_factory() as session:
+                await session.execute(
+                    sa.text(
+                        "DELETE FROM budget_monthly_balances "
+                        "WHERE period_start = :period_start AND counter_key = :counter_key"
+                    ),
+                    {"period_start": period_start, "counter_key": counter_key},
+                )
+                await session.commit()
 
 
 async def test_put_rounds_budget_values_consistently(authed_client):
@@ -286,9 +387,9 @@ async def test_put_rounds_budget_values_consistently(authed_client):
 
 
 async def test_put_null_clears_override(authed_client):
-    # Seed an override then clear it.
-    await set_tenant_monthly_budget(25.0, updated_by=canonical_test_user_id("auth0|admin"))
     async with authed_client as client:
+        seeded = await client.put("/api/v1/admin/budget", json={"tenant_cap_usd": 25.0})
+        assert seeded.status_code == 200, seeded.text
         resp = await client.put("/api/v1/admin/budget", json={"tenant_cap_usd": None})
     assert resp.status_code == 200, resp.text
     body = resp.json()
@@ -343,12 +444,13 @@ async def test_list_user_budgets_returns_requested_users_with_defaults(authed_cl
 
 
 async def test_user_budget_and_tenant_cap_are_reported_separately(authed_client):
-    await set_tenant_monthly_budget(10.0, updated_by=canonical_test_user_id("auth0|admin"))
     await set_user_monthly_budget(
         canonical_test_user_id("auth0|alice"), 25.0, updated_by=canonical_test_user_id("auth0|admin")
     )
 
     async with authed_client as client:
+        updated = await client.put("/api/v1/admin/budget", json={"tenant_cap_usd": 10.0})
+        assert updated.status_code == 200, updated.text
         resp = await client.get(
             "/api/v1/admin/budget/users",
             params=[

@@ -8,6 +8,7 @@ from fastapi import HTTPException
 
 from app.endpoints.principal_guards import is_tenant_admin_user_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.knowledge.access_policy import (
     can_read_knowledge_base as _can_read_knowledge_base,
     read_policy_sql_predicate,
@@ -70,6 +71,13 @@ async def get_authorized_kb_from_database(
         include_unavailable=write or is_admin,
         load_source=False,
     )
+    if not runtime_resource_is_enabled(
+        current_user,
+        resource_type="knowledge_base",
+        resource_name=getattr(kb, "name", None) or kb_id,
+        resource_id=str(getattr(kb, "id", None) or kb_id),
+    ):
+        raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")
     if require_available and not kb.available:
         raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")
     if write:
@@ -92,6 +100,13 @@ async def get_authorized_kb_for_deletion(
     """Authorize deletion without initializing or reloading the KB source."""
     kb = await load_knowledge_base_without_initialization(kb_id)
     if not kb:
+        raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")
+    if not runtime_resource_is_enabled(
+        current_user,
+        resource_type="knowledge_base",
+        resource_name=getattr(kb, "name", None) or kb_id,
+        resource_id=str(getattr(kb, "id", None) or kb_id),
+    ):
         raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")
     if not await can_write_knowledge_base(kb, current_user):
         raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")

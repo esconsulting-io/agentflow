@@ -8,8 +8,10 @@ from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 
 from framework.database.migration_models import ScopedConfigOverrideModel
+from framework.execution.runtime_sessions import revoke_runtime_snapshots_for_scope_in_session
 from framework.plugins.contracts import ScopeRef
 from framework.services._scoped_storage_common import (
     DatabaseProvider,
@@ -20,6 +22,10 @@ from framework.services._scoped_storage_common import (
     normalize_required_string,
     normalize_scope_path,
 )
+
+
+class ScopedConfigConflictError(RuntimeError):
+    """The scoped document changed after an editor loaded it."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +40,7 @@ class ScopedConfigOverride:
     updated_by_user_id: str | None
     created_at: datetime | None
     updated_at: datetime | None
+    lock_version: int = 1
 
 
 def _override_from_model(row: ScopedConfigOverrideModel) -> ScopedConfigOverride:
@@ -48,6 +55,7 @@ def _override_from_model(row: ScopedConfigOverrideModel) -> ScopedConfigOverride
         updated_by_user_id=row.updated_by_user_id,
         created_at=row.created_at,
         updated_at=row.updated_at,
+        lock_version=int(row.lock_version),
     )
 
 
@@ -90,6 +98,7 @@ class ScopedConfigOverrideService:
                 "override_document": insert_stmt.excluded.override_document,
                 "updated_by_user_id": insert_stmt.excluded.updated_by_user_id,
                 "updated_at": sa.func.now(),
+                "lock_version": ScopedConfigOverrideModel.lock_version + 1,
             },
         ).returning(ScopedConfigOverrideModel)
 
@@ -97,6 +106,109 @@ class ScopedConfigOverrideService:
         async with db.async_session_factory() as session:
             result = await session.execute(stmt)
             row = result.scalar_one()
+            await revoke_runtime_snapshots_for_scope_in_session(
+                session,
+                provider=provider,
+                scope_type=scope_type,
+                scope_id=scope_id,
+            )
+            await session.commit()
+            return _override_from_model(row)
+
+    async def patch_override_section(
+        self,
+        *,
+        provider: str,
+        scope_type: str,
+        scope_id: str,
+        section: str,
+        fields: dict[str, Any],
+        expected_lock_version: int,
+        display_name: str | None = None,
+        user_id: str | None = None,
+    ) -> ScopedConfigOverride:
+        """CAS-patch one section while preserving unrelated scoped settings."""
+
+        provider = normalize_key(provider, "provider")
+        scope_type = normalize_key(scope_type, "scope_type")
+        scope_id = normalize_required_string(scope_id, "scope_id")
+        section = normalize_key(section, "section")
+        display_name = normalize_optional_string(display_name, "display_name")
+        user_id = normalize_optional_string(user_id, "user_id")
+        fields = normalize_json_object(fields, "fields")
+        if expected_lock_version < 0:
+            raise ValueError("expected_lock_version must be non-negative")
+
+        db = await self._database_provider()
+        async with db.async_session_factory() as session:
+            row = (
+                (
+                    await session.execute(
+                        sa.select(ScopedConfigOverrideModel)
+                        .where(
+                            ScopedConfigOverrideModel.provider == provider,
+                            ScopedConfigOverrideModel.scope_type == scope_type,
+                            ScopedConfigOverrideModel.scope_id == scope_id,
+                        )
+                        .with_for_update()
+                    )
+                )
+                .scalars()
+                .one_or_none()
+            )
+            creating = row is None
+            if creating:
+                if expected_lock_version != 0:
+                    raise ScopedConfigConflictError("Scoped configuration changed; reload before saving")
+                document: dict[str, Any] = {}
+                row = ScopedConfigOverrideModel(
+                    provider=provider,
+                    scope_type=scope_type,
+                    scope_id=scope_id,
+                    display_name=display_name,
+                    override_document=document,
+                    created_by_user_id=user_id,
+                    updated_by_user_id=user_id,
+                    lock_version=1,
+                )
+                session.add(row)
+            else:
+                if int(row.lock_version) != expected_lock_version:
+                    raise ScopedConfigConflictError("Scoped configuration changed; reload before saving")
+                document = dict(row.override_document or {})
+                row.lock_version = int(row.lock_version) + 1
+                row.updated_by_user_id = user_id
+                if display_name is not None:
+                    row.display_name = display_name
+
+            current_section = document.get(section)
+            if current_section is not None and not isinstance(current_section, dict):
+                raise ValueError(f"{section} scoped configuration must be an object")
+            patched = dict(current_section or {})
+            for key, value in fields.items():
+                normalized_key = normalize_key(key, "field name")
+                if value is None:
+                    patched.pop(normalized_key, None)
+                else:
+                    patched[normalized_key] = value
+            if patched:
+                document[section] = patched
+            else:
+                document.pop(section, None)
+            row.override_document = document
+            try:
+                await session.flush()
+            except IntegrityError as exc:
+                await session.rollback()
+                if creating:
+                    raise ScopedConfigConflictError("Scoped configuration changed; reload before saving") from exc
+                raise
+            await revoke_runtime_snapshots_for_scope_in_session(
+                session,
+                provider=provider,
+                scope_type=scope_type,
+                scope_id=scope_id,
+            )
             await session.commit()
             return _override_from_model(row)
 
@@ -203,5 +315,12 @@ class ScopedConfigOverrideService:
         async with db.async_session_factory() as session:
             result = await session.execute(stmt)
             deleted_id = result.scalar_one_or_none()
+            if deleted_id is not None:
+                await revoke_runtime_snapshots_for_scope_in_session(
+                    session,
+                    provider=provider,
+                    scope_type=scope_type,
+                    scope_id=scope_id,
+                )
             await session.commit()
             return deleted_id is not None

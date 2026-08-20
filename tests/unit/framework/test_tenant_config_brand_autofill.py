@@ -35,7 +35,7 @@ async def _run_autofill_with(
         patch("framework.services.brand_profile_service.update_brand_profile", new=AsyncMock()) as mock_update_profile,
         patch("framework.services.brand_profile_service.render_and_persist_brand_skill", new=AsyncMock()),
         patch(
-            "framework.services.tenant_config_service.get_brand_assets",
+            "framework.services.tenant_config_service.get_persisted_brand_assets",
             new=AsyncMock(
                 return_value={
                     "website_url": "https://example.com/",

@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, TypedDict, cast
 import uuid
 
 from config.settings import DEFAULT_EXECUTABLE_TIMEOUT
+from framework.budget.context import BudgetContext
 from framework.cancellation import OperationCancelled, deregister_call, register_call
 from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.context_usage import PRIVATE_CONTEXT_USAGE_METRIC_KEYS
@@ -221,6 +222,7 @@ class ExecutionContext:
     bearer_token: str | None = None
     tenant_id: str | None = None
     user_id: str | None = None
+    budget_context: BudgetContext | None = None
     assistant_message_state_part_id: str | None = None
     assistant_message_state: str | None = None
     persist_trace_phases: bool = False

@@ -119,6 +119,21 @@ async def _resolved_batch_model(request: CompletionRequest, tenant_id: str | Non
     return resolved.model
 
 
+async def resolved_provider_batch_request(
+    request: CompletionRequest,
+    tenant_id: str | None,
+) -> CompletionRequest:
+    """Return the exact finite request shape that will be sent to the provider."""
+
+    model = await _resolved_batch_model(request, tenant_id)
+    return request.model_copy(
+        update={
+            "model": model,
+            "max_tokens": request.max_tokens or DEFAULT_AGENT_MAX_TOKENS,
+        }
+    )
+
+
 def validate_provider_batch_model(model: str) -> str:
     provider = provider_for_model(model)
     if provider not in SUPPORTED_PROVIDER_BATCH_PROVIDERS:
@@ -169,9 +184,8 @@ async def submit_provider_batch(
     request: CompletionRequest,
     tenant_id: str | None,
 ) -> ProviderBatchSubmission:
-    model = await _resolved_batch_model(request, tenant_id)
-    if model != request_model(request):
-        request = request.model_copy(update={"model": model})
+    request = await resolved_provider_batch_request(request, tenant_id)
+    model = request_model(request)
     provider = validate_provider_batch_model(model)
     work_items, response_format = build_provider_batch_work_items(request)
 
@@ -1093,6 +1107,7 @@ __all__ = [
     "cancel_provider_batch",
     "is_provider_batch_request",
     "poll_provider_batch",
+    "resolved_provider_batch_request",
     "submit_provider_batch",
     "validate_provider_batch_model",
     "validate_provider_batch_request",

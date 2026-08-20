@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from importlib import import_module
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 import pytest
 
@@ -462,6 +462,55 @@ async def test_system_kb_reindex_rejects_non_boolean_force_rebuild() -> None:
         await handlers.handle_system_kb_reindex(_TENANT_ID, {"force_rebuild": "true"})
 
 
+@pytest.mark.asyncio
+async def test_budget_usage_rollup_processes_bounded_pages(monkeypatch) -> None:
+    from framework.budget import rollups
+
+    fake_session = _FakeSession([])
+    project = AsyncMock(
+        side_effect=[
+            rollups.UsageRollupBatchResult(scanned_events=2, applied_projections=8, cursor=None),
+            rollups.UsageRollupBatchResult(scanned_events=0, applied_projections=0, cursor=None),
+        ]
+    )
+    monkeypatch.setattr(handlers, "get_async_session", lambda: fake_session)
+    monkeypatch.setattr(rollups, "project_next_usage_rollup_batch_in_session", project)
+
+    result = await handlers.handle_budget_usage_rollup(
+        _TENANT_ID,
+        {"batch_size": 2, "max_batches": 3},
+    )
+
+    assert result == {"batches": 1, "scanned_events": 2, "applied_projections": 8}
+    assert project.await_count == 2
+    assert all(call.kwargs["limit"] == 2 for call in project.await_args_list)
+
+
+@pytest.mark.asyncio
+async def test_budget_usage_rollup_rejects_unbounded_batch_size() -> None:
+    with pytest.raises(ValueError, match="batch_size cannot exceed"):
+        await handlers.handle_budget_usage_rollup(_TENANT_ID, {"batch_size": 1001})
+
+
+@pytest.mark.asyncio
+async def test_budget_counter_reconciliation_processes_bounded_batches(monkeypatch) -> None:
+    from framework.budget import reconciliation
+
+    fake_session = _FakeSession([])
+    fold = AsyncMock(side_effect=[5, 3, 0])
+    monkeypatch.setattr(handlers, "get_async_session", lambda: fake_session)
+    monkeypatch.setattr(reconciliation, "fold_next_budget_counter_batch_in_session", fold)
+
+    result = await handlers.handle_budget_counter_reconciliation(
+        _TENANT_ID,
+        {"batch_size": 20, "max_batches": 4},
+    )
+
+    assert result == {"batches": 2, "folded_events": 8}
+    assert fold.await_count == 3
+    assert all(call.kwargs["limit"] == 20 for call in fold.await_args_list)
+
+
 def test_system_kb_reindex_keeps_the_weekly_utc_schedule() -> None:
     spec = next(spec for spec in handlers.DEFAULT_SCHEDULED_JOBS if spec["job_type"] == "system_kb_reindex")
 
@@ -619,3 +668,40 @@ def test_default_scheduled_jobs_cover_all_registered_handlers():
 
     seeded_types = {spec["job_type"] for spec in handlers.get_scheduled_job_specs()}
     assert seeded_types == set(scheduled_job_worker._HANDLERS.keys())
+
+
+@pytest.mark.asyncio
+async def test_runtime_scope_policy_snapshot_reaper_runs_through_scheduled_lifecycle(monkeypatch):
+    cleanup_expired = AsyncMock(side_effect=[1000, 7])
+    service = SimpleNamespace(cleanup_expired=cleanup_expired)
+    monkeypatch.setattr(handlers, "RuntimeScopePolicySnapshotService", lambda: service)
+    monkeypatch.setattr(handlers, "RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE", 1000)
+    monkeypatch.setattr(handlers, "RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_RUN_LIMIT", 10_000)
+
+    result = await handlers.handle_runtime_scope_policy_snapshot_reaper(_TENANT_ID, {})
+
+    assert result == {"deleted_snapshots": 1007, "batches": 2, "backlog_may_remain": False}
+    assert cleanup_expired.await_args_list == [
+        call(tenant_name=_TENANT_ID, limit=1000),
+        call(tenant_name=_TENANT_ID, limit=1000),
+    ]
+    assert any(
+        spec["job_type"] == "runtime_scope_policy_snapshot_reaper"
+        and spec["schedule"] == "15 4 * * *"
+        and spec["timezone"] == "UTC"
+        for spec in handlers.DEFAULT_SCHEDULED_JOBS
+    )
+
+
+@pytest.mark.asyncio
+async def test_runtime_scope_policy_snapshot_reaper_stops_at_run_ceiling_and_signals_backlog(monkeypatch):
+    cleanup_expired = AsyncMock(side_effect=[1000, 1000, 500])
+    service = SimpleNamespace(cleanup_expired=cleanup_expired)
+    monkeypatch.setattr(handlers, "RuntimeScopePolicySnapshotService", lambda: service)
+    monkeypatch.setattr(handlers, "RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE", 1000)
+    monkeypatch.setattr(handlers, "RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_RUN_LIMIT", 2500)
+
+    result = await handlers.handle_runtime_scope_policy_snapshot_reaper(_TENANT_ID, {})
+
+    assert result == {"deleted_snapshots": 2500, "batches": 3, "backlog_may_remain": True}
+    assert [entry.kwargs["limit"] for entry in cleanup_expired.await_args_list] == [1000, 1000, 500]

@@ -39,10 +39,11 @@ auth-layer vocabulary. We translate to billing-layer vocabulary here:
 from __future__ import annotations
 
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Iterator, Literal
 
 from config.settings import MAIN_AGENT_NAME
+from framework.budget.context import BudgetContext, get_current_budget_context
 from framework.context.tool_context import (
     get_agent_id,
     get_agent_name,
@@ -59,6 +60,15 @@ PrincipalType = Literal["human", "service", "system"]
 # ``agents`` row is named "System", so the by-agent usage rollup groups these
 # rows into their own "System" bar instead of "Unattributed".
 SYSTEM_USAGE_AGENT_NAME = "System"
+
+
+def _trusted_runtime_budget_context() -> BudgetContext | None:
+    ambient = get_current_budget_context()
+    if ambient is not None:
+        return ambient
+    principal = get_auth_principal()
+    candidate = getattr(principal, "runtime_budget_context", None)
+    return candidate if isinstance(candidate, BudgetContext) else None
 
 
 @dataclass(frozen=True)
@@ -80,6 +90,7 @@ class LLMUsageContext:
     call_id: str | None = None
     parent_call_id: str | None = None
     root_call_id: str | None = None
+    budget_context: BudgetContext | None = field(default_factory=_trusted_runtime_budget_context)
 
 
 def get_usage_principal_id() -> str | None:

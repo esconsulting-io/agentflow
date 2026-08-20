@@ -19,6 +19,8 @@ from config.settings import (
     AGENT_LAB_TRACE_PHASE_RETENTION_DAYS,
     KB_PROCESSING_STALE_THRESHOLD_SECONDS,
     LLM_REQUEST_SNAPSHOT_RETENTION_DAYS,
+    RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE,
+    RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_RUN_LIMIT,
 )
 from framework.database.connection import get_async_session
 from framework.extensions.contributions import (
@@ -27,6 +29,7 @@ from framework.extensions.contributions import (
     extension_contribution_registry,
 )
 from framework.logging.enhanced_logger import get_logger
+from framework.services.runtime_scope_policy_snapshot_service import RuntimeScopePolicySnapshotService
 from framework.workers.scheduled_job_worker import register_job_handler
 
 logger = get_logger()
@@ -41,6 +44,11 @@ DEFAULT_SCHEDULED_JOBS: tuple[dict[str, Any], ...] = (
     {"job_type": "sleep_time_memory_recovery", "schedule": "*/5 * * * *", "timezone": "UTC"},
     {"job_type": "llm_request_snapshot_reaper", "schedule": "30 3 * * *", "timezone": "UTC"},
     {"job_type": "agent_lab_trace_phase_reaper", "schedule": "45 3 * * *", "timezone": "UTC"},
+    {"job_type": "runtime_scope_policy_snapshot_reaper", "schedule": "15 4 * * *", "timezone": "UTC"},
+    {"job_type": "budget_schema_activation", "schedule": "* * * * *", "timezone": "UTC"},
+    {"job_type": "budget_usage_rollup", "schedule": "* * * * *", "timezone": "UTC"},
+    {"job_type": "budget_counter_reconciliation", "schedule": "* * * * *", "timezone": "UTC"},
+    {"job_type": "budget_redis_recovery", "schedule": "* * * * *", "timezone": "UTC"},
 )
 
 
@@ -410,6 +418,38 @@ async def handle_agent_lab_trace_phase_reaper(tenant_id: str, config: dict[str, 
     }
 
 
+async def handle_runtime_scope_policy_snapshot_reaper(tenant_id: str, _config: dict[str, Any]) -> dict[str, int | bool]:
+    """Prune several bounded transactions and signal when the run ceiling may leave backlog."""
+    service = RuntimeScopePolicySnapshotService()
+    deleted_total = 0
+    batches = 0
+    backlog_may_remain = False
+    while deleted_total < RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_RUN_LIMIT:
+        requested = min(
+            RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE,
+            RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_RUN_LIMIT - deleted_total,
+        )
+        deleted = await service.cleanup_expired(tenant_name=tenant_id, limit=requested)
+        if deleted < 0 or deleted > requested:
+            raise RuntimeError("Runtime scope policy snapshot cleanup returned an invalid batch count.")
+        batches += 1
+        deleted_total += deleted
+        if deleted < requested:
+            break
+    else:
+        backlog_may_remain = True
+
+    logger.info(
+        f"runtime_scope_policy_snapshot_reaper deleted {deleted_total} snapshot(s) "
+        f"in {batches} batch(es) for tenant {tenant_id}; backlog_may_remain={backlog_may_remain}"
+    )
+    return {
+        "deleted_snapshots": deleted_total,
+        "batches": batches,
+        "backlog_may_remain": backlog_may_remain,
+    }
+
+
 async def handle_kb_creation_recovery(tenant_id: str, _config: dict[str, Any]) -> dict[str, int]:
     """Recover stale creation leases and enforce retained-input expiry."""
     from framework.knowledge.creation import creation_operations_enabled, recover_creation_operations
@@ -481,6 +521,210 @@ async def handle_sleep_time_memory_recovery(tenant_id: str, _config: dict[str, A
     return {"scheduled": len(conversations)}
 
 
+async def handle_budget_usage_rollup(tenant_id: str, config: dict[str, Any]) -> dict[str, int]:
+    """Project bounded settled-event pages without sharing admission capacity."""
+
+    batch_size = config.get("batch_size", 500)
+    max_batches = config.get("max_batches", 10)
+    for name, value in (("batch_size", batch_size), ("max_batches", max_batches)):
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+            raise ValueError(f"{name} must be a positive integer, got {value!r}")
+    from framework.budget.rollups import (
+        MAX_ROLLUP_BATCH_SIZE,
+        project_next_usage_rollup_batch_in_session,
+    )
+
+    if batch_size > MAX_ROLLUP_BATCH_SIZE:
+        raise ValueError(f"batch_size cannot exceed {MAX_ROLLUP_BATCH_SIZE}")
+    scanned = 0
+    applied = 0
+    batches = 0
+    for _index in range(max_batches):
+        async with get_async_session() as session, session.begin():
+            result = await project_next_usage_rollup_batch_in_session(
+                session,
+                limit=batch_size,
+            )
+        if result.scanned_events == 0:
+            break
+        scanned += result.scanned_events
+        applied += result.applied_projections
+        batches += 1
+        if result.scanned_events < batch_size:
+            break
+    logger.info(
+        "Budget usage rollup completed",
+        event="budget_usage_rollup.completed",
+        data={
+            "tenant_id": tenant_id,
+            "batches": batches,
+            "scanned_events": scanned,
+            "applied_projections": applied,
+        },
+    )
+    return {
+        "batches": batches,
+        "scanned_events": scanned,
+        "applied_projections": applied,
+    }
+
+
+async def handle_budget_schema_activation(tenant_id: str, config: dict[str, Any]) -> dict[str, Any]:
+    """Advance the bounded legacy-attribution and writer-fenced cutover."""
+
+    batch_size = config.get("batch_size", 500)
+    max_batches = config.get("max_batches", 10)
+    for name, value in (("batch_size", batch_size), ("max_batches", max_batches)):
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+            raise ValueError(f"{name} must be a positive integer, got {value!r}")
+    from framework.budget.activation import (
+        MAX_ACTIVATION_BATCH_SIZE,
+        advance_budget_schema_activation_in_session,
+    )
+
+    if batch_size > MAX_ACTIVATION_BATCH_SIZE:
+        raise ValueError(f"batch_size cannot exceed {MAX_ACTIVATION_BATCH_SIZE}")
+    totals = {
+        "rows_backfilled": 0,
+        "rollup_events_scanned": 0,
+        "waiting_on_legacy_outbox": 0,
+    }
+    state = "unknown"
+    activated = False
+    for _index in range(max_batches):
+        async with get_async_session() as session, session.begin():
+            result = await advance_budget_schema_activation_in_session(
+                session,
+                batch_size=batch_size,
+            )
+        state = result.state
+        activated = result.activated
+        totals["rows_backfilled"] += result.rows_backfilled
+        totals["rollup_events_scanned"] += result.rollup_events_scanned
+        totals["waiting_on_legacy_outbox"] = result.waiting_on_legacy_outbox
+        if activated or state in {"failed", "leased", "catching_up"}:
+            break
+        if result.rows_backfilled == 0 and result.rollup_events_scanned == 0:
+            break
+    logger.info(
+        "Budget schema activation advanced",
+        event="budget_schema_activation.advanced",
+        data={"tenant_id": tenant_id, "state": state, "activated": activated, **totals},
+    )
+    return {"state": state, "activated": activated, **totals}
+
+
+async def handle_budget_counter_reconciliation(tenant_id: str, config: dict[str, Any]) -> dict[str, int]:
+    """Advance bounded monthly counter projections outside provider requests."""
+
+    batch_size = config.get("batch_size", 500)
+    max_batches = config.get("max_batches", 10)
+    for name, value in (("batch_size", batch_size), ("max_batches", max_batches)):
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+            raise ValueError(f"{name} must be a positive integer, got {value!r}")
+    from framework.budget.reconciliation import (
+        MAX_COUNTER_RECONCILIATION_BATCH,
+        fold_next_budget_counter_batch_in_session,
+    )
+
+    if batch_size > MAX_COUNTER_RECONCILIATION_BATCH:
+        raise ValueError(f"batch_size cannot exceed {MAX_COUNTER_RECONCILIATION_BATCH}")
+    folded = 0
+    batches = 0
+    for _index in range(max_batches):
+        async with get_async_session() as session, session.begin():
+            batch_folded = await fold_next_budget_counter_batch_in_session(
+                session,
+                limit=batch_size,
+            )
+        if batch_folded == 0:
+            break
+        folded += batch_folded
+        batches += 1
+    logger.info(
+        "Budget counter reconciliation completed",
+        event="budget_counter_reconciliation.completed",
+        data={"tenant_id": tenant_id, "batches": batches, "folded_events": folded},
+    )
+    return {"batches": batches, "folded_events": folded}
+
+
+async def handle_budget_redis_recovery(tenant_id: str, config: dict[str, Any]) -> dict[str, Any]:
+    """Publish/fence Redis epochs and reclaim old grants through bounded durable proof."""
+
+    batch_size = config.get("batch_size", 500)
+    max_batches = config.get("max_batches", 10)
+    for name, value in (("batch_size", batch_size), ("max_batches", max_batches)):
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+            raise ValueError(f"{name} must be a positive integer, got {value!r}")
+    from config.settings import (
+        AGENTFLOW_BUDGET_REDIS_POOL_WAIT_MS,
+        AGENTFLOW_BUDGET_REDIS_SOCKET_TIMEOUT_MS,
+        REDIS_URL,
+        settings,
+    )
+    from framework.budget.escrow import create_budget_redis_client
+    from framework.budget.identity import TenantShardIdentity
+    from framework.budget.recovery import return_idle_budget_capacity, run_budget_redis_recovery
+    from framework.database.connection import get_database
+
+    if not REDIS_URL:
+        raise RuntimeError("Budget Redis recovery requires REDIS_URL")
+    database = await get_database()
+    redis_client = create_budget_redis_client(
+        REDIS_URL,
+        max_connections=4,
+        pool_wait_seconds=AGENTFLOW_BUDGET_REDIS_POOL_WAIT_MS / 1000,
+        socket_timeout_seconds=AGENTFLOW_BUDGET_REDIS_SOCKET_TIMEOUT_MS / 1000,
+    )
+    shard = TenantShardIdentity.from_tenant_database(
+        environment=settings.ENVIRONMENT,
+        tenant_database=tenant_id,
+    )
+    try:
+        result = await run_budget_redis_recovery(
+            session_factory=database.async_session_factory,
+            redis_client=redis_client,
+            shard=shard,
+            batch_size=batch_size,
+            max_batches=max_batches,
+        )
+        # A reservation is charged the moment it is taken and given back only by
+        # a settle or a release, so an operation that dies in between holds it
+        # for the rest of the period. Release those before sweeping, so the
+        # capacity they were holding is visible to the sweep in the same pass.
+        from framework.budget.enforcement import release_expired_budget_operations_in_session
+
+        async with database.async_session_factory() as session:
+            released_operations = await release_expired_budget_operations_in_session(session, limit=batch_size)
+            await session.commit()
+
+        # Capacity lent to Redis counts against the cap until it comes back, and
+        # nothing returns it once a counter goes quiet. Sweeping here keeps that
+        # remainder from holding a small cap for the rest of the period.
+        idle = await return_idle_budget_capacity(
+            session_factory=database.async_session_factory,
+            redis_client=redis_client,
+            shard=shard,
+            limit=batch_size,
+        )
+    finally:
+        await redis_client.aclose()
+    return {
+        "released_expired_operations": released_operations,
+        "idle_counters_examined": idle.counters_examined,
+        "idle_counters_returned": idle.counters_returned,
+        "idle_returned_usd": float(idle.returned_usd),
+        "published_namespaces": result.published_namespaces,
+        "retained_balances": result.retained_balances,
+        "fenced_grants": result.fenced_grants,
+        "folded_events": result.folded_events,
+        "reclaimed_balances": result.reclaimed_balances,
+        "activated": result.activated,
+        "state": result.progress.state,
+    }
+
+
 def register_all_handlers() -> None:
     extension_jobs = _extension_scheduled_jobs()
     register_job_handler("kb_processing_reaper", handle_kb_processing_reaper)
@@ -489,5 +733,10 @@ def register_all_handlers() -> None:
     register_job_handler("sleep_time_memory_recovery", handle_sleep_time_memory_recovery)
     register_job_handler("llm_request_snapshot_reaper", handle_llm_request_snapshot_reaper)
     register_job_handler("agent_lab_trace_phase_reaper", handle_agent_lab_trace_phase_reaper)
+    register_job_handler("runtime_scope_policy_snapshot_reaper", handle_runtime_scope_policy_snapshot_reaper)
+    register_job_handler("budget_schema_activation", handle_budget_schema_activation)
+    register_job_handler("budget_usage_rollup", handle_budget_usage_rollup)
+    register_job_handler("budget_counter_reconciliation", handle_budget_counter_reconciliation)
+    register_job_handler("budget_redis_recovery", handle_budget_redis_recovery)
     for job in extension_jobs:
         register_job_handler(job.job_type, job.handler)

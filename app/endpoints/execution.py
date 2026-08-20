@@ -88,8 +88,10 @@ from framework.agents.agent_factory import AgentFactory
 from framework.agents.conversation_memory import (
     HistoryBudgetExceeded,
 )
+from framework.budget import BudgetContext
 from framework.cancellation import cancel_call, deregister_call, is_call_active, register_call
 from framework.context.tool_context import (
+    get_auth_principal,
     get_tenant_id,
     set_agent_id,
     set_agent_name,
@@ -119,8 +121,10 @@ from framework.execution.request_preparation import (
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.scoped_runtime import (
     apply_runtime_effective_resources_to_request,
+    constrain_runtime_memory_policy,
     merge_runtime_effective_settings,
     runtime_model_policy_overlay,
+    runtime_resource_is_enabled,
 )
 from framework.guardrails.prompt_guardrails import prepare_prompt_guardrails
 from framework.llm.utils import extract_provider
@@ -269,6 +273,13 @@ async def _init_authenticated_request(
         get_agent_by_id(agent_id),
         _resolve_request_tool_context_admin(current_user),
     )
+    if not runtime_resource_is_enabled(
+        current_user,
+        resource_type="agent",
+        resource_name=getattr(agent, "name", None) or agent_id,
+        resource_id=getattr(agent, "_db_agent_id", None) or agent_id,
+    ):
+        raise HTTPException(status_code=403, detail="Agent is not available in this execution scope")
     set_is_tenant_admin(is_tenant_admin)
     return user_settings, agent
 
@@ -279,10 +290,13 @@ def _apply_agent_defaults(
     agent: Any,
 ) -> None:
     """Apply the executing agent's defaults, bounded by user privacy settings."""
-    request.memory_policy = resolve_memory_policy(
-        request.memory_policy,
-        agent.config.memory_policy,
-        memory_enabled=user_settings["capabilities"]["memoryEnabled"],
+    request.memory_policy = constrain_runtime_memory_policy(
+        resolve_memory_policy(
+            request.memory_policy,
+            agent.config.memory_policy,
+            memory_enabled=user_settings["capabilities"]["memoryEnabled"],
+        ),
+        get_auth_principal(),
     )
 
 
@@ -2295,7 +2309,11 @@ async def chat_with_agent(
 _OPENAI_PREWARM_MAX_OUTPUT_TOKENS = 16
 
 
-async def _build_prewarm_request_context(*, user_id: str) -> RuntimeContext:
+async def _build_prewarm_request_context(
+    *,
+    user_id: str,
+    budget_context: BudgetContext | None,
+) -> RuntimeContext:
     """Build the request context that produces the agent-static cacheable prefix.
 
     Only the inputs ``_build_system_messages`` reads to assemble the agent-static
@@ -2307,7 +2325,13 @@ async def _build_prewarm_request_context(*, user_id: str) -> RuntimeContext:
     to the real turn's cacheable region without fragmenting the cache per user or
     per navigation.
     """
-    request_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
+    # The warm issues a real provider attempt, so it needs the same trusted
+    # budget context the turn it is warming for would carry. Without it the
+    # attempt is refused for lack of one and the cache is never warmed.
+    request_context = RuntimeContext(
+        agent_invocation_mode=AgentInvocationMode.DIRECT,
+        budget_context=budget_context,
+    )
     prompt_configs = await _load_prompt_configs(user_id)
     if prompt_configs:
         request_context.prompt_configs = prompt_configs
@@ -2369,7 +2393,10 @@ async def prewarm_agent_cache(
     target_model = resolved.model
     provider = extract_provider(target_model, default=None)
 
-    request_context = await _build_prewarm_request_context(user_id=current_user.user_id)
+    request_context = await _build_prewarm_request_context(
+        user_id=current_user.user_id,
+        budget_context=current_user.runtime_budget_context,
+    )
     system_messages = agent._build_system_messages(request_context=request_context)
     tools = agent._resolve_selected_tool_definitions(None, request_context=request_context)
     # The single user message sits after the cache breakpoint; its content is
@@ -2394,6 +2421,7 @@ async def prewarm_agent_cache(
             max_tokens=0,
             reasoning_effort="none",
             tenant_id=tenant_id,
+            context=request_context,
             _resolved_model=resolved,
         )
     elif provider == "openai":
@@ -2410,6 +2438,7 @@ async def prewarm_agent_cache(
             tool_choice="auto",
             max_tokens=_OPENAI_PREWARM_MAX_OUTPUT_TOKENS,
             tenant_id=tenant_id,
+            context=request_context,
         )
     else:
         # Fail loud — no silent fallback. A provider we haven't validated a warm

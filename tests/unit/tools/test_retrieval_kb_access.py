@@ -115,3 +115,29 @@ async def test_retrieval_empty_run_scope_disables_kbs(monkeypatch):
     set_knowledge_bases([])
 
     assert await retrieval_module._get_available_kbs(agent_id="agent-with-kbs") == []
+
+
+@pytest.mark.asyncio
+async def test_retrieval_omitted_run_scope_filters_denied_assigned_kb_and_keeps_sibling(monkeypatch):
+    class _Db:
+        async def get_knowledge_bases(self, _agent_id: str) -> list[str]:
+            return ["private-kb", "public-kb"]
+
+    monkeypatch.setattr(retrieval_module, "list_registered_knowledge_bases", _fake_registered_kbs)
+    monkeypatch.setattr("framework.database.connection.get_database", AsyncMock(return_value=_Db()))
+    monkeypatch.setattr(
+        retrieval_module,
+        "runtime_resource_is_enabled",
+        lambda _principal, *, resource_id, **_kwargs: resource_id != "private-kb",
+    )
+    set_full_context_fixture(
+        bearer_token=None,
+        tenant_id="syncly",
+        user_id=canonical_test_user_id("auth0|admin"),
+        is_tenant_admin=True,
+        agent_id="agent-with-kbs",
+    )
+
+    kbs = await retrieval_module._get_available_kbs(agent_id="agent-with-kbs")
+
+    assert [kb.id for kb in kbs] == ["public-kb"]

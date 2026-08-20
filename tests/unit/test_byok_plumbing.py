@@ -9,6 +9,7 @@ propagation through embedder/reranker, and budget gating.
 No database required -- all external dependencies are mocked.
 """
 
+import asyncio
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -17,7 +18,6 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 
 from framework.context.tool_context import clear_context, current_tenant_id
-from framework.llm.litellm_service import _BudgetReservationBundle
 from framework.llm.utils import extract_provider
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -658,7 +658,7 @@ class TestAutoResolveTenantId:
     Verify that create_chat_completion and create_response auto-resolve
     tenant_id from the ContextVar when not explicitly provided.
 
-    Strategy: mock check_and_reserve_tenant_capacity to raise a sentinel exception that
+    Strategy: mock budget admission to raise a sentinel exception that
     captures the tenant_id argument.  This lets us inspect the resolved
     value without needing to mock the entire LLM call chain.
     """
@@ -670,19 +670,38 @@ class TestAutoResolveTenantId:
         clear_context()
 
     @pytest.fixture(autouse=True)
-    def _patch_resolve_tenant_model(self):
-        """`create_chat_completion` and `create_response` both run
-        `resolve_tenant_model` before reserving capacity. Patch it to a
-        pass-through so these tests don't hit the tenant DB."""
-        with patch(
-            "framework.llm.litellm_service.resolve_tenant_model",
-            new_callable=AsyncMock,
-            side_effect=_pass_through_resolved_model,
+    def _patch_tenant_lookups(self):
+        """Keep the pre-admission work off the tenant database.
+
+        `create_chat_completion` and `create_response` both resolve the tenant's
+        model and then its credentials before reaching budget admission, and
+        both of those read the tenant database. Patching them leaves admission
+        as the first thing the resolved tenant id reaches, which is what these
+        tests observe."""
+
+        # Mirrors _GovernedCredentials: a credentials object exposing empty
+        # provider params, and a reservation bundle holding nothing.
+        _no_credentials = SimpleNamespace(
+            credentials=SimpleNamespace(params={}),
+            budget_reservations=SimpleNamespace(has_reservations=False),
+        )
+
+        with (
+            patch(
+                "framework.llm.litellm_service.resolve_tenant_model",
+                new_callable=AsyncMock,
+                side_effect=_pass_through_resolved_model,
+            ),
+            patch(
+                "framework.llm.litellm_service._resolve_litellm_credentials_with_governance",
+                new_callable=AsyncMock,
+                return_value=_no_credentials,
+            ),
         ):
             yield
 
     @staticmethod
-    def _budget_spy(tenant_id, context=None, response_metadata=None):  # noqa: ARG004
+    def _budget_spy(*, tenant_id=None, **_kwargs):
         raise _BudgetSentinel(tenant_id)
 
     @staticmethod
@@ -693,6 +712,9 @@ class TestAutoResolveTenantId:
         svc.default_model = "openai/gpt-5.4-mini"
         svc.request_timeout = 60
         svc.enable_cost_tracking = True
+        # Bypassing __init__ skips the concurrency limiter the completion path
+        # enters once a request is admitted.
+        svc._llm_semaphore = asyncio.Semaphore(1)
         return svc
 
     async def test_auto_resolve_from_context_var_chat(self):
@@ -701,8 +723,10 @@ class TestAutoResolveTenantId:
         current_tenant_id.set("ctx-tenant-42")
 
         with (
+            # Budget admission is the first thing a resolved tenant reaches,
+            # which makes it the observation point for what was resolved.
             patch(
-                "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+                "framework.llm.litellm_service._prepare_provider_budget_attempt",
                 new_callable=AsyncMock,
                 side_effect=self._budget_spy,
             ),
@@ -724,8 +748,10 @@ class TestAutoResolveTenantId:
         current_tenant_id.set("ctx-tenant-99")
 
         with (
+            # Budget admission is the first thing a resolved tenant reaches,
+            # which makes it the observation point for what was resolved.
             patch(
-                "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+                "framework.llm.litellm_service._prepare_provider_budget_attempt",
                 new_callable=AsyncMock,
                 side_effect=self._budget_spy,
             ),
@@ -752,8 +778,10 @@ class TestAutoResolveTenantId:
         current_tenant_id.set("ctx-should-be-ignored")
 
         with (
+            # Budget admission is the first thing a resolved tenant reaches,
+            # which makes it the observation point for what was resolved.
             patch(
-                "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+                "framework.llm.litellm_service._prepare_provider_budget_attempt",
                 new_callable=AsyncMock,
                 side_effect=self._budget_spy,
             ),
@@ -775,8 +803,10 @@ class TestAutoResolveTenantId:
         # ContextVar is None by default (cleared in fixture)
 
         with (
+            # Budget admission is the first thing a resolved tenant reaches,
+            # which makes it the observation point for what was resolved.
             patch(
-                "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+                "framework.llm.litellm_service._prepare_provider_budget_attempt",
                 new_callable=AsyncMock,
                 side_effect=self._budget_spy,
             ),
@@ -815,7 +845,7 @@ class TestEmbedderErrorPropagation:
 
         with (
             patch(
-                "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
+                "framework.knowledge.embedders.litellm_embedder.prepare_provider_budget_attempt_with_reservation",
                 new_callable=AsyncMock,
             ),
             patch(
@@ -840,7 +870,7 @@ class TestEmbedderErrorPropagation:
 
         with (
             patch(
-                "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
+                "framework.knowledge.embedders.litellm_embedder.prepare_provider_budget_attempt_with_reservation",
                 new_callable=AsyncMock,
             ),
             patch(
@@ -857,7 +887,7 @@ class TestEmbedderErrorPropagation:
         ):
             await embedder.embed_query("some query")
 
-    async def test_non_runtime_error_wrapped_in_embed_documents(self):
+    async def test_non_runtime_error_wrapped_in_embed_documents(self, admitted_budget_context):
         """Non-RuntimeError exceptions are caught and wrapped in RuntimeError."""
         from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
@@ -866,7 +896,7 @@ class TestEmbedderErrorPropagation:
 
         with (
             patch(
-                "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
+                "framework.knowledge.embedders.litellm_embedder.prepare_provider_budget_attempt_with_reservation",
                 new_callable=AsyncMock,
             ),
             patch(
@@ -884,7 +914,7 @@ class TestEmbedderErrorPropagation:
         ):
             await embedder.embed_documents(["some text"])
 
-    async def test_non_runtime_error_wrapped_in_embed_query(self):
+    async def test_non_runtime_error_wrapped_in_embed_query(self, admitted_budget_context):
         """Non-RuntimeError in embed_query is caught and wrapped."""
         from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
@@ -893,7 +923,7 @@ class TestEmbedderErrorPropagation:
 
         with (
             patch(
-                "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
+                "framework.knowledge.embedders.litellm_embedder.prepare_provider_budget_attempt_with_reservation",
                 new_callable=AsyncMock,
             ),
             patch(
@@ -935,8 +965,8 @@ class TestRerankerErrorPropagation:
 
         with (
             patch(
-                "framework.knowledge.rerankers.litellm_reranker.check_and_reserve_tenant_capacity",
-                new=AsyncMock(return_value=_BudgetReservationBundle()),
+                "framework.knowledge.rerankers.litellm_reranker.prepare_provider_budget_attempt_with_reservation",
+                new=AsyncMock(return_value=None),
             ),
             patch(
                 "framework.knowledge.rerankers.litellm_reranker.resolve_tenant_api_key",
@@ -952,7 +982,7 @@ class TestRerankerErrorPropagation:
         ):
             await reranker.rerank("query", docs)
 
-    async def test_arerank_failure_raises(self):
+    async def test_arerank_failure_raises(self, admitted_budget_context):
         """Reranker API failures propagate so misconfigured rerank models surface."""
         from framework.knowledge.rerankers import litellm_reranker as reranker_module
         from framework.knowledge.rerankers.litellm_reranker import LiteLLMReranker
@@ -964,8 +994,8 @@ class TestRerankerErrorPropagation:
 
         with (
             patch(
-                "framework.knowledge.rerankers.litellm_reranker.check_and_reserve_tenant_capacity",
-                new=AsyncMock(return_value=_BudgetReservationBundle()),
+                "framework.knowledge.rerankers.litellm_reranker.prepare_provider_budget_attempt_with_reservation",
+                new=AsyncMock(return_value=None),
             ),
             patch(
                 "framework.knowledge.rerankers.litellm_reranker.resolve_tenant_api_key",
@@ -992,7 +1022,7 @@ class TestRerankerErrorPropagation:
 
 
 class TestBudgetGating:
-    """check_and_reserve_tenant_capacity is called and budget-exceeded errors propagate."""
+    """Budget admission runs before the provider call and refusals propagate."""
 
     @pytest.fixture(autouse=True)
     def _clear_ctx(self):
@@ -1024,6 +1054,18 @@ class TestBudgetGating:
                 new_callable=AsyncMock,
                 side_effect=_identity,
             ),
+            # The key lookup reaches the tenant database on the same call path
+            # and would otherwise raise before the assertion under test.
+            patch(
+                "framework.knowledge.rerankers.litellm_reranker.resolve_tenant_api_key",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
+            patch(
+                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_api_key",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
         ):
             yield
 
@@ -1038,8 +1080,9 @@ class TestBudgetGating:
 
         with (
             patch(
-                "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
+                "framework.knowledge.embedders.litellm_embedder.prepare_provider_budget_attempt_with_reservation",
                 new_callable=AsyncMock,
+                return_value=None,
             ) as mock_budget,
             patch(
                 "framework.knowledge.embedders.litellm_embedder.resolve_tenant_api_key",
@@ -1054,7 +1097,9 @@ class TestBudgetGating:
             patch("litellm.aembedding", new_callable=AsyncMock, return_value=mock_embedding_response),
         ):
             await embedder.embed_documents(["test doc"])
-            mock_budget.assert_awaited_once_with("budget-tenant")
+            # Budget admission replaced the tenant-capacity reservation as the
+            # gate every outbound provider attempt passes through.
+            mock_budget.assert_awaited_once()
 
     async def test_embed_query_calls_budget_check(self):
         from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
@@ -1067,8 +1112,9 @@ class TestBudgetGating:
 
         with (
             patch(
-                "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
+                "framework.knowledge.embedders.litellm_embedder.prepare_provider_budget_attempt_with_reservation",
                 new_callable=AsyncMock,
+                return_value=None,
             ) as mock_budget,
             patch(
                 "framework.knowledge.embedders.litellm_embedder.resolve_tenant_api_key",
@@ -1083,7 +1129,9 @@ class TestBudgetGating:
             patch("litellm.aembedding", new_callable=AsyncMock, return_value=mock_embedding_response),
         ):
             await embedder.embed_query("test query")
-            mock_budget.assert_awaited_once_with("budget-tenant")
+            # Budget admission replaced the tenant-capacity reservation as the
+            # gate every outbound provider attempt passes through.
+            mock_budget.assert_awaited_once()
 
     async def test_rerank_calls_budget_check(self):
         from framework.knowledge.base.document import Document
@@ -1101,8 +1149,9 @@ class TestBudgetGating:
 
         with (
             patch(
-                "framework.knowledge.rerankers.litellm_reranker.check_and_reserve_tenant_capacity",
+                "framework.knowledge.rerankers.litellm_reranker.prepare_provider_budget_attempt_with_reservation",
                 new_callable=AsyncMock,
+                return_value=None,
             ) as mock_budget,
             patch(
                 "framework.knowledge.rerankers.litellm_reranker.resolve_tenant_api_key",
@@ -1117,7 +1166,9 @@ class TestBudgetGating:
             patch("litellm.arerank", new_callable=AsyncMock, return_value=mock_rerank_response),
         ):
             await reranker.rerank("query", docs)
-            mock_budget.assert_awaited_once_with("budget-tenant")
+            # Budget admission replaced the tenant-capacity reservation as the
+            # gate every outbound provider attempt passes through.
+            mock_budget.assert_awaited_once()
 
     async def test_budget_exceeded_propagates_through_embed_documents(self):
         from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
@@ -1126,8 +1177,10 @@ class TestBudgetGating:
         current_tenant_id.set("over-budget-tenant")
 
         with (
+            # A refused admission must abort the call rather than reach the
+            # provider; the reservation is what a hard stop refuses.
             patch(
-                "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
+                "framework.knowledge.embedders.litellm_embedder.prepare_provider_budget_attempt_with_reservation",
                 new_callable=AsyncMock,
                 side_effect=RuntimeError("budget exceeded"),
             ),
@@ -1142,8 +1195,10 @@ class TestBudgetGating:
         current_tenant_id.set("over-budget-tenant")
 
         with (
+            # A refused admission must abort the call rather than reach the
+            # provider; the reservation is what a hard stop refuses.
             patch(
-                "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
+                "framework.knowledge.embedders.litellm_embedder.prepare_provider_budget_attempt_with_reservation",
                 new_callable=AsyncMock,
                 side_effect=RuntimeError("budget exceeded"),
             ),
@@ -1165,8 +1220,10 @@ class TestBudgetGating:
                 new_callable=AsyncMock,
                 side_effect=_pass_through_resolved_model,
             ),
+            # A refused admission must abort the call rather than reach the
+            # provider; the reservation is what a hard stop refuses.
             patch(
-                "framework.knowledge.rerankers.litellm_reranker.check_and_reserve_tenant_capacity",
+                "framework.knowledge.rerankers.litellm_reranker.prepare_provider_budget_attempt_with_reservation",
                 new_callable=AsyncMock,
                 side_effect=RuntimeError("budget exceeded"),
             ),

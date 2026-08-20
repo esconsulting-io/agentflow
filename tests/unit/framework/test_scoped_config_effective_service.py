@@ -8,6 +8,7 @@ from framework.plugins.contracts import ScopeRef
 from framework.services.scoped_config_effective_service import (
     ScopedConfigEffectiveService,
     compute_effective_resource_bindings,
+    compute_effective_resource_decisions,
     merge_json_objects,
 )
 from framework.services.scoped_config_override_service import ScopedConfigOverride
@@ -233,3 +234,59 @@ def test_effective_resource_bindings_apply_add_remove_and_override_in_path_order
     assert effective[0].binding_document == {"label": "Avery KB"}
     assert effective[1].source_type == "local"
     assert effective[1].binding_document == {"limits": {"top_k": 3}}
+
+
+def test_effective_resource_decisions_preserve_remove_empty_and_provenance_for_all_strategies() -> None:
+    leaf = ScopeRef(provider="external", scope_type="account", scope_id="athens")
+
+    decisions = compute_effective_resource_decisions(
+        [
+            _binding("product", "mt", resource_type="tool", resource_id="slack", binding_action="add"),
+            _binding("hq", "cousteau", resource_type="tool", resource_id="slack", binding_action="remove"),
+            _binding("product", "mt", resource_type="knowledge_base", resource_id="kb-1"),
+            _binding("hq", "cousteau", resource_type="knowledge_base", resource_id="kb-1", binding_action="remove"),
+            _binding(
+                "hq",
+                "cousteau",
+                resource_type="branding",
+                resource_id="default",
+                binding_action="override",
+                binding_document={
+                    "theme": {"accent": "blue"},
+                    "assets": {
+                        "logo_url": "https://cdn.example/hq-logo.svg",
+                        "icon_url": "https://cdn.example/hq-icon.svg",
+                    },
+                },
+            ),
+            _binding(
+                "account",
+                "athens",
+                resource_type="branding",
+                resource_id="default",
+                binding_action="override",
+                binding_document={
+                    "theme": {"density": "compact"},
+                    "assets": {"logo_url": "https://cdn.example/account-logo.svg"},
+                },
+            ),
+        ],
+        leaf_scope=leaf,
+    )
+
+    by_key = {(decision.resource_type, decision.resource_id): decision for decision in decisions}
+    assert by_key[("tool", "slack")].strategy == "enablement"
+    assert by_key[("tool", "slack")].enabled is False
+    assert by_key[("tool", "slack")].scope_type == "hq"
+    assert by_key[("knowledge_base", "kb-1")].strategy == "catalog"
+    assert by_key[("knowledge_base", "kb-1")].enabled is False
+    assert by_key[("knowledge_base", "kb-1")].binding_action == "remove"
+    assert by_key[("branding", "default")].strategy == "configuration"
+    assert by_key[("branding", "default")].binding_document == {
+        "theme": {"accent": "blue", "density": "compact"},
+        "assets": {
+            "logo_url": "https://cdn.example/account-logo.svg",
+            "icon_url": "https://cdn.example/hq-icon.svg",
+        },
+    }
+    assert by_key[("branding", "default")].source_type == "local"

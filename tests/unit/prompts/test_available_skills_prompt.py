@@ -10,7 +10,7 @@ from framework.prompts import catalog_block
 from framework.prompts.block_registry import SkipPromptBlockCache
 from framework.skills import Skill
 from prompts.dynamic.available_skills import PROMPT as available_skills_prompt
-from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.unit]
 
@@ -64,6 +64,68 @@ async def test_renders_catalog_when_load_skill_bound() -> None:
     assert catalog.findtext("skill/description") == "Brand guidance."
     assert catalog.find(".//id") is None
     assert "s1" not in rendered
+
+
+@pytest.mark.asyncio
+async def test_runtime_policy_denial_never_enters_skill_prompt_or_shared_cache_key() -> None:
+    set_tools(["load_skill"])
+    principal = authenticated_principal_fixture(
+        user_id=canonical_test_user_id("u1"),
+        tenant_name="t1",
+        runtime_provider="external",
+        runtime_scope_path=({"provider": "external", "scopeType": "account", "scopeId": "account-1"},),
+        runtime_context={
+            "effectiveConfigDetail": {
+                "resourceDecisions": [
+                    {
+                        "version": "v1",
+                        "registered": True,
+                        "strategy": "catalog",
+                        "resourceType": "skill",
+                        "resourceId": "s-denied",
+                        "bindingAction": "remove",
+                        "enabled": False,
+                        "scopeType": "hq_account",
+                        "scopeId": "hq-1",
+                    }
+                ]
+            }
+        },
+        token_claims={"policy_snapshot_digest": "digest-account-1"},
+    )
+    set_full_context_fixture(
+        bearer_token=None,
+        tenant_id="t1",
+        user_id=principal.user_id,
+        agent_id="agent-main",
+        auth_principal=principal,
+    )
+
+    async def _list_skills(*, db, agent_id, scope):  # noqa: ARG001
+        return [
+            Skill(id="s-denied", name="denied", description="Must stay hidden.", body=""),
+            Skill(id="s-allowed", name="allowed", description="May render.", body=""),
+        ]
+
+    with (
+        patch.object(available_skills_prompt, "list_skills", side_effect=_list_skills),
+        patch.object(catalog_block, "get_database", return_value=object()),
+    ):
+        account_key = available_skills_prompt._skills_scope_key()
+        rendered = await available_skills_prompt.render()
+
+    assert "denied" not in rendered
+    assert "allowed" in rendered
+
+    rotated = principal.model_copy(update={"token_claims": {"policy_snapshot_digest": "digest-account-2"}})
+    set_full_context_fixture(
+        bearer_token=None,
+        tenant_id="t1",
+        user_id=rotated.user_id,
+        agent_id="agent-main",
+        auth_principal=rotated,
+    )
+    assert available_skills_prompt._skills_scope_key() != account_key
 
 
 @pytest.mark.asyncio

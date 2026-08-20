@@ -42,6 +42,11 @@ from framework.services.outbox_handlers import (
 )
 from framework.services.outbox_service import enqueue_outbox
 from framework.workers.scheduled_job_handlers import handle_llm_request_snapshot_reaper
+from tests.integration.api.canonical_usage_columns import (
+    CANONICAL_USAGE_COLUMNS_SQL,
+    CANONICAL_USAGE_VALUES_SQL,
+    canonical_usage_params,
+)
 from tools.basic.calculator import calculator
 
 pytestmark = [
@@ -121,24 +126,34 @@ async def _fetch_snapshots() -> list[dict]:
 async def _insert_usage_event(*, usage_event_key: str, call_id: str, conversation_id: str) -> None:
     """Seed the ``llm_usage_events`` row the read path joins to for ``conversation_id``."""
     db = await get_database()
+    tenant_name = os.getenv("TENANT", "syncly")
     async with db.async_session_factory() as session:
         await session.execute(
             sa.text(
                 """
                 INSERT INTO llm_usage_events (
                     tenant_name, principal_type, provider, model_name, pricing_version,
-                    usage_event_key, call_id, conversation_id, success
+                    usage_event_key, call_id, conversation_id, success,
+                    """
+                + CANONICAL_USAGE_COLUMNS_SQL
+                + """
                 ) VALUES (
                     :tenant_name, 'human', 'openai', 'openai/gpt-5.4', 'test-pricing',
-                    :usage_event_key, :call_id, :conversation_id, true
+                    :usage_event_key, :call_id, :conversation_id, true,
+                    """
+                + CANONICAL_USAGE_VALUES_SQL
+                + """
                 )
                 """
             ),
             {
-                "tenant_name": os.getenv("TENANT", "syncly"),
+                "tenant_name": tenant_name,
                 "usage_event_key": usage_event_key,
                 "call_id": call_id,
                 "conversation_id": conversation_id,
+                # Without a budget subject this row is fenced: a migrated
+                # database has the canonical schema active from the start.
+                **canonical_usage_params(tenant_name=tenant_name, created_at=None),
             },
         )
         await session.commit()

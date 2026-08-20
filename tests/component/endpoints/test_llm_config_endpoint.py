@@ -5,10 +5,12 @@ from unittest.mock import AsyncMock, MagicMock
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+import pytest
 
 from app.endpoints import llm
 from app.middleware import auth0_middleware
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.budget.providers import tenant_budget_context
 from framework.identity.principal import PrincipalRef
 from framework.llm.helper_models import default_agentflow_helper_models
 from framework.llm.model_registry import (
@@ -27,6 +29,16 @@ _MACHINE_USER_ID = PrincipalRef(
     kind="service",
 ).user_id
 _HELPER_MODELS = default_agentflow_helper_models()
+
+
+@pytest.fixture(autouse=True)
+def _stub_provider_probe_budget_boundary(monkeypatch):
+    monkeypatch.setattr(llm, "check_llm_rate_limit", AsyncMock())
+    monkeypatch.setattr(llm, "prepare_chat_provider_budget_attempt", AsyncMock(return_value=None))
+    monkeypatch.setattr(llm, "prepare_provider_budget_attempt_with_reservation", AsyncMock(return_value=None))
+    monkeypatch.setattr(llm, "mark_provider_budget_attempt_started", AsyncMock())
+    monkeypatch.setattr(llm, "record_raw_chat_completion_usage", AsyncMock())
+    monkeypatch.setattr(llm, "record_raw_embedding_usage", AsyncMock())
 
 
 def _build_test_app() -> FastAPI:
@@ -51,6 +63,7 @@ async def _machine_principal() -> AuthenticatedPrincipal:
         name="syncly-api",
         auth0_client_id="syncly-api-client",
         token_scopes=["agentflow:admin", "agentflow:llm-key:resolve"],
+        runtime_budget_context=tenant_budget_context("tenant-a"),
     )
 
 
@@ -63,6 +76,7 @@ async def _user_principal() -> AuthenticatedPrincipal:
         principal_type="user",
         token_scopes=["agentflow:admin"],
         raw_token="user-token",
+        runtime_budget_context=tenant_budget_context("tenant-a"),
     )
 
 
@@ -894,6 +908,10 @@ def test_test_api_key_uses_current_grok_default_for_xai(monkeypatch):
 
     monkeypatch.setattr(llm.litellm, "acompletion", fake_completion)
     monkeypatch.setattr(llm, "install_shared_http_client", lambda _: None)
+    monkeypatch.setattr(llm, "check_llm_rate_limit", AsyncMock())
+    monkeypatch.setattr(llm, "prepare_chat_provider_budget_attempt", AsyncMock(return_value=None))
+    monkeypatch.setattr(llm, "mark_provider_budget_attempt_started", AsyncMock())
+    monkeypatch.setattr(llm, "record_raw_chat_completion_usage", AsyncMock())
 
     response = client.post(
         "/llm/config/test-key",
@@ -1190,6 +1208,7 @@ def test_test_api_key_validates_bedrock_aws_credentials(monkeypatch):
             "max_tokens": 5,
             "timeout": 10,
             "drop_params": True,
+            "num_retries": 0,
             "aws_region_name": "us-west-2",
             "aws_access_key_id": "AKIATEST",
             "aws_secret_access_key": "secret-test",

@@ -46,6 +46,7 @@ from app.endpoints import (
     prompts_router,
     runtime_auth_router,
     scheduled_jobs_internal_router,
+    scopes_runtime_router,
     settings_router,
     skills_router,
     slack_admin_router,
@@ -76,6 +77,7 @@ from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.database.errors import DatabaseBusyError
 from framework.llm.litellm_service import (
     BudgetEnforcementUnavailable,
+    BudgetLimitReached,
     LLMRateLimitExceeded,
     TenantBudgetExceeded,
     UserBudgetExceeded,
@@ -475,6 +477,23 @@ async def budget_enforcement_unavailable_handler(request: Request, exc: BudgetEn
     )
 
 
+@app.exception_handler(BudgetLimitReached)
+async def budget_limit_reached_handler(request: Request, exc: BudgetLimitReached):
+    """Return one privacy-safe denial for every provider-defined budget tier."""
+
+    retry_after_seconds = _retry_after_seconds(exc.period_resets_at)
+    reset_iso = exc.period_resets_at.isoformat().replace("+00:00", "Z")
+    return _structured_error_response(
+        request,
+        status_code=429,
+        code="budget_limit_reached",
+        category="budget_enforcement",
+        message=f"Monthly LLM budget reached. Try again after {reset_iso}.",
+        retryable=False,
+        retry_after_seconds=retry_after_seconds,
+    )
+
+
 @app.exception_handler(TenantBudgetExceeded)
 async def tenant_budget_exceeded_handler(request: Request, exc: TenantBudgetExceeded):
     """Map per-tenant LLM budget exhaustion to HTTP 429 with the structured
@@ -654,6 +673,7 @@ async def global_exception_handler(request: Request, exc: Exception):
 _V1_ROUTERS = (
     admin_router,
     admin_scopes_router,
+    scopes_runtime_router,
     agent_conversations_router,
     agent_guardrails_router,
     agent_lab_router,

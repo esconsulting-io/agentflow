@@ -28,6 +28,7 @@ async def test_process_batch_does_not_bill_placeholder_prompts_for_build_failure
         ]
     )
     service = BatchLLMService(llm_service)
+    trusted_context = object()
 
     def build_messages(item: str) -> list[dict[str, str]]:
         if item == "bad":
@@ -39,6 +40,7 @@ async def test_process_batch_does_not_bill_placeholder_prompts_for_build_failure
         build_messages=build_messages,
         model="openai/gpt-5.4",
         usage_event_keys=["usage_a", "usage_bad", "usage_c"],
+        context=trusted_context,
     )
 
     assert len(llm_service.calls) == 1
@@ -47,6 +49,7 @@ async def test_process_batch_does_not_bill_placeholder_prompts_for_build_failure
         [{"role": "user", "content": "c"}],
     ]
     assert llm_service.calls[0]["usage_event_keys"] == ["usage_a", "usage_c"]
+    assert llm_service.calls[0]["context"] is trusted_context
     assert results == [
         {"success": True, "result": "result-a", "error": None},
         {"success": False, "result": None, "error": "build_messages failed: cannot build"},

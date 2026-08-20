@@ -43,6 +43,7 @@ import contextvars
 import copy
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 import hashlib
 import inspect
 import itertools
@@ -65,6 +66,10 @@ from litellm.llms.anthropic.chat.transformation import AnthropicConfig
 import sqlalchemy as sa
 
 from config.settings import (
+    AGENTFLOW_BUDGET_REDIS_MAX_CONNECTIONS,
+    AGENTFLOW_BUDGET_REDIS_POOL_WAIT_MS,
+    AGENTFLOW_BUDGET_REDIS_SOCKET_TIMEOUT_MS,
+    DEFAULT_AGENT_MAX_TOKENS,
     DEFAULT_CHAT_REASONING_EFFORT,
     DEFAULT_ENABLE_SEMANTIC_CACHE,
     DEFAULT_LLM_ACCOUNTING_DB_CONCURRENCY,
@@ -80,13 +85,24 @@ from config.settings import (
     LLM_STREAM_RETRY_MAX_DELAY,
     LLM_STREAM_RETRY_MAX_TOTAL,
     REDIS_URL,
+    settings,
 )
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.billing.pricing import CostBreakdown, compute_cost, get_pricing_version
+from framework.budget.attempts import (
+    AdmittedBudgetAttempt,
+    ProviderAttemptBudgetManager,
+    maximum_provider_attempt_cost_usd,
+)
+from framework.budget.context import BudgetContext, get_current_budget_context
+from framework.budget.enforcement import BudgetAdmissionDenied, BudgetAdmissionUnavailable
+from framework.budget.identity import TenantShardIdentity
+from framework.budget.resolution import BudgetAttemptDimensions
 from framework.cancellation import OperationCancelled
 from framework.context.tool_context import (
     get_agent_id,
     get_agent_name,
+    get_auth_principal,
     get_conversation_id,
     get_tenant_id,
 )
@@ -1482,6 +1498,12 @@ class _GovernedCredentials:
     budget_reservations: _BudgetReservationBundle
 
 
+@dataclass(frozen=True, slots=True)
+class _ProviderBudgetAttempt:
+    manager: ProviderAttemptBudgetManager
+    admitted: AdmittedBudgetAttempt
+
+
 def _get_budget_redis() -> Any:
     global _budget_redis, _budget_redis_checked
     if _budget_redis_checked:
@@ -1490,9 +1512,14 @@ def _get_budget_redis() -> Any:
     if not REDIS_URL:
         return None
     try:
-        import redis.asyncio as aioredis
+        from framework.budget.escrow import create_budget_redis_client
 
-        _budget_redis = aioredis.from_url(REDIS_URL, decode_responses=True)
+        _budget_redis = create_budget_redis_client(
+            REDIS_URL,
+            max_connections=AGENTFLOW_BUDGET_REDIS_MAX_CONNECTIONS,
+            pool_wait_seconds=AGENTFLOW_BUDGET_REDIS_POOL_WAIT_MS / 1000,
+            socket_timeout_seconds=AGENTFLOW_BUDGET_REDIS_SOCKET_TIMEOUT_MS / 1000,
+        )
         logger.info(f"Budget enforcement: Redis-backed ({REDIS_URL.split('@')[-1]})")
     except Exception as e:  # noqa: BLE001 - callers decide whether Redis is required
         logger.warning(f"LLM shared counter Redis unavailable ({e})")
@@ -2008,6 +2035,23 @@ class UserBudgetExceeded(RuntimeError):
             f"${current_spend:.2f} of ${limit:.2f} "
             f"(resets {self.period_resets_at.isoformat()})"
         )
+
+
+class BudgetLimitReached(RuntimeError):
+    """An applicable provider-extensible budget counter reached its hard cap."""
+
+    def __init__(self, *, period_resets_at: datetime | None = None) -> None:
+        self.period_resets_at = period_resets_at or next_month_reset_utc()
+        super().__init__("An applicable monthly LLM budget has been reached")
+
+
+_PROVEN_NO_SPEND_PROVIDER_REJECTIONS = frozenset({"AuthenticationError"})
+
+
+def _provider_rejection_proves_no_spend(error_type: str | None) -> bool:
+    """Return whether a provider response proves generation never started."""
+
+    return error_type in _PROVEN_NO_SPEND_PROVIDER_REJECTIONS
 
 
 class LLMRateLimitExceeded(RuntimeError):
@@ -2760,6 +2804,7 @@ async def record_llm_usage_event(
     error_type: str | None = None,
     metadata: dict[str, Any] | None = None,
     budget_reservations: _BudgetReservationBundle | None = None,
+    provider_budget_attempt: _ProviderBudgetAttempt | None = None,
     event_created_at: datetime | None = None,
 ) -> bool:
     if not tenant_id:
@@ -2802,6 +2847,44 @@ async def record_llm_usage_event(
         metadata=metadata if metadata is not None else {},
     )
     payload = usage_event.to_payload()
+    if provider_budget_attempt is not None:
+        try:
+            if usage_event.success:
+                outcome = await provider_budget_attempt.manager.settle(
+                    provider_budget_attempt.admitted,
+                    usage_event=usage_event,
+                )
+                if not outcome.redis_reconciled:
+                    logger.warning(
+                        "Budget usage settled durably with Redis reconciliation pending",
+                        event="llm.budget_reconciliation.pending",
+                        data={
+                            "tenant_id": tenant_id,
+                            "operation_id": str(provider_budget_attempt.admitted.plan.operation_id),
+                        },
+                    )
+                if budget_reservations is not None and budget_reservations.has_reservations:
+                    await _release_budget_reservation_bundle(
+                        budget_reservations,
+                        model=model,
+                        operation=usage_event.metadata.get("operation"),
+                        raise_on_exhaustion=False,
+                    )
+            elif _provider_rejection_proves_no_spend(error_type):
+                await provider_budget_attempt.manager.record_provider_rejected_no_spend(
+                    provider_budget_attempt.admitted,
+                    usage_event=usage_event,
+                )
+            else:
+                await provider_budget_attempt.manager.record_uncertain_outcome(
+                    provider_budget_attempt.admitted,
+                    usage_event=usage_event,
+                )
+            return True
+        except Exception as exc:
+            raise LLMUsageAccountingError(
+                "LLM usage and its budget operation could not be committed atomically"
+            ) from exc
     if usage_event.total_cost_usd <= 0 and budget_reservations and budget_reservations.has_reservations:
         await _release_budget_reservation_bundle(
             budget_reservations,
@@ -2951,6 +3034,218 @@ async def check_and_reserve_tenant_capacity(
     return reservations
 
 
+def _budget_context_for_provider_attempt(context: Any | None) -> BudgetContext | None:
+    explicit = getattr(context, "budget_context", None)
+    if isinstance(explicit, BudgetContext):
+        return explicit
+    ambient = get_current_budget_context()
+    if ambient is not None:
+        return ambient
+    # Fall back to the bound principal, which is where the other two ultimately
+    # come from: the middleware resolves it per credential and background
+    # workers resolve it when they build theirs. Work that never assembles a
+    # request context - sleep-time memory, wiki curation, batch and scheduled
+    # jobs - would otherwise be refused for lack of a context that was resolved
+    # and available all along.
+    #
+    # This is not a relaxation. A scoped session's principal carries the
+    # subject sealed into its snapshot, so the fallback yields that subject
+    # rather than a broader one, and an attempt with no principal at all is
+    # still refused.
+    principal = getattr(get_auth_principal(), "runtime_budget_context", None)
+    if isinstance(principal, BudgetContext):
+        return principal
+    return None
+
+
+async def _prepare_provider_budget_attempt(
+    *,
+    tenant_id: str | None,
+    context: Any | None,
+    event_key: str,
+    requested_model: str,
+    resolved_model: str,
+    messages: list[dict],
+    tools: list[dict] | None,
+    max_output_tokens: int | None,
+    operation: str,
+    service_tier: str | None,
+    pricing_version: str,
+    reservation_ttl_seconds: int = 3600,
+) -> _ProviderBudgetAttempt | None:
+    """Admit exactly one outbound provider attempt before network I/O."""
+
+    if tenant_id is None:
+        raise BudgetEnforcementUnavailable("A trusted tenant identity is required before provider admission")
+    if _budget_context_for_provider_attempt(context) is None:
+        raise BudgetEnforcementUnavailable("A trusted budget context is required before provider admission")
+    try:
+        input_tokens = await asyncio.to_thread(
+            _litellm_token_counter,
+            model=resolved_model,
+            messages=messages,
+        )
+        if tools:
+            input_tokens += await asyncio.to_thread(
+                _litellm_token_counter,
+                model=resolved_model,
+                text=json.dumps(tools, separators=(",", ":"), sort_keys=True),
+            )
+        reservation = maximum_provider_attempt_cost_usd(
+            model_name=resolved_model,
+            input_tokens=input_tokens,
+            max_output_tokens=max_output_tokens,
+            service_tier=service_tier,
+        )
+        return await prepare_provider_budget_attempt_with_reservation(
+            tenant_id=tenant_id,
+            context=context,
+            event_key=event_key,
+            requested_model=requested_model,
+            resolved_model=resolved_model,
+            reservation_usd=reservation,
+            operation=operation,
+            service_tier=service_tier,
+            pricing_version=pricing_version,
+            reservation_ttl_seconds=reservation_ttl_seconds,
+        )
+    except BudgetAdmissionDenied as exc:
+        raise BudgetLimitReached() from exc
+    except BudgetAdmissionUnavailable as exc:
+        raise BudgetEnforcementUnavailable("Budget admission is temporarily unavailable") from exc
+
+
+def _provider_attempt_budget_manager(
+    *,
+    database: Any,
+    tenant_id: str,
+    redis_client: Any,
+) -> ProviderAttemptBudgetManager:
+    """Reuse one manager per tenant database so concurrent chats can batch safely."""
+
+    cache = getattr(database, "_agentflow_budget_attempt_managers", None)
+    if not isinstance(cache, dict):
+        cache = {}
+        database._agentflow_budget_attempt_managers = cache
+    cache_key = (settings.ENVIRONMENT, tenant_id)
+    cached = cache.get(cache_key)
+    if isinstance(cached, tuple) and len(cached) == 2 and cached[0] is redis_client:
+        return cached[1]
+    manager = ProviderAttemptBudgetManager(
+        session_factory=database.async_session_factory,
+        shard=TenantShardIdentity.from_tenant_database(
+            environment=settings.ENVIRONMENT,
+            tenant_database=tenant_id,
+        ),
+        redis_client=redis_client,
+    )
+    cache[cache_key] = (redis_client, manager)
+    return manager
+
+
+async def prepare_provider_budget_attempt_with_reservation(
+    *,
+    tenant_id: str | None,
+    context: Any | None,
+    event_key: str,
+    requested_model: str,
+    resolved_model: str,
+    reservation_usd: Decimal,
+    operation: str,
+    service_tier: str | None,
+    pricing_version: str,
+    reservation_ttl_seconds: int = 3600,
+) -> _ProviderBudgetAttempt | None:
+    """Admit one provider attempt with a caller-proven finite price bound."""
+
+    if tenant_id is None:
+        raise BudgetEnforcementUnavailable("A trusted tenant identity is required before provider admission")
+    budget_context = _budget_context_for_provider_attempt(context)
+    if budget_context is None:
+        raise BudgetEnforcementUnavailable("A trusted budget context is required before provider admission")
+    try:
+        from framework.database.connection import get_database
+
+        database = await get_database()
+        manager = _provider_attempt_budget_manager(
+            database=database,
+            tenant_id=tenant_id,
+            redis_client=_require_budget_redis(),
+        )
+        admitted = await manager.prepare_for_provider(
+            event_key=event_key,
+            budget_context=budget_context,
+            reservation_usd=reservation_usd,
+            attempt_dimensions=BudgetAttemptDimensions(
+                requested_model=requested_model,
+                resolved_model=resolved_model,
+                provider=get_model_provider(resolved_model),
+                operation=operation,
+                service_tier=service_tier,
+                agent_id=_resolve_usage_agent_id(context),
+            ),
+            pricing_version=pricing_version,
+            reservation_ttl_seconds=reservation_ttl_seconds,
+        )
+        return _ProviderBudgetAttempt(manager=manager, admitted=admitted)
+    except BudgetAdmissionDenied as exc:
+        raise BudgetLimitReached() from exc
+    except BudgetAdmissionUnavailable as exc:
+        raise BudgetEnforcementUnavailable("Budget admission is temporarily unavailable") from exc
+
+
+def provider_budget_attempt_reference(attempt: _ProviderBudgetAttempt) -> dict[str, str]:
+    """Return the compact durable journal reference safe for batch metadata."""
+
+    return {
+        "period_start": attempt.admitted.plan.period.period_start.isoformat(),
+        "operation_id": str(attempt.admitted.plan.operation_id),
+    }
+
+
+async def restore_provider_budget_attempts(
+    *,
+    tenant_id: str,
+    references: list[dict[str, Any]],
+) -> list[_ProviderBudgetAttempt]:
+    """Restore durable attempts in one query and verify their active tenant shard."""
+
+    from framework.budget.attempts import load_admitted_budget_attempts_in_session
+    from framework.database.connection import get_database
+
+    shard = TenantShardIdentity.from_tenant_database(
+        environment=settings.ENVIRONMENT,
+        tenant_database=tenant_id,
+    )
+    database = await get_database()
+    async with database.async_session_factory() as session:
+        admitted_attempts = await load_admitted_budget_attempts_in_session(session, references)
+    if any(
+        admitted.namespace.shard != shard or admitted.plan.tenant_shard_key != shard.tenant_shard_key
+        for admitted in admitted_attempts
+    ):
+        raise BudgetEnforcementUnavailable("Budget attempt snapshot does not belong to the active tenant shard")
+    manager = _provider_attempt_budget_manager(
+        database=database,
+        tenant_id=tenant_id,
+        redis_client=_require_budget_redis(),
+    )
+    return [_ProviderBudgetAttempt(manager=manager, admitted=admitted) for admitted in admitted_attempts]
+
+
+async def _mark_provider_budget_attempt_started(attempt: _ProviderBudgetAttempt | None) -> None:
+    if attempt is not None:
+        try:
+            await attempt.manager.mark_provider_started(attempt.admitted)
+        except Exception:
+            await attempt.manager.abort_before_provider(attempt.admitted)
+            raise
+
+
+prepare_chat_provider_budget_attempt = _prepare_provider_budget_attempt
+mark_provider_budget_attempt_started = _mark_provider_budget_attempt_started
+
+
 async def _resolve_litellm_credentials_with_governance(
     tenant_id: str | None,
     *,
@@ -2986,11 +3281,8 @@ async def _resolve_litellm_credentials_with_governance(
     credential_task = asyncio.create_task(_resolve_credentials())
     budget_reservations = _BudgetReservationBundle()
     try:
-        budget_reservations = await check_and_reserve_tenant_capacity(
-            tenant_id,
-            context=context,
-            response_metadata=response_metadata,
-        )
+        if tenant_id is not None:
+            await _check_llm_rate_limit_for_user(tenant_id, _resolve_usage_user_id(context))
     except (asyncio.CancelledError, Exception):
         if not credential_task.done():
             credential_task.cancel()
@@ -3012,6 +3304,8 @@ async def record_raw_chat_completion_usage(
     model: str,
     response: Any,
     duration_ms: int,
+    usage_event_key: str | None = None,
+    provider_budget_attempt: _ProviderBudgetAttempt | None = None,
 ) -> None:
     """Record a usage event for a non-streaming chat completion obtained from a
     raw ``litellm.acompletion`` call that bypasses ``create_chat_completion``.
@@ -3080,9 +3374,11 @@ async def record_raw_chat_completion_usage(
         total_cost_usd=total_cost,
         pricing_version=pricing_version,
         pricing_basis=pricing_basis,
+        usage_event_key=usage_event_key,
         duration_ms=duration_ms,
         success=True,
         metadata={"operation": "chat_completion", "stream": False},
+        provider_budget_attempt=provider_budget_attempt,
     )
 
 
@@ -3093,6 +3389,8 @@ async def record_raw_embedding_usage(
     model: str,
     response: Any,
     duration_ms: int,
+    usage_event_key: str | None = None,
+    provider_budget_attempt: _ProviderBudgetAttempt | None = None,
 ) -> None:
     """Record a usage event for an embedding obtained from a raw
     ``litellm.aembedding`` call that bypasses the embedder pipeline.
@@ -3127,9 +3425,41 @@ async def record_raw_embedding_usage(
         }
         if pricing is not None
         else {"pricing_source": "missing", "operation": "embedding"},
+        usage_event_key=usage_event_key,
         duration_ms=duration_ms,
         success=True,
         metadata={"operation": "embedding", "pricing_source": "litellm.model_cost"},
+        provider_budget_attempt=provider_budget_attempt,
+    )
+
+
+async def record_provider_attempt_failure(
+    *,
+    tenant_id: str | None,
+    context: Any | None,
+    model: str,
+    operation: str,
+    usage_event_key: str,
+    provider_budget_attempt: _ProviderBudgetAttempt | None,
+    duration_ms: int,
+    error_type: str,
+) -> bool:
+    """Durably retain an attempted provider call as uncertain spend."""
+
+    return await record_llm_usage_event(
+        tenant_id=tenant_id,
+        context=context,
+        model=model,
+        input_tokens=0,
+        output_tokens=0,
+        cached_tokens=0,
+        cache_write_tokens=0,
+        usage_event_key=usage_event_key,
+        duration_ms=duration_ms,
+        success=False,
+        error_type=error_type,
+        metadata={"operation": operation},
+        provider_budget_attempt=provider_budget_attempt,
     )
 
 
@@ -4060,6 +4390,7 @@ class LiteLLMService:
         first_token_time: float | None,
         usage_event_key: str | None = None,
         budget_reservations: _BudgetReservationBundle | None = None,
+        provider_budget_attempt: _ProviderBudgetAttempt | None = None,
         parent_span_id: int | None = None,
     ) -> _StreamAccountingResult:
         usage_cost_span = _start_diagnostic_span(
@@ -4079,6 +4410,7 @@ class LiteLLMService:
         pricing_version = get_pricing_version()
         pricing_basis: dict[str, Any] = {}
         cost_accounting_failed = False
+        usage_committed = False
         try:
             tokens = await self._extract_stream_usage_tokens(
                 response_metadata=response_metadata,
@@ -4174,7 +4506,9 @@ class LiteLLMService:
                     **_provider_usage_metadata(provider_usage),
                 },
                 budget_reservations=budget_reservations,
+                provider_budget_attempt=provider_budget_attempt,
             )
+            usage_committed = True
 
             if completed and context is not None and hasattr(context, "add_llm_metrics"):
                 self._record_context_metrics(
@@ -4213,7 +4547,36 @@ class LiteLLMService:
             if _supports_anthropic_prompt_cache(model):
                 _emit_anthropic_cache_metric(model, tokens.cache_read_tokens, tokens.cache_creation_tokens)
         except BaseException as accounting_exc:
-            if budget_reservations is not None and budget_reservations.has_reservations:
+            if provider_budget_attempt is not None and not usage_committed:
+                try:
+                    await _record_llm_usage_event(
+                        tenant_id=tenant_id,
+                        context=context,
+                        model=model,
+                        input_tokens=0,
+                        output_tokens=0,
+                        cached_tokens=0,
+                        cache_write_tokens=0,
+                        usage_event_key=usage_event_key,
+                        duration_ms=int((time.perf_counter() - stream_start) * 1000),
+                        success=False,
+                        error_type=type(accounting_exc).__name__,
+                        metadata={
+                            "operation": llmobs_operation,
+                            "stream": True,
+                            "accounting_failed": True,
+                        },
+                        budget_reservations=budget_reservations,
+                        provider_budget_attempt=provider_budget_attempt,
+                    )
+                except Exception as recovery_exc:  # noqa: BLE001 - preserve the accounting failure.
+                    logger.error(
+                        "Failed to preserve uncertain provider spend after stream accounting failure",
+                        event="llm.stream_accounting.budget_recovery_failed",
+                        data={"model": model, "operation": llmobs_operation},
+                        exc_info=recovery_exc,
+                    )
+            elif budget_reservations is not None and budget_reservations.has_reservations and not usage_committed:
                 try:
                     await _release_budget_reservation_bundle(
                         budget_reservations,
@@ -4408,6 +4771,7 @@ class LiteLLMService:
         responses_event_heartbeat: _ResponsesEventHeartbeat | None = None,
         usage_event_key: str | None = None,
         budget_reservations: _BudgetReservationBundle | None = None,
+        provider_budget_attempt: _ProviderBudgetAttempt | None = None,
     ):
         """Wrap streaming response to calculate metrics after completion.
 
@@ -4881,6 +5245,7 @@ class LiteLLMService:
                     first_token_time=first_token_time,
                     usage_event_key=usage_event_key,
                     budget_reservations=budget_reservations,
+                    provider_budget_attempt=provider_budget_attempt,
                     parent_span_id=stream_processing_span.get("span_id") if stream_processing_span else None,
                 )
             except (Exception, asyncio.CancelledError) as accounting_error:
@@ -4997,6 +5362,8 @@ class LiteLLMService:
 
         if tenant_id is None:
             tenant_id = get_tenant_id()
+        if max_tokens is None:
+            max_tokens = DEFAULT_AGENT_MAX_TOKENS
         if response_metadata is None:
             response_metadata = {}
 
@@ -5443,6 +5810,8 @@ class LiteLLMService:
         _cc_llmobs_span_handle: LLMObsSpanHandle | None = None
 
         if stream:
+            provider_attempt_number = 0
+            provider_failure_recorded = False
             # For streaming: manually manage the span so it stays open until
             # the stream is fully consumed in _wrap_stream_with_metrics.
             _llm_span_cm = start_span("llm.completion", resource=target_model, tags=_llm_span_tags)
@@ -5466,6 +5835,14 @@ class LiteLLMService:
                     )
 
                     async def _open_chat_stream() -> Any:
+                        nonlocal provider_attempt_number, provider_failure_recorded
+                        provider_attempt_number += 1
+                        provider_event_key = (
+                            usage_event_key
+                            if provider_attempt_number == 1
+                            else f"{usage_event_key}:retry:{provider_attempt_number}"
+                        )
+                        provider_budget_attempt: _ProviderBudgetAttempt | None = None
                         # One open attempt. The slot lives entirely inside this
                         # ``async with``: on success the returned stream owns
                         # it; on a transient failure ``_llm_stream_slot``'s
@@ -5485,13 +5862,49 @@ class LiteLLMService:
                                     input_data={"operation": "chat_completion", "model": target_model},
                                 ) as open_span,
                             ):
-                                result = await litellm.acompletion(
-                                    **litellm_params,
-                                    num_retries=0,
-                                    **chat_client_kwargs,
-                                )
-                                result = await _prime_async_stream(result)
-                                _record_provider_open_timing(open_span, wire_timing)
+                                try:
+                                    provider_budget_attempt = await _prepare_provider_budget_attempt(
+                                        tenant_id=tenant_id,
+                                        context=context,
+                                        event_key=provider_event_key,
+                                        requested_model=model,
+                                        resolved_model=target_model,
+                                        messages=normalized_messages,
+                                        tools=litellm_params.get("tools"),
+                                        max_output_tokens=litellm_params.get("max_tokens")
+                                        or litellm_params.get("max_completion_tokens"),
+                                        operation="chat_completion",
+                                        service_tier=effective_service_tier,
+                                        pricing_version=get_pricing_version(),
+                                    )
+                                    await _mark_provider_budget_attempt_started(provider_budget_attempt)
+                                    result = await litellm.acompletion(
+                                        **litellm_params,
+                                        num_retries=0,
+                                        **chat_client_kwargs,
+                                    )
+                                    result = await _prime_async_stream(result)
+                                    _record_provider_open_timing(open_span, wire_timing)
+                                except (asyncio.CancelledError, Exception) as exc:
+                                    if provider_budget_attempt is not None:
+                                        await _record_llm_usage_event(
+                                            tenant_id=tenant_id,
+                                            context=context,
+                                            model=target_model,
+                                            input_tokens=0,
+                                            output_tokens=0,
+                                            cached_tokens=0,
+                                            cache_write_tokens=0,
+                                            usage_event_key=provider_event_key,
+                                            duration_ms=int((time.perf_counter() - request_start) * 1000),
+                                            success=False,
+                                            error_type=type(exc).__name__,
+                                            metadata={"operation": "chat_completion", "stream": True},
+                                            budget_reservations=budget_reservations,
+                                            provider_budget_attempt=provider_budget_attempt,
+                                        )
+                                        provider_failure_recorded = True
+                                    raise
 
                             request_duration = time.perf_counter() - request_start
                             # This is provider stream-open latency, not TTFT; keep it out of llm.ttft_seconds.
@@ -5520,22 +5933,45 @@ class LiteLLMService:
                                 tenant_id=tenant_id,
                                 service_tier=effective_service_tier,
                                 expected_tool_names=expected_tool_names,
-                                usage_event_key=usage_event_key,
+                                usage_event_key=provider_event_key,
                                 budget_reservations=budget_reservations,
+                                provider_budget_attempt=provider_budget_attempt,
                             )
 
                             async def _cleanup_unstarted_chat_stream() -> None:
-                                await _release_stream_open_budget_reservation(
-                                    budget_reservations,
-                                    tenant_id=tenant_id,
-                                    user_id=_resolve_usage_user_id(context),
-                                    model=target_model,
-                                    operation="chat_completion",
-                                )
-                                with contextlib.suppress(Exception):
-                                    _llm_span_cm.__exit__(None, None, None)
-                                if _cc_llmobs_span_handle is not None:
-                                    finish_llm_span(_cc_llmobs_span_handle)
+                                nonlocal provider_failure_recorded
+                                try:
+                                    if provider_budget_attempt is not None:
+                                        await _record_llm_usage_event(
+                                            tenant_id=tenant_id,
+                                            context=context,
+                                            model=target_model,
+                                            input_tokens=0,
+                                            output_tokens=0,
+                                            cached_tokens=0,
+                                            cache_write_tokens=0,
+                                            usage_event_key=provider_event_key,
+                                            duration_ms=int((time.perf_counter() - request_start) * 1000),
+                                            success=False,
+                                            error_type="StreamNotConsumed",
+                                            metadata={"operation": "chat_completion", "stream": True},
+                                            budget_reservations=budget_reservations,
+                                            provider_budget_attempt=provider_budget_attempt,
+                                        )
+                                        provider_failure_recorded = True
+                                    else:
+                                        await _release_stream_open_budget_reservation(
+                                            budget_reservations,
+                                            tenant_id=tenant_id,
+                                            user_id=_resolve_usage_user_id(context),
+                                            model=target_model,
+                                            operation="chat_completion",
+                                        )
+                                finally:
+                                    with contextlib.suppress(Exception):
+                                        _llm_span_cm.__exit__(None, None, None)
+                                    if _cc_llmobs_span_handle is not None:
+                                        finish_llm_span(_cc_llmobs_span_handle)
 
                             return self._managed_stream_response(
                                 metrics_stream,
@@ -5558,31 +5994,33 @@ class LiteLLMService:
                     _llm_span_cm.__exit__(*redacted_exc_info)
                 if _cc_llmobs_span_handle is not None:
                     finish_llm_span(_cc_llmobs_span_handle, exc_info=redacted_exc_info)
-                await _record_llm_usage_event(
-                    tenant_id=tenant_id,
-                    context=context,
-                    model=target_model,
-                    input_tokens=0,
-                    output_tokens=0,
-                    cached_tokens=0,
-                    cache_write_tokens=0,
-                    usage_event_key=usage_event_key,
-                    duration_ms=int((time.perf_counter() - request_start) * 1000),
-                    success=False,
-                    error_type=type(e).__name__,
-                    metadata={
-                        "operation": "chat_completion",
-                        "stream": True,
-                        "reasoning_effort": litellm_params.get("reasoning_effort"),
-                    },
-                    budget_reservations=budget_reservations,
-                )
+                if not provider_failure_recorded:
+                    await _record_llm_usage_event(
+                        tenant_id=tenant_id,
+                        context=context,
+                        model=target_model,
+                        input_tokens=0,
+                        output_tokens=0,
+                        cached_tokens=0,
+                        cache_write_tokens=0,
+                        usage_event_key=usage_event_key,
+                        duration_ms=int((time.perf_counter() - request_start) * 1000),
+                        success=False,
+                        error_type=type(e).__name__,
+                        metadata={
+                            "operation": "chat_completion",
+                            "stream": True,
+                            "reasoning_effort": litellm_params.get("reasoning_effort"),
+                        },
+                        budget_reservations=budget_reservations,
+                    )
                 logger.error(
                     f"LiteLLM {operation_type} failed with model '{target_model}': {_redact_provider_diagnostic(e)}"
                 )
                 raise
         else:
             with _redacted_provider_span("llm.completion", resource=target_model, tags=_llm_span_tags) as _llm_span:
+                provider_budget_attempt: _ProviderBudgetAttempt | None = None
                 try:
                     with annotation_context(prompt=_cc_llmobs_prompt):
                         _cc_llmobs_span_handle = start_llm_span(
@@ -5601,7 +6039,26 @@ class LiteLLMService:
                             tags=_cc_llmobs_tags,
                         )
                         async with self._llm_semaphore:
-                            result = await litellm.acompletion(**litellm_params, **chat_client_kwargs)
+                            provider_budget_attempt = await _prepare_provider_budget_attempt(
+                                tenant_id=tenant_id,
+                                context=context,
+                                event_key=usage_event_key,
+                                requested_model=model,
+                                resolved_model=target_model,
+                                messages=normalized_messages,
+                                tools=litellm_params.get("tools"),
+                                max_output_tokens=litellm_params.get("max_tokens")
+                                or litellm_params.get("max_completion_tokens"),
+                                operation="chat_completion",
+                                service_tier=effective_service_tier,
+                                pricing_version=get_pricing_version(),
+                            )
+                            await _mark_provider_budget_attempt_started(provider_budget_attempt)
+                            result = await litellm.acompletion(
+                                **litellm_params,
+                                num_retries=0,
+                                **chat_client_kwargs,
+                            )
 
                     result = _fold_encoded_thought_signatures(result)
 
@@ -5748,6 +6205,7 @@ class LiteLLMService:
                             **_provider_usage_metadata(usage),
                         },
                         budget_reservations=budget_reservations,
+                        provider_budget_attempt=provider_budget_attempt,
                     )
 
                     if context and hasattr(context, "add_llm_metrics"):
@@ -5876,6 +6334,7 @@ class LiteLLMService:
                             "reasoning_effort": litellm_params.get("reasoning_effort"),
                         },
                         budget_reservations=budget_reservations,
+                        provider_budget_attempt=provider_budget_attempt,
                     )
                     logger.error(
                         f"LiteLLM {operation_type} failed with model '{target_model}': {_redact_provider_diagnostic(e)}"
@@ -6760,6 +7219,8 @@ class LiteLLMService:
 
         if tenant_id is None:
             tenant_id = get_tenant_id()
+        if max_tokens is None:
+            max_tokens = DEFAULT_AGENT_MAX_TOKENS
 
         if response_metadata is None:
             response_metadata = {}
@@ -7168,6 +7629,7 @@ class LiteLLMService:
 
         if not stream:
             with _redacted_provider_span("llm.response", resource=target_model, tags=llmobs_tags) as _resp_span:
+                provider_budget_attempt: _ProviderBudgetAttempt | None = None
                 try:
                     with annotation_context(prompt=llmobs_prompt):
                         llmobs_span_handle = start_llm_span(
@@ -7196,14 +7658,28 @@ class LiteLLMService:
                             tags=llmobs_tags,
                         )
                         async with self._llm_semaphore:
-                            # Non-streaming: inherit ``litellm.num_retries``
-                            # like the non-stream chat path. The slot is
-                            # scoped to this single await, so retries/backoff
-                            # don't pin it beyond this call.
                             responses_http_client = _install_shared_http_client_for_request(
                                 path="responses_api",
                             )
-                            result = await _litellm_any.aresponses(**params, client=responses_http_client)
+                            provider_budget_attempt = await _prepare_provider_budget_attempt(
+                                tenant_id=tenant_id,
+                                context=context,
+                                event_key=usage_event_key,
+                                requested_model=model,
+                                resolved_model=target_model,
+                                messages=normalized_messages,
+                                tools=params.get("tools"),
+                                max_output_tokens=params.get("max_output_tokens"),
+                                operation="responses_api",
+                                service_tier=effective_service_tier,
+                                pricing_version=get_pricing_version(),
+                            )
+                            await _mark_provider_budget_attempt_started(provider_budget_attempt)
+                            result = await _litellm_any.aresponses(
+                                **params,
+                                num_retries=0,
+                                client=responses_http_client,
+                            )
 
                     request_duration = time.perf_counter() - request_start
                     expected_tool_names = _tool_names_from_response_tools(params.get("tools"))
@@ -7311,6 +7787,7 @@ class LiteLLMService:
                             **_provider_usage_metadata(usage),
                         },
                         budget_reservations=budget_reservations,
+                        provider_budget_attempt=provider_budget_attempt,
                     )
 
                     if context is not None and hasattr(context, "add_llm_metrics"):
@@ -7414,6 +7891,7 @@ class LiteLLMService:
                                 "invalid_previous_response_id": True,
                             },
                             budget_reservations=budget_reservations,
+                            provider_budget_attempt=provider_budget_attempt,
                         )
                         raise InvalidPreviousResponseIdError(
                             model=target_model,
@@ -7438,11 +7916,14 @@ class LiteLLMService:
                             "reasoning_effort": sent_reasoning_effort,
                         },
                         budget_reservations=budget_reservations,
+                        provider_budget_attempt=provider_budget_attempt,
                     )
                     redacted_error = _redact_provider_diagnostic(e)
                     logger.error(f"Responses API non-stream request failed for '{target_model}': {redacted_error}")
                     raise
 
+        provider_attempt_number = 0
+        provider_failure_recorded = False
         try:
             _resp_span_cm = start_span(
                 "llm.response",
@@ -7478,6 +7959,14 @@ class LiteLLMService:
                 )
 
                 async def _open_responses_stream() -> Any:
+                    nonlocal provider_attempt_number, provider_failure_recorded
+                    provider_attempt_number += 1
+                    provider_event_key = (
+                        usage_event_key
+                        if provider_attempt_number == 1
+                        else f"{usage_event_key}:retry:{provider_attempt_number}"
+                    )
+                    provider_budget_attempt: _ProviderBudgetAttempt | None = None
                     # One open attempt; slot scoped to this ``async with``.
                     # ``num_retries=0`` disables litellm's internal retry so
                     # this is the single retry owner (jittered, no stacking);
@@ -7501,13 +7990,48 @@ class LiteLLMService:
                             responses_http_client = _install_shared_http_client_for_request(
                                 path="responses_api",
                             )
-                            raw_stream = await _litellm_any.aresponses(
-                                **params,
-                                num_retries=0,
-                                client=responses_http_client,
-                            )
-                            raw_stream = await _prime_async_stream(raw_stream)
-                            _record_provider_open_timing(open_span, wire_timing)
+                            try:
+                                provider_budget_attempt = await _prepare_provider_budget_attempt(
+                                    tenant_id=tenant_id,
+                                    context=context,
+                                    event_key=provider_event_key,
+                                    requested_model=model,
+                                    resolved_model=target_model,
+                                    messages=normalized_messages,
+                                    tools=params.get("tools"),
+                                    max_output_tokens=params.get("max_output_tokens"),
+                                    operation="responses_api",
+                                    service_tier=effective_service_tier,
+                                    pricing_version=get_pricing_version(),
+                                )
+                                await _mark_provider_budget_attempt_started(provider_budget_attempt)
+                                raw_stream = await _litellm_any.aresponses(
+                                    **params,
+                                    num_retries=0,
+                                    client=responses_http_client,
+                                )
+                                raw_stream = await _prime_async_stream(raw_stream)
+                                _record_provider_open_timing(open_span, wire_timing)
+                            except (asyncio.CancelledError, Exception) as exc:
+                                if provider_budget_attempt is not None:
+                                    await _record_llm_usage_event(
+                                        tenant_id=tenant_id,
+                                        context=context,
+                                        model=target_model,
+                                        input_tokens=0,
+                                        output_tokens=0,
+                                        cached_tokens=0,
+                                        cache_write_tokens=0,
+                                        usage_event_key=provider_event_key,
+                                        duration_ms=int((time.perf_counter() - request_start) * 1000),
+                                        success=False,
+                                        error_type=type(exc).__name__,
+                                        metadata={"operation": "responses_api", "stream": True},
+                                        budget_reservations=budget_reservations,
+                                        provider_budget_attempt=provider_budget_attempt,
+                                    )
+                                    provider_failure_recorded = True
+                                raise
 
                         request_duration = time.perf_counter() - request_start
                         logger.info(
@@ -7550,22 +8074,45 @@ class LiteLLMService:
                             tenant_id=tenant_id,
                             service_tier=effective_service_tier,
                             responses_event_heartbeat=responses_event_heartbeat,
-                            usage_event_key=usage_event_key,
+                            usage_event_key=provider_event_key,
                             budget_reservations=budget_reservations,
+                            provider_budget_attempt=provider_budget_attempt,
                         )
 
                         async def _cleanup_unstarted_responses_stream() -> None:
-                            await _release_stream_open_budget_reservation(
-                                budget_reservations,
-                                tenant_id=tenant_id,
-                                user_id=_resolve_usage_user_id(context),
-                                model=target_model,
-                                operation="responses_api",
-                            )
-                            with contextlib.suppress(Exception):
-                                _resp_span_cm.__exit__(None, None, None)
-                            if llmobs_span_handle is not None:
-                                finish_llm_span(llmobs_span_handle)
+                            nonlocal provider_failure_recorded
+                            try:
+                                if provider_budget_attempt is not None:
+                                    await _record_llm_usage_event(
+                                        tenant_id=tenant_id,
+                                        context=context,
+                                        model=target_model,
+                                        input_tokens=0,
+                                        output_tokens=0,
+                                        cached_tokens=0,
+                                        cache_write_tokens=0,
+                                        usage_event_key=provider_event_key,
+                                        duration_ms=int((time.perf_counter() - request_start) * 1000),
+                                        success=False,
+                                        error_type="StreamNotConsumed",
+                                        metadata={"operation": "responses_api", "stream": True},
+                                        budget_reservations=budget_reservations,
+                                        provider_budget_attempt=provider_budget_attempt,
+                                    )
+                                    provider_failure_recorded = True
+                                else:
+                                    await _release_stream_open_budget_reservation(
+                                        budget_reservations,
+                                        tenant_id=tenant_id,
+                                        user_id=_resolve_usage_user_id(context),
+                                        model=target_model,
+                                        operation="responses_api",
+                                    )
+                            finally:
+                                with contextlib.suppress(Exception):
+                                    _resp_span_cm.__exit__(None, None, None)
+                                if llmobs_span_handle is not None:
+                                    finish_llm_span(llmobs_span_handle)
 
                         return self._managed_stream_response(
                             metrics_stream,
@@ -7590,6 +8137,36 @@ class LiteLLMService:
             if llmobs_span_handle is not None:
                 finish_llm_span(llmobs_span_handle, exc_info=redacted_exc_info)
             if use_previous and self._is_missing_previous_response_error(e, previous_response_id):
+                if not provider_failure_recorded:
+                    await _record_llm_usage_event(
+                        tenant_id=tenant_id,
+                        context=context,
+                        model=target_model,
+                        input_tokens=0,
+                        output_tokens=0,
+                        cached_tokens=0,
+                        cache_write_tokens=0,
+                        usage_event_key=usage_event_key,
+                        duration_ms=int((time.perf_counter() - request_start) * 1000),
+                        success=False,
+                        error_type=type(e).__name__,
+                        metadata={
+                            "operation": "responses_api",
+                            "stream": True,
+                            "reasoning_effort": sent_reasoning_effort,
+                            "invalid_previous_response_id": True,
+                        },
+                        budget_reservations=budget_reservations,
+                    )
+                logger.warning(
+                    f"Responses API previous_response_id {previous_response_id!r} was not found for {target_model!r}"
+                )
+                raise InvalidPreviousResponseIdError(
+                    model=target_model,
+                    previous_response_id=previous_response_id,
+                    cause=e,
+                ) from e
+            if not provider_failure_recorded:
                 await _record_llm_usage_event(
                     tenant_id=tenant_id,
                     context=context,
@@ -7606,37 +8183,9 @@ class LiteLLMService:
                         "operation": "responses_api",
                         "stream": True,
                         "reasoning_effort": sent_reasoning_effort,
-                        "invalid_previous_response_id": True,
                     },
                     budget_reservations=budget_reservations,
                 )
-                logger.warning(
-                    f"Responses API previous_response_id {previous_response_id!r} was not found for {target_model!r}"
-                )
-                raise InvalidPreviousResponseIdError(
-                    model=target_model,
-                    previous_response_id=previous_response_id,
-                    cause=e,
-                ) from e
-            await _record_llm_usage_event(
-                tenant_id=tenant_id,
-                context=context,
-                model=target_model,
-                input_tokens=0,
-                output_tokens=0,
-                cached_tokens=0,
-                cache_write_tokens=0,
-                usage_event_key=usage_event_key,
-                duration_ms=int((time.perf_counter() - request_start) * 1000),
-                success=False,
-                error_type=type(e).__name__,
-                metadata={
-                    "operation": "responses_api",
-                    "stream": True,
-                    "reasoning_effort": sent_reasoning_effort,
-                },
-                budget_reservations=budget_reservations,
-            )
             logger.error(f"Responses API request failed for '{target_model}': {_redact_provider_diagnostic(e)}")
             raise
 
@@ -7661,6 +8210,7 @@ class LiteLLMService:
         tenant_id: str | None = None,
         cancellation_token: asyncio.Event | None = None,
         usage_event_keys: list[str | None] | None = None,
+        context: Any | None = None,
     ) -> list[dict[str, Any]]:
         """
         Create multiple chat completions in parallel with concurrency control.
@@ -7713,6 +8263,7 @@ class LiteLLMService:
                         reasoning_effort=reasoning_effort,
                         tenant_id=tenant_id,
                         usage_event_key=usage_event_key,
+                        context=context,
                     )
 
                     # Extract content and usage

@@ -1,9 +1,10 @@
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+from fastapi import HTTPException
 import pytest
 
-from app.endpoints.knowledge_bases import delete as delete_endpoint
+from app.endpoints.knowledge_bases import delete as delete_endpoint, helpers
 from framework.knowledge.knowledge_base import KnowledgeBase
 
 pytestmark = pytest.mark.unit
@@ -36,3 +37,22 @@ async def test_delete_failed_website_kb_does_not_initialize_its_source(monkeypat
     kb.initialize.assert_not_awaited()
     delete_resources.assert_awaited_once_with(kb)
     invalidate_caches.assert_awaited_once_with(tools=False, operation="knowledge base deletion")
+
+
+@pytest.mark.asyncio
+async def test_delete_kb_rejects_signed_runtime_scope_denial(monkeypatch: pytest.MonkeyPatch) -> None:
+    kb = SimpleNamespace(
+        id="11111111-1111-1111-1111-111111111111",
+        name="Scoped off KB",
+        created_by_user_id="auth0|owner",
+    )
+    monkeypatch.setattr(helpers, "load_knowledge_base_without_initialization", AsyncMock(return_value=kb))
+    monkeypatch.setattr(helpers, "runtime_resource_is_enabled", lambda *_args, **_kwargs: False)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await helpers.get_authorized_kb_for_deletion(
+            kb.id,
+            SimpleNamespace(user_id="auth0|owner"),
+        )
+
+    assert exc_info.value.status_code == 404

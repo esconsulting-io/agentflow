@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 import importlib
 import re
 
+from framework.extensions.budget_context import restore_budget_contributions, snapshot_budget_contributions
 from framework.extensions.contracts import (
     EXTENSION_API_VERSION,
     EXTENSION_EXPORT_NAME,
@@ -163,6 +164,7 @@ def load_extensions(
         raise ExtensionLoadError(f"Failed to load AgentFlow extensions: {details}")
 
     registry_snapshot = registry.snapshot()
+    budget_contribution_snapshot = snapshot_budget_contributions()
     pending_registration_ids: set[str] = set()
     for loaded in candidates:
         if loaded.module_name in failures:
@@ -189,6 +191,7 @@ def load_extensions(
             loaded_extensions.append(loaded)
         except Exception as exc:  # noqa: BLE001 - customer registration can raise arbitrary errors
             registry.restore(registry_snapshot)
+            restore_budget_contributions(budget_contribution_snapshot)
             failures[loaded.module_name] = redact_text(f"{type(exc).__name__}: {exc}")
             # Registration can touch several existing process-wide registries.
             # Those arbitrary import/decorator side effects are not

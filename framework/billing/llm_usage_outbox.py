@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import json
 import math
 from typing import Any, Literal, Mapping, cast
+import uuid
 
 UsagePrincipalType = Literal["human", "service", "system"]
 
@@ -41,6 +42,26 @@ _PAYLOAD_KEYS = frozenset(
         "success",
         "error_type",
         "metadata",
+        "budget_provider",
+        "budget_subject_type",
+        "budget_subject_id",
+        "budget_subject_key",
+        "attribution_provider",
+        "attribution_subject_type",
+        "attribution_subject_id",
+        "attribution_subject_key",
+        "budget_period_start",
+        "budget_policy_id",
+        "budget_policy_version",
+        "budget_policy_digest",
+        "budget_operation_id",
+        "budget_reporting_lineage",
+        "budget_context_snapshot",
+        "requested_model_name",
+        "resolved_model_name",
+        "served_model_name",
+        "operation_name",
+        "service_tier",
     }
 )
 _REQUIRED_PAYLOAD_FIELDS = frozenset(
@@ -52,6 +73,28 @@ _REQUIRED_PAYLOAD_FIELDS = frozenset(
         "pricing_version",
         "success",
     }
+)
+_BUDGET_PAYLOAD_FIELDS = (
+    "budget_provider",
+    "budget_subject_type",
+    "budget_subject_id",
+    "budget_subject_key",
+    "attribution_provider",
+    "attribution_subject_type",
+    "attribution_subject_id",
+    "attribution_subject_key",
+    "budget_period_start",
+    "budget_policy_id",
+    "budget_policy_version",
+    "budget_policy_digest",
+    "budget_operation_id",
+    "budget_reporting_lineage",
+    "budget_context_snapshot",
+    "requested_model_name",
+    "resolved_model_name",
+    "served_model_name",
+    "operation_name",
+    "service_tier",
 )
 
 
@@ -146,6 +189,26 @@ class LlmUsageOutboxPayload:
     success: bool
     error_type: str | None
     metadata: dict[str, Any]
+    budget_provider: str | None = None
+    budget_subject_type: str | None = None
+    budget_subject_id: str | None = None
+    budget_subject_key: str | None = None
+    attribution_provider: str | None = None
+    attribution_subject_type: str | None = None
+    attribution_subject_id: str | None = None
+    attribution_subject_key: str | None = None
+    budget_period_start: str | None = None
+    budget_policy_id: str | None = None
+    budget_policy_version: int | None = None
+    budget_policy_digest: str | None = None
+    budget_operation_id: str | None = None
+    budget_reporting_lineage: list[dict[str, Any]] | None = None
+    budget_context_snapshot: dict[str, Any] | None = None
+    requested_model_name: str | None = None
+    resolved_model_name: str | None = None
+    served_model_name: str | None = None
+    operation_name: str | None = None
+    service_tier: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "usage_event_key", _require_unpadded_string(self.usage_event_key, "usage_event_key"))
@@ -186,6 +249,53 @@ class LlmUsageOutboxPayload:
             if not isinstance(self.created_at, datetime) or self.created_at.tzinfo is None:
                 raise ValueError("record_llm_usage payload 'created_at' must be timezone-aware")
             object.__setattr__(self, "created_at", self.created_at.astimezone(timezone.utc))
+        for field_name in (
+            "budget_provider",
+            "budget_subject_type",
+            "budget_subject_id",
+            "budget_subject_key",
+            "attribution_provider",
+            "attribution_subject_type",
+            "attribution_subject_id",
+            "attribution_subject_key",
+            "budget_policy_id",
+            "budget_policy_digest",
+            "budget_operation_id",
+            "requested_model_name",
+            "resolved_model_name",
+            "served_model_name",
+            "operation_name",
+            "service_tier",
+        ):
+            object.__setattr__(self, field_name, _optional_unpadded_string(getattr(self, field_name), field_name))
+        if self.budget_period_start is not None:
+            date.fromisoformat(_require_unpadded_string(self.budget_period_start, "budget_period_start"))
+        if self.budget_operation_id is not None:
+            uuid.UUID(self.budget_operation_id)
+            if self.budget_period_start is None:
+                raise ValueError("budget_operation_id requires budget_period_start")
+        if self.budget_policy_version is not None and (
+            type(self.budget_policy_version) is not int or self.budget_policy_version <= 0
+        ):
+            raise ValueError("record_llm_usage payload 'budget_policy_version' must be a positive int")
+        for field_name in (
+            "budget_subject_key",
+            "attribution_subject_key",
+            "budget_policy_digest",
+        ):
+            value = getattr(self, field_name)
+            if value is not None and len(value) != 64:
+                raise ValueError(f"record_llm_usage payload {field_name!r} must be a 64-character digest")
+        if self.budget_reporting_lineage is not None:
+            if type(self.budget_reporting_lineage) is not list:
+                raise ValueError("record_llm_usage payload 'budget_reporting_lineage' must be a list")
+            json.dumps(self.budget_reporting_lineage, allow_nan=False)
+        if self.budget_context_snapshot is not None:
+            object.__setattr__(
+                self,
+                "budget_context_snapshot",
+                _json_object(self.budget_context_snapshot, "budget_context_snapshot"),
+            )
 
     @classmethod
     def decode(cls, payload: Mapping[str, Any]) -> LlmUsageOutboxPayload:
@@ -230,11 +340,12 @@ class LlmUsageOutboxPayload:
             success=payload["success"],
             error_type=payload.get("error_type"),
             metadata=cast(dict[str, Any], payload.get("metadata")),
+            **{field_name: payload.get(field_name) for field_name in _BUDGET_PAYLOAD_FIELDS},
         )
 
     def to_payload(self) -> dict[str, Any]:
         """Return the stable durable JSON shape emitted by current producers."""
-        return {
+        payload = {
             "usage_event_key": self.usage_event_key,
             "created_at": self.created_at.isoformat() if self.created_at is not None else None,
             "tenant_name": self.tenant_name,
@@ -263,6 +374,11 @@ class LlmUsageOutboxPayload:
             "error_type": self.error_type,
             "metadata": deepcopy(self.metadata),
         }
+        for field_name in _BUDGET_PAYLOAD_FIELDS:
+            value = getattr(self, field_name)
+            if value is not None:
+                payload[field_name] = deepcopy(value)
+        return payload
 
     def indexed_column_projection(self) -> dict[str, Any]:
         """Project handler-specific typed columns stored beside the JSONB payload."""
@@ -275,6 +391,15 @@ class LlmUsageOutboxPayload:
             "usage_principal_type": self.principal_type,
             "usage_created_at": self.created_at,
             "usage_total_cost_usd": self.total_cost_usd,
+            "usage_budget_period_start": (
+                date.fromisoformat(self.budget_period_start) if self.budget_period_start is not None else None
+            ),
+            "usage_budget_subject_key": self.budget_subject_key,
+            "usage_attribution_subject_key": self.attribution_subject_key,
+            "usage_budget_operation_id": (
+                uuid.UUID(self.budget_operation_id) if self.budget_operation_id is not None else None
+            ),
+            "usage_budget_event_key": self.usage_event_key if self.budget_operation_id is not None else None,
         }
 
     def sql_bind_projection(self) -> dict[str, Any]:
@@ -311,6 +436,34 @@ class LlmUsageOutboxPayload:
                 "pricing_basis": json.dumps(self.pricing_basis),
             }
         )
+        for field_name in (
+            "budget_provider",
+            "budget_subject_type",
+            "budget_subject_id",
+            "budget_subject_key",
+            "attribution_provider",
+            "attribution_subject_type",
+            "attribution_subject_id",
+            "attribution_subject_key",
+            "budget_policy_id",
+            "budget_policy_version",
+            "requested_model_name",
+            "resolved_model_name",
+            "served_model_name",
+            "operation_name",
+            "service_tier",
+        ):
+            value = getattr(self, field_name)
+            if value is not None:
+                params[field_name] = value
+        if self.budget_operation_id is not None:
+            params["budget_operation_id"] = uuid.UUID(self.budget_operation_id)
+        if self.budget_period_start is not None:
+            params["budget_period_start"] = date.fromisoformat(self.budget_period_start)
+        if self.budget_reporting_lineage is not None:
+            params["budget_reporting_lineage"] = json.dumps(self.budget_reporting_lineage)
+        if self.budget_context_snapshot is not None:
+            params["budget_context_snapshot"] = json.dumps(self.budget_context_snapshot)
         return params
 
 

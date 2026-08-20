@@ -12,12 +12,14 @@ from dataclasses import dataclass
 import os
 import threading
 from typing import Any, Literal
+import uuid
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer, SecurityScopes
 import jwt
 
 from config.settings import AUTH0_CLAIM_KEY, AUTH0_CLAIM_NAMESPACE, local_development_features_enabled, settings
+from framework.budget import BudgetContext, tenant_budget_context
 from framework.context.tool_context import set_auth_principal, set_tenant_context
 from framework.database.connection import set_current_tenant, validate_tenant_name
 from framework.execution.scoped_runtime import validate_runtime_effective_config
@@ -699,6 +701,32 @@ def _bind_authenticated_principal(principal: AuthenticatedPrincipal) -> Authenti
     return principal
 
 
+async def _bind_principal_with_budget_identity(
+    principal: AuthenticatedPrincipal,
+) -> AuthenticatedPrincipal:
+    """Bind a principal after resolving the guardrail identity of its budget context.
+
+    Credentials outside the runtime-session flow are seeded with a bare
+    tenant-primary budget context. That context still advertises which guardrail
+    kinds apply, so a tenant whose policy enables a per-user cap fails closed
+    against it: the guardrail cannot be resolved from identity and every provider
+    attempt is refused. The identity is bound here, once, from the principal the
+    request already authenticated - not deeper down, where enforcement no longer
+    has a credential to derive it from.
+
+    Runtime-session credentials are excluded: their context is rehydrated from
+    the signed snapshot with its identity already resolved, and re-deriving it
+    per request would let a later identity change outrank the sealed one.
+    """
+    from framework.extensions.budget_context import attach_budget_guardrail_identity
+
+    budget_context = await attach_budget_guardrail_identity(
+        principal=principal,
+        context=principal.runtime_budget_context,
+    )
+    return _bind_authenticated_principal(principal.model_copy(update={"runtime_budget_context": budget_context}))
+
+
 def _apply_tenant_context(tenant_name: str, *, invalid_detail: str) -> str:
     """Bind both tenant ContextVars for the request from a resolved principal.
 
@@ -839,7 +867,7 @@ async def _get_machine_principal(request: Request, token: str, claims: dict | No
 
     await _apply_tenant_service_tier_context()
 
-    return _bind_authenticated_principal(
+    return await _bind_principal_with_budget_identity(
         AuthenticatedPrincipal(
             identity=effective_identity,
             credential_identity=credential_identity,
@@ -850,6 +878,7 @@ async def _get_machine_principal(request: Request, token: str, claims: dict | No
             auth0_client_id=client_id,
             token_scopes=tuple(_extract_token_scopes(claims)),
             token_use=str(claims.get("token_use") or claims.get("gty") or "").strip() or None,
+            runtime_budget_context=tenant_budget_context(tenant_name),
             token_claims=dict(claims),
         )
     )
@@ -930,7 +959,7 @@ async def _build_auth_service_principal(
 
     await _apply_tenant_service_tier_context()
 
-    return _bind_authenticated_principal(
+    return await _bind_principal_with_budget_identity(
         AuthenticatedPrincipal(
             identity=effective_identity,
             credential_identity=credential_identity,
@@ -948,10 +977,44 @@ async def _build_auth_service_principal(
             account_type=_extract_auth_service_claim(claims, "account_type"),
             role=_extract_auth_service_claim(claims, "role"),
             deployment_env=_extract_auth_service_claim(claims, "deployment_env"),
+            runtime_budget_context=tenant_budget_context(tenant_name),
             token_claims=dict(claims),
             raw_token=raw_token if principal_type == "user" else None,
         )
     )
+
+
+async def _load_runtime_snapshot(
+    *,
+    snapshot_id: uuid.UUID,
+    principal_key: str,
+    session_family: uuid.UUID,
+    generation: int,
+    context_digest: str,
+    tenant_name: str,
+    principal_id: str,
+    principal_type: str,
+    expected_provider: str,
+):
+    """Load a server-owned runtime snapshot from the selected tenant shard."""
+
+    from framework.database.connection import get_database
+    from framework.execution.runtime_sessions import load_runtime_snapshot_in_session
+
+    database = await get_database()
+    async with database.async_session_factory() as session:
+        return await load_runtime_snapshot_in_session(
+            session,
+            snapshot_id=snapshot_id,
+            principal_key=principal_key,
+            session_family=session_family,
+            generation=generation,
+            context_digest=context_digest,
+            tenant_name=tenant_name,
+            principal_id=principal_id,
+            principal_type=principal_type,
+            expected_provider=expected_provider,
+        )
 
 
 async def _build_runtime_session_principal(
@@ -971,10 +1034,6 @@ async def _build_runtime_session_principal(
             detail="Runtime session token is missing required tenant claim.",
         )
 
-    runtime_context = claims.get("runtime")
-    runtime_context = runtime_context if isinstance(runtime_context, dict) else {}
-    runtime_principal = runtime_context.get("principal")
-    runtime_principal = runtime_principal if isinstance(runtime_principal, dict) else {}
     session_principal_type = str(claims.get("principal_type") or "").strip().lower()
     if session_principal_type in {"machine", "service"}:
         principal_type: Literal["user", "machine"] = "machine"
@@ -1018,12 +1077,92 @@ async def _build_runtime_session_principal(
         invalid_detail="Runtime session token includes an invalid tenant claim.",
     )
 
-    email = str(claims.get("email") or runtime_principal.get("email") or "").strip() or None
-    name = str(claims.get("name") or runtime_principal.get("displayName") or "").strip() or None
-    runtime_provider = str(runtime_context.get("provider") or claims.get("provider") or "").strip() or None
+    from framework.execution.runtime_sessions import RuntimeSessionReplayError, runtime_principal_key
+
+    runtime_provider_claim = str(claims.get("principal_provider") or "").strip()
+    if not runtime_provider_claim:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Runtime session token is missing its principal provider.",
+        )
+    try:
+        snapshot_id = uuid.UUID(str(claims.get("snapshot_id")))
+        session_family = uuid.UUID(str(claims.get("session_family")))
+        generation = int(claims.get("generation"))
+        context_digest = str(claims.get("context_digest") or "")
+        if generation < 1 or len(context_digest) != 64:
+            raise ValueError("invalid generation or digest")
+        principal_key = runtime_principal_key(
+            provider=identity.provider,
+            issuer=identity.issuer,
+            subject=identity.subject,
+        )
+        snapshot = await _load_runtime_snapshot(
+            snapshot_id=snapshot_id,
+            principal_key=principal_key,
+            session_family=session_family,
+            generation=generation,
+            context_digest=context_digest,
+            tenant_name=tenant_name,
+            principal_id=identity.user_id,
+            principal_type=principal_type,
+            expected_provider=runtime_provider_claim,
+        )
+    except (TypeError, ValueError, RuntimeSessionReplayError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Runtime session is stale or invalid.",
+        ) from exc
+    except Exception as exc:  # noqa: BLE001 - storage outage is not an invalid credential
+        logger.error(f"Runtime policy snapshot lookup failed: {exc}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Runtime session verification is temporarily unavailable.",
+        ) from exc
+
+    snapshot_document = snapshot.context_document
+    runtime_context = snapshot_document.get("runtime")
+    if not isinstance(runtime_context, dict):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Runtime session is stale or invalid.",
+        )
+    runtime_principal = runtime_context.get("principal")
+    runtime_principal = runtime_principal if isinstance(runtime_principal, dict) else {}
+
+    email = str(snapshot_document.get("email") or runtime_principal.get("email") or "").strip() or None
+    # A missing name stays missing: never silently fall back to the email.
+    name = str(snapshot_document.get("name") or runtime_principal.get("displayName") or "").strip() or None
+    runtime_provider = str(runtime_context.get("provider") or runtime_provider_claim or "").strip() or None
     scope_path = runtime_context.get("scopePath")
     if not isinstance(scope_path, list):
         scope_path = []
+    # The token is opaque, so rehydrate the scope values downstream code reads
+    # from token_claims (storage partitioning, prompt catalog identity). They
+    # come from the persisted row, which is session-atomic and tamper-proof.
+    claims = {
+        **claims,
+        "provider": runtime_provider,
+        "scope_partition": snapshot.canonical_partition_key,
+        "scope_partition_enforced": bool(runtime_context.get("scopePartitionEnforced")),
+        "scope_path": scope_path,
+        "policy_snapshot_id": str(snapshot.snapshot_id),
+        "policy_snapshot_revision": str(snapshot.policy_revision),
+        "policy_snapshot_digest": snapshot.policy_digest,
+    }
+    raw_budget_context = runtime_context.get("budgetContext")
+    if not isinstance(raw_budget_context, dict):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Runtime policy snapshot is missing its budget context.",
+        )
+    try:
+        budget_context = BudgetContext.model_validate(raw_budget_context)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Runtime policy snapshot contains an invalid budget context.",
+        ) from exc
     effective_config = runtime_context.get("effectiveConfig", {})
     if not isinstance(effective_config, dict):
         raise HTTPException(
@@ -1060,6 +1199,7 @@ async def _build_runtime_session_principal(
             runtime_provider=runtime_provider,
             runtime_scope_path=tuple(scope_path),
             runtime_effective_config=dict(effective_config),
+            runtime_budget_context=budget_context,
             runtime_context=dict(runtime_context),
             token_claims=dict(claims),
             raw_token=raw_token if principal_type == "user" else None,
@@ -1260,7 +1400,7 @@ async def _build_user_principal(
 
     await _apply_tenant_service_tier_context()
 
-    return _bind_authenticated_principal(
+    return await _bind_principal_with_budget_identity(
         AuthenticatedPrincipal(
             identity=identity,
             credential_identity=identity,
@@ -1271,6 +1411,7 @@ async def _build_user_principal(
             token_claims=dict(claims),
             raw_token=raw_token,
             admin_tenant_name=admin_tenant_name,
+            runtime_budget_context=tenant_budget_context(tenant_name),
         )
     )
 
@@ -1314,7 +1455,7 @@ def parse_special_keys(payload: dict) -> dict:
     return payload
 
 
-def _get_dev_user(request: Request | None = None) -> AuthenticatedPrincipal:
+async def _get_dev_user(request: Request | None = None) -> AuthenticatedPrincipal:
     """
     Get a mock user for dev mode authentication bypass.
 
@@ -1338,7 +1479,7 @@ def _get_dev_user(request: Request | None = None) -> AuthenticatedPrincipal:
             "DEV_TENANT_NAME must be set when DEV_AUTH_BYPASS is enabled. "
             "Set it to the tenant database name the dev principal should target."
         )
-    return _bind_authenticated_principal(
+    return await _bind_principal_with_budget_identity(
         AuthenticatedPrincipal(
             identity=PrincipalRef(
                 provider="agentflow-dev",
@@ -1349,11 +1490,12 @@ def _get_dev_user(request: Request | None = None) -> AuthenticatedPrincipal:
             email=os.environ.get("DEV_USER_EMAIL", "dev@localhost"),
             tenant_name=tenant_name,
             name=os.environ.get("DEV_USER_NAME", "Dev User"),
+            runtime_budget_context=tenant_budget_context(tenant_name),
         )
     )
 
 
-def _dev_bypass_principal_for_request(request: Request | None) -> AuthenticatedPrincipal:
+async def _dev_bypass_principal_for_request(request: Request | None) -> AuthenticatedPrincipal:
     """Return the local-dev principal, remapped to the eval actor when requested.
 
     Eval remapping may change identity, name, and email. It must not change the
@@ -1361,7 +1503,7 @@ def _dev_bypass_principal_for_request(request: Request | None) -> AuthenticatedP
     """
     from framework.evals.actor import principal_for_eval_fixture_request
 
-    base_user = _get_dev_user(request)
+    base_user = await _get_dev_user(request)
     dev_user = principal_for_eval_fixture_request(base_user, request)
     if dev_user.tenant_name != base_user.tenant_name:
         raise HTTPException(
@@ -1420,7 +1562,7 @@ async def _get_current_user(
     # - If credentials ARE provided, prefer real Auth0-derived identity (dynamic per user).
     if settings.DEV_AUTH_BYPASS and not credentials:
         logger.debug("Dev auth bypass enabled (no credentials) - returning mock dev user")
-        dev_user = _dev_bypass_principal_for_request(request)
+        dev_user = await _dev_bypass_principal_for_request(request)
         _apply_tenant_context(
             dev_user.tenant_name,
             invalid_detail="Dev bypass tenant is invalid.",
@@ -1512,7 +1654,7 @@ async def _get_current_principal(
     """
     if settings.DEV_AUTH_BYPASS and not credentials:
         logger.debug("Dev auth bypass enabled (no credentials) - returning mock dev user principal")
-        dev_user = _get_dev_user(request)
+        dev_user = await _get_dev_user(request)
         _apply_tenant_context(
             dev_user.tenant_name,
             invalid_detail="Dev bypass tenant is invalid.",
@@ -1669,7 +1811,7 @@ async def get_optional_user(
     """
     # Dev mode bypass only when no real credentials are provided
     if settings.DEV_AUTH_BYPASS and not credentials:
-        dev_user = _dev_bypass_principal_for_request(request)
+        dev_user = await _dev_bypass_principal_for_request(request)
         _apply_tenant_context(
             dev_user.tenant_name,
             invalid_detail="Dev bypass tenant is invalid.",

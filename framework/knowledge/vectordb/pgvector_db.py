@@ -349,6 +349,7 @@ class PGVectorDB(HybridSearchMixin):
         page: int,
         page_size: int,
         source_file: str | None = None,
+        denied_resource_ids: list[str] | None = None,
     ) -> tuple[int, list[Document]]:
         """One page of this KB's chunks ordered by (source_file, chunk_number, id).
 
@@ -361,6 +362,14 @@ class PGVectorDB(HybridSearchMixin):
         if source_file:
             params.append(source_file)
             where_sql += f" AND chunk_metadata->>'source_file' = ${len(params)}"
+        if denied_resource_ids:
+            params.append(sorted(set(denied_resource_ids)))
+            denied_param = f"${len(params)}::text[]"
+            where_sql += (
+                f" AND COALESCE(document_id, chunk_metadata->>'document_id', '') <> ALL({denied_param})"
+                f" AND COALESCE(source_file, chunk_metadata->>'source_file', '') <> ALL({denied_param})"
+                f" AND COALESCE(chunk_metadata->>'filename', '') <> ALL({denied_param})"
+            )
         order_sql = (
             "COALESCE(chunk_metadata->>'source_file', ''), "
             "CASE WHEN (chunk_metadata->>'chunk_number') ~ '^[0-9]+$' "

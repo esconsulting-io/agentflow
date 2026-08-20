@@ -109,6 +109,7 @@ class GuardrailDefinition:
     default_replacement_message: str
     cadence: GuardrailCadence
     assigned_by_default: bool
+    mandatory: bool = False
     default_policy: str | None = None
     default_model: str | None = None
     allowed_models: tuple[str, ...] = ()

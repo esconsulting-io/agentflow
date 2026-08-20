@@ -43,6 +43,7 @@ from framework.database.base import (
     validate_conversation_origin_type_filter,
 )
 from framework.database.connection import get_database
+from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.goals.metadata import validate_goal_metadata_update
 from framework.identity.principal import parse_canonical_principal_id
 from framework.llm.utils import RESPONSE_CHAINING_PROVIDERS
@@ -268,6 +269,7 @@ class ConversationService:
         origin_type: str | None = "user_chat",
         origin_id: str | None = None,
         origin_metadata: dict[str, Any] | None = None,
+        scope_partition_key: str | None = None,
         access_grants: Sequence[ConversationGrantData | Mapping[str, Any]] | None = None,
         context_refs: Sequence[ConversationContextRefData | Mapping[str, Any]] | None = None,
     ) -> ConversationData:
@@ -288,6 +290,7 @@ class ConversationService:
             origin_type=origin_type,
             origin_id=origin_id,
             origin_metadata=origin_metadata,
+            scope_partition_key=scope_partition_key or current_runtime_scope_partition(),
             created_at=now,
             updated_at=now,
             is_active=True,
@@ -366,6 +369,7 @@ class ConversationService:
             owner_user_id=owner_user_id,
             origin_type=origin_type,
             origin_id=origin_id,
+            scope_partition_key=current_runtime_scope_partition(),
         )
 
     @staticmethod
@@ -422,7 +426,11 @@ class ConversationService:
     async def get_conversation(conversation_id: str, user_id: str | None = None) -> ConversationData | None:
         """Get a conversation by ID."""
         db = await get_database()
-        return await db.get_conversation(conversation_id, user_id=user_id)
+        return await db.get_conversation(
+            conversation_id,
+            user_id=user_id,
+            scope_partition_key=current_runtime_scope_partition(),
+        )
 
     @staticmethod
     async def update_conversation(
@@ -525,6 +533,7 @@ class ConversationService:
             "access_level": access_level,
             "unread": unread,
             "viewer_user_id": resolved_viewer_user_id,
+            "scope_partition_key": current_runtime_scope_partition(),
         }
         if owner_user_ids is not None:
             list_kwargs["owner_user_ids"] = owner_user_ids
@@ -587,6 +596,7 @@ class ConversationService:
             "access_level": access_level,
             "unread": unread,
             "viewer_user_id": resolved_viewer_user_id,
+            "scope_partition_key": current_runtime_scope_partition(),
         }
         if owner_user_ids is not None:
             count_kwargs["owner_user_ids"] = owner_user_ids
@@ -632,6 +642,7 @@ class ConversationService:
             unread=unread,
             viewer_user_id=resolved_viewer_user_id,
             allow_tenant_scope=user_id is None,
+            scope_partition_key=current_runtime_scope_partition(),
         )
 
     @staticmethod
@@ -783,7 +794,11 @@ class ConversationService:
         layer maps ``None`` to a 404.
         """
         db = await get_database()
-        return await db.mark_conversation_read(conversation_id, user_id)
+        return await db.mark_conversation_read(
+            conversation_id,
+            user_id,
+            scope_partition_key=current_runtime_scope_partition(),
+        )
 
     @staticmethod
     async def search_conversations(
@@ -813,6 +828,7 @@ class ConversationService:
             exclude_origin_type=exclude_origin_type,
             attention_user_id=resolved_attention_user_id,
             min_score=min_score,
+            scope_partition_key=current_runtime_scope_partition(),
         )
 
     @staticmethod
@@ -855,6 +871,7 @@ class ConversationService:
             parent_call_id=parent_call_id,
             started_after=started_after,
             started_before=started_before,
+            scope_partition_key=current_runtime_scope_partition(),
         )
 
     @staticmethod

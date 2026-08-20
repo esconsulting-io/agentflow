@@ -147,6 +147,18 @@ async def test_list_conversations_origin_type_filter_uses_promoted_column() -> N
 
 
 @pytest.mark.asyncio
+async def test_list_conversations_filters_by_exact_runtime_partition() -> None:
+    db = make_postgresql_db()
+    session = _CapturingSession()
+    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
+
+    await db.list_conversations(scope_partition_key="external:account:athens")
+
+    sql = compile_postgresql_sql(session.statement)
+    assert "conversations.scope_partition_key = 'external:account:athens'" in sql
+
+
+@pytest.mark.asyncio
 async def test_list_conversations_can_include_multiple_origin_types() -> None:
     db = make_postgresql_db()
     session = _CapturingSession()
@@ -684,6 +696,7 @@ async def test_fts_rank_excludes_inactive_and_filtered_origin_types_at_rank_step
         agent_id="MainAgent",
         limit=5,
         exclude_origin_type="system_chat",
+        scope_partition_key="external:account:athens",
     )
 
     fts_statement, fts_params = next((stmt, params) for stmt, params in session.statements if "ts_rank" in str(stmt))
@@ -692,7 +705,9 @@ async def test_fts_rank_excludes_inactive_and_filtered_origin_types_at_rank_step
     assert "c.is_active = TRUE" in fts_sql
     assert "c.origin_type" in fts_sql
     assert ":excluded_origin_types" in fts_sql
+    assert "c.scope_partition_key = :scope_partition_key" in fts_sql
     assert fts_params["excluded_origin_types"] == ["system_chat"]
+    assert fts_params["scope_partition_key"] == "external:account:athens"
 
 
 @pytest.mark.asyncio

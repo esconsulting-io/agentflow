@@ -55,6 +55,7 @@ import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
+from framework.billing.llm_usage_writer import insert_llm_usage_event_in_session
 from framework.database._sqlstate import PG_FOREIGN_KEY_VIOLATION, PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.connection import get_current_tenant, get_database
 from framework.logging.enhanced_logger import get_logger
@@ -307,24 +308,15 @@ async def _record_llm_usage(payload: dict[str, Any], *, session: Any | None = No
       matching ``persistence_outbox.payload`` in ``outbox_service.py``.
     """
     usage_event = LlmUsageOutboxPayload.decode(payload)
-    params = usage_event.sql_bind_projection()
-    columns = list(params)
-    # JSONB columns need a cast; the rest are simple binds.
-    values_sql = ", ".join(
-        f"CAST(:{col} AS jsonb)" if col in {"metadata", "pricing_basis"} else f":{col}" for col in columns
-    )
-    sql = (
-        f"INSERT INTO llm_usage_events ({', '.join(columns)}) VALUES ({values_sql}) "
-        "ON CONFLICT (tenant_name, usage_event_key) WHERE usage_event_key IS NOT NULL DO NOTHING"
-    )
-
     if session is not None:
-        await session.execute(sa.text(sql), params)
+        await insert_llm_usage_event_in_session(session, usage_event)
     else:
         db = await get_database()
-        async with db.async_session_factory() as session:
-            await session.execute(sa.text(sql), params)
-            await session.commit()
+        async with db.async_session_factory() as db_session:
+            await insert_llm_usage_event_in_session(db_session, usage_event)
+            await db_session.commit()
+
+    params = usage_event.sql_bind_projection()
 
     logger.debug(
         f"Recorded llm_usage_events row for {params['provider']}/{params['model_name']}",

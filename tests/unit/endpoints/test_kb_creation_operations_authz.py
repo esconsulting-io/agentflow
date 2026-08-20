@@ -10,6 +10,7 @@ import pytest
 from app.endpoints import kb_creation_operations as ops
 from app.endpoints.knowledge_bases import create_from_url as create_from_url_module
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseCreationActionRequest
+from framework.budget.providers import tenant_budget_context
 from framework.knowledge.creation import CreationNotFoundError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -24,6 +25,7 @@ def _principal(subject: str, *, admin: bool = False):
         email=f"{subject.split('|')[-1]}@example.com",
         tenant_name="test",
         token_scopes=("agentflow:admin",) if admin else (),
+        runtime_budget_context=tenant_budget_context("test"),
     )
 
 
@@ -202,3 +204,9 @@ async def test_flag_on_url_create_is_open_to_non_admin_users(monkeypatch: pytest
 
     assert result is operation
     assert response.status_code == 202
+    runtime_context = creation.submit_operation.await_args.kwargs["runtime_context"]
+    assert runtime_context["budget_context"] == tenant_budget_context("test").model_dump(
+        mode="json",
+        by_alias=True,
+        exclude_none=True,
+    )

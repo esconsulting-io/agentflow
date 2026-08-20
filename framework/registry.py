@@ -331,6 +331,16 @@ class TenantToolState:
                 active_system_tools = {row.name: row.id for row in system_tool_rows.fetchall()}
                 active_system_tool_names = set(active_system_tools)
 
+                # Adopt catalog identity for the code-defined instances. Their
+                # generated ids are process-local, so without this a scoped
+                # resource binding - which references the catalog row - can
+                # never match the tool it is meant to govern.
+                for tool_name, catalog_id in active_system_tools.items():
+                    instance = all_tools.get(tool_name)
+                    binder = getattr(instance, "bind_catalog_id", None)
+                    if callable(binder):
+                        binder(str(catalog_id))
+
                 # --- Upsert agent_tools assignments ---
                 assignments_synced = 0
                 for tool_name, agent_names in default_consumers_by_tool.items():

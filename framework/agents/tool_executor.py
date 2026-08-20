@@ -37,6 +37,7 @@ from framework.context.tool_context import (
     ensure_request_cache,
     get_agent_id,
     get_agent_name,
+    get_auth_principal,
     get_tenant_id,
     get_tools,
     get_user_id,
@@ -1423,6 +1424,17 @@ class ToolExecutor:
         tool_obj = self.tool_manager.get_tool(tool_name)
         if tool_obj is None:
             raise ValueError(f"Unknown tool or sub-agent: {tool_name}")
+        from framework.execution.scoped_runtime import (
+            executable_is_enabled_by_runtime_decisions,
+            runtime_resource_decisions,
+        )
+
+        if not executable_is_enabled_by_runtime_decisions(
+            runtime_resource_decisions(get_auth_principal()),
+            executable=tool_obj,
+            resource_name=tool_obj.name,
+        ):
+            raise ValueError(f"Executable '{tool_name}' is not available in this execution scope")
 
         tool_call_signature = (tool_name, _canonical_tool_call_arguments(raw_args))
         return tool_obj, tool_call_signature, self._failed_tool_call_results.get(tool_call_signature)

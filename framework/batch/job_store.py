@@ -80,6 +80,7 @@ class JobMetadata:
     idempotency_key: str | None = None
     retry_of_job_id: str | None = None
     retry_item_indexes: list[int] | None = None
+    budget_context: dict[str, Any] | None = None
 
     def to_json(self) -> str:
         payload = {
@@ -92,6 +93,8 @@ class JobMetadata:
             payload["retry_of_job_id"] = self.retry_of_job_id
         if self.retry_item_indexes is not None:
             payload["retry_item_indexes"] = self.retry_item_indexes
+        if self.budget_context is not None:
+            payload["budget_context"] = self.budget_context
         return json.dumps(payload)
 
 
@@ -1171,6 +1174,45 @@ async def mark_provider_batch_submitted(
         )
         await session.commit()
         return _owned_mutation_applied(result, ownership, "provider_handoff")
+
+
+async def checkpoint_provider_batch_budget_attempts(
+    ownership: BatchJobOwnership,
+    attempt_references: list[dict[str, Any]],
+) -> bool:
+    """Persist admitted item attempts before the first provider network call."""
+
+    if not attempt_references:
+        raise ValueError("Provider batch budget attempt references are required")
+    db = await get_database()
+    payload = json.dumps(
+        {
+            "schema_version": 1,
+            "references": attempt_references,
+            "checkpointed_at": datetime.now(timezone.utc).isoformat(),
+        },
+        separators=(",", ":"),
+    )
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa.text(
+                """
+                UPDATE batch_jobs
+                SET metadata = jsonb_set(
+                        COALESCE(metadata, '{}'::jsonb),
+                        '{provider_batch_budget}',
+                        CAST(:budget_payload AS jsonb),
+                        true
+                    )
+                WHERE id = :job_id
+                  AND status = 'processing'
+                  AND claim_token = :claim_token
+                """
+            ),
+            {**_ownership_params(ownership), "budget_payload": payload},
+        )
+        await session.commit()
+        return _owned_mutation_applied(result, ownership, "provider_budget_checkpoint")
 
 
 def _provider_metadata_payload(provider_metadata: dict[str, Any]) -> str:
@@ -2732,6 +2774,7 @@ __all__ = [
     "mark_completed",
     "mark_failed",
     "mark_provider_batch_submitted",
+    "checkpoint_provider_batch_budget_attempts",
     "mark_cancelled",
     "complete_provider_batch_poll",
     "fail_provider_batch_poll",

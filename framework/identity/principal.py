@@ -17,6 +17,8 @@ from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
 
+from framework.budget.context import BudgetContext
+
 PrincipalKind = Literal["human", "service", "system"]
 
 
@@ -153,6 +155,7 @@ class AuthenticatedPrincipal(BaseModel):
     runtime_provider: str | None = None
     runtime_scope_path: tuple[dict[str, Any], ...] = ()
     runtime_effective_config: dict[str, Any] = Field(default_factory=dict)
+    runtime_budget_context: BudgetContext | None = None
     runtime_context: dict[str, Any] = Field(default_factory=dict)
     token_claims: dict[str, Any] = Field(default_factory=dict)
     raw_token: str | None = Field(default=None, repr=False)

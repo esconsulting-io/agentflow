@@ -1581,6 +1581,10 @@ async def process_kb_creation_job(*, job_id: str, operation_id: str, tenant_id: 
         operation_response, settings = await lease_operation(operation_id, tenant_id, lease_token)
         lease_acquired = True
         operation, manifests = await operation_execution_context(operation_id, tenant_id)
+        from framework.budget.context import BudgetContext, budget_context_scope
+
+        raw_budget_context = (getattr(operation, "runtime_context", None) or {}).get("budget_context")
+        budget_context = BudgetContext.model_validate(raw_budget_context) if raw_budget_context is not None else None
         if not manifests:
             raise ValueError("empty_source")
         source_paths: list[str] = []
@@ -1643,7 +1647,8 @@ async def process_kb_creation_job(*, job_id: str, operation_id: str, tenant_id: 
         await _mark_provisional_present(operation.id, operation.target_kb_id)
 
         source_type = str(settings.get("source_type") or operation.source_type)
-        await _run_with_lease_heartbeat(rebuild_provisional_kb(kb), operation_id, tenant_id, lease_token, ownership)
+        with budget_context_scope(budget_context):
+            await _run_with_lease_heartbeat(rebuild_provisional_kb(kb), operation_id, tenant_id, lease_token, ownership)
         await advance_worker_stage(operation_id, tenant_id, lease_token, "validating")
         await advance_worker_stage(operation_id, tenant_id, lease_token, "publishing")
         await publish_operation(operation_id, tenant_id, lease_token)
@@ -1651,7 +1656,12 @@ async def process_kb_creation_job(*, job_id: str, operation_id: str, tenant_id: 
         if source_type != "website" and enable_llm_enrichment and not settings["description"].strip():
             try:
                 file_names = [manifest.source_definition["filename"] for manifest in manifests]
-                await generate_and_persist_kb_description(kb, file_names=file_names, tenant_id=tenant_id)
+                await generate_and_persist_kb_description(
+                    kb,
+                    file_names=file_names,
+                    tenant_id=tenant_id,
+                    budget_context=budget_context,
+                )
             except Exception:  # noqa: BLE001 - the KB is already published; description enrichment is best-effort
                 logger.warning(
                     "Failed to auto-generate description for published knowledge base",

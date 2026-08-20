@@ -43,7 +43,7 @@ async def _noop_resolve_tenant_api_key(_tenant_id, _model):
     return None
 
 
-async def test_query_cache_key_includes_model(_mock_budget, _mock_metrics_client):
+async def test_query_cache_key_includes_model(admitted_budget_context, _mock_budget, _mock_metrics_client):
     """Direct inspection: cache entries are keyed by (model, query) tuples."""
     embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
 
@@ -67,7 +67,7 @@ async def test_query_cache_key_includes_model(_mock_budget, _mock_metrics_client
     assert "hello" not in embedder._query_cache
 
 
-async def test_model_rotation_misses_cache(_mock_budget, _mock_metrics_client):
+async def test_model_rotation_misses_cache(admitted_budget_context, _mock_budget, _mock_metrics_client):
     """If self.model is rotated, the cached entry against the OLD model
     must NOT be returned for the NEW model — instead, a fresh API call.
     """

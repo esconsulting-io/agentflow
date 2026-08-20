@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from litellm.exceptions import BadRequestError, ContextWindowExceededError, RateLimitError
 import pytest
 
+from config.settings import DEFAULT_AGENT_MAX_TOKENS
 from framework.llm.litellm_service import (
     InvalidPreviousResponseIdError,
     LiteLLMService,
@@ -1824,7 +1825,7 @@ class TestCreateResponse:
 
     @pytest.mark.asyncio
     async def test_max_tokens_maps_to_max_output_tokens_on_responses_path(self):
-        """max_tokens becomes max_output_tokens on the aresponses() path; None sends no cap."""
+        """max_tokens maps to Responses and an omitted value gets the finite hard-stop default."""
         service = LiteLLMService()
 
         def fake_stream():
@@ -1866,7 +1867,7 @@ class TestCreateResponse:
             async for _ in stream:
                 pass
 
-            assert "max_output_tokens" not in mock_litellm.aresponses.call_args.kwargs
+            assert mock_litellm.aresponses.call_args.kwargs["max_output_tokens"] == DEFAULT_AGENT_MAX_TOKENS
 
     @pytest.mark.asyncio
     async def test_previous_response_id_with_user_follow_up_sends_latest_user(self):

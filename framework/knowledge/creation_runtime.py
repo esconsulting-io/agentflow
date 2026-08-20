@@ -3,6 +3,7 @@
 from pathlib import Path
 from typing import Any
 
+from framework.budget.context import BudgetContext
 from framework.knowledge import kb_registry
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
@@ -11,7 +12,13 @@ from framework.services import ServiceRegistry
 logger = get_logger()
 
 
-async def generate_and_persist_kb_description(kb: KnowledgeBase, *, file_names: list[str], tenant_id: str) -> None:
+async def generate_and_persist_kb_description(
+    kb: KnowledgeBase,
+    *,
+    file_names: list[str],
+    tenant_id: str,
+    budget_context: BudgetContext | None = None,
+) -> None:
     """Generate a KB description from its source file names and patch the KB row.
 
     Raises on LLM/persistence failure — each caller owns its own best-effort
@@ -39,7 +46,7 @@ async def generate_and_persist_kb_description(kb: KnowledgeBase, *, file_names: 
         temperature=DEFAULT_ENRICHMENT_LLM_TEMPERATURE,
         stream=False,
         tenant_id=tenant_id,
-        context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME),
+        context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME, budget_context=budget_context),
     )
     choices = getattr(completion, "choices", None)
     if not choices:

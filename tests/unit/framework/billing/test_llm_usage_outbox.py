@@ -4,6 +4,7 @@ from dataclasses import FrozenInstanceError
 from datetime import datetime, timedelta, timezone
 import json
 from typing import Any
+import uuid
 
 import pytest
 
@@ -190,6 +191,39 @@ def test_created_at_none_and_omitted_keep_handler_default_but_cannot_be_indexed(
 def test_unknown_durable_keys_are_rejected() -> None:
     with pytest.raises(ValueError, match="unknown fields"):
         LlmUsageOutboxPayload.decode({**_payload(), "normalized_cost": 0.0033})
+
+
+def test_budget_attribution_round_trips_and_projects_typed_recovery_columns() -> None:
+    operation_id = "00000000-0000-0000-0000-000000000042"
+    payload = _payload(
+        budget_provider="xplor",
+        budget_subject_type="hq_pool",
+        budget_subject_id="hq-1",
+        budget_subject_key="a" * 64,
+        attribution_provider="xplor",
+        attribution_subject_type="account",
+        attribution_subject_id="account-2",
+        attribution_subject_key="b" * 64,
+        budget_period_start="2026-08-01",
+        budget_policy_id="xplor-independent-account",
+        budget_policy_version=3,
+        budget_policy_digest="c" * 64,
+        budget_operation_id=operation_id,
+        budget_reporting_lineage=[{"subjectType": "hq", "subjectId": "hq-1"}],
+        budget_context_snapshot={"provider": "xplor"},
+        requested_model_name="chat-latest",
+        resolved_model_name="bedrock/claude",
+        served_model_name="bedrock/claude",
+        operation_name="chat_completion",
+        service_tier="priority",
+    )
+
+    usage_event = LlmUsageOutboxPayload.decode(payload)
+
+    assert usage_event.to_payload() == payload
+    assert usage_event.indexed_column_projection()["usage_budget_operation_id"] == uuid.UUID(operation_id)
+    assert usage_event.indexed_column_projection()["usage_budget_event_key"] == payload["usage_event_key"]
+    assert usage_event.sql_bind_projection()["budget_operation_id"] == uuid.UUID(operation_id)
 
 
 class _ScalarResult:

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.context.tool_context import set_auth_principal
 from framework.guardrails import execution
 from framework.guardrails.constants import GUARDRAIL_BLOCK_STATE
 from framework.guardrails.definitions import load_guardrail_definitions
@@ -42,6 +44,30 @@ def _row(
         "config": config or {},
         "replacement_message": f"Blocked by {slug}.",
     }
+
+
+def _scoped_guardrail_principal(*, slug: str, enabled: bool) -> SimpleNamespace:
+    return SimpleNamespace(
+        runtime_provider="external",
+        runtime_scope_path=[{"scopeType": "hq", "scopeId": "hq-1"}],
+        runtime_context={
+            "effectiveConfigDetail": {
+                "resourceDecisions": [
+                    {
+                        "version": "v1",
+                        "resource_type": "guardrail",
+                        "resource_id": slug,
+                        "strategy": "enablement",
+                        "binding_action": "add" if enabled else "remove",
+                        "enabled": enabled,
+                        "scope_type": "hq",
+                        "scope_id": "hq-1",
+                        "registered": True,
+                    }
+                ]
+            }
+        },
+    )
 
 
 @pytest.mark.asyncio
@@ -112,6 +138,57 @@ async def test_resolve_execution_plan_uses_assigned_instance_cadence(monkeypatch
     assert [item.slug for item in first_message_plan.response_blocking] == ["maximum_response_length"]
     assert [item.slug for item in later_message_plan.prompt_background] == ["adherence_detection"]
     assert later_message_plan.response_blocking == ()
+
+
+@pytest.mark.asyncio
+async def test_scoped_guardrail_remove_filters_execution_plan_and_direct_evaluation(monkeypatch) -> None:
+    row = _row(
+        "maximum_response_length",
+        stage="response",
+        execution_mode="blocking",
+        evaluator_type="deterministic",
+        config={"max_characters": 1},
+    )
+    monkeypatch.setattr(execution, "get_database", AsyncMock(return_value=_GuardrailDB([row])))
+    set_auth_principal(_scoped_guardrail_principal(slug="maximum_response_length", enabled=False))
+    try:
+        plan = await execution.resolve_guardrail_execution_plan("agent-1", is_first_message=True)
+        guardrail = execution._runtime_from_row(  # noqa: SLF001 - direct-boundary regression
+            row,
+            {item.slug: item for item in load_guardrail_definitions()},
+        )
+        result = await execution.evaluate_guardrails("too long", (guardrail,), stage="response")
+    finally:
+        set_auth_principal(None)
+
+    assert plan.response_blocking == ()
+    assert result.passed is True
+
+
+@pytest.mark.asyncio
+async def test_mandatory_guardrail_cannot_be_removed_by_descendant_policy() -> None:
+    definition = next(item for item in load_guardrail_definitions() if item.slug == "maximum_response_length")
+    guardrail = execution.GuardrailRuntime(
+        slug="maximum_response_length",
+        resource_id="maximum_response_length",
+        stage="response",
+        execution_mode="blocking",
+        evaluator_type="deterministic",
+        cadence="every_turn",
+        policy=None,
+        model=None,
+        config={"max_characters": 1},
+        replacement_message="Response too long.",
+        deterministic_evaluator=definition.deterministic_evaluator,
+        mandatory=True,
+    )
+    set_auth_principal(_scoped_guardrail_principal(slug=guardrail.slug, enabled=False))
+    try:
+        result = await execution.evaluate_guardrails("too long", (guardrail,), stage="response")
+    finally:
+        set_auth_principal(None)
+
+    assert result.passed is False
 
 
 @pytest.mark.asyncio

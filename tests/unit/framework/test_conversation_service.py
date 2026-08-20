@@ -645,6 +645,23 @@ async def test_create_conversation_generates_opaque_server_id():
 
 
 @pytest.mark.asyncio
+async def test_create_conversation_persists_authenticated_runtime_partition():
+    db = AsyncMock()
+    db.create_conversation.side_effect = lambda conversation: conversation
+
+    with (
+        patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)),
+        patch(
+            "framework.services.conversation_service.current_runtime_scope_partition",
+            return_value="fake:product:demo-product/fake:hq:demo-hq/fake:account:demo-account",
+        ),
+    ):
+        conversation = await ConversationService.create_conversation(owner_user_id="auth0|alice")
+
+    assert conversation.scope_partition_key == ("fake:product:demo-product/fake:hq:demo-hq/fake:account:demo-account")
+
+
+@pytest.mark.asyncio
 async def test_get_or_create_conversation_by_origin_returns_existing_match():
     """A second call with the same (owner_user_id, origin_type, origin_id) returns the same id."""
     existing = SimpleNamespace(
@@ -652,6 +669,7 @@ async def test_get_or_create_conversation_by_origin_returns_existing_match():
         owner_user_id="auth0|alice",
         origin_type="system_chat",
         origin_id="2026-05-12",
+        scope_partition_key=None,
     )
     db = AsyncMock()
     db.find_conversation_by_origin.return_value = existing
@@ -669,6 +687,7 @@ async def test_get_or_create_conversation_by_origin_returns_existing_match():
         owner_user_id="auth0|alice",
         origin_type="system_chat",
         origin_id="2026-05-12",
+        scope_partition_key=None,
     )
     db.create_conversation.assert_not_awaited()
 

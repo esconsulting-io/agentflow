@@ -24,8 +24,11 @@ import types
 import pytest
 
 from config.settings import MAIN_AGENT_NAME
+from framework.budget.context import budget_context_scope
+from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import (
     clear_context,
+    current_auth_principal,
     get_agent_id,
     get_agent_name,
     set_agent_id,
@@ -42,6 +45,7 @@ from framework.observability.usage_context import (
 from framework.services import tenant_llm_service
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_title_service import ConversationTitleService
+from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = pytest.mark.unit
 
@@ -157,6 +161,31 @@ def test_llm_usage_context_resolves_through_recorder_chain():
     assert getattr(ctx, "conversation_id", None) == "conv-1"
 
 
+def test_llm_usage_context_inherits_server_bound_budget_context():
+    budget_context = tenant_budget_context("tenant-a")
+
+    with budget_context_scope(budget_context):
+        ctx = LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME)
+
+    assert ctx.budget_context == budget_context
+
+
+def test_llm_usage_context_inherits_authenticated_principal_budget_context():
+    budget_context = tenant_budget_context("tenant-a")
+    principal = authenticated_principal_fixture(
+        user_id="auth0|alice",
+        tenant_name="tenant-a",
+        runtime_budget_context=budget_context,
+    )
+    token = current_auth_principal.set(principal)
+    try:
+        ctx = LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME)
+    finally:
+        current_auth_principal.reset(token)
+
+    assert ctx.budget_context == budget_context
+
+
 def test_main_agent_attribution_resolves_to_main_agent_and_resets():
     """The serving-agent helper stamps MAIN_AGENT_NAME (clearing any inherited
     agent id) for every LLM call in the block, then restores the prior
@@ -200,13 +229,16 @@ def test_utility_usage_context_falls_back_to_system_without_agent_id():
     (autocomplete, KB-creation helpers) — never "Unattributed"."""
     from app.endpoints.llm import _utility_usage_context
 
-    with_agent = _utility_usage_context(AGENT_ID)
+    budget_context = tenant_budget_context("tenant-a")
+    with_agent = _utility_usage_context(AGENT_ID, budget_context=budget_context)
     assert _resolve_usage_agent_id(with_agent) == AGENT_ID
     assert _resolve_usage_agent_name(with_agent) is None
+    assert with_agent.budget_context == budget_context
 
-    without_agent = _utility_usage_context(None)
+    without_agent = _utility_usage_context(None, budget_context=budget_context)
     assert _resolve_usage_agent_id(without_agent) is None
     assert _resolve_usage_agent_name(without_agent) == SYSTEM_USAGE_AGENT_NAME
+    assert without_agent.budget_context == budget_context
 
 
 class _RecordingLLMService:
@@ -335,8 +367,27 @@ def _captured_usage_rows(monkeypatch):
     return rows
 
 
+@pytest.fixture
+def _probe_budget(monkeypatch):
+    from app.endpoints import llm as llm_endpoint
+
+    attempt = types.SimpleNamespace()
+
+    async def _prepare(**_kwargs):
+        return attempt
+
+    async def _noop(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(llm_endpoint, "check_llm_rate_limit", _noop)
+    monkeypatch.setattr(llm_endpoint, "prepare_chat_provider_budget_attempt", _prepare)
+    monkeypatch.setattr(llm_endpoint, "prepare_provider_budget_attempt_with_reservation", _prepare)
+    monkeypatch.setattr(llm_endpoint, "mark_provider_budget_attempt_started", _noop)
+    return attempt
+
+
 @pytest.mark.asyncio
-async def test_api_key_chat_test_records_system_usage_row(monkeypatch, _captured_usage_rows):
+async def test_api_key_chat_test_records_system_usage_row(monkeypatch, _captured_usage_rows, _probe_budget):
     """A successful ``/llm/config/test-key`` chat probe records a usage row in
     the System bucket (agent_name=System, agent_id NULL) — admin connectivity
     work is platform work, not an agent run."""
@@ -356,7 +407,10 @@ async def test_api_key_chat_test_records_system_usage_row(monkeypatch, _captured
     monkeypatch.setattr(llm_endpoint.litellm, "acompletion", _fake_acompletion)
 
     await llm_endpoint._test_litellm_api_key_model(
-        tenant_id="tenant-1", model="gpt-5.4-mini", params={"api_key": "sk-probe"}
+        tenant_id="tenant-1",
+        model="gpt-5.4-mini",
+        params={"api_key": "sk-probe"},
+        budget_context=tenant_budget_context("tenant-1"),
     )
 
     assert len(_captured_usage_rows) == 1
@@ -373,16 +427,8 @@ async def test_api_key_chat_test_records_system_usage_row(monkeypatch, _captured
 
 
 @pytest.mark.asyncio
-async def test_api_key_chat_test_unpriced_model_records_no_row_and_does_not_raise(monkeypatch, _captured_usage_rows):
-    """A connectivity probe of a reachable but UNPRICED chat model must return
-    successfully and record no usage row. ``record_raw_chat_completion_usage``
-    raises ``ModelPricingMissingError`` when a token-bearing response has no
-    pricing row (correct on served paths, where missing pricing is a real
-    error); a probe is about reachability, not billing, so the endpoint
-    swallows it instead of 500-ing. The error fires before any
-    ``record_llm_usage_event`` call, so no row is captured."""
-    from litellm.types.utils import Choices, Message, ModelResponse, Usage
-
+async def test_api_key_chat_test_unpriced_model_fails_before_provider(monkeypatch, _captured_usage_rows, _probe_budget):
+    """Hard-stop admission requires a finite price before any probe call."""
     from app.endpoints import llm as llm_endpoint
     from framework.llm.litellm_service import ModelPricingMissingError, _cost_breakdown_with_requested_floor
 
@@ -403,30 +449,29 @@ async def test_api_key_chat_test_unpriced_model_records_no_row_and_does_not_rais
             service_tier=None,
         )
 
-    response = ModelResponse(
-        model=unpriced_model,
-        choices=[Choices(index=0, message=Message(role="assistant", content="ok"))],
-        usage=Usage(prompt_tokens=8, completion_tokens=2, total_tokens=10),
-    )
-
     async def _fake_acompletion(**kwargs):  # noqa: ARG001
-        return response
+        pytest.fail("unpriced provider probe must not be dispatched")
 
     monkeypatch.setattr(llm_endpoint.litellm, "acompletion", _fake_acompletion)
 
-    # Must not raise ModelPricingMissingError out of the probe.
-    try:
+    async def _unpriced(**_kwargs):
+        raise ModelPricingMissingError(unpriced_model)
+
+    monkeypatch.setattr(llm_endpoint, "prepare_chat_provider_budget_attempt", _unpriced)
+
+    with pytest.raises(ModelPricingMissingError):
         await llm_endpoint._test_litellm_api_key_model(
-            tenant_id="tenant-1", model=unpriced_model, params={"api_key": "sk-probe"}
+            tenant_id="tenant-1",
+            model=unpriced_model,
+            params={"api_key": "sk-probe"},
+            budget_context=tenant_budget_context("tenant-1"),
         )
-    except ModelPricingMissingError:
-        pytest.fail("Unpriced-model connectivity probe must not raise ModelPricingMissingError")
 
     assert _captured_usage_rows == []
 
 
 @pytest.mark.asyncio
-async def test_api_key_embedding_test_records_system_embedding_row(monkeypatch, _captured_usage_rows):
+async def test_api_key_embedding_test_records_system_embedding_row(monkeypatch, _captured_usage_rows, _probe_budget):
     """A successful embedding probe records a System-attributed row stamped with
     the ``operation='embedding'`` marker so the by-agent rollup keeps excluding
     it (embeddings stay in totals/by-model only)."""
@@ -446,7 +491,10 @@ async def test_api_key_embedding_test_records_system_embedding_row(monkeypatch, 
     monkeypatch.setattr(llm_endpoint.litellm, "aembedding", _fake_aembedding)
 
     await llm_endpoint._test_litellm_api_key_model(
-        tenant_id="tenant-1", model="text-embedding-3-small", params={"api_key": "sk-probe"}
+        tenant_id="tenant-1",
+        model="text-embedding-3-small",
+        params={"api_key": "sk-probe"},
+        budget_context=tenant_budget_context("tenant-1"),
     )
 
     assert len(_captured_usage_rows) == 1
@@ -461,40 +509,33 @@ async def test_api_key_embedding_test_records_system_embedding_row(monkeypatch, 
 
 
 @pytest.mark.asyncio
-async def test_api_key_embedding_test_unpriced_model_records_no_row_and_does_not_raise(
-    monkeypatch, _captured_usage_rows
+async def test_api_key_embedding_test_unpriced_model_fails_before_provider(
+    monkeypatch, _captured_usage_rows, _probe_budget
 ):
-    from litellm.types.utils import EmbeddingResponse, Usage
-
     from app.endpoints import llm as llm_endpoint
     from framework.llm.litellm_service import ModelPricingMissingError
 
     unpriced_model = "made-up-provider/totally-unpriced-embedding-model-x9"
-    response = EmbeddingResponse(
-        model=unpriced_model,
-        data=[{"embedding": [0.1, 0.2], "index": 0, "object": "embedding"}],
-        usage=Usage(prompt_tokens=4, total_tokens=4),
-    )
 
     async def _fake_aembedding(**kwargs):  # noqa: ARG001
-        return response
+        pytest.fail("unpriced provider probe must not be dispatched")
 
     monkeypatch.setattr(llm_endpoint.litellm, "aembedding", _fake_aembedding)
 
-    try:
+    with pytest.raises(ModelPricingMissingError):
         await llm_endpoint._test_litellm_api_key_model(
-            tenant_id="tenant-1", model=unpriced_model, params={"api_key": "sk-probe"}
+            tenant_id="tenant-1",
+            model=unpriced_model,
+            params={"api_key": "sk-probe"},
+            budget_context=tenant_budget_context("tenant-1"),
         )
-    except ModelPricingMissingError:
-        pytest.fail("Unpriced embedding connectivity probe must not raise ModelPricingMissingError")
 
     assert _captured_usage_rows == []
 
 
 @pytest.mark.asyncio
-async def test_api_key_test_failure_records_no_usage_row(monkeypatch, _captured_usage_rows):
-    """A failed probe (raising provider call) must not record a success row —
-    the recorder only runs after the call returns."""
+async def test_api_key_test_failure_records_uncertain_usage_row(monkeypatch, _captured_usage_rows, _probe_budget):
+    """A failed provider probe retains its reservation as uncertain spend."""
     from app.endpoints import llm as llm_endpoint
 
     async def _raise(**kwargs):  # noqa: ARG001
@@ -506,7 +547,12 @@ async def test_api_key_test_failure_records_no_usage_row(monkeypatch, _captured_
 
     with pytest.raises(llm_endpoint.litellm.exceptions.AuthenticationError):
         await llm_endpoint._test_litellm_api_key_model(
-            tenant_id="tenant-1", model="gpt-5.4-mini", params={"api_key": "sk-bad"}
+            tenant_id="tenant-1",
+            model="gpt-5.4-mini",
+            params={"api_key": "sk-bad"},
+            budget_context=tenant_budget_context("tenant-1"),
         )
 
-    assert _captured_usage_rows == []
+    assert len(_captured_usage_rows) == 1
+    assert _captured_usage_rows[0]["success"] is False
+    assert _captured_usage_rows[0]["metadata"]["operation"] == "chat_probe"

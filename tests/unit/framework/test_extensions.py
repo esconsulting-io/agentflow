@@ -61,10 +61,45 @@ from framework.llm.model_registry import (
     get_supported_model_ids,
     is_supported_model,
 )
-from framework.plugins import AuthPrincipal, PluginProviderSelection, PluginRegistry, plugin_registry
+from framework.plugins import (
+    AuthPrincipal,
+    PluginProviderSelection,
+    PluginRegistry,
+    ScopeOption,
+    ScopePath,
+    ScopeRef,
+    plugin_registry,
+)
 from framework.registry import tool_registry
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+def test_auth_principal_accepts_provider_neutral_asserted_scope_without_metadata_conventions() -> None:
+    asserted_scope = ScopePath(
+        segments=(
+            ScopeOption(
+                ref=ScopeRef(provider="customer", scope_type="organization", scope_id="org-1"),
+                display_name="Organization",
+            ),
+            ScopeOption(
+                ref=ScopeRef(provider="customer", scope_type="workspace", scope_id="workspace-1"),
+                display_name="Workspace",
+                parent_ref=ScopeRef(provider="customer", scope_type="organization", scope_id="org-1"),
+            ),
+        )
+    )
+
+    principal = AuthPrincipal(
+        provider="customer",
+        issuer="https://issuer.example",
+        subject="user-1",
+        asserted_scope=asserted_scope,
+        metadata={"unrelated": True},
+    )
+
+    assert principal.asserted_scope == asserted_scope
+    assert principal.asserted_scope.leaf.scope_type == "workspace"
 
 
 def _remove_modules(module_prefix: str) -> None:

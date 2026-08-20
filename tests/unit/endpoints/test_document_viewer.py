@@ -99,6 +99,37 @@ async def test_kb_document_viewer_uses_document_reference(monkeypatch: pytest.Mo
     }
 
 
+async def test_kb_document_viewer_denies_scoped_managed_file_before_storage_read(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    async def _authorized_kb(_kb_id: str, _current_user: AuthenticatedPrincipal):
+        return SimpleNamespace(id="kb-db-id")
+
+    async def _document_reference(**_kwargs):
+        return {
+            "document_id": "doc-blocked",
+            "file_path": "uploads/blocked.md",
+            "s3_key": "knowledge_bases/kb-db-id/blocked.md",
+        }
+
+    async def _unexpected_storage_read(**_kwargs):
+        raise AssertionError("scoped file denial must happen before the storage read")
+
+    monkeypatch.setattr("app.endpoints.knowledge_bases.helpers.get_authorized_kb_from_database", _authorized_kb)
+    monkeypatch.setattr(document_viewer, "lookup_kb_document_reference", _document_reference)
+    monkeypatch.setattr(document_viewer, "runtime_managed_file_is_enabled", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(document_viewer, "read_kb_source_object", _unexpected_storage_read)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await document_viewer.get_knowledge_base_document_view(
+            current_user=_auth_user(),
+            kb_id="kb-db-id",
+            document_id="doc-blocked",
+        )
+
+    assert exc_info.value.status_code == 404
+
+
 async def test_kb_document_viewer_rejects_url_document_without_s3(monkeypatch: pytest.MonkeyPatch):
     state: dict[str, Any] = {}
 

@@ -152,14 +152,15 @@ def test_set_full_context_accepts_explicit_auth_principal():
     assert get_auth_principal() is principal
 
 
-def test_build_internal_proxy_principal_sets_background_identity():
+@pytest.mark.asyncio
+async def test_build_internal_proxy_principal_sets_background_identity():
     actor = PrincipalRef(
         provider="auth0",
         issuer="https://tenant.auth0.test",
         subject="user-a",
         kind="human",
     )
-    principal = build_internal_proxy_principal(tenant_id="tenant-a", user_id=actor.user_id)
+    principal = await build_internal_proxy_principal(tenant_id="tenant-a", user_id=actor.user_id)
 
     assert principal.user_id == actor.user_id
     assert principal.identity.kind == "human"
@@ -169,9 +170,10 @@ def test_build_internal_proxy_principal_sets_background_identity():
     assert principal.token_use == "internal_proxy"
 
 
-def test_build_internal_proxy_principal_rejects_bare_subject():
+@pytest.mark.asyncio
+async def test_build_internal_proxy_principal_rejects_bare_subject():
     with pytest.raises(ValueError, match="canonical AgentFlow principal ID"):
-        build_internal_proxy_principal(tenant_id="tenant-a", user_id="auth0|user-a")
+        await build_internal_proxy_principal(tenant_id="tenant-a", user_id="auth0|user-a")
 
 
 def test_set_full_context_rejects_explicit_auth_principal_tenant_drift():
@@ -397,7 +399,8 @@ def test_client_capability_bind_respects_machine_principal():
     assert is_interactive_client() is False
 
 
-def test_client_capability_bind_respects_internal_proxy_principal():
+@pytest.mark.asyncio
+async def test_client_capability_bind_respects_internal_proxy_principal():
     actor_user_id = PrincipalRef(
         provider="auth0",
         issuer="https://tenant.auth0.test",
@@ -408,7 +411,7 @@ def test_client_capability_bind_respects_internal_proxy_principal():
         bearer_token=None,
         tenant_id="tenant-a",
         user_id=actor_user_id,
-        auth_principal=build_internal_proxy_principal(
+        auth_principal=await build_internal_proxy_principal(
             tenant_id="tenant-a",
             user_id=actor_user_id,
         ),

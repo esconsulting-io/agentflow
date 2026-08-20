@@ -25,6 +25,16 @@ pytestmark = [
 ]
 
 
+def _script_head() -> str:
+    """Head revision of the core migration lineage."""
+
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    config = Config(str(Path(__file__).resolve().parents[2] / "alembic.ini"))
+    return ScriptDirectory.from_config(config).get_current_head()
+
+
 def _sync_url() -> str:
     return parse_database_url(os.environ["DATABASE_URL"]).connection_string.replace("+asyncpg", "+psycopg")
 
@@ -403,9 +413,10 @@ async def test_real_legacy_0182_monthly_spend_marker_upgrades_to_current_head() 
 
         engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
         with engine.connect() as connection:
-            assert connection.scalar(sa.text("SELECT version_num FROM alembic_version")) == (
-                "0191_mcp_projection_refresh"
-            )
+            # Compare against the lineage's own head rather than a literal, so
+            # this keeps asserting "the upgrade reached head" as migrations are
+            # added instead of failing on every new revision.
+            assert connection.scalar(sa.text("SELECT version_num FROM alembic_version")) == _script_head()
             assert sa.inspect(connection).has_table("llm_monthly_spend")
         engine.dispose()
 

@@ -74,6 +74,40 @@ async def test_load_skill_returns_body_for_bound_skill():
     assert result == "playbook body"
 
 
+async def test_load_brand_skill_renders_effective_session_profile_and_assets():
+    bound = _skill(id="brand-skill", name="brand", body="tenant-rendered body")
+
+    async def _list_skills(*, db, agent_id, scope=None):
+        return [bound]
+
+    with (
+        patch.object(load_skill_module, "list_skills", side_effect=_list_skills),
+        patch.object(load_skill_module, "get_database", new=AsyncMock(return_value=object())),
+        patch.object(
+            load_skill_module,
+            "render_runtime_brand_skill",
+            new=AsyncMock(
+                return_value=(
+                    "Account brand body",
+                    {
+                        "references/company-context.md": "Athens Cycle",
+                        "references/visual-identity.md": "Logo: https://cdn.example.com/athens.svg",
+                    },
+                )
+            ),
+        ),
+    ):
+        body = await load_skill_module.load_skill("brand")
+        visual = await load_skill_module.load_skill(
+            "brand",
+            file_path="references/visual-identity.md",
+        )
+
+    assert body.startswith("Account brand body")
+    assert "references/visual-identity.md" in body
+    assert visual == "Logo: https://cdn.example.com/athens.svg"
+
+
 async def test_load_skill_rejects_skill_when_required_tool_is_deselected():
     bound = _skill(
         id="podcast-skill",
@@ -173,6 +207,16 @@ async def test_load_skill_respects_empty_run_scope():
     message = str(exc_info.value)
     assert "not found in this agent's catalog" in message
     assert "This agent has no skills in its catalog." in message
+
+
+async def test_load_skill_omitted_run_scope_filters_denied_bound_skill(monkeypatch):
+    bound = _skill(id="skill-denied", name="account-magazine")
+    monkeypatch.setattr(load_skill_module, "list_skills", AsyncMock(return_value=[bound]))
+    monkeypatch.setattr(load_skill_module, "get_database", AsyncMock(return_value=object()))
+    monkeypatch.setattr(load_skill_module, "runtime_resource_is_enabled", lambda *_args, **_kwargs: False)
+
+    with pytest.raises(ToolError, match="not found in this agent's catalog"):
+        await load_skill_module.load_skill("account-magazine")
 
 
 async def test_load_skill_rejects_unbound_skill_even_when_active_in_tenant():

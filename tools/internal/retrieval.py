@@ -14,7 +14,9 @@ import uuid
 from pydantic import Field
 
 from framework import tool
+from framework.context.tool_context import get_auth_principal
 from framework.exceptions import ToolError
+from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.knowledge.internals.timeout_utils import timeout_manager
 from framework.knowledge.kb_lookup import list_knowledge_bases as list_registered_knowledge_bases
 from framework.knowledge.knowledge_base import KnowledgeBase
@@ -162,6 +164,17 @@ async def _get_available_kbs(
         user_id=get_user_id(),
         is_tenant_admin=get_is_tenant_admin(),
     )
+    principal = get_auth_principal()
+    all_kbs = [
+        kb
+        for kb in all_kbs
+        if runtime_resource_is_enabled(
+            principal,
+            resource_type="knowledge_base",
+            resource_name=kb.name,
+            resource_id=kb.id,
+        )
+    ]
 
     if scoped_ids is not None:
         all_kbs = [kb for kb in all_kbs if kb.id in scoped_ids]

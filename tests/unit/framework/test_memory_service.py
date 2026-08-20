@@ -79,6 +79,39 @@ async def test_create_memory_inserts_one_row_and_invalidates_cache():
     mock_inv.assert_called_once_with(user_id="u1")
 
 
+async def test_scoped_runtime_memory_writes_and_direct_reads_use_canonical_partition():
+    mock_db = AsyncMock()
+    mock_db.create_memory = AsyncMock(return_value=_make_memory(content="scoped"))
+    mock_db.get_memory = AsyncMock(return_value=None)
+
+    with (
+        patch.object(memory_service, "get_database", return_value=mock_db),
+        patch.object(memory_service, "current_runtime_scope_partition", return_value="external:account:athens"),
+        patch.object(memory_service, "invalidate_user_prompt_block_cache"),
+    ):
+        await memory_service.create_memory("u1", "scoped", "core")
+        result = await memory_service.get_memory("u1", TEST_MEMORY_ID)
+
+    mock_db.create_memory.assert_awaited_once_with(
+        "u1",
+        "user",
+        None,
+        "core",
+        "scoped",
+        content_embedding=None,
+        source_conversation_id=None,
+        valid_until=None,
+        archival_dedup_threshold=None,
+        scope_partition_key="external:account:athens",
+    )
+    mock_db.get_memory.assert_awaited_once_with(
+        "u1",
+        TEST_MEMORY_ID,
+        scope_partition_key="external:account:athens",
+    )
+    assert result is None
+
+
 async def test_create_archival_memory_stamps_source_and_stores_valid_until_as_utc():
     mock_db = AsyncMock()
     mock_db.create_memory = AsyncMock(return_value=_make_memory(content="launch", kind="archival"))

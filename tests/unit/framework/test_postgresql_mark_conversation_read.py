@@ -67,6 +67,7 @@ async def test_mark_conversation_read_returns_stamped_timestamp():
     assert captured["committed"] is True
     access_sql = str(captured["access_stmt"].compile(compile_kwargs={"literal_binds": True}))
     assert "conversations.id = 'conv_1'" in access_sql
+    assert "conversations.scope_partition_key IS NOT DISTINCT FROM NULL" in access_sql
     assert "conversation_grants" in access_sql
     assert "auth0|user_a" in access_sql
 
@@ -113,6 +114,24 @@ async def test_mark_conversation_read_sql_scopes_to_viewer_grants():
 
 
 @pytest.mark.asyncio
+async def test_mark_conversation_read_requires_exact_runtime_partition():
+    captured: dict[str, object] = {}
+    db = make_postgresql_db()
+    db._async_session_factory = _FakeSessionFactory(captured, access_conversation_id=None)
+
+    result = await db.mark_conversation_read(
+        "conv_sibling",
+        "auth0|viewer",
+        scope_partition_key="fake:product:demo/fake:account:athens",
+    )
+
+    assert result is None
+    sql = str(captured["access_stmt"])
+    assert "conversations.scope_partition_key IS NOT DISTINCT FROM :scope_partition_key_1" in sql
+    assert "state_upsert_stmt" not in captured
+
+
+@pytest.mark.asyncio
 async def test_verify_conversation_access_ignores_soft_delete_filter():
     captured: dict[str, object] = {}
     db = make_postgresql_db()
@@ -142,3 +161,19 @@ async def test_conversation_exists_ignores_soft_delete_filter():
     sql = str(captured["access_stmt"])
     assert "conversation_grants" not in sql
     assert "conversations.is_active" not in sql
+
+
+@pytest.mark.asyncio
+async def test_verify_conversation_access_requires_exact_runtime_partition_when_provided():
+    captured: dict[str, object] = {}
+    db = make_postgresql_db()
+    db._async_session_factory = _FakeSessionFactory(captured, access_conversation_id="conv_exists")
+
+    assert await db.verify_conversation_access(
+        "conv_exists",
+        "auth0|owner",
+        scope_partition_key="fake:product:demo-product/fake:account:demo-account",
+    )
+
+    sql = str(captured["access_stmt"])
+    assert "conversations.scope_partition_key = :scope_partition_key_1" in sql

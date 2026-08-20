@@ -8,6 +8,7 @@ from datetime import date, datetime
 from enum import StrEnum
 from typing import Any
 
+from framework.budget.context import BudgetContext
 from framework.goals.outbound_actions import GoalAutonomy, validate_goal_autonomy
 
 
@@ -60,6 +61,7 @@ class RuntimeContext:
     goal_unattended: bool = False
     goal_autonomy: GoalAutonomy | None = None
     agent_response_preferences: dict[str, Any] = field(default_factory=dict)
+    budget_context: BudgetContext | None = None
 
     def __post_init__(self) -> None:
         self.user_company = _optional_string(self.user_company, "user_company")
@@ -112,6 +114,7 @@ class RuntimeContext:
         self.goal_unattended = _bool_or_default(self.goal_unattended, "goal_unattended", default=False)
         self.goal_autonomy = _optional_goal_autonomy(self.goal_autonomy)
         self.set_agent_response_preferences(self.agent_response_preferences)
+        self.budget_context = _optional_budget_context(self.budget_context)
 
     @classmethod
     def from_payload(cls, payload: Mapping[str, Any] | None) -> RuntimeContext:
@@ -182,6 +185,12 @@ class RuntimeContext:
             payload["goal_unattended"] = True
         if context.goal_autonomy is not None:
             payload["goal_autonomy"] = context.goal_autonomy
+        if context.budget_context is not None:
+            payload["budget_context"] = context.budget_context.model_dump(
+                mode="json",
+                by_alias=True,
+                exclude_none=True,
+            )
         if not context.memory_enabled:
             payload["memory_enabled"] = False
         if context.automated:
@@ -340,6 +349,17 @@ def _optional_bool(value: Any, field_name: str) -> bool | None:
     if not isinstance(value, bool):
         raise ValueError(f"Runtime context field '{field_name}' must be a boolean")
     return value
+
+
+def _optional_budget_context(value: Any) -> BudgetContext | None:
+    if value is None:
+        return None
+    if isinstance(value, BudgetContext):
+        return value
+    try:
+        return BudgetContext.model_validate(value)
+    except ValueError as exc:
+        raise ValueError("Runtime context field 'budget_context' is invalid") from exc
 
 
 def _archival_recall_items(value: Any) -> list[dict[str, Any]]:

@@ -20,21 +20,25 @@ coordinated frontend change.
 Tenant scoping
 --------------
 Every query is issued through :func:`get_database` which reads the
-request-scoped tenant ContextVar (populated by the Auth0 dependency).
-Aggregations over ``llm_usage_events`` also carry an explicit
-``WHERE tenant_name = :tenant`` predicate. Budget caps are read through the
-tenant config service; spend is always derived from recorded usage rows.
+request-scoped tenant ContextVar (populated by the Auth0 dependency). The
+database itself is the tenant shard, so latency-sensitive usage queries do not
+repeat tenant identity in predicates or indexes. Legacy summary routes still
+derive spend from recorded usage rows; scalable budget reporting is served
+from the dedicated rollup API.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 from collections.abc import Mapping
 import csv
 from datetime import datetime, timedelta, timezone
+import hashlib
 import io
 import json
 from typing import Any, Literal
+import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
@@ -535,8 +539,10 @@ class UsageEventsResponse(BaseModel):
     range: RangeLiteral
     since: str
     limit: int
-    offset: int
-    total: int
+    offset: Literal[0] = 0
+    total: None = None
+    has_more: bool
+    next_cursor: str | None = None
     events: list[UsageEvent]
 
 
@@ -873,7 +879,7 @@ def _event_filters(
     model: str | None,
     success: bool | None,
 ) -> tuple[str, dict[str, object]]:
-    clauses = ["tenant_name = :tenant", "created_at >= :since"]
+    clauses = ["created_at >= :since"]
     params: dict[str, object] = {}
     if user_id is not None:
         clauses.append("user_id = :user_id")
@@ -893,6 +899,70 @@ def _event_filters(
     return " AND ".join(clauses), params
 
 
+def _usage_events_filter_fingerprint(
+    *,
+    range_: RangeLiteral,
+    user_id: str | None,
+    agent_id: str | None,
+    provider: str | None,
+    model: str | None,
+    success: bool | None,
+) -> str:
+    document = {
+        "range": range_,
+        "user_id": user_id,
+        "agent_id": agent_id,
+        "provider": provider,
+        "model": model,
+        "success": success,
+    }
+    encoded = json.dumps(document, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _encode_usage_events_cursor(
+    *,
+    since: datetime,
+    created_at: datetime,
+    event_id: uuid.UUID,
+    filter_fingerprint: str,
+) -> str:
+    payload = json.dumps(
+        {
+            "v": 1,
+            "since": since.isoformat(),
+            "created_at": created_at.isoformat(),
+            "id": str(event_id),
+            "filter": filter_fingerprint,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode()
+    return base64.urlsafe_b64encode(payload).decode().rstrip("=")
+
+
+def _decode_usage_events_cursor(
+    cursor: str,
+    *,
+    filter_fingerprint: str,
+) -> tuple[datetime, datetime, uuid.UUID]:
+    try:
+        padded = cursor + "=" * (-len(cursor) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded.encode()))
+        if not isinstance(payload, dict) or payload.get("v") != 1:
+            raise ValueError
+        if payload.get("filter") != filter_fingerprint:
+            raise ValueError
+        since = datetime.fromisoformat(str(payload["since"]))
+        created_at = datetime.fromisoformat(str(payload["created_at"]))
+        event_id = uuid.UUID(str(payload["id"]))
+        if since.tzinfo is None or created_at.tzinfo is None:
+            raise ValueError
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid or mismatched usage-events cursor.") from exc
+    return since.astimezone(timezone.utc), created_at.astimezone(timezone.utc), event_id
+
+
 def _usage_event_from_row(row: Mapping[str, Any]) -> UsageEvent:
     data = dict(row)
     data["id"] = str(data["id"])
@@ -907,7 +977,7 @@ async def _query_usage_events(
     current_user: AuthenticatedPrincipal,
     range_: RangeLiteral,
     limit: int,
-    offset: int,
+    cursor: str | None,
     user_id: str | None,
     agent_id: str | None,
     provider: str | None,
@@ -915,8 +985,23 @@ async def _query_usage_events(
     success: bool | None,
 ) -> UsageEventsResponse:
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for usage events.")
-    now = datetime.now(timezone.utc)
-    since = _resolve_since(range_, now)
+    filter_fingerprint = _usage_events_filter_fingerprint(
+        range_=range_,
+        user_id=user_id,
+        agent_id=agent_id,
+        provider=provider,
+        model=model,
+        success=success,
+    )
+    cursor_created_at: datetime | None = None
+    cursor_id: uuid.UUID | None = None
+    if cursor is None:
+        since = _resolve_since(range_, datetime.now(timezone.utc))
+    else:
+        since, cursor_created_at, cursor_id = _decode_usage_events_cursor(
+            cursor,
+            filter_fingerprint=filter_fingerprint,
+        )
     where_sql, filter_params = _event_filters(
         user_id=user_id,
         agent_id=agent_id,
@@ -924,14 +1009,15 @@ async def _query_usage_events(
         model=model,
         success=success,
     )
-    params = {
-        "tenant": current_user.tenant_name,
+    params: dict[str, object] = {
         "since": since,
-        "limit": limit,
-        "offset": offset,
+        "fetch_limit": limit + 1,
         **filter_params,
     }
-    count_sql = sa.text(f"SELECT COUNT(*) AS total FROM llm_usage_events WHERE {where_sql}")
+    if cursor_created_at is not None and cursor_id is not None:
+        where_sql += " AND (created_at, id) < (:cursor_created_at, :cursor_id)"
+        params["cursor_created_at"] = cursor_created_at
+        params["cursor_id"] = cursor_id
     events_sql = sa.text(
         f"""
         SELECT
@@ -966,20 +1052,30 @@ async def _query_usage_events(
         FROM llm_usage_events
         WHERE {where_sql}
         ORDER BY created_at DESC, id DESC
-        LIMIT :limit OFFSET :offset
+        LIMIT :fetch_limit
         """
     )
     db = await get_database()
     async with db.async_session_factory() as session:
-        total = int((await session.execute(count_sql, params)).scalar_one())
         rows = (await session.execute(events_sql, params)).mappings().all()
+    has_more = len(rows) > limit
+    page_rows = rows[:limit]
+    next_cursor = None
+    if has_more and page_rows:
+        last = page_rows[-1]
+        next_cursor = _encode_usage_events_cursor(
+            since=since,
+            created_at=last["created_at"],
+            event_id=uuid.UUID(str(last["id"])),
+            filter_fingerprint=filter_fingerprint,
+        )
     return UsageEventsResponse(
         range=range_,
         since=since.isoformat().replace("+00:00", "Z"),
         limit=limit,
-        offset=offset,
-        total=total,
-        events=[_usage_event_from_row(row) for row in rows],
+        has_more=has_more,
+        next_cursor=next_cursor,
+        events=[_usage_event_from_row(row) for row in page_rows],
     )
 
 
@@ -987,7 +1083,8 @@ async def _query_usage_events(
 async def get_usage_events(
     range_: RangeLiteral = Query("7d", alias="range", description="Time window: 7d|30d|90d|all"),
     limit: int = Query(100, ge=1, le=500),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=0, description="Deprecated; use cursor-based pagination."),
+    cursor: str | None = Query(None, min_length=1, max_length=2048),
     user_id: str | None = None,
     agent_id: str | None = None,
     provider: str | None = None,
@@ -995,12 +1092,12 @@ async def get_usage_events(
     success: bool | None = None,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> UsageEventsResponse:
-    """Return paginated durable LLM usage events for admin drilldown."""
+    """Return keyset-paginated durable LLM usage events for admin drilldown."""
     return await _query_usage_events(
         current_user=current_user,
         range_=range_,
         limit=limit,
-        offset=offset,
+        cursor=cursor,
         user_id=user_id,
         agent_id=agent_id,
         provider=provider,
@@ -1128,7 +1225,8 @@ def _csv_safe_cell(value: object) -> object:
 async def export_usage_events_csv(
     range_: RangeLiteral = Query("7d", alias="range", description="Time window: 7d|30d|90d|all"),
     limit: int = Query(500, ge=1, le=5000),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=0, description="Deprecated; use cursor-based pagination."),
+    cursor: str | None = Query(None, min_length=1, max_length=2048),
     user_id: str | None = None,
     agent_id: str | None = None,
     provider: str | None = None,
@@ -1141,7 +1239,7 @@ async def export_usage_events_csv(
         current_user=current_user,
         range_=range_,
         limit=limit,
-        offset=offset,
+        cursor=cursor,
         user_id=user_id,
         agent_id=agent_id,
         provider=provider,

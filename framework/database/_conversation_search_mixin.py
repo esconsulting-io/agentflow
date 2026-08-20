@@ -43,6 +43,7 @@ class _ConversationSearchMixin:
         attention_user_id: str | None = None,
         exclude_origin_type: str | None = None,
         min_score: float = 0.0,
+        scope_partition_key: str | None = None,
     ) -> list[ConversationData]:
         """Search conversations by content using Postgres full-text search.
 
@@ -74,6 +75,7 @@ class _ConversationSearchMixin:
                     agent_id=scoped_agent_id,
                     min_score=min_score,
                     exclude_origin_type=exclude_origin_type,
+                    scope_partition_key=scope_partition_key,
                 )
                 ranked_ids = [row["conversation_id"] for row in ranked]
 
@@ -81,6 +83,7 @@ class _ConversationSearchMixin:
                     user_id=scoped_user_id,
                     agent_id=scoped_agent_id,
                     exclude_origin_type=exclude_origin_type,
+                    scope_partition_key=scope_partition_key,
                 )
 
                 escaped_title = search_text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -153,6 +156,7 @@ class _ConversationSearchMixin:
         parent_call_id: str | None = None,
         started_after: datetime | None = None,
         started_before: datetime | None = None,
+        scope_partition_key: str | None = None,
     ) -> list[ConversationRecallMatch]:
         """FTS-rank persisted parts into recall anchors.
 
@@ -194,6 +198,7 @@ class _ConversationSearchMixin:
                     parent_call_id=scoped_parent_call_id,
                     started_after=started_after,
                     started_before=started_before,
+                    scope_partition_key=scope_partition_key,
                 )
                 if not ranked:
                     return []
@@ -204,6 +209,7 @@ class _ConversationSearchMixin:
                         user_id=scoped_user_id,
                         agent_id=scoped_agent_id,
                         exclude_origin_type=exclude_origin_type,
+                        scope_partition_key=scope_partition_key,
                     ),
                     Conversation.id.in_(ranked_ids),
                 ]
@@ -248,6 +254,7 @@ class _ConversationSearchMixin:
         parent_call_id: str | None = None,
         started_after: datetime | None = None,
         started_before: datetime | None = None,
+        scope_partition_key: str | None = None,
     ) -> list[dict[str, Any]]:
         """Return ranked (conversation_id, anchor_seq, score) rows.
 
@@ -315,6 +322,10 @@ class _ConversationSearchMixin:
                       AND ts_rank({search_vector_sql}, {FTS_QUERY_TSQUERY_SQL}) >= CAST(:min_score AS double precision)
                       AND c.is_active = TRUE
                       AND (
+                          CAST(:scope_partition_key AS TEXT) IS NULL
+                          OR c.scope_partition_key = :scope_partition_key
+                      )
+                      AND (
                           CAST(:user_id AS TEXT) IS NULL
                           OR EXISTS (
                               SELECT 1
@@ -363,6 +374,7 @@ class _ConversationSearchMixin:
                 "started_before": started_before,
                 "excluded_origin_types": excluded_origin_types or None,
                 "limit": limit,
+                "scope_partition_key": scope_partition_key,
             },
         )
         return [dict(r) for r in result.mappings().all()]

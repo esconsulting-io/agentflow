@@ -5,7 +5,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.budget import tenant_budget_context
 from framework.exceptions import ToolError
+from framework.execution.runtime_context import RuntimeContext
 from framework.goals.models import GoalContinuationData, GoalContractError, GoalRunData, GoalSnapshot
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from tools.goals import lifecycle
@@ -65,6 +67,7 @@ def _runtime_kwargs() -> dict[str, ToolRuntimeContext]:
             call_id="tool_call_1",
             conversation_id="conv_1",
             user_id="auth0|user_1",
+            request_context=RuntimeContext(budget_context=tenant_budget_context("tenant_1")),
         )
     }
 

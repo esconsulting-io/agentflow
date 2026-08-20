@@ -20,6 +20,7 @@ from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentR
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database.connection import get_database
+from framework.execution.scoped_runtime import runtime_managed_file_is_enabled, runtime_resource_is_enabled
 from framework.knowledge.document_source import (
     build_knowledge_base_viewer_locator,
     document_viewer_is_addressable,
@@ -120,7 +121,17 @@ async def list_knowledge_bases(
         )
         rows = result.mappings().all()
 
-    kb_info_list = [_serialize_catalog_row(row) for row in rows]
+    kb_info_list = [
+        info
+        for row in rows
+        if runtime_resource_is_enabled(
+            current_user,
+            resource_type="knowledge_base",
+            resource_name=str(row["name"]),
+            resource_id=str(row["id"]),
+        )
+        for info in [_serialize_catalog_row(row)]
+    ]
 
     kb_id_list = [info["id"] for info in kb_info_list]
     agents_map = await db.get_agent_names_by_kb(kb_id_list)
@@ -219,9 +230,16 @@ async def get_knowledge_base(id: str = Path(...), current_user: AuthenticatedPri
             documents = await kb.vector_db.list_documents()
             for doc in documents:
                 filename = get_document_filename(doc)
+                document_id = str(doc.get("document_id") or doc.get("source_file") or filename)
+                if not runtime_managed_file_is_enabled(
+                    current_user,
+                    kb_id=str(kb.id),
+                    document_id=document_id,
+                    resource_name=filename,
+                ):
+                    continue
                 size_bytes = resolve_document_size_bytes(doc)
                 filepath = doc.get("source_file") or doc.get("document_id") or filename
-                document_id = doc.get("document_id") or filepath
                 document_metadata = {**doc, "source_file": filepath, "document_id": document_id}
                 viewer_locator = (
                     build_knowledge_base_viewer_locator(str(kb.id), str(document_id))
@@ -271,6 +289,13 @@ async def get_knowledge_base(id: str = Path(...), current_user: AuthenticatedPri
             size_bytes = file_result.get("size_bytes", 0)
             source_file = str(file_result.get("filepath") or file_path)
             document_id = str(file_result.get("document_id") or source_file)
+            if not runtime_managed_file_is_enabled(
+                current_user,
+                kb_id=str(kb.id),
+                document_id=document_id,
+                resource_name=source_file.rsplit("/", 1)[-1],
+            ):
+                continue
             document_metadata = {**file_result, "source_file": source_file, "document_id": document_id}
             filename = get_document_filename(document_metadata)
             file_result = {

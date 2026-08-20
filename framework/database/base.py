@@ -320,6 +320,7 @@ class ConversationData(BaseModel):
     origin_type: ConversationOriginType | None = None
     origin_id: str | None = None
     origin_metadata: dict[str, Any] | None = None
+    scope_partition_key: str | None = None
     last_read_at: datetime | None = None
     # Bumped only by user-visible parts (see ``is_user_visible_part``). The
     # SPA's unread-dot compares ``last_read_at`` against this — not
@@ -785,6 +786,7 @@ class MemoryData(BaseModel):
     kind: Literal["core", "archival"]
     content: str
     source_conversation_id: str | None = None
+    scope_partition_key: str | None = None
     valid_until: datetime | None = None
     created_at: datetime
     updated_at: datetime

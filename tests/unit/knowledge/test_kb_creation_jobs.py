@@ -9,6 +9,8 @@ import uuid
 import pytest
 
 from framework.batch import job_store
+from framework.budget.context import get_current_budget_context
+from framework.budget.providers import tenant_budget_context
 from framework.knowledge import creation, creation_runtime
 from framework.services import ServiceRegistry
 from tests.fixtures.batch_jobs import make_batch_job_ownership
@@ -57,7 +59,16 @@ async def test_worker_uses_durable_stages_and_publishes_once(monkeypatch, tmp_pa
         "is_public": True,
         "created_by_user_id": "user-1",
     }
-    operation = SimpleNamespace(id=uuid.UUID(operation_id), target_kb_id=target_kb_id, settings=settings)
+    budget_context = tenant_budget_context("tenant-1")
+    operation = SimpleNamespace(
+        id=uuid.UUID(operation_id),
+        target_kb_id=target_kb_id,
+        settings=settings,
+        runtime_context={
+            "version": 1,
+            "budget_context": budget_context.model_dump(mode="json", by_alias=True, exclude_none=True),
+        },
+    )
     manifest = SimpleNamespace(
         object_key=str(source),
         checksum_sha256=creation.hashlib.sha256(source.read_bytes()).hexdigest(),
@@ -66,6 +77,7 @@ async def test_worker_uses_durable_stages_and_publishes_once(monkeypatch, tmp_pa
     kb = _KB()
     stages: list[str] = []
     tenant_contexts: list[str] = []
+    rebuild_budget_contexts = []
 
     monkeypatch.setattr(creation, "set_current_tenant", tenant_contexts.append)
     ownership = make_batch_job_ownership("job-1")
@@ -81,7 +93,12 @@ async def test_worker_uses_durable_stages_and_publishes_once(monkeypatch, tmp_pa
     monkeypatch.setattr(creation, "_register_provisional_ledger", AsyncMock())
     monkeypatch.setattr(creation, "_mark_provisional_present", AsyncMock())
     monkeypatch.setattr(creation_runtime, "create_kb_instance", lambda **_kwargs: kb)
-    monkeypatch.setattr(creation_runtime, "rebuild_provisional_kb", AsyncMock(return_value={"doc-1"}))
+
+    async def _rebuild(_kb):
+        rebuild_budget_contexts.append(get_current_budget_context())
+        return {"doc-1"}
+
+    monkeypatch.setattr(creation_runtime, "rebuild_provisional_kb", AsyncMock(side_effect=_rebuild))
 
     async def advance(_operation_id, _tenant_id, _lease_token, stage):
         stages.append(stage)
@@ -100,6 +117,7 @@ async def test_worker_uses_durable_stages_and_publishes_once(monkeypatch, tmp_pa
     creation.publish_operation.assert_awaited_once()
     creation.finalize_ready_operation.assert_awaited_once_with(operation_id, "tenant-1")
     creation_runtime.rebuild_provisional_kb.assert_awaited_once_with(kb)
+    assert rebuild_budget_contexts == [budget_context]
     job_store.mark_completed.assert_awaited_once_with(ownership)
     assert source.exists()
 
@@ -194,7 +212,16 @@ def _patch_worker_happy_path(monkeypatch, tmp_path, settings: dict) -> tuple[str
     source.write_bytes(b"enterprise readiness")
     operation_id = str(uuid.uuid4())
     target_kb_id = uuid.uuid4()
-    operation = SimpleNamespace(id=uuid.UUID(operation_id), target_kb_id=target_kb_id, settings=settings)
+    budget_context = tenant_budget_context("tenant-1")
+    operation = SimpleNamespace(
+        id=uuid.UUID(operation_id),
+        target_kb_id=target_kb_id,
+        settings=settings,
+        runtime_context={
+            "version": 1,
+            "budget_context": budget_context.model_dump(mode="json", by_alias=True, exclude_none=True),
+        },
+    )
     manifest = SimpleNamespace(
         object_key=str(source),
         checksum_sha256=creation.hashlib.sha256(source.read_bytes()).hexdigest(),
@@ -252,6 +279,7 @@ async def test_worker_generates_description_for_published_kb_from_original_filen
     prompt = llm_service.calls[0]["messages"][0]["content"]
     assert "Quarterly Report.pdf" in prompt
     assert "0000-report.pdf" not in prompt
+    assert llm_service.calls[0]["context"].budget_context == tenant_budget_context("tenant-1")
     update_description.assert_awaited_once_with(str(target_kb_id), "Canned enterprise KB description.")
     assert kb.description == "Canned enterprise KB description."
     assert invalidations == ["tenant-1"]

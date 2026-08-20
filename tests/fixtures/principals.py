@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from framework.budget.providers import tenant_budget_context
 from framework.identity.principal import (
     AuthenticatedPrincipal,
     DelegatedActor,
@@ -50,6 +51,14 @@ def authenticated_principal_fixture(
                 subject=user_id,
                 kind="service" if principal_type == "machine" else "human",
             )
+    # The middleware attaches a budget context to every credential it admits,
+    # and endpoints that spend refuse a principal without one. A fixture that
+    # omits it is not a shape production can produce, so default it here and
+    # let a caller pass its own when the test is about the context itself.
+    if "runtime_budget_context" not in kwargs:
+        tenant_name = kwargs.get("tenant_name")
+        if tenant_name:
+            kwargs["runtime_budget_context"] = tenant_budget_context(tenant_name)
     return AuthenticatedPrincipal(
         identity=identity,
         credential_identity=credential_identity or identity,

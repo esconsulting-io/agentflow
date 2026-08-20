@@ -19,6 +19,7 @@ from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentV
 from app.endpoints.shared import _resolve_agent_db_id, get_agent_by_id
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.attachments import get_attachment_content
+from framework.execution.scoped_runtime import runtime_managed_file_is_enabled
 from framework.knowledge.document_source import resolve_document_source_type
 from framework.knowledge.kb_document_lookup import lookup_kb_document_reference
 from framework.knowledge.kb_source_objects import (
@@ -176,6 +177,14 @@ async def get_knowledge_base_document_view(
             status_code=404,
             detail=f"Document '{normalized_document_id or viewer_path}' has no authorized viewer source",
         )
+
+    if not runtime_managed_file_is_enabled(
+        current_user,
+        kb_id=resolved_kb_id,
+        document_id=document_ref["document_id"],
+        resource_name=str(document_ref.get("source_file") or document_ref.get("file_path") or viewer_path),
+    ):
+        raise HTTPException(status_code=404, detail=f"Document '{normalized_document_id or viewer_path}' not found")
 
     document_metadata = {
         **document_ref,

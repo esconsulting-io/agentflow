@@ -612,3 +612,41 @@ except ImportError:
     aiohttp_stub.ClientSession = _StubClientSession
 
 # ChromaDB removed - using pgvector exclusively
+
+
+@pytest.fixture(scope="function")
+def admitted_budget_context(monkeypatch):
+    """Admit provider attempts for tests exercising something other than budget.
+
+    Every outbound provider attempt - chat, embedding, rerank - now passes
+    through budget admission, which reserves against Postgres and Redis. A unit
+    test covering embedder error typing or cache keys has no such backing
+    services, so it fails on infrastructure rather than on what it asserts.
+
+    This grants admission without a reservation, which is the same shape
+    admission returns when a model carries no priced reservation. Tests that
+    assert on budget behaviour itself must not use this - they need the real
+    path.
+
+    Deliberately opt-in rather than autouse: a code path that reaches a
+    provider without a trusted context is a real defect, and admitting
+    everywhere would hide exactly the class of bug this gate exists to catch.
+    """
+    from framework.budget.context import budget_context_scope
+    from framework.budget.providers import tenant_budget_context
+
+    async def _admit_without_reservation(**_kwargs):
+        return None
+
+    for module in (
+        "framework.llm.litellm_service",
+        "framework.knowledge.embedders.litellm_embedder",
+    ):
+        monkeypatch.setattr(
+            f"{module}.prepare_provider_budget_attempt_with_reservation",
+            _admit_without_reservation,
+            raising=False,
+        )
+
+    with budget_context_scope(tenant_budget_context("test-tenant")):
+        yield

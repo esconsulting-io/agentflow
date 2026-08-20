@@ -85,6 +85,13 @@ def test_classifies_provider_timeout_unavailable_auth_rejected_and_safety() -> N
 
 
 def test_classifies_agentflow_budget_rate_limit_model_policy_and_history_budget() -> None:
+    provider_extensible_budget = classify_agent_chat_error(error_type="BudgetLimitReached")
+    assert provider_extensible_budget == {
+        "error_source": "agentflow",
+        "error_category": "tenant_budget",
+        "retryable": False,
+        "user_message": ("The monthly AI budget has been reached. Contact an admin to request an increased budget."),
+    }
     assert classify_agent_chat_error(error_type="TenantBudgetExceeded") == {
         "error_source": "agentflow",
         "error_category": "tenant_budget",

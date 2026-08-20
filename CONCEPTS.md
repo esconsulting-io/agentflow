@@ -10,7 +10,19 @@ The provenance and ingestion configuration used to build or refresh a knowledge 
 
 ## Knowledge base availability
 
-Tenant-wide administrator policy that determines whether a knowledge base may appear in agent catalogs or be used during agent execution. Availability does not create, remove, or rewrite an agent registration.
+Administrator policy that determines whether a knowledge base may appear in agent catalogs or be used during agent execution. Tenant policy is the baseline; an effective scoped decision may further narrow or restore availability for a canonical scope path. Availability does not create, remove, or rewrite an agent registration.
+
+## Scope path
+
+The ordered provider-resolved ancestry used for scoped policy evaluation. A runtime scope path is canonical and authenticated; clients may not substitute a different path. Providers define their own hierarchy, such as product -> HQ -> account, before passing normalized scope references to AgentFlow core.
+
+## Effective resource decision
+
+The winning add, remove, or override for one resource after applying the tenant baseline and each scope-path level in order. The decision retains its source, action, enabled state, and public binding metadata even when the winner removes the resource.
+
+## Runtime policy snapshot
+
+The immutable server-owned record of effective scoped configuration and resource decisions for one authenticated principal and canonical partition. Runtime session tokens carry snapshot identity and integrity claims, while middleware reloads the snapshot and treats it as the maximum authority for catalogs, direct execution, and data access.
 
 ## Agent knowledge base registration
 

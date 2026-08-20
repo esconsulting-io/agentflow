@@ -93,6 +93,7 @@ from framework.database.base import (
 )
 from framework.database.connection import get_database
 from framework.evals.context import fixture_scope
+from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
 from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
 from framework.goals.feature_policy import GoalFeatureDisabledError, require_goal_feature_enabled
 from framework.goals.metadata import (
@@ -2590,10 +2591,14 @@ async def start_conversation_goal(
         )
 
     try:
+        budget_context = current_user.runtime_budget_context
+        if budget_context is None:
+            raise HTTPException(status_code=503, detail="Goal budget context is unavailable.")
         snapshot = await GoalService.create_goal(
             payload.to_goal_create(
                 conversation_id=conversation_id,
                 created_by_user_id=current_user.user_id,
+                metadata={GOAL_BUDGET_CONTEXT_METADATA_KEY: goal_budget_context_payload(budget_context)},
             )
         )
     except ActiveGoalConflictError as exc:

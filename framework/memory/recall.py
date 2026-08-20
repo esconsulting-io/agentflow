@@ -132,6 +132,7 @@ FTS_QUERY_TSQUERY_SQL = "NULLIF(replace(plainto_tsquery('english', :query)::text
 # f-string-embed this so their scope semantics stay character-identical.
 _ARCHIVAL_SCOPE_FILTER = """\
 owner_user_id = :user_id
+  AND scope_partition_key IS NOT DISTINCT FROM CAST(:scope_partition_key AS TEXT)
   AND kind = 'archival'
   AND deleted_at IS NULL
   AND (valid_until IS NULL OR valid_until > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'))
@@ -164,6 +165,7 @@ SELECT
     kind,
     content,
     source_conversation_id,
+    scope_partition_key,
     valid_until,
     updated_at,
     CASE
@@ -216,6 +218,7 @@ LIMIT :limit
 # it. ``agent_id`` is NULL for user scope and matched exactly for agent scope.
 _ARCHIVAL_SINGLE_SCOPE_FILTER = """\
     owner_user_id = :user_id
+  AND scope_partition_key IS NOT DISTINCT FROM CAST(:scope_partition_key AS TEXT)
   AND kind = 'archival'
   AND deleted_at IS NULL
   AND content_embedding IS NOT NULL
@@ -235,6 +238,7 @@ SELECT
     kind,
     content,
     source_conversation_id,
+    scope_partition_key,
     valid_until,
     created_at,
     updated_at,
@@ -276,6 +280,7 @@ CROSS JOIN LATERAL (
         (1 - (memories.content_embedding <=> probes.query_embedding)) AS similarity
     FROM memories
     WHERE memories.owner_user_id = :user_id
+      AND memories.scope_partition_key IS NOT DISTINCT FROM CAST(:scope_partition_key AS TEXT)
       AND memories.kind = 'archival'
       AND memories.deleted_at IS NULL
       AND memories.content_embedding IS NOT NULL

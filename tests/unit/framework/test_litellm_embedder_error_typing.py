@@ -48,7 +48,7 @@ def _rate_limit_error() -> RateLimitError:
     )
 
 
-async def test_embed_documents_surfaces_typed_litellm_rate_limit_error():
+async def test_embed_documents_surfaces_typed_litellm_rate_limit_error(admitted_budget_context):
     """A provider rate-limit on the document-embedding path must propagate as
     the typed litellm ``RateLimitError`` (not a flattened ``RuntimeError``) so
     ``retry_manager`` backoff engages."""
@@ -80,7 +80,7 @@ async def test_embed_documents_surfaces_typed_litellm_rate_limit_error():
     assert not isinstance(exc_info.value, RuntimeError)
 
 
-async def test_embed_query_surfaces_typed_litellm_rate_limit_error():
+async def test_embed_query_surfaces_typed_litellm_rate_limit_error(admitted_budget_context):
     """Same guarantee on the single-query embedding path (search hot path)."""
     from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
@@ -109,7 +109,7 @@ async def test_embed_query_surfaces_typed_litellm_rate_limit_error():
     assert not isinstance(exc_info.value, RuntimeError)
 
 
-async def test_embed_queries_surfaces_typed_litellm_rate_limit_error():
+async def test_embed_queries_surfaces_typed_litellm_rate_limit_error(admitted_budget_context):
     """Same guarantee on the batched query path introduced on main."""
     from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 

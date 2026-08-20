@@ -354,6 +354,154 @@ async def test_keyword_search_with_default_mmr_does_not_embed_for_mmr(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_kb_search_filters_managed_files_before_returning_chat_evidence(monkeypatch):
+    kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
+    blocked = Document(
+        id="chunk-blocked",
+        content="blocked content",
+        metadata={"score": 1.0, "document_id": "doc-blocked", "source_file": "blocked.md"},
+    )
+    allowed = Document(
+        id="chunk-allowed",
+        content="allowed content",
+        metadata={"score": 0.9, "document_id": "doc-allowed", "source_file": "allowed.md"},
+    )
+
+    async def _keyword_response(_self, params):
+        return SearchResponse(
+            results=[blocked, allowed],
+            total_found=2,
+            search_time_ms=1.0,
+            query_processing=ProcessedQuery(original_query=params.query, processed_query=params.query),
+            query_embedding=None,
+        )
+
+    monkeypatch.setattr("framework.knowledge.search_orchestrator.SearchOrchestrator.search", _keyword_response)
+    monkeypatch.setattr("framework.knowledge.knowledge_base.get_auth_principal", lambda: object())
+    monkeypatch.setattr(
+        "framework.knowledge.knowledge_base.runtime_managed_file_is_enabled",
+        lambda _principal, *, document_id, **_kwargs: document_id != "doc-blocked",
+    )
+
+    results = await kb._search_impl("pricing", params=SearchParams(search_type="keyword"))
+
+    assert [document.id for document in results] == ["chunk-allowed"]
+
+
+@pytest.mark.asyncio
+async def test_kb_search_pushes_canonical_managed_file_denial_before_top_k(monkeypatch):
+    kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
+    kb._id = "kb-1"
+    captured_filters = None
+
+    async def _keyword_response(_self, params):
+        nonlocal captured_filters
+        captured_filters = params.metadata_filters
+        return SearchResponse(
+            results=[
+                Document(
+                    id="chunk-allowed",
+                    content="allowed content",
+                    metadata={"score": 0.9, "document_id": "doc-allowed"},
+                )
+            ],
+            total_found=1,
+            search_time_ms=1.0,
+            query_processing=ProcessedQuery(original_query=params.query, processed_query=params.query),
+            query_embedding=None,
+        )
+
+    monkeypatch.setattr("framework.knowledge.search_orchestrator.SearchOrchestrator.search", _keyword_response)
+    monkeypatch.setattr("framework.knowledge.knowledge_base.get_auth_principal", lambda: object())
+    monkeypatch.setattr(
+        "framework.knowledge.knowledge_base.runtime_denied_managed_file_document_ids",
+        lambda _principal, *, kb_id: ["doc-blocked"] if kb_id == "kb-1" else [],
+    )
+    monkeypatch.setattr(
+        "framework.knowledge.knowledge_base.runtime_managed_file_is_enabled",
+        lambda *_args, **_kwargs: True,
+    )
+
+    results = await kb._search_impl("pricing", params=SearchParams(search_type="keyword", top_k=1))
+
+    assert captured_filters == {
+        "$or": [
+            {"document_id": {"$exists": False}},
+            {"document_id": {"$nin": ["doc-blocked"]}},
+        ]
+    }
+    assert [document.id for document in results] == ["chunk-allowed"]
+
+
+@pytest.mark.asyncio
+async def test_kb_search_pushes_legacy_file_alias_denial_before_top_k(monkeypatch):
+    kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
+    captured_filters = None
+
+    async def _keyword_response(_self, params):
+        nonlocal captured_filters
+        captured_filters = params.metadata_filters
+        return SearchResponse(
+            results=[Document(id="chunk-allowed", content="allowed", metadata={"document_id": "doc-allowed"})],
+            total_found=1,
+            search_time_ms=1.0,
+            query_processing=ProcessedQuery(original_query=params.query, processed_query=params.query),
+            query_embedding=None,
+        )
+
+    monkeypatch.setattr("framework.knowledge.search_orchestrator.SearchOrchestrator.search", _keyword_response)
+    monkeypatch.setattr("framework.knowledge.knowledge_base.get_auth_principal", lambda: object())
+    monkeypatch.setattr(
+        "framework.knowledge.knowledge_base.runtime_denied_managed_file_document_ids",
+        lambda *_args, **_kwargs: ["legacy-file.md"],
+    )
+    monkeypatch.setattr(
+        "framework.knowledge.knowledge_base.runtime_denied_managed_file_names",
+        lambda *_args, **_kwargs: ["legacy-file.md"],
+    )
+    monkeypatch.setattr(
+        "framework.knowledge.knowledge_base.runtime_managed_file_is_enabled",
+        lambda *_args, **_kwargs: True,
+    )
+
+    results = await kb._search_impl("pricing", params=SearchParams(search_type="keyword", top_k=1))
+
+    assert captured_filters == {
+        "$and": [
+            {
+                "$or": [
+                    {"document_id": {"$exists": False}},
+                    {"document_id": {"$nin": ["legacy-file.md"]}},
+                ]
+            },
+            {
+                "$or": [
+                    {"source_file": {"$exists": False}},
+                    {"source_file": {"$nin": ["legacy-file.md"]}},
+                ]
+            },
+            {
+                "$or": [
+                    {"filename": {"$exists": False}},
+                    {"filename": {"$nin": ["legacy-file.md"]}},
+                ]
+            },
+        ]
+    }
+    from framework.knowledge.mixins.metadata_filtering import MetadataFilterMixin
+    from framework.knowledge.vectordb.pgvector_db import PGVectorDB
+
+    matcher = MetadataFilterMixin()
+    assert matcher.matches_metadata_filters({"document_id": "doc-allowed"}, captured_filters) is True
+    assert matcher.matches_metadata_filters({"source_file": "legacy-file.md"}, captured_filters) is False
+    sql, params = PGVectorDB(dsn="postgresql://test", kb_id="kb-1")._compile_filters(captured_filters)
+    assert "NOT (chunk_metadata ? 'source_file')" in sql
+    assert "NOT (chunk_metadata ? 'filename')" in sql
+    assert params == ["legacy-file.md", "legacy-file.md", "legacy-file.md"]
+    assert [document.id for document in results] == ["chunk-allowed"]
+
+
+@pytest.mark.asyncio
 async def test_hybrid_search_does_not_reorder_branch_fused_results_with_mmr(monkeypatch):
     kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
     kb._embedder = AsyncMock()

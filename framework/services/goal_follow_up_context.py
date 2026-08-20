@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from framework.evals.context import active_fixture_set
 from framework.evals.reference import eval_fixture_operation_reminder
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.goals.budget_context import goal_budget_context_from_metadata
 from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
 from framework.goals.models import GoalSnapshot
 from framework.goals.outbound_actions import OUTBOUND_ACTION_TOOL_NAMES, goal_autonomy
@@ -46,9 +47,13 @@ async def load_goal_follow_up_context(
         GoalService.list_unresolved_drift_flags(snapshot.goal.id),
     )
     fixture_set = active_fixture_set()
+    budget_context = goal_budget_context_from_metadata(snapshot.goal.extra_metadata)
+    if budget_context is None:
+        raise RuntimeError("Unattended goal follow-up is missing its immutable budget context.")
     request_context = RuntimeContext(
         agent_invocation_mode=AgentInvocationMode.DIRECT,
         eval_fixture_set=fixture_set,
+        budget_context=budget_context,
     )
     if fixture_set is not None:
         reminder = eval_fixture_operation_reminder(fixture_set)

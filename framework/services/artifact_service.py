@@ -52,6 +52,7 @@ from framework.database.base import (
 )
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
+from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import (
     ApprovalRequest,
@@ -671,6 +672,7 @@ class ArtifactService:
         """List artifacts in conversations accessible to ``user_id``."""
         db = await get_database()
         excluded = tuple(INTERNAL_ARTIFACT_TYPES)
+        scope_partition_key = current_runtime_scope_partition()
         artifacts, total = await asyncio.gather(
             db.list_artifacts_for_user(
                 user_id,
@@ -679,12 +681,14 @@ class ArtifactService:
                 exclude_artifact_types=excluded,
                 limit=limit,
                 offset=offset,
+                scope_partition_key=scope_partition_key,
             ),
             db.count_artifacts_for_user(
                 user_id,
                 artifact_type=artifact_type,
                 state=state,
                 exclude_artifact_types=excluded,
+                scope_partition_key=scope_partition_key,
             ),
         )
         return artifacts, total

@@ -33,4 +33,5 @@ async def render() -> str:
         list_func=list_artifacts,
         scope_getter=get_artifacts,
         render_xml=render_artifact_catalog,
+        runtime_resource_type="artifact_type",
     )

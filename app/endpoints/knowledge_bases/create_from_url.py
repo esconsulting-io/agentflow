@@ -358,7 +358,14 @@ async def create_kb_from_url(
                         },
                     )
                 ],
-                runtime_context={"tenant_id": current_user.tenant_name},
+                runtime_context={
+                    "tenant_id": current_user.tenant_name,
+                    "budget_context": (
+                        current_user.runtime_budget_context.model_dump(mode="json", by_alias=True, exclude_none=True)
+                        if current_user.runtime_budget_context is not None
+                        else None
+                    ),
+                },
             )
         except CreationConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc

@@ -22,6 +22,7 @@ import asyncio
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
 import contextlib
+from dataclasses import replace
 from datetime import datetime, timezone
 import hashlib
 import inspect
@@ -35,9 +36,14 @@ import uuid
 import sqlalchemy as sa
 
 from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.context.tool_context import get_tenant_id
+from framework.context.tool_context import get_auth_principal, get_tenant_id
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import KnowledgeBaseModel
+from framework.execution.scoped_runtime import (
+    runtime_denied_managed_file_document_ids,
+    runtime_denied_managed_file_names,
+    runtime_managed_file_is_enabled,
+)
 
 # Import knowledge base components
 from framework.knowledge.base import (
@@ -1601,6 +1607,45 @@ class KnowledgeBase:
 
         # Set the query on params (SearchParams now includes query field)
         params.query = query
+        requested_top_k = params.top_k
+        principal = get_auth_principal()
+        denied_document_ids = (
+            runtime_denied_managed_file_document_ids(principal, kb_id=str(self.id)) if principal is not None else []
+        )
+        denied_file_names = runtime_denied_managed_file_names(principal) if principal is not None else []
+        denial_filters: list[dict[str, Any]] = []
+        if denied_document_ids:
+            denial_filters.append(
+                {
+                    "$or": [
+                        {"document_id": {"$exists": False}},
+                        {"document_id": {"$nin": denied_document_ids}},
+                    ]
+                }
+            )
+        if denied_file_names:
+            denial_filters.extend(
+                [
+                    {
+                        "$or": [
+                            {"source_file": {"$exists": False}},
+                            {"source_file": {"$nin": denied_file_names}},
+                        ]
+                    },
+                    {
+                        "$or": [
+                            {"filename": {"$exists": False}},
+                            {"filename": {"$nin": denied_file_names}},
+                        ]
+                    },
+                ]
+            )
+        if denial_filters:
+            denial_filter: dict[str, Any] = denial_filters[0] if len(denial_filters) == 1 else {"$and": denial_filters}
+            metadata_filters = (
+                {"$and": [params.metadata_filters, denial_filter]} if params.metadata_filters else denial_filter
+            )
+            params = replace(params, metadata_filters=metadata_filters)
 
         _kb_search_type = params.search_type or "default"
 
@@ -1629,6 +1674,23 @@ class KnowledgeBase:
             orchestrator = SearchOrchestrator(self)
             response = await orchestrator.search(params)
             final_documents = response.results
+            if principal is not None:
+                final_documents = [
+                    doc
+                    for doc in final_documents
+                    if runtime_managed_file_is_enabled(
+                        principal,
+                        kb_id=str(self.id),
+                        document_id=str(doc.metadata.get("document_id") or doc.metadata.get("source_file") or doc.id),
+                        resource_name=str(
+                            doc.metadata.get("filename")
+                            or doc.metadata.get("source_file")
+                            or doc.metadata.get("document_id")
+                            or doc.id
+                        ),
+                    )
+                ]
+                final_documents = final_documents[:requested_top_k]
 
             search_type = cast(SearchType, params.search_type).value
             if params.enable_mmr and search_type == "semantic" and final_documents:

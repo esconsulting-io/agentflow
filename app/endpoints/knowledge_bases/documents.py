@@ -9,6 +9,7 @@ from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentUploadResponse
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.execution.scoped_runtime import runtime_managed_file_is_enabled
 from framework.services.s3_service import get_s3_service
 
 
@@ -59,6 +60,18 @@ async def list_kb_documents(
         await kb.initialize(load_source=False)
 
     documents = await kb.vector_db.list_documents()
+    documents = [
+        document
+        for document in documents
+        if runtime_managed_file_is_enabled(
+            current_user,
+            kb_id=str(kb.id),
+            document_id=str(document.get("document_id") or document.get("source_file") or ""),
+            resource_name=str(
+                document.get("filename") or document.get("source_file") or document.get("document_id") or ""
+            ),
+        )
+    ]
 
     return {
         "kb_id": id,
@@ -91,6 +104,13 @@ async def delete_kb_document(
 
     doc_info = await kb.vector_db.get_document_info(document_id)
     if not doc_info:
+        raise HTTPException(status_code=404, detail=f"Document '{document_id}' not found in knowledge base")
+    if not runtime_managed_file_is_enabled(
+        current_user,
+        kb_id=str(kb.id),
+        document_id=document_id,
+        resource_name=str(doc_info.get("filename") or doc_info.get("source_file") or document_id),
+    ):
         raise HTTPException(status_code=404, detail=f"Document '{document_id}' not found in knowledge base")
 
     # Delete chunks from database

@@ -450,6 +450,7 @@ class BatchJobWorker(PollingWorker):
                     job_id=job_id,
                     request_payload=request_payload,
                     tenant_id=self.tenant,
+                    budget_context_payload=(metadata.get("budget_context") if isinstance(metadata, dict) else None),
                 )
                 _metrics.increment("worker.batch.provider_jobs_submitted", tags=[f"tenant:{self.tenant}"])
             else:
@@ -458,6 +459,7 @@ class BatchJobWorker(PollingWorker):
                     request_payload=request_payload,
                     tenant_id=self.tenant,
                     user_id=job.get("created_by_user_id"),
+                    budget_context_payload=(metadata.get("budget_context") if isinstance(metadata, dict) else None),
                 )
                 _metrics.increment("worker.batch.jobs_processed", tags=[f"tenant:{self.tenant}"])
         # Same operational failure surface as _run_background_job. Programming

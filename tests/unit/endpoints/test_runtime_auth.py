@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+import uuid
 
 from fastapi import Depends, FastAPI
 from httpx import ASGITransport, AsyncClient
@@ -11,16 +12,26 @@ import pytest
 from app.endpoints import runtime_auth
 from app.endpoints.principal_guards import AGENT_IDENTITY_WRITE_SCOPE, BRANDING_WRITE_SCOPE
 from app.endpoints.shared import BaseAgentRequest
+from app.middleware import auth0_middleware
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from config import settings as config_settings
+from framework.execution.runtime_sessions import (
+    RuntimeSessionReplayError,
+    RuntimeSessionSnapshot,
+    runtime_context_digest,
+)
 from framework.execution.scoped_runtime import apply_runtime_effective_resources_to_request
+from framework.extensions import register_budget_primary_context_provider
+from framework.extensions.budget_context import restore_budget_contributions, snapshot_budget_contributions
 from framework.identity.principal import PrincipalRef
 from framework.plugins.contracts import AuthPrincipal, ScopeOption, ScopePath, ScopeRef, TenantMapping
 from framework.plugins.registry import plugin_registry
+from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition, policy_digest
 from framework.services.scoped_config_effective_service import (
     EffectiveConfigSource,
     EffectiveResourceBinding,
     EffectiveResourceBindingSource,
+    EffectiveResourceDecision,
     EffectiveScopedConfig,
 )
 from framework.services.scoped_resource_binding_service import ScopedResourceBinding
@@ -32,11 +43,21 @@ class _FakeRuntimeAuthProvider:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
         self.scopes = ("agentflow:admin", "agentflow:conversations", "agentflow:agent:chat")
+        self.assert_scope = True
 
     async def authenticate(self, *, token: str | None, headers=None, metadata=None) -> AuthPrincipal | None:
         self.calls.append({"token": token, "headers": dict(headers or {}), "metadata": dict(metadata or {})})
         if token != "external-runtime-token":
             return None
+        product = ScopeOption(
+            ref=ScopeRef(provider="fake", scope_type="product", scope_id="demo-product"),
+            display_name="Demo Product",
+        )
+        account = ScopeOption(
+            ref=ScopeRef(provider="fake", scope_type="account", scope_id="demo-account"),
+            display_name="Demo Account",
+            parent_ref=product.ref,
+        )
         return AuthPrincipal(
             provider="fake",
             issuer="https://issuer.example",
@@ -50,6 +71,7 @@ class _FakeRuntimeAuthProvider:
                 "family_name": "Lovelace",
             },
             scopes=self.scopes,
+            asserted_scope=ScopePath(segments=(product, account)) if self.assert_scope else None,
             # The provider owns its vocabulary and declares its own public surface.
             # source_token and untrusted_internal_value are deliberately undeclared.
             public_metadata_keys=("product_id", "account_id", "account_name"),
@@ -79,8 +101,9 @@ class _FakeTenantMappingProvider:
 
 
 class _FakeScopeResolver:
-    def __init__(self, *, fail: bool = False) -> None:
+    def __init__(self, *, fail: bool = False, reject_validation: bool = False) -> None:
         self.fail = fail
+        self.reject_validation = reject_validation
 
     async def resolve_scope_path(
         self,
@@ -100,6 +123,18 @@ class _FakeScopeResolver:
             parent_ref=product.ref,
         )
         return ScopePath(segments=(product, account))
+
+    async def resolve_validated_scope_path(
+        self,
+        *,
+        principal: AuthPrincipal,
+        path: tuple[ScopeRef, ...],
+    ) -> ScopePath:
+        if self.reject_validation:
+            raise ValueError("scope ancestry changed")
+        resolved = await self.resolve_scope_path(principal=principal, scope=path[-1])
+        assert resolved is not None
+        return resolved
 
 
 def _resource_binding(
@@ -151,6 +186,7 @@ class _FakeEffectiveConfigService:
         resource_bindings: tuple[ScopedResourceBinding, ...] = (),
         effective_resource_bindings: tuple[EffectiveResourceBinding, ...] = (),
         resource_binding_sources: tuple[EffectiveResourceBindingSource, ...] = (),
+        resource_decisions: tuple[EffectiveResourceDecision, ...] = (),
     ) -> None:
         self.calls: list[dict[str, Any]] = []
         self.config = config or {
@@ -160,6 +196,7 @@ class _FakeEffectiveConfigService:
         self.resource_bindings = resource_bindings
         self.effective_resource_bindings = effective_resource_bindings
         self.resource_binding_sources = resource_binding_sources
+        self.resource_decisions = resource_decisions
 
     async def get_effective_config(
         self,
@@ -186,7 +223,53 @@ class _FakeEffectiveConfigService:
             resource_bindings=self.resource_bindings,
             effective_resource_bindings=self.effective_resource_bindings,
             resource_binding_sources=self.resource_binding_sources,
+            resource_decisions=self.resource_decisions,
         )
+
+
+class _FakeSnapshotService:
+    def __init__(self) -> None:
+        self.snapshots: dict[uuid.UUID, RuntimeSessionSnapshot] = {}
+        self.generations: dict[uuid.UUID, int] = {}
+        self.revoked: set[uuid.UUID] = set()
+
+    async def persist(self, **kwargs: Any) -> RuntimeSessionSnapshot:
+        family = kwargs["session_family"]
+        generation = self.generations.get(family, 0) + 1
+        self.generations[family] = generation
+        document = kwargs["snapshot_document"]
+        scoped_context = kwargs["scoped_context"]
+        snapshot = RuntimeSessionSnapshot(
+            snapshot_id=uuid.uuid4(),
+            session_family=family,
+            generation=generation,
+            context_digest=runtime_context_digest(document),
+            context_document=document,
+            canonical_partition_key=canonical_scope_partition(
+                kwargs["tenant_name"], scoped_context.get("scopePath") or []
+            ),
+            policy_revision=uuid.uuid4(),
+            policy_digest=policy_digest(scoped_context),
+        )
+        self.snapshots[snapshot.snapshot_id] = snapshot
+        return snapshot
+
+    async def load(self, **kwargs: Any) -> RuntimeSessionSnapshot:
+        snapshot = self.snapshots[kwargs["snapshot_id"]]
+        # Rotation fence: the family generation must still be current.
+        rotated = (
+            snapshot.session_family != kwargs["session_family"]
+            or snapshot.generation != kwargs["generation"]
+            or snapshot.context_digest != kwargs["context_digest"]
+            or self.generations[snapshot.session_family] != snapshot.generation
+        )
+        # Policy fence: revocation, stamped when scoped policy changes.
+        if rotated or snapshot.snapshot_id in self.revoked:
+            raise RuntimeSessionReplayError("generation or policy changed")
+        return snapshot
+
+    def revoke(self, snapshot_id: uuid.UUID) -> None:
+        self.revoked.add(snapshot_id)
 
 
 @pytest.fixture
@@ -204,6 +287,7 @@ def configured_runtime(monkeypatch: pytest.MonkeyPatch, registry_snapshot):
     monkeypatch.setattr(config_settings, "AGENTFLOW_RUNTIME_AUTH_PROVIDER", "fake")
     monkeypatch.setattr(config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "fake")
     monkeypatch.setattr(config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "fake")
+    monkeypatch.setattr(config_settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
     monkeypatch.setattr(
         config_settings.settings,
         "AGENTFLOW_RUNTIME_SESSION_SECRET",
@@ -216,13 +300,21 @@ def configured_runtime(monkeypatch: pytest.MonkeyPatch, registry_snapshot):
     plugin_registry.register_runtime_auth_provider("fake", auth_provider, replace=True)
     plugin_registry.register_tenant_mapping_provider("fake", _FakeTenantMappingProvider(), replace=True)
     plugin_registry.register_scope_resolver("fake", _FakeScopeResolver(), replace=True)
+    snapshot_service = _FakeSnapshotService()
+    auth_provider.snapshot_service = snapshot_service
+    monkeypatch.setattr(runtime_auth, "_persist_runtime_snapshot", snapshot_service.persist)
+    monkeypatch.setattr(auth0_middleware, "_load_runtime_snapshot", snapshot_service.load)
     return auth_provider
 
 
-def _test_app(effective_service: _FakeEffectiveConfigService) -> FastAPI:
+def _test_app(
+    effective_service: _FakeEffectiveConfigService,
+    snapshot_service: _FakeSnapshotService | None = None,
+) -> FastAPI:
     app = FastAPI()
     app.include_router(runtime_auth.router, prefix="/api/v1")
     app.dependency_overrides[runtime_auth.get_scoped_config_effective_service] = lambda: effective_service
+    _ = snapshot_service  # persistence is patched at the module seam, not injected
 
     @app.get("/api/v1/probe")
     async def probe(current_user: AuthenticatedPrincipal = Depends(get_current_principal)):
@@ -252,8 +344,25 @@ def _test_app(effective_service: _FakeEffectiveConfigService) -> FastAPI:
 
 @pytest.mark.asyncio
 async def test_runtime_exchange_issues_scoped_session_for_existing_principal(configured_runtime):
-    effective_service = _FakeEffectiveConfigService()
-    app = _test_app(effective_service)
+    effective_service = _FakeEffectiveConfigService(
+        resource_decisions=(
+            EffectiveResourceDecision(
+                version="v1",
+                resource_type="tool",
+                resource_id="slack-reaction",
+                strategy="enablement",
+                binding_action="remove",
+                enabled=False,
+                binding_document={},
+                source_type="inherited",
+                provider="fake",
+                scope_type="account",
+                scope_id="demo-account",
+                binding_id="binding-1",
+            ),
+        )
+    )
+    app = _test_app(effective_service, configured_runtime.snapshot_service)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.post(
@@ -284,9 +393,10 @@ async def test_runtime_exchange_issues_scoped_session_for_existing_principal(con
     }
     assert body["scopedContext"]["effectiveConfigDetail"]["effectiveResourceBindings"] is None
     assert body["scopedContext"]["effectiveConfigDetail"]["governedResourceTypes"] is None
-    assert "source_token" not in body["scopedContext"]["metadata"]
-    assert "source_token" not in body["scopedContext"]["principal"]["metadata"]
-    assert "untrusted_internal_value" not in body["scopedContext"]["metadata"]
+    assert body["scopedContext"]["effectiveConfigDetail"]["resourceDecisions"][0]["enabled"] is False
+    assert body["scopedContext"]["effectiveConfigDetail"]["toolDecisions"][0]["resource_id"] == "slack-reaction"
+    assert "metadata" not in body["scopedContext"]
+    assert "principal" not in body["scopedContext"]
     assert "external-runtime-token" not in response.text
     claims = jwt.decode(
         body["accessToken"],
@@ -297,6 +407,50 @@ async def test_runtime_exchange_issues_scoped_session_for_existing_principal(con
     )
     assert "external-runtime-token" not in str(claims)
     assert "source_token" not in str(claims)
+    assert "runtime" not in claims
+    persisted_snapshot = configured_runtime.snapshot_service.snapshots[uuid.UUID(claims["snapshot_id"])]
+    persisted_runtime = persisted_snapshot.context_document["runtime"]
+    assert persisted_snapshot.canonical_partition_key == canonical_scope_partition(
+        "runtime_tenant", persisted_runtime["scopePath"]
+    )
+    assert persisted_runtime["scopePartitionEnforced"] is True
+    assert persisted_snapshot.policy_digest == policy_digest(persisted_runtime)
+    # MCP's metadata allowlist still governs what the session records.
+    assert "source_token" not in persisted_runtime["metadata"]
+    assert "source_token" not in persisted_runtime["principal"]["metadata"]
+    assert "untrusted_internal_value" not in persisted_runtime["metadata"]
+    claims = jwt.decode(body["accessToken"], options={"verify_signature": False})
+    assert "runtime" not in claims
+    assert "budgetContext" not in body["scopedContext"]
+    prohibited_claims = {
+        "account_id",
+        "budgetContext",
+        "email",
+        "name",
+        "policy_snapshot_digest",
+        "policy_snapshot_id",
+        "policy_snapshot_revision",
+        "provider",
+        "runtime",
+        "scope_partition",
+        "scope_path",
+    }
+    assert prohibited_claims.isdisjoint(claims)
+    assert claims["jti"]
+    assert claims["snapshot_id"]
+    assert claims["session_family"] == body["sessionFamily"]
+    assert claims["generation"] == 1
+    assert len(claims["context_digest"]) == 64
+    persisted_snapshot = configured_runtime.snapshot_service.snapshots[uuid.UUID(claims["snapshot_id"])]
+    persisted_context = persisted_snapshot.context_document["runtime"]
+    assert persisted_context["budgetContext"]["primarySubject"] == {
+        "provider": "default",
+        "subjectType": "tenant",
+        "subjectId": "runtime_tenant",
+        "displayName": "runtime_tenant",
+    }
+    assert "budgetContext" not in body["scopedContext"]
+    assert "principal" not in body["scopedContext"]
     assert effective_service.calls == [
         {
             "provider": "fake",
@@ -325,6 +479,35 @@ async def test_runtime_exchange_issues_scoped_session_for_existing_principal(con
     assert probe_body["accountId"] == "demo-account"
     assert probe_body["name"] == "Runtime User"
     assert probe_body["context"]["effectiveConfig"]["features"]["runtimeScoped"] is True
+
+
+@pytest.mark.asyncio
+async def test_runtime_exchange_rotation_invalidates_old_token_in_same_session_family(configured_runtime):
+    app = _test_app(_FakeEffectiveConfigService())
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        first = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
+        family = first.json()["sessionFamily"]
+        second = await client.post(
+            "/api/v1/auth/runtime/exchange",
+            json={"token": "external-runtime-token", "sessionFamily": family},
+        )
+        stale = await client.get(
+            "/api/v1/probe",
+            headers={"Authorization": f"Bearer {first.json()['accessToken']}"},
+        )
+        current = await client.get(
+            "/api/v1/probe",
+            headers={"Authorization": f"Bearer {second.json()['accessToken']}"},
+        )
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert stale.status_code == 401
+    assert stale.json()["detail"] == "Runtime session is stale or invalid."
+    assert current.status_code == 200
+    claims = jwt.decode(second.json()["accessToken"], options={"verify_signature": False})
+    assert claims["generation"] == 2
 
 
 @pytest.mark.asyncio
@@ -388,7 +571,7 @@ async def test_runtime_exchange_projects_effective_resource_policy_into_chat_req
         ),
         resource_binding_sources=tuple(_resource_binding_source(binding) for binding in raw_bindings),
     )
-    app = _test_app(effective_service)
+    app = _test_app(effective_service, configured_runtime.snapshot_service)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         exchange = await client.post(
@@ -449,7 +632,7 @@ async def test_runtime_exchange_projects_policy_resolving_to_no_resources_as_emp
         resource_bindings=(remove_binding,),
         resource_binding_sources=(_resource_binding_source(remove_binding),),
     )
-    app = _test_app(effective_service)
+    app = _test_app(effective_service, configured_runtime.snapshot_service)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.post(
@@ -464,9 +647,28 @@ async def test_runtime_exchange_projects_policy_resolving_to_no_resources_as_emp
 
 
 @pytest.mark.asyncio
+async def test_runtime_exchange_rejects_requested_scope_that_differs_from_authenticated_assertion(
+    configured_runtime,
+):
+    app = _test_app(_FakeEffectiveConfigService(), configured_runtime.snapshot_service)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/api/v1/auth/runtime/exchange",
+            json={
+                "token": "external-runtime-token",
+                "scope": {"scopeType": "account", "scopeId": "sibling-account"},
+            },
+        )
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Requested runtime scope does not match authenticated scope."}
+
+
+@pytest.mark.asyncio
 async def test_runtime_exchange_rejects_invalid_effective_settings(configured_runtime):
     effective_service = _FakeEffectiveConfigService({"settings": {"general": {"showReasoning": "yes"}}})
-    app = _test_app(effective_service)
+    app = _test_app(effective_service, configured_runtime.snapshot_service)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.post(
@@ -482,9 +684,10 @@ async def test_runtime_exchange_rejects_invalid_effective_settings(configured_ru
 async def test_runtime_exchange_falls_back_to_tenant_session_when_scope_resolution_fails(
     configured_runtime,
 ):
+    configured_runtime.assert_scope = False
     plugin_registry.register_scope_resolver("fake", _FakeScopeResolver(fail=True), replace=True)
     effective_service = _FakeEffectiveConfigService()
-    app = _test_app(effective_service)
+    app = _test_app(effective_service, configured_runtime.snapshot_service)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.post(
@@ -506,9 +709,84 @@ async def test_runtime_exchange_falls_back_to_tenant_session_when_scope_resoluti
 
 
 @pytest.mark.asyncio
-async def test_runtime_exchange_accepts_authorization_bearer_token(configured_runtime):
+async def test_runtime_exchange_rejects_requested_scope_when_resolution_fails(
+    configured_runtime,
+):
+    plugin_registry.register_scope_resolver("fake", _FakeScopeResolver(fail=True), replace=True)
     effective_service = _FakeEffectiveConfigService()
     app = _test_app(effective_service)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/api/v1/auth/runtime/exchange",
+            json={
+                "token": "external-runtime-token",
+                "scope": {"provider": "fake", "scopeType": "account", "scopeId": "demo-account"},
+            },
+        )
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Runtime scoped identity could not be resolved."}
+    assert effective_service.calls == []
+
+
+@pytest.mark.asyncio
+async def test_runtime_exchange_rejects_requested_scope_when_canonical_validation_fails(
+    configured_runtime,
+):
+    configured_runtime.assert_scope = False
+    plugin_registry.register_scope_resolver(
+        "fake",
+        _FakeScopeResolver(reject_validation=True),
+        replace=True,
+    )
+    effective_service = _FakeEffectiveConfigService()
+    app = _test_app(effective_service)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/api/v1/auth/runtime/exchange",
+            json={
+                "token": "external-runtime-token",
+                "scope": {"provider": "fake", "scopeType": "account", "scopeId": "demo-account"},
+            },
+        )
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Runtime scope path is invalid."}
+    assert configured_runtime.snapshot_service.snapshots == {}
+    assert effective_service.calls == []
+
+
+@pytest.mark.asyncio
+async def test_runtime_exchange_fails_closed_when_budget_provider_is_unavailable(
+    configured_runtime,
+):
+    snapshot = snapshot_budget_contributions()
+
+    async def unavailable_budget_provider(**_kwargs):
+        raise RuntimeError("budget directory unavailable")
+
+    register_budget_primary_context_provider(unavailable_budget_provider)
+    effective_service = _FakeEffectiveConfigService()
+    app = _test_app(effective_service)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                "/api/v1/auth/runtime/exchange",
+                json={"token": "external-runtime-token"},
+            )
+    finally:
+        restore_budget_contributions(snapshot)
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Runtime budget context could not be resolved."}
+
+
+@pytest.mark.asyncio
+async def test_runtime_exchange_accepts_authorization_bearer_token(configured_runtime):
+    effective_service = _FakeEffectiveConfigService()
+    app = _test_app(effective_service, configured_runtime.snapshot_service)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.post(

@@ -1223,7 +1223,7 @@ class _AgentCatalogMixin:
             async with self.async_session_factory() as session:
                 result = await session.execute(
                     text(
-                        "SELECT guardrail_slug AS slug, stage, execution_mode, evaluator_type, "
+                        "SELECT guardrail_slug AS id, guardrail_slug AS slug, stage, execution_mode, evaluator_type, "
                         "policy, model, config, replacement_message, cadence "
                         "FROM agent_guardrails "
                         "WHERE agent_id = :agent_id AND is_active = true "

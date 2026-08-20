@@ -1,0 +1,71 @@
+{
+  "schemaVersion": 1,
+  "pathOrder": ["product", "hq", "account"],
+  "paths": {
+    "hq": [
+      {"provider": "xplor", "scope_type": "product", "scope_id": "product-mt"},
+      {"provider": "xplor", "scope_type": "hq", "scope_id": "hq-cousteau"}
+    ],
+    "athens": [
+      {"provider": "xplor", "scope_type": "product", "scope_id": "product-mt"},
+      {"provider": "xplor", "scope_type": "hq", "scope_id": "hq-cousteau"},
+      {"provider": "xplor", "scope_type": "account", "scope_id": "account-athens"}
+    ],
+    "sibling": [
+      {"provider": "xplor", "scope_type": "product", "scope_id": "product-mt"},
+      {"provider": "xplor", "scope_type": "hq", "scope_id": "hq-cousteau"},
+      {"provider": "xplor", "scope_type": "account", "scope_id": "account-tokyo"}
+    ]
+  },
+  "resourceTypes": [
+    {"resource_type": "tool", "strategy": "enablement"},
+    {"resource_type": "mcp_server", "strategy": "enablement"},
+    {"resource_type": "integration", "strategy": "enablement"},
+    {"resource_type": "guardrail", "strategy": "enablement"},
+    {"resource_type": "agent", "strategy": "enablement"},
+    {"resource_type": "sub_agent", "strategy": "enablement"},
+    {"resource_type": "knowledge_base", "strategy": "catalog"},
+    {"resource_type": "artifact_type", "strategy": "catalog"},
+    {"resource_type": "skill", "strategy": "catalog"},
+    {"resource_type": "managed_file", "strategy": "partitioned"},
+    {"resource_type": "wiki", "strategy": "partitioned"},
+    {"resource_type": "branding", "strategy": "configuration"},
+    {"resource_type": "memory_policy", "strategy": "configuration"}
+  ],
+  "scenarios": [
+    {
+      "id": "hq-remove-child-inherits",
+      "path": "athens",
+      "bindings": [
+        {"scope": "product-mt", "resource_type": "tool", "resource_id": "slack-reaction", "action": "add"},
+        {"scope": "hq-cousteau", "resource_type": "tool", "resource_id": "slack-reaction", "action": "remove"}
+      ],
+      "expected": {"enabled": false, "source_scope_id": "hq-cousteau", "action": "remove"}
+    },
+    {
+      "id": "account-add-wins",
+      "path": "athens",
+      "bindings": [
+        {"scope": "hq-cousteau", "resource_type": "knowledge_base", "resource_id": "kb-1", "action": "remove"},
+        {"scope": "account-athens", "resource_type": "knowledge_base", "resource_id": "kb-1", "action": "add"}
+      ],
+      "expected": {"enabled": true, "source_scope_id": "account-athens", "action": "add"}
+    },
+    {
+      "id": "sibling-isolation",
+      "path": "sibling",
+      "bindings": [
+        {"scope": "account-athens", "resource_type": "skill", "resource_id": "private-skill", "action": "add"}
+      ],
+      "expected": {"present": false}
+    },
+    {
+      "id": "reset-restores-hq",
+      "path": "athens",
+      "bindings": [
+        {"scope": "hq-cousteau", "resource_type": "branding", "resource_id": "default", "action": "override", "document": {"theme": {"accent": "blue"}}}
+      ],
+      "expected": {"source_scope_id": "hq-cousteau", "document": {"theme": {"accent": "blue"}}}
+    }
+  ]
+}

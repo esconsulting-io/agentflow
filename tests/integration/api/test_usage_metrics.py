@@ -21,6 +21,11 @@ from app.asgi import app
 from app.middleware.auth0_middleware import get_current_user
 from framework.database.connection import get_database, set_current_tenant
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.integration.api.canonical_usage_columns import (
+    CANONICAL_USAGE_COLUMNS_SQL,
+    CANONICAL_USAGE_VALUES_SQL,
+    canonical_usage_params,
+)
 
 pytestmark = [
     pytest.mark.integration,
@@ -213,13 +218,19 @@ async def _insert_event(
             agent_id, agent_name, conversation_id, provider, model_name,
             input_tokens, output_tokens, cached_tokens, cache_write_tokens,
             input_cost_usd, output_cost_usd, total_cost_usd,
-            pricing_version, duration_ms, success, metadata
+            pricing_version, duration_ms, success, metadata,
+            """
+        + CANONICAL_USAGE_COLUMNS_SQL
+        + """
         ) VALUES (
             COALESCE(:created_at, NOW()), :tenant_name, :user_id, :principal_type,
             :agent_id, :agent_name, :conversation_id, :provider, :model_name,
             :input_tokens, :output_tokens, :cached_tokens, :cache_write_tokens,
             0, 0, :total_cost_usd,
-            '2026-04-23', :duration_ms, :success, CAST(:metadata AS JSONB)
+            '2026-04-23', :duration_ms, :success, CAST(:metadata AS JSONB),
+            """
+        + CANONICAL_USAGE_VALUES_SQL
+        + """
         )
         """
     )
@@ -244,6 +255,7 @@ async def _insert_event(
                 "duration_ms": duration_ms,
                 "success": success,
                 "metadata": json.dumps(metadata or {}),
+                **canonical_usage_params(tenant_name=TENANT, created_at=created_at),
             },
         )
         await session.commit()

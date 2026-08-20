@@ -335,6 +335,7 @@ class _GrantsMixin:
         user_id: str,
         *,
         required_access_level: ConversationGrantAccessLevel = "viewer",
+        scope_partition_key: str | None = None,
     ) -> bool:
         """Verify that a user or tenant grant authorizes access to a conversation."""
         _, validated_user_id, validated_access_level = validate_conversation_grant_values(
@@ -345,12 +346,14 @@ class _GrantsMixin:
         )
         try:
             async with self.async_session_factory() as session:
-                stmt = select(Conversation.id).where(
-                    Conversation.id == conversation_id,
+                stmt = select(Conversation.id).where(Conversation.id == conversation_id)
+                if scope_partition_key is not None:
+                    stmt = stmt.where(Conversation.scope_partition_key == scope_partition_key)
+                stmt = stmt.where(
                     self._conversation_grant_exists(
                         user_id=validated_user_id,
                         required_access_level=validated_access_level,
-                    ),
+                    )
                 )
                 result = await session.execute(stmt)
                 return result.scalar_one_or_none() is not None
@@ -361,7 +364,13 @@ class _GrantsMixin:
             )
             raise
 
-    async def mark_conversation_read(self, conversation_id: str, user_id: str) -> datetime | None:
+    async def mark_conversation_read(
+        self,
+        conversation_id: str,
+        user_id: str,
+        *,
+        scope_partition_key: str | None = None,
+    ) -> datetime | None:
         """Stamp per-user ``last_read_at`` for a grant-visible conversation."""
         try:
             async with self.async_session_factory() as session:
@@ -369,6 +378,7 @@ class _GrantsMixin:
                 access_stmt = select(Conversation.id).where(
                     Conversation.id == conversation_id,
                     Conversation.is_active,
+                    Conversation.scope_partition_key.is_not_distinct_from(scope_partition_key),
                     self._conversation_grant_exists(user_id=user_id, required_access_level="viewer"),
                 )
                 if (await session.execute(access_stmt)).scalar_one_or_none() is None:

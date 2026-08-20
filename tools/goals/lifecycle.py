@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from framework import ToolRuntimeContext
 from framework.context.tool_context import get_tenant_id
 from framework.decorators.tool import tool
+from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
 from framework.goals.feature_policy import GoalFeatureDisabledError, require_goal_feature_enabled
 from framework.goals.models import (
     CRITERION_TITLE_MAX_CHARS,
@@ -286,6 +287,9 @@ async def start_goal(
         "created_by": "agent_tool",
         "tool_call_id": call_id,
     }
+    if runtime.budget_context is None:
+        raise _tool_error(tool_name, "start_goal requires the trusted budget context for this turn")
+    metadata[GOAL_BUDGET_CONTEXT_METADATA_KEY] = goal_budget_context_payload(runtime.budget_context)
     boundaries = _optional_summary(operating_boundaries, field_name="operating_boundaries", tool_name=tool_name)
     if boundaries is not None:
         metadata["operating_boundaries"] = boundaries

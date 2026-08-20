@@ -21,7 +21,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.artifacts import Artifact
-from framework.context.tool_context import clear_context
+from framework.context.tool_context import clear_context, set_artifacts
 from framework.exceptions import ToolError
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.internal import load_artifact_spec as load_artifact_spec_module
@@ -98,3 +98,34 @@ async def test_empty_teaching_body_does_not_soft_succeed(monkeypatch: pytest.Mon
         raise AssertionError(f"empty body soft-succeeded with {result!r}")
 
     assert exc_info.value.error_type == "ARTIFACT_SPEC_LOAD_ERROR"
+
+
+async def test_empty_runtime_scope_denies_direct_artifact_spec_lookup(monkeypatch: pytest.MonkeyPatch):
+    async def _list_artifacts(*, db, agent_id, scope=None):
+        assert agent_id == "agent-main"
+        assert scope == []
+        return []
+
+    set_artifacts([])
+    monkeypatch.setattr(load_artifact_spec_module, "list_artifacts", _list_artifacts)
+    monkeypatch.setattr(load_artifact_spec_module, "get_database", AsyncMock(return_value=object()))
+
+    with pytest.raises(ToolError) as exc_info:
+        await load_artifact_spec_module.load_artifact_spec("draft_email")
+
+    assert exc_info.value.error_type == "ARTIFACT_SPEC_LOAD_ERROR"
+
+
+async def test_omitted_runtime_scope_filters_denied_bound_artifact(monkeypatch: pytest.MonkeyPatch):
+    _patch_catalog(monkeypatch, [_artifact(name="report", body="SECRET_SPEC")])
+    monkeypatch.setattr(
+        load_artifact_spec_module,
+        "runtime_resource_is_enabled",
+        lambda *_args, **_kwargs: False,
+    )
+
+    with pytest.raises(ToolError) as exc_info:
+        await load_artifact_spec_module.load_artifact_spec("report")
+
+    assert exc_info.value.error_type == "ARTIFACT_SPEC_LOAD_ERROR"
+    assert "SECRET_SPEC" not in str(exc_info.value)

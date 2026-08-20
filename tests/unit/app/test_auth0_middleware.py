@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+import uuid
 
 from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, SecurityScopes
@@ -8,9 +9,19 @@ from starlette.requests import Request
 
 from app.middleware import auth0_middleware
 import config.settings as config_settings
+from framework.budget.providers import tenant_budget_context
 from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
 from framework.plugins import AuthPrincipal, ScopeRef, TenantMapping, plugin_registry
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+
+
+def _async_returning(value):
+    """Stand in for an async principal factory that yields a fixed principal."""
+
+    async def _factory(_request=None):
+        return value
+
+    return _factory
 
 
 @pytest.fixture(autouse=True)
@@ -27,6 +38,41 @@ def _request(headers: dict[str, str] | None = None) -> Request:
         (key.lower().encode("latin-1"), value.encode("latin-1")) for key, value in (headers or {}).items()
     ]
     return Request({"type": "http", "headers": encoded_headers})
+
+
+def _runtime_snapshot_claims(*, provider: str) -> dict[str, object]:
+    _ = provider
+    return {
+        "snapshot_id": "4fefc58a-c1ee-4b0f-a99b-f88ccdf3a29d",
+        "session_family": "82e7cc41-5c89-44aa-9293-68804a9bd87b",
+        "generation": 2,
+        "context_digest": "a" * 64,
+    }
+
+
+def _install_runtime_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+    payload: object,
+    *,
+    include_budget_context: bool = True,
+) -> None:
+    if include_budget_context and isinstance(payload, dict):
+        payload = dict(payload)
+        payload.setdefault(
+            "budgetContext",
+            tenant_budget_context("tenant-good").model_dump(mode="json", by_alias=True, exclude_none=True),
+        )
+
+    async def load_snapshot(**_kwargs: object) -> SimpleNamespace:
+        return SimpleNamespace(
+            snapshot_id=uuid.UUID("4fefc58a-c1ee-4b0f-a99b-f88ccdf3a29d"),
+            context_document={"runtime": payload},
+            canonical_partition_key="runtime-provider:account:demo-account",
+            policy_revision=uuid.UUID("273d1472-0000-4000-8000-000000000053"),
+            policy_digest="d46e73f8a1885d32d616a33f0341336bc5063f774f1e3330406b3bf7621be407",
+        )
+
+    monkeypatch.setattr(auth0_middleware, "_load_runtime_snapshot", load_snapshot)
 
 
 def _principal(
@@ -1274,7 +1320,7 @@ async def test_get_optional_user_returns_dev_user_when_bypass_enabled_without_cr
         seen.append(tenant_name)
 
     monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", True)
-    monkeypatch.setattr(auth0_middleware, "_get_dev_user", lambda _request=None: expected_dev_user)
+    monkeypatch.setattr(auth0_middleware, "_get_dev_user", _async_returning(expected_dev_user))
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", capture_set_current_tenant)
 
     user = await auth0_middleware.get_optional_user(_request(), None)
@@ -1294,7 +1340,7 @@ async def test_get_optional_user_dev_bypass_ignores_service_tier_lookup_failure(
         raise RuntimeError("tenant context unavailable")
 
     monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", True)
-    monkeypatch.setattr(auth0_middleware, "_get_dev_user", lambda _request=None: expected_dev_user)
+    monkeypatch.setattr(auth0_middleware, "_get_dev_user", _async_returning(expected_dev_user))
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _tenant_name: None)
     monkeypatch.setattr(tenant_config_service, "get_tenant_service_tier", _get_tenant_service_tier)
 
@@ -1332,7 +1378,7 @@ async def test_get_current_user_returns_dev_user_when_bypass_enabled_and_no_cred
         seen.append(tenant_name)
 
     monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", True)
-    monkeypatch.setattr(auth0_middleware, "_get_dev_user", lambda _request=None: expected_dev_user)
+    monkeypatch.setattr(auth0_middleware, "_get_dev_user", _async_returning(expected_dev_user))
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", capture_set_current_tenant)
 
     user = await auth0_middleware.get_current_user(_request(), None)
@@ -1814,18 +1860,25 @@ async def test_runtime_session_uses_signed_canonical_user_id(monkeypatch, _reset
             "principal_provider": "oidc",
             "principal_issuer": "https://login.example.com/",
             "principal_subject": "oidc|originating-user",
-            "runtime": {
-                "principal": {
-                    "userId": "external-runtime-profile-row",
-                    "email": "runtime@example.com",
-                    "displayName": "Runtime User",
-                }
-            },
+            **_runtime_snapshot_claims(provider="oidc"),
         }
 
     monkeypatch.setattr(auth0_middleware, "_verify_runtime_session_token", fake_verify_runtime_session_token)
     monkeypatch.setattr(auth0_middleware, "_matches_configured_runtime_session_issuer", lambda _claims: True)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
+    _install_runtime_snapshot(
+        monkeypatch,
+        {
+            "provider": "oidc",
+            "principal": {
+                "userId": "external-runtime-profile-row",
+                "email": "runtime@example.com",
+                "displayName": "Runtime User",
+            },
+            "scopePath": [],
+            "effectiveConfig": {},
+        },
+    )
 
     try:
         user = await auth0_middleware.get_current_user(_request(), _credentials())
@@ -1858,12 +1911,22 @@ async def test_runtime_session_does_not_use_email_as_missing_name(monkeypatch, _
             "principal_provider": "oidc",
             "principal_issuer": "https://login.example.com/",
             "principal_subject": "oidc|originating-user",
-            "runtime": {"principal": {"email": "runtime@example.com"}},
+            **_runtime_snapshot_claims(provider="oidc"),
         }
 
     monkeypatch.setattr(auth0_middleware, "_verify_runtime_session_token", fake_verify_runtime_session_token)
     monkeypatch.setattr(auth0_middleware, "_matches_configured_runtime_session_issuer", lambda _claims: True)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
+    # The token is opaque: identity travels in the session snapshot.
+    _install_runtime_snapshot(
+        monkeypatch,
+        {
+            "provider": "oidc",
+            "principal": {"email": "runtime@example.com"},
+            "scopePath": [],
+            "effectiveConfig": {},
+        },
+    )
 
     user = await auth0_middleware.get_current_user(_request(), _credentials())
 
@@ -1893,9 +1956,13 @@ async def test_runtime_machine_session_uses_authenticated_service_subject(
             subject="runtime-service|credential-subject",
             kind="service",
         ).user_id,
-        "runtime": {},
+        **_runtime_snapshot_claims(provider="runtime-provider"),
     }
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
+    _install_runtime_snapshot(
+        monkeypatch,
+        {"provider": "runtime-provider", "scopePath": [], "effectiveConfig": {}},
+    )
 
     try:
         principal = await auth0_middleware._build_runtime_session_principal(claims, raw_token="token")
@@ -1905,8 +1972,130 @@ async def test_runtime_machine_session_uses_authenticated_service_subject(
 
     assert principal.identity.subject == "runtime-service|credential-subject"
     assert principal.token_subject == "runtime-service|credential-subject"
+    assert principal.runtime_budget_context == tenant_budget_context("tenant-good")
     assert get_usage_principal_id() == principal.user_id
     assert tenant_context == ("tenant-good", principal.user_id)
+
+
+def _opaque_runtime_claims() -> dict[str, object]:
+    identity = PrincipalRef(
+        provider="runtime-provider",
+        issuer="https://runtime.example.com/",
+        subject="runtime-service|credential-subject",
+        kind="service",
+    )
+    return {
+        "iss": "agentflow://runtime",
+        "sub": identity.subject,
+        "tenant": "tenant-good",
+        "principal_type": "service",
+        "principal_provider": identity.provider,
+        "principal_issuer": identity.issuer,
+        "principal_subject": identity.subject,
+        "user_id": identity.user_id,
+        **_runtime_snapshot_claims(provider=identity.provider),
+    }
+
+
+@pytest.mark.asyncio
+async def test_runtime_session_rejects_legacy_embedded_context_without_snapshot(
+    monkeypatch,
+    _reset_usage_context,
+):
+    claims = _opaque_runtime_claims()
+    for key in ("snapshot_id", "session_family", "generation", "context_digest"):
+        claims.pop(key)
+    claims["runtime"] = {"provider": "untrusted-embedded-context"}
+    monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await auth0_middleware._build_runtime_session_principal(claims, raw_token="token")
+
+    assert exc_info.value.status_code == 401
+    assert exc_info.value.detail == "Runtime session is stale or invalid."
+
+
+@pytest.mark.asyncio
+async def test_runtime_session_rejects_stale_opaque_snapshot(monkeypatch, _reset_usage_context):
+    from framework.execution.runtime_sessions import RuntimeSessionReplayError
+
+    async def stale_snapshot(**_kwargs):
+        raise RuntimeSessionReplayError("generation changed")
+
+    monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
+    monkeypatch.setattr(auth0_middleware, "_load_runtime_snapshot", stale_snapshot)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await auth0_middleware._build_runtime_session_principal(_opaque_runtime_claims(), raw_token="token")
+
+    assert exc_info.value.status_code == 401
+    assert exc_info.value.detail == "Runtime session is stale or invalid."
+
+
+@pytest.mark.asyncio
+async def test_runtime_session_reports_snapshot_store_outage_as_retryable(monkeypatch, _reset_usage_context):
+    async def unavailable_snapshot(**_kwargs):
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
+    monkeypatch.setattr(auth0_middleware, "_load_runtime_snapshot", unavailable_snapshot)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await auth0_middleware._build_runtime_session_principal(_opaque_runtime_claims(), raw_token="token")
+
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.detail == "Runtime session verification is temporarily unavailable."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("payload", "detail"),
+    [
+        (
+            {"provider": "runtime-provider", "scopePath": [], "effectiveConfig": {}},
+            "Runtime policy snapshot is missing its budget context.",
+        ),
+        (
+            {
+                "provider": "runtime-provider",
+                "scopePath": [],
+                "effectiveConfig": {},
+                "budgetContext": {"provider": "invalid"},
+            },
+            "Runtime policy snapshot contains an invalid budget context.",
+        ),
+    ],
+)
+async def test_runtime_session_rejects_missing_or_invalid_budget_context(
+    monkeypatch,
+    _reset_usage_context,
+    payload: dict[str, object],
+    detail: str,
+):
+    claims = {
+        "iss": "agentflow://runtime",
+        "sub": "runtime-service|credential-subject",
+        "tenant": "tenant-good",
+        "principal_type": "service",
+        "principal_provider": "runtime-provider",
+        "principal_issuer": "https://runtime.example.com/",
+        "principal_subject": "runtime-service|credential-subject",
+        "user_id": PrincipalRef(
+            provider="runtime-provider",
+            issuer="https://runtime.example.com/",
+            subject="runtime-service|credential-subject",
+            kind="service",
+        ).user_id,
+        **_runtime_snapshot_claims(provider="runtime-provider"),
+    }
+    monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
+    _install_runtime_snapshot(monkeypatch, payload, include_budget_context=False)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await auth0_middleware._build_runtime_session_principal(claims, raw_token="token")
+
+    assert exc_info.value.status_code == 401
+    assert exc_info.value.detail == detail
 
 
 @pytest.mark.asyncio
@@ -1930,9 +2119,13 @@ async def test_runtime_session_rejects_non_object_effective_config(
             subject="runtime-service|credential-subject",
             kind="service",
         ).user_id,
-        "runtime": {"effectiveConfig": invalid_effective_config},
+        **_runtime_snapshot_claims(provider="runtime-provider"),
     }
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
+    _install_runtime_snapshot(
+        monkeypatch,
+        {"provider": "runtime-provider", "scopePath": [], "effectiveConfig": invalid_effective_config},
+    )
 
     with pytest.raises(HTTPException) as exc_info:
         await auth0_middleware._build_runtime_session_principal(claims, raw_token="token")
@@ -2124,7 +2317,7 @@ async def test_dev_auth_bypass_sets_usage_context_to_human(monkeypatch, _reset_u
     monkeypatch.setattr(
         auth0_middleware,
         "_get_dev_user",
-        lambda _request=None: auth0_middleware._bind_authenticated_principal(expected_dev_user),
+        _async_returning(auth0_middleware._bind_authenticated_principal(expected_dev_user)),
     )
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
 
@@ -2228,7 +2421,7 @@ async def test_dev_bypass_binds_tool_context_tenant(monkeypatch):
     expected_dev_user = _principal(user_id=canonical_test_user_id("dev|local-user"), tenant="dev-tenant")
 
     monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", True)
-    monkeypatch.setattr(auth0_middleware, "_get_dev_user", lambda _request=None: expected_dev_user)
+    monkeypatch.setattr(auth0_middleware, "_get_dev_user", _async_returning(expected_dev_user))
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
 
     await auth0_middleware.get_current_user(_request(), None)

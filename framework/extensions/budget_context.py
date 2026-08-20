@@ -1,0 +1,358 @@
+"""Typed, single-owner budget contributions for configured extensions."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import threading
+from typing import Generic, Literal, Protocol, TypeVar
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from framework.budget.context import BudgetContext, BudgetGuardrailIdentity, BudgetSubject
+from framework.budget.policy import BudgetPolicyDocument
+from framework.budget.providers import tenant_budget_context
+from framework.extensions.contributions import ExtensionContributionError
+from framework.plugins.contracts import AuthPrincipal, ScopePath
+
+
+class BudgetPrimaryContextProvider(Protocol):
+    async def __call__(
+        self,
+        *,
+        principal: AuthPrincipal,
+        tenant_name: str,
+        scope_path: ScopePath | None,
+    ) -> BudgetContext | None: ...
+
+
+class BudgetGuardrailIdentityContributor(Protocol):
+    async def __call__(
+        self,
+        *,
+        principal: AuthPrincipal,
+        budget_context: BudgetContext,
+    ) -> BudgetGuardrailIdentity: ...
+
+
+class BudgetReportingEntitlement(BaseModel):
+    """Current authorization boundary for immutable budget rollups."""
+
+    mode: Literal["all", "attribution_subjects"] = "all"
+    attribution_subjects: tuple[BudgetSubject, ...] = Field(default=(), alias="attributionSubjects", max_length=10_000)
+    required_lineage_subject: BudgetSubject | None = Field(default=None, alias="requiredLineageSubject")
+
+    model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
+
+    @model_validator(mode="after")
+    def _validate_mode(self) -> BudgetReportingEntitlement:
+        if self.mode == "all" and (self.attribution_subjects or self.required_lineage_subject is not None):
+            raise ValueError("unrestricted reporting entitlement cannot contain filters")
+        if self.mode == "attribution_subjects" and not self.attribution_subjects:
+            raise ValueError("filtered reporting entitlement requires attribution subjects")
+        identities = {subject.identity_key for subject in self.attribution_subjects}
+        if len(identities) != len(self.attribution_subjects):
+            raise ValueError("reporting entitlement subjects must be unique")
+        return self
+
+    @classmethod
+    def all_history(cls) -> BudgetReportingEntitlement:
+        return cls(mode="all")
+
+    @classmethod
+    def for_attribution_subjects(
+        cls,
+        subjects: tuple[BudgetSubject, ...],
+        *,
+        required_lineage_subject: BudgetSubject | None = None,
+    ) -> BudgetReportingEntitlement:
+        return cls(
+            mode="attribution_subjects",
+            attributionSubjects=subjects,
+            requiredLineageSubject=required_lineage_subject,
+        )
+
+
+class BudgetReportingEntitlementProvider(Protocol):
+    async def __call__(
+        self,
+        *,
+        principal: AuthPrincipal,
+        tenant_name: str,
+        scope_path: ScopePath | None,
+        budget_context: BudgetContext,
+    ) -> BudgetReportingEntitlement: ...
+
+
+class BudgetReportingSubjectLabelProvider(Protocol):
+    async def __call__(
+        self,
+        *,
+        principal: AuthPrincipal,
+        tenant_name: str,
+        budget_context: BudgetContext,
+        subjects: tuple[BudgetSubject, ...],
+    ) -> tuple[BudgetSubject, ...]: ...
+
+
+_ProviderT = TypeVar("_ProviderT")
+
+
+class _SingleOwnerRegistry(Generic[_ProviderT]):
+    def __init__(self, *, contribution_name: str) -> None:
+        self._contribution_name = contribution_name
+        self._provider: _ProviderT | None = None
+        self._lock = threading.RLock()
+
+    def register(self, provider: _ProviderT) -> None:
+        if not callable(provider):
+            raise ExtensionContributionError(f"{self._contribution_name} must be callable")
+        with self._lock:
+            if self._provider is provider:
+                return
+            if self._provider is not None:
+                raise ExtensionContributionError(f"{self._contribution_name} is already registered")
+            self._provider = provider
+
+    def get(self) -> _ProviderT | None:
+        with self._lock:
+            return self._provider
+
+    def snapshot(self) -> _ProviderT | None:
+        return self.get()
+
+    def restore(self, provider: _ProviderT | None) -> None:
+        with self._lock:
+            self._provider = provider
+
+
+budget_primary_context_provider_registry = _SingleOwnerRegistry[BudgetPrimaryContextProvider](
+    contribution_name="budget primary-context provider"
+)
+budget_guardrail_identity_contributor_registry = _SingleOwnerRegistry[BudgetGuardrailIdentityContributor](
+    contribution_name="budget guardrail-identity contributor"
+)
+budget_reporting_entitlement_provider_registry = _SingleOwnerRegistry[BudgetReportingEntitlementProvider](
+    contribution_name="budget reporting-entitlement provider"
+)
+budget_reporting_subject_label_provider_registry = _SingleOwnerRegistry[BudgetReportingSubjectLabelProvider](
+    contribution_name="budget reporting-subject label provider"
+)
+
+_policy_template_defaults: dict[str, BudgetPolicyDocument] = {}
+_policy_template_defaults_lock = threading.RLock()
+
+
+@dataclass(frozen=True, slots=True)
+class BudgetContributionSnapshot:
+    primary_context_provider: BudgetPrimaryContextProvider | None
+    guardrail_identity_contributor: BudgetGuardrailIdentityContributor | None
+    reporting_entitlement_provider: BudgetReportingEntitlementProvider | None
+    reporting_subject_label_provider: BudgetReportingSubjectLabelProvider | None
+    policy_template_defaults: tuple[tuple[str, BudgetPolicyDocument], ...]
+
+
+def snapshot_budget_contributions() -> BudgetContributionSnapshot:
+    with _policy_template_defaults_lock:
+        defaults = tuple(sorted(_policy_template_defaults.items()))
+    return BudgetContributionSnapshot(
+        primary_context_provider=budget_primary_context_provider_registry.snapshot(),
+        guardrail_identity_contributor=budget_guardrail_identity_contributor_registry.snapshot(),
+        reporting_entitlement_provider=budget_reporting_entitlement_provider_registry.snapshot(),
+        reporting_subject_label_provider=budget_reporting_subject_label_provider_registry.snapshot(),
+        policy_template_defaults=defaults,
+    )
+
+
+def restore_budget_contributions(snapshot: BudgetContributionSnapshot) -> None:
+    budget_primary_context_provider_registry.restore(snapshot.primary_context_provider)
+    budget_guardrail_identity_contributor_registry.restore(snapshot.guardrail_identity_contributor)
+    budget_reporting_entitlement_provider_registry.restore(snapshot.reporting_entitlement_provider)
+    budget_reporting_subject_label_provider_registry.restore(snapshot.reporting_subject_label_provider)
+    with _policy_template_defaults_lock:
+        _policy_template_defaults.clear()
+        _policy_template_defaults.update(snapshot.policy_template_defaults)
+
+
+def register_budget_primary_context_provider(provider: BudgetPrimaryContextProvider) -> None:
+    budget_primary_context_provider_registry.register(provider)
+
+
+def register_budget_guardrail_identity_contributor(provider: BudgetGuardrailIdentityContributor) -> None:
+    budget_guardrail_identity_contributor_registry.register(provider)
+
+
+def register_budget_reporting_entitlement_provider(provider: BudgetReportingEntitlementProvider) -> None:
+    budget_reporting_entitlement_provider_registry.register(provider)
+
+
+def register_budget_reporting_subject_label_provider(provider: BudgetReportingSubjectLabelProvider) -> None:
+    budget_reporting_subject_label_provider_registry.register(provider)
+
+
+def register_budget_policy_template_default(template_id: str, document: BudgetPolicyDocument) -> None:
+    """Register one portable initial policy without creating customer tables."""
+
+    if not template_id or template_id != template_id.strip() or len(template_id) > 128:
+        raise ExtensionContributionError("budget policy template ID must be normalized and at most 128 characters")
+    if not isinstance(document, BudgetPolicyDocument):
+        raise TypeError("budget policy template default must be BudgetPolicyDocument")
+    with _policy_template_defaults_lock:
+        existing = _policy_template_defaults.get(template_id)
+        if existing is not None and existing != document:
+            raise ExtensionContributionError(f"budget policy template {template_id!r} already has a different default")
+        _policy_template_defaults[template_id] = document
+
+
+def get_budget_policy_template_default(template_id: str) -> BudgetPolicyDocument | None:
+    with _policy_template_defaults_lock:
+        return _policy_template_defaults.get(template_id)
+
+
+async def resolve_budget_primary_context(
+    *,
+    principal: AuthPrincipal,
+    tenant_name: str,
+    scope_path: ScopePath | None,
+) -> BudgetContext:
+    """Resolve the configured primary context or the built-in tenant default."""
+
+    provider = budget_primary_context_provider_registry.get()
+    if provider is None:
+        return tenant_budget_context(tenant_name)
+    context = await provider(principal=principal, tenant_name=tenant_name, scope_path=scope_path)
+    if context is None:
+        raise ExtensionContributionError("budget primary-context provider did not resolve a context")
+    if not isinstance(context, BudgetContext):
+        raise TypeError("budget primary-context provider must return BudgetContext or None")
+    return context
+
+
+async def attach_budget_guardrail_identity(
+    *,
+    principal: AuthPrincipal,
+    context: BudgetContext,
+) -> BudgetContext:
+    """Bind one trusted guardrail identity to an already-resolved primary context.
+
+    Separate from :func:`resolve_budget_context` because a caller that already
+    knows its primary subject still needs the identity. A context carrying no
+    identity still advertises ``enabled_guardrail_kinds``, so a policy with a
+    per-user cap fails closed against it - the guardrail cannot be resolved, and
+    every provider attempt is refused rather than silently uncapped.
+    """
+
+    contributor = budget_guardrail_identity_contributor_registry.get()
+    if contributor is None:
+        user_id = principal.user_id or (principal.subject if principal.principal_type == "user" else None)
+        identity = (
+            BudgetGuardrailIdentity.resolved(
+                context.primary_subject,
+                user_id=user_id,
+                source_version="agentflow-core/v1",
+            )
+            if user_id
+            else BudgetGuardrailIdentity.resolved_empty(
+                context.primary_subject,
+                source_version="agentflow-core/v1",
+            )
+        )
+    else:
+        identity = await contributor(principal=principal, budget_context=context)
+        if not isinstance(identity, BudgetGuardrailIdentity):
+            raise TypeError("budget guardrail-identity contributor must return BudgetGuardrailIdentity")
+    if identity.primary_subject.identity_key != context.primary_subject.identity_key:
+        raise ExtensionContributionError("budget guardrail identity is bound to a different primary subject")
+    return context.model_copy(update={"guardrail_identity": identity})
+
+
+async def resolve_budget_context(
+    *,
+    principal: AuthPrincipal,
+    tenant_name: str,
+    scope_path: ScopePath | None,
+) -> BudgetContext:
+    """Compose primary identity with one trusted, primary-bound guardrail identity."""
+
+    context = await resolve_budget_primary_context(
+        principal=principal,
+        tenant_name=tenant_name,
+        scope_path=scope_path,
+    )
+    return await attach_budget_guardrail_identity(principal=principal, context=context)
+
+
+async def resolve_budget_reporting_entitlement(
+    *,
+    principal: AuthPrincipal,
+    tenant_name: str,
+    scope_path: ScopePath | None,
+    budget_context: BudgetContext,
+) -> BudgetReportingEntitlement:
+    """Resolve current report visibility without trusting historical lineage."""
+
+    provider = budget_reporting_entitlement_provider_registry.get()
+    if provider is None:
+        return BudgetReportingEntitlement.all_history()
+    entitlement = await provider(
+        principal=principal,
+        tenant_name=tenant_name,
+        scope_path=scope_path,
+        budget_context=budget_context,
+    )
+    if not isinstance(entitlement, BudgetReportingEntitlement):
+        raise TypeError("budget reporting-entitlement provider must return BudgetReportingEntitlement")
+    return entitlement
+
+
+async def resolve_budget_reporting_subject_labels(
+    *,
+    principal: AuthPrincipal,
+    tenant_name: str,
+    budget_context: BudgetContext,
+    subjects: tuple[BudgetSubject, ...],
+) -> tuple[BudgetSubject, ...]:
+    """Resolve current display labels without changing immutable report identity."""
+
+    provider = budget_reporting_subject_label_provider_registry.get()
+    if provider is None or not subjects:
+        return subjects
+    labeled = await provider(
+        principal=principal,
+        tenant_name=tenant_name,
+        budget_context=budget_context,
+        subjects=subjects,
+    )
+    if not isinstance(labeled, tuple) or any(not isinstance(subject, BudgetSubject) for subject in labeled):
+        raise TypeError("budget reporting-subject label provider must return a tuple of BudgetSubject values")
+    expected = {subject.identity_key for subject in subjects}
+    actual = {subject.identity_key for subject in labeled}
+    if len(labeled) != len(subjects) or actual != expected:
+        raise ExtensionContributionError("budget reporting-subject labels must preserve every requested identity")
+    return labeled
+
+
+__all__ = [
+    "BudgetContributionSnapshot",
+    "BudgetGuardrailIdentityContributor",
+    "BudgetPrimaryContextProvider",
+    "BudgetReportingEntitlement",
+    "BudgetReportingEntitlementProvider",
+    "BudgetReportingSubjectLabelProvider",
+    "attach_budget_guardrail_identity",
+    "budget_guardrail_identity_contributor_registry",
+    "budget_primary_context_provider_registry",
+    "budget_reporting_entitlement_provider_registry",
+    "budget_reporting_subject_label_provider_registry",
+    "get_budget_policy_template_default",
+    "register_budget_guardrail_identity_contributor",
+    "register_budget_policy_template_default",
+    "register_budget_primary_context_provider",
+    "register_budget_reporting_entitlement_provider",
+    "register_budget_reporting_subject_label_provider",
+    "resolve_budget_context",
+    "resolve_budget_primary_context",
+    "resolve_budget_reporting_entitlement",
+    "resolve_budget_reporting_subject_labels",
+    "restore_budget_contributions",
+    "snapshot_budget_contributions",
+]

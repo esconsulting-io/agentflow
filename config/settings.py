@@ -29,6 +29,14 @@ def _positive_int_env(name: str, default: str) -> int:
     return value
 
 
+def _bounded_positive_int_env(name: str, default: str, *, maximum: int) -> int:
+    """Read a positive integer capped by a code-owned operational safety limit."""
+    value = _positive_int_env(name, default)
+    if value > maximum:
+        raise ValueError(f"{name} must be at most {maximum}")
+    return value
+
+
 def _model_env(name: str, default: str) -> str:
     """Read an import-time model override with a caller-owned fallback."""
     return os.getenv(name, default)
@@ -256,7 +264,33 @@ HEAVY_ROUTE_RATE_LIMIT_RPM = int(os.getenv("AGENTFLOW_HEAVY_ROUTE_RPM", "30"))
 # ============ PER-TENANT LLM BUDGET ============
 LLM_BUDGET_PER_TENANT = float(os.getenv("LLM_BUDGET_PER_TENANT", "100.0"))
 LLM_BUDGET_PER_USER = float(os.getenv("LLM_BUDGET_PER_USER", str(LLM_BUDGET_PER_TENANT)))
+LLM_BUDGET_PER_USER_ENABLED_DEFAULT = os.getenv("LLM_BUDGET_PER_USER_ENABLED_DEFAULT", "true").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
 LLM_BUDGET_RESERVATION_USD = float(os.getenv("LLM_BUDGET_RESERVATION_USD", "1.0"))
+AGENTFLOW_BUDGET_STATEMENT_TIMEOUT_MS = _positive_int_env(
+    "AGENTFLOW_BUDGET_STATEMENT_TIMEOUT_MS",
+    "1000",
+)
+AGENTFLOW_BUDGET_GRANT_RETENTION_DAYS = _positive_int_env(
+    "AGENTFLOW_BUDGET_GRANT_RETENTION_DAYS",
+    "70",
+)
+AGENTFLOW_BUDGET_REDIS_MAX_CONNECTIONS = _positive_int_env(
+    "AGENTFLOW_BUDGET_REDIS_MAX_CONNECTIONS",
+    "64",
+)
+AGENTFLOW_BUDGET_REDIS_POOL_WAIT_MS = _positive_int_env(
+    "AGENTFLOW_BUDGET_REDIS_POOL_WAIT_MS",
+    "500",
+)
+AGENTFLOW_BUDGET_REDIS_SOCKET_TIMEOUT_MS = _positive_int_env(
+    "AGENTFLOW_BUDGET_REDIS_SOCKET_TIMEOUT_MS",
+    "1000",
+)
 
 # ============ MODEL CATALOG AUTO-REFRESH ============
 # Periodic refresh of model pricing / context-limit facts from external
@@ -329,6 +363,17 @@ LLM_REQUEST_SNAPSHOT_ENABLED = os.getenv("LLM_REQUEST_SNAPSHOT_ENABLED", "true")
 # The llm_request_snapshot_reaper scheduled job deletes snapshot rows older than
 # this, then sweeps any blob no longer referenced by a surviving snapshot.
 LLM_REQUEST_SNAPSHOT_RETENTION_DAYS = _positive_int_env("LLM_REQUEST_SNAPSHOT_RETENTION_DAYS", "30")
+
+# Cap each scheduled runtime-policy cleanup transaction so retention cannot
+# produce an unbounded delete or long-running lock footprint.
+RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE = _bounded_positive_int_env(
+    "RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE", "1000", maximum=5000
+)
+# A run may use several independently committed batches to catch up after an
+# outage, but cannot monopolize the worker indefinitely.
+RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_RUN_LIMIT = _bounded_positive_int_env(
+    "RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_RUN_LIMIT", "10000", maximum=50000
+)
 
 # ============ TRACE PHASES ============
 # Waterfall/debug rows are profiling data, not conversation history.
@@ -464,6 +509,17 @@ def _env_bool(name: str, *, default: bool) -> bool:
     raise ValueError(f"{name} must be a boolean value: true/false, 1/0, yes/no, or on/off.")
 
 
+def _runtime_scope_partitioning_activation() -> tuple[bool, bool]:
+    enabled = _env_bool("RUNTIME_SCOPE_PARTITIONING_ENABLED", default=False)
+    drain_confirmed = _env_bool("RUNTIME_SCOPE_PARTITIONING_DRAIN_CONFIRMED", default=False)
+    if enabled and not drain_confirmed:
+        raise ValueError(
+            "RUNTIME_SCOPE_PARTITIONING_ENABLED requires "
+            "RUNTIME_SCOPE_PARTITIONING_DRAIN_CONFIRMED=true after the claim-aware rollout is drained"
+        )
+    return enabled, drain_confirmed
+
+
 AGENTFLOW_BASE_CONTENT_PATHS: list[str] = _env_path_list("AGENTFLOW_BASE_CONTENT_PATHS")
 AGENTFLOW_EXTENSION_MODULES: list[str] = _env_path_list("AGENTFLOW_EXTENSION_MODULES")
 AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED = _env_bool("AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED", default=True)
@@ -472,6 +528,15 @@ AGENTFLOW_RUNTIME_AUTH_PROVIDER = os.getenv("AGENTFLOW_RUNTIME_AUTH_PROVIDER", "
 AGENTFLOW_SCOPE_DIRECTORY_PROVIDER = os.getenv("AGENTFLOW_SCOPE_DIRECTORY_PROVIDER", "default").strip() or "default"
 AGENTFLOW_SCOPE_RESOLVER_PROVIDER = os.getenv("AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "default").strip() or "default"
 AGENTFLOW_TENANT_MAPPING_PROVIDER = os.getenv("AGENTFLOW_TENANT_MAPPING_PROVIDER", "default").strip() or "default"
+# This is an issuer switch, not a replica-local read switch. It is copied into
+# each signed runtime session so every processing replica makes the same decision.
+# Cutover is deliberately two-phase: first deploy claim-aware code everywhere
+# with both flags false; then drain old tasks and the maximum one-hour session
+# TTL before starting enabled issuers. Startup fails closed unless the deployment
+# explicitly confirms that drain invariant.
+RUNTIME_SCOPE_PARTITIONING_ENABLED, RUNTIME_SCOPE_PARTITIONING_DRAIN_CONFIRMED = (
+    _runtime_scope_partitioning_activation()
+)
 AGENTFLOW_STRICT_DISCOVERY = _env_bool("AGENTFLOW_STRICT_DISCOVERY", default=True)
 AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED = _env_bool(
     "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED",
@@ -722,6 +787,12 @@ __all__ = [
     "LLM_RATE_LIMIT_RPM_PER_TENANT",
     "LLM_RATE_LIMIT_RPM_PER_USER",
     "LLM_BUDGET_RESERVATION_USD",
+    "LLM_BUDGET_PER_USER_ENABLED_DEFAULT",
+    "AGENTFLOW_BUDGET_STATEMENT_TIMEOUT_MS",
+    "AGENTFLOW_BUDGET_GRANT_RETENTION_DAYS",
+    "AGENTFLOW_BUDGET_REDIS_MAX_CONNECTIONS",
+    "AGENTFLOW_BUDGET_REDIS_POOL_WAIT_MS",
+    "AGENTFLOW_BUDGET_REDIS_SOCKET_TIMEOUT_MS",
     # Core LLM defaults
     "DEFAULT_AGENT_LLM_CONFIG",
     "DEFAULT_AGENT_LLM_MODEL",
@@ -817,6 +888,10 @@ __all__ = [
     "AGENTFLOW_SCOPE_DIRECTORY_PROVIDER",
     "AGENTFLOW_SCOPE_RESOLVER_PROVIDER",
     "AGENTFLOW_TENANT_MAPPING_PROVIDER",
+    "RUNTIME_SCOPE_PARTITIONING_ENABLED",
+    "RUNTIME_SCOPE_PARTITIONING_DRAIN_CONFIRMED",
+    "RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE",
+    "RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_RUN_LIMIT",
     "AGENTFLOW_STRICT_DISCOVERY",
     "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED",
     "AGENTFLOW_SHARED_INTEGRATION_ACTIONS_ENABLED",

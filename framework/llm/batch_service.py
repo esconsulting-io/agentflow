@@ -73,6 +73,7 @@ class BatchLLMService:
         tenant_id: str | None = None,
         cancellation_token: asyncio.Event | None = None,
         usage_event_keys: list[str | None] | None = None,
+        context: Any | None = None,
     ) -> list[dict]:
         """
         Process a batch of items through the LLM.
@@ -139,6 +140,7 @@ class BatchLLMService:
                 tenant_id=tenant_id,
                 cancellation_token=cancellation_token,
                 usage_event_keys=message_usage_event_keys,
+                context=context,
             )
         if len(llm_results) != len(message_index_map):
             _record_batch_result_count_mismatch(

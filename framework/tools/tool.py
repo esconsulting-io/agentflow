@@ -1085,6 +1085,24 @@ class Tool(Executable):
         """Get the unique identifier for this tool."""
         return self._id
 
+    def bind_catalog_id(self, tool_id: str) -> None:
+        """Adopt this tool's identity from the tool catalog.
+
+        A code-defined tool mints a process-local UUID at import, which is a
+        different value in every process and on every instantiation. Scoped
+        resource bindings reference the catalog row, so a tool that keeps its
+        generated id can never be matched by one: the override resolves and
+        travels in the signed session, then silently fails to apply.
+
+        Binding is by catalog id rather than by name because a name is a label,
+        not an identity - it can be reused or changed without the binding
+        following it.
+        """
+
+        if not tool_id:
+            raise ValueError("catalog tool id must be a non-empty string")
+        self._id = str(tool_id)
+
     @property
     def role(self) -> ExecutionType:
         """Execution role for this callable. ``Tool`` instances are always TOOL."""

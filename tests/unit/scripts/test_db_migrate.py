@@ -1,9 +1,23 @@
 from pathlib import Path
+import subprocess
+import sys
 
 import pytest
 
 from framework.extensions.migrations import MigrationPlan, MigrationTarget, extension_migration_schema
 from scripts import db_migrate
+
+
+def test_db_migrate_imports_in_a_fresh_interpreter() -> None:
+    result = subprocess.run(
+        [sys.executable, "-c", "from scripts import db_migrate"],
+        cwd=db_migrate.project_root,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
 
 
 def test_run_migrations_fails_when_database_url_missing(monkeypatch):

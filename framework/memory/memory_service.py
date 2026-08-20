@@ -12,6 +12,7 @@ from framework.database.base import (
     memory_prompt_line_length,
 )
 from framework.database.connection import get_database
+from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.embedding import embed_memory_contents, embed_memory_query
 from framework.memory.recall import ArchivalRecallMatch
@@ -39,6 +40,11 @@ MAX_MEMORY_OPERATIONS = 20
 # the bounded sleep-time candidate set: the LLM sees only the nearest archival
 # rows, so it can't dedup across the rows it never receives.
 ARCHIVAL_DEDUP_COSINE_THRESHOLD = 0.92
+
+
+def _runtime_partition_kwargs() -> dict[str, str]:
+    partition = current_runtime_scope_partition()
+    return {"scope_partition_key": partition} if partition is not None else {}
 
 
 @dataclass(kw_only=True)
@@ -173,6 +179,7 @@ async def create_memory(
         source_conversation_id=source_conversation_id,
         valid_until=stored_valid_until,
         archival_dedup_threshold=(ARCHIVAL_DEDUP_COSINE_THRESHOLD if checked_kind == "archival" else None),
+        **_runtime_partition_kwargs(),
     )
     _invalidate_memory_prompt_cache(user_id)
     return result
@@ -195,7 +202,9 @@ async def update_memory(
     stored_valid_until = as_utc_naive(valid_until) if valid_until is not None else None
     db = await get_database()
     needs_existing = content is None or checked_kind is None
-    existing = await db.get_memory(user_id, checked_memory_id) if needs_existing else None
+    existing = (
+        await db.get_memory(user_id, checked_memory_id, **_runtime_partition_kwargs()) if needs_existing else None
+    )
     if needs_existing and existing is None:
         return None
     if content is not None:
@@ -227,6 +236,7 @@ async def update_memory(
         content_embedding=content_embedding,
         valid_until=stored_valid_until,
         set_valid_until=set_valid_until,
+        **_runtime_partition_kwargs(),
     )
     if result is not None:
         _invalidate_memory_prompt_cache(user_id)
@@ -237,7 +247,7 @@ async def delete_memory(user_id: str, memory_id: str) -> bool:
     """Soft-delete one active memory row."""
     checked_memory_id = _validate_memory_id(memory_id)
     db = await get_database()
-    deleted = await db.delete_memory(user_id, checked_memory_id)
+    deleted = await db.delete_memory(user_id, checked_memory_id, **_runtime_partition_kwargs())
     if deleted:
         _invalidate_memory_prompt_cache(user_id)
     return deleted
@@ -246,7 +256,7 @@ async def delete_memory(user_id: str, memory_id: str) -> bool:
 async def get_memory(user_id: str, memory_id: str) -> MemoryData | None:
     checked_memory_id = _validate_memory_id(memory_id)
     db = await get_database()
-    return await db.get_memory(user_id, checked_memory_id)
+    return await db.get_memory(user_id, checked_memory_id, **_runtime_partition_kwargs())
 
 
 def _resolve_list_filters(
@@ -284,6 +294,7 @@ async def list_memories(
         kind=checked_kind,
         limit=limit,
         offset=offset,
+        **_runtime_partition_kwargs(),
     )
 
 
@@ -297,7 +308,13 @@ async def count_memories(
     """Count active memories visible under a user, agent, or all owned scopes."""
     db_scope, checked_kind = _resolve_list_filters(scope=scope, agent_id=agent_id, kind=kind)
     db = await get_database()
-    return await db.count_memories(user_id, scope=db_scope, agent_id=agent_id, kind=checked_kind)
+    return await db.count_memories(
+        user_id,
+        scope=db_scope,
+        agent_id=agent_id,
+        kind=checked_kind,
+        **_runtime_partition_kwargs(),
+    )
 
 
 async def list_core_memories(
@@ -331,6 +348,7 @@ async def select_archival_candidates(
         agent_id=agent_id,
         query_embedding=query_embedding,
         limit=limit,
+        **_runtime_partition_kwargs(),
     )
 
 
@@ -392,7 +410,9 @@ async def apply_memory_operations(
         canonical_ids.append(checked_operation_id)
 
     db = await get_database()
-    existing_rows = await db.get_memories(user_id, sorted(touched_ids)) if touched_ids else []
+    existing_rows = (
+        await db.get_memories(user_id, sorted(touched_ids), **_runtime_partition_kwargs()) if touched_ids else []
+    )
     existing_by_id = {memory.id: memory for memory in existing_rows}
 
     # Validate every target against the single bulk-loaded snapshot and collect
@@ -466,6 +486,7 @@ async def apply_memory_operations(
         user_id,
         mutations,
         archival_dedup_threshold=ARCHIVAL_DEDUP_COSINE_THRESHOLD,
+        **_runtime_partition_kwargs(),
     )
     _invalidate_memory_prompt_cache(user_id)
     return operation_results
@@ -540,4 +561,5 @@ async def recall_archival_matches(
         limit=limit,
         min_score=min_score,
         query_embedding=query_embedding,
+        **_runtime_partition_kwargs(),
     )

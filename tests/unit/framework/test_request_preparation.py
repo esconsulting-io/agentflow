@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from framework.budget.providers import tenant_budget_context
 from framework.execution.request_preparation import (
     _build_request_context,
     _fetch_user_profile,
@@ -21,11 +22,12 @@ from framework.extensions.request_profiles import request_user_profile_provider_
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
-def _user():
+def _user(*, runtime_budget_context=None):
     return SimpleNamespace(
         tenant_name="tenant-a",
         name="Test User",
         email="test@example.com",
+        runtime_budget_context=runtime_budget_context,
     )
 
 
@@ -219,6 +221,31 @@ def test_runtime_context_serializes_tool_approval_policies():
 
     assert payload["tool_approval_policies"] == {"never": ["send_slack_dm"]}
     assert restored.tool_approval_policies == {"never": ["send_slack_dm"]}
+
+
+def test_runtime_context_round_trips_budget_context_for_queued_and_child_work():
+    budget_context = tenant_budget_context("tenant-a")
+    context = RuntimeContext(budget_context=budget_context)
+
+    payload = context.to_payload()
+    restored = RuntimeContext.from_payload(payload)
+    child = context.for_child_agent()
+
+    assert payload["budget_context"]["primarySubject"]["subjectId"] == "tenant-a"
+    assert restored.budget_context == budget_context
+    assert child.budget_context == budget_context
+
+
+def test_request_context_inherits_authenticated_budget_context():
+    budget_context = tenant_budget_context("tenant-a")
+
+    context = _build_request_context(
+        current_user=_user(runtime_budget_context=budget_context),
+        user_settings={"capabilities": {"memoryEnabled": True}},
+        client_timezone="UTC",
+    )
+
+    assert context.budget_context == budget_context
 
 
 def test_runtime_context_serializes_automated_origin_metadata():
@@ -486,6 +513,7 @@ def test_build_request_context_keeps_authenticated_name_with_extension_profile_f
             tenant_name="tenant-a",
             name="Authenticated Display",
             email="test@example.com",
+            runtime_budget_context=tenant_budget_context("tenant-a"),
         ),
         user_settings={"capabilities": {"memoryEnabled": True}},
         client_timezone="America/New_York",

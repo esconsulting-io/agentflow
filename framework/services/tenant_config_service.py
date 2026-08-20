@@ -28,11 +28,13 @@ from __future__ import annotations
 
 import json
 import time
-from typing import cast
+from typing import Any, cast
 
 from sqlalchemy import text as sa_text
 
+from framework.context.tool_context import get_auth_principal
 from framework.database.connection import get_current_tenant, get_database
+from framework.execution.scoped_runtime import has_runtime_scope_context, runtime_configuration_document
 from framework.guardrails.config import validate_guardrail_config
 from framework.guardrails.constants import (
     GUARDRAIL_POLICY_MAX_LENGTH,
@@ -347,13 +349,30 @@ async def get_tenant_service_tier() -> ServiceTier | None:
 _BRAND_ASSET_FIELDS = ("website_url", "favicon_url", "logo_url", "icon_url")
 
 
-async def get_brand_assets() -> dict[str, str | None]:
-    """Return the four brand-asset URLs for the current tenant.
+def apply_runtime_brand_assets(assets: dict[str, Any], principal: Any) -> dict[str, Any]:
+    """Overlay public brand asset URLs from the authenticated scope snapshot."""
+    if not has_runtime_scope_context(principal):
+        return assets
+    effective_config = getattr(principal, "runtime_effective_config", None)
+    if not isinstance(effective_config, dict):
+        return assets
+    branding = effective_config.get("branding") or effective_config.get("brandProfile")
+    decision_document = runtime_configuration_document(principal, resource_type="branding")
+    has_branding_decision = decision_document is not None
+    if decision_document is not None:
+        branding = decision_document
+    scoped_assets = branding.get("assets") if isinstance(branding, dict) else None
+    if not isinstance(scoped_assets, dict) and not has_branding_decision:
+        scoped_assets = effective_config.get("brandAssets")
+    if not isinstance(scoped_assets, dict):
+        return assets
+    allowed = set(_BRAND_ASSET_FIELDS)
+    overlay = {key: value for key, value in scoped_assets.items() if key in allowed}
+    return {**assets, **json.loads(json.dumps(overlay))}
 
-    Always returns a dict with every field present (NULL → ``None``). The
-    singleton row is seeded by migration 0030, so no fallback path is
-    required.
-    """
+
+async def get_persisted_brand_assets() -> dict[str, str | None]:
+    """Return the tenant-owned brand assets without a runtime scope overlay."""
     db = await get_database()
     async with db.async_session_factory() as session:
         result = await session.execute(
@@ -363,14 +382,28 @@ async def get_brand_assets() -> dict[str, str | None]:
             {"id": _SINGLETON_ID},
         )
         row = result.first()
-    if row is None:
-        return dict.fromkeys(_BRAND_ASSET_FIELDS)
-    return {
-        "website_url": row.website_url,
-        "favicon_url": row.favicon_url,
-        "logo_url": row.logo_url,
-        "icon_url": row.icon_url,
-    }
+    assets: dict[str, str | None] = (
+        dict.fromkeys(_BRAND_ASSET_FIELDS)
+        if row is None
+        else {
+            "website_url": row.website_url,
+            "favicon_url": row.favicon_url,
+            "logo_url": row.logo_url,
+            "icon_url": row.icon_url,
+        }
+    )
+    return assets
+
+
+async def get_brand_assets() -> dict[str, str | None]:
+    """Return brand assets effective for the current authenticated session.
+
+    Tenant defaults are overlaid by the signed runtime scope snapshot when a
+    Bridge session supplies one. Persistence and autofill paths deliberately
+    use :func:`get_persisted_brand_assets` so session policy can never leak
+    back into tenant-owned state.
+    """
+    return apply_runtime_brand_assets(await get_persisted_brand_assets(), get_auth_principal())
 
 
 async def update_brand_assets(
@@ -402,7 +435,7 @@ async def update_brand_assets(
         raise ValueError(f"Unknown tenant_config asset fields: {sorted(unknown)}")
 
     if not fields:
-        return await get_brand_assets()
+        return await get_persisted_brand_assets()
 
     # Lazy import to avoid a module-load cycle: url_safety pulls in aiohttp,
     # which cascades into a heavyweight subgraph that doesn't belong on the
@@ -416,7 +449,7 @@ async def update_brand_assets(
         else:
             validated[column] = await assert_url_fetch_allowed(value)
 
-    previous = await get_brand_assets()
+    previous = await get_persisted_brand_assets()
 
     set_clauses = [f"{column} = :{column}" for column in validated]
     set_clauses.append("updated_by_user_id = :updated_by")
@@ -437,7 +470,7 @@ async def update_brand_assets(
     # asset-keyed cache entry doesn't silently go stale.
     invalidate_tenant_cache()
 
-    new_assets = await get_brand_assets()
+    new_assets = await get_persisted_brand_assets()
 
     if _render:
         from framework.services.brand_profile_service import render_and_persist_brand_skill
@@ -551,7 +584,7 @@ async def _run_brand_autofill(tenant: str | None, website_url: str, updated_by: 
                 data={"url": website_url, "error": error_message, "fields": sorted(profile_fields)},
             )
 
-    current_assets = await get_brand_assets()
+    current_assets = await get_persisted_brand_assets()
     asset_fields = {
         col: getattr(suggestion.assets, col)
         for col in ("favicon_url", "logo_url", "icon_url")

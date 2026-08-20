@@ -1963,7 +1963,10 @@ async def generate_tool_code(
             stream=False,
             tenant_id=current_user.tenant_name,
             allow_model_policy_fallback=request.model is None,
-            context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME),
+            context=LLMUsageContext(
+                agent_name=SYSTEM_USAGE_AGENT_NAME,
+                budget_context=current_user.runtime_budget_context,
+            ),
         )
         content = response.choices[0].message.content if response.choices else None
         if not content:

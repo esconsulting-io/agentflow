@@ -74,7 +74,14 @@ from framework.context.tool_context import (
 )
 from framework.database.connection import get_database
 from framework.execution.runtime_context import RuntimeContext
-from framework.execution.scoped_runtime import runtime_model_policy_overlay
+from framework.execution.scoped_runtime import (
+    apply_runtime_effective_resources_to_request,
+    executable_is_enabled_by_runtime_decisions,
+    merge_runtime_effective_settings,
+    resource_is_enabled_by_runtime_decisions,
+    runtime_model_policy_overlay,
+    runtime_resource_decisions,
+)
 from framework.guardrails.prompt_guardrails import prepare_prompt_guardrails
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventType
@@ -348,6 +355,14 @@ async def run_tool_directly(
         )
 
         agent = await get_agent_by_id(id)
+        resource_decisions = runtime_resource_decisions(current_user)
+        if not resource_is_enabled_by_runtime_decisions(
+            resource_decisions,
+            resource_type="agent",
+            resource_name=agent.name,
+            resource_id=str(getattr(agent, "_db_agent_id", None) or id),
+        ):
+            raise HTTPException(status_code=403, detail="Agent is not available in this execution scope")
         tool_owner = agent
         if tool_owner._db_agent_id:
             set_agent_id(tool_owner._db_agent_id)
@@ -388,6 +403,13 @@ async def run_tool_directly(
 
         if not tool:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_id}' not found")
+        if tool_owner is not agent and not resource_is_enabled_by_runtime_decisions(
+            resource_decisions,
+            resource_type="sub_agent",
+            resource_name=tool_owner.name,
+            resource_id=str(getattr(tool_owner, "id", None) or tool_owner.name),
+        ):
+            raise HTTPException(status_code=404, detail=f"Tool '{tool_id}' not found")
         if getattr(tool, "role", None) == ExecutionType.SUB_AGENT:
             raise HTTPException(
                 status_code=400,
@@ -396,6 +418,12 @@ async def run_tool_directly(
                     f"/api/v1/agent/{id}/subagents/{tool.id}/run for direct sub-agent execution."
                 ),
             )
+        if not executable_is_enabled_by_runtime_decisions(
+            resource_decisions,
+            executable=tool,
+            resource_name=tool.name,
+        ):
+            raise HTTPException(status_code=404, detail=f"Tool '{tool_id}' not found")
         _reject_direct_tool_non_blocking(request)
         try:
             require_tool_runtime_policy(
@@ -667,8 +695,20 @@ async def run_sub_agent_directly(
             credentials=credentials,
             agent_id=id,
         )
+        user_settings = merge_runtime_effective_settings(user_settings, current_user)
+        try:
+            apply_runtime_effective_resources_to_request(request, current_user)
+        except ValueError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
         parent_agent_db_id = _resolve_agent_db_id(agent, id)
         sub_agent = await require_sub_agent(agent, subagent_id)
+        if not resource_is_enabled_by_runtime_decisions(
+            runtime_resource_decisions(current_user),
+            resource_type="sub_agent",
+            resource_name=sub_agent.name,
+            resource_id=str(getattr(sub_agent, "id", None) or subagent_id),
+        ):
+            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
         if sub_agent._db_agent_id:
             set_agent_id(sub_agent._db_agent_id)
         set_agent_name(sub_agent.name)

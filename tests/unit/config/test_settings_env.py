@@ -26,6 +26,28 @@ def test_env_bool_rejects_ambiguous_values(monkeypatch):
         config_settings._env_bool("AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED", default=True)
 
 
+def test_runtime_scope_partitioning_activation_requires_confirmed_drain(monkeypatch):
+    from config import settings as config_settings
+
+    monkeypatch.setenv("RUNTIME_SCOPE_PARTITIONING_ENABLED", "true")
+    monkeypatch.setenv("RUNTIME_SCOPE_PARTITIONING_DRAIN_CONFIRMED", "false")
+    with pytest.raises(ValueError, match="requires.*DRAIN_CONFIRMED=true"):
+        config_settings._runtime_scope_partitioning_activation()
+
+    monkeypatch.setenv("RUNTIME_SCOPE_PARTITIONING_DRAIN_CONFIRMED", "true")
+    assert config_settings._runtime_scope_partitioning_activation() == (True, True)
+
+
+def test_bounded_positive_int_env_rejects_cleanup_limits_above_hard_cap(monkeypatch):
+    from config import settings as config_settings
+
+    monkeypatch.setenv("RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE", "5001")
+    with pytest.raises(ValueError, match="at most 5000"):
+        config_settings._bounded_positive_int_env(
+            "RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE", "1000", maximum=5000
+        )
+
+
 def test_goal_judge_model_defaults_to_tool_model():
     from config import settings as config_settings
 

@@ -9,7 +9,7 @@ from app.endpoints import (  # noqa: F401
     internal_evals as _internal_evals,
 )
 from app.endpoints.admin import router as admin_router
-from app.endpoints.admin_scopes import router as admin_scopes_router
+from app.endpoints.admin_scopes import router as admin_scopes_router, runtime_router as scopes_runtime_router
 from app.endpoints.agent_guardrails import router as agent_guardrails_router
 from app.endpoints.agent_lab import router as agent_lab_router
 from app.endpoints.artifact_types import router as artifact_types_router
@@ -59,6 +59,7 @@ __all__ = [
     "budget_router",
     "admin_router",
     "admin_scopes_router",
+    "scopes_runtime_router",
     "agent_lab_router",
     "management_router",
     "manifests_router",

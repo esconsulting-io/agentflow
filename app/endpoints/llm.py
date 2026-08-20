@@ -35,11 +35,18 @@ from config.settings import (
     DEFAULT_RECOMMENDER_MAX_TOKENS,
     DEFAULT_RECOMMENDER_SYSTEM_PROMPT,
 )
-from framework.billing.pricing import has_model_pricing
+from framework.billing.pricing import get_pricing_version, has_model_pricing
+from framework.budget.attempts import maximum_unit_priced_attempt_cost_usd
+from framework.budget.context import BudgetContext
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.http_client import install_shared_http_client
 from framework.llm.litellm_service import (
     ModelPricingMissingError,
+    check_llm_rate_limit,
+    mark_provider_budget_attempt_started,
+    prepare_chat_provider_budget_attempt,
+    prepare_provider_budget_attempt_with_reservation,
+    record_provider_attempt_failure,
     record_raw_chat_completion_usage,
     record_raw_embedding_usage,
 )
@@ -56,6 +63,7 @@ from framework.llm.model_registry import (
 )
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.llm.response_formats import strict_json_schema
+from framework.llm.usage_helpers import embedding_input_pricing
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventMetadata, ExecutionContext
@@ -212,7 +220,11 @@ def _request_agent_id_or_422(value: str | None) -> str | None:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-def _utility_usage_context(agent_id: str | None) -> LLMUsageContext:
+def _utility_usage_context(
+    agent_id: str | None,
+    *,
+    budget_context: Any | None = None,
+) -> LLMUsageContext:
     """Attribution context for a ``/llm/*`` utility call.
 
     Attributes to the requesting agent when the client supplies ``agent_id``;
@@ -221,8 +233,8 @@ def _utility_usage_context(agent_id: str | None) -> LLMUsageContext:
     than "Unattributed".
     """
     if agent_id:
-        return LLMUsageContext(agent_id=agent_id)
-    return LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME)
+        return LLMUsageContext(agent_id=agent_id, budget_context=budget_context)
+    return LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME, budget_context=budget_context)
 
 
 def _llm_chat_source_tag(source: str | None) -> str:
@@ -398,7 +410,7 @@ async def llm_chat(
         llm_service = ServiceRegistry.get("llm_service")
     except Exception as e:  # noqa: BLE001 — ServiceRegistry.get is a dict lookup; nothing user-visible can raise HTTPException here
         raise HTTPException(status_code=500, detail="LLM service unavailable") from e
-    usage_context = _utility_usage_context(agent_id)
+    usage_context = _utility_usage_context(agent_id, budget_context=current_user.runtime_budget_context)
 
     # Non-streaming path
     if not request.stream:
@@ -708,7 +720,7 @@ async def llm_recommend(request: LLMRecommendRequest, current_user: Authenticate
             response_format=recommend_schema,
             tenant_id=current_user.tenant_name,
             allow_model_policy_fallback=False,
-            context=_utility_usage_context(agent_id),
+            context=_utility_usage_context(agent_id, budget_context=current_user.runtime_budget_context),
         )
     except _LLM_ENDPOINT_ERRORS as e:
         logger.warning(
@@ -795,7 +807,7 @@ Rules:
             max_tokens=max_tokens,
             tenant_id=current_user.tenant_name,
             allow_model_policy_fallback=False,
-            context=_utility_usage_context(agent_id),
+            context=_utility_usage_context(agent_id, budget_context=current_user.runtime_budget_context),
             _resolved_model=resolved,
         )
     except _LLM_ENDPOINT_ERRORS as e:
@@ -1282,7 +1294,13 @@ def _reject_bedrock_fields_for_non_bedrock(request: SaveLLMConfigRequest | TestA
         raise ValueError("Bedrock auth fields are only valid for provider 'bedrock'.")
 
 
-async def _test_litellm_api_key_model(*, tenant_id: str | None, model: str, params: dict[str, Any]) -> None:
+async def _test_litellm_api_key_model(
+    *,
+    tenant_id: str | None,
+    model: str,
+    params: dict[str, Any],
+    budget_context: BudgetContext,
+) -> None:
     """Probe a candidate provider credential against ``model``.
 
     Runs a minimal billable provider call (``max_tokens=5`` chat, or a one-item
@@ -1290,47 +1308,107 @@ async def _test_litellm_api_key_model(*, tenant_id: str | None, model: str, para
     not yet saved as tenant config, so it records the resulting usage directly,
     attributed to the ``System`` bucket — this is platform/admin connectivity
     work, not an agent run. A failed/raising call records nothing."""
-    context = LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME)
+    context = LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME, budget_context=budget_context)
+    await check_llm_rate_limit(tenant_id, context=context)
     started = time.perf_counter()
+    usage_event_key = f"llm_usage_{uuid.uuid4().hex}"
     if get_model_category(model) == "embedding":
-        response = await litellm.aembedding(
-            model=model,
-            input=["test"],
-            timeout=10,
-            **params,
-        )
+        pricing = embedding_input_pricing(model)
+        if pricing is None:
+            raise ModelPricingMissingError(model)
+        provider_budget_attempt = None
+        if pricing["rate"] > 0:
+            provider_budget_attempt = await prepare_provider_budget_attempt_with_reservation(
+                tenant_id=tenant_id,
+                context=context,
+                event_key=usage_event_key,
+                requested_model=model,
+                resolved_model=model,
+                reservation_usd=maximum_unit_priced_attempt_cost_usd(
+                    billable_units_upper_bound=len(b"test") + 64,
+                    cost_per_unit_usd=pricing["rate"],
+                ),
+                operation="embedding_probe",
+                service_tier=None,
+                pricing_version=pricing["pricing_version"],
+            )
+        await mark_provider_budget_attempt_started(provider_budget_attempt)
         try:
-            await record_raw_embedding_usage(
+            response = await litellm.aembedding(
+                model=model,
+                input=["test"],
+                timeout=10,
+                num_retries=0,
+                **params,
+            )
+        except Exception as exc:
+            await record_provider_attempt_failure(
                 tenant_id=tenant_id,
                 context=context,
                 model=model,
-                response=response,
+                operation="embedding_probe",
+                usage_event_key=usage_event_key,
+                provider_budget_attempt=provider_budget_attempt,
                 duration_ms=int((time.perf_counter() - started) * 1000),
+                error_type=type(exc).__name__,
             )
-        except ModelPricingMissingError:
-            logger.debug(f"Skipping usage recording for unpriced embedding probe model '{model}'")
-        return
-    response = await litellm.acompletion(
-        model=model,
-        messages=[{"role": "user", "content": "test"}],
-        max_tokens=5,
-        timeout=10,
-        drop_params=True,
-        **params,
-    )
-    try:
-        await record_raw_chat_completion_usage(
+            raise
+        await record_raw_embedding_usage(
             tenant_id=tenant_id,
             context=context,
             model=model,
             response=response,
             duration_ms=int((time.perf_counter() - started) * 1000),
+            usage_event_key=usage_event_key,
+            provider_budget_attempt=provider_budget_attempt,
         )
-    except ModelPricingMissingError:
-        # A connectivity probe is about reachability, not billing. The model
-        # answered, so the credential is valid; an unpriced model simply has no
-        # usage row to record. Don't surface this as a probe failure.
-        logger.debug(f"Skipping usage recording for unpriced probe model '{model}'")
+        return
+    messages = [{"role": "user", "content": "test"}]
+    provider_budget_attempt = await prepare_chat_provider_budget_attempt(
+        tenant_id=tenant_id,
+        context=context,
+        event_key=usage_event_key,
+        requested_model=model,
+        resolved_model=model,
+        messages=messages,
+        tools=None,
+        max_output_tokens=5,
+        operation="chat_probe",
+        service_tier=None,
+        pricing_version=get_pricing_version(),
+    )
+    await mark_provider_budget_attempt_started(provider_budget_attempt)
+    try:
+        response = await litellm.acompletion(
+            model=model,
+            messages=messages,
+            max_tokens=5,
+            timeout=10,
+            drop_params=True,
+            num_retries=0,
+            **params,
+        )
+    except Exception as exc:
+        await record_provider_attempt_failure(
+            tenant_id=tenant_id,
+            context=context,
+            model=model,
+            operation="chat_probe",
+            usage_event_key=usage_event_key,
+            provider_budget_attempt=provider_budget_attempt,
+            duration_ms=int((time.perf_counter() - started) * 1000),
+            error_type=type(exc).__name__,
+        )
+        raise
+    await record_raw_chat_completion_usage(
+        tenant_id=tenant_id,
+        context=context,
+        model=model,
+        response=response,
+        duration_ms=int((time.perf_counter() - started) * 1000),
+        usage_event_key=usage_event_key,
+        provider_budget_attempt=provider_budget_attempt,
+    )
 
 
 async def _resolve_request_model(
@@ -1619,6 +1697,8 @@ async def test_api_key(
         return {"valid": False, "error": model_error}
     if not test_models:
         return {"valid": False, "error": f"Provider '{provider}' not supported"}
+    if current_user.runtime_budget_context is None:
+        raise HTTPException(status_code=503, detail="Budget context is unavailable for provider validation.")
 
     try:
         # Heal a stale shared httpx — probing not-yet-saved credentials calls
@@ -1630,7 +1710,10 @@ async def test_api_key(
         tested_models: list[str] = []
         for test_model in test_models:
             await _test_litellm_api_key_model(
-                tenant_id=current_user.tenant_name, model=test_model, params=credential_params
+                tenant_id=current_user.tenant_name,
+                model=test_model,
+                params=credential_params,
+                budget_context=current_user.runtime_budget_context,
             )
             tested_models.append(test_model)
         return {"valid": True, "error": None, "tested_models": tested_models}

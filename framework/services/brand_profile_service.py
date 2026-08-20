@@ -22,7 +22,9 @@ from typing import Any
 
 from sqlalchemy import text as sa_text
 
+from framework.context.tool_context import get_auth_principal
 from framework.database.connection import get_current_tenant, get_database
+from framework.execution.scoped_runtime import has_runtime_scope_context, runtime_configuration_document
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.services.brand_template_renderer import render_brand_skill
@@ -81,6 +83,29 @@ def _row_to_profile(row: Any) -> dict[str, Any]:
     return profile
 
 
+def apply_runtime_brand_profile(profile: dict[str, Any], principal: Any) -> dict[str, Any]:
+    """Overlay display-safe scoped brand fields for the authenticated runtime session."""
+    if not has_runtime_scope_context(principal):
+        return profile
+    effective_config = getattr(principal, "runtime_effective_config", None)
+    if not isinstance(effective_config, dict):
+        return profile
+    branding = effective_config.get("branding") or effective_config.get("brandProfile")
+    if not isinstance(branding, dict):
+        settings = effective_config.get("settings")
+        branding = settings.get("branding") if isinstance(settings, dict) else None
+    if not isinstance(branding, dict):
+        branding = {}
+    decision_document = runtime_configuration_document(principal, resource_type="branding")
+    if decision_document is not None:
+        branding = decision_document
+    if not branding:
+        return profile
+    allowed = set(BRAND_PROFILE_FIELDS)
+    overlay = {key: value for key, value in branding.items() if key in allowed}
+    return {**profile, **json.loads(json.dumps(overlay))}
+
+
 async def get_brand_profile() -> dict[str, Any]:
     """Return the singleton brand profile for the current tenant DB.
 
@@ -112,15 +137,16 @@ async def get_brand_profile() -> dict[str, Any]:
         empty_profile = {
             field: (_jsonb_default(field) if field in _JSONB_FIELDS else None) for field in BRAND_PROFILE_FIELDS
         }
-        return empty_profile | {
+        profile = empty_profile | {
             "updated_by_user_id": None,
             "updated_at": None,
         }
+        return apply_runtime_brand_profile(profile, get_auth_principal())
 
     profile = _row_to_profile(row)
     profile["updated_by_user_id"] = row.updated_by_user_id
     profile["updated_at"] = row.updated_at
-    return profile
+    return apply_runtime_brand_profile(profile, get_auth_principal())
 
 
 async def get_tenant_overview() -> dict[str, str | None]:
@@ -142,9 +168,17 @@ async def get_tenant_overview() -> dict[str, str | None]:
         )
         row = result.first()
     website_url = (await get_brand_assets())["website_url"]
-    if row is None:
-        return {"company_name": None, "website_url": website_url, "overview": None}
-    return {"company_name": row.company_name, "website_url": website_url, "overview": row.overview}
+    overview = (
+        {"company_name": None, "website_url": website_url, "overview": None}
+        if row is None
+        else {"company_name": row.company_name, "website_url": website_url, "overview": row.overview}
+    )
+    effective = apply_runtime_brand_profile(overview, get_auth_principal())
+    return {
+        "company_name": effective.get("company_name"),
+        "website_url": effective.get("website_url"),
+        "overview": effective.get("overview"),
+    }
 
 
 async def update_brand_profile(
@@ -258,10 +292,10 @@ async def regenerate_brand_profile_from_website(*, updated_by: str | None) -> di
     """
     # Lazy imports to keep module import time cheap and to break a potential
     # cycle with tenant_config_service / website_to_brand.
-    from framework.services.tenant_config_service import get_brand_assets
+    from framework.services.tenant_config_service import get_persisted_brand_assets
     from framework.services.website_to_brand import suggest_brand_profile_from_url
 
-    assets = await get_brand_assets()
+    assets = await get_persisted_brand_assets()
     website_url = assets.get("website_url")
     if not website_url:
         raise LookupError("Set the website URL before regenerating the brand profile.")
@@ -279,7 +313,7 @@ async def render_and_persist_brand_skill() -> None:
     over every SkillDefault — calling this from there would double the
     DB round-trip without changing behaviour.
     """
-    from framework.services.tenant_config_service import get_brand_assets
+    from framework.services.tenant_config_service import get_persisted_brand_assets
 
     try:
         brand_default = next((d for d in load_skill_defaults() if d.name == "brand"), None)
@@ -289,7 +323,7 @@ async def render_and_persist_brand_skill() -> None:
         # eviction below after the source write.
         if brand_default is not None and brand_default.is_templated:
             profile = await get_brand_profile()
-            assets = await get_brand_assets()
+            assets = await get_persisted_brand_assets()
 
             body, files = render_brand_skill(profile, assets, brand_default)
 
@@ -309,3 +343,17 @@ async def render_and_persist_brand_skill() -> None:
         tenant = get_current_tenant()
         if tenant:
             invalidate_tenant_prompt_block_cache(tenant)
+
+
+async def render_runtime_brand_skill() -> tuple[str, dict[str, str]]:
+    """Render the managed brand skill from this session's effective branding."""
+    from framework.services.tenant_config_service import get_brand_assets
+
+    brand_default = next((default for default in load_skill_defaults() if default.name == "brand"), None)
+    if brand_default is None or not brand_default.is_templated:
+        raise ValueError("Managed brand skill template is unavailable")
+    return render_brand_skill(
+        await get_brand_profile(),
+        await get_brand_assets(),
+        brand_default,
+    )

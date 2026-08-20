@@ -6,7 +6,7 @@ from fastapi import HTTPException, UploadFile
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints.knowledge_bases import update as update_module
+from app.endpoints.knowledge_bases import documents as documents_module, update as update_module
 from app.endpoints.knowledge_bases.documents import _remove_deleted_document_source_path
 from app.endpoints.knowledge_bases.update import (
     UpdateKnowledgeBaseFilesJsonRequest,
@@ -424,3 +424,45 @@ def test_remove_deleted_document_source_path_keeps_ambiguous_basename_only_match
     doc_info = {"source_file": "report.pdf", "s3_key": None}
 
     assert _remove_deleted_document_source_path(source_paths, doc_info, "doc-a") == source_paths
+
+
+@pytest.mark.asyncio
+async def test_delete_kb_document_denies_scoped_managed_file_before_mutation(monkeypatch):
+    vector_db = type(
+        "VectorDB",
+        (),
+        {
+            "get_document_info": AsyncMock(return_value={"document_id": "doc-blocked", "source_file": "blocked.pdf"}),
+            "delete_document_chunks": AsyncMock(side_effect=AssertionError("must not delete scoped-off file")),
+        },
+    )()
+    kb = type(
+        "KB",
+        (),
+        {
+            "id": "kb-1",
+            "vector_db_type": "pgvector",
+            "_initialized": True,
+            "vector_db": vector_db,
+            "source_paths": ["blocked.pdf"],
+            "_db_backed": False,
+        },
+    )()
+    principal = authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|managed-file-owner"),
+        email="owner@example.com",
+        tenant_name="tenant-a",
+    )
+
+    monkeypatch.setattr(documents_module, "get_authorized_kb_from_database", AsyncMock(return_value=kb))
+    monkeypatch.setattr(documents_module, "runtime_managed_file_is_enabled", lambda *_args, **_kwargs: False)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await documents_module.delete_kb_document(
+            id="kb-1",
+            document_id="doc-blocked",
+            current_user=principal,
+        )
+
+    assert exc_info.value.status_code == 404
+    vector_db.delete_document_chunks.assert_not_awaited()

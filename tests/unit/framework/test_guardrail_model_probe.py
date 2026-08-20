@@ -17,6 +17,25 @@ from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture(autouse=True)
+def _budgeted_probe_boundary(monkeypatch: pytest.MonkeyPatch):
+    attempt = SimpleNamespace()
+    calls = {
+        "rate": AsyncMock(),
+        "prepare": AsyncMock(return_value=attempt),
+        "mark": AsyncMock(),
+        "success": AsyncMock(return_value=True),
+        "failure": AsyncMock(return_value=True),
+        "attempt": attempt,
+    }
+    monkeypatch.setattr(model_probe, "check_llm_rate_limit", calls["rate"])
+    monkeypatch.setattr(model_probe, "prepare_chat_provider_budget_attempt", calls["prepare"])
+    monkeypatch.setattr(model_probe, "mark_provider_budget_attempt_started", calls["mark"])
+    monkeypatch.setattr(model_probe, "record_raw_chat_completion_usage", calls["success"])
+    monkeypatch.setattr(model_probe, "record_provider_attempt_failure", calls["failure"])
+    return calls
+
+
 class _TenantService:
     def __init__(self, params: dict[str, Any] | None = None, *, error: RuntimeError | None = None) -> None:
         self.params = params or {}
@@ -46,6 +65,7 @@ def test_build_policy_native_messages_passes_raw_user_content() -> None:
 @pytest.mark.asyncio
 async def test_platform_openai_probe_allows_environment_credentials_without_explicit_key(
     monkeypatch: pytest.MonkeyPatch,
+    _budgeted_probe_boundary,
 ) -> None:
     call: dict[str, Any] = {}
     tenant_service = _TenantService()
@@ -68,6 +88,14 @@ async def test_platform_openai_probe_allows_environment_credentials_without_expl
 
     assert tenant_service.calls == [("syncly", "openai/gpt-5.4-mini")]
     assert "api_key" not in call
+    assert call["num_retries"] == 0
+    _budgeted_probe_boundary["rate"].assert_awaited_once()
+    _budgeted_probe_boundary["prepare"].assert_awaited_once()
+    _budgeted_probe_boundary["mark"].assert_awaited_once_with(_budgeted_probe_boundary["attempt"])
+    assert (
+        _budgeted_probe_boundary["success"].await_args.kwargs["provider_budget_attempt"]
+        is _budgeted_probe_boundary["attempt"]
+    )
 
 
 @pytest.mark.asyncio
@@ -213,7 +241,10 @@ async def test_policy_native_probe_rejects_invalid_verdict(monkeypatch: pytest.M
 
 
 @pytest.mark.asyncio
-async def test_authentication_error_is_clear_and_redacts_provider_detail(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_authentication_error_is_clear_and_redacts_provider_detail(
+    monkeypatch: pytest.MonkeyPatch,
+    _budgeted_probe_boundary,
+) -> None:
     leaked_secret = "provider-credential-in-error"
     auth_error = model_probe.litellm.exceptions.AuthenticationError(
         message=f"Invalid API key: {leaked_secret}",
@@ -233,3 +264,7 @@ async def test_authentication_error_is_clear_and_redacts_provider_detail(monkeyp
         )
 
     assert leaked_secret not in str(exc_info.value)
+    assert (
+        _budgeted_probe_boundary["failure"].await_args.kwargs["provider_budget_attempt"]
+        is _budgeted_probe_boundary["attempt"]
+    )

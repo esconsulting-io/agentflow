@@ -7,6 +7,7 @@ from framework.plugins import (
     PluginProviderNotFoundError,
     PluginProviderSelection,
     PluginRegistry,
+    ScopeDirectoryLoadingError,
     ScopeOption,
     ScopePath,
     ScopeRef,
@@ -83,6 +84,21 @@ def test_scope_path_contract_rejects_mixed_providers():
 
     with pytest.raises(ValidationError, match="all scope path segments must use the same provider"):
         ScopePath(segments=(root, child))
+
+
+def test_scope_directory_loading_error_bounds_retry_and_preserves_partial_options():
+    option = ScopeOption(
+        ref=ScopeRef(provider="alpha", scope_type="account", scope_id="acct_1"),
+        display_name="Account",
+    )
+
+    error = ScopeDirectoryLoadingError(
+        partial_options=(option,),
+        retry_after_seconds=0,
+    )
+
+    assert error.partial_options == (option,)
+    assert error.retry_after_seconds == 0.1
 
 
 def test_default_provider_registration_is_idempotent():

@@ -8,6 +8,7 @@ from fastapi import HTTPException, status
 
 from framework.database.base import ConversationGrantAccessLevel, validate_conversation_grant_values
 from framework.database.connection import get_database
+from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -52,6 +53,7 @@ async def verify_conversation_access(
         validated_conversation_id,
         validated_user_id,
         required_access_level=access_level,
+        scope_partition_key=current_runtime_scope_partition(),
     )
 
 

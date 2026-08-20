@@ -474,7 +474,10 @@ async def preview_knowledge_base(
                     stream=False,
                     response_format=_KB_PREVIEW_SCHEMA,
                     tenant_id=current_user.tenant_name,
-                    context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME),
+                    context=LLMUsageContext(
+                        agent_name=SYSTEM_USAGE_AGENT_NAME,
+                        budget_context=current_user.runtime_budget_context,
+                    ),
                 )
                 content = completion.choices[0].message.content if completion and completion.choices else None
                 if content:

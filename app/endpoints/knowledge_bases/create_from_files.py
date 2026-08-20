@@ -454,7 +454,18 @@ async def create_kb_from_files(
                     source_type="archive" if archive is not None or archive_bytes is not None else "files",
                     settings=settings,
                     manifests=manifests,
-                    runtime_context={"tenant_id": current_user.tenant_name},
+                    runtime_context={
+                        "tenant_id": current_user.tenant_name,
+                        "budget_context": (
+                            current_user.runtime_budget_context.model_dump(
+                                mode="json",
+                                by_alias=True,
+                                exclude_none=True,
+                            )
+                            if current_user.runtime_budget_context is not None
+                            else None
+                        ),
+                    },
                     operation_id=operation_id,
                 )
                 if operation["status"] == "staging":
@@ -547,7 +558,12 @@ async def create_kb_from_files(
             from framework.utils.async_tasks import fire_and_forget
 
             fire_and_forget(
-                generate_and_persist_kb_description(kb, file_names=saved_files, tenant_id=current_user.tenant_name),
+                generate_and_persist_kb_description(
+                    kb,
+                    file_names=saved_files,
+                    tenant_id=current_user.tenant_name,
+                    budget_context=current_user.runtime_budget_context,
+                ),
                 description=f"kb-description-gen kb_id={kb.id}",
             )
 

@@ -10,6 +10,7 @@ import sqlalchemy as sa
 from framework.database.connection import get_database, set_current_tenant
 from framework.services.conversation_info_service import get_conversation_info
 from tests.fixtures.principals import canonical_test_user_id
+from tests.integration.api.canonical_usage_columns import canonical_usage_params
 
 pytestmark = [
     pytest.mark.integration,
@@ -99,24 +100,40 @@ async def test_conversation_info_counts_only_active_visible_messages_and_tools()
             ),
             {"id": conversation_id, "content": "{}", "state": "{}"},
         )
+        tenant_name = os.getenv("TENANT", "syncly")
         await session.execute(
             sa.text(
                 """
                 INSERT INTO persistence_outbox (
                     handler, payload, usage_event_key, usage_tenant_name,
-                    usage_principal_type, usage_created_at, usage_total_cost_usd
+                    usage_principal_type, usage_created_at, usage_total_cost_usd,
+                    usage_budget_subject_key, usage_attribution_subject_key,
+                    usage_budget_period_start
                 ) VALUES (
                     'record_llm_usage', CAST(:payload AS jsonb), :event_key,
-                    :tenant_name, 'human', :created_at, :cost
+                    :tenant_name, 'human', :created_at, :cost,
+                    :budget_subject_key, :attribution_subject_key, :budget_period_start
                 )
                 """
             ),
             {
                 "payload": f'{{"conversation_id": "{conversation_id}"}}',
                 "event_key": "usage_conversation_info_pending",
-                "tenant_name": os.getenv("TENANT", "syncly"),
+                "tenant_name": tenant_name,
                 "created_at": created_at,
                 "cost": Decimal("0.12000000"),
+                # A queued usage write carries the subject the row will, or the
+                # outbox is fenced the same way the table is.
+                **{
+                    key: value
+                    for key, value in canonical_usage_params(tenant_name=tenant_name, created_at=created_at).items()
+                    if key
+                    in {
+                        "budget_subject_key",
+                        "attribution_subject_key",
+                        "budget_period_start",
+                    }
+                },
             },
         )
         await session.commit()

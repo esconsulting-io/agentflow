@@ -78,7 +78,8 @@ _INLINE_SECRET_PAIR_RE = re.compile(
 )
 
 
-def _is_sensitive_key(key: Any) -> bool:
+def is_sensitive_key(key: Any) -> bool:
+    """Return whether a structured field name conventionally carries a secret."""
     normalized = re.sub(r"[^a-z0-9]+", "_", str(key).lower()).strip("_")
     compact = normalized.replace("_", "")
     if normalized in _SENSITIVE_KEY_NAMES or compact in _SENSITIVE_KEY_NAMES:
@@ -139,7 +140,7 @@ def redact_value(
                 if index >= max_items:
                     result["<truncated>"] = f"{len(value) - max_items} additional items omitted"
                     break
-                if _is_sensitive_key(key):
+                if is_sensitive_key(key):
                     result[key] = "[REDACTED]"
                 else:
                     result[key] = redact_value(

@@ -11,6 +11,8 @@ import pytest
 from app.endpoints import conversations
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.goals import GoalStartRequest
+from framework.budget import tenant_budget_context
+from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY
 from framework.goals.models import GoalCriterionData, GoalRunData, GoalSnapshot
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -26,6 +28,7 @@ def _user() -> AuthenticatedPrincipal:
         user_id=canonical_test_user_id("auth0|user_test"),
         email="test@syncly.com",
         tenant_name="syncly",
+        runtime_budget_context=tenant_budget_context("syncly"),
     )
 
 
@@ -86,7 +89,8 @@ async def test_start_conversation_goal_schedules_title_from_goal_seed(monkeypatc
         "get_conversation",
         AsyncMock(return_value=SimpleNamespace(id="conv_1", agent_id="MainAgent", title="New Conversation")),
     )
-    monkeypatch.setattr(conversations.GoalService, "create_goal", AsyncMock(return_value=snapshot))
+    create_goal = AsyncMock(return_value=snapshot)
+    monkeypatch.setattr(conversations.GoalService, "create_goal", create_goal)
     monkeypatch.setattr(
         conversations,
         "create_and_enqueue_goal_start_follow_up",
@@ -126,6 +130,33 @@ async def test_start_conversation_goal_schedules_title_from_goal_seed(monkeypatc
             "agent_id": "MainAgent",
         }
     ]
+    create_payload = create_goal.await_args.args[0]
+    assert create_payload.metadata[GOAL_BUDGET_CONTEXT_METADATA_KEY]["primarySubject"]["subjectId"] == "syncly"
+
+
+async def test_start_conversation_goal_fails_closed_without_budget_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    create_goal = AsyncMock()
+    user = _user().model_copy(update={"runtime_budget_context": None})
+    monkeypatch.setattr(conversations, "require_conversation_access", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        conversations.ConversationService,
+        "get_conversation",
+        AsyncMock(return_value=SimpleNamespace(id="conv_1", agent_id="MainAgent")),
+    )
+    monkeypatch.setattr(conversations.GoalService, "create_goal", create_goal)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await conversations.start_conversation_goal(
+            GoalStartRequest(objective="Book a meeting with Contact A"),
+            conversation_id="conv_1",
+            current_user=user,
+        )
+
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.detail == "Goal budget context is unavailable."
+    create_goal.assert_not_awaited()
 
 
 async def test_user_cannot_enable_fixture_execution_on_goal_seed(monkeypatch: pytest.MonkeyPatch) -> None:

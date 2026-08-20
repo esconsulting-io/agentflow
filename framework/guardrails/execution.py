@@ -7,7 +7,9 @@ from dataclasses import dataclass
 import time
 from typing import TYPE_CHECKING, cast
 
+from framework.context.tool_context import get_auth_principal
 from framework.database.connection import get_database
+from framework.execution.scoped_runtime import resource_is_enabled_by_runtime_decisions, runtime_resource_decisions
 from framework.guardrails import prompt_guardrails
 from framework.guardrails.config import validate_guardrail_config
 from framework.guardrails.constants import (
@@ -42,8 +44,10 @@ class GuardrailRuntime:
     model: str | None
     config: dict[str, object]
     replacement_message: str
+    resource_id: str | None = None
     deterministic_evaluator: DeterministicGuardrailEvaluator | None = None
     user_prompt_only: bool = False
+    mandatory: bool = False
 
     def __post_init__(self) -> None:
         if self.evaluator_type == "llm":
@@ -109,6 +113,7 @@ def _runtime_from_row(
     config = validate_guardrail_config(definition, row.get("config"))
     return GuardrailRuntime(
         slug=slug,
+        resource_id=str(row.get("id") or slug),
         stage=cast(GuardrailStage, stage),
         execution_mode=cast(GuardrailExecutionMode, execution_mode),
         evaluator_type=cast(GuardrailEvaluatorType, evaluator_type),
@@ -119,6 +124,7 @@ def _runtime_from_row(
         replacement_message=replacement_message,
         deterministic_evaluator=definition.deterministic_evaluator if evaluator_type == "deterministic" else None,
         user_prompt_only=definition.user_prompt_only,
+        mandatory=definition.mandatory,
     )
 
 
@@ -131,10 +137,20 @@ async def resolve_guardrail_execution_plan(
         return GuardrailExecutionPlan()
     db = await get_database()
     definitions = {definition.slug: definition for definition in load_guardrail_definitions()}
+    resource_decisions = runtime_resource_decisions(get_auth_principal())
     guardrails = [
         guardrail
         for row in await db.list_active_agent_guardrails(agent_id)
-        if (guardrail := _runtime_from_row(row, definitions)).cadence == "every_turn" or is_first_message
+        if ((guardrail := _runtime_from_row(row, definitions)).cadence == "every_turn" or is_first_message)
+        and (
+            guardrail.mandatory
+            or resource_is_enabled_by_runtime_decisions(
+                resource_decisions,
+                resource_type="guardrail",
+                resource_name=guardrail.slug,
+                resource_id=guardrail.resource_id or guardrail.slug,
+            )
+        )
     ]
     return GuardrailExecutionPlan(
         prompt_blocking=tuple(
@@ -177,6 +193,18 @@ async def evaluate_guardrails(
     root_call_id: str | None = None,
     model_policy: TenantModelPolicy | None = None,
 ) -> GuardrailEvaluation:
+    decisions = runtime_resource_decisions(get_auth_principal())
+    guardrails = tuple(
+        guardrail
+        for guardrail in guardrails
+        if guardrail.mandatory
+        or resource_is_enabled_by_runtime_decisions(
+            decisions,
+            resource_type="guardrail",
+            resource_name=guardrail.slug,
+            resource_id=guardrail.resource_id or guardrail.slug,
+        )
+    )
     if not guardrails:
         return GuardrailEvaluation(passed=True)
     if any(item.stage != stage for item in guardrails):

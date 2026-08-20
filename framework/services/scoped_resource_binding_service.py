@@ -11,7 +11,9 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from framework.database.migration_models import ScopedResourceBindingModel
+from framework.execution.runtime_sessions import revoke_runtime_snapshots_for_scope_in_session
 from framework.plugins.contracts import ScopeRef
+from framework.security.redaction import is_sensitive_key
 from framework.services._scoped_storage_common import (
     DatabaseProvider,
     default_database_provider,
@@ -30,6 +32,21 @@ SCOPED_RESOURCE_BINDING_ACTION_ALIASES = {
     "disable": "remove",
     "replace": "override",
 }
+
+
+def _reject_sensitive_binding_fields(value: Any, *, path: str = "binding_document") -> None:
+    if isinstance(value, dict):
+        for key, item in value.items():
+            key_text = str(key)
+            field_path = f"{path}.{key_text}"
+            if is_sensitive_key(key):
+                raise ValueError(
+                    f"{field_path} is secret-bearing; scoped bindings may contain credential references, not secrets"
+                )
+            _reject_sensitive_binding_fields(item, path=field_path)
+    elif isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            _reject_sensitive_binding_fields(item, path=f"{path}[{index}]")
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +115,7 @@ class ScopedResourceBindingService:
             allowed = ", ".join(sorted(SCOPED_RESOURCE_BINDING_ACTIONS))
             raise ValueError(f"binding_action must be one of: {allowed}")
         binding_document = normalize_json_object(binding_document, "binding_document")
+        _reject_sensitive_binding_fields(binding_document)
         inheritance_policy = normalize_key(inheritance_policy, "inheritance_policy")
         included_external_scope_ids = normalize_string_list(included_external_scope_ids, "included_external_scope_ids")
         excluded_external_scope_ids = normalize_string_list(excluded_external_scope_ids, "excluded_external_scope_ids")
@@ -134,6 +152,12 @@ class ScopedResourceBindingService:
         async with db.async_session_factory() as session:
             result = await session.execute(stmt)
             row = result.scalar_one()
+            await revoke_runtime_snapshots_for_scope_in_session(
+                session,
+                provider=provider,
+                scope_type=scope_type,
+                scope_id=scope_id,
+            )
             await session.commit()
             return _binding_from_model(row)
 
@@ -274,6 +298,13 @@ class ScopedResourceBindingService:
         async with db.async_session_factory() as session:
             result = await session.execute(stmt)
             deleted_id = result.scalar_one_or_none()
+            if deleted_id is not None:
+                await revoke_runtime_snapshots_for_scope_in_session(
+                    session,
+                    provider=provider,
+                    scope_type=scope_type,
+                    scope_id=scope_id,
+                )
             await session.commit()
             return deleted_id is not None
 
@@ -303,5 +334,12 @@ class ScopedResourceBindingService:
         async with db.async_session_factory() as session:
             result = await session.execute(stmt)
             deleted_ids = result.scalars().all()
+            if deleted_ids:
+                await revoke_runtime_snapshots_for_scope_in_session(
+                    session,
+                    provider=provider,
+                    scope_type=scope_type,
+                    scope_id=scope_id,
+                )
             await session.commit()
             return len(deleted_ids)

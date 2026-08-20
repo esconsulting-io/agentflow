@@ -7,6 +7,8 @@ from typing import Any
 
 import litellm
 
+from framework.billing.pricing import get_pricing_version
+from framework.budget.providers import tenant_budget_context
 from framework.guardrails.constants import (
     GUARDRAIL_POLICY_NATIVE_MAX_TOKENS,
     GUARDRAIL_POLICY_NATIVE_MODELS,
@@ -18,7 +20,15 @@ from framework.guardrails.parsing import (
     extract_json_object,
 )
 from framework.llm.http_client import install_shared_http_client
+from framework.llm.litellm_service import (
+    check_llm_rate_limit,
+    mark_provider_budget_attempt_started,
+    prepare_chat_provider_budget_attempt,
+    record_provider_attempt_failure,
+    record_raw_chat_completion_usage,
+)
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
 from framework.security.redaction import redact_text
 from framework.services.tenant_llm_service import get_tenant_llm_service
 
@@ -48,40 +58,82 @@ async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, p
 
     install_shared_http_client(litellm)
     started = time.perf_counter()
+    usage_context = LLMUsageContext(
+        agent_name=SYSTEM_USAGE_AGENT_NAME,
+        budget_context=tenant_budget_context(tenant),
+    )
 
+    response_format: dict[str, Any] | None = None
     try:
         if model in GUARDRAIL_POLICY_NATIVE_MODELS:
             messages = build_policy_native_messages(policy=policy, user_text=_PROBE_USER_TEXT)
             response_format = build_guardrail_verdict_response_format((guardrail_id,))
+            temperature = GUARDRAIL_POLICY_NATIVE_TEMPERATURE
+            max_tokens = GUARDRAIL_POLICY_NATIVE_MAX_TOKENS
+        else:
+            messages = [
+                {"role": "system", "content": policy},
+                {"role": "user", "content": _PROBE_USER_TEXT},
+            ]
+            temperature = 0.0
+            max_tokens = 32
+
+        await check_llm_rate_limit(tenant, context=usage_context)
+        usage_event_key = f"guardrail_probe_{guardrail_id}_{time.time_ns()}"
+        provider_budget_attempt = await prepare_chat_provider_budget_attempt(
+            tenant_id=tenant,
+            context=usage_context,
+            event_key=usage_event_key,
+            requested_model=model,
+            resolved_model=model,
+            messages=messages,
+            tools=None,
+            max_output_tokens=max_tokens,
+            operation="guardrail_probe",
+            service_tier=None,
+            pricing_version=get_pricing_version(),
+        )
+        await mark_provider_budget_attempt_started(provider_budget_attempt)
+        try:
             response: Any = await litellm.acompletion(
                 model=model,
                 messages=messages,
-                temperature=GUARDRAIL_POLICY_NATIVE_TEMPERATURE,
-                max_tokens=GUARDRAIL_POLICY_NATIVE_MAX_TOKENS,
+                temperature=temperature,
+                max_tokens=max_tokens,
                 timeout=15,
                 drop_params=True,
-                response_format=response_format,
+                num_retries=0,
+                **({"response_format": response_format} if response_format is not None else {}),
                 **params,
             )
+        except Exception as exc:
+            await record_provider_attempt_failure(
+                tenant_id=tenant,
+                context=usage_context,
+                model=model,
+                operation="guardrail_probe",
+                usage_event_key=usage_event_key,
+                provider_budget_attempt=provider_budget_attempt,
+                duration_ms=int((time.perf_counter() - started) * 1000),
+                error_type=type(exc).__name__,
+            )
+            raise
+        await record_raw_chat_completion_usage(
+            tenant_id=tenant,
+            context=usage_context,
+            model=model,
+            response=response,
+            duration_ms=int((time.perf_counter() - started) * 1000),
+            usage_event_key=usage_event_key,
+            provider_budget_attempt=provider_budget_attempt,
+        )
+        if model in GUARDRAIL_POLICY_NATIVE_MODELS:
             content = response.choices[0].message.content if getattr(response, "choices", None) else None
             payload = extract_json_object(content)
             if not isinstance(payload, dict) or payload.get("state") not in (0, -1, 1):
                 raise ValueError(f"Guardrail model {model!r} returned an invalid probe verdict")
-        else:
-            response: Any = await litellm.acompletion(
-                model=model,
-                messages=[
-                    {"role": "system", "content": policy},
-                    {"role": "user", "content": _PROBE_USER_TEXT},
-                ],
-                temperature=0.0,
-                max_tokens=32,
-                timeout=15,
-                drop_params=True,
-                **params,
-            )
-            if not getattr(response, "choices", None):
-                raise ValueError(f"Guardrail model {model!r} returned an empty probe response")
+        elif not getattr(response, "choices", None):
+            raise ValueError(f"Guardrail model {model!r} returned an empty probe response")
     except litellm.exceptions.AuthenticationError:
         # LiteLLM may legitimately source platform credentials from standard
         # provider environment variables when ``params`` has no explicit key.

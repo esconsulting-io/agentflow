@@ -12,7 +12,13 @@ from framework.evals.context import active_prompt_fixture_set
 from framework.evals.dispatcher import get_fixture_initial_state_value
 from framework.knowledge_bases import KnowledgeBase, list_knowledge_bases
 from framework.prompts.block_registry import PromptBlockEmpty, prompt_block
-from framework.prompts.catalog_block import make_scope_key, make_tool_scope_key, render_catalog_block, tools_enabled
+from framework.prompts.catalog_block import (
+    filter_runtime_resource_catalog,
+    make_scope_key,
+    make_tool_scope_key,
+    render_catalog_block,
+    tools_enabled,
+)
 from framework.prompts.resource_catalogs import render_knowledge_base_catalog
 
 _knowledge_base_resource_scope_key = make_scope_key(get_knowledge_bases)
@@ -73,6 +79,7 @@ async def render() -> str:
     fixture_set = active_prompt_fixture_set()
     if fixture_set is not None:
         catalog = _fixture_knowledge_bases(fixture_set, scope=get_knowledge_bases())
+        catalog = filter_runtime_resource_catalog(catalog, resource_type="knowledge_base")
         if not catalog:
             raise PromptBlockEmpty()
         return render_knowledge_base_catalog(catalog, include_doc_access=include_doc_access)
@@ -81,4 +88,5 @@ async def render() -> str:
         list_func=_list_readable_knowledge_bases,
         scope_getter=get_knowledge_bases,
         render_xml=lambda catalog: render_knowledge_base_catalog(catalog, include_doc_access=include_doc_access),
+        runtime_resource_type="knowledge_base",
     )

@@ -11,13 +11,15 @@ import copy
 from dataclasses import dataclass
 from typing import Any
 
-from framework.services.settings_service import SETTINGS_SECTION_MODELS, SettingsPatch
+from framework.models.memory_policy import MemoryPolicy
 from framework.services.tenant_llm_service import TenantModelPolicy
 
 _MODEL_ACCESS_KEYS = ("modelAccess", "model_access", "llm", "models")
 _EFFECTIVE_RESOURCE_BINDINGS_KEY = "effectiveResourceBindings"
 _RESOURCE_BINDINGS_KEY = "resourceBindings"
 _RESOURCE_BINDINGS_SNAKE_KEY = "resource_bindings"
+_RESOURCE_DECISIONS_KEY = "resourceDecisions"
+_RESOURCE_DECISIONS_SNAKE_KEY = "resource_decisions"
 _EFFECTIVE_CONFIG_DETAIL_KEY = "effectiveConfigDetail"
 _GOVERNED_RESOURCE_TYPES_KEY = "governedResourceTypes"
 _RESOURCES_KEY = "resources"
@@ -31,6 +33,7 @@ _RESOURCE_FIELD_BY_TYPE = {
     "skill": "skills",
     "skills": "skills",
     "artifact": "artifacts",
+    "artifact_type": "artifacts",
     "artifacts": "artifacts",
 }
 
@@ -49,6 +52,18 @@ class RuntimeModelPolicyOverlay:
     allowed_models: frozenset[str] | None = None
     disabled_providers: frozenset[str] | None = None
     disabled_models: frozenset[str] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RuntimeResourceDecision:
+    resource_type: str
+    resource_id: str
+    strategy: str
+    binding_action: str
+    enabled: bool | None
+    binding_document: dict[str, Any]
+    scope_type: str
+    scope_id: str
 
 
 def has_runtime_scope_context(principal: Any) -> bool:
@@ -85,8 +100,42 @@ def merge_runtime_effective_settings(user_settings: dict[str, Any], principal: A
     return _merge_json_objects(user_settings, scoped_settings)
 
 
+def constrain_runtime_memory_policy(policy: MemoryPolicy, principal: Any) -> MemoryPolicy:
+    """Constrain request/agent memory policy by the signed scoped maximum."""
+    if not has_runtime_scope_context(principal):
+        return policy
+    effective_config = getattr(principal, "runtime_effective_config", None)
+    if not isinstance(effective_config, dict):
+        return policy
+    raw = effective_config.get("memoryPolicy") or effective_config.get("memory_policy")
+    if not isinstance(raw, dict):
+        settings = effective_config.get(_SETTINGS_KEY)
+        raw = settings.get("memoryPolicy") if isinstance(settings, dict) else None
+    decision_document = runtime_configuration_document(principal, resource_type="memory_policy")
+    if not isinstance(raw, dict) and decision_document is None:
+        return policy
+    if decision_document is not None and not decision_document:
+        return policy
+    scoped_document = _merge_json_objects(policy.model_dump(), raw if isinstance(raw, dict) else {})
+    if decision_document is not None:
+        scoped_document = _merge_json_objects(scoped_document, decision_document)
+    scoped = MemoryPolicy.model_validate(scoped_document)
+    return MemoryPolicy(
+        archival_auto_recall=policy.archival_auto_recall and scoped.archival_auto_recall,
+        conversation_auto_recall=policy.conversation_auto_recall and scoped.conversation_auto_recall,
+        min_score=max(policy.min_score, scoped.min_score),
+        archival_limit=min(policy.archival_limit, scoped.archival_limit),
+        conversation_limit=min(policy.conversation_limit, scoped.conversation_limit),
+        conversation_max_chars=min(policy.conversation_max_chars, scoped.conversation_max_chars),
+        include_user_core=policy.include_user_core and scoped.include_user_core,
+        include_agent_core=policy.include_agent_core and scoped.include_agent_core,
+    )
+
+
 def validate_runtime_effective_config(effective_config: dict[str, Any]) -> dict[str, Any]:
     """Validate settings embedded in a signed runtime effective config."""
+    from framework.services.settings_service import SETTINGS_SECTION_MODELS, SettingsPatch
+
     misplaced_sections = sorted(SETTINGS_SECTION_MODELS.keys() & effective_config.keys())
     if misplaced_sections:
         joined = ", ".join(misplaced_sections)
@@ -154,14 +203,34 @@ def apply_runtime_model_policy_overlay(
 
 
 def apply_runtime_effective_resources_to_request(request: Any, principal: Any) -> ScopedRuntimeResources:
-    """Apply scoped resource defaults to a chat request when the request omits them."""
+    """Apply scoped resource maximums without allowing caller input to widen them."""
     resources = runtime_effective_resources(principal)
-    if resources.knowledge_bases is not None and getattr(request, "knowledge_bases", None) is None:
-        request.knowledge_bases = list(resources.knowledge_bases)
-    if resources.skills is not None and getattr(request, "skills", None) is None:
-        request.skills = list(resources.skills)
-    if resources.artifacts is not None and getattr(request, "artifacts", None) is None:
-        request.artifacts = list(resources.artifacts)
+    decisions = runtime_resource_decisions(principal)
+    for field_name in ("knowledge_bases", "skills", "artifacts"):
+        maximum = getattr(resources, field_name)
+        requested = getattr(request, field_name, None)
+        if requested is not None:
+            denied_by_decision = [
+                resource_id
+                for resource_id in requested
+                if not _catalog_resource_is_enabled(decisions, field=field_name, resource_id=resource_id)
+            ]
+            if denied_by_decision:
+                raise ValueError(
+                    f"Requested {field_name.replace('_', ' ')} are unavailable in this execution scope: "
+                    + ", ".join(denied_by_decision)
+                )
+        if maximum is None:
+            continue
+        if requested is None:
+            setattr(request, field_name, list(maximum))
+            continue
+        denied = [resource_id for resource_id in requested if resource_id not in maximum]
+        if denied:
+            raise ValueError(
+                f"Requested {field_name.replace('_', ' ')} are unavailable in this execution scope: "
+                + ", ".join(denied)
+            )
     return resources
 
 
@@ -174,16 +243,245 @@ def runtime_effective_resources(principal: Any) -> ScopedRuntimeResources:
     config_resources = _resources_document(effective_config if isinstance(effective_config, dict) else {})
     effective_bindings, governed_resource_types = _effective_resource_binding_projection(principal)
     binding_resources = _resources_from_bindings(effective_bindings, governed_resource_types)
+    decisions = runtime_resource_decisions(principal)
 
     return ScopedRuntimeResources(
-        knowledge_bases=binding_resources.knowledge_bases
-        if binding_resources.knowledge_bases is not None
-        else config_resources.knowledge_bases,
-        skills=(binding_resources.skills if binding_resources.skills is not None else config_resources.skills),
-        artifacts=(
-            binding_resources.artifacts if binding_resources.artifacts is not None else config_resources.artifacts
+        knowledge_bases=_overlay_catalog_resources(
+            configured=config_resources.knowledge_bases,
+            bound=binding_resources.knowledge_bases,
+            decisions=decisions,
+            field="knowledge_bases",
+        ),
+        skills=_overlay_catalog_resources(
+            configured=config_resources.skills,
+            bound=binding_resources.skills,
+            decisions=decisions,
+            field="skills",
+        ),
+        artifacts=_overlay_catalog_resources(
+            configured=config_resources.artifacts,
+            bound=binding_resources.artifacts,
+            decisions=decisions,
+            field="artifacts",
         ),
     )
+
+
+def runtime_resource_decisions(principal: Any) -> dict[tuple[str, str], RuntimeResourceDecision]:
+    """Read exact, registered resource decisions from signed runtime context."""
+
+    if not has_runtime_scope_context(principal):
+        return {}
+    runtime_context = getattr(principal, "runtime_context", None)
+    if not isinstance(runtime_context, dict):
+        return {}
+    detail = runtime_context.get(_EFFECTIVE_CONFIG_DETAIL_KEY)
+    if not isinstance(detail, dict):
+        return {}
+    raw_decisions = detail.get(_RESOURCE_DECISIONS_KEY)
+    if raw_decisions is None:
+        raw_decisions = detail.get(_RESOURCE_DECISIONS_SNAKE_KEY)
+    if raw_decisions is None:
+        return {}
+    if not isinstance(raw_decisions, list):
+        raise ValueError("runtime resource decisions must be a list")
+
+    decisions: dict[tuple[str, str], RuntimeResourceDecision] = {}
+    valid_strategies = {"enablement", "catalog", "configuration", "partitioned"}
+    valid_actions = {"add", "remove", "override"}
+    for raw in raw_decisions:
+        if not isinstance(raw, dict):
+            raise ValueError("runtime resource decision must be an object")
+        resource_type = _normalize_resource_type(raw.get("resource_type") or raw.get("resourceType"))
+        resource_id = _optional_string(raw.get("resource_id") or raw.get("resourceId"))
+        strategy = raw.get("strategy")
+        registered = raw.get("registered")
+        if not resource_type or resource_id is None:
+            raise ValueError("runtime resource decision requires resource type and id")
+        if registered is not True or strategy not in valid_strategies:
+            raise ValueError(f"unregistered scoped runtime resource strategy: {resource_type}")
+        if raw.get("version") != "v1":
+            raise ValueError("unsupported runtime resource decision version")
+        binding_action = raw.get("binding_action") or raw.get("bindingAction")
+        if binding_action not in valid_actions:
+            raise ValueError("runtime resource decision has invalid binding action")
+        enabled = raw.get("enabled")
+        if enabled is not None and not isinstance(enabled, bool):
+            raise ValueError("runtime resource decision enabled must be boolean or null")
+        scope_type = _optional_string(raw.get("scope_type") or raw.get("scopeType"))
+        scope_id = _optional_string(raw.get("scope_id") or raw.get("scopeId"))
+        if scope_type is None or scope_id is None:
+            raise ValueError("runtime resource decision requires source scope")
+        binding_document = raw.get("binding_document")
+        if binding_document is None:
+            binding_document = raw.get("bindingDocument", {})
+        if not isinstance(binding_document, dict):
+            raise ValueError("runtime resource decision binding document must be an object")
+        key = (resource_type, resource_id)
+        decisions[key] = RuntimeResourceDecision(
+            resource_type=resource_type,
+            resource_id=resource_id,
+            strategy=strategy,
+            binding_action=binding_action,
+            enabled=enabled,
+            binding_document=copy.deepcopy(binding_document),
+            scope_type=scope_type,
+            scope_id=scope_id,
+        )
+    return decisions
+
+
+def runtime_configuration_document(principal: Any, *, resource_type: str) -> dict[str, Any] | None:
+    """Project winning configuration decisions into one canonical runtime document.
+
+    A remove decision resets that configuration resource to the tenant baseline,
+    while add/override decisions contribute their already-resolved binding document.
+    """
+    normalized_type = _normalize_resource_type(resource_type)
+    document: dict[str, Any] | None = None
+    matched = False
+    for (decision_type, _resource_id), decision in runtime_resource_decisions(principal).items():
+        if decision_type != normalized_type or decision.strategy != "configuration":
+            continue
+        matched = True
+        if decision.binding_action == "remove" or decision.enabled is False:
+            continue
+        document = _merge_json_objects(document or {}, decision.binding_document)
+    return document if document is not None else ({} if matched else None)
+
+
+def runtime_resource_is_enabled(
+    principal: Any,
+    *,
+    resource_type: str,
+    resource_name: str,
+    resource_id: str | None = None,
+) -> bool:
+    """Apply a signed winning decision without allowing caller input to widen policy."""
+    return resource_is_enabled_by_runtime_decisions(
+        runtime_resource_decisions(principal),
+        resource_type=resource_type,
+        resource_name=resource_name,
+        resource_id=resource_id,
+    )
+
+
+def runtime_managed_file_is_enabled(
+    principal: Any,
+    *,
+    kb_id: str,
+    document_id: str,
+    resource_name: str,
+) -> bool:
+    """Apply file decisions using the canonical KB-qualified id and legacy aliases."""
+    decisions = runtime_resource_decisions(principal)
+    normalized_kb_id = _optional_string(kb_id)
+    normalized_document_id = _optional_string(document_id)
+    normalized_name = _optional_string(resource_name)
+    candidates = [
+        candidate
+        for candidate in (
+            f"{normalized_kb_id}/{normalized_document_id}"
+            if normalized_kb_id is not None and normalized_document_id is not None
+            else None,
+            normalized_document_id,
+            normalized_name,
+        )
+        if candidate is not None
+    ]
+    return all(
+        decisions.get(("managed_file", candidate)) is None
+        or decisions[("managed_file", candidate)].enabled is not False
+        for candidate in candidates
+    )
+
+
+def runtime_denied_managed_file_document_ids(principal: Any, *, kb_id: str) -> list[str]:
+    """Return canonical and legacy denied document IDs for search-filter pushdown."""
+    prefix = f"{kb_id}/"
+    denied: list[str] = []
+    for (resource_type, resource_id), decision in runtime_resource_decisions(principal).items():
+        if resource_type != "managed_file" or decision.enabled is not False:
+            continue
+        if resource_id.startswith(prefix):
+            document_id = resource_id[len(prefix) :]
+            if document_id and document_id not in denied:
+                denied.append(document_id)
+        elif "/" not in resource_id and resource_id not in denied:
+            denied.append(resource_id)
+    return denied
+
+
+def runtime_denied_managed_file_names(principal: Any) -> list[str]:
+    """Return legacy unqualified file aliases for pre-ranking source filters."""
+    denied: list[str] = []
+    for (resource_type, resource_id), decision in runtime_resource_decisions(principal).items():
+        if (
+            resource_type == "managed_file"
+            and decision.enabled is False
+            and "/" not in resource_id
+            and resource_id not in denied
+        ):
+            denied.append(resource_id)
+    return denied
+
+
+def resource_is_enabled_by_runtime_decisions(
+    decisions: dict[tuple[str, str], RuntimeResourceDecision],
+    *,
+    resource_type: str,
+    resource_name: str,
+    resource_id: str | None = None,
+) -> bool:
+    """Apply pre-parsed decisions to one baseline-authorized resource."""
+    normalized_type = _normalize_resource_type(resource_type)
+    decision = decisions.get((normalized_type, resource_id)) if resource_id else None
+    decision = decision or decisions.get((normalized_type, resource_name))
+    return decision is None or decision.enabled is not False
+
+
+def executable_is_enabled_by_runtime_decisions(
+    decisions: dict[tuple[str, str], RuntimeResourceDecision],
+    *,
+    executable: Any,
+    resource_name: str,
+) -> bool:
+    """Check the executable plus its MCP server and integration dependencies."""
+    role = getattr(executable, "role", None)
+    role_value = getattr(role, "value", role)
+    resource_type = "tool" if role_value == "tool" else "sub_agent" if role_value == "sub_agent" else None
+    if resource_type is not None and not resource_is_enabled_by_runtime_decisions(
+        decisions,
+        resource_type=resource_type,
+        resource_name=resource_name,
+        resource_id=getattr(executable, "id", None),
+    ):
+        return False
+
+    mcp_config = getattr(executable, "mcp_config", None)
+    server_id = _optional_string(getattr(mcp_config, "server_id", None))
+    if server_id is not None and not resource_is_enabled_by_runtime_decisions(
+        decisions,
+        resource_type="mcp_server",
+        resource_name=server_id,
+        resource_id=server_id,
+    ):
+        return False
+
+    for dependency in getattr(executable, "integration_dependencies", ()) or ():
+        integration_id = _optional_string(
+            (dependency.get("provider_id") or dependency.get("integration_id"))
+            if isinstance(dependency, dict)
+            else (getattr(dependency, "provider_id", None) or getattr(dependency, "integration_id", None))
+        )
+        if integration_id is not None and not resource_is_enabled_by_runtime_decisions(
+            decisions,
+            resource_type="integration",
+            resource_name=integration_id,
+            resource_id=integration_id,
+        ):
+            return False
+    return True
 
 
 def _settings_document(effective_config: dict[str, Any]) -> dict[str, Any]:
@@ -312,6 +610,53 @@ def _resources_from_bindings(
     )
 
 
+def _overlay_catalog_resources(
+    *,
+    configured: list[str] | None,
+    bound: list[str] | None,
+    decisions: dict[tuple[str, str], RuntimeResourceDecision],
+    field: str,
+) -> list[str] | None:
+    """Apply sparse scoped decisions without replacing untouched defaults."""
+    relevant = [
+        (resource_id, decision)
+        for (resource_type, resource_id), decision in decisions.items()
+        if _RESOURCE_FIELD_BY_TYPE.get(resource_type) == field and decision.strategy == "catalog"
+    ]
+    # A runtime exchange signs only the sparse scope overlay; the tenant and
+    # agent catalog remains authoritative server-side. A negative decision on
+    # one resource must therefore not turn an omitted baseline into ``[]`` and
+    # hide every untouched default.
+    if configured is None and bound is None:
+        return None
+    if bound is not None and not relevant:
+        return list(bound)
+
+    result = list(configured or [])
+    for resource_id in bound or []:
+        if resource_id not in result:
+            result.append(resource_id)
+    for resource_id, decision in relevant:
+        if decision.enabled is False:
+            result = [candidate for candidate in result if candidate != resource_id]
+    return result
+
+
+def _catalog_resource_is_enabled(
+    decisions: dict[tuple[str, str], RuntimeResourceDecision],
+    *,
+    field: str,
+    resource_id: str,
+) -> bool:
+    return all(
+        decision.enabled is not False
+        for (resource_type, candidate_id), decision in decisions.items()
+        if candidate_id == resource_id
+        and _RESOURCE_FIELD_BY_TYPE.get(resource_type) == field
+        and decision.strategy == "catalog"
+    )
+
+
 def _optional_string_list(value: Any) -> list[str] | None:
     if value is None:
         return None
@@ -324,6 +669,10 @@ def _optional_string_list(value: Any) -> list[str] | None:
         if item not in result:
             result.append(item)
     return result
+
+
+def _optional_string(value: Any) -> str | None:
+    return value if isinstance(value, str) and value and value == value.strip() else None
 
 
 def _normalize_resource_type(value: Any) -> str:

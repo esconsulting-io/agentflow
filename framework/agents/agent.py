@@ -64,6 +64,7 @@ from framework.cancellation import OperationCancelled
 from framework.context.tool_context import (
     get_agent_id,
     get_agent_name,
+    get_auth_principal,
     get_tenant_id,
     get_user_id,
     set_agent_id,
@@ -75,6 +76,7 @@ from framework.database.base import WORKFLOW_CHAT_ORIGIN_TYPE
 from framework.database.connection import get_current_tenant, get_database
 from framework.evals.live_tools import is_fixture_tool_usable
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.guardrails.execution import (
     GuardrailEvaluation,
     GuardrailExecutionPlan,
@@ -1150,13 +1152,31 @@ class Agent(PromptMixin, Executable):
         """Skills assigned to this agent via the agent_skills junction."""
         if not self._db_agent_id:
             return []
-        return await list_skills(db=await get_database(), agent_id=self._db_agent_id)
+        return [
+            skill
+            for skill in await list_skills(db=await get_database(), agent_id=self._db_agent_id)
+            if runtime_resource_is_enabled(
+                get_auth_principal(),
+                resource_type="skill",
+                resource_name=skill.name,
+                resource_id=str(skill.id),
+            )
+        ]
 
     async def list_artifacts(self) -> list[Artifact]:
         """Artifacts assigned to this agent via the agent_artifacts junction."""
         if not self._db_agent_id:
             return []
-        return await list_artifacts(db=await get_database(), agent_id=self._db_agent_id)
+        return [
+            artifact
+            for artifact in await list_artifacts(db=await get_database(), agent_id=self._db_agent_id)
+            if runtime_resource_is_enabled(
+                get_auth_principal(),
+                resource_type="artifact_type",
+                resource_name=artifact.name,
+                resource_id=str(artifact.id),
+            )
+        ]
 
     async def _resolve_allowed_artifact_types(self, request_context: RuntimeContext) -> frozenset[str] | None:
         """Return artifact type names this agent may hand-author in prose for the current request scope.
@@ -1179,6 +1199,15 @@ class Agent(PromptMixin, Executable):
             agent_id=self._db_agent_id,
             scope=request_context.artifacts,
         )
+        artifact_names = [
+            name
+            for name in artifact_names
+            if runtime_resource_is_enabled(
+                get_auth_principal(),
+                resource_type="artifact_type",
+                resource_name=name,
+            )
+        ]
         return frozenset(name for name in artifact_names if is_llm_authored_artifact_type(name))
 
     async def list_knowledge_bases(self) -> list[KnowledgeBase]:
@@ -1335,10 +1364,14 @@ class Agent(PromptMixin, Executable):
         request_context: RuntimeContext | None,
     ) -> list[dict[str, Any]]:
         fixture_set = request_context.eval_fixture_set if request_context is not None else None
-        is_goal_mode = request_context is not None and request_context.goal_mode_active
+        goal_mode_active = request_context is not None and request_context.goal_mode_active
+        from framework.execution.scoped_runtime import (
+            executable_is_enabled_by_runtime_decisions,
+            runtime_resource_decisions,
+        )
 
+        resource_decisions = runtime_resource_decisions(get_auth_principal())
         filtered: list[dict[str, Any]] = []
-        changed = False
         for definition in tools:
             function = definition.get("function") if isinstance(definition, dict) else None
             provider_name = function.get("name") if isinstance(function, dict) else None
@@ -1349,18 +1382,24 @@ class Agent(PromptMixin, Executable):
             tool = self.tool_manager.get_tool(tool_name)
             if fixture_set is not None:
                 if tool is None:
-                    changed = True
                     continue
                 if tool.role not in (ExecutionType.AGENT, ExecutionType.SUB_AGENT) and not is_fixture_tool_usable(
                     tool_name, fixture_set=fixture_set
                 ):
-                    changed = True
                     continue
-            if not is_goal_mode and getattr(tool, "runtime_visibility", "always") == TOOL_RUNTIME_VISIBILITY_GOAL_MODE:
-                changed = True
+            if not executable_is_enabled_by_runtime_decisions(
+                resource_decisions,
+                executable=tool,
+                resource_name=tool_name,
+            ):
+                continue
+            if (
+                not goal_mode_active
+                and getattr(tool, "runtime_visibility", "always") == TOOL_RUNTIME_VISIBILITY_GOAL_MODE
+            ):
                 continue
             filtered.append(definition)
-        if not changed:
+        if len(filtered) == len(tools):
             return tools
         return filtered
 
@@ -3357,6 +3396,7 @@ class Agent(PromptMixin, Executable):
             allowed_tool_names = self._tool_names_from_definitions(cached_tools)
             set_tools(allowed_tool_names)
             request_context = await self._prepare_request_context(request_context, context)
+            context.budget_context = request_context.budget_context
             request_context_result["context_blocks_injected"] = request_context.context_blocks_injected
             cached_tools = self._resolve_selected_tool_definitions(selected_tools, request_context=request_context)
             cached_tools = self._filter_mcp_tool_definitions_by_name(

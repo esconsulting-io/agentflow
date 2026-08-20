@@ -191,11 +191,15 @@ async def enqueue_outbox_in_session(session: Any, handler_name: str, payload: di
         usage_params = usage_event.indexed_column_projection()
         usage_columns = (
             ", usage_event_key, usage_tenant_name, usage_user_id, usage_principal_type, "
-            "usage_created_at, usage_total_cost_usd"
+            "usage_created_at, usage_total_cost_usd, usage_budget_period_start, "
+            "usage_budget_subject_key, usage_attribution_subject_key, "
+            "usage_budget_operation_id, usage_budget_event_key"
         )
         usage_values = (
             ", :usage_event_key, :usage_tenant_name, :usage_user_id, :usage_principal_type, "
-            ":usage_created_at, :usage_total_cost_usd"
+            ":usage_created_at, :usage_total_cost_usd, :usage_budget_period_start, "
+            ":usage_budget_subject_key, :usage_attribution_subject_key, "
+            ":usage_budget_operation_id, :usage_budget_event_key"
         )
         conflict_sql = (
             " ON CONFLICT (handler, usage_tenant_name, usage_event_key) "

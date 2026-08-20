@@ -18,6 +18,7 @@ import pytest
 from app.endpoints import execution
 from app.endpoints.execution import prewarm_agent_cache
 from framework.agents._prompt_mixin import PromptMixin
+from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import set_tenant_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.llm._prompt_cache import _openai_prompt_cache_key
@@ -181,7 +182,15 @@ def _patch_prewarm_dependencies(monkeypatch: pytest.MonkeyPatch, agent: _FakeAge
 
 
 def _fake_user() -> SimpleNamespace:
-    return SimpleNamespace(tenant_name="tenant-x", user_id="user-1", name="Ada", email="ada@example.com")
+    # The warm issues a real provider attempt, so the principal must carry the
+    # budget context that attempt is admitted against.
+    return SimpleNamespace(
+        tenant_name="tenant-x",
+        user_id="user-1",
+        name="Ada",
+        email="ada@example.com",
+        runtime_budget_context=tenant_budget_context("tenant-x"),
+    )
 
 
 async def _drain_background_warm() -> None:

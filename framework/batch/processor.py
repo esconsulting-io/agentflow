@@ -11,6 +11,7 @@ import asyncio
 from collections.abc import AsyncIterator
 import contextlib
 from datetime import datetime
+from decimal import Decimal
 import hashlib
 import hmac
 import json
@@ -35,6 +36,7 @@ from framework.batch.job_store import (
     ProviderPollOwnership,
     RetryProcessingOutcome,
     cancel_provider_batch_poll,
+    checkpoint_provider_batch_budget_attempts,
     complete_provider_batch_poll,
     count_item_statuses,
     defer_processing_job,
@@ -63,8 +65,10 @@ from framework.batch.provider_batches import (
     ProviderBatchFailed,
     ProviderBatchPending,
     ProviderBatchSubmission,
+    build_provider_batch_work_items,
     cancel_provider_batch,
     poll_provider_batch,
+    resolved_provider_batch_request,
     submit_provider_batch,
 )
 from framework.batch.wake_throttle import interim_wake_slot
@@ -214,6 +218,7 @@ def _provider_batch_usage_items(
                 {
                     "usage": usage,
                     "provider_model": result.get("provider_model"),
+                    "index": result.get("index"),
                 }
             )
     if usage_items:
@@ -222,6 +227,47 @@ def _provider_batch_usage_items(
         usage_item = {"usage": provider_metadata["usage"], "provider_model": provider_metadata.get("provider_model")}
         return [usage_item], "provider_metadata"
     return [], "missing"
+
+
+def _allocate_integer_total(total: int, weights: list[Decimal]) -> list[int]:
+    if total < 0 or not weights or any(weight < 0 for weight in weights):
+        raise ValueError("Allocation totals and weights must be non-negative")
+    weight_total = sum(weights)
+    if weight_total <= 0:
+        weights = [Decimal(1) for _weight in weights]
+        weight_total = Decimal(len(weights))
+    allocated: list[int] = []
+    consumed = 0
+    for index, weight in enumerate(weights):
+        value = total - consumed if index == len(weights) - 1 else int(Decimal(total) * weight / weight_total)
+        allocated.append(value)
+        consumed += value
+    return allocated
+
+
+def _allocate_usd_total(total: float, weights: list[Decimal]) -> list[float]:
+    from framework.budget.policy import exact_usd
+
+    exact_total = exact_usd(str(total))
+    units = int(exact_total * Decimal(100_000_000))
+    return [float(Decimal(value) / Decimal(100_000_000)) for value in _allocate_integer_total(units, weights)]
+
+
+def _allocate_cost_breakdown(breakdown: dict[str, Any], weights: list[Decimal]) -> list[dict[str, float]]:
+    """Allocate exact batch totals while preserving each row's component sum."""
+
+    totals = _allocate_usd_total(float(breakdown["total_cost_usd"]), weights)
+    component_weights = [Decimal(str(max(0.0, float(breakdown[field])))) for field in _COST_COMPONENT_FIELDS]
+    allocations: list[dict[str, float]] = []
+    for total in totals:
+        component_values = _allocate_usd_total(total, component_weights)
+        allocations.append(
+            {
+                **dict(zip(_COST_COMPONENT_FIELDS, component_values, strict=True)),
+                "total_cost_usd": total,
+            }
+        )
+    return allocations
 
 
 def _batch_usage_tokens(usage: dict[str, Any]) -> dict[str, int]:
@@ -449,17 +495,25 @@ async def _record_provider_batch_usage_event(
     tenant_id: str | None,
     provider_metadata: dict[str, Any],
     item_results: list[dict[str, Any]],
+    budget_attempt_references: list[dict[str, Any]],
     owner_user_id: str | None = None,
     job_created_at: datetime | None = None,
 ) -> None:
     if not tenant_id:
         return None
+    if not budget_attempt_references:
+        raise ProviderBatchError(f"Provider batch {job_id} has no durable budget attempts")
     provider = str(provider_metadata.get("provider") or "").lower()
     model = str(provider_metadata.get("model") or request.model or "")
     if not model:
         raise ProviderBatchError(f"Provider batch {job_id} completed without a billable model")
 
-    from framework.llm.litellm_service import record_llm_usage_event
+    from framework.llm.litellm_service import record_llm_usage_event, restore_provider_budget_attempts
+
+    provider_attempts = await restore_provider_budget_attempts(
+        tenant_id=tenant_id,
+        references=budget_attempt_references,
+    )
 
     provider_cost = _provider_reported_batch_cost_usd(provider, provider_metadata, item_results)
     usage_items, usage_source = _provider_batch_usage_items(provider_metadata, item_results)
@@ -504,46 +558,160 @@ async def _record_provider_batch_usage_event(
         _apply_provider_reported_total_cost(breakdown, provider_total_cost_usd, provider_cost_source)
 
     usage_principal = (
-        build_internal_proxy_principal(tenant_id=tenant_id, user_id=owner_user_id) if owner_user_id else None
+        await build_internal_proxy_principal(tenant_id=tenant_id, user_id=owner_user_id) if owner_user_id else None
     )
     principal_token = current_auth_principal.set(usage_principal)
     try:
-        usage_recorded = await record_llm_usage_event(
-            tenant_id=tenant_id,
-            context=None,
-            model=model,
-            input_tokens=usage_totals["input_tokens"],
-            output_tokens=usage_totals["output_tokens"],
-            cached_tokens=usage_totals["cached_tokens"],
-            cache_write_tokens=usage_totals["cache_write_tokens"],
-            reasoning_tokens=usage_totals["reasoning_tokens"],
-            input_cost_usd=breakdown["input_cost_usd"],
-            output_cost_usd=breakdown["output_cost_usd"],
-            cached_cost_usd=breakdown["cached_cost_usd"],
-            cache_write_cost_usd=breakdown["cache_write_cost_usd"],
-            total_cost_usd=breakdown["total_cost_usd"],
-            pricing_version=breakdown["pricing_version"],
-            pricing_basis={
-                **breakdown["pricing_basis"],
-                "provider_batch": True,
-                "provider_batch_id": provider_metadata.get("provider_batch_id"),
-            },
-            usage_event_key=f"provider_batch_usage_{job_id}",
-            success=True,
-            metadata={
-                "operation": "provider_batch",
-                "batch_job_id": job_id,
-                "provider_batch_id": provider_metadata.get("provider_batch_id"),
-                "provider_batch_status": provider_metadata.get("provider_status"),
-                "request_counts": provider_metadata.get("request_counts"),
-                "item_count": provider_metadata.get("item_count"),
-                "usage_source": usage_source,
-            },
-            event_created_at=job_created_at,
-        )
-        if not usage_recorded:
-            raise ProviderBatchError(f"Provider batch {job_id} usage row could not be enqueued")
+        reservations = [
+            max(counter.spec.reservation_usd for counter in attempt.admitted.plan.counters)
+            for attempt in provider_attempts
+        ]
+        usage_by_index = {
+            int(item["index"]): item
+            for item in usage_items
+            if isinstance(item.get("index"), int) and 0 <= int(item["index"]) < len(provider_attempts)
+        }
+        aggregate_only = usage_source == "provider_metadata" or used_provider_cost_only
+        token_allocations = {
+            field: _allocate_integer_total(usage_totals[field], reservations)
+            for field in ("input_tokens", "output_tokens", "cached_tokens", "cache_write_tokens", "reasoning_tokens")
+        }
+        cost_allocations = _allocate_cost_breakdown(breakdown, reservations)
+        for index, attempt in enumerate(provider_attempts):
+            item = usage_by_index.get(index)
+            if item is not None and not aggregate_only:
+                tokens = _batch_usage_tokens(item["usage"])
+                item_breakdown = _compute_provider_batch_breakdown(
+                    provider=provider,
+                    model=model,
+                    usage_items=[item],
+                    provider_reported_cost=provider_cost is not None,
+                )
+                if item_breakdown is None:
+                    item = None
+                elif provider_cost is not None:
+                    item_breakdown.update(cost_allocations[index])
+                    item_breakdown["pricing_version"] = breakdown["pricing_version"]
+                    item_breakdown["pricing_basis"] = {
+                        **breakdown["pricing_basis"],
+                        "allocation": "reservation_weight",
+                    }
+            if item is None and not aggregate_only:
+                usage_recorded = await record_llm_usage_event(
+                    tenant_id=tenant_id,
+                    context=None,
+                    model=model,
+                    input_tokens=0,
+                    output_tokens=0,
+                    cached_tokens=0,
+                    cache_write_tokens=0,
+                    reasoning_tokens=0,
+                    total_cost_usd=0.0,
+                    pricing_version=breakdown["pricing_version"],
+                    pricing_basis={"provider_batch": True, "outcome": "uncertain"},
+                    usage_event_key=attempt.admitted.plan.event_key,
+                    success=False,
+                    error_type="provider_batch_item_usage_missing",
+                    metadata={"operation": "provider_batch", "batch_job_id": job_id, "item_index": index},
+                    provider_budget_attempt=attempt,
+                    event_created_at=job_created_at,
+                )
+            else:
+                if aggregate_only:
+                    tokens = {field: values[index] for field, values in token_allocations.items()}
+                    item_breakdown = {
+                        **cost_allocations[index],
+                        "pricing_version": breakdown["pricing_version"],
+                        "pricing_basis": {**breakdown["pricing_basis"], "allocation": "reservation_weight"},
+                    }
+                assert item_breakdown is not None
+                usage_recorded = await record_llm_usage_event(
+                    tenant_id=tenant_id,
+                    context=None,
+                    model=_provider_batch_item_model(item or {}, model),
+                    input_tokens=tokens["input_tokens"],
+                    output_tokens=tokens["output_tokens"],
+                    cached_tokens=tokens["cached_tokens"],
+                    cache_write_tokens=tokens["cache_write_tokens"],
+                    reasoning_tokens=tokens["reasoning_tokens"],
+                    input_cost_usd=item_breakdown["input_cost_usd"],
+                    output_cost_usd=item_breakdown["output_cost_usd"],
+                    cached_cost_usd=item_breakdown["cached_cost_usd"],
+                    cache_write_cost_usd=item_breakdown["cache_write_cost_usd"],
+                    total_cost_usd=item_breakdown["total_cost_usd"],
+                    pricing_version=item_breakdown["pricing_version"],
+                    pricing_basis={
+                        **item_breakdown["pricing_basis"],
+                        "provider_batch": True,
+                        "provider_batch_id": provider_metadata.get("provider_batch_id"),
+                    },
+                    usage_event_key=attempt.admitted.plan.event_key,
+                    success=True,
+                    metadata={
+                        "operation": "provider_batch",
+                        "batch_job_id": job_id,
+                        "provider_batch_id": provider_metadata.get("provider_batch_id"),
+                        "provider_batch_status": provider_metadata.get("provider_status"),
+                        "request_counts": provider_metadata.get("request_counts"),
+                        "item_count": provider_metadata.get("item_count"),
+                        "item_index": index,
+                        "usage_source": usage_source,
+                    },
+                    provider_budget_attempt=attempt,
+                    event_created_at=job_created_at,
+                )
+            if not usage_recorded:
+                raise ProviderBatchError(f"Provider batch {job_id} item {index} usage could not be recorded")
         return None
+    finally:
+        current_auth_principal.reset(principal_token)
+
+
+async def _record_provider_batch_uncertain_outcomes(
+    *,
+    job_id: str,
+    tenant_id: str,
+    model: str,
+    budget_attempt_references: list[dict[str, Any]],
+    error_type: str,
+    owner_user_id: str | None,
+    job_created_at: datetime | None,
+) -> None:
+    """Retain every admitted reservation when a submitted batch may have spent."""
+
+    from framework.billing.pricing import get_pricing_version
+    from framework.llm.litellm_service import record_llm_usage_event, restore_provider_budget_attempts
+
+    attempts = await restore_provider_budget_attempts(
+        tenant_id=tenant_id,
+        references=budget_attempt_references,
+    )
+    principal = (
+        await build_internal_proxy_principal(tenant_id=tenant_id, user_id=owner_user_id) if owner_user_id else None
+    )
+    principal_token = current_auth_principal.set(principal)
+    try:
+        for index, attempt in enumerate(attempts):
+            recorded = await record_llm_usage_event(
+                tenant_id=tenant_id,
+                context=None,
+                model=model,
+                input_tokens=0,
+                output_tokens=0,
+                cached_tokens=0,
+                cache_write_tokens=0,
+                total_cost_usd=0.0,
+                pricing_version=get_pricing_version(),
+                pricing_basis={"provider_batch": True, "outcome": "uncertain"},
+                usage_event_key=attempt.admitted.plan.event_key,
+                success=False,
+                error_type=error_type,
+                metadata={"operation": "provider_batch", "batch_job_id": job_id, "item_index": index},
+                provider_budget_attempt=attempt,
+                event_created_at=job_created_at,
+            )
+            if not recorded:
+                raise ProviderBatchError(f"Provider batch {job_id} item {index} uncertainty was not recorded")
     finally:
         current_auth_principal.reset(principal_token)
 
@@ -839,6 +1007,7 @@ async def process_batch_job(
     request_payload: dict[str, Any],
     tenant_id: str | None,
     user_id: str | None = None,
+    budget_context_payload: dict[str, Any] | None = None,
 ) -> None:
     """
     Process a batch job in the background.
@@ -860,6 +1029,21 @@ async def process_batch_job(
             extra={"job_id": job_id, "tenant_id": tenant_id},
         )
         return
+    from framework.budget.context import BudgetContext
+    from framework.observability.usage_context import LLMUsageContext
+
+    if not isinstance(budget_context_payload, dict):
+        await mark_failed(ownership, "Budget context is unavailable for batch execution")
+        return
+    try:
+        budget_context = BudgetContext.model_validate(budget_context_payload)
+    except ValidationError:
+        await mark_failed(ownership, "Budget context is invalid for batch execution")
+        return
+    usage_context = LLMUsageContext(
+        conversation_id=request_payload.get("conversation_id"),
+        budget_context=budget_context,
+    )
     batch_call_id = f"batch_{job_id}"
     try:
         cancellation_token = await register_call(batch_call_id, tenant=tenant_id, user_id=user_id)
@@ -911,6 +1095,7 @@ async def process_batch_job(
                     max_concurrent=max_concurrent,
                     cancellation_token=cancellation_token,
                     usage_event_keys=[f"batch_usage_{job_id}_{pending_item.index}" for pending_item in pending_items],
+                    context=usage_context,
                 ),
                 timeout=BATCH_CHUNK_TIMEOUT_SECONDS,
             )
@@ -1015,6 +1200,7 @@ async def process_provider_batch_submission(
     job_id: str,
     request_payload: dict[str, Any],
     tenant_id: str | None,
+    budget_context_payload: dict[str, Any] | None = None,
 ) -> None:
     """Submit a queued completion job to a provider Batch API and release local ownership."""
     ownership = await mark_processing(job_id)
@@ -1027,6 +1213,7 @@ async def process_provider_batch_submission(
     request: CompletionRequest | None = None
     submission_started = False
     submission: ProviderBatchSubmission | None = None
+    provider_attempts: list[Any] = []
     try:
         pending_items = await get_pending_items(job_id)
         if not pending_items:
@@ -1035,6 +1222,64 @@ async def process_provider_batch_submission(
         payload = dict(request_payload)
         payload["items"] = [item.data for item in pending_items]
         request = _completion_request_with_fallback_item(None, payload)
+        if not tenant_id or not isinstance(budget_context_payload, dict):
+            raise ProviderBatchError("Provider batch requires a trusted persisted budget context")
+        from framework.billing.pricing import get_pricing_version
+        from framework.budget.context import BudgetContext
+        from framework.llm.litellm_service import (
+            mark_provider_budget_attempt_started,
+            prepare_chat_provider_budget_attempt,
+            provider_budget_attempt_reference,
+            restore_provider_budget_attempts,
+        )
+        from framework.observability.usage_context import LLMUsageContext
+
+        budget_context = BudgetContext.model_validate(budget_context_payload)
+        usage_context = LLMUsageContext(budget_context=budget_context)
+        request = await resolved_provider_batch_request(request, tenant_id)
+        work_items, _response_format = build_provider_batch_work_items(request)
+        job = await get_status(job_id)
+        raw_budget_metadata = (job or {}).get("metadata", {}).get("provider_batch_budget")
+        existing_references = raw_budget_metadata.get("references") if isinstance(raw_budget_metadata, dict) else None
+        if isinstance(existing_references, list) and existing_references:
+            if len(existing_references) != len(work_items):
+                raise ProviderBatchError("Provider batch budget checkpoint item count does not match")
+            if not all(isinstance(reference, dict) for reference in existing_references):
+                raise ProviderBatchError("Provider batch budget checkpoint is malformed")
+            provider_attempts = await restore_provider_budget_attempts(
+                tenant_id=tenant_id,
+                references=existing_references,
+            )
+        else:
+            for item in work_items:
+                attempt = await prepare_chat_provider_budget_attempt(
+                    tenant_id=tenant_id,
+                    context=usage_context,
+                    event_key=f"provider_batch_{job_id}_{item.index}",
+                    requested_model=request.model or "",
+                    resolved_model=request.model or "",
+                    messages=item.messages,
+                    tools=None,
+                    max_output_tokens=request.max_tokens,
+                    operation="provider_batch",
+                    service_tier="batch",
+                    pricing_version=get_pricing_version(),
+                    reservation_ttl_seconds=48 * 60 * 60,
+                )
+                if attempt is None:
+                    raise ProviderBatchError("Provider batch budget admission did not produce an attempt")
+                provider_attempts.append(attempt)
+            checkpointed = await checkpoint_provider_batch_budget_attempts(
+                ownership,
+                [provider_budget_attempt_reference(attempt) for attempt in provider_attempts],
+            )
+            if not checkpointed:
+                for attempt in provider_attempts:
+                    with contextlib.suppress(Exception):
+                        await attempt.manager.abort_before_provider(attempt.admitted)
+                return
+        for attempt in provider_attempts:
+            await mark_provider_budget_attempt_started(attempt)
         submission_started = True
         submission = await submit_provider_batch(job_id=job_id, request=request, tenant_id=tenant_id)
         submitted = await mark_provider_batch_submitted(ownership, submission.provider_metadata)
@@ -1074,6 +1319,9 @@ async def process_provider_batch_submission(
                 extra={"job_id": job_id, "tenant_id": tenant_id, "error": str(exc)},
             )
             return
+        for attempt in provider_attempts:
+            with contextlib.suppress(Exception):
+                await attempt.manager.abort_before_provider(attempt.admitted)
         logger.error(
             f"Provider batch submission failed for job {job_id}: {exc}",
             exc_info=True,
@@ -1134,6 +1382,12 @@ async def _poll_owned_provider_batch_job(
     provider_metadata = metadata.get("provider_batch") if isinstance(metadata.get("provider_batch"), dict) else {}
     if not provider_metadata:
         return await fail_provider_batch_poll(ownership, "Provider batch metadata is missing")
+    raw_budget_metadata = metadata.get("provider_batch_budget")
+    budget_attempt_references = raw_budget_metadata.get("references") if isinstance(raw_budget_metadata, dict) else None
+    if not isinstance(budget_attempt_references, list) or not all(
+        isinstance(reference, dict) for reference in budget_attempt_references
+    ):
+        return await fail_provider_batch_poll(ownership, "Provider batch budget checkpoint is missing")
 
     request: CompletionRequest | None = None
     try:
@@ -1158,6 +1412,7 @@ async def _poll_owned_provider_batch_job(
                 owner_user_id=owner_user_id,
                 provider_metadata=merged_metadata,
                 item_results=poll_result.item_results,
+                budget_attempt_references=budget_attempt_references,
                 job_created_at=job_created_at,
             )
             completed = await complete_provider_batch_poll(
@@ -1169,6 +1424,17 @@ async def _poll_owned_provider_batch_job(
                 await _deliver_batch_webhook(job_id=job_id, request=request, status="completed", tenant_id=tenant_id)
             return completed
         if isinstance(poll_result, ProviderBatchCancelled):
+            if not tenant_id or not await verify_provider_poll_ownership(ownership):
+                raise BatchJobClaimLost(f"Provider poll claim lost before accounting for batch job {job_id}")
+            await _record_provider_batch_uncertain_outcomes(
+                job_id=job_id,
+                tenant_id=tenant_id,
+                model=str(provider_metadata.get("model") or request.model or ""),
+                budget_attempt_references=budget_attempt_references,
+                error_type="provider_batch_cancelled",
+                owner_user_id=owner_user_id,
+                job_created_at=job_created_at,
+            )
             cancelled = await cancel_provider_batch_poll(
                 ownership,
                 poll_result.error,
@@ -1178,6 +1444,17 @@ async def _poll_owned_provider_batch_job(
                 await _deliver_batch_webhook(job_id=job_id, request=request, status="cancelled", tenant_id=tenant_id)
             return cancelled
         if isinstance(poll_result, ProviderBatchFailed):
+            if not tenant_id or not await verify_provider_poll_ownership(ownership):
+                raise BatchJobClaimLost(f"Provider poll claim lost before accounting for batch job {job_id}")
+            await _record_provider_batch_uncertain_outcomes(
+                job_id=job_id,
+                tenant_id=tenant_id,
+                model=str(provider_metadata.get("model") or request.model or ""),
+                budget_attempt_references=budget_attempt_references,
+                error_type="provider_batch_failed",
+                owner_user_id=owner_user_id,
+                job_created_at=job_created_at,
+            )
             failed = await fail_provider_batch_poll(
                 ownership,
                 poll_result.error,
@@ -1373,7 +1650,7 @@ async def process_async_job(
         tenant_id=resolved_tenant_id,
         user_id=resolved_user_id,
         agent_id=resolved_agent_id,
-        auth_principal=build_internal_proxy_principal(
+        auth_principal=await build_internal_proxy_principal(
             tenant_id=resolved_tenant_id,
             user_id=resolved_user_id,
         ),
@@ -2268,7 +2545,7 @@ async def process_artifact_goal_follow_up_job(
             bearer_token=None,
             tenant_id=resolved_tenant_id,
             user_id=resolved_user_id,
-            auth_principal=build_internal_proxy_principal(
+            auth_principal=await build_internal_proxy_principal(
                 tenant_id=resolved_tenant_id,
                 user_id=resolved_user_id,
             ),

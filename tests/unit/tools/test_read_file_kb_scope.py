@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -76,3 +77,47 @@ async def test_read_kb_document_surfaces_source_integrity_failure(monkeypatch: p
 
     with pytest.raises(ToolError, match="Refresh or re-ingest"):
         await file_operations._read_kb_document(kb_id, document_id)
+
+
+@pytest.mark.asyncio
+async def test_read_kb_document_denies_managed_file_before_storage_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    kb_id = "kb-scoped"
+    document_id = "doc-blocked"
+    set_full_context_fixture(
+        bearer_token=None,
+        tenant_id="syncly",
+        user_id=canonical_test_user_id("auth0|reader"),
+        agent_id="agent-with-kbs",
+    )
+
+    class _Database:
+        async def get_knowledge_bases(self, _agent_id: str) -> list[str]:
+            return [kb_id]
+
+    monkeypatch.setattr(file_operations, "get_database", AsyncMock(return_value=_Database()))
+    monkeypatch.setattr(
+        file_operations,
+        "list_registered_knowledge_bases",
+        AsyncMock(return_value=[SimpleNamespace(id=kb_id)]),
+    )
+    monkeypatch.setattr(file_operations, "can_read_knowledge_base", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(
+        file_operations,
+        "lookup_kb_document_reference",
+        AsyncMock(
+            return_value={
+                "document_id": document_id,
+                "file_path": "blocked.md",
+                "s3_key": "kb/blocked.md",
+            }
+        ),
+    )
+    monkeypatch.setattr(file_operations, "runtime_managed_file_is_enabled", lambda *_args, **_kwargs: False)
+    storage_read = AsyncMock(side_effect=AssertionError("must not read scoped-off file"))
+    monkeypatch.setattr(file_operations, "read_kb_source_object", storage_read)
+
+    with pytest.raises(ToolError) as exc_info:
+        await file_operations._read_kb_document(kb_id, document_id)
+
+    assert exc_info.value.error_type == "NOT_FOUND"
+    storage_read.assert_not_awaited()

@@ -49,6 +49,12 @@ from framework.llm.litellm_service import (
 from framework.llm.model_registry import clear_spec_overrides
 from framework.services.outbox_handlers import HANDLER_RECORD_LLM_USAGE, _record_llm_usage
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.integration.api.canonical_usage_columns import (
+    CANONICAL_USAGE_COLUMNS_SQL,
+    CANONICAL_USAGE_VALUES_SQL,
+    canonical_usage_params,
+    canonical_usage_payload_fields,
+)
 from tests.utils.known_usage_costs import (
     KNOWN_EXPECTED_QUERY_COSTS,
     KNOWN_PRICE_MODEL,
@@ -286,13 +292,19 @@ async def _insert_event(
             agent_id, agent_name, conversation_id, provider, model_name,
             input_tokens, output_tokens, cached_tokens, cache_write_tokens, reasoning_tokens,
             input_cost_usd, output_cost_usd, total_cost_usd,
-            pricing_version, success, metadata
+            pricing_version, success, metadata,
+            """
+        + CANONICAL_USAGE_COLUMNS_SQL
+        + """
         ) VALUES (
             COALESCE(:created_at, NOW()), :tenant_name, :user_id, :principal_type,
             :agent_id, :agent_name, :conversation_id, :provider, :model_name,
             :input_tokens, :output_tokens, :cached_tokens, :cache_write_tokens, :reasoning_tokens,
             :input_cost_usd, :output_cost_usd, :total_cost_usd,
-            :pricing_version, :success, CAST(:metadata AS JSONB)
+            :pricing_version, :success, CAST(:metadata AS JSONB),
+            """
+        + CANONICAL_USAGE_VALUES_SQL
+        + """
         )
         """
     )
@@ -320,6 +332,7 @@ async def _insert_event(
                 "pricing_version": "2026-04-23",
                 "success": success,
                 "metadata": json.dumps(metadata or {}),
+                **canonical_usage_params(tenant_name=tenant, created_at=created_at),
             },
         )
         await session.commit()
@@ -362,6 +375,9 @@ async def _record_known_priced_query(
             "pricing_basis": breakdown["pricing_basis"],
             "success": True,
             "metadata": {"query_id": query_id},
+            # A usage row without a budget subject is rejected once the canonical
+            # schema is active, which a migrated database is from the start.
+            **canonical_usage_payload_fields(tenant_name=TENANT, created_at=created_at),
         }
     )
     return breakdown
@@ -502,7 +518,10 @@ async def _insert_pending_usage_outbox(
                     usage_user_id,
                     usage_principal_type,
                     usage_created_at,
-                    usage_total_cost_usd
+                    usage_total_cost_usd,
+                    usage_budget_subject_key,
+                    usage_attribution_subject_key,
+                    usage_budget_period_start
                 )
                 VALUES (
                     :handler,
@@ -512,7 +531,10 @@ async def _insert_pending_usage_outbox(
                     :user_id,
                     :principal_type,
                     :created_at,
-                    :total_cost_usd
+                    :total_cost_usd,
+                    :budget_subject_key,
+                    :attribution_subject_key,
+                    :budget_period_start
                 )
                 """
             ),
@@ -525,6 +547,21 @@ async def _insert_pending_usage_outbox(
                 "principal_type": payload["principal_type"],
                 "created_at": datetime.fromisoformat(payload["created_at"]),
                 "total_cost_usd": payload["total_cost_usd"],
+                # A queued usage write carries the same subject the row will,
+                # otherwise the outbox is fenced the same way the table is.
+                **{
+                    key: value
+                    for key, value in canonical_usage_params(
+                        tenant_name=payload["tenant_name"],
+                        created_at=datetime.fromisoformat(payload["created_at"]),
+                    ).items()
+                    if key
+                    in {
+                        "budget_subject_key",
+                        "attribution_subject_key",
+                        "budget_period_start",
+                    }
+                },
             },
         )
         await session.commit()
@@ -1442,13 +1479,52 @@ async def test_usage_events_endpoint_returns_paginated_durable_events(authed_cli
 
     async with authed_client as client:
         r = await client.get("/api/v1/admin/usage/events?range=7d&limit=1&offset=0")
+        body = r.json()
+        assert r.status_code == 200
+        assert body["total"] is None
+        assert body["offset"] == 0
+        assert body["limit"] == 1
+        assert body["has_more"] is True
+        assert body["next_cursor"]
+        assert len(body["events"]) == 1
+        assert body["events"][0]["pricing_version"] == "2026-04-23"
 
-    body = r.json()
-    assert r.status_code == 200
-    assert body["total"] == 2
-    assert body["limit"] == 1
-    assert len(body["events"]) == 1
-    assert body["events"][0]["pricing_version"] == "2026-04-23"
+        await _insert_event(
+            user_id=canonical_test_user_id("auth0|newer"),
+            model_name="newer-than-first-page",
+            total_cost_usd=9.0,
+        )
+        second = await client.get(
+            "/api/v1/admin/usage/events",
+            params={"range": "7d", "limit": 1, "cursor": body["next_cursor"]},
+        )
+
+    second_body = second.json()
+    assert second.status_code == 200
+    assert second_body["events"][0]["id"] != body["events"][0]["id"]
+    assert second_body["events"][0]["model_name"] != "newer-than-first-page"
+
+
+@pytest.mark.asyncio
+async def test_usage_events_cursor_is_bound_to_filters(authed_client):
+    await _insert_event(provider="openai", model_name="gpt-5.5", total_cost_usd=1.0)
+    await _insert_event(provider="openai", model_name="gpt-5.4", total_cost_usd=1.0)
+
+    async with authed_client as client:
+        first = await client.get(
+            "/api/v1/admin/usage/events",
+            params={"range": "7d", "limit": 1, "provider": "openai"},
+        )
+        cursor = first.json()["next_cursor"]
+        mismatched = await client.get(
+            "/api/v1/admin/usage/events",
+            params={"range": "7d", "limit": 1, "provider": "anthropic", "cursor": cursor},
+        )
+
+    assert first.status_code == 200
+    assert cursor
+    assert mismatched.status_code == 400
+    assert mismatched.json()["detail"] == "Invalid or mismatched usage-events cursor."
 
 
 @pytest.mark.asyncio

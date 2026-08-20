@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 
+from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 import pytest
 
@@ -118,3 +119,53 @@ async def test_authenticated_request_binds_context_before_loading_agent(monkeypa
     assert user_settings == {"settings": True}
     assert agent is expected_agent
     assert get_is_tenant_admin() is True
+
+
+async def test_authenticated_request_denies_scoped_off_root_agent(monkeypatch: pytest.MonkeyPatch):
+    principal = _principal().model_copy(
+        update={
+            "runtime_provider": "external",
+            "runtime_scope_path": ({"scopeType": "hq", "scopeId": "hq-1"},),
+            "runtime_context": {
+                "effectiveConfigDetail": {
+                    "resourceDecisions": [
+                        {
+                            "version": "v1",
+                            "resource_type": "agent",
+                            "resource_id": "agent-1",
+                            "strategy": "enablement",
+                            "binding_action": "remove",
+                            "enabled": False,
+                            "scope_type": "hq",
+                            "scope_id": "hq-1",
+                            "registered": True,
+                        }
+                    ]
+                }
+            },
+        }
+    )
+    agent = SimpleNamespace(name="MainAgent", _db_agent_id="agent-1")
+
+    async def fake_load_user_settings(_user_id: str):
+        return {}
+
+    async def fake_get_agent_by_id(_agent_id: str):
+        return agent
+
+    async def fake_resolve_admin(_current_user: AuthenticatedPrincipal):
+        return False
+
+    monkeypatch.setattr(execution, "_load_user_settings", fake_load_user_settings)
+    monkeypatch.setattr(execution, "get_agent_by_id", fake_get_agent_by_id)
+    monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", fake_resolve_admin)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await execution._init_authenticated_request(
+            current_user=principal,
+            credentials=None,
+            agent_id="agent-1",
+        )
+
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.detail == "Agent is not available in this execution scope"

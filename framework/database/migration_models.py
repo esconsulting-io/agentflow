@@ -19,6 +19,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     String,
@@ -154,6 +155,7 @@ class Conversation(Base):
     origin_type = Column(String(64), nullable=True)
     origin_id = Column(String(255), nullable=True)
     origin_metadata = Column(JSONB, nullable=True)
+    scope_partition_key = Column(Text, nullable=True)
     # Bumped only when a user-visible part (user message, final assistant text)
     # lands. Distinct from ``updated_at`` — which bumps on every part insert —
     # so the SPA's unread-dot comparison ignores tool/system/sub-agent churn.
@@ -231,6 +233,11 @@ class Conversation(Base):
         Index("idx_conversations_owner_updated", "owner_user_id", "updated_at"),
         Index("idx_conversations_origin_type", "origin_type"),
         Index(
+            "idx_conversations_scope_partition_key",
+            "scope_partition_key",
+            postgresql_where=sa.text("scope_partition_key IS NOT NULL"),
+        ),
+        Index(
             "idx_conversations_origin_lookup",
             "origin_type",
             "origin_id",
@@ -241,6 +248,7 @@ class Conversation(Base):
             "owner_user_id",
             "origin_type",
             "origin_id",
+            sa.text("coalesce(scope_partition_key, '')"),
             unique=True,
             postgresql_where=sa.text("origin_id IS NOT NULL"),
         ),
@@ -1171,6 +1179,42 @@ class WikiPage(Base):
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
 
 
+class ManagedWikiPage(Base):
+    """Published scope-owned wiki content, separate from personal wiki pages."""
+
+    __tablename__ = "managed_wiki_pages"
+    __mapper_args__ = {"eager_defaults": True}
+
+    id = Column(postgresql.UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    provider = Column(Text, nullable=False)
+    owner_scope_type = Column(Text, nullable=False)
+    owner_scope_id = Column(Text, nullable=False)
+    path = Column(String(500), nullable=False)
+    content = Column(Text, nullable=False)
+    status = Column(String(16), nullable=False, server_default="draft")
+    created_by_user_id = Column(String(255), nullable=False)
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+
+    __table_args__ = (
+        sa.CheckConstraint("status IN ('draft', 'published')", name="ck_managed_wiki_pages_status"),
+        sa.UniqueConstraint(
+            "provider",
+            "owner_scope_type",
+            "owner_scope_id",
+            "path",
+            name="uq_managed_wiki_pages_owner_path",
+        ),
+        Index(
+            "idx_managed_wiki_pages_visible_owner",
+            "provider",
+            "owner_scope_type",
+            "owner_scope_id",
+            "status",
+        ),
+    )
+
+
 class ArtifactModel(Base):
     """Artifact catalog row (LLM-emitted artifact types).
 
@@ -1805,6 +1849,7 @@ class Memory(Base):
     kind = Column(String(50), nullable=False)
     content = Column(Text, nullable=False)
     source_conversation_id = Column(String(255), nullable=True)
+    scope_partition_key = Column(Text, nullable=True)
     valid_until = Column(DateTime, nullable=True)
     content_tsvector = deferred(
         Column(
@@ -1827,6 +1872,13 @@ class Memory(Base):
         CheckConstraint("btrim(content) <> ''", name="ck_memories_content_nonempty"),
         Index("idx_memories_owner_scope_kind", "owner_user_id", "scope", "kind"),
         Index("idx_memories_owner_agent_kind", "owner_user_id", "agent_id", "kind"),
+        Index(
+            "idx_memories_owner_partition_kind",
+            "owner_user_id",
+            "scope_partition_key",
+            "kind",
+            postgresql_where=sa.text("deleted_at IS NULL"),
+        ),
         Index("idx_memories_fts", "content_tsvector", postgresql_using="gin"),
     )
 
@@ -2432,6 +2484,7 @@ class ScopedConfigOverrideModel(Base):
     scope_id = Column(String(255), nullable=False)
     display_name = Column(String(255), nullable=True)
     override_document = Column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    lock_version = Column(BigInteger, nullable=False, server_default=sa.text("1"))
     created_by_user_id = Column(String(255), nullable=True)
     updated_by_user_id = Column(String(255), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
@@ -2765,6 +2818,140 @@ class LLMRequestBlob(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
+class RuntimeSessionGeneration(Base):
+    """Atomic replay generation for one runtime principal session family."""
+
+    __tablename__ = "runtime_session_generations"
+
+    principal_key = Column(Text, primary_key=True)
+    session_family = Column(postgresql.UUID(as_uuid=True), primary_key=True)
+    generation = Column(BigInteger, nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint("generation > 0", name="runtime_session_generations_generation_positive"),
+        Index(
+            "runtime_session_generations_expiry_idx",
+            "expires_at",
+            "principal_key",
+            "session_family",
+        ),
+    )
+
+
+class RuntimeSessionSnapshot(Base):
+    """Immutable server-owned session context carrying its effective scoped policy.
+
+    One row fences a session in two independent dimensions. The family
+    generation rejects rotated or replayed tokens; the policy binding rejects
+    tokens whose scoped policy has since been changed or revoked. Neither
+    dimension implies the other, so both are validated on every load.
+    """
+
+    __tablename__ = "runtime_session_snapshots"
+
+    id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
+    # Session-rotation fencing.
+    principal_key = Column(Text, nullable=False)
+    session_family = Column(postgresql.UUID(as_uuid=True), nullable=False)
+    generation = Column(BigInteger, nullable=False)
+    context_digest = Column(Text, nullable=False)
+    context_document = Column(JSONB, nullable=False)
+    # Scoped-policy fencing.
+    tenant_name = Column(Text, nullable=False)
+    principal_id = Column(Text, nullable=False)
+    principal_type = Column(Text, nullable=False)
+    provider = Column(Text, nullable=False)
+    canonical_partition_key = Column(Text, nullable=False)
+    policy_revision = Column(postgresql.UUID(as_uuid=True), nullable=False)
+    policy_digest = Column(Text, nullable=False)
+    scope_path = Column(JSONB, nullable=False)
+    resource_keys = Column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("generation > 0", name="runtime_session_snapshots_generation_positive"),
+        CheckConstraint("length(context_digest) = 64", name="runtime_session_snapshots_digest_length"),
+        CheckConstraint(
+            "jsonb_typeof(context_document) = 'object'",
+            name="runtime_session_snapshots_context_object",
+        ),
+        CheckConstraint(
+            "principal_type IN ('user', 'machine')",
+            name="check_runtime_session_snapshots_principal_type",
+        ),
+        CheckConstraint("jsonb_typeof(scope_path) = 'array'", name="check_runtime_session_snapshots_path_array"),
+        CheckConstraint(
+            "jsonb_typeof(resource_keys) = 'array'",
+            name="check_runtime_session_snapshots_resource_keys_array",
+        ),
+        ForeignKeyConstraint(
+            ["principal_key", "session_family"],
+            ["runtime_session_generations.principal_key", "runtime_session_generations.session_family"],
+            name="runtime_session_snapshots_generation_fkey",
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint(
+            "principal_key",
+            "session_family",
+            "generation",
+            name="runtime_session_snapshots_generation_unique",
+        ),
+        Index("runtime_session_snapshots_expiry_idx", "expires_at", "id"),
+        Index(
+            "runtime_session_snapshots_generation_idx",
+            "principal_key",
+            "session_family",
+            "generation",
+            "expires_at",
+            postgresql_where=sa.text("revoked_at IS NULL"),
+        ),
+        # Descendant revocation goes through runtime_session_scope_members, a
+        # narrow btree lookup, so this high-write table carries no GIN index.
+        Index(
+            "runtime_session_snapshots_active_partition_idx",
+            "canonical_partition_key",
+            "expires_at",
+            postgresql_where=sa.text("revoked_at IS NULL"),
+        ),
+    )
+
+
+class RuntimeSessionScopeMember(Base):
+    """Normalized scope ancestry used to revoke affected runtime sessions."""
+
+    __tablename__ = "runtime_session_scope_members"
+
+    snapshot_id = Column(
+        postgresql.UUID(as_uuid=True),
+        ForeignKey("runtime_session_snapshots.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    position = Column(Integer, primary_key=True)
+    provider = Column(Text, nullable=False)
+    scope_type = Column(Text, nullable=False)
+    scope_id = Column(Text, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("position >= 0", name="runtime_session_scope_members_position_nonnegative"),
+        Index(
+            "runtime_session_scope_members_lookup_idx",
+            "provider",
+            "scope_type",
+            "scope_id",
+            "snapshot_id",
+        ),
+    )
+
+
+# The scope policy snapshot and the session snapshot are the same row.
+RuntimeScopePolicySnapshot = RuntimeSessionSnapshot
+
+
 class LLMRequestSnapshot(Base):
     """Assembled request snapshot linked by usage event key."""
 
@@ -2794,6 +2981,452 @@ class LLMRequestSnapshot(Base):
             postgresql_where=sa.text("tools_hash IS NOT NULL"),
         ),
     )
+
+
+class BudgetSubject(Base):
+    """Opaque provider-owned enforcement or attribution identity."""
+
+    __tablename__ = "budget_subjects"
+
+    subject_key = Column(Text, primary_key=True)
+    provider = Column(Text, nullable=False)
+    subject_type = Column(Text, nullable=False)
+    subject_id = Column(Text, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (UniqueConstraint("provider", "subject_type", "subject_id"),)
+
+
+class BudgetDimensionSet(Base):
+    """Canonical registered dimension tuple used by counters and rollups."""
+
+    __tablename__ = "budget_dimension_sets"
+
+    dimension_set_key = Column(Text, primary_key=True)
+    schema_version = Column(sa.SmallInteger, nullable=False)
+    dimensions = Column(JSONB, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class BudgetDimensionSetMember(Base):
+    """Typed member projection for indexed dimension reads."""
+
+    __tablename__ = "budget_dimension_set_members"
+
+    dimension_set_key = Column(
+        Text,
+        ForeignKey("budget_dimension_sets.dimension_set_key", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    dimension_name = Column(Text, primary_key=True)
+    dimension_value = Column(Text, nullable=False)
+
+
+class BudgetReportingLineage(Base):
+    """Immutable call-time reporting ancestry document."""
+
+    __tablename__ = "budget_reporting_lineages"
+
+    lineage_key = Column(Text, primary_key=True)
+    schema_version = Column(sa.SmallInteger, nullable=False)
+    lineage_document = Column(JSONB, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class BudgetReportingLineageMember(Base):
+    """Typed immutable lineage member used by entitlement-bound reports."""
+
+    __tablename__ = "budget_reporting_lineage_members"
+
+    lineage_key = Column(
+        Text,
+        ForeignKey("budget_reporting_lineages.lineage_key", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    ordinal = Column(sa.SmallInteger, primary_key=True)
+    provider = Column(Text, nullable=False)
+    subject_type = Column(Text, nullable=False)
+    subject_id = Column(Text, nullable=False)
+
+
+class BudgetPolicyVersion(Base):
+    """Immutable provider-neutral budget policy document."""
+
+    __tablename__ = "budget_policy_versions"
+
+    policy_id = Column(Text, primary_key=True)
+    version = Column(BigInteger, primary_key=True)
+    policy_document = Column(JSONB, nullable=False)
+    policy_digest = Column(Text, nullable=False)
+    created_by_user_id = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class BudgetPolicyActive(Base):
+    """Optimistically locked pointer to an immutable policy version."""
+
+    __tablename__ = "budget_policy_active"
+
+    policy_id = Column(Text, primary_key=True)
+    active_version = Column(BigInteger, nullable=False)
+    lock_version = Column(BigInteger, nullable=False, server_default=sa.text("1"))
+    updated_by_user_id = Column(Text, nullable=True)
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        sa.ForeignKeyConstraint(
+            ["policy_id", "active_version"],
+            ["budget_policy_versions.policy_id", "budget_policy_versions.version"],
+        ),
+    )
+
+
+class BudgetSchemaState(Base):
+    """Fenced resumable activation state for one tenant database."""
+
+    __tablename__ = "budget_schema_state"
+
+    singleton_id = Column(sa.SmallInteger, primary_key=True, server_default=sa.text("1"))
+    state = Column(Text, nullable=False)
+    owner_generation = Column(BigInteger, nullable=False, server_default=sa.text("0"))
+    compatible_writer_generation = Column(BigInteger, nullable=False, server_default=sa.text("0"))
+    source_snapshot = Column(JSONB, nullable=True)
+    source_cursor = Column(JSONB, nullable=True)
+    stable_boundary = Column(JSONB, nullable=True)
+    rows_captured = Column(BigInteger, nullable=False, server_default=sa.text("0"))
+    rows_backfilled = Column(BigInteger, nullable=False, server_default=sa.text("0"))
+    rows_replayed = Column(BigInteger, nullable=False, server_default=sa.text("0"))
+    policy_digest = Column(Text, nullable=True)
+    reconciliation_digest = Column(Text, nullable=True)
+    error_state = Column(JSONB, nullable=True)
+    lease_owner = Column(Text, nullable=True)
+    lease_expires_at = Column(DateTime(timezone=True), nullable=True)
+    activated_at = Column(DateTime(timezone=True), nullable=True)
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class BudgetRedisState(Base):
+    """PostgreSQL-authorized Redis admission epoch and recovery fence."""
+
+    __tablename__ = "budget_redis_state"
+
+    singleton_id = Column(sa.SmallInteger, primary_key=True, server_default=sa.text("1"))
+    redis_epoch = Column(BigInteger, nullable=False, server_default=sa.text("1"))
+    state = Column(Text, nullable=False, server_default=sa.text("'recovering'"))
+    recovery_generation = Column(BigInteger, nullable=False, server_default=sa.text("0"))
+    recovery_digest = Column(Text, nullable=True)
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class BudgetProjectionCursor(Base):
+    """Transactional keyset cursor for an asynchronous budget projection."""
+
+    __tablename__ = "budget_projection_cursors"
+
+    projection_name = Column(Text, primary_key=True)
+    cursor_created_at = Column(DateTime(timezone=True), nullable=False)
+    cursor_event_id = Column(postgresql.UUID(as_uuid=True), nullable=False)
+    version = Column(BigInteger, nullable=False, server_default=sa.text("1"))
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class BudgetMonthlyBalance(Base):
+    """Small authoritative monthly state updated only by refill and settlement folds."""
+
+    __tablename__ = "budget_monthly_balances"
+
+    period_start = Column(sa.Date, primary_key=True)
+    counter_key = Column(Text, primary_key=True)
+    subject_key = Column(Text, ForeignKey("budget_subjects.subject_key"), nullable=False)
+    counter_kind = Column(Text, nullable=False)
+    dimension_set_key = Column(Text, ForeignKey("budget_dimension_sets.dimension_set_key"), nullable=False)
+    monthly_cap_usd = Column(sa.Numeric(20, 8), nullable=False)
+    policy_fingerprint = Column(Text, nullable=False)
+    counter_generation = Column(BigInteger, nullable=False, server_default=sa.text("1"))
+    redis_recovery_generation = Column(BigInteger, nullable=False, server_default=sa.text("0"))
+    published_redis_epoch = Column(BigInteger, nullable=False, server_default=sa.text("0"))
+    committed_cost_usd = Column(sa.Numeric(20, 8), nullable=False, server_default=sa.text("0"))
+    unsettled_reserved_usd = Column(sa.Numeric(20, 8), nullable=False, server_default=sa.text("0"))
+    outstanding_granted_usd = Column(sa.Numeric(20, 8), nullable=False, server_default=sa.text("0"))
+    retained_recovery_usd = Column(sa.Numeric(20, 8), nullable=False, server_default=sa.text("0"))
+    settlement_watermark = Column(BigInteger, nullable=False, server_default=sa.text("0"))
+    next_grant_sequence = Column(BigInteger, nullable=False, server_default=sa.text("1"))
+    request_count = Column(BigInteger, nullable=False, server_default=sa.text("0"))
+    over_limit = Column(Boolean, nullable=False, server_default=sa.false())
+    version = Column(BigInteger, nullable=False, server_default=sa.text("1"))
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        Index("budget_monthly_balances_subject_period_idx", "subject_key", "period_start", "counter_kind"),
+        Index(
+            "budget_monthly_balances_recovery_generation_idx",
+            "redis_recovery_generation",
+            "period_start",
+            "counter_key",
+        ),
+        Index(
+            "budget_monthly_balances_published_epoch_idx",
+            "published_redis_epoch",
+            "period_start",
+            "counter_key",
+        ),
+        Index(
+            "budget_monthly_balances_retained_recovery_idx",
+            "period_start",
+            "counter_key",
+            postgresql_where=sa.text("retained_recovery_usd > 0"),
+        ),
+    )
+
+
+class BudgetLegacyCapture(Base):
+    """Bounded transition queue for live legacy spend writes during activation."""
+
+    __tablename__ = "budget_legacy_capture"
+
+    capture_id = Column(BigInteger, sa.Identity(always=True), primary_key=True)
+    source_table = Column(Text, nullable=False)
+    source_id = Column(Text, nullable=False)
+    source_period_start = Column(sa.Date, nullable=False)
+    source_updated_at = Column(DateTime(timezone=True), nullable=False)
+    processed_at = Column(DateTime(timezone=True), nullable=True)
+    captured_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("source_table", "source_id"),
+        Index(
+            "budget_legacy_capture_pending_idx",
+            "capture_id",
+            postgresql_where=sa.text("processed_at IS NULL"),
+        ),
+    )
+
+
+class BudgetCapacityGrant(Base):
+    """Partitioned fenced transfer of durable capacity to one Redis epoch."""
+
+    __tablename__ = "budget_capacity_grants"
+
+    period_start = Column(sa.Date, primary_key=True)
+    grant_id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()"))
+    counter_key = Column(Text, nullable=False)
+    counter_generation = Column(BigInteger, nullable=False)
+    policy_fingerprint = Column(Text, nullable=False)
+    redis_epoch = Column(BigInteger, nullable=False)
+    refill_id = Column(postgresql.UUID(as_uuid=True), nullable=False)
+    grant_sequence = Column(BigInteger, nullable=False)
+    settlement_watermark = Column(BigInteger, nullable=False)
+    capacity_usd = Column(sa.Numeric(20, 8), nullable=False)
+    reclaimed_capacity_usd = Column(sa.Numeric(20, 8), nullable=False, server_default=sa.text("0"))
+    proof_digest = Column(Text, nullable=False)
+    state = Column(Text, nullable=False, server_default=sa.text("'issued'"))
+    issued_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    applied_at = Column(DateTime(timezone=True), nullable=True)
+    reclaimed_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        sa.ForeignKeyConstraint(
+            ["period_start", "counter_key"],
+            ["budget_monthly_balances.period_start", "budget_monthly_balances.counter_key"],
+        ),
+        UniqueConstraint("period_start", "counter_key", "counter_generation", "redis_epoch", "grant_sequence"),
+        UniqueConstraint("period_start", "counter_key", "counter_generation", "redis_epoch", "refill_id"),
+        UniqueConstraint("period_start", "proof_digest"),
+        Index(
+            "budget_capacity_grants_recovery_idx",
+            "period_start",
+            "state",
+            "expires_at",
+            "grant_id",
+            postgresql_where=sa.text("state IN ('issued', 'applied')"),
+        ),
+        Index(
+            "budget_capacity_grants_epoch_recovery_idx",
+            "redis_epoch",
+            "period_start",
+            "grant_id",
+            postgresql_where=sa.text("state IN ('issued', 'applied')"),
+        ),
+        {"postgresql_partition_by": "RANGE (period_start)"},
+    )
+
+
+class BudgetOperation(Base):
+    """Partitioned append-oriented pre-provider and settlement journal."""
+
+    __tablename__ = "budget_operations"
+
+    period_start = Column(sa.Date, primary_key=True)
+    operation_id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()"))
+    event_key = Column(Text, nullable=False)
+    tenant_shard_key = Column(Text, nullable=False)
+    subject_key = Column(Text, ForeignKey("budget_subjects.subject_key"), nullable=False)
+    attribution_subject_key = Column(Text, ForeignKey("budget_subjects.subject_key"), nullable=False)
+    state = Column(Text, nullable=False, server_default=sa.text("'planned'"))
+    policy_id = Column(Text, nullable=False)
+    policy_version = Column(BigInteger, nullable=False)
+    policy_digest = Column(Text, nullable=False)
+    pricing_version = Column(Text, nullable=False)
+    redis_epoch = Column(BigInteger, nullable=False)
+    reservation_token = Column(postgresql.UUID(as_uuid=True), nullable=False)
+    attempt_snapshot = Column(JSONB, nullable=True)
+    reserved_cost_usd = Column(sa.Numeric(20, 8), nullable=False)
+    actual_cost_usd = Column(sa.Numeric(20, 8), nullable=True)
+    actual_over_reserve = Column(Boolean, nullable=False, server_default=sa.false())
+    outcome_certainty = Column(Text, nullable=False, server_default=sa.text("'not_invoked'"))
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    provider_started_at = Column(DateTime(timezone=True), nullable=True)
+    settled_at = Column(DateTime(timezone=True), nullable=True)
+    released_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("period_start", "event_key"),
+        UniqueConstraint("period_start", "reservation_token"),
+        Index(
+            "budget_operations_recovery_idx",
+            "period_start",
+            "expires_at",
+            "operation_id",
+            postgresql_where=sa.text("state IN ('planned', 'reserved', 'recovery_required')"),
+        ),
+        {"postgresql_partition_by": "RANGE (period_start)"},
+    )
+
+
+class BudgetOperationCounter(Base):
+    """Partition-aware reservation allocation for one operation counter."""
+
+    __tablename__ = "budget_operation_counters"
+
+    period_start = Column(sa.Date, primary_key=True)
+    operation_id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
+    counter_key = Column(Text, primary_key=True)
+    counter_generation = Column(BigInteger, nullable=False)
+    redis_epoch = Column(BigInteger, nullable=False)
+    grant_sequence_watermark = Column(BigInteger, nullable=False)
+    reservation_digest = Column(Text, nullable=False)
+    reserved_cost_usd = Column(sa.Numeric(20, 8), nullable=False)
+    actual_cost_usd = Column(sa.Numeric(20, 8), nullable=True)
+
+    __table_args__ = (
+        sa.ForeignKeyConstraint(
+            ["period_start", "operation_id"],
+            ["budget_operations.period_start", "budget_operations.operation_id"],
+            ondelete="CASCADE",
+        ),
+        sa.ForeignKeyConstraint(
+            ["period_start", "counter_key"],
+            ["budget_monthly_balances.period_start", "budget_monthly_balances.counter_key"],
+        ),
+        Index(
+            "budget_operation_counters_reconcile_idx",
+            "period_start",
+            "counter_key",
+            "counter_generation",
+            "operation_id",
+        ),
+        {"postgresql_partition_by": "RANGE (period_start)"},
+    )
+
+
+class BudgetCounterEvent(Base):
+    """Partitioned append-only reservation and settlement transition."""
+
+    __tablename__ = "budget_counter_events"
+
+    period_start = Column(sa.Date, primary_key=True)
+    event_id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()"))
+    settlement_sequence = Column(BigInteger, sa.Identity(always=True), nullable=False)
+    operation_id = Column(postgresql.UUID(as_uuid=True), nullable=False)
+    counter_key = Column(Text, nullable=False)
+    redis_epoch = Column(BigInteger, nullable=False)
+    counter_generation = Column(BigInteger, nullable=False)
+    event_kind = Column(Text, nullable=False)
+    reserved_cost_usd = Column(sa.Numeric(20, 8), nullable=False)
+    actual_cost_usd = Column(sa.Numeric(20, 8), nullable=True)
+    redis_capacity_returned = Column(Boolean, nullable=False, server_default=sa.false())
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        sa.ForeignKeyConstraint(
+            ["period_start", "operation_id", "counter_key"],
+            [
+                "budget_operation_counters.period_start",
+                "budget_operation_counters.operation_id",
+                "budget_operation_counters.counter_key",
+            ],
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint("period_start", "operation_id", "counter_key", "event_kind"),
+        Index(
+            "budget_counter_events_watermark_idx",
+            "period_start",
+            "counter_key",
+            "counter_generation",
+            "settlement_sequence",
+        ),
+        {"postgresql_partition_by": "RANGE (period_start)"},
+    )
+
+
+class UsageDailyRollup(Base):
+    """Partitioned rebuildable daily reporting projection."""
+
+    __tablename__ = "usage_daily_rollups"
+
+    usage_day = Column(sa.Date, primary_key=True)
+    rollup_schema = Column(Text, primary_key=True)
+    lineage_key = Column(Text, ForeignKey("budget_reporting_lineages.lineage_key"), primary_key=True)
+    subject_key = Column(Text, ForeignKey("budget_subjects.subject_key"), primary_key=True)
+    attribution_subject_key = Column(Text, ForeignKey("budget_subjects.subject_key"), primary_key=True)
+    dimension_set_key = Column(Text, ForeignKey("budget_dimension_sets.dimension_set_key"), primary_key=True)
+    total_cost_usd = Column(sa.Numeric(20, 8), nullable=False, server_default=sa.text("0"))
+    embedding_cost_usd = Column(sa.Numeric(20, 8), nullable=False, server_default=sa.text("0"))
+    input_tokens = Column(BigInteger, nullable=False, server_default=sa.text("0"))
+    output_tokens = Column(BigInteger, nullable=False, server_default=sa.text("0"))
+    cached_tokens = Column(BigInteger, nullable=False, server_default=sa.text("0"))
+    cache_write_tokens = Column(BigInteger, nullable=False, server_default=sa.text("0"))
+    reasoning_tokens = Column(BigInteger, nullable=False, server_default=sa.text("0"))
+    request_count = Column(BigInteger, nullable=False, server_default=sa.text("0"))
+    source_event_count = Column(BigInteger, nullable=False, server_default=sa.text("0"))
+    source_cost_digest = Column(Text, nullable=True)
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        Index(
+            "usage_daily_rollups_subject_day_idx",
+            "subject_key",
+            "usage_day",
+            "rollup_schema",
+            "attribution_subject_key",
+        ),
+        Index(
+            "usage_daily_rollups_attribution_day_idx",
+            "attribution_subject_key",
+            "usage_day",
+            "rollup_schema",
+            "lineage_key",
+        ),
+        {"postgresql_partition_by": "RANGE (usage_day)"},
+    )
+
+
+class UsageRollupEvent(Base):
+    """Idempotency marker for one event-to-rollup projection."""
+
+    __tablename__ = "usage_rollup_events"
+
+    usage_day = Column(sa.Date, primary_key=True)
+    usage_event_key = Column(Text, primary_key=True)
+    rollup_schema = Column(Text, primary_key=True)
+    dimension_set_key = Column(Text, primary_key=True)
+    applied_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = ({"postgresql_partition_by": "RANGE (usage_day)"},)
 
 
 class LLMUsageEvent(Base):
@@ -2833,13 +3466,41 @@ class LLMUsageEvent(Base):
     event_metadata = Column("metadata", JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
     usage_event_key = Column(Text, nullable=True)
     pricing_basis = Column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    budget_provider = Column(Text, nullable=True)
+    budget_subject_type = Column(Text, nullable=True)
+    budget_subject_id = Column(Text, nullable=True)
+    budget_subject_key = Column(Text, nullable=True)
+    attribution_provider = Column(Text, nullable=True)
+    attribution_subject_type = Column(Text, nullable=True)
+    attribution_subject_id = Column(Text, nullable=True)
+    attribution_subject_key = Column(Text, nullable=True)
+    budget_period_start = Column(sa.Date, nullable=True)
+    budget_policy_id = Column(Text, nullable=True)
+    budget_policy_version = Column(BigInteger, nullable=True)
+    budget_policy_digest = Column(Text, nullable=True)
+    budget_operation_id = Column(postgresql.UUID(as_uuid=True), nullable=True)
+    budget_reporting_lineage = Column(JSONB, nullable=True)
+    budget_context_snapshot = Column(JSONB, nullable=True)
+    requested_model_name = Column(Text, nullable=True)
+    resolved_model_name = Column(Text, nullable=True)
+    served_model_name = Column(Text, nullable=True)
+    operation_name = Column(Text, nullable=True)
+    service_tier = Column(Text, nullable=True)
 
     __table_args__ = (
+        ForeignKeyConstraint(
+            ["budget_period_start", "budget_operation_id"],
+            ["budget_operations.period_start", "budget_operations.operation_id"],
+            name="llm_usage_events_budget_operation_fkey",
+        ),
+        CheckConstraint(
+            "budget_operation_id IS NULL OR budget_period_start IS NOT NULL",
+            name="llm_usage_events_budget_operation_period_check",
+        ),
         CheckConstraint(
             "conversation_id IS NULL OR (conversation_id <> '' AND conversation_id = btrim(conversation_id))",
             name="check_llm_usage_events_conversation_id",
         ),
-        Index("llm_usage_events_tenant_created_idx", "tenant_name", created_at.desc()),
         Index(
             "llm_usage_events_user_created_idx",
             "user_id",
@@ -2853,32 +3514,47 @@ class LLMUsageEvent(Base):
             postgresql_where=sa.text("agent_id IS NOT NULL"),
         ),
         Index(
-            "llm_usage_events_tenant_event_key_idx",
-            "tenant_name",
+            "llm_usage_events_event_key_idx",
             "usage_event_key",
             unique=True,
             postgresql_where=sa.text("usage_event_key IS NOT NULL"),
         ),
+        Index("llm_usage_events_admin_cursor_idx", "created_at", "id"),
         Index(
-            "llm_usage_events_tenant_model_created_idx",
-            "tenant_name",
-            "provider",
-            "model_name",
-            created_at.desc(),
+            "llm_usage_events_subject_cursor_idx",
+            "budget_subject_key",
+            "created_at",
+            "id",
+            postgresql_where=sa.text("budget_subject_key IS NOT NULL"),
         ),
         Index(
-            "llm_usage_events_tenant_user_created_idx",
-            "tenant_name",
-            "user_id",
-            created_at.desc(),
-            postgresql_where=sa.text("user_id IS NOT NULL"),
+            "llm_usage_events_attribution_cursor_idx",
+            "attribution_subject_key",
+            "created_at",
+            "id",
+            postgresql_where=sa.text("attribution_subject_key IS NOT NULL"),
         ),
         Index(
-            "llm_usage_events_tenant_agent_created_idx",
-            "tenant_name",
-            "agent_id",
-            created_at.desc(),
-            postgresql_where=sa.text("agent_id IS NOT NULL"),
+            "llm_usage_events_resolved_model_cursor_idx",
+            "resolved_model_name",
+            "created_at",
+            "id",
+            postgresql_where=sa.text("resolved_model_name IS NOT NULL"),
+        ),
+        Index(
+            "llm_usage_events_budget_operation_idx",
+            "budget_period_start",
+            "budget_operation_id",
+            unique=True,
+            postgresql_where=sa.text("budget_operation_id IS NOT NULL"),
+        ),
+        Index("llm_usage_events_provider_model_cursor_idx", "provider", "model_name", "created_at", "id"),
+        Index("llm_usage_events_created_brin_idx", "created_at", postgresql_using="brin"),
+        Index(
+            "llm_usage_events_budget_activation_idx",
+            "created_at",
+            "id",
+            postgresql_where=sa.text("budget_subject_key IS NULL"),
         ),
     )
 
@@ -2905,12 +3581,16 @@ class PersistenceOutbox(Base):
     usage_principal_type = Column(Text, nullable=True)
     usage_created_at = Column(DateTime(timezone=True), nullable=True)
     usage_total_cost_usd = Column(sa.Numeric(14, 8), nullable=True)
+    usage_budget_period_start = Column(sa.Date, nullable=True)
+    usage_budget_subject_key = Column(Text, nullable=True)
+    usage_attribution_subject_key = Column(Text, nullable=True)
+    usage_budget_operation_id = Column(postgresql.UUID(as_uuid=True), nullable=True)
+    usage_budget_event_key = Column(Text, nullable=True)
 
     __table_args__ = (
         Index("idx_persistence_outbox_next_retry", "next_retry_at"),
         Index(
-            "idx_persistence_outbox_usage_pending",
-            "usage_tenant_name",
+            "persistence_outbox_usage_pending_idx",
             "usage_created_at",
             "usage_user_id",
             postgresql_include=("usage_event_key", "usage_principal_type", "usage_total_cost_usd"),
@@ -2923,6 +3603,19 @@ class PersistenceOutbox(Base):
             "usage_event_key",
             unique=True,
             postgresql_where=sa.text("handler = 'record_llm_usage' AND usage_event_key IS NOT NULL"),
+        ),
+        Index(
+            "persistence_outbox_budget_recovery_idx",
+            "usage_budget_period_start",
+            "usage_budget_operation_id",
+            "created_at",
+            postgresql_where=sa.text("handler = 'record_llm_usage' AND usage_budget_operation_id IS NOT NULL"),
+        ),
+        Index(
+            "persistence_outbox_budget_activation_idx",
+            "created_at",
+            "id",
+            postgresql_where=sa.text("handler = 'record_llm_usage' AND usage_budget_subject_key IS NULL"),
         ),
     )
 

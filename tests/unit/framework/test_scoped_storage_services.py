@@ -156,8 +156,9 @@ async def test_scoped_config_override_upsert_uses_provider_scope_conflict_key() 
         updated_by_user_id="user-1",
         created_at=None,
         updated_at=None,
+        lock_version=1,
     )
-    session = _RecordingSession(_Result(scalar=row))
+    session = _RecordingSession(_Result(scalar=row), _Result())
     service = ScopedConfigOverrideService(database_provider=_database_provider(session))
 
     saved = await service.upsert_override(
@@ -175,6 +176,8 @@ async def test_scoped_config_override_upsert_uses_provider_scope_conflict_key() 
     assert {"theme": {"mode": "compact"}} in params.values()
     assert saved.override_document == {"theme": {"mode": "compact"}}
     assert saved.updated_by_user_id == "user-1"
+    assert "UPDATE runtime_session_snapshots" in _postgres_sql(session.statements[1])
+    assert set(_postgres_params(session.statements[1]).values()) == {"external", "account", "acct-1"}
     assert session.commits == 1
 
 
@@ -196,13 +199,14 @@ async def test_scoped_config_override_rejects_non_object_document() -> None:
 
 @pytest.mark.asyncio
 async def test_scoped_config_override_clear_returns_true_when_row_deleted() -> None:
-    session = _RecordingSession(_Result(scalar="override-id"))
+    session = _RecordingSession(_Result(scalar="override-id"), _Result())
     service = ScopedConfigOverrideService(database_provider=_database_provider(session))
 
     cleared = await service.clear_override(provider="external", scope_type="account", scope_id="acct-1")
 
     assert cleared is True
     assert "DELETE FROM scoped_config_overrides" in _postgres_sql(session.statements[0])
+    assert "UPDATE runtime_session_snapshots" in _postgres_sql(session.statements[1])
     assert session.commits == 1
 
 
@@ -223,7 +227,7 @@ async def test_scoped_resource_binding_upsert_uses_provider_scope_resource_confl
         created_at=None,
         updated_at=None,
     )
-    session = _RecordingSession(_Result(scalar=row))
+    session = _RecordingSession(_Result(scalar=row), _Result())
     service = ScopedResourceBindingService(database_provider=_database_provider(session))
 
     saved = await service.upsert_binding(
@@ -253,6 +257,7 @@ async def test_scoped_resource_binding_upsert_uses_provider_scope_resource_confl
     assert saved.binding_document == {"retrieval": {"top_k": 4}}
     assert saved.included_external_scope_ids == ["child-1"]
     assert saved.excluded_external_scope_ids == ["child-2"]
+    assert "UPDATE runtime_session_snapshots" in _postgres_sql(session.statements[1])
     assert session.commits == 1
 
 
@@ -270,6 +275,30 @@ async def test_scoped_resource_binding_rejects_include_exclude_overlap() -> None
             resource_id="kb-1",
             included_external_scope_ids=["child-1"],
             excluded_external_scope_ids=["child-1"],
+        )
+
+    assert session.statements == []
+
+
+@pytest.mark.asyncio
+async def test_scoped_resource_binding_rejects_nested_secret_fields() -> None:
+    session = _RecordingSession()
+    service = ScopedResourceBindingService(database_provider=_database_provider(session))
+
+    with pytest.raises(
+        ValueError,
+        match=r"binding_document\.oauth\.client_secret is secret-bearing",
+    ):
+        await service.upsert_binding(
+            provider="external",
+            scope_type="account",
+            scope_id="acct-1",
+            resource_type="mcp_server",
+            resource_id="mcp-1",
+            binding_document={
+                "credential_id": "credential-reference",
+                "oauth": {"client_secret": "plaintext-secret"},
+            },
         )
 
     assert session.statements == []
@@ -306,6 +335,7 @@ async def test_scoped_config_override_list_for_path_preserves_path_order_and_ski
         updated_by_user_id=None,
         created_at=None,
         updated_at=None,
+        lock_version=1,
     )
     user_row = SimpleNamespace(
         id="override-user",
@@ -318,6 +348,7 @@ async def test_scoped_config_override_list_for_path_preserves_path_order_and_ski
         updated_by_user_id=None,
         created_at=None,
         updated_at=None,
+        lock_version=1,
     )
     session = _RecordingSession(_Result(rows=[user_row, product_row]))
     service = ScopedConfigOverrideService(database_provider=_database_provider(session))
@@ -384,11 +415,12 @@ async def test_scoped_resource_binding_list_for_path_preserves_path_order() -> N
 
 @pytest.mark.asyncio
 async def test_scoped_resource_binding_clear_scope_returns_deleted_count() -> None:
-    session = _RecordingSession(_Result(rows=["binding-1", "binding-2"]))
+    session = _RecordingSession(_Result(rows=["binding-1", "binding-2"]), _Result())
     service = ScopedResourceBindingService(database_provider=_database_provider(session))
 
     deleted_count = await service.clear_scope_bindings(provider="external", scope_type="account", scope_id="acct-1")
 
     assert deleted_count == 2
     assert "DELETE FROM scoped_resource_bindings" in _postgres_sql(session.statements[0])
+    assert "UPDATE runtime_session_snapshots" in _postgres_sql(session.statements[1])
     assert session.commits == 1

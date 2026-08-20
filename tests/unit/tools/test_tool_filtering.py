@@ -17,6 +17,7 @@ from framework.agents._models import LLMCallOverrides
 import framework.agents.agent as agent_module
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
+from framework.context.tool_context import set_auth_principal
 from framework.execution.runtime_context import RuntimeContext
 from framework.llm import litellm_service
 from framework.llm.model_registry import get_model_spec, get_supported_model_ids
@@ -171,13 +172,20 @@ class TestAgentSelectedToolResolution:
         ):
             self._register_tool(name, tool_id)
 
-    def _register_tool(self, name: str, tool_id: str, *, runtime_visibility: str = "always") -> None:
+    def _register_tool(
+        self,
+        name: str,
+        tool_id: str,
+        *,
+        runtime_visibility: str = "always",
+        role: ExecutionType = ExecutionType.TOOL,
+    ) -> None:
         mock_tool = Mock(spec=Tool)
         mock_tool.name = name
         mock_tool.id = tool_id
         mock_tool.description = f"{name} test tool"
         mock_tool.input_schema_openai = {"type": "object", "properties": {}}
-        mock_tool.role = ExecutionType.TOOL
+        mock_tool.role = role
         mock_tool.label = None
         mock_tool.tags = ["test"]
         mock_tool.group = "test_group"
@@ -438,6 +446,93 @@ class TestAgentSelectedToolResolution:
         resolved_names = self.agent.resolve_selected_tool_names(["send-slack-456", "list_tasks"])
 
         assert resolved_names == {"send_slack_message", "list_tasks"}
+
+    @pytest.mark.parametrize(
+        ("resource_type", "role", "name", "resource_id"),
+        [
+            ("tool", ExecutionType.TOOL, "send_slack_message", "send-slack-456"),
+            ("sub_agent", ExecutionType.SUB_AGENT, "member_specialist", "member-agent-123"),
+        ],
+    )
+    def test_signed_hq_remove_filters_model_visible_executable(
+        self,
+        resource_type: str,
+        role: ExecutionType,
+        name: str,
+        resource_id: str,
+    ):
+        if role == ExecutionType.SUB_AGENT:
+            self._register_tool(name, resource_id, role=role)
+        principal = SimpleNamespace(
+            runtime_provider="external",
+            runtime_scope_path=[{"scopeType": "hq", "scopeId": "hq-1"}],
+            runtime_context={
+                "effectiveConfigDetail": {
+                    "resourceDecisions": [
+                        {
+                            "version": "v1",
+                            "resource_type": resource_type,
+                            "resource_id": resource_id,
+                            "strategy": "enablement",
+                            "binding_action": "remove",
+                            "enabled": False,
+                            "scope_type": "hq",
+                            "scope_id": "hq-1",
+                            "registered": True,
+                        }
+                    ]
+                }
+            },
+        )
+
+        set_auth_principal(principal)
+        try:
+            assert name not in self.agent.resolve_selected_tool_names(None)
+            assert name not in self.agent.resolve_selected_tool_names(
+                None,
+                request_context=RuntimeContext(goal_mode_active=True),
+            )
+        finally:
+            set_auth_principal(None)
+
+    @pytest.mark.parametrize("dependency_type", ["mcp_server", "integration"])
+    def test_signed_hq_remove_filters_model_visible_imported_tool_dependency(
+        self,
+        dependency_type: str,
+    ):
+        tool = self.agent.tool_manager.get_tool("send_slack_message")
+        tool.mcp_config = SimpleNamespace(server_id="server-123") if dependency_type == "mcp_server" else None
+        tool.integration_dependencies = (
+            (SimpleNamespace(integration_id="crm"),) if dependency_type == "integration" else ()
+        )
+        dependency_id = "server-123" if dependency_type == "mcp_server" else "crm"
+        principal = SimpleNamespace(
+            runtime_provider="external",
+            runtime_scope_path=[{"scopeType": "hq", "scopeId": "hq-1"}],
+            runtime_context={
+                "effectiveConfigDetail": {
+                    "resourceDecisions": [
+                        {
+                            "version": "v1",
+                            "resource_type": dependency_type,
+                            "resource_id": dependency_id,
+                            "strategy": "enablement",
+                            "binding_action": "remove",
+                            "enabled": False,
+                            "scope_type": "hq",
+                            "scope_id": "hq-1",
+                            "registered": True,
+                        }
+                    ]
+                }
+            },
+        )
+
+        set_auth_principal(principal)
+        try:
+            assert "send_slack_message" not in self.agent.resolve_selected_tool_names(None)
+        finally:
+            set_auth_principal(None)
 
     def test_explicit_empty_selection_disables_all_tools(self):
         assert self.agent.resolve_selected_tool_names([]) == set()

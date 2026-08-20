@@ -1,17 +1,23 @@
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import pytest
 
 from framework.artifacts import Artifact
+from framework.context.tool_context import clear_context
+from framework.prompts import catalog_block
 from framework.prompts.block_registry import PromptBlockEmpty
 from framework.prompts.resource_catalogs import render_artifact_catalog
+from prompts.dynamic.available_artifacts import PROMPT as available_artifacts_prompt
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
-def _artifact(name: str, description: str) -> Artifact:
+def _artifact(name: str, description: str, *, artifact_id: str | None = None) -> Artifact:
     return Artifact(
-        id=f"artifact-{name}-id",
+        id=artifact_id or f"artifact-{name}-id",
         name=name,
         description=description,
         label=name.replace("_", " ").title(),
@@ -84,3 +90,56 @@ def test_available_artifacts_omits_tool_imperative_and_dormant_artifacts() -> No
 def test_available_artifacts_raises_empty_when_only_hidden_artifacts() -> None:
     with pytest.raises(PromptBlockEmpty):
         render_artifact_catalog([_artifact("model_election", "Produced by the Model Election tool.")])
+
+
+@pytest.mark.asyncio
+async def test_available_artifacts_filters_canonical_artifact_type_decision() -> None:
+    principal = authenticated_principal_fixture(
+        user_id=canonical_test_user_id("u1"),
+        tenant_name="t1",
+        runtime_provider="external",
+        runtime_scope_path=({"provider": "external", "scopeType": "account", "scopeId": "account-1"},),
+        runtime_context={
+            "effectiveConfigDetail": {
+                "resourceDecisions": [
+                    {
+                        "version": "v1",
+                        "registered": True,
+                        "strategy": "catalog",
+                        "resourceType": "artifact_type",
+                        "resourceId": "artifact-denied-id",
+                        "bindingAction": "remove",
+                        "enabled": False,
+                        "scopeType": "hq_account",
+                        "scopeId": "hq-1",
+                    }
+                ]
+            }
+        },
+        token_claims={"policy_snapshot_digest": "digest-account-1"},
+    )
+    set_full_context_fixture(
+        bearer_token=None,
+        tenant_id="t1",
+        user_id=principal.user_id,
+        agent_id="agent-main",
+        auth_principal=principal,
+    )
+
+    denied = _artifact("denied", "Must stay hidden.", artifact_id="artifact-denied-id")
+    allowed = _artifact("allowed", "May render.")
+
+    async def _list_artifacts(*, db, agent_id, scope):  # noqa: ARG001
+        return [denied, allowed]
+
+    try:
+        with (
+            patch.object(available_artifacts_prompt, "list_artifacts", side_effect=_list_artifacts),
+            patch.object(catalog_block, "get_database", return_value=object()),
+        ):
+            rendered = await available_artifacts_prompt.render()
+    finally:
+        clear_context()
+
+    assert "denied" not in rendered
+    assert "allowed" in rendered

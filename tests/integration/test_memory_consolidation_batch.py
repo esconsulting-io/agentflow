@@ -238,8 +238,8 @@ async def test_archival_mutation_waits_for_inflight_dedup_probe(
     release_probe = asyncio.Event()
     original_probe = database._find_nearest_archival_batch_in_session
 
-    async def paused_probe(session, owner_user_id, probes):
-        result = await original_probe(session, owner_user_id, probes)
+    async def paused_probe(session, owner_user_id, probes, scope_partition_key=None):
+        result = await original_probe(session, owner_user_id, probes, scope_partition_key)
         probe_reached.set()
         await release_probe.wait()
         return result
@@ -614,7 +614,7 @@ async def test_vanished_dedup_redirect_falls_back_to_insert(
     )
     assert await database.delete_memory(user_id, stale.id) is True
 
-    async def return_vanished_target(_session, _user_id, probes):
+    async def return_vanished_target(_session, _user_id, probes, _scope_partition_key=None):
         assert len(probes) == 1
         return {probes[0].operation_index: (stale.id, 0.99)}
 

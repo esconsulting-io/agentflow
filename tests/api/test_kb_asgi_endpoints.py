@@ -234,11 +234,30 @@ class FakeBrowseConnection:
 
     async def fetchval(self, statement: str, *params: Any) -> int:
         self.statements.append((statement, params))
-        return len(self.rows)
+        return len(self._authorized_rows(params))
 
     async def fetch(self, statement: str, *params: Any) -> list[dict[str, Any]]:
         self.statements.append((statement, params))
-        return list(self.rows)
+        rows = self._authorized_rows(params)
+        return rows[int(params[-1]) : int(params[-1]) + int(params[-2])]
+
+    def _authorized_rows(self, params: tuple[Any, ...]) -> list[dict[str, Any]]:
+        denied = next((set(value) for value in params if isinstance(value, list)), set())
+        if not denied:
+            return list(self.rows)
+        return [
+            row
+            for row in self.rows
+            if not denied.intersection(
+                {
+                    str(row.get("document_id") or ""),
+                    str(row.get("source_file") or ""),
+                    str(row.get("chunk_metadata", {}).get("document_id") or ""),
+                    str(row.get("chunk_metadata", {}).get("source_file") or ""),
+                    str(row.get("chunk_metadata", {}).get("filename") or ""),
+                }
+            )
+        ]
 
 
 class FakeBrowseAcquire:
@@ -1101,6 +1120,82 @@ async def test_browse_kb_content_returns_chunks_with_frontend_fields(kb_catalog,
         assert payload["chunks"][0]["content"] == "Alpha chunk body"
         assert payload["chunks"][0]["char_count"] == len("Alpha chunk body")
         assert payload["chunks"][0]["word_count"] == 3
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+async def test_browse_kb_content_filters_denied_files_before_count_and_pagination(
+    kb_catalog,
+    auth_user: AuthenticatedPrincipal,
+):
+    kb = kb_catalog["public"]
+    kb._vector_db = _browse_pgvector_db(
+        table_name="kb_documents",
+        kb_id=kb.id,
+        rows=[
+            {
+                "id": "denied-1",
+                "content": "Denied first",
+                "document_id": "denied-doc-1",
+                "chunk_metadata": {"document_id": "denied-doc-1", "source_file": "denied-1.md"},
+            },
+            {
+                "id": "denied-2",
+                "content": "Denied second",
+                "document_id": "denied-doc-2",
+                "chunk_metadata": {"document_id": "denied-doc-2", "source_file": "denied-2.md"},
+            },
+            {
+                "id": "allowed-1",
+                "content": "Allowed first",
+                "document_id": "allowed-doc-1",
+                "chunk_metadata": {"document_id": "allowed-doc-1", "source_file": "allowed-1.md"},
+            },
+            {
+                "id": "allowed-2",
+                "content": "Allowed second",
+                "document_id": "allowed-doc-2",
+                "chunk_metadata": {"document_id": "allowed-doc-2", "source_file": "allowed-2.md"},
+            },
+        ],
+    )
+    scoped_user = auth_user.model_copy(
+        update={
+            "runtime_provider": "fake",
+            "runtime_scope_path": ({"provider": "fake", "scopeType": "account", "scopeId": "athens"},),
+            "runtime_context": {
+                "effectiveConfigDetail": {
+                    "resourceDecisions": [
+                        {
+                            "version": "v1",
+                            "registered": True,
+                            "strategy": "partitioned",
+                            "resource_type": "managed_file",
+                            "resource_id": f"{kb.id}/denied-doc-{index}",
+                            "binding_action": "remove",
+                            "enabled": False,
+                            "binding_document": {},
+                            "scope_type": "account",
+                            "scope_id": "athens",
+                        }
+                        for index in (1, 2)
+                    ]
+                }
+            },
+        }
+    )
+
+    try:
+        _set_dependency_override(get_current_user, scoped_user)
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.get(f"/api/v1/knowledge-bases/{kb.id}/content", params={"page_size": 2})
+
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        assert payload["total_chunks"] == 2
+        assert [chunk["id"] for chunk in payload["chunks"]] == ["allowed-1", "allowed-2"]
+        assert payload["has_next"] is False
     finally:
         app.dependency_overrides.pop(get_current_user, None)
 

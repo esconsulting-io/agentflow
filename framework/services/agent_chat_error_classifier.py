@@ -217,7 +217,12 @@ def _category_from_error(
     if prefer_status_code and (status_category := _category_from_status(status_code)):
         return status_category
 
-    if error_type in {"TenantBudgetExceeded", "tenant_budget_exceeded"}:
+    if error_type in {
+        "BudgetLimitReached",
+        "TenantBudgetExceeded",
+        "budget_limit_reached",
+        "tenant_budget_exceeded",
+    }:
         return "tenant_budget"
     if error_type in {"UserBudgetExceeded", "user_budget_exceeded"}:
         return "user_budget"
@@ -336,6 +341,10 @@ def classify_agent_chat_error(
     }
     if effective_error_type in _CONTEXT_WINDOW_ERROR_TYPES:
         result["user_message"] = _CONTEXT_WINDOW_USER_MESSAGE
+    elif effective_error_type in {"BudgetLimitReached", "budget_limit_reached"}:
+        result["user_message"] = (
+            "The monthly AI budget has been reached. Contact an admin to request an increased budget."
+        )
     elif effective_error_type == "PromptConfigReadTimeout":
         result["user_message"] = PROMPT_CONFIG_UNAVAILABLE_MESSAGE
         if retry_after_seconds is None:

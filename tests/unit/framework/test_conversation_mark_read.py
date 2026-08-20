@@ -30,7 +30,7 @@ async def test_mark_read_returns_timestamp_on_success():
         result = await ConversationService.mark_read("conv_1", "auth0|user_a")
 
     assert result == stamped
-    mock_db.mark_conversation_read.assert_awaited_once_with("conv_1", "auth0|user_a")
+    mock_db.mark_conversation_read.assert_awaited_once_with("conv_1", "auth0|user_a", scope_partition_key=None)
 
 
 @pytest.mark.asyncio
@@ -45,7 +45,7 @@ async def test_mark_read_returns_none_when_not_owned():
         result = await ConversationService.mark_read("conv_1", "auth0|user_b")
 
     assert result is None
-    mock_db.mark_conversation_read.assert_awaited_once_with("conv_1", "auth0|user_b")
+    mock_db.mark_conversation_read.assert_awaited_once_with("conv_1", "auth0|user_b", scope_partition_key=None)
 
 
 @pytest.mark.asyncio
@@ -60,4 +60,4 @@ async def test_mark_read_returns_none_when_missing():
         result = await ConversationService.mark_read("conv_missing", "auth0|user_a")
 
     assert result is None
-    mock_db.mark_conversation_read.assert_awaited_once_with("conv_missing", "auth0|user_a")
+    mock_db.mark_conversation_read.assert_awaited_once_with("conv_missing", "auth0|user_a", scope_partition_key=None)
