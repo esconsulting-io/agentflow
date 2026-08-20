@@ -1,3 +1,4 @@
+import asyncio
 from pathlib import Path
 import subprocess
 import sys
@@ -74,6 +75,32 @@ def test_migrations_only_mode_blocks_catalog_sync_and_verification(monkeypatch):
     )
 
     assert db_migrate.main(migrations_only=True) == 0
+
+
+def test_main_keeps_async_database_stages_on_one_event_loop(monkeypatch):
+    """The cached async engine must remain usable through final verification."""
+
+    stage_loops: dict[str, asyncio.AbstractEventLoop] = {}
+
+    async def backfill_budget_usage() -> bool:
+        stage_loops["backfill"] = asyncio.get_running_loop()
+        return True
+
+    async def verify_database() -> bool:
+        stage_loops["verify"] = asyncio.get_running_loop()
+        return True
+
+    async def close_database() -> None:
+        stage_loops["close"] = asyncio.get_running_loop()
+
+    monkeypatch.setattr(db_migrate, "run_migrations", lambda: True)
+    monkeypatch.setattr(db_migrate, "backfill_budget_usage", backfill_budget_usage)
+    monkeypatch.setattr(db_migrate, "run_code_sync", lambda: True)
+    monkeypatch.setattr(db_migrate, "verify_database", verify_database)
+    monkeypatch.setattr(db_migrate, "close_database", close_database)
+
+    assert db_migrate.main() == 0
+    assert stage_loops["backfill"] is stage_loops["verify"] is stage_loops["close"]
 
 
 def test_run_code_sync_uses_deploy_safe_catalog_command(monkeypatch):
