@@ -71,7 +71,7 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
 - **Service routes**: `/api/v1/{admin/budget,admin/usage,approvals,attachments,activity,batches,brand-profile,cancel,conversations,documents,files,knowledge-bases,llm,memory,questions,s3,settings,skills,tasks,tenant,artifacts,artifact-types}/*`
 
 **Machine/third-party (fixed paths, NOT under `/api/v1`):**
-- `/internal/evals/*`, `/internal/llm/*`, `/internal/scheduled-tasks/*` — server-to-server contracts
+- `/internal/evals/*` (`/agents`, `/models`, `/{id}/chat`, `/{id}/goal-turn`, `/runs/{run_id}`), `/internal/llm/*`, `/internal/scheduled-tasks/*` — server-to-server contracts
 - `/api/vapi/webhook`, `/api/calls/*` — Vapi calls URLs we registered upstream; versioning would desync
 
 **Infra (root, unversioned — ALB/k8s hit these):**

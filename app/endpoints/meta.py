@@ -199,6 +199,16 @@ def _model_info_dict(
     return model_info
 
 
+def catalog_model_payloads() -> list[dict]:
+    """Return the full AgentFlow chat catalog without tenant filtering or access probes."""
+    available_models: list[dict] = []
+    for model_str in sort_model_ids_for_display(get_agentflow_model_catalog_ids()):
+        model_info = _model_info_dict(model_str)
+        if model_info is not None:
+            available_models.append(model_info)
+    return available_models
+
+
 @router.get(
     "/models",
     summary="List Available Models",
@@ -220,32 +230,31 @@ async def list_available_models(
     ),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> list[dict]:
-    available_models: list[dict] = []
     normalized_scope = scope.strip().lower()
     if normalized_scope not in {"tenant", "catalog"}:
         normalized_scope = "tenant"
 
     if normalized_scope == "catalog":
-        model_ids = get_agentflow_model_catalog_ids()
-        helpers_by_model: dict[str, list[str]] = {}
+        available_models = catalog_model_payloads()
     else:
         tenant_service = get_tenant_llm_service()
         tenant_policy, helper_models = await tenant_service.get_model_policy_with_helpers(current_user.tenant_name)
         policy = merge_runtime_effective_model_policy(tenant_policy, current_user)
         model_ids = get_available_chat_model_ids(policy)
-        helpers_by_model = {}
+        helpers_by_model: dict[str, list[str]] = {}
         for helper in AgentFlowLLMHelper:
             resolved = TenantLLMService.helper_model_for_policy(policy, helper_models, helper)
             if resolved is not None:
                 helpers_by_model.setdefault(resolved.model, []).append(helper.value)
 
-    for model_str in sort_model_ids_for_display(model_ids):
-        model_info = _model_info_dict(
-            model_str,
-            assigned_helpers=helpers_by_model.get(model_str, []),
-        )
-        if model_info is not None:
-            available_models.append(model_info)
+        available_models = []
+        for model_str in sort_model_ids_for_display(model_ids):
+            model_info = _model_info_dict(
+                model_str,
+                assigned_helpers=helpers_by_model.get(model_str, []),
+            )
+            if model_info is not None:
+                available_models.append(model_info)
 
     if verify_access and available_models:
         access_by_model = await resolve_provider_model_access(
