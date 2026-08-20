@@ -152,15 +152,14 @@ def test_set_full_context_accepts_explicit_auth_principal():
     assert get_auth_principal() is principal
 
 
-@pytest.mark.asyncio
-async def test_build_internal_proxy_principal_sets_background_identity():
+def test_build_internal_proxy_principal_sets_background_identity():
     actor = PrincipalRef(
         provider="auth0",
         issuer="https://tenant.auth0.test",
         subject="user-a",
         kind="human",
     )
-    principal = await build_internal_proxy_principal(tenant_id="tenant-a", user_id=actor.user_id)
+    principal = build_internal_proxy_principal(tenant_id="tenant-a", user_id=actor.user_id)
 
     assert principal.user_id == actor.user_id
     assert principal.identity.kind == "human"
@@ -170,10 +169,9 @@ async def test_build_internal_proxy_principal_sets_background_identity():
     assert principal.token_use == "internal_proxy"
 
 
-@pytest.mark.asyncio
-async def test_build_internal_proxy_principal_rejects_bare_subject():
+def test_build_internal_proxy_principal_rejects_bare_subject():
     with pytest.raises(ValueError, match="canonical AgentFlow principal ID"):
-        await build_internal_proxy_principal(tenant_id="tenant-a", user_id="auth0|user-a")
+        build_internal_proxy_principal(tenant_id="tenant-a", user_id="auth0|user-a")
 
 
 def test_set_full_context_rejects_explicit_auth_principal_tenant_drift():
@@ -399,8 +397,7 @@ def test_client_capability_bind_respects_machine_principal():
     assert is_interactive_client() is False
 
 
-@pytest.mark.asyncio
-async def test_client_capability_bind_respects_internal_proxy_principal():
+def test_client_capability_bind_respects_internal_proxy_principal():
     actor_user_id = PrincipalRef(
         provider="auth0",
         issuer="https://tenant.auth0.test",
@@ -411,7 +408,7 @@ async def test_client_capability_bind_respects_internal_proxy_principal():
         bearer_token=None,
         tenant_id="tenant-a",
         user_id=actor_user_id,
-        auth_principal=await build_internal_proxy_principal(
+        auth_principal=build_internal_proxy_principal(
             tenant_id="tenant-a",
             user_id=actor_user_id,
         ),
@@ -554,3 +551,28 @@ def test_set_full_context_requires_user_id():
             tenant_id="tenant-a",
             user_id=None,
         )
+
+
+def test_background_principals_carry_a_budget_context_without_awaiting():
+    """Building a background principal stays synchronous and still gets a context.
+
+    These builders are a public seam that org extensions call. Making them
+    async to resolve a budget context broke those consumers, and the context a
+    worker needs does not require the async seam: background work has no scope
+    path, so it is charged to the tenant.
+
+    Per-user and per-team guardrails are switched off rather than advertised
+    with no identity behind them. A context claiming they apply while carrying
+    no identity fails closed on every provider attempt, which is what left
+    sleep-time memory and wiki curation silently dead.
+    """
+
+    from framework.context.tool_context import build_service_principal
+
+    principal = build_service_principal(tenant_id="tenant-a")
+    context = principal.runtime_budget_context
+
+    assert context is not None
+    assert context.primary_subject.subject_type == "tenant"
+    assert context.primary_subject.subject_id == "tenant-a"
+    assert context.enabled_guardrail_kinds == ()

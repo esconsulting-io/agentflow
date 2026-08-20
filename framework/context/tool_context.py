@@ -7,8 +7,8 @@ through the execution stack to tools that need user authentication.
 Uses Python's contextvars for thread-safe, async-safe context propagation.
 """
 
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from threading import RLock
 from typing import Any, Literal
@@ -600,31 +600,27 @@ def _validate_auth_principal_context(
     return auth_principal
 
 
-async def _with_background_budget_context(
-    principal: AuthenticatedPrincipal,
-) -> AuthenticatedPrincipal:
-    """Resolve the budget context background work is admitted and charged against.
+def _background_budget_context(tenant_name: str):
+    """Budget context for work that outlives the request that prompted it.
 
-    Background work carries no scope path: it runs after the request that
-    prompted it, so whatever scope that request selected is gone. Resolving with
-    no scope path is the deliberate choice - a provider maps that to its tenant
-    subject - rather than guessing a narrower subject and charging the wrong one.
+    Background work carries no scope path - whatever scope the originating
+    request selected is gone - so it is charged to the tenant. Per-user and
+    per-team guardrails are switched off rather than left advertised without an
+    identity to satisfy them: a worker is not a person's interactive spend, and
+    a context claiming those guardrails apply while carrying no identity fails
+    closed on every provider attempt.
 
-    Without a context here every provider attempt from a worker is refused for
-    lack of a trusted one, which reads as a budget failure while the real cause
-    is that nobody established the context in the first place.
+    This mirrors what a scope provider returns for a null scope path, and it is
+    computed rather than resolved so that building a principal stays
+    synchronous - it is a public seam that org extensions call.
     """
-    from framework.extensions.budget_context import resolve_budget_context
+    from framework.budget.providers import tenant_budget_context
 
-    budget_context = await resolve_budget_context(
-        principal=principal,
-        tenant_name=principal.tenant_name,
-        scope_path=None,
-    )
-    return principal.model_copy(update={"runtime_budget_context": budget_context})
+    context = tenant_budget_context(tenant_name)
+    return context.model_copy(update={"enabled_guardrail_kinds": ()})
 
 
-async def build_internal_proxy_principal(*, tenant_id: str, user_id: str) -> AuthenticatedPrincipal:
+def build_internal_proxy_principal(*, tenant_id: str, user_id: str) -> AuthenticatedPrincipal:
     """Build the principal used by background workers acting through internal proxy auth."""
     validated_tenant_id = _validate_required_context_value(tenant_id, "tenant_id")
     validated_user_id = _validate_required_context_value(user_id, "user_id")
@@ -637,19 +633,18 @@ async def build_internal_proxy_principal(*, tenant_id: str, user_id: str) -> Aut
         subject="background-worker",
         kind="service",
     )
-    return await _with_background_budget_context(
-        AuthenticatedPrincipal(
-            identity=actor_identity,
-            credential_identity=credential_identity,
-            delegated_actor=DelegatedActor(identity=actor_identity),
-            tenant_name=validated_tenant_id,
-            token_scopes=("agentflow:background_async",),
-            token_use="internal_proxy",
-        )
+    return AuthenticatedPrincipal(
+        identity=actor_identity,
+        credential_identity=credential_identity,
+        delegated_actor=DelegatedActor(identity=actor_identity),
+        tenant_name=validated_tenant_id,
+        token_scopes=("agentflow:background_async",),
+        token_use="internal_proxy",
+        runtime_budget_context=_background_budget_context(validated_tenant_id),
     )
 
 
-async def build_service_principal(*, tenant_id: str) -> AuthenticatedPrincipal:
+def build_service_principal(*, tenant_id: str) -> AuthenticatedPrincipal:
     """Build a tenant-scoped service principal for background jobs with no delegated human.
 
     Tenant-wide scheduled jobs act for the whole tenant with an explicit service
@@ -662,18 +657,17 @@ async def build_service_principal(*, tenant_id: str) -> AuthenticatedPrincipal:
         subject="background-worker",
         kind="service",
     )
-    return await _with_background_budget_context(
-        AuthenticatedPrincipal(
-            identity=service_identity,
-            tenant_name=validated_tenant_id,
-            token_scopes=("agentflow:background_async",),
-            token_use="internal_proxy",
-        )
+    return AuthenticatedPrincipal(
+        identity=service_identity,
+        tenant_name=validated_tenant_id,
+        token_scopes=("agentflow:background_async",),
+        token_use="internal_proxy",
+        runtime_budget_context=_background_budget_context(validated_tenant_id),
     )
 
 
-@asynccontextmanager
-async def service_principal_context(tenant_id: str) -> AsyncIterator[None]:
+@contextmanager
+def service_principal_context(tenant_id: str) -> Iterator[None]:
     """Scope a block to a tenant service principal, restoring prior context on exit.
 
     Sets only the tool-context tenant + auth principal that auth-aware tools read.
@@ -684,7 +678,7 @@ async def service_principal_context(tenant_id: str) -> AsyncIterator[None]:
     """
     validated_tenant_id = _validate_required_context_value(tenant_id, "tenant_id")
     tenant_token = current_tenant_id.set(validated_tenant_id)
-    principal_token = current_auth_principal.set(await build_service_principal(tenant_id=validated_tenant_id))
+    principal_token = current_auth_principal.set(build_service_principal(tenant_id=validated_tenant_id))
     try:
         yield
     finally:

@@ -558,7 +558,7 @@ async def _record_provider_batch_usage_event(
         _apply_provider_reported_total_cost(breakdown, provider_total_cost_usd, provider_cost_source)
 
     usage_principal = (
-        await build_internal_proxy_principal(tenant_id=tenant_id, user_id=owner_user_id) if owner_user_id else None
+        build_internal_proxy_principal(tenant_id=tenant_id, user_id=owner_user_id) if owner_user_id else None
     )
     principal_token = current_auth_principal.set(usage_principal)
     try:
@@ -686,9 +686,7 @@ async def _record_provider_batch_uncertain_outcomes(
         tenant_id=tenant_id,
         references=budget_attempt_references,
     )
-    principal = (
-        await build_internal_proxy_principal(tenant_id=tenant_id, user_id=owner_user_id) if owner_user_id else None
-    )
+    principal = build_internal_proxy_principal(tenant_id=tenant_id, user_id=owner_user_id) if owner_user_id else None
     principal_token = current_auth_principal.set(principal)
     try:
         for index, attempt in enumerate(attempts):
@@ -1650,7 +1648,7 @@ async def process_async_job(
         tenant_id=resolved_tenant_id,
         user_id=resolved_user_id,
         agent_id=resolved_agent_id,
-        auth_principal=await build_internal_proxy_principal(
+        auth_principal=build_internal_proxy_principal(
             tenant_id=resolved_tenant_id,
             user_id=resolved_user_id,
         ),
@@ -2545,7 +2543,7 @@ async def process_artifact_goal_follow_up_job(
             bearer_token=None,
             tenant_id=resolved_tenant_id,
             user_id=resolved_user_id,
-            auth_principal=await build_internal_proxy_principal(
+            auth_principal=build_internal_proxy_principal(
                 tenant_id=resolved_tenant_id,
                 user_id=resolved_user_id,
             ),

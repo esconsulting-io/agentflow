@@ -421,7 +421,7 @@ def _patch_sleep_time_runtime(monkeypatch, *, captured_coros: list) -> None:
     monkeypatch.setattr(sleep_time, "_run_wiki_curation", AsyncMock())
     monkeypatch.setattr(
         "framework.context.tool_context.build_internal_proxy_principal",
-        AsyncMock(return_value=object()),
+        lambda **_kwargs: object(),
     )
     monkeypatch.setattr("framework.context.tool_context.set_full_context", lambda **_kwargs: None)
     monkeypatch.setattr("framework.database.connection.set_current_tenant", lambda *_args: None)

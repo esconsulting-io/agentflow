@@ -525,7 +525,7 @@ def schedule_memory_creation(
                 bearer_token=None,
                 tenant_id=tenant_id,
                 user_id=user_id,
-                auth_principal=await build_internal_proxy_principal(tenant_id=tenant_id, user_id=user_id),
+                auth_principal=build_internal_proxy_principal(tenant_id=tenant_id, user_id=user_id),
             )
             set_current_tenant(tenant_id)
 

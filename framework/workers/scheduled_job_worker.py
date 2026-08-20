@@ -378,7 +378,7 @@ async def poll_tenant(tenant_id: str) -> None:
             # ``service_principal_context`` restores the prior tool context on exit and
             # leaves the database-routing tenant untouched.
             try:
-                async with service_principal_context(tenant_id):
+                with service_principal_context(tenant_id):
                     handler_result = await asyncio.wait_for(handler(tenant_id, config), timeout=HANDLER_TIMEOUT_SECONDS)
                 if handler_result is not None and not isinstance(handler_result, dict):
                     raise TypeError(
