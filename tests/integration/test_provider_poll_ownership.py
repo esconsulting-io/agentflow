@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
 import os
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -32,9 +30,6 @@ from framework.database.connection import get_database
 from framework.identity.principal import PrincipalRef
 from framework.services import outbox_service
 from tests.utils.real_data_factory import RealTestDataFactory
-
-# Read at import, before the autouse fixture clears REDIS_URL for the run.
-_CONFIGURED_REDIS_URL = os.getenv("REDIS_URL")
 
 pytestmark = [
     pytest.mark.integration,
@@ -228,67 +223,6 @@ async def test_crash_replay_persists_results_and_accounting_exactly_once(
     from framework.llm import litellm_service
 
     monkeypatch.setattr(litellm_service, "enqueue_outbox", _enqueue_without_inline_apply)
-
-    # Batch accounting settles against the attempts admitted when the batch was
-    # submitted, and those are restored from the database by reference. Admit a
-    # real one rather than standing it in: the settle path reads the attempt's
-    # own budget context to stamp the usage row, so a stub cannot produce a row
-    # the canonical schema accepts.
-    from config import settings as config_settings
-    from framework.budget.providers import tenant_budget_context
-
-    # The suite keeps ordinary tests off real Redis by clearing REDIS_URL, and
-    # tests that need it opt back in. Budget admission is Redis-backed and
-    # refuses fail-closed without it, so this test restores the configured URL.
-    redis_url = os.environ.get("BUDGET_TEST_REDIS_URL") or _CONFIGURED_REDIS_URL
-    if not redis_url:
-        pytest.skip("REDIS_URL is required to admit a provider budget attempt")
-    monkeypatch.setenv("REDIS_URL", redis_url)
-    monkeypatch.setattr(config_settings, "REDIS_URL", redis_url)
-    monkeypatch.setattr(litellm_service, "REDIS_URL", redis_url)
-    monkeypatch.setattr(litellm_service, "_budget_redis", None, raising=False)
-    monkeypatch.setattr(litellm_service, "_budget_redis_checked", False, raising=False)
-
-    # The tenant policy enables a per-user cap, and admission refuses a context
-    # whose guardrail identity cannot be resolved - the same fail-closed the
-    # middleware avoids by binding one to every credential it admits.
-    from framework.extensions.budget_context import attach_budget_guardrail_identity
-    from framework.identity.principal import AuthenticatedPrincipal, parse_canonical_principal_id
-
-    owner_principal = AuthenticatedPrincipal(
-        identity=parse_canonical_principal_id(_OWNER_USER_ID),
-        tenant_name=os.environ["TENANT"],
-    )
-    batch_budget_context = await attach_budget_guardrail_identity(
-        principal=owner_principal,
-        context=tenant_budget_context(os.environ["TENANT"]),
-    )
-
-    # Admission also requires the Redis epoch to be active, which a fresh
-    # database leaves pending until recovery publishes one.
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        await session.execute(sa.text("UPDATE budget_redis_state SET state = 'active' WHERE singleton_id = 1"))
-        await session.commit()
-
-    admitted_attempt = await litellm_service.prepare_provider_budget_attempt_with_reservation(
-        tenant_id=os.environ["TENANT"],
-        context=SimpleNamespace(budget_context=batch_budget_context),
-        event_key=f"provider_batch_usage_{job_id}",
-        requested_model=request.model,
-        resolved_model=request.model,
-        reservation_usd=Decimal("1"),
-        operation="provider_batch",
-        service_tier=None,
-        pricing_version="test-pricing",
-    )
-    assert admitted_attempt is not None
-    budget_attempt_references = [
-        {
-            "period_start": admitted_attempt.admitted.plan.period.period_start.isoformat(),
-            "operation_id": str(admitted_attempt.admitted.plan.operation_id),
-        }
-    ]
     await _record_provider_batch_usage_event(
         job_id=job_id,
         request=request,
@@ -296,7 +230,6 @@ async def test_crash_replay_persists_results_and_accounting_exactly_once(
         owner_user_id=_OWNER_USER_ID,
         provider_metadata=provider_metadata,
         item_results=item_results,
-        budget_attempt_references=budget_attempt_references,
         job_created_at=job_created_at,
     )
 
@@ -312,7 +245,6 @@ async def test_crash_replay_persists_results_and_accounting_exactly_once(
         owner_user_id=_OWNER_USER_ID,
         provider_metadata=provider_metadata,
         item_results=item_results,
-        budget_attempt_references=budget_attempt_references,
         job_created_at=claim_b_record.job["created_at"],
     )
 
@@ -322,16 +254,13 @@ async def test_crash_replay_persists_results_and_accounting_exactly_once(
 
     db = await get_database()
     async with db.async_session_factory() as session:
-        # Accounting settles inside the budget transaction now, so the replay's
-        # exactly-once guarantee shows up as one durable usage row rather than
-        # one pending outbox intent. Counting the row is the stronger check:
-        # an intent can still be dropped before it is applied.
         usage_intents = await session.scalar(
             sa.text(
                 """
                 SELECT COUNT(*)
-                FROM llm_usage_events
-                WHERE usage_event_key = :usage_event_key
+                FROM persistence_outbox
+                WHERE handler = 'record_llm_usage'
+                  AND usage_event_key = :usage_event_key
                 """
             ),
             {"usage_event_key": f"provider_batch_usage_{job_id}"},

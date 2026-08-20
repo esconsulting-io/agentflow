@@ -20,14 +20,11 @@ Benefits:
 
 import asyncio
 from collections import OrderedDict
-from decimal import Decimal
 import time
 from typing import TYPE_CHECKING, Any
-import uuid
 
 import litellm
 
-from framework.budget.attempts import maximum_unit_priced_attempt_cost_usd
 from framework.context.tool_context import get_tenant_id
 from framework.knowledge.base import BaseEmbedder
 from framework.llm.litellm_errors import is_litellm_exception
@@ -35,12 +32,8 @@ from framework.llm.litellm_service import (
     LLMUsageAccountingError,
     ModelPricingMissingError,
     _BudgetReservationBundle,
-    _ProviderBudgetAttempt,
     _release_budget_reservation_bundle,
-    check_and_reserve_tenant_capacity,  # noqa: F401 - temporary compatibility seam for legacy unit fixtures
-    check_llm_rate_limit,
-    mark_provider_budget_attempt_started,
-    prepare_provider_budget_attempt_with_reservation,
+    check_and_reserve_tenant_capacity,
     record_llm_usage_event,
 )
 from framework.llm.usage_helpers import (
@@ -146,50 +139,6 @@ class LiteLLMEmbedder(BaseEmbedder):
         if embedding_input_cost_per_token(model) is None:
             raise ModelPricingMissingError(model)
 
-    @staticmethod
-    def _input_token_upper_bound(inputs: list[str]) -> int:
-        """Bound provider tokenization by UTF-8 bytes plus item framing."""
-
-        return sum(max(1, len(value.encode("utf-8"))) + 64 for value in inputs)
-
-    @classmethod
-    def _embedding_reservation_usd(cls, model: str, inputs: list[str]) -> Decimal | None:
-        pricing = embedding_input_pricing(model)
-        if pricing is None:
-            raise ModelPricingMissingError(model)
-        if pricing["rate"] == 0:
-            return None
-        return maximum_unit_priced_attempt_cost_usd(
-            billable_units_upper_bound=cls._input_token_upper_bound(inputs),
-            cost_per_unit_usd=pricing["rate"],
-        )
-
-    async def _prepare_embedding_attempt(
-        self,
-        *,
-        tenant_id: str | None,
-        resolved_model: str,
-        inputs: list[str],
-        event_key: str,
-    ) -> _ProviderBudgetAttempt | None:
-        reservation = self._embedding_reservation_usd(resolved_model, inputs)
-        if reservation is None:
-            return None
-        pricing = embedding_input_pricing(resolved_model)
-        if pricing is None:  # Defensive parity with the reservation helper.
-            raise ModelPricingMissingError(resolved_model)
-        return await prepare_provider_budget_attempt_with_reservation(
-            tenant_id=tenant_id,
-            context=None,
-            event_key=event_key,
-            requested_model=self.model,
-            resolved_model=resolved_model,
-            reservation_usd=reservation,
-            operation="embedding",
-            service_tier=None,
-            pricing_version=pricing["pricing_version"],
-        )
-
     async def _record_embedding_usage(
         self,
         *,
@@ -202,8 +151,6 @@ class LiteLLMEmbedder(BaseEmbedder):
         success: bool,
         error_type: str | None = None,
         budget_reservations: _BudgetReservationBundle | None = None,
-        usage_event_key: str | None = None,
-        provider_budget_attempt: _ProviderBudgetAttempt | None = None,
     ) -> None:
         """Record spend + emit a usage event. Best-effort: callers wrap in
         try/except so a transient Redis/DB blip can't discard a successful
@@ -246,7 +193,6 @@ class LiteLLMEmbedder(BaseEmbedder):
                 "operation": "embedding",
             },
             duration_ms=duration_ms,
-            usage_event_key=usage_event_key,
             success=success,
             error_type=error_type,
             metadata={
@@ -257,7 +203,6 @@ class LiteLLMEmbedder(BaseEmbedder):
                 "pricing_source": "litellm.model_cost",
             },
             budget_reservations=budget_reservations,
-            provider_budget_attempt=provider_budget_attempt,
         )
 
     async def _safe_record_embedding_usage(
@@ -272,8 +217,6 @@ class LiteLLMEmbedder(BaseEmbedder):
         success: bool,
         error_type: str | None = None,
         budget_reservations: _BudgetReservationBundle | None = None,
-        usage_event_key: str | None = None,
-        provider_budget_attempt: _ProviderBudgetAttempt | None = None,
     ) -> None:
         """Swallow usage-tracking failures on the success path so a
         transient spend/Redis error never discards a valid embedding
@@ -290,8 +233,6 @@ class LiteLLMEmbedder(BaseEmbedder):
                 success=success,
                 error_type=error_type,
                 budget_reservations=budget_reservations,
-                usage_event_key=usage_event_key,
-                provider_budget_attempt=provider_budget_attempt,
             )
         except LLMUsageAccountingError:
             raise
@@ -370,8 +311,7 @@ class LiteLLMEmbedder(BaseEmbedder):
             # tenant cap ~N× sooner than the chat-completion path. The chat
             # path also gates once at the top of the request — mirror it here.
             self._require_embedding_pricing(resolved_model.model)
-            await check_llm_rate_limit(tenant_id)
-            budget_reservations = _BudgetReservationBundle()
+            budget_reservations = await check_and_reserve_tenant_capacity(tenant_id)
             try:
                 # Split into batches to avoid API payload limits
                 batches = [documents[i : i + batch_size] for i in range(0, len(documents), batch_size)]
@@ -450,19 +390,12 @@ class LiteLLMEmbedder(BaseEmbedder):
                 kwargs["input_type"] = "document"
 
         request_start = time.perf_counter()
-        tenant_api_key = await resolve_tenant_api_key(tenant_id, resolved_model.model)
-        if tenant_api_key:
-            kwargs["api_key"] = tenant_api_key
-        usage_event_key = f"llm_usage_{uuid.uuid4().hex}"
-        provider_budget_attempt = await self._prepare_embedding_attempt(
-            tenant_id=tenant_id,
-            resolved_model=resolved_model.model,
-            inputs=documents,
-            event_key=usage_event_key,
-        )
-        await mark_provider_budget_attempt_started(provider_budget_attempt)
         try:
-            response = await litellm.aembedding(**kwargs, num_retries=0)
+            tenant_api_key = await resolve_tenant_api_key(tenant_id, resolved_model.model)
+            if tenant_api_key:
+                kwargs["api_key"] = tenant_api_key
+
+            response = await litellm.aembedding(**kwargs)
         except Exception as exc:
             await self._safe_record_embedding_usage(
                 tenant_id=tenant_id,
@@ -473,8 +406,6 @@ class LiteLLMEmbedder(BaseEmbedder):
                 duration_ms=int((time.perf_counter() - request_start) * 1000),
                 success=False,
                 error_type=type(exc).__name__,
-                usage_event_key=usage_event_key,
-                provider_budget_attempt=provider_budget_attempt,
             )
             raise
         await self._safe_record_embedding_usage(
@@ -485,8 +416,6 @@ class LiteLLMEmbedder(BaseEmbedder):
             input_type=kwargs.get("input_type"),
             duration_ms=int((time.perf_counter() - request_start) * 1000),
             success=True,
-            usage_event_key=usage_event_key,
-            provider_budget_attempt=provider_budget_attempt,
         )
         return [item["embedding"] for item in response.data]
 
@@ -532,50 +461,19 @@ class LiteLLMEmbedder(BaseEmbedder):
 
         if reserve_budget:
             self._require_embedding_pricing(resolved_model.model)
-            await check_llm_rate_limit(tenant_id)
-            budget_reservations = _BudgetReservationBundle()
+            budget_reservations = await check_and_reserve_tenant_capacity(tenant_id)
         else:
             budget_reservations = _BudgetReservationBundle()
 
         kwargs = self._query_embedding_kwargs(resolved_model.model, [query])
 
         request_start = time.perf_counter()
-        usage_event_key = f"llm_usage_{uuid.uuid4().hex}"
-        provider_budget_attempt: _ProviderBudgetAttempt | None = None
         try:
             tenant_api_key = await resolve_tenant_api_key(tenant_id, resolved_model.model)
             if tenant_api_key:
                 kwargs["api_key"] = tenant_api_key
-            provider_budget_attempt = await self._prepare_embedding_attempt(
-                tenant_id=tenant_id,
-                resolved_model=resolved_model.model,
-                inputs=[query],
-                event_key=usage_event_key,
-            )
-            await mark_provider_budget_attempt_started(provider_budget_attempt)
-        except BaseException as exc:
-            await self._safe_record_embedding_usage(
-                tenant_id=tenant_id,
-                resolved_model=resolved_model.model,
-                response=None,
-                input_count=1,
-                input_type=kwargs.get("input_type"),
-                duration_ms=int((time.perf_counter() - request_start) * 1000),
-                success=False,
-                error_type=type(exc).__name__,
-                budget_reservations=budget_reservations,
-                usage_event_key=usage_event_key,
-            )
-            if reserve_budget:
-                await _release_budget_reservation_bundle(
-                    budget_reservations,
-                    model=resolved_model.model,
-                    operation="embedding",
-                    raise_on_exhaustion=False,
-                )
-            raise
-        try:
-            response = await litellm.aembedding(**kwargs, num_retries=0)
+
+            response = await litellm.aembedding(**kwargs)
         except Exception as exc:
             await self._safe_record_embedding_usage(
                 tenant_id=tenant_id,
@@ -587,8 +485,6 @@ class LiteLLMEmbedder(BaseEmbedder):
                 success=False,
                 error_type=type(exc).__name__,
                 budget_reservations=budget_reservations,
-                usage_event_key=usage_event_key,
-                provider_budget_attempt=provider_budget_attempt,
             )
             raise
         else:
@@ -601,8 +497,6 @@ class LiteLLMEmbedder(BaseEmbedder):
                 duration_ms=int((time.perf_counter() - request_start) * 1000),
                 success=True,
                 budget_reservations=budget_reservations,
-                usage_event_key=usage_event_key,
-                provider_budget_attempt=provider_budget_attempt,
             )
         finally:
             if reserve_budget:
@@ -713,8 +607,7 @@ class LiteLLMEmbedder(BaseEmbedder):
                 return embeddings
 
             self._require_embedding_pricing(resolved_model.model)
-            await check_llm_rate_limit(tenant_id)
-            budget_reservations = _BudgetReservationBundle()
+            budget_reservations = await check_and_reserve_tenant_capacity(tenant_id)
             try:
                 kwargs = self._query_embedding_kwargs(resolved_model.model, miss_queries)
 
@@ -723,16 +616,8 @@ class LiteLLMEmbedder(BaseEmbedder):
                     kwargs["api_key"] = tenant_api_key
 
                 request_start = time.perf_counter()
-                usage_event_key = f"llm_usage_{uuid.uuid4().hex}"
-                provider_budget_attempt = await self._prepare_embedding_attempt(
-                    tenant_id=tenant_id,
-                    resolved_model=resolved_model.model,
-                    inputs=miss_queries,
-                    event_key=usage_event_key,
-                )
-                await mark_provider_budget_attempt_started(provider_budget_attempt)
                 try:
-                    response = await litellm.aembedding(**kwargs, num_retries=0)
+                    response = await litellm.aembedding(**kwargs)
                 except Exception as exc:
                     await self._safe_record_embedding_usage(
                         tenant_id=tenant_id,
@@ -744,8 +629,6 @@ class LiteLLMEmbedder(BaseEmbedder):
                         success=False,
                         error_type=type(exc).__name__,
                         budget_reservations=budget_reservations,
-                        usage_event_key=usage_event_key,
-                        provider_budget_attempt=provider_budget_attempt,
                     )
                     raise
                 await self._safe_record_embedding_usage(
@@ -757,8 +640,6 @@ class LiteLLMEmbedder(BaseEmbedder):
                     duration_ms=int((time.perf_counter() - request_start) * 1000),
                     success=True,
                     budget_reservations=budget_reservations,
-                    usage_event_key=usage_event_key,
-                    provider_budget_attempt=provider_budget_attempt,
                 )
 
                 for offset, item in enumerate(response.data):

@@ -21,9 +21,6 @@ Revision ID: 0198_backfill_budget_period_partitions
 Revises: 0197_opaque_runtime_session_generations
 """
 
-from alembic import op
-import sqlalchemy as sa
-
 revision = "0198_backfill_budget_period_partitions"
 down_revision = "0197_opaque_runtime_session_generations"
 branch_labels = None
@@ -31,41 +28,28 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.execute(
-        sa.text(
-            """
-            SELECT ensure_budget_period_partitions(month)
-            FROM (
-                SELECT DISTINCT date_trunc('month', created_at AT TIME ZONE 'UTC')::date AS month
-                FROM llm_usage_events
-                UNION
-                SELECT date_trunc('month', CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date
-                UNION
-                SELECT (date_trunc('month', CURRENT_TIMESTAMP AT TIME ZONE 'UTC') + INTERVAL '1 month')::date
-            ) AS months
-            ORDER BY month
-            """
-        )
-    )
+    """Intentionally does nothing. The work this migration existed for is retired.
 
-    # ``load_idle_granted_counters_in_session`` probes live grants by
-    # ``(period_start, counter_key)``; the only partial index on that table leads
-    # with ``(period_start, state)`` and omits ``counter_key``, so every candidate
-    # balance scanned the whole period.  The sweep was hitting the statement
-    # timeout in dev-next.  Both parents are small enough for a plain build, and
-    # ``CREATE INDEX CONCURRENTLY`` is not supported on a partitioned parent.
-    op.execute(
-        sa.text(
-            """
-            CREATE INDEX IF NOT EXISTS budget_capacity_grants_live_counter_epoch_idx
-                ON budget_capacity_grants (period_start, counter_key, redis_epoch)
-                WHERE state IN ('issued', 'applied');
-            CREATE INDEX IF NOT EXISTS budget_monthly_balances_idle_outstanding_idx
-                ON budget_monthly_balances (period_start, counter_key)
-                WHERE outstanding_granted_usd > 0;
-            """
-        )
-    )
+    This originally created monthly partitions for every historical usage month
+    and two indexes for the idle-capacity sweep. 0199 retires the canonical
+    budget runtime, and after it nothing reachable writes to any partitioned
+    budget table -- the only callers of the rollup writer are the retired
+    activation backfill and the retired rollup job.
+
+    Leaving the DDL in place would run ``CREATE TABLE ... PARTITION OF`` and
+    ``CREATE INDEX`` against six partitioned parents, each taking ACCESS
+    EXCLUSIVE while live writers hold them. On dev-next that took 171 seconds
+    for one tenant -- against 14 seconds for the entire preceding six-migration
+    chain -- and contributed to the database exhausting memory and restarting
+    mid-deployment.
+
+    So this becomes a no-op rather than being deleted: the revision stays in the
+    lineage for databases already stamped with it, and the remaining migration
+    work for every un-migrated tenant is 0199 alone, which takes brief locks.
+
+    Empty partitions and indexes created by the original version on any database
+    that already ran it are harmless and are left alone.
+    """
 
 
 def downgrade() -> None:

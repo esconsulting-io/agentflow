@@ -12,13 +12,10 @@ Supports multiple reranking providers:
 Replaces the no-op reranker with actual learned reranking.
 """
 
-from decimal import Decimal
 import time
-import uuid
 
 import litellm
 
-from framework.budget.attempts import maximum_unit_priced_attempt_cost_usd
 from framework.context.tool_context import get_tenant_id
 from framework.knowledge.base import Document
 from framework.knowledge.exceptions import VectorDBError
@@ -26,12 +23,8 @@ from framework.llm.litellm_service import (
     LLMUsageAccountingError,
     ModelPricingMissingError,
     _BudgetReservationBundle,
-    _ProviderBudgetAttempt,
     _release_budget_reservation_bundle,
-    check_and_reserve_tenant_capacity,  # noqa: F401 - temporary compatibility seam for legacy unit fixtures
-    check_llm_rate_limit,
-    mark_provider_budget_attempt_started,
-    prepare_provider_budget_attempt_with_reservation,
+    check_and_reserve_tenant_capacity,
     record_llm_usage_event,
 )
 from framework.llm.usage_helpers import rerank_input_pricing, usage_int
@@ -94,51 +87,6 @@ class LiteLLMReranker:
         if cls._rerank_pricing(model) is None:
             raise ModelPricingMissingError(model)
 
-    @staticmethod
-    def _input_token_upper_bound(query: str, documents: list[str]) -> int:
-        values = [query, *documents]
-        return sum(max(1, len(value.encode("utf-8"))) + 64 for value in values)
-
-    @classmethod
-    def _rerank_reservation_usd(cls, model: str, query: str, documents: list[str]) -> Decimal | None:
-        pricing = rerank_input_pricing(model)
-        if pricing is None:
-            raise ModelPricingMissingError(model)
-        if pricing["rate"] == 0:
-            return None
-        units = 1 if pricing["basis"] == "query" else cls._input_token_upper_bound(query, documents)
-        return maximum_unit_priced_attempt_cost_usd(
-            billable_units_upper_bound=units,
-            cost_per_unit_usd=pricing["rate"],
-        )
-
-    async def _prepare_rerank_attempt(
-        self,
-        *,
-        tenant_id: str | None,
-        resolved_model: str,
-        query: str,
-        documents: list[str],
-        event_key: str,
-    ) -> _ProviderBudgetAttempt | None:
-        reservation = self._rerank_reservation_usd(resolved_model, query, documents)
-        if reservation is None:
-            return None
-        pricing = rerank_input_pricing(resolved_model)
-        if pricing is None:
-            raise ModelPricingMissingError(resolved_model)
-        return await prepare_provider_budget_attempt_with_reservation(
-            tenant_id=tenant_id,
-            context=None,
-            event_key=event_key,
-            requested_model=self.model,
-            resolved_model=resolved_model,
-            reservation_usd=reservation,
-            operation="rerank",
-            service_tier=None,
-            pricing_version=pricing["pricing_version"],
-        )
-
     async def _record_rerank_usage(
         self,
         *,
@@ -150,8 +98,6 @@ class LiteLLMReranker:
         success: bool,
         error_type: str | None = None,
         budget_reservations: _BudgetReservationBundle | None = None,
-        usage_event_key: str | None = None,
-        provider_budget_attempt: _ProviderBudgetAttempt | None = None,
     ) -> None:
         usage = getattr(response, "usage", None) if response is not None else None
         input_tokens = usage_int(usage, "prompt_tokens", "input_tokens", "total_tokens") if usage else 0
@@ -197,7 +143,6 @@ class LiteLLMReranker:
                 "operation": "rerank",
             },
             duration_ms=duration_ms,
-            usage_event_key=usage_event_key,
             success=success,
             error_type=error_type,
             metadata={
@@ -207,7 +152,6 @@ class LiteLLMReranker:
                 "search_units": search_units,
             },
             budget_reservations=budget_reservations,
-            provider_budget_attempt=provider_budget_attempt,
         )
 
     async def _safe_record_rerank_usage(self, **kwargs) -> None:
@@ -259,7 +203,7 @@ class LiteLLMReranker:
         # through the reservation cleanup path.
         budget_reservations = _BudgetReservationBundle()
         try:
-            await check_llm_rate_limit(tenant_id)
+            budget_reservations = await check_and_reserve_tenant_capacity(tenant_id)
             rerank_kwargs: dict = {
                 "model": resolved_model_name,
                 "query": query,
@@ -281,18 +225,8 @@ class LiteLLMReranker:
             if api_key:
                 rerank_kwargs["api_key"] = api_key
 
-            usage_event_key = f"llm_usage_{uuid.uuid4().hex}"
-            provider_budget_attempt = await self._prepare_rerank_attempt(
-                tenant_id=tenant_id,
-                resolved_model=resolved_model_name,
-                query=query,
-                documents=doc_texts,
-                event_key=usage_event_key,
-            )
-            await mark_provider_budget_attempt_started(provider_budget_attempt)
-
             try:
-                response = await litellm.arerank(**rerank_kwargs, num_retries=0)
+                response = await litellm.arerank(**rerank_kwargs)
             except Exception as exc:
                 logger.warning(
                     f"Rerank provider call failed for {resolved_model_name}: {exc}",
@@ -315,8 +249,6 @@ class LiteLLMReranker:
                     success=False,
                     error_type=type(exc).__name__,
                     budget_reservations=budget_reservations,
-                    usage_event_key=usage_event_key,
-                    provider_budget_attempt=provider_budget_attempt,
                 )
                 raise
             await self._safe_record_rerank_usage(
@@ -327,8 +259,6 @@ class LiteLLMReranker:
                 duration_ms=int((time.perf_counter() - start) * 1000),
                 success=True,
                 budget_reservations=budget_reservations,
-                usage_event_key=usage_event_key,
-                provider_budget_attempt=provider_budget_attempt,
             )
         except BaseException:
             await _release_budget_reservation_bundle(

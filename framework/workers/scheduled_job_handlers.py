@@ -38,6 +38,10 @@ logger = get_logger()
 # Canonical per-tenant scheduled jobs. Seeded into each tenant's ``scheduled_jobs``
 # table during tenant bootstrap (idempotent, one row per (tenant, job_type)).
 # ``schedule`` is a standard 5-field cron expression evaluated in ``timezone``.
+# The provider-extensible budget jobs are deliberately absent: that subsystem is
+# reverted, and leaving them scheduled would keep activation, rollup projection
+# and Redis recovery running against a schema nothing else uses. Migration 0199
+# deletes the rows they already seeded into each tenant.
 DEFAULT_SCHEDULED_JOBS: tuple[dict[str, Any], ...] = (
     {"job_type": "kb_processing_reaper", "schedule": "*/10 * * * *", "timezone": "UTC"},
     {"job_type": "kb_creation_recovery", "schedule": "*/5 * * * *", "timezone": "UTC"},
@@ -46,11 +50,6 @@ DEFAULT_SCHEDULED_JOBS: tuple[dict[str, Any], ...] = (
     {"job_type": "llm_request_snapshot_reaper", "schedule": "30 3 * * *", "timezone": "UTC"},
     {"job_type": "agent_lab_trace_phase_reaper", "schedule": "45 3 * * *", "timezone": "UTC"},
     {"job_type": "runtime_scope_policy_snapshot_reaper", "schedule": "15 4 * * *", "timezone": "UTC"},
-    {"job_type": "budget_period_partitions", "schedule": "17 * * * *", "timezone": "UTC"},
-    {"job_type": "budget_schema_activation", "schedule": "* * * * *", "timezone": "UTC"},
-    {"job_type": "budget_usage_rollup", "schedule": "* * * * *", "timezone": "UTC"},
-    {"job_type": "budget_counter_reconciliation", "schedule": "* * * * *", "timezone": "UTC"},
-    {"job_type": "budget_redis_recovery", "schedule": "* * * * *", "timezone": "UTC"},
 )
 
 
@@ -770,10 +769,5 @@ def register_all_handlers() -> None:
     register_job_handler("llm_request_snapshot_reaper", handle_llm_request_snapshot_reaper)
     register_job_handler("agent_lab_trace_phase_reaper", handle_agent_lab_trace_phase_reaper)
     register_job_handler("runtime_scope_policy_snapshot_reaper", handle_runtime_scope_policy_snapshot_reaper)
-    register_job_handler("budget_period_partitions", handle_budget_period_partitions)
-    register_job_handler("budget_schema_activation", handle_budget_schema_activation)
-    register_job_handler("budget_usage_rollup", handle_budget_usage_rollup)
-    register_job_handler("budget_counter_reconciliation", handle_budget_counter_reconciliation)
-    register_job_handler("budget_redis_recovery", handle_budget_redis_recovery)
     for job in extension_jobs:
         register_job_handler(job.job_type, job.handler)

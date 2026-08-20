@@ -3177,12 +3177,6 @@ class BudgetMonthlyBalance(Base):
             "counter_key",
             postgresql_where=sa.text("retained_recovery_usd > 0"),
         ),
-        Index(
-            "budget_monthly_balances_idle_outstanding_idx",
-            "period_start",
-            "counter_key",
-            postgresql_where=sa.text("outstanding_granted_usd > 0"),
-        ),
     )
 
 
@@ -3246,13 +3240,6 @@ class BudgetCapacityGrant(Base):
             "state",
             "expires_at",
             "grant_id",
-            postgresql_where=sa.text("state IN ('issued', 'applied')"),
-        ),
-        Index(
-            "budget_capacity_grants_live_counter_epoch_idx",
-            "period_start",
-            "counter_key",
-            "redis_epoch",
             postgresql_where=sa.text("state IN ('issued', 'applied')"),
         ),
         Index(

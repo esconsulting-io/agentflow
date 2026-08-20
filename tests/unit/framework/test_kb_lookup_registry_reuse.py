@@ -189,7 +189,7 @@ def _mock_embedding_io():
 
 
 @pytest.mark.asyncio
-async def test_two_retrievals_reuse_cached_kb_and_embedder(admitted_budget_context, monkeypatch, _mock_embedding_io):
+async def test_two_retrievals_reuse_cached_kb_and_embedder(monkeypatch, _mock_embedding_io):
     """Turn 2 reuses the same KB + embedder instance; the query embeds once."""
     set_full_context_fixture(
         bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("auth0|admin"), is_tenant_admin=True
@@ -592,7 +592,7 @@ async def test_registry_evict_closes_removed_knowledge_base():
 
 
 @pytest.mark.asyncio
-async def test_batched_query_embedding_single_provider_call(admitted_budget_context, _mock_embedding_io):
+async def test_batched_query_embedding_single_provider_call(_mock_embedding_io):
     """LiteLLMEmbedder.embed_queries collapses K queries into one provider
     round trip while keeping the per-query LRU (audit H7)."""
     embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
@@ -613,9 +613,7 @@ async def test_batched_query_embedding_single_provider_call(admitted_budget_cont
 
 
 @pytest.mark.asyncio
-async def test_batched_query_embedding_fallback_only_retries_uncached_non_empty_misses(
-    admitted_budget_context, monkeypatch
-):
+async def test_batched_query_embedding_fallback_only_retries_uncached_non_empty_misses(monkeypatch):
     """A failed batch call must not send cache hits or blank queries through fallback."""
     set_full_context_fixture(
         bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("auth0|admin"), is_tenant_admin=True
@@ -632,10 +630,7 @@ async def test_batched_query_embedding_fallback_only_retries_uncached_non_empty_
             raise ValueError("batch failed")
         return MagicMock(data=[{"embedding": [float(len(aembedding_calls)), 0.2, 0.3]}])
 
-    # Each provider attempt is gated by budget admission, which replaced the
-    # tenant-capacity reservation this test used to count. The assertion below
-    # is on the gate that exists now: one admission per outbound call.
-    admissions = AsyncMock(return_value=None)
+    capacity = AsyncMock()
     metrics_client = MagicMock()
 
     with (
@@ -644,8 +639,8 @@ async def test_batched_query_embedding_fallback_only_retries_uncached_non_empty_
             side_effect=_fake_aembedding,
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.prepare_provider_budget_attempt_with_reservation",
-            admissions,
+            "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
+            capacity,
         ),
         patch(
             "framework.knowledge.embedders.litellm_embedder.resolve_tenant_api_key",
@@ -674,7 +669,7 @@ async def test_batched_query_embedding_fallback_only_retries_uncached_non_empty_
         ["miss one"],
         ["miss two"],
     ]
-    assert admissions.await_count == 3
+    assert capacity.await_count == 3
 
     cache_metric_tags = [
         call.kwargs["tags"]

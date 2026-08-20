@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from decimal import Decimal
+from contextlib import asynccontextmanager
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -23,7 +23,6 @@ from framework.batch.provider_batches import (
     ProviderBatchSubmission,
 )
 from framework.identity.principal import PrincipalRef
-from framework.llm import litellm_service
 from tests.fixtures.batch_jobs import make_batch_job_ownership, make_provider_poll_ownership
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -44,84 +43,6 @@ def _request(**overrides: Any) -> CompletionRequest:
     }
     payload.update(overrides)
     return CompletionRequest.model_validate(payload)
-
-
-def _budget_context_payload() -> dict[str, Any]:
-    return {
-        "provider": "default",
-        "primarySubject": {
-            "provider": "default",
-            "subjectType": "tenant",
-            "subjectId": "tenant-a",
-        },
-        "enabledGuardrailKinds": [],
-    }
-
-
-def _mock_provider_batch_budget(monkeypatch: pytest.MonkeyPatch) -> None:
-    manager = SimpleNamespace(abort_before_provider=AsyncMock())
-    attempts: list[Any] = []
-
-    async def _prepare(**kwargs: Any) -> Any:
-        attempt = SimpleNamespace(
-            manager=manager,
-            admitted=SimpleNamespace(plan=SimpleNamespace(event_key=kwargs["event_key"])),
-        )
-        attempts.append(attempt)
-        return attempt
-
-    monkeypatch.setattr(litellm_service, "prepare_chat_provider_budget_attempt", _prepare)
-    monkeypatch.setattr(litellm_service, "mark_provider_budget_attempt_started", AsyncMock())
-    monkeypatch.setattr(
-        litellm_service,
-        "provider_budget_attempt_reference",
-        lambda attempt: {"event_key": attempt.admitted.plan.event_key},
-    )
-    monkeypatch.setattr(processor, "checkpoint_provider_batch_budget_attempts", AsyncMock(return_value=True))
-    monkeypatch.setattr(processor, "get_status", AsyncMock(return_value={"metadata": {}}))
-    monkeypatch.setattr(
-        processor,
-        "resolved_provider_batch_request",
-        AsyncMock(side_effect=lambda request, _tenant_id: request.model_copy(update={"max_tokens": 1024})),
-    )
-
-
-def _mock_restored_budget_attempts(
-    monkeypatch: pytest.MonkeyPatch,
-    count: int,
-    *,
-    settled_events: list[Any] | None = None,
-) -> list[dict[str, Any]]:
-    attempts = []
-    for index in range(count):
-        manager = SimpleNamespace()
-
-        async def _settle(_admitted: Any, *, usage_event: Any, _events=settled_events) -> Any:
-            if _events is not None:
-                _events.append(usage_event)
-            return SimpleNamespace(redis_reconciled=True)
-
-        manager.settle = _settle
-        manager.record_uncertain_outcome = AsyncMock(return_value=True)
-        attempts.append(
-            SimpleNamespace(
-                manager=manager,
-                admitted=SimpleNamespace(
-                    plan=SimpleNamespace(
-                        event_key=f"provider_batch_job-1_{index}",
-                        operation_id=f"operation-{index}",
-                        counters=(SimpleNamespace(spec=SimpleNamespace(reservation_usd=Decimal("1.0"))),),
-                    )
-                ),
-            )
-        )
-
-    async def _restore(*, tenant_id: str, references: list[dict[str, Any]]) -> list[Any]:
-        assert tenant_id == "tenant-a"
-        return [attempts[int(reference["index"])] for reference in references]
-
-    monkeypatch.setattr(litellm_service, "restore_provider_budget_attempts", _restore)
-    return [{"index": index} for index in range(count)]
 
 
 class _BatchPollResponse:
@@ -958,7 +879,6 @@ async def test_gemini_text_extraction_handles_missing_candidate_content() -> Non
 
 
 async def test_provider_submission_uses_persisted_batch_items(monkeypatch: pytest.MonkeyPatch) -> None:
-    _mock_provider_batch_budget(monkeypatch)
     captured_item_ids: list[str | None] = []
 
     async def _mark_processing(job_id: str) -> BatchJobOwnership:
@@ -1005,7 +925,6 @@ async def test_provider_submission_uses_persisted_batch_items(monkeypatch: pytes
             "model": "openai/gpt-4.1-mini",
         },
         tenant_id="tenant-a",
-        budget_context_payload=_budget_context_payload(),
     )
 
     assert captured_item_ids == ["email-1", "email-2"]
@@ -1030,14 +949,13 @@ async def test_provider_submission_timeout_is_left_for_ambiguity_recovery(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ownership = make_batch_job_ownership("job-1")
-    _mock_provider_batch_budget(monkeypatch)
     mark_failed = AsyncMock()
     deliver_webhook = AsyncMock()
     monkeypatch.setattr(processor, "mark_processing", AsyncMock(return_value=ownership))
     monkeypatch.setattr(
         processor,
         "get_pending_items",
-        AsyncMock(return_value=[SimpleNamespace(index=0, data={"id": "email-1", "content": "hello"})]),
+        AsyncMock(return_value=[SimpleNamespace(index=0, data={"id": "email-1", "text": "hello"})]),
     )
     monkeypatch.setattr(processor, "submit_provider_batch", AsyncMock(side_effect=TimeoutError("response lost")))
     monkeypatch.setattr(processor, "mark_failed", mark_failed)
@@ -1047,7 +965,6 @@ async def test_provider_submission_timeout_is_left_for_ambiguity_recovery(
         "job-1",
         {"execution_mode": "provider_batch", "operation": "sentiment", "model": "openai/gpt-4.1-mini"},
         "tenant-a",
-        _budget_context_payload(),
     )
 
     mark_failed.assert_not_awaited()
@@ -1058,7 +975,6 @@ async def test_provider_submission_handoff_failure_cancels_known_provider_job(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ownership = make_batch_job_ownership("job-1")
-    _mock_provider_batch_budget(monkeypatch)
     submission = ProviderBatchSubmission(
         provider_metadata={
             "provider": "openai",
@@ -1072,7 +988,7 @@ async def test_provider_submission_handoff_failure_cancels_known_provider_job(
     monkeypatch.setattr(
         processor,
         "get_pending_items",
-        AsyncMock(return_value=[SimpleNamespace(index=0, data={"id": "email-1", "content": "hello"})]),
+        AsyncMock(return_value=[SimpleNamespace(index=0, data={"id": "email-1", "text": "hello"})]),
     )
     monkeypatch.setattr(processor, "submit_provider_batch", AsyncMock(return_value=submission))
     monkeypatch.setattr(
@@ -1087,7 +1003,6 @@ async def test_provider_submission_handoff_failure_cancels_known_provider_job(
         "job-1",
         {"execution_mode": "provider_batch", "operation": "sentiment", "model": "openai/gpt-4.1-mini"},
         "tenant-a",
-        _budget_context_payload(),
     )
 
     cancel_provider_batch.assert_awaited_once_with(
@@ -1153,10 +1068,8 @@ async def test_submitted_provider_poll_routes_each_closed_result_branch(
     cancel_poll = AsyncMock(return_value=True)
     verify_ownership = AsyncMock(return_value=True)
     deliver_webhook = AsyncMock()
-    record_uncertain = AsyncMock()
     monkeypatch.setattr(processor, "poll_provider_batch", AsyncMock(return_value=poll_result))
     monkeypatch.setattr(processor, "_record_provider_batch_usage_event", record_usage)
-    monkeypatch.setattr(processor, "_record_provider_batch_uncertain_outcomes", record_uncertain)
     monkeypatch.setattr(processor, "release_provider_poll_lease", release_poll)
     monkeypatch.setattr(processor, "complete_provider_batch_poll", complete_poll)
     monkeypatch.setattr(processor, "fail_provider_batch_poll", fail_poll)
@@ -1172,13 +1085,12 @@ async def test_submitted_provider_poll_routes_each_closed_result_branch(
             "model": "openai/gpt-4.1-mini",
         },
         metadata={
-            "provider_batch_budget": {"references": [{"index": 0}]},
             "provider_batch": {
                 "provider": "openai",
                 "model": "openai/gpt-4.1-mini",
                 "provider_batch_id": "batch-1",
                 "item_count": 1,
-            },
+            }
         },
         tenant_id="tenant-a",
         owner_user_id=_BATCH_OWNER_ID,
@@ -1204,10 +1116,6 @@ async def test_submitted_provider_poll_routes_each_closed_result_branch(
         cancel_poll.assert_awaited_once_with(ownership, poll_result.error, poll_result.provider_metadata)
     else:
         cancel_poll.assert_not_awaited()
-    if expected_terminal_status in {"failed", "cancelled"}:
-        record_uncertain.assert_awaited_once()
-    else:
-        record_uncertain.assert_not_awaited()
     if expected_terminal_status is None:
         release_poll.assert_awaited_once_with(ownership, poll_result.provider_metadata)
         deliver_webhook.assert_not_awaited()
@@ -1261,12 +1169,11 @@ async def test_cancelled_provider_poll_releases_its_owned_lease(monkeypatch: pyt
                 "model": "openai/gpt-4.1-mini",
             },
             metadata={
-                "provider_batch_budget": {"references": [{"index": 0}]},
                 "provider_batch": {
                     "provider": "openai",
                     "model": "openai/gpt-4.1-mini",
                     "provider_batch_id": "batch-1",
-                },
+                }
             },
             tenant_id="tenant-a",
             owner_user_id=_BATCH_OWNER_ID,
@@ -1307,12 +1214,11 @@ async def test_submitted_provider_poll_keeps_polling_errors_outside_result_model
             "model": "openai/gpt-4.1-mini",
         },
         metadata={
-            "provider_batch_budget": {"references": [{"index": 0}]},
             "provider_batch": {
                 "provider": "openai",
                 "model": "openai/gpt-4.1-mini",
                 "provider_batch_id": "batch-1",
-            },
+            }
         },
         tenant_id="tenant-a",
         owner_user_id=_BATCH_OWNER_ID,
@@ -1356,13 +1262,12 @@ async def test_completed_provider_poll_rejects_incomplete_results(monkeypatch: p
             "model": "openai/gpt-4.1-mini",
         },
         metadata={
-            "provider_batch_budget": {"references": [{"index": 0}, {"index": 1}]},
             "provider_batch": {
                 "provider": "openai",
                 "model": "openai/gpt-4.1-mini",
                 "provider_batch_id": "batch-1",
                 "item_count": 2,
-            },
+            }
         },
         tenant_id="tenant-a",
         owner_user_id=_BATCH_OWNER_ID,
@@ -1376,7 +1281,6 @@ async def test_completed_openai_provider_poll_records_batch_usage(monkeypatch: p
     ownership = make_provider_poll_ownership("job-1")
     usage_calls: list[dict[str, Any]] = []
     saved_results: list[dict[str, Any]] = []
-    snapshots = _mock_restored_budget_attempts(monkeypatch, 1)
 
     async def _poll_provider_batch(**_kwargs: Any) -> ProviderBatchPollResult:
         return ProviderBatchCompleted(
@@ -1423,13 +1327,12 @@ async def test_completed_openai_provider_poll_records_batch_usage(monkeypatch: p
             "model": "openai/gpt-5.4-mini",
         },
         metadata={
-            "provider_batch_budget": {"references": snapshots},
             "provider_batch": {
                 "provider": "openai",
                 "model": "openai/gpt-5.4-mini",
                 "provider_batch_id": "batch-1",
                 "item_count": 1,
-            },
+            }
         },
         tenant_id="tenant-a",
         owner_user_id=_BATCH_OWNER_ID,
@@ -1439,7 +1342,7 @@ async def test_completed_openai_provider_poll_records_batch_usage(monkeypatch: p
     assert len(usage_calls) == 1
     usage = usage_calls[0]
     assert usage["tenant_id"] == "tenant-a"
-    assert usage["usage_event_key"] == "provider_batch_job-1_0"
+    assert usage["usage_event_key"] == "provider_batch_usage_job-1"
     assert usage["model"] == "openai/gpt-5.4-mini"
     assert usage["input_tokens"] == 2000
     assert usage["output_tokens"] == 1000
@@ -1460,7 +1363,6 @@ async def test_xai_provider_batch_usage_uses_provider_reported_cost_ticks(monkey
     from framework.llm import litellm_service
 
     monkeypatch.setattr(litellm_service, "record_llm_usage_event", _record_llm_usage_event)
-    snapshots = _mock_restored_budget_attempts(monkeypatch, 1)
 
     result = await processor._record_provider_batch_usage_event(
         job_id="job-1",
@@ -1487,7 +1389,6 @@ async def test_xai_provider_batch_usage_uses_provider_reported_cost_ticks(monkey
                 },
             }
         ],
-        budget_attempt_references=snapshots,
     )
 
     assert result is None
@@ -1506,9 +1407,22 @@ async def test_provider_batch_producer_emits_the_canonical_durable_usage_payload
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
+    from framework.llm import litellm_service
+    from framework.services.outbox_handlers import HANDLER_RECORD_LLM_USAGE
 
-    settled_events: list[Any] = []
-    snapshots = _mock_restored_budget_attempts(monkeypatch, 1, settled_events=settled_events)
+    captured: dict[str, Any] = {}
+
+    async def _enqueue_outbox(handler_name: str, payload: dict[str, Any]) -> str:
+        assert handler_name == HANDLER_RECORD_LLM_USAGE
+        captured.update(payload)
+        return "00000000-0000-0000-0000-000000000001"
+
+    @asynccontextmanager
+    async def _tenant_context(_tenant_id: str):
+        yield
+
+    monkeypatch.setattr(litellm_service, "enqueue_outbox", _enqueue_outbox)
+    monkeypatch.setattr("framework.database.connection.tenant_context", _tenant_context)
 
     await processor._record_provider_batch_usage_event(
         job_id="job-codec-parity",
@@ -1531,13 +1445,11 @@ async def test_provider_batch_producer_emits_the_canonical_durable_usage_payload
                 "usage": {"prompt_tokens": 2000, "completion_tokens": 1000},
             }
         ],
-        budget_attempt_references=snapshots,
     )
 
-    assert len(settled_events) == 1
-    usage_event = settled_events[0]
-    assert isinstance(usage_event, LlmUsageOutboxPayload)
-    assert usage_event.usage_event_key == "provider_batch_job-1_0"
+    usage_event = LlmUsageOutboxPayload.decode(captured)
+    assert captured == usage_event.to_payload()
+    assert usage_event.usage_event_key == "provider_batch_usage_job-codec-parity"
     assert usage_event.tenant_name == "tenant-a"
     assert usage_event.user_id == _BATCH_OWNER_ID
     assert usage_event.principal_type == "human"
@@ -1554,9 +1466,8 @@ async def test_provider_batch_usage_fails_when_durable_usage_enqueue_fails(
     from framework.llm import litellm_service
 
     monkeypatch.setattr(litellm_service, "record_llm_usage_event", _record_llm_usage_event)
-    snapshots = _mock_restored_budget_attempts(monkeypatch, 1)
 
-    with pytest.raises(ProviderBatchError, match="item 0 usage could not be recorded"):
+    with pytest.raises(ProviderBatchError, match="usage row could not be enqueued"):
         await processor._record_provider_batch_usage_event(
             job_id="job-1",
             request=_request(model="openai/gpt-5.4-mini", operation="sentiment"),
@@ -1578,7 +1489,6 @@ async def test_provider_batch_usage_fails_when_durable_usage_enqueue_fails(
                     "usage": {"prompt_tokens": 2000, "completion_tokens": 1000},
                 }
             ],
-            budget_attempt_references=snapshots,
         )
 
 
@@ -1586,26 +1496,6 @@ async def test_xai_cost_tick_parser_rejects_non_numeric_shapes() -> None:
     assert processor._usd_from_ticks(42_000_000) == pytest.approx(0.0042, abs=1e-10)
     assert processor._usd_from_ticks("42000000") is None
     assert processor._usd_from_ticks(True) is None
-
-
-def test_batch_cost_allocation_preserves_exact_total_and_row_component_sums() -> None:
-    allocations = processor._allocate_cost_breakdown(
-        {
-            "input_cost_usd": 0.00000001,
-            "output_cost_usd": 0.00000002,
-            "cached_cost_usd": 0.0,
-            "cache_write_cost_usd": 0.0,
-            "total_cost_usd": 0.00000003,
-        },
-        [Decimal("1"), Decimal("2")],
-    )
-
-    assert sum(Decimal(str(row["total_cost_usd"])) for row in allocations) == Decimal("0.00000003")
-    assert all(
-        Decimal(str(row["total_cost_usd"]))
-        == sum(Decimal(str(row[field])) for field in processor._COST_COMPONENT_FIELDS)
-        for row in allocations
-    )
 
 
 async def test_provider_batch_usage_normalizers_reject_non_integer_counts() -> None:
@@ -1667,7 +1557,6 @@ async def test_provider_batch_usage_prices_each_item_before_long_context_tier(mo
     from framework.llm import litellm_service
 
     monkeypatch.setattr(litellm_service, "record_llm_usage_event", _record_llm_usage_event)
-    snapshots = _mock_restored_budget_attempts(monkeypatch, 2)
 
     await processor._record_provider_batch_usage_event(
         job_id="job-1",
@@ -1697,13 +1586,14 @@ async def test_provider_batch_usage_prices_each_item_before_long_context_tier(mo
                 "usage": {"prompt_tokens": 200_000, "completion_tokens": 0},
             },
         ],
-        budget_attempt_references=snapshots,
     )
 
-    assert len(usage_calls) == 2
-    assert [usage["input_tokens"] for usage in usage_calls] == [200_000, 200_000]
-    assert sum(usage["total_cost_usd"] for usage in usage_calls) == pytest.approx(0.5, abs=1e-10)
-    assert all(usage["pricing_basis"]["batch_cost_computation"] == "single_item" for usage in usage_calls)
+    assert len(usage_calls) == 1
+    usage = usage_calls[0]
+    assert usage["input_tokens"] == 400_000
+    assert usage["total_cost_usd"] == pytest.approx(0.5, abs=1e-10)
+    assert usage["pricing_basis"]["batch_cost_computation"] == "per_item"
+    assert usage["pricing_basis"]["batch_rate_tiers"] == ["standard"]
 
 
 async def test_xai_provider_batch_cost_breakdown_records_cost_only_row(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1716,7 +1606,6 @@ async def test_xai_provider_batch_cost_breakdown_records_cost_only_row(monkeypat
     from framework.llm import litellm_service
 
     monkeypatch.setattr(litellm_service, "record_llm_usage_event", _record_llm_usage_event)
-    snapshots = _mock_restored_budget_attempts(monkeypatch, 1)
 
     result = await processor._record_provider_batch_usage_event(
         job_id="job-1",
@@ -1731,7 +1620,6 @@ async def test_xai_provider_batch_cost_breakdown_records_cost_only_row(monkeypat
             "cost_breakdown": {"total_cost_usd_ticks": 42_000_000},
         },
         item_results=[],
-        budget_attempt_references=snapshots,
     )
 
     assert result is None
@@ -1754,7 +1642,6 @@ async def test_provider_batch_usage_requires_billable_usage_details(monkeypatch:
     from framework.llm import litellm_service
 
     monkeypatch.setattr(litellm_service, "record_llm_usage_event", _record_llm_usage_event)
-    snapshots = _mock_restored_budget_attempts(monkeypatch, 1)
 
     with pytest.raises(ProviderBatchError, match="completed without billable usage details"):
         await processor._record_provider_batch_usage_event(
@@ -1776,7 +1663,6 @@ async def test_provider_batch_usage_requires_billable_usage_details(monkeypatch:
                     "error": None,
                 }
             ],
-            budget_attempt_references=snapshots,
         )
 
     assert usage_calls == []
@@ -1809,12 +1695,11 @@ async def test_submitted_provider_poll_marks_invalid_payload_failed(monkeypatch:
             "items": [],
         },
         metadata={
-            "provider_batch_budget": {"references": [{"index": 0}]},
             "provider_batch": {
                 "provider": "openai",
                 "model": "openai/gpt-4.1-mini",
                 "provider_batch_id": "batch-1",
-            },
+            }
         },
         tenant_id="tenant-a",
         owner_user_id=_BATCH_OWNER_ID,

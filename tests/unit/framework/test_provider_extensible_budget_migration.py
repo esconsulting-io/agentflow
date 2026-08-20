@@ -252,3 +252,53 @@ def test_budget_orm_contract_matches_partition_and_tenant_local_keys() -> None:
         "usage_created_at",
         "usage_user_id",
     )
+
+
+def test_0199_unfences_legacy_writes_without_queueing_for_locks() -> None:
+    """A fresh tenant is set to 'active' at 0195, so the fence must be dropped.
+
+    Without this the restored legacy writer is rejected on its first request in
+    every newly provisioned tenant. The behavioural proof is in
+    ``tests/integration/test_budget_revert_lifecycle_postgres.py``; this pins the
+    properties that make the migration safe to run against a live database.
+    """
+
+    import importlib.util
+    from pathlib import Path
+
+    path = Path("migrations/versions/0199_retire_budget_capture_fence.py")
+    source = path.read_text(encoding="utf-8")
+    spec = importlib.util.spec_from_file_location("revision_0199", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    # Both capture triggers go, or an active tenant stays fenced.
+    for trigger in ("llm_usage_events_budget_capture", "persistence_outbox_budget_capture"):
+        assert trigger in source
+
+    # DDL on hot tables must yield rather than queue: an ACCESS EXCLUSIVE request
+    # waiting without a bound blocks every reader behind it, which is what turned
+    # 0198 into a multi-minute stall.
+    assert "NOWAIT" in source
+    assert module._MAX_LOCK_ATTEMPTS > 1
+
+    # Both locks are taken inside one savepoint. Locks live for the whole
+    # transaction, not the savepoint that took them, so dropping the triggers in
+    # separate savepoints would hold the first table's ACCESS EXCLUSIVE for every
+    # retry against the second.
+    assert source.count("begin_nested") == 1
+    assert len(module._CAPTURE_TRIGGERS) == 2
+
+    # Deactivate, never delete: deletion discards run history.
+    assert "UPDATE scheduled_jobs" in source
+    assert "SET active = false" in source
+    assert "DELETE FROM scheduled_jobs" not in source
+
+    assert set(module.RETIRED_JOB_TYPES) == {
+        "budget_period_partitions",
+        "budget_schema_activation",
+        "budget_usage_rollup",
+        "budget_counter_reconciliation",
+        "budget_redis_recovery",
+    }

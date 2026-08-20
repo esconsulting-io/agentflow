@@ -317,9 +317,6 @@ async def test_batch_worker_processes_completion_jobs_without_hard_timeout():
         request_payload={"operation": "run", "items": [{"content": "hello"}]},
         tenant_id="tenant_a",
         user_id="auth0|user_123",
-        # Carried from the enqueued job so batch work is admitted against the
-        # same budget subject the request that created it resolved.
-        budget_context_payload=None,
     )
     wait_for_mock.assert_not_awaited()
 

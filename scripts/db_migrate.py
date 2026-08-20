@@ -77,85 +77,6 @@ def run_migrations() -> bool:
         return False
 
 
-async def backfill_budget_usage() -> bool:
-    """Attribute legacy usage before the new release starts serving.
-
-    Migration 0195 leaves any database that already has usage in
-    ``capture_ready``. Canonical admission is fail-closed until activation
-    finishes, so if the whole backlog is left to the post-deploy scheduled job
-    every provider call is refused for as long as that takes. Doing the bulk
-    here costs deploy time instead of downtime: the previous release is still
-    serving, and this step stops short of the writer-fenced cutover so it
-    cannot reject that release's own usage writes.
-
-    Never fails the deploy. If the deadline is reached the scheduled job
-    finishes the remainder; blocking a release forever is the worse outcome.
-    """
-
-    if os.getenv("SKIP_BUDGET_BACKFILL") == "true":
-        logger.info("SKIP_BUDGET_BACKFILL=true, skipping pre-serve budget attribution")
-        return True
-
-    # ``run_migrations`` already resolved and enforced the URL to get here, so
-    # this step never re-raises for a missing one -- it has nothing to attribute
-    # in a health/docs-only bootstrap and must not fail the run.
-    if not os.getenv("DATABASE_URL"):
-        logger.info("DATABASE_URL not set, skipping pre-serve budget attribution")
-        return True
-
-    try:
-        deadline_seconds = float(os.getenv("AGENTFLOW_BUDGET_BACKFILL_DEADLINE_SECONDS", "1200"))
-    except ValueError:
-        logger.error("AGENTFLOW_BUDGET_BACKFILL_DEADLINE_SECONDS must be a number")
-        return True
-
-    try:
-        from framework.budget.activation import drive_legacy_budget_backfill
-        from framework.database.connection import get_database
-
-        database = await get_database()
-
-        def report(rows: int, elapsed: float) -> None:
-            logger.info("Budget attribution in progress: %s rows in %.0fs", f"{rows:,}", elapsed)
-
-        progress = await drive_legacy_budget_backfill(
-            database.async_session_factory,
-            deadline_seconds=deadline_seconds,
-            on_progress=report,
-        )
-    except Exception as e:
-        # The scheduled job advances the same state machine every minute, so a
-        # failure here costs a slower activation, not a broken one. Blocking the
-        # release would be the worse outcome.
-        # Worth an error even though the deploy continues: it means the new
-        # release starts with a fail-closed admission window.
-        logger.error(f"❌ Budget usage backfill did not run: {e}; the scheduled job will complete it", exc_info=True)
-        return True
-
-    if progress.outcome == "deadline":
-        logger.warning(
-            "Budget attribution hit its %.0fs deadline after %s rows (state %s). "
-            "The scheduled job will finish it, and provider calls stay refused until it does.",
-            deadline_seconds,
-            f"{progress.rows_backfilled:,}",
-            progress.state,
-        )
-    elif progress.outcome == "leased":
-        logger.info(
-            "Budget attribution is already being advanced elsewhere (%s rows here, state %s)",
-            f"{progress.rows_backfilled:,}",
-            progress.state,
-        )
-    else:
-        logger.info(
-            "✅ Budget attribution complete: %s rows in %.0fs (state %s)",
-            f"{progress.rows_backfilled:,}",
-            progress.elapsed_seconds,
-            progress.state,
-        )
-    return True
-
-
 def run_code_sync() -> bool:
     """Sync code-defined catalog data after migrations without external KB effects."""
     try:
@@ -242,10 +163,6 @@ def main(*, migrations_only: bool = False) -> int:
     # cached asyncpg connections to a loop that closes before verification.
     with asyncio.Runner() as runner:
         try:
-            # Before the catalog sync, and before this release serves traffic: an
-            # unattributed backlog means fail-closed admission once the app starts.
-            runner.run(backfill_budget_usage())
-
             if migrations_only:
                 logger.info("Migration-only mode completed successfully")
                 return 0

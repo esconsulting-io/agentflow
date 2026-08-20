@@ -97,7 +97,6 @@ from framework.budget.attempts import (
 from framework.budget.context import BudgetContext, get_current_budget_context
 from framework.budget.enforcement import BudgetAdmissionDenied, BudgetAdmissionUnavailable
 from framework.budget.identity import TenantShardIdentity
-from framework.budget.resolution import BudgetAttemptDimensions
 from framework.cancellation import OperationCancelled
 from framework.context.tool_context import (
     get_agent_id,
@@ -3073,12 +3072,19 @@ async def _prepare_provider_budget_attempt(
     pricing_version: str,
     reservation_ttl_seconds: int = 3600,
 ) -> _ProviderBudgetAttempt | None:
-    """Admit exactly one outbound provider attempt before network I/O."""
+    """Retired. Budget enforcement is the legacy monthly-cap path again.
 
-    if tenant_id is None:
-        raise BudgetEnforcementUnavailable("A trusted tenant identity is required before provider admission")
-    if _budget_context_for_provider_attempt(context) is None:
-        raise BudgetEnforcementUnavailable("A trusted budget context is required before provider admission")
+    The provider-extensible budget subsystem is not in service: it failed closed
+    on any database with usage history, so admission refused every provider call.
+    Enforcement is ``check_and_reserve_tenant_capacity`` once more.
+
+    This returns ``None`` unconditionally -- not behind a setting. Every caller
+    already treats ``None`` as "no reservation to settle" because that was the
+    parameter's default before the refactor, so nothing downstream changes. The
+    unreachable body below is removed in a follow-up once the revert has soaked.
+    """
+
+    return None
     try:
         input_tokens = await asyncio.to_thread(
             _litellm_token_counter,
@@ -3156,42 +3162,36 @@ async def prepare_provider_budget_attempt_with_reservation(
     pricing_version: str,
     reservation_ttl_seconds: int = 3600,
 ) -> _ProviderBudgetAttempt | None:
-    """Admit one provider attempt with a caller-proven finite price bound."""
+    """Retired. Budget enforcement is the legacy monthly-cap path again.
 
-    if tenant_id is None:
-        raise BudgetEnforcementUnavailable("A trusted tenant identity is required before provider admission")
-    budget_context = _budget_context_for_provider_attempt(context)
-    if budget_context is None:
-        raise BudgetEnforcementUnavailable("A trusted budget context is required before provider admission")
-    try:
-        from framework.database.connection import get_database
+    This is the underlying admission entry point, and retiring it here is what
+    makes the retirement complete. Embeddings, reranking and the embedding
+    credential probe call it *directly* rather than through
+    ``_prepare_provider_budget_attempt``, so neutering only that wrapper left
+    those three paths still failing closed on a database with usage history --
+    the exact outage this revert exists to end.
 
-        database = await get_database()
-        manager = _provider_attempt_budget_manager(
-            database=database,
-            tenant_id=tenant_id,
-            redis_client=_require_budget_redis(),
-        )
-        admitted = await manager.prepare_for_provider(
-            event_key=event_key,
-            budget_context=budget_context,
-            reservation_usd=reservation_usd,
-            attempt_dimensions=BudgetAttemptDimensions(
-                requested_model=requested_model,
-                resolved_model=resolved_model,
-                provider=get_model_provider(resolved_model),
-                operation=operation,
-                service_tier=service_tier,
-                agent_id=_resolve_usage_agent_id(context),
-            ),
-            pricing_version=pricing_version,
-            reservation_ttl_seconds=reservation_ttl_seconds,
-        )
-        return _ProviderBudgetAttempt(manager=manager, admitted=admitted)
-    except BudgetAdmissionDenied as exc:
-        raise BudgetLimitReached() from exc
-    except BudgetAdmissionUnavailable as exc:
-        raise BudgetEnforcementUnavailable("Budget admission is temporarily unavailable") from exc
+    Returns ``None`` unconditionally, not behind a setting. Every caller either
+    guards on ``None`` or passes the result to
+    ``mark_provider_budget_attempt_started``, which does.
+
+    The signature is kept so callers need no change while the subsystem is out
+    of service.
+    """
+
+    _ = (
+        tenant_id,
+        context,
+        event_key,
+        requested_model,
+        resolved_model,
+        reservation_usd,
+        operation,
+        service_tier,
+        pricing_version,
+        reservation_ttl_seconds,
+    )
+    return None
 
 
 def provider_budget_attempt_reference(attempt: _ProviderBudgetAttempt) -> dict[str, str]:
@@ -3281,8 +3281,17 @@ async def _resolve_litellm_credentials_with_governance(
     credential_task = asyncio.create_task(_resolve_credentials())
     budget_reservations = _BudgetReservationBundle()
     try:
-        if tenant_id is not None:
-            await _check_llm_rate_limit_for_user(tenant_id, _resolve_usage_user_id(context))
+        # Legacy monthly-cap enforcement. Every consumer of this bundle
+        # (release, settle, accounting-failure) stayed wired through the
+        # provider-extensible refactor; only its producer was replaced. This
+        # restores the producer. ``check_and_reserve_tenant_capacity`` performs
+        # the per-user rate-limit reservation itself, after the budget check, so
+        # a budget-exceeded request never consumes shared RPM allowance.
+        budget_reservations = await check_and_reserve_tenant_capacity(
+            tenant_id,
+            context=context,
+            response_metadata=response_metadata,
+        )
     except (asyncio.CancelledError, Exception):
         if not credential_task.done():
             credential_task.cancel()
