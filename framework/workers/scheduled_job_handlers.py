@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+import time
 from typing import Any
 
 from sqlalchemy import text
@@ -45,6 +46,7 @@ DEFAULT_SCHEDULED_JOBS: tuple[dict[str, Any], ...] = (
     {"job_type": "llm_request_snapshot_reaper", "schedule": "30 3 * * *", "timezone": "UTC"},
     {"job_type": "agent_lab_trace_phase_reaper", "schedule": "45 3 * * *", "timezone": "UTC"},
     {"job_type": "runtime_scope_policy_snapshot_reaper", "schedule": "15 4 * * *", "timezone": "UTC"},
+    {"job_type": "budget_period_partitions", "schedule": "17 * * * *", "timezone": "UTC"},
     {"job_type": "budget_schema_activation", "schedule": "* * * * *", "timezone": "UTC"},
     {"job_type": "budget_usage_rollup", "schedule": "* * * * *", "timezone": "UTC"},
     {"job_type": "budget_counter_reconciliation", "schedule": "* * * * *", "timezone": "UTC"},
@@ -569,14 +571,43 @@ async def handle_budget_usage_rollup(tenant_id: str, config: dict[str, Any]) -> 
     }
 
 
+async def handle_budget_period_partitions(tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]:
+    """Keep the partitioned budget tables covering the current and next month.
+
+    Migration 0195 seeds only two months and there is deliberately no default
+    partition, so without this job every budget write would fail closed once the
+    seeded window elapsed.  ``CREATE TABLE IF NOT EXISTS`` makes the steady-state
+    run a no-op that takes no lock beyond the catalog lookup.
+    """
+
+    from framework.budget.partitions import ensure_current_budget_period_partitions_in_session
+
+    async with get_async_session() as session, session.begin():
+        months = await ensure_current_budget_period_partitions_in_session(session)
+    covered = [month.isoformat() for month in months]
+    logger.info(
+        "Budget period partitions ensured",
+        event="budget_period_partitions.ensured",
+        data={"tenant_id": tenant_id, "months": covered},
+    )
+    return {"months": covered}
+
+
 async def handle_budget_schema_activation(tenant_id: str, config: dict[str, Any]) -> dict[str, Any]:
     """Advance the bounded legacy-attribution and writer-fenced cutover."""
 
     batch_size = config.get("batch_size", 500)
-    max_batches = config.get("max_batches", 10)
+    # Admission is fail-closed until this completes, so every minute spent not
+    # backfilling is a minute of refused provider calls. The old ceiling of ten
+    # batches did about two seconds of work per minute-long tick; the bound that
+    # matters is wall clock, kept just under the tick so runs do not pile up.
+    max_batches = config.get("max_batches", 500)
+    max_seconds = config.get("max_seconds", 45)
     for name, value in (("batch_size", batch_size), ("max_batches", max_batches)):
         if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
             raise ValueError(f"{name} must be a positive integer, got {value!r}")
+    if not isinstance(max_seconds, (int, float)) or isinstance(max_seconds, bool) or max_seconds <= 0:
+        raise ValueError(f"max_seconds must be a positive number, got {max_seconds!r}")
     from framework.budget.activation import (
         MAX_ACTIVATION_BATCH_SIZE,
         advance_budget_schema_activation_in_session,
@@ -591,12 +622,15 @@ async def handle_budget_schema_activation(tenant_id: str, config: dict[str, Any]
     }
     state = "unknown"
     activated = False
+    batches = 0
+    deadline = time.monotonic() + max_seconds
     for _index in range(max_batches):
         async with get_async_session() as session, session.begin():
             result = await advance_budget_schema_activation_in_session(
                 session,
                 batch_size=batch_size,
             )
+        batches += 1
         state = result.state
         activated = result.activated
         totals["rows_backfilled"] += result.rows_backfilled
@@ -606,12 +640,14 @@ async def handle_budget_schema_activation(tenant_id: str, config: dict[str, Any]
             break
         if result.rows_backfilled == 0 and result.rollup_events_scanned == 0:
             break
+        if time.monotonic() >= deadline:
+            break
     logger.info(
         "Budget schema activation advanced",
         event="budget_schema_activation.advanced",
-        data={"tenant_id": tenant_id, "state": state, "activated": activated, **totals},
+        data={"tenant_id": tenant_id, "state": state, "activated": activated, "batches": batches, **totals},
     )
-    return {"state": state, "activated": activated, **totals}
+    return {"state": state, "activated": activated, "batches": batches, **totals}
 
 
 async def handle_budget_counter_reconciliation(tenant_id: str, config: dict[str, Any]) -> dict[str, int]:
@@ -734,6 +770,7 @@ def register_all_handlers() -> None:
     register_job_handler("llm_request_snapshot_reaper", handle_llm_request_snapshot_reaper)
     register_job_handler("agent_lab_trace_phase_reaper", handle_agent_lab_trace_phase_reaper)
     register_job_handler("runtime_scope_policy_snapshot_reaper", handle_runtime_scope_policy_snapshot_reaper)
+    register_job_handler("budget_period_partitions", handle_budget_period_partitions)
     register_job_handler("budget_schema_activation", handle_budget_schema_activation)
     register_job_handler("budget_usage_rollup", handle_budget_usage_rollup)
     register_job_handler("budget_counter_reconciliation", handle_budget_counter_reconciliation)

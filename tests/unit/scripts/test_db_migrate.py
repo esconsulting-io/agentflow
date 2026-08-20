@@ -92,3 +92,34 @@ def test_run_code_sync_uses_deploy_safe_catalog_command(monkeypatch):
 
     assert db_migrate.run_code_sync() is True
     assert calls == [[db_migrate.sys.executable, "scripts/sync_system_catalog.py"]]
+
+
+@pytest.mark.asyncio
+async def test_budget_backfill_skips_without_a_database_url(monkeypatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("SKIP_BUDGET_BACKFILL", raising=False)
+
+    assert await db_migrate.backfill_budget_usage() is True
+
+
+@pytest.mark.asyncio
+async def test_budget_backfill_can_be_skipped_explicitly(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@db/customer")
+    monkeypatch.setenv("SKIP_BUDGET_BACKFILL", "true")
+
+    assert await db_migrate.backfill_budget_usage() is True
+
+
+@pytest.mark.asyncio
+async def test_budget_backfill_never_fails_the_deploy(monkeypatch):
+    """A slower activation is recoverable; a release that cannot ship is not."""
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@db/customer")
+    monkeypatch.delenv("SKIP_BUDGET_BACKFILL", raising=False)
+
+    async def explode():
+        raise RuntimeError("database is unreachable")
+
+    monkeypatch.setattr("framework.database.connection.get_database", explode)
+
+    assert await db_migrate.backfill_budget_usage() is True

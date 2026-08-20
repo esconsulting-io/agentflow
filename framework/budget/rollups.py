@@ -13,6 +13,7 @@ import sqlalchemy as sa
 
 from framework.budget.context import BudgetContext
 from framework.budget.identity import canonical_dimension_set_key, canonical_reporting_lineage_key
+from framework.budget.partitions import ensure_budget_period_partitions_in_session
 from framework.budget.policy import exact_usd
 
 MAX_ROLLUP_BATCH_SIZE = 1000
@@ -189,6 +190,14 @@ async def apply_usage_rollups_in_session(
                 }
             )
 
+    # ``usage_rollup_events`` and ``usage_daily_rollups`` are range partitioned by
+    # ``usage_day`` with no default partition.  A batch may carry any historical
+    # day (the activation backfill replays the whole legacy table) or cross a
+    # month boundary, so cover the batch's months before writing.
+    await ensure_budget_period_partitions_in_session(
+        session,
+        months={event.usage_day for event in events},
+    )
     await session.execute(
         sa.text(
             """

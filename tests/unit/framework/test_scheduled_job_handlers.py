@@ -705,3 +705,96 @@ async def test_runtime_scope_policy_snapshot_reaper_stops_at_run_ceiling_and_sig
 
     assert result == {"deleted_snapshots": 2500, "batches": 3, "backlog_may_remain": True}
     assert [entry.kwargs["limit"] for entry in cleanup_expired.await_args_list] == [1000, 1000, 500]
+
+
+@pytest.mark.asyncio
+async def test_budget_period_partitions_job_keeps_this_month_and_the_next_covered(monkeypatch):
+    """Without this job every budget write fails closed once 0195's window elapses."""
+
+    from datetime import datetime, timezone
+
+    executed: list[tuple[str, dict]] = []
+
+    class _Session:
+        async def execute(self, statement, params=None):  # noqa: ANN001
+            executed.append((str(statement), dict(params or {})))
+            return None
+
+        def begin(self):
+            @asynccontextmanager
+            async def _transaction():
+                yield None
+
+            return _transaction()
+
+    @asynccontextmanager
+    async def fake_get_async_session():
+        yield _Session()
+
+    monkeypatch.setattr(handlers, "get_async_session", fake_get_async_session)
+
+    result = await handlers.handle_budget_period_partitions(_TENANT_ID, {})
+
+    current = datetime.now(timezone.utc).date().replace(day=1)
+    expected_next = (
+        current.replace(year=current.year + 1, month=1)
+        if current.month == 12
+        else current.replace(month=current.month + 1)
+    )
+    assert result == {"months": [current.isoformat(), expected_next.isoformat()]}
+    assert len(executed) == 1
+    statement, params = executed[0]
+    assert "ensure_budget_period_partitions" in statement
+    assert params["months"] == [current, expected_next]
+    assert any(
+        spec["job_type"] == "budget_period_partitions" and spec["timezone"] == "UTC"
+        for spec in handlers.DEFAULT_SCHEDULED_JOBS
+    )
+
+
+@pytest.mark.asyncio
+async def test_budget_schema_activation_works_the_whole_tick_not_ten_batches(monkeypatch):
+    """Admission is fail-closed until activation finishes, so the tick must be filled."""
+
+    from framework.budget.activation import BudgetActivationResult
+
+    clock = {"now": 0.0}
+    calls = {"count": 0}
+
+    class _Session:
+        def begin(self):
+            @asynccontextmanager
+            async def _transaction():
+                yield None
+
+            return _transaction()
+
+    @asynccontextmanager
+    async def fake_get_async_session():
+        yield _Session()
+
+    async def fake_advance(session, *, batch_size):  # noqa: ANN001
+        calls["count"] += 1
+        clock["now"] += 1.0
+        return BudgetActivationResult(state="backfilling", rows_backfilled=batch_size)
+
+    monkeypatch.setattr(handlers, "get_async_session", fake_get_async_session)
+    monkeypatch.setattr(
+        "framework.budget.activation.advance_budget_schema_activation_in_session",
+        fake_advance,
+    )
+    monkeypatch.setattr(handlers.time, "monotonic", lambda: clock["now"])
+
+    result = await handlers.handle_budget_schema_activation(_TENANT_ID, {"max_seconds": 45})
+
+    # The old ceiling was ten batches -- about two seconds of work per tick.
+    assert calls["count"] == 45
+    assert result["batches"] == 45
+    assert result["rows_backfilled"] == 45 * 500
+    assert result["activated"] is False
+
+
+@pytest.mark.asyncio
+async def test_budget_schema_activation_rejects_a_non_positive_time_budget():
+    with pytest.raises(ValueError, match="max_seconds"):
+        await handlers.handle_budget_schema_activation(_TENANT_ID, {"max_seconds": 0})
