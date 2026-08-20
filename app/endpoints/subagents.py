@@ -16,6 +16,11 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationInfo, field_validator, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
+from app.endpoints.catalog_exposure import (
+    exposed_artifact_assignment_ids,
+    exposed_artifact_assignment_ids_by_agent,
+    exposed_tool_assignment_ids,
+)
 from app.endpoints.principal_guards import is_tenant_admin_principal, require_tenant_admin_principal
 from app.endpoints.shared import (
     PromptBlockCreateMutation,
@@ -41,6 +46,7 @@ from framework.agents.agent_factory import AgentFactory
 from framework.agents.display_name import resolve_agent_display_name
 from framework.agents.identity import is_main_agent
 from framework.database.connection import get_database
+from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.llm.model_registry import (
     JsonSchemaModelId,
     build_llm_config,
@@ -499,6 +505,7 @@ async def _build_sub_agent_response(
         decorator_label=getattr(agent, "label", None),
         tenant_override=tenant_override,
     )
+    visible_tool_ids = exposed_tool_assignment_ids(tool_assignments)
     return SubAgentResponse(
         id=agent.id,
         name=agent.name,
@@ -513,7 +520,7 @@ async def _build_sub_agent_response(
         is_system_agent=agent.is_system_agent,
         created_by_user_id=agent.created_by_user_id,
         inherits_parent_tools=AgentFactory.inherits_parent_tools(agent.name),
-        tool_count=tool_assignments.tool_count,
+        tool_count=len(visible_tool_ids),
         enabled=enabled,
         enable_reflection=agent.enable_reflection,
         reflection_model=agent.reflection_model,
@@ -524,7 +531,7 @@ async def _build_sub_agent_response(
         verbosity=agent.verbosity,
         prompt_chips=effective_prompt_chips(agent.prompt_chips),
         prompt_chips_source=prompt_chip_source(agent.prompt_chips),
-        tool_ids=list(tool_assignments.tool_ids),
+        tool_ids=visible_tool_ids,
         kb_ids=kb_ids,
         skill_ids=skill_ids,
         artifact_ids=artifact_ids,
@@ -545,6 +552,7 @@ async def _load_sub_agent_assignments(
         db.get_guardrails(agent_id),
         get_active_agent_tool_assignments(db, [agent_id]),
     )
+    artifact_ids = await exposed_artifact_assignment_ids(db, artifact_ids)
     return (
         kb_ids,
         skill_ids,
@@ -572,6 +580,7 @@ async def _load_list_sub_agent_assignments(
         db.get_guardrails_by_agent_ids(agent_ids),
         get_active_agent_tool_assignments(db, agent_ids),
     )
+    artifact_ids_by_agent_id = await exposed_artifact_assignment_ids_by_agent(db, artifact_ids_by_agent_id)
     return {
         agent_id: (
             kb_ids_by_agent_id[agent_id],
@@ -865,6 +874,7 @@ async def get_sub_agent_config(
 
     sub_config = agent
     child_sub_agents = await SubAgentService.list_sub_agents(subagent_id)
+    visible_tool_ids = exposed_tool_assignment_ids(tool_assignments)
     return SubAgentConfigResponse(
         name=agent.name,
         description=agent.description,
@@ -883,12 +893,12 @@ async def get_sub_agent_config(
         reflection_criteria=sub_config.reflection_criteria,
         require_approval=_require_approval_from_metadata(agent),
         max_reflection_attempts=sub_config.max_reflection_attempts,
-        tool_ids=list(tool_assignments.tool_ids),
+        tool_ids=visible_tool_ids,
         kb_ids=kb_ids,
         skill_ids=skill_ids,
         artifact_ids=artifact_ids,
         guardrail_ids=guardrail_ids,
-        tool_count=tool_assignments.tool_count,
+        tool_count=len(visible_tool_ids),
         sub_agent_count=len(child_sub_agents),
         parent_ids=parent_ids,
     )
@@ -1008,7 +1018,11 @@ async def list_subagent_tools(
     db = await get_database()
     assignments_by_agent_id = await get_active_agent_tool_assignments(db, [subagent_id])
     assignment_names = set(require_active_agent_tool_assignments(assignments_by_agent_id, subagent_id).tool_names)
-    return [tool for tool in sub_agent.tool_manager.list_tools(format="api") if tool["name"] in assignment_names]
+    return [
+        tool
+        for tool in sub_agent.tool_manager.list_tools(format="api")
+        if tool["name"] in assignment_names and is_tool_exposed_in_catalog(tool["name"])
+    ]
 
 
 class ToolAssignmentRequest(BaseModel):
@@ -1058,6 +1072,11 @@ async def assign_tool_to_subagent(
             detail="Only tools can be assigned through this endpoint",
         )
     tool = cast(Tool, entry)
+    if not is_tool_exposed_in_catalog(tool.name):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Tool '{request.tool_identifier}' not found on parent agent",
+        )
 
     # Check if already assigned
     if sub_agent.tool_manager.has_tool_id(tool.id):
@@ -1108,6 +1127,11 @@ async def remove_tool_from_subagent(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"Tool '{tool_identifier}' not found on sub-agent"
         )
+    if not is_tool_exposed_in_catalog(tool.name):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Tool '{tool_identifier}' not found on sub-agent",
+        )
 
     db = await get_database()
     try:
@@ -1150,7 +1174,9 @@ async def get_available_tools(
     tools = [
         tool
         for tool in parent_agent.tool_manager.list_tools(format="api")
-        if tool.get("role") == "tool" and tool.get("id") in parent_tool_ids
+        if tool.get("role") == "tool"
+        and tool.get("id") in parent_tool_ids
+        and is_tool_exposed_in_catalog(tool.get("name", ""))
     ]
 
     # Mark which tools are currently assigned

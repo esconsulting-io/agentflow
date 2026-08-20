@@ -9,6 +9,8 @@ import pytest
 
 from app.endpoints import integrations
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.extensions import register_catalog_exposure_policy
+from framework.extensions.contributions import extension_contribution_registry
 from framework.integrations.availability import IntegrationAvailability
 from framework.integrations.credentials import (
     CredentialFallbackPolicy,
@@ -1472,6 +1474,32 @@ def test_install_native_integration_converges_catalog_bindings(monkeypatch, _stu
     _stub_native_integration_service.install.assert_awaited_once_with(_NATIVE_PROVIDER_ID, "tenant-a")
     integrations.tool_registry.invalidate_tenant_state.assert_called_once()
     invalidate_registry.assert_awaited_once()
+
+
+def test_hidden_native_binding_is_filtered_and_blocks_opaque_install_before_provisioning(
+    monkeypatch,
+    _stub_native_integration_service,
+):
+    app = _build_test_app()
+    app.dependency_overrides[integrations.get_current_principal] = _user_principal
+    client = TestClient(app)
+    service = AsyncMock()
+    service.list_integration_status = AsyncMock(return_value=_all_statuses())
+    monkeypatch.setattr(integrations, "get_tenant_external_api_key_service", lambda: service)
+    snapshot = extension_contribution_registry.snapshot()
+    try:
+        register_catalog_exposure_policy("test.catalog", hidden_tools={_NATIVE_TOOL_NAME})
+
+        detail = client.get(f"/api/v1/integrations/{_NATIVE_PROVIDER_ID}")
+        install = client.post(f"/api/v1/integrations/{_NATIVE_PROVIDER_ID}/install")
+    finally:
+        extension_contribution_registry.restore(snapshot)
+
+    assert detail.status_code == 200
+    assert [binding["tool_name"] for binding in detail.json()["tool_bindings"]] == [_SECOND_NATIVE_TOOL_NAME]
+    assert detail.json()["provisioning"]["enabled_tool_names"] == []
+    assert install.status_code == 409
+    _stub_native_integration_service.install.assert_not_awaited()
 
 
 def test_install_native_integration_reports_already_installed_when_no_bindings_changed(

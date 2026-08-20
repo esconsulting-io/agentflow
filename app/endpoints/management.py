@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, 
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
+from app.endpoints.catalog_exposure import exposed_artifact_assignment_ids, exposed_tool_assignment_ids
 from app.endpoints.principal_guards import is_tenant_admin_principal, require_tenant_admin_principal
 from app.endpoints.shared import (
     AGENT_MENTION_TYPE_KEYS_METADATA_KEY,
@@ -52,6 +53,7 @@ from framework.agents.identity import is_main_agent
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.connection import get_database
 from framework.exceptions import ToolError, ToolExecutionError, ToolValidationError
+from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.integrations.availability import (
     build_tool_integration_availability_snapshot,
     get_tool_integration_availability,
@@ -406,6 +408,7 @@ def _build_agent_config_response(
         mention_type_keys = mention_type_keys_from_metadata(getattr(config, "metadata", None))
     except ValueError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+    visible_tool_ids = exposed_tool_assignment_ids(tool_assignments)
     return AgentConfigResponse(
         name=agent.name,
         description=agent.description,
@@ -425,13 +428,13 @@ def _build_agent_config_response(
         max_reflection_attempts=config.max_reflection_attempts,
         reflection_model=config.reflection_model,
         reflection_criteria=config.reflection_criteria,
-        tool_ids=list(tool_assignments.tool_ids),
+        tool_ids=visible_tool_ids,
         kb_ids=kb_ids,
         skill_ids=skill_ids,
         artifact_ids=artifact_ids,
         guardrail_ids=guardrail_ids,
         mention_type_keys=mention_type_keys,
-        tool_count=tool_assignments.tool_count,
+        tool_count=len(visible_tool_ids),
         sub_agent_count=len(agent.list_sub_agents()),
     )
 
@@ -447,6 +450,7 @@ async def _load_agent_resource_assignments(
         db.get_guardrails(agent_id),
         get_active_agent_tool_assignments(db, [agent_id]),
     )
+    artifact_ids = await exposed_artifact_assignment_ids(db, artifact_ids)
     return (
         kb_ids,
         skill_ids,
@@ -1000,6 +1004,7 @@ async def _resolve_global_tool_for_enablement(tool_identifier: str):
     persisted = await ToolService.get_tool(tool_identifier)
     if persisted is None:
         raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
+    _require_catalog_exposed_tool(persisted.name, tool_identifier)
     if not _belongs_in_global_tool_catalog(persisted):
         raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found in the global tool catalog")
 
@@ -1048,6 +1053,11 @@ def _require_tool_assignment_scope(
 
 def _require_tool_entry(tool, tool_identifier: str) -> None:
     if getattr(tool, "role", None) != ExecutionType.TOOL:
+        raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
+
+
+def _require_catalog_exposed_tool(tool_name: str, tool_identifier: str) -> None:
+    if not is_tool_exposed_in_catalog(tool_name):
         raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
 
 
@@ -1251,6 +1261,8 @@ async def list_global_tools(
     persisted_tools = await ToolService.list_tools(include_system=True, include_inactive=include_disabled)
     catalog_tools: list[tuple[Any, ToolData]] = []
     for persisted in persisted_tools:
+        if not is_tool_exposed_in_catalog(persisted.name):
+            continue
         if not _belongs_in_global_tool_catalog(persisted):
             continue
         try:
@@ -1384,6 +1396,7 @@ async def delete_catalog_tool(
     require_tool_scope_for_machine(current_user, "tools:write")
 
     persisted = await _resolve_persisted_user_tool_for_delete(tool_identifier)
+    _require_catalog_exposed_tool(persisted.name, tool_identifier)
     await _require_custom_tool_delete_permission(current_user, persisted)
     await _delete_persisted_user_tool_if_unassigned(persisted)
     await _invalidate_runtime_caches(tools=True)
@@ -1516,12 +1529,14 @@ async def list_tools(
         get_active_agent_tool_assignments(db, [agent_id]),
     )
     active_assignment_names = set(require_active_agent_tool_assignments(assignments_by_agent_id, agent_id).tool_names)
-    visible_runtime_tools = [tool for tool in runtime_tools if tool.name in active_assignment_names]
+    visible_runtime_tools = [
+        tool for tool in runtime_tools if tool.name in active_assignment_names and is_tool_exposed_in_catalog(tool.name)
+    ]
     enabled_names = {tool.name for tool in visible_runtime_tools}
     unloaded_assignments = {
         name: assignment
         for name, assignment in assignment_statuses.items()
-        if include_disabled and name not in enabled_names
+        if include_disabled and name not in enabled_names and is_tool_exposed_in_catalog(name)
     }
     unloaded_tools = _runtime_tools_for_unloaded_assignments(unloaded_assignments)
 
@@ -1566,6 +1581,7 @@ async def get_tool_info(
     if not tool:
         raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
     _require_tool_entry(tool, tool_identifier)
+    _require_catalog_exposed_tool(tool.name, tool_identifier)
 
     agent_id = _resolve_agent_db_id(agent, id)
     assignment = (await _get_agent_tool_assignments(agent_id)).get(tool.name)
@@ -1594,6 +1610,7 @@ async def update_tool_approval(
     if not tool:
         raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
     _require_tool_entry(tool, tool_identifier)
+    _require_catalog_exposed_tool(tool.name, tool_identifier)
 
     agent_id = _resolve_agent_db_id(agent, id)
     db = await get_database()
@@ -1640,6 +1657,7 @@ async def update_tool_assignment_config(
     if tool is None:
         raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
     _require_tool_entry(tool, tool_identifier)
+    _require_catalog_exposed_tool(tool.name, tool_identifier)
 
     agent_id = _resolve_agent_db_id(agent, id)
     db = await get_database()
@@ -1693,6 +1711,7 @@ async def update_tool_enabled(
     if tool is None:
         raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
     _require_tool_entry(tool, tool_identifier)
+    _require_catalog_exposed_tool(tool.name, tool_identifier)
     agent_id = _resolve_agent_db_id(agent, id)
     db = await get_database()
     assignment_statuses = await _get_agent_tool_assignments(agent_id)
@@ -1763,6 +1782,7 @@ async def register_tool(
     """
     await _require_agent_control_plane_admin(current_user)
     require_tool_scope_for_machine(current_user, "tools:write")
+    _require_catalog_exposed_tool(request.name, request.name)
 
     runtime_fields = _resolve_tool_registration_runtime(request)
 
@@ -2111,6 +2131,7 @@ async def update_tool(
     persisted = await ToolService.get_tool(tool_identifier)
     if persisted is None:
         raise HTTPException(status_code=404, detail=f"Persistent tool '{tool_identifier}' not found")
+    _require_catalog_exposed_tool(persisted.name, tool_identifier)
     runtime_tool = agent.tool_manager.get_tool(persisted.name)
     if not runtime_tool:
         raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
@@ -2288,6 +2309,7 @@ async def unregister_tool(
     if not tool:
         raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
     _require_tool_entry(tool, tool_identifier)
+    _require_catalog_exposed_tool(tool.name, tool_identifier)
     agent_id = _resolve_agent_db_id(agent, id)
     db = await get_database()
     try:

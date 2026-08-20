@@ -61,8 +61,7 @@ async def render() -> str:
     return f"<active_deals>{deals}</active_deals>"
 
 
-async def _fetch_top_deals(user_id: str) -> str:
-    ...
+async def _fetch_top_deals(user_id: str) -> str: ...
 ```
 
 Convention: the decorated function is named `render`, and `name=` matches the folder name. Naming the block explicitly means the decorator still works correctly when the module is imported directly (e.g. in a test) — there's no filesystem-discovery magic to rely on. `tier="session"` with `ttl=` means the result is cached per `{tenant, user, agent, block}` and rebuilt when stale.
@@ -86,7 +85,7 @@ def normalize_cached_result(result):
 
 
 @artifact(
-    type="schedule_followup",        # must match the folder name
+    type="schedule_followup",  # must match the folder name
     label="Follow-up",
     icon="clock",
     agent=["MainAgent"],
@@ -161,8 +160,7 @@ from framework import tool
 
 
 @tool(auth="service", supports_async=True)
-async def enrich_account(account_id: str) -> dict:
-    ...
+async def enrich_account(account_id: str) -> dict: ...
 ```
 
 `auth` is the developer-facing execution contract: `user` requires the active request bearer token, `service` uses service/client/provider credentials, and `internal` uses tenant/user context plus `INTERNAL_API_TOKEN`. Omit it when a tool has no declared auth policy. Set `supports_async=True` only for tools that can safely run through the background worker; only those tools expose the framework-owned `blocking` control to the LLM.
@@ -176,14 +174,13 @@ how to search and resolve its entities:
 class SupportTicketMentionProvider(MentionSearchProvider):
     key = "support_ticket"
 
-    async def search(self, definition, *, query, limit=10, context=None):
-        ...  # options for the picker
+    async def search(self, definition, *, query, limit=10, context=None): ...  # options for the picker
 
-    async def hydrate(self, definition, *, ref_id, ref=None):
-        ...  # MentionHydrationResult(id=..., name=...) or None if it is gone
+    async def hydrate(
+        self, definition, *, ref_id, ref=None
+    ): ...  # MentionHydrationResult(id=..., name=...) or None if it is gone
 
-    async def hover(self, definition, *, ref_id):
-        ...  # optional MentionOptionHover, fetched only when someone hovers
+    async def hover(self, definition, *, ref_id): ...  # optional MentionOptionHover, fetched only when someone hovers
 ```
 
 `search` alone is not enough. Badges render from `POST /mentions/resolve`, which
@@ -363,6 +360,7 @@ from framework.extensions import (
     register_agent_artifact_defaults,
     register_agent_relationship_defaults,
     register_agent_tool_defaults,
+    register_catalog_exposure_policy,
     register_extension_api_router,
     register_extension_readiness_check,
     register_extension_scheduled_job,
@@ -382,20 +380,16 @@ api_router = APIRouter(prefix="/customer", tags=["customer"])
 
 
 @api_router.get("/accounts/{account_id}")
-async def get_customer_account(account_id: str) -> dict[str, str]:
-    ...
+async def get_customer_account(account_id: str) -> dict[str, str]: ...
 
 
-async def probe_customer_system(credentials: dict[str, str]) -> ProbeResult:
-    ...
+async def probe_customer_system(credentials: dict[str, str]) -> ProbeResult: ...
 
 
-async def refresh_customer_accounts(tenant_id: str, config: dict[str, object]) -> dict[str, object]:
-    ...
+async def refresh_customer_accounts(tenant_id: str, config: dict[str, object]) -> dict[str, object]: ...
 
 
-async def close_customer_connections() -> None:
-    ...
+async def close_customer_connections() -> None: ...
 
 
 async def load_request_user_profile() -> RequestUserProfile | None:
@@ -428,6 +422,11 @@ def register() -> None:
     register_new_agent_tool_recommendations(["customer_lookup"])
     register_agent_artifact_defaults("CustomerAgent", {"warehouse_query_result"})
     register_new_agent_skill_defaults(["customer-playbook"])
+    register_catalog_exposure_policy(
+        policy_id="customer.catalog",
+        hidden_tools={"internal_admin_probe"},
+        hidden_artifacts={"internal_audit_record"},
+    )
     register_extension_api_router(
         "customer.api",
         api_router,
@@ -510,6 +509,7 @@ Supported extension capabilities are:
 | Native integration provisioning | `register_native_integration_provisioner(...)` in `framework.extensions` |
 | Shared client singleton ownership | `register_extension_client(...)` in `framework.extensions` |
 | Default agent-tool and agent-relationship assignments, new-agent tool/skill selections, and readiness | contribution helpers in `framework.extensions` |
+| Client catalog exposure | `register_catalog_exposure_policy(...)` with exact tool and artifact names |
 | Trusted HTTP endpoints | `register_extension_api_router(...)` with an explicit `API_V1` or `FIXED_PATH` mount |
 | Scheduled jobs | `register_extension_scheduled_job(...)` with an exact cron, timezone, and async handler |
 | Bounded process cleanup | `register_extension_shutdown_hook(...)` with a stable id and async callback |
@@ -657,6 +657,25 @@ Recommended tools affect only the preselected catalog shown by new-agent
 creation UIs. They do not assign a tool or change its source/eligibility, and
 startup rejects recommendations for tools the composed runtime did not
 register.
+
+Catalog exposure policy is process-wide and additive across configured
+extensions. `register_catalog_exposure_policy(policy_id=..., hidden_tools=...,
+hidden_artifacts=...)` removes exact names from client configuration and
+discovery views without disabling their runtime registrations. Existing active
+assignments remain executable and are automatically carried through replacement
+updates that contain only the visible selections. A hidden name cannot be newly
+assigned through tool or artifact configuration endpoints; direct catalog reads
+and mutations treat it as absent. Runtime registries, execution schemas, and
+artifact parsing remain inclusive, and `/api/v1/artifacts/types` continues returning unavailable,
+archived, or catalog-hidden types needed to render historical content.
+
+Policy ids use stable lowercase dot/dash identifiers. Re-registering the exact
+same id and sets is idempotent; reusing an id with different sets fails startup.
+Different policy ids combine by set union, so overlap is harmless. Exact resource
+names are validated but need not exist in the current process: unknown names are
+inert by design, allowing an extension and core to roll forward or back in either
+order. A policy must hide at least one resource, and duplicate names within one
+registration are rejected.
 
 Extensions that own a client used by `@depends_on_client(...)` contribute its
 `BaseClientSingleton` through `register_extension_client(...)`. AgentFlow

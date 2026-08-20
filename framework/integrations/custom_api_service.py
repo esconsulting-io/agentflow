@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import CustomApiIntegrationModel, TenantIntegrationModel
+from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.integrations.custom_api_models import (
     CUSTOM_API_CONFIG_KEY,
     CUSTOM_API_CREATED_VIA,
@@ -328,6 +329,20 @@ class CustomApiIntegrationService:
 
     async def delete_integration(self, *, tenant_id: str, integration_id: str, user_id: str) -> bool:
         async with tenant_context(tenant_id), (await get_database()).async_session_factory() as session:
+            managed_tool_names = (
+                await session.execute(
+                    sa.text(
+                        """
+                        SELECT name FROM tools
+                        WHERE extra_metadata->>'created_via' = :created_via
+                          AND extra_metadata->>'custom_api_integration_id' = :integration_id
+                        """
+                    ),
+                    {"created_via": CUSTOM_API_CREATED_VIA, "integration_id": integration_id},
+                )
+            ).scalars()
+            if any(not is_tool_exposed_in_catalog(str(name)) for name in managed_tool_names):
+                raise ValueError("Unknown integration id")
             result = await session.execute(
                 sa.update(CustomApiIntegrationModel)
                 .where(
@@ -441,6 +456,14 @@ class CustomApiIntegrationService:
             str(row.extra_metadata.get("custom_api_operation_key")): ToolService._row_to_tool_data(row)
             for row in existing_rows
         }
+        hidden_existing_keys = {
+            key for key, tool in existing_by_key.items() if not is_tool_exposed_in_catalog(tool.name)
+        }
+        hidden_prepared_names = sorted(
+            name for name, _description, _config, _schema in prepared.values() if not is_tool_exposed_in_catalog(name)
+        )
+        if hidden_prepared_names:
+            raise ValueError("Generated tool name is unavailable in this installation")
         names = [entry[0] for entry in prepared.values()]
         if names:
             collisions = (
@@ -502,13 +525,15 @@ class CustomApiIntegrationService:
             )
             active_tool_ids.append(existing.id)
 
-        removed_ids = [row.id for key, row in existing_by_key.items() if key not in prepared]
+        removed_ids = [
+            row.id for key, row in existing_by_key.items() if key not in prepared and key not in hidden_existing_keys
+        ]
         if removed_ids:
             await session.execute(
                 sa.text("UPDATE tools SET is_active = false, updated_at = :now WHERE id = ANY(CAST(:ids AS uuid[]))"),
                 {"ids": removed_ids, "now": now},
             )
-        existing_tool_ids = [str(row.id) for row in existing_by_key.values()]
+        existing_tool_ids = [str(row.id) for key, row in existing_by_key.items() if key not in hidden_existing_keys]
         managed_tool_ids = list(dict.fromkeys([*existing_tool_ids, *active_tool_ids]))
         if managed_tool_ids:
             await session.execute(

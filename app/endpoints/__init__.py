@@ -52,7 +52,6 @@ from app.endpoints.tenant_provisioning import router as tenant_provisioning_rout
 from app.endpoints.tenant_settings import router as tenant_settings_router
 from app.endpoints.toolkits import router as toolkits_router
 from app.endpoints.usage import router as usage_router
-from app.endpoints.vapi_webhook import router as vapi_webhook_router
 from app.endpoints.wiki import router as wiki_router
 
 # Export all routers
@@ -94,7 +93,6 @@ __all__ = [
     "files_router",
     "goal_continuations_internal_router",
     "integrations_router",
-    "vapi_webhook_router",
     "skills_router",
     "agent_guardrails_router",
     "artifact_types_router",

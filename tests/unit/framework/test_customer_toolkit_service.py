@@ -2,9 +2,12 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.extensions import register_catalog_exposure_policy
+from framework.extensions.contributions import extension_contribution_registry
 from framework.integrations.tool_dependencies import (
     clear_customer_tool_integration_dependencies,
     get_tool_integration_dependencies,
@@ -91,6 +94,43 @@ def test_preview_customer_toolkit_source_accepts_jsdoc_module() -> None:
     assert preview["tools"][0]["network_allowlist"] == ["api.example.com"]
 
 
+def test_toolkit_preview_rejects_policy_hidden_generated_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(module, "_parse_module_source", lambda *_args, **_kwargs: [SimpleNamespace(name="hidden_tool")])
+    snapshot = extension_contribution_registry.snapshot()
+    try:
+        register_catalog_exposure_policy("test.catalog", hidden_tools={"hidden_tool"})
+
+        with pytest.raises(module.CustomerToolkitError, match="unavailable"):
+            module.preview_customer_toolkit_source("export function hidden_tool() {}", module_name="hidden-tools")
+    finally:
+        extension_contribution_registry.restore(snapshot)
+
+
+@pytest.mark.asyncio
+async def test_toolkit_import_rejects_policy_hidden_name_before_archiving_or_persistence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(module, "_parse_module_source", lambda *_args, **_kwargs: [SimpleNamespace(name="hidden_tool")])
+    archive = AsyncMock()
+    monkeypatch.setattr(module, "_archive_module_source", archive)
+    snapshot = extension_contribution_registry.snapshot()
+    try:
+        register_catalog_exposure_policy("test.catalog", hidden_tools={"hidden_tool"})
+
+        with pytest.raises(module.CustomerToolkitError, match="unavailable"):
+            await module.import_customer_toolkit(
+                tenant_id="tenant-a",
+                user_id="user-a",
+                agent_id="agent-a",
+                source="export function hidden_tool() {}",
+                module_name="hidden-tools",
+            )
+    finally:
+        extension_contribution_registry.restore(snapshot)
+
+    archive.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_list_customer_toolkits_groups_by_module_name(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_list_tools(*, include_system: bool, limit: int, offset: int) -> list[ToolData]:
@@ -133,6 +173,44 @@ async def test_list_customer_toolkits_groups_by_module_name(monkeypatch: pytest.
             ],
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_toolkit_catalog_hides_entire_module_when_one_module_tool_is_hidden(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _tool(name: str, module_name: str) -> ToolData:
+        return ToolData(
+            id=f"id-{name}",
+            name=name,
+            description=name,
+            function_code="",
+            source="toolkit",
+            metadata={
+                "module_name": module_name,
+                "module_sha256": f"sha-{module_name}",
+                "module_s3_key": f"toolkits/{module_name}.ts",
+                "export_name": name,
+            },
+        )
+
+    async def fake_list_tools(*, include_system: bool, limit: int, offset: int) -> list[ToolData]:
+        return [
+            _tool("visible_tool", "mixed-tools"),
+            _tool("hidden_tool", "mixed-tools"),
+            _tool("safe_tool", "safe-tools"),
+        ]
+
+    monkeypatch.setattr(module.ToolService, "list_tools", fake_list_tools)
+    snapshot = extension_contribution_registry.snapshot()
+    try:
+        register_catalog_exposure_policy("test.catalog", hidden_tools={"hidden_tool"})
+
+        result = await module.list_customer_toolkits()
+    finally:
+        extension_contribution_registry.restore(snapshot)
+
+    assert [entry["module_name"] for entry in result] == ["safe-tools"]
 
 
 @pytest.mark.asyncio

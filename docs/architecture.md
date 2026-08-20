@@ -74,8 +74,8 @@ check `context.cancellation_token`.
 - `app/` — HTTP surface. `app/asgi.py` builds the FastAPI app, mounts
   middleware (CORS, GZip, tracing), wires `app/lifespan.py`, and
   mounts customer-facing routers under `/api/v1/*`. Fixed internal
-  exceptions remain outside `/api/v1` (`/internal/*`, Vapi paths, and
-  health probes). `app/endpoints/*.py` parse inputs, check
+  exceptions remain outside `/api/v1` (`/internal/*` and health probes).
+  `app/endpoints/*.py` parse inputs, check
   authZ, then delegate to framework services. `app/endpoints/shared.py`
   holds cross-endpoint helpers. `app/middleware/` owns ASGI/auth
   middleware. `app/endpoints/principal_guards.py` applies endpoint-specific

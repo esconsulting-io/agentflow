@@ -14,6 +14,8 @@ import pytest
 from app.endpoints import manifests as manifest_endpoint
 from app.endpoints.manifests import artifacts, prompts, sub_agents, tools
 from framework.artifacts import Artifact, specs as artifact_specs
+from framework.extensions import register_catalog_exposure_policy
+from framework.extensions.contributions import extension_contribution_registry
 from framework.models.enums import ExecutionType
 import framework.prompts  # noqa: F401 — triggers content discovery
 from framework.tools.integration_dependencies import (
@@ -82,6 +84,33 @@ def test_tools_returns_id_name_description_auth_async_shape() -> None:
             "integration_dependencies": [],
         },
     ]
+
+
+def test_tools_manifest_filters_policy_hidden_tools_without_mutating_runtime_agent() -> None:
+    visible = MagicMock(id="tool-visible", description="Visible", role=ExecutionType.TOOL)
+    visible.name = "visible_tool"
+    visible.auth = None
+    visible.supports_async = False
+    visible.client_dependencies = ()
+    visible.integration_dependencies = ()
+    hidden = MagicMock(id="tool-hidden", description="Hidden", role=ExecutionType.TOOL)
+    hidden.name = "hidden_tool"
+    hidden.auth = None
+    hidden.supports_async = False
+    hidden.client_dependencies = ()
+    hidden.integration_dependencies = ()
+    fake_agent = MagicMock()
+    fake_agent.get_tools.return_value = [visible, hidden]
+    snapshot = extension_contribution_registry.snapshot()
+    try:
+        register_catalog_exposure_policy("test.catalog", hidden_tools={hidden.name})
+
+        result = tools(fake_agent)
+    finally:
+        extension_contribution_registry.restore(snapshot)
+
+    assert [entry["name"] for entry in result] == [visible.name]
+    assert fake_agent.get_tools.return_value == [visible, hidden]
 
 
 def test_tools_manifest_includes_catalog_visible_integration_dependencies() -> None:
@@ -224,6 +253,44 @@ async def test_artifacts_manifest_includes_event_only_actions(monkeypatch: pytes
         "route": "event",
         "triggers_follow_up": False,
     }
+
+
+@pytest.mark.asyncio
+async def test_artifacts_manifest_filters_policy_hidden_assignments(monkeypatch: pytest.MonkeyPatch) -> None:
+    visible = Artifact(
+        id="44444444-5555-6666-7777-888888888888",
+        name="visible_artifact",
+        description="Visible",
+        body="",
+        label="Visible",
+        icon="activity",
+        default_status="Ready",
+        in_progress_status="Loading",
+    )
+    hidden = Artifact(
+        id="55555555-6666-7777-8888-999999999999",
+        name="hidden_artifact",
+        description="Hidden",
+        body="",
+        label="Hidden",
+        icon="activity",
+        default_status="Ready",
+        in_progress_status="Loading",
+    )
+
+    async def _list_artifacts(*, db, agent_id: str) -> list[Artifact]:
+        return [visible, hidden]
+
+    monkeypatch.setattr(manifest_endpoint, "list_artifacts", _list_artifacts)
+    snapshot = extension_contribution_registry.snapshot()
+    try:
+        register_catalog_exposure_policy("test.catalog", hidden_artifacts={hidden.name})
+
+        result = await artifacts(db=object(), agent_id="agent-1")
+    finally:
+        extension_contribution_registry.restore(snapshot)
+
+    assert [entry["name"] for entry in result] == [visible.name]
 
 
 @pytest.mark.asyncio

@@ -32,7 +32,6 @@ from framework.utils.datetime_utils import utc_now_naive
 # These framework tools must be importable so their @tool registrations run
 # before parametrized cases below execute the eviction sweep.
 import tools.basic.file_operations  # noqa: F401
-import tools.calls.call_tools  # noqa: F401
 import tools.conversations.read_conversation  # noqa: F401
 import tools.conversations.search_current_conversation  # noqa: F401
 import tools.conversations.search_past_conversations  # noqa: F401
@@ -59,8 +58,6 @@ EVICTABLE_TOOL_NAMES: tuple[str, ...] = (
     "search_past_conversations",
     "search_web",
 )
-
-NON_EVICTABLE_ACTION_TOOL_NAMES: tuple[str, ...] = ("make_call",)
 
 
 def _big_payload(tool_name: str) -> str:
@@ -145,13 +142,6 @@ def test_framework_tools_declare_evictable(tool_name):
     registered = tool_registry.get_tool(tool_name)
     assert registered is not None, f"{tool_name} not registered"
     assert registered.evictable is True
-
-
-@pytest.mark.parametrize("tool_name", NON_EVICTABLE_ACTION_TOOL_NAMES)
-def test_action_tools_remain_non_evictable(tool_name):
-    registered = tool_registry.get_tool(tool_name)
-    assert registered is not None, f"{tool_name} not registered"
-    assert registered.evictable is False
 
 
 def test_research_sub_agent_defaults_to_evictable():

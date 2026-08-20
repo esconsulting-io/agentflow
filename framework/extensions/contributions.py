@@ -90,6 +90,15 @@ class ExtensionStreamingTagsContribution:
 
 
 @dataclass(frozen=True, slots=True)
+class CatalogExposurePolicyContribution:
+    """Installation policy for resources omitted from client configuration catalogs."""
+
+    policy_id: str
+    hidden_tools: frozenset[str]
+    hidden_artifacts: frozenset[str]
+
+
+@dataclass(frozen=True, slots=True)
 class ExtensionContributionSnapshot:
     agent_tool_defaults: Mapping[str, frozenset[str]]
     agent_artifact_defaults: Mapping[str, frozenset[str]]
@@ -103,6 +112,7 @@ class ExtensionContributionSnapshot:
     shutdown_hooks: Mapping[str, ExtensionShutdownHook]
     platform_model_policies: Mapping[str, ExtensionPlatformModelPolicyContribution]
     streaming_tags: Mapping[str, ExtensionStreamingTagsContribution]
+    catalog_exposure_policies: Mapping[str, CatalogExposurePolicyContribution]
 
 
 class ExtensionContributionRegistry:
@@ -121,7 +131,62 @@ class ExtensionContributionRegistry:
         self._shutdown_hooks: dict[str, ExtensionShutdownHook] = {}
         self._platform_model_policies: dict[str, ExtensionPlatformModelPolicyContribution] = {}
         self._streaming_tags: dict[str, ExtensionStreamingTagsContribution] = {}
+        self._catalog_exposure_policies: dict[str, CatalogExposurePolicyContribution] = {}
         self._lock = threading.RLock()
+
+    def register_catalog_exposure_policy(
+        self,
+        policy_id: str,
+        *,
+        hidden_tools: Iterable[str] = (),
+        hidden_artifacts: Iterable[str] = (),
+    ) -> None:
+        """Register one additive, process-wide client catalog exposure policy.
+
+        Unknown resource names are intentionally accepted. A policy can therefore
+        deploy before the core version that introduces a resource and remain
+        installed after a later core version removes it.
+        """
+        if not isinstance(policy_id, str) or not _HOOK_ID_RE.fullmatch(policy_id):
+            raise ExtensionContributionError("policy_id must be a lowercase identifier using dots or dashes")
+        if isinstance(hidden_tools, str) or isinstance(hidden_artifacts, str):
+            raise ExtensionContributionError("hidden_tools and hidden_artifacts must be iterables of exact names")
+
+        tools = tuple(hidden_tools)
+        artifacts = tuple(hidden_artifacts)
+        if not tools and not artifacts:
+            raise ExtensionContributionError("a catalog exposure policy must hide at least one tool or artifact")
+        invalid_tools = sorted(
+            repr(name) for name in tools if not isinstance(name, str) or not _TOOL_NAME_RE.fullmatch(name)
+        )
+        if invalid_tools:
+            raise ExtensionContributionError(
+                f"hidden_tools must contain lowercase snake_case tool names: {invalid_tools}"
+            )
+        invalid_artifacts = sorted(
+            repr(name) for name in artifacts if not isinstance(name, str) or not _ARTIFACT_NAME_RE.fullmatch(name)
+        )
+        if invalid_artifacts:
+            raise ExtensionContributionError(
+                f"hidden_artifacts must contain lowercase snake_case artifact names: {invalid_artifacts}"
+            )
+        if len(tools) != len(set(tools)):
+            raise ExtensionContributionError("hidden_tools must not contain duplicates")
+        if len(artifacts) != len(set(artifacts)):
+            raise ExtensionContributionError("hidden_artifacts must not contain duplicates")
+
+        contribution = CatalogExposurePolicyContribution(
+            policy_id=policy_id,
+            hidden_tools=frozenset(tools),
+            hidden_artifacts=frozenset(artifacts),
+        )
+        with self._lock:
+            existing = self._catalog_exposure_policies.get(policy_id)
+            if existing == contribution:
+                return
+            if existing is not None:
+                raise ExtensionContributionError(f"catalog exposure policy {policy_id!r} is already registered")
+            self._catalog_exposure_policies[policy_id] = contribution
 
     def register_platform_model_policy(
         self,
@@ -546,6 +611,26 @@ class ExtensionContributionRegistry:
         with self._lock:
             return tuple(self._streaming_tags[owner_id] for owner_id in sorted(self._streaming_tags))
 
+    def catalog_exposure_policies(self) -> tuple[CatalogExposurePolicyContribution, ...]:
+        with self._lock:
+            return tuple(
+                self._catalog_exposure_policies[policy_id] for policy_id in sorted(self._catalog_exposure_policies)
+            )
+
+    def hidden_catalog_tool_names(self) -> frozenset[str]:
+        with self._lock:
+            return frozenset(
+                tool_name for policy in self._catalog_exposure_policies.values() for tool_name in policy.hidden_tools
+            )
+
+    def hidden_catalog_artifact_names(self) -> frozenset[str]:
+        with self._lock:
+            return frozenset(
+                artifact_name
+                for policy in self._catalog_exposure_policies.values()
+                for artifact_name in policy.hidden_artifacts
+            )
+
     def validate_streaming_tags(self, *, reserved_tags: Collection[str]) -> None:
         """Reject extension tags claimed by core or registered artifacts."""
         reserved = set(reserved_tags)
@@ -656,6 +741,7 @@ class ExtensionContributionRegistry:
                 shutdown_hooks=dict(self._shutdown_hooks),
                 platform_model_policies=dict(self._platform_model_policies),
                 streaming_tags=dict(self._streaming_tags),
+                catalog_exposure_policies=dict(self._catalog_exposure_policies),
             )
 
     def restore(self, snapshot: ExtensionContributionSnapshot) -> None:
@@ -684,6 +770,8 @@ class ExtensionContributionRegistry:
             self._platform_model_policies.update(snapshot.platform_model_policies)
             self._streaming_tags.clear()
             self._streaming_tags.update(snapshot.streaming_tags)
+            self._catalog_exposure_policies.clear()
+            self._catalog_exposure_policies.update(snapshot.catalog_exposure_policies)
 
 
 extension_contribution_registry = ExtensionContributionRegistry()
@@ -692,6 +780,20 @@ extension_contribution_registry = ExtensionContributionRegistry()
 def register_agent_tool_defaults(agent_name: str, tool_names: Iterable[str]) -> None:
     """Add default tool assignments for a code-registered extension agent."""
     extension_contribution_registry.register_agent_tool_defaults(agent_name, tool_names)
+
+
+def register_catalog_exposure_policy(
+    policy_id: str,
+    *,
+    hidden_tools: Iterable[str] = (),
+    hidden_artifacts: Iterable[str] = (),
+) -> None:
+    """Hide named resources from client configuration catalogs without disabling runtime use."""
+    extension_contribution_registry.register_catalog_exposure_policy(
+        policy_id,
+        hidden_tools=hidden_tools,
+        hidden_artifacts=hidden_artifacts,
+    )
 
 
 def register_agent_relationship_defaults(parent_agent_name: str, child_agent_names: Iterable[str]) -> None:
@@ -784,6 +886,7 @@ def register_extension_platform_model_policy(
 
 
 __all__ = [
+    "CatalogExposurePolicyContribution",
     "ExtensionApiRouterContribution",
     "ExtensionApiRouterMount",
     "ExtensionContributionError",
@@ -798,6 +901,7 @@ __all__ = [
     "register_agent_artifact_defaults",
     "register_agent_relationship_defaults",
     "register_agent_tool_defaults",
+    "register_catalog_exposure_policy",
     "register_extension_api_router",
     "register_extension_client",
     "register_extension_readiness_check",

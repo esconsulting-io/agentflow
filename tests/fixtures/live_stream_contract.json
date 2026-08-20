@@ -23,15 +23,15 @@
       "parent_call_id": "agent_root",
       "root_call_id": "agent_root",
       "content": {
-        "name": "make_call",
+        "name": "long_running_operation",
         "role": "tool",
         "input": {
-          "contact_name": "Alex"
+          "operation": "export"
         }
       },
       "metadata": {
         "content_type": "json",
-        "display_name": "Make Call",
+        "display_name": "Long Operation",
         "show_in_panel": false
       },
       "timestamp": "2026-05-01T12:00:01Z",
@@ -44,13 +44,13 @@
       "root_call_id": "agent_root",
       "content": {
         "type": "tool_progress",
-        "phase": "dialing",
-        "status": "Calling Alex"
+        "phase": "starting",
+        "status": "Starting export"
       },
       "metadata": {
         "content_type": "tool_progress",
         "live_output": true,
-        "display_name": "Make Call",
+        "display_name": "Long Operation",
         "show_in_panel": false
       },
       "timestamp": "2026-05-01T12:00:02Z",
@@ -63,20 +63,20 @@
       "root_call_id": "agent_root",
       "content": {
         "type": "tool_result_delta",
-        "result_type": "vapi_call_transcript",
+        "result_type": "operation_transcript",
         "status": "in_progress",
         "transcript_messages": [
           {
             "role": "assistant",
-            "content": "Hi Alex, this is Syncly."
+            "content": "The export has started."
           }
         ],
-        "partial_transcript": "Does tomorrow still work?"
+        "partial_transcript": "The export is halfway done."
       },
       "metadata": {
         "content_type": "tool_result_delta",
         "live_output": true,
-        "display_name": "Make Call",
+        "display_name": "Long Operation",
         "show_in_panel": false
       },
       "timestamp": "2026-05-01T12:00:03Z",
@@ -131,13 +131,13 @@
       "content": {
         "result": {
           "status": "completed",
-          "transcript": "Hi Alex, this is Syncly. Does tomorrow still work?"
+          "transcript": "The export started and completed successfully."
         },
         "duration": 12.4
       },
       "metadata": {
         "content_type": "json",
-        "display_name": "Make Call"
+        "display_name": "Long Operation"
       },
       "timestamp": "2026-05-01T12:00:06Z",
       "seq": 6

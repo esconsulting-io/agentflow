@@ -28,6 +28,7 @@ _EMPTY_CREATE_RESOURCES = {
 }
 
 _ToolRow = namedtuple("_ToolRow", ["id", "name"])
+_ArtifactRow = namedtuple("_ArtifactRow", ["id", "name", "available", "actively_assigned"])
 
 
 class _Result:
@@ -147,7 +148,15 @@ class _FakeSession:
             return _Result(rows=[(skill_id,) for skill_id in self._requested_active_catalog_ids(bound_params, "skill")])
         if "FROM artifacts" in sql:
             return _Result(
-                rows=[(artifact_id,) for artifact_id in self._requested_active_catalog_ids(bound_params, "artifact")]
+                rows=[
+                    _ArtifactRow(
+                        id=artifact_id,
+                        name=artifact_id,
+                        available=True,
+                        actively_assigned=False,
+                    )
+                    for artifact_id in self._requested_active_catalog_ids(bound_params, "artifact")
+                ]
             )
         if "FROM tools" in sql:
             requested = self._requested_values(bound_params)

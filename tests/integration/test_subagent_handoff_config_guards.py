@@ -26,11 +26,15 @@ from app.endpoints import management
 from app.endpoints.shared import AgentConfigUpdate
 from config.settings import MAIN_AGENT_NAME
 from framework.database.connection import get_current_tenant, get_database, set_current_tenant
-from framework.database.migration_models import Agent, ArtifactModel, SkillModel
+from framework.database.migration_models import Agent, ArtifactModel, SkillModel, ToolModel
+from framework.extensions import register_catalog_exposure_policy
+from framework.extensions.contributions import extension_contribution_registry
 from framework.services.subagent_service import (
+    InvalidToolAssignmentsError,
     SubAgentService,
     validate_artifact_ids,
     validate_skill_ids,
+    validate_tool_ids,
 )
 
 pytestmark = [
@@ -107,6 +111,21 @@ async def _delete_catalog(db, *, skill_id: str, artifact_id: str) -> None:
         await session.commit()
 
 
+async def _active_tool_ids(db, agent_id: str) -> list[str]:
+    async with db.async_session_factory() as session:
+        rows = await session.execute(
+            text(
+                """
+                SELECT tool_id::text FROM agent_tools
+                WHERE agent_id = :agent_id AND is_active = true
+                ORDER BY tool_id
+                """
+            ),
+            {"agent_id": agent_id},
+        )
+    return list(rows.scalars())
+
+
 async def test_disabled_skill_and_artifact_round_trip_through_subagent_update() -> None:
     db = await get_database()
     suffix = uuid4().hex[:12]
@@ -167,6 +186,161 @@ async def test_disabled_skill_and_artifact_round_trip_through_subagent_update() 
     finally:
         await _delete_agents(db, [parent_id, child_id])
         await _delete_catalog(db, skill_id=skill_id, artifact_id=artifact_id)
+
+
+async def test_visible_only_resource_updates_preserve_hidden_assignments_and_reject_new_ones() -> None:
+    db = await get_database()
+    suffix = uuid4().hex[:12]
+    agent_id = f"catalog-policy-agent-{suffix}"
+    other_agent_id = f"catalog-policy-other-{suffix}"
+    visible_tool_id = uuid4()
+    hidden_tool_id = uuid4()
+    visible_artifact_id = uuid4()
+    hidden_artifact_id = uuid4()
+    visible_tool_name = f"visible_tool_{suffix}"
+    hidden_tool_name = f"hidden_tool_{suffix}"
+    visible_artifact_name = f"visible_artifact_{suffix}"
+    hidden_artifact_name = f"hidden_artifact_{suffix}"
+    policy_snapshot = extension_contribution_registry.snapshot()
+
+    try:
+        async with db.async_session_factory() as session:
+            session.add_all(
+                [
+                    Agent(id=agent_id, name=f"CatalogPolicyAgent{suffix}", is_system_agent=False, is_active=True),
+                    Agent(
+                        id=other_agent_id,
+                        name=f"CatalogPolicyOther{suffix}",
+                        is_system_agent=False,
+                        is_active=True,
+                    ),
+                    ToolModel(
+                        id=visible_tool_id,
+                        name=visible_tool_name,
+                        description="Visible tool",
+                        source="custom",
+                        is_active=True,
+                    ),
+                    ToolModel(
+                        id=hidden_tool_id,
+                        name=hidden_tool_name,
+                        description="Hidden tool",
+                        source="custom",
+                        is_active=True,
+                    ),
+                    ArtifactModel(
+                        id=visible_artifact_id,
+                        name=visible_artifact_name,
+                        description="Visible artifact",
+                        label="Visible artifact",
+                        available=True,
+                        is_active=True,
+                    ),
+                    ArtifactModel(
+                        id=hidden_artifact_id,
+                        name=hidden_artifact_name,
+                        description="Hidden artifact",
+                        label="Hidden artifact",
+                        available=True,
+                        is_active=True,
+                    ),
+                ]
+            )
+            await session.commit()
+
+        await db.update_agent_configuration(
+            agent_id,
+            {},
+            tool_ids=[str(visible_tool_id), str(hidden_tool_id)],
+            artifact_ids=[str(visible_artifact_id), str(hidden_artifact_id)],
+        )
+        register_catalog_exposure_policy(
+            "test.catalog",
+            hidden_tools={hidden_tool_name},
+            hidden_artifacts={hidden_artifact_name},
+        )
+
+        await SubAgentService.update_sub_agent(
+            agent_id=agent_id,
+            updates={
+                "tool_ids": [str(visible_tool_id)],
+                "artifact_ids": [str(visible_artifact_id)],
+            },
+        )
+        assert set(await _active_tool_ids(db, agent_id)) >= {str(visible_tool_id), str(hidden_tool_id)}
+        assert set(await db.get_artifacts(agent_id)) == {str(visible_artifact_id), str(hidden_artifact_id)}
+
+        with pytest.raises(InvalidToolAssignmentsError, match="not found or inactive"):
+            await validate_tool_ids(db, [str(hidden_tool_id)], agent_id=other_agent_id)
+        with pytest.raises(ValueError, match="not found, inactive, or unavailable"):
+            await validate_artifact_ids(db, [str(hidden_artifact_id)], agent_id=other_agent_id)
+
+        await SubAgentService.update_sub_agent(
+            agent_id=agent_id,
+            updates={"tool_ids": [], "artifact_ids": []},
+        )
+        active_tool_ids = await _active_tool_ids(db, agent_id)
+        assert str(hidden_tool_id) in active_tool_ids
+        assert str(visible_tool_id) not in active_tool_ids
+        assert await db.get_artifacts(agent_id) == [str(hidden_artifact_id)]
+    finally:
+        extension_contribution_registry.restore(policy_snapshot)
+        await _delete_agents(db, [agent_id, other_agent_id])
+        async with db.async_session_factory() as session:
+            await session.execute(
+                text("DELETE FROM tools WHERE id = ANY(CAST(:ids AS uuid[]))"),
+                {"ids": [str(visible_tool_id), str(hidden_tool_id)]},
+            )
+            await session.execute(
+                text("DELETE FROM artifacts WHERE id = ANY(CAST(:ids AS uuid[]))"),
+                {"ids": [str(visible_artifact_id), str(hidden_artifact_id)]},
+            )
+            await session.commit()
+
+
+async def test_inactive_hidden_tool_assignment_cannot_be_reactivated() -> None:
+    db = await get_database()
+    suffix = uuid4().hex[:12]
+    agent_id = f"inactive-hidden-agent-{suffix}"
+    hidden_tool_id = uuid4()
+    hidden_tool_name = f"inactive_hidden_tool_{suffix}"
+    policy_snapshot = extension_contribution_registry.snapshot()
+
+    try:
+        async with db.async_session_factory() as session:
+            session.add_all(
+                [
+                    Agent(id=agent_id, name=f"InactiveHiddenAgent{suffix}", is_system_agent=False, is_active=True),
+                    ToolModel(
+                        id=hidden_tool_id,
+                        name=hidden_tool_name,
+                        description="Historically assigned hidden tool",
+                        source="custom",
+                        is_active=True,
+                    ),
+                ]
+            )
+            await session.commit()
+
+        await db.update_agent_configuration(agent_id, {}, tool_ids=[str(hidden_tool_id)])
+        async with db.async_session_factory() as session:
+            await session.execute(
+                text("UPDATE agent_tools SET is_active = false WHERE agent_id = :agent_id AND tool_id = :tool_id"),
+                {"agent_id": agent_id, "tool_id": hidden_tool_id},
+            )
+            await session.commit()
+
+        register_catalog_exposure_policy("test.catalog", hidden_tools={hidden_tool_name})
+
+        with pytest.raises(InvalidToolAssignmentsError, match="not found or inactive"):
+            await validate_tool_ids(db, [str(hidden_tool_id)], agent_id=agent_id)
+        assert str(hidden_tool_id) not in await _active_tool_ids(db, agent_id)
+    finally:
+        extension_contribution_registry.restore(policy_snapshot)
+        await _delete_agents(db, [agent_id])
+        async with db.async_session_factory() as session:
+            await session.execute(text("DELETE FROM tools WHERE id = :tool_id"), {"tool_id": hidden_tool_id})
+            await session.commit()
 
 
 async def test_disabled_catalog_ids_validate_for_management_config_route() -> None:

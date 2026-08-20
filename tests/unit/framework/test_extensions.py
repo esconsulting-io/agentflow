@@ -28,6 +28,7 @@ from framework.extensions import (
     WorkflowEventWaitRequest,
     load_configured_extensions,
     load_extensions,
+    register_catalog_exposure_policy,
     register_extension_api_router,
     register_extension_client,
     register_extension_platform_model_policy,
@@ -37,6 +38,7 @@ from framework.extensions import (
     register_shared_integration_provider,
     register_workflow_event_provider,
 )
+from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.extensions.contributions import (
     ExtensionContributionError,
     ExtensionReadinessError,
@@ -173,6 +175,56 @@ def test_extension_agent_relationship_defaults_are_additive_and_strict() -> None
         extension_contribution_registry.validate_agent_relationship_defaults(registered_agent_names={"CustomerAgent"})
     with pytest.raises(ExtensionContributionError, match="own child"):
         register_agent_relationship_defaults("CustomerAgent", {"CustomerAgent"})
+
+
+def test_catalog_exposure_policies_union_and_accept_unknown_roll_forward_names() -> None:
+    register_catalog_exposure_policy(
+        "installation.catalog",
+        hidden_tools={"future_tool"},
+        hidden_artifacts={"future_artifact"},
+    )
+    register_catalog_exposure_policy(
+        "second.catalog",
+        hidden_tools={"future_tool", "other_tool"},
+    )
+    register_catalog_exposure_policy(
+        "installation.catalog",
+        hidden_tools={"future_tool"},
+        hidden_artifacts={"future_artifact"},
+    )
+
+    assert [policy.policy_id for policy in extension_contribution_registry.catalog_exposure_policies()] == [
+        "installation.catalog",
+        "second.catalog",
+    ]
+    assert extension_contribution_registry.hidden_catalog_tool_names() == frozenset({"future_tool", "other_tool"})
+    assert extension_contribution_registry.hidden_catalog_artifact_names() == frozenset({"future_artifact"})
+    assert not is_tool_exposed_in_catalog("future_tool")
+    assert is_tool_exposed_in_catalog("unrelated_tool")
+    assert not is_artifact_exposed_in_catalog("future_artifact")
+
+
+def test_catalog_exposure_policy_rejects_conflicting_duplicate_id() -> None:
+    register_catalog_exposure_policy("installation.catalog", hidden_tools={"first_tool"})
+
+    with pytest.raises(ExtensionContributionError, match="already registered"):
+        register_catalog_exposure_policy("installation.catalog", hidden_tools={"second_tool"})
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"policy_id": "Bad Policy", "hidden_tools": {"valid_tool"}},
+        {"policy_id": "empty.catalog"},
+        {"policy_id": "string.catalog", "hidden_tools": "valid_tool"},
+        {"policy_id": "duplicate.catalog", "hidden_tools": ["valid_tool", "valid_tool"]},
+        {"policy_id": "tool.catalog", "hidden_tools": {"Invalid-Tool"}},
+        {"policy_id": "artifact.catalog", "hidden_artifacts": {"Invalid Artifact"}},
+    ],
+)
+def test_catalog_exposure_policy_rejects_ambiguous_contracts(kwargs) -> None:
+    with pytest.raises(ExtensionContributionError):
+        register_catalog_exposure_policy(**kwargs)
 
 
 def test_core_does_not_install_shared_integration_or_workflow_event_providers() -> None:

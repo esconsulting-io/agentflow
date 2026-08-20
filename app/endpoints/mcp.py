@@ -20,6 +20,7 @@ from app.endpoints.tool_permissions import require_tool_scope_for_machine
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import MAIN_AGENT_NAME, local_development_features_enabled, settings
 from framework.database.connection import get_database, tenant_context
+from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.catalog import (
     McpCatalogManifest,
@@ -39,6 +40,7 @@ from framework.mcp.models import (
     CredentialScopePolicy,
     McpServerRecord,
     McpServerStatus,
+    build_agentflow_tool_name,
     index_imported_mcp_tools,
     validate_allowed_credential_scopes,
     validate_credential_scope_allowed,
@@ -857,13 +859,20 @@ async def _server_response_with_lookups(
     )
 
 
-async def _discovery_response(discovery, *, server_id: str) -> McpDiscoveryResponse:
-    imported_tools = await McpService.list_imported_tools(server_id)
+async def _discovery_response(discovery, *, server: McpServerRecord) -> McpDiscoveryResponse:
+    imported_tools = await McpService.list_imported_tools(server.id)
     imported_by_remote_name = index_imported_mcp_tools(imported_tools)
     tool_responses: list[McpDiscoveredToolResponse] = []
     for tool in discovery.tools:
         imported = imported_by_remote_name.get(tool.remote_tool_name)
         imported_tool = imported.tool if imported else None
+        agentflow_tool_name = (
+            imported_tool.name
+            if imported_tool is not None
+            else build_agentflow_tool_name(server_name=server.name, remote_tool_name=tool.remote_tool_name)
+        )
+        if not is_tool_exposed_in_catalog(agentflow_tool_name):
+            continue
         tool_responses.append(
             McpDiscoveredToolResponse(
                 remote_tool_name=tool.remote_tool_name,
@@ -1134,7 +1143,7 @@ async def get_mcp_server_catalog(
         discovery = _stored_catalog_discovery(server)
         if discovery is None:
             raise HTTPException(status_code=404, detail="MCP server has no discovered catalog")
-        return await _discovery_response(discovery, server_id=server.id)
+        return await _discovery_response(discovery, server=server)
     except HTTPException:
         raise
     except (McpServiceError, TypeError, ValueError) as exc:
@@ -1811,7 +1820,7 @@ async def _discover_mcp_server(
     )
     if not provisioned:
         _invalidate_tool_registry_after_committed_mcp_mutation("mcp discovery")
-    return await _discovery_response(discovery, server_id=server.id)
+    return await _discovery_response(discovery, server=server)
 
 
 @router.post("/servers/{server_id}/tools/import", response_model=McpToolImportResponse)

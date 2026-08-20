@@ -15,6 +15,8 @@ from sqlalchemy.exc import IntegrityError
 from app.asgi import app
 from app.endpoints import mcp as mcp_endpoint_module
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.extensions import register_catalog_exposure_policy
+from framework.extensions.contributions import extension_contribution_registry
 from framework.mcp.client import DiscoveredMcpTool, McpClientError, McpDiscoveryResult
 from framework.mcp.credentials import McpCredentialRecord, McpCredentialSummaryRecord
 from framework.mcp.models import McpServerRecord
@@ -115,6 +117,30 @@ def _discovery() -> McpDiscoveryResult:
         tools=[tool],
         catalog_digest="b" * 64,
     )
+
+
+@pytest.mark.asyncio
+async def test_mcp_discovery_picker_filters_policy_hidden_generated_tools(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = _server()
+
+    async def _list_imported_tools(_server_id: str) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(McpService, "list_imported_tools", staticmethod(_list_imported_tools))
+    snapshot = extension_contribution_registry.snapshot()
+    try:
+        register_catalog_exposure_policy(
+            "test.catalog",
+            hidden_tools={f"mcp_{server.name}_return_policy"},
+        )
+
+        response = await mcp_endpoint_module._discovery_response(_discovery(), server=server)
+    finally:
+        extension_contribution_registry.restore(snapshot)
+
+    assert response.tools == []
 
 
 def _imported_tool_configuration(
@@ -2612,6 +2638,44 @@ async def test_provision_catalog_tools_skips_already_imported(monkeypatch: pytes
     )
 
     # Already-imported tools are left untouched so admin enable/assign overrides survive reconnect.
+    assert provisioned == []
+    assert assigned == []
+
+
+async def test_provision_catalog_tools_skips_policy_hidden_generated_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = _oauth_server()
+    assigned: list[tuple[str, str]] = []
+
+    async def _get_database() -> _FakeAgentCatalogDb:
+        return _FakeAgentCatalogDb("agent-main", assigned)
+
+    async def _list_imported_tools(_server_id: str, **_kwargs: Any) -> list[Any]:
+        return []
+
+    async def _import_tool(**_kwargs: Any) -> Any:  # pragma: no cover - must not run
+        raise AssertionError("a policy-hidden tool must not be imported")
+
+    monkeypatch.setattr("framework.mcp.service.get_database", _get_database)
+    monkeypatch.setattr(McpService, "list_imported_tools", staticmethod(_list_imported_tools))
+    monkeypatch.setattr(McpService, "import_tool", staticmethod(_import_tool))
+    snapshot = extension_contribution_registry.snapshot()
+    try:
+        register_catalog_exposure_policy(
+            "test.catalog",
+            hidden_tools={f"mcp_{server.name}_return_policy"},
+        )
+        provisioned = await McpService.provision_catalog_tools_to_agent(
+            server=server,
+            discovery=_discovery(),
+            created_by_user_id=canonical_test_user_id("auth0|admin"),
+            credential_scope_policy="tenant_required",
+            agent_name="MainAgent",
+        )
+    finally:
+        extension_contribution_registry.restore(snapshot)
+
     assert provisioned == []
     assert assigned == []
 

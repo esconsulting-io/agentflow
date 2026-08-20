@@ -425,6 +425,7 @@ actionable findings.
 ```python
 # Logging
 from framework.logging.enhanced_logger import get_logger
+
 logger = get_logger(__name__)
 
 # Tool inspection

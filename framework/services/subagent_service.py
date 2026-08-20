@@ -19,6 +19,7 @@ from framework.database.migration_models import (
     SkillModel,
     ToolModel,
 )
+from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.guardrails.seeding import seed_default_guardrails_for_agent
 from framework.llm.model_registry import (
     apply_llm_config_update,
@@ -214,13 +215,13 @@ async def validate_artifact_ids(
 ) -> list[str]:
     """Validate available artifacts, retaining assigned unavailable artifacts on edits."""
     validated_ids, uuid_ids = _parse_catalog_resource_ids(artifact_ids, "artifact")
-    if not validated_ids:
+    if not validated_ids and agent_id is None:
         return []
 
     async with db.async_session_factory() as session:
         if agent_id is None:
             rows = await session.execute(
-                select(ArtifactModel.id).where(
+                select(ArtifactModel.id, ArtifactModel.name, ArtifactModel.available).where(
                     ArtifactModel.id.in_(uuid_ids),
                     ArtifactModel.is_active.is_(True),
                     ArtifactModel.available.is_(True),
@@ -229,28 +230,51 @@ async def validate_artifact_ids(
         else:
             rows = await session.execute(
                 text("""
-                    SELECT a.id::text
+                    SELECT
+                        a.id::text AS id,
+                        a.name,
+                        a.available,
+                        EXISTS (
+                            SELECT 1 FROM agent_artifacts existing
+                            WHERE existing.agent_id = :agent_id
+                              AND existing.artifact_id = a.id
+                              AND existing.is_active = true
+                        ) AS actively_assigned
                     FROM artifacts a
-                    WHERE a.id = ANY(CAST(:artifact_ids AS uuid[]))
-                      AND a.is_active = true
+                    WHERE a.is_active = true
                       AND (
-                          a.available = true
+                          a.id = ANY(CAST(:artifact_ids AS uuid[]))
                           OR EXISTS (
-                              SELECT 1 FROM agent_artifacts aa
-                              WHERE aa.agent_id = :agent_id
-                                AND aa.artifact_id = a.id
-                                AND aa.is_active = true
+                              SELECT 1 FROM agent_artifacts hidden_existing
+                              WHERE hidden_existing.agent_id = :agent_id
+                                AND hidden_existing.artifact_id = a.id
+                                AND hidden_existing.is_active = true
                           )
                       )
                 """),
                 {"artifact_ids": validated_ids, "agent_id": agent_id},
             )
-        existing = {str(resource_id) for resource_id in rows.scalars().all()}
+        artifact_rows = rows.fetchall()
+
+    requested = set(validated_ids)
+    existing: set[str] = set()
+    preserved_hidden_ids: list[str] = []
+    for row in artifact_rows:
+        resource_id = str(row.id)
+        exposed = is_artifact_exposed_in_catalog(str(row.name))
+        actively_assigned = bool(getattr(row, "actively_assigned", False))
+        if resource_id in requested and (bool(row.available) or actively_assigned) and (exposed or actively_assigned):
+            existing.add(resource_id)
+        if agent_id is not None and actively_assigned and not exposed:
+            preserved_hidden_ids.append(resource_id)
 
     missing = [resource_id for resource_id in validated_ids if resource_id not in existing]
     if missing:
         raise ValueError(f"Artifact ids not found, inactive, or unavailable: {', '.join(missing)}")
-    return validated_ids
+    return [
+        *validated_ids,
+        *(resource_id for resource_id in sorted(preserved_hidden_ids) if resource_id not in requested),
+    ]
 
 
 async def validate_tool_ids(db: Any, tool_ids: list[str] | None, *, agent_id: str | None = None) -> list[str]:
@@ -262,8 +286,8 @@ async def validate_tool_ids(db: Any, tool_ids: list[str] | None, *, agent_id: st
     genuinely unknown or never-assigned inactive ids still fail loudly.
     """
     if tool_ids is None:
-        return []
-    if not tool_ids:
+        tool_ids = []
+    if not tool_ids and agent_id is None:
         return []
 
     parsed_ids: list[uuid.UUID] = []
@@ -287,29 +311,57 @@ async def validate_tool_ids(db: Any, tool_ids: list[str] | None, *, agent_id: st
 
     async with db.async_session_factory() as session:
         if agent_id is None:
-            rows = await session.execute(select(ToolModel.id).where(ToolModel.id.in_(parsed_ids), ToolModel.is_active))
-            existing_ids = {str(tool_id) for tool_id in rows.scalars().all()}
+            rows = await session.execute(
+                select(ToolModel.id, ToolModel.name).where(ToolModel.id.in_(parsed_ids), ToolModel.is_active)
+            )
         else:
             rows = await session.execute(
                 text("""
-                    SELECT t.id::text FROM tools t
+                    SELECT
+                        t.id::text AS id,
+                        t.name,
+                        t.is_active,
+                        EXISTS (
+                            SELECT 1 FROM agent_tools existing
+                            WHERE existing.agent_id = :agent_id AND existing.tool_id = t.id
+                        ) AS already_assigned,
+                        EXISTS (
+                            SELECT 1 FROM agent_tools active_existing
+                            WHERE active_existing.agent_id = :agent_id
+                              AND active_existing.tool_id = t.id
+                              AND active_existing.is_active = true
+                        ) AS actively_assigned
+                    FROM tools t
                     WHERE t.id = ANY(CAST(:tool_ids AS uuid[]))
-                      AND (
-                          t.is_active = true
-                          OR EXISTS (
-                              SELECT 1 FROM agent_tools at
-                              WHERE at.agent_id = :agent_id AND at.tool_id = t.id
-                          )
+                       OR EXISTS (
+                            SELECT 1 FROM agent_tools hidden_existing
+                            WHERE hidden_existing.agent_id = :agent_id
+                              AND hidden_existing.tool_id = t.id
+                              AND hidden_existing.is_active = true
                       )
                 """),
                 {"tool_ids": canonical_ids, "agent_id": agent_id},
             )
-            existing_ids = set(rows.scalars().all())
+        tool_rows = rows.fetchall()
+
+    requested = set(canonical_ids)
+    existing_ids: set[str] = set()
+    preserved_hidden_ids: list[str] = []
+    for row in tool_rows:
+        tool_id = str(row.id)
+        exposed = is_tool_exposed_in_catalog(str(row.name))
+        already_assigned = bool(getattr(row, "already_assigned", False))
+        actively_assigned = bool(getattr(row, "actively_assigned", False))
+        active = bool(getattr(row, "is_active", True))
+        if tool_id in requested and (active or already_assigned) and (exposed or actively_assigned):
+            existing_ids.add(tool_id)
+        if agent_id is not None and actively_assigned and not exposed:
+            preserved_hidden_ids.append(tool_id)
 
     missing = [tool_id for tool_id in canonical_ids if tool_id not in existing_ids]
     if missing:
         raise InvalidToolAssignmentsError(f"Tool ids not found or inactive: {', '.join(missing)}")
-    return canonical_ids
+    return [*canonical_ids, *(tool_id for tool_id in sorted(preserved_hidden_ids) if tool_id not in requested)]
 
 
 def validate_tool_approval_overrides(

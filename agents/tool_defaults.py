@@ -77,7 +77,6 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "list_directory",
         "list_knowledge_bases",
         "list_youtube_videos",
-        "make_call",
         "model_council",
         "model_election",
         "read_file",

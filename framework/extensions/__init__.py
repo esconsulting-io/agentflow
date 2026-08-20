@@ -7,6 +7,7 @@ from framework.extensions.contracts import (
     InvalidExtensionError,
 )
 from framework.extensions.contributions import (
+    CatalogExposurePolicyContribution,
     ExtensionApiRouterContribution,
     ExtensionApiRouterMount,
     ExtensionContributionError,
@@ -20,6 +21,7 @@ from framework.extensions.contributions import (
     register_agent_artifact_defaults,
     register_agent_relationship_defaults,
     register_agent_tool_defaults,
+    register_catalog_exposure_policy,
     register_extension_api_router,
     register_extension_client,
     register_extension_platform_model_policy,
@@ -124,6 +126,7 @@ from framework.integrations.shared_provider import (
 __all__ = [
     "EXTENSION_API_VERSION",
     "AgentFlowExtension",
+    "CatalogExposurePolicyContribution",
     "DuplicateExtensionError",
     "DuplicateSharedIntegrationProviderError",
     "DuplicateWorkflowEventProviderError",
@@ -203,6 +206,7 @@ __all__ = [
     "register_agent_artifact_defaults",
     "register_agent_relationship_defaults",
     "register_agent_tool_defaults",
+    "register_catalog_exposure_policy",
     "register_extension_api_router",
     "register_extension_client",
     "register_extension_readiness_check",

@@ -56,7 +56,6 @@ from app.endpoints import (
     toolkits_router,
     universal_attachments_router,
     usage_router,
-    vapi_webhook_router,
     wiki_router,
 )
 from app.endpoints.approval import router as approval_router
@@ -650,9 +649,8 @@ async def global_exception_handler(request: Request, exc: Exception):
     return _attach_cors_headers(request, response)
 
 
-# Customer-facing routers mount under /api/v1. The internal/webhook
-# routers below keep fixed paths — internal/* is M2M; Vapi webhooks
-# are pinned upstream; / /health /ready stay at root for ALB probes.
+# Customer-facing routers mount under /api/v1. Internal routers keep fixed
+# paths for M2M callers; / /health /ready stay at root for ALB probes.
 _V1_ROUTERS = (
     admin_router,
     admin_scopes_router,
@@ -707,7 +705,6 @@ _INTERNAL_ROUTERS = (
     internal_execution_router,
     llm_internal_router,
     scheduled_jobs_internal_router,
-    vapi_webhook_router,
 )
 
 

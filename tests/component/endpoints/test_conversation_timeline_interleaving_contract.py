@@ -260,14 +260,14 @@ def test_timeline_emits_live_tool_output_for_pending_panel_tool():
             part_type="user",
             seq=0,
             part_id="u1",
-            content="call Alex",
+            content="run the export",
             started_at=base_ts,
         ),
         _part(
             part_type=AGENT_TEXT_PART_TYPE,
             seq=10,
             part_id="a1",
-            content="Starting the call.",
+            content="Starting the export.",
             call_id=root_call_id,
             started_at=base_ts + timedelta(milliseconds=10),
         ),
@@ -278,17 +278,17 @@ def test_timeline_emits_live_tool_output_for_pending_panel_tool():
             call_id="tool_call_live",
             parent_call_id=root_call_id,
             root_call_id=root_call_id,
-            tool_name="make_call",
+            tool_name="long_running_operation",
             status="running",
-            input_data={"phone_number": "+14155551234"},
+            input_data={"operation": "export"},
             output_data={
                 "type": "tool_result_delta",
-                "result_type": "vapi_call_transcript",
-                "call_id": "vapi_123",
+                "result_type": "operation_transcript",
+                "operation_id": "operation_123",
                 "status": "in-progress",
                 "transcript_messages": [{"role": "assistant", "content": "Hi Alex"}],
             },
-            display_metadata={"label": "Make Call", "show_in_panel": True},
+            display_metadata={"label": "Long Operation", "show_in_panel": True},
             started_at=base_ts + timedelta(milliseconds=20),
         ),
     ]
@@ -307,7 +307,7 @@ def test_timeline_emits_live_tool_output_for_pending_panel_tool():
         if event["type"] == "delta" and event["call_id"] == "tool_call_live"
     )
 
-    assert live_delta["content"]["call_id"] == "vapi_123"
+    assert live_delta["content"]["operation_id"] == "operation_123"
     assert live_delta["content"]["transcript_messages"][0]["content"] == "Hi Alex"
     assert live_delta["metadata"]["content_type"] == "tool_result_delta"
     assert live_delta["metadata"]["live_output"] is True
@@ -323,14 +323,14 @@ def test_timeline_ignores_stale_live_tool_output_after_terminal_response():
             part_type="user",
             seq=0,
             part_id="u1",
-            content="call Alex",
+            content="run the export",
             started_at=base_ts,
         ),
         _part(
             part_type=AGENT_TEXT_PART_TYPE,
             seq=10,
             part_id="a1",
-            content="The call is done.",
+            content="The export is done.",
             call_id=root_call_id,
             started_at=base_ts + timedelta(milliseconds=10),
         ),
@@ -341,17 +341,17 @@ def test_timeline_ignores_stale_live_tool_output_after_terminal_response():
             call_id="tool_call_completed",
             parent_call_id=root_call_id,
             root_call_id=root_call_id,
-            tool_name="make_call",
+            tool_name="long_running_operation",
             status="completed",
-            input_data={"phone_number": "+14155551234"},
+            input_data={"operation": "export"},
             output_data={
                 "type": "tool_result_delta",
-                "result_type": "vapi_call_transcript",
-                "call_id": "vapi_123",
+                "result_type": "operation_transcript",
+                "operation_id": "operation_123",
                 "status": "in-progress",
                 "transcript_messages": [{"role": "assistant", "content": "Hi Alex"}],
             },
-            display_metadata={"label": "Make Call", "show_in_panel": True},
+            display_metadata={"label": "Long Operation", "show_in_panel": True},
             started_at=base_ts + timedelta(milliseconds=20),
         ),
         _part(
@@ -361,9 +361,9 @@ def test_timeline_ignores_stale_live_tool_output_after_terminal_response():
             call_id="tool_call_completed",
             parent_call_id=root_call_id,
             root_call_id=root_call_id,
-            tool_name="make_call",
+            tool_name="long_running_operation",
             status="completed",
-            output_data={"result": {"call_id": "vapi_123", "status": "completed"}},
+            output_data={"result": {"operation_id": "operation_123", "status": "completed"}},
             started_at=base_ts + timedelta(milliseconds=21),
             completed_at=base_ts + timedelta(milliseconds=21),
         ),
@@ -381,7 +381,7 @@ def test_timeline_ignores_stale_live_tool_output_after_terminal_response():
 
     assert [event["type"] for event in tool_events] == ["start", "end"]
     end_event = tool_events[-1]
-    assert end_event["content"] == {"result": {"call_id": "vapi_123", "status": "completed"}}
+    assert end_event["content"] == {"result": {"operation_id": "operation_123", "status": "completed"}}
     assert all(event.get("metadata", {}).get("live_output") is not True for event in tool_events)
 
 

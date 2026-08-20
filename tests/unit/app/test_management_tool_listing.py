@@ -11,6 +11,8 @@ from sqlalchemy.exc import IntegrityError
 
 from app.endpoints import management
 from app.endpoints.shared import ToolDryRunRequest
+from framework.extensions import register_catalog_exposure_policy
+from framework.extensions.contributions import extension_contribution_registry
 from framework.models.enums import ExecutionType
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 from framework.services.tool_service import (
@@ -1131,7 +1133,15 @@ async def test_list_global_tools_uses_catalog_rows_independent_of_agent_assignme
     monkeypatch.setattr(management, "_active_agents_by_tool_id", fake_active_agents_by_tool_id)
     monkeypatch.setattr(management, "_tool_integration_availability_map_for_response", fake_availability_map)
 
-    result = await management.list_global_tools(include_disabled=True, current_user=SimpleNamespace())
+    snapshot = extension_contribution_registry.snapshot()
+    try:
+        register_catalog_exposure_policy(
+            "test.catalog",
+            hidden_tools={"mcp_retail_demo_return_policy"},
+        )
+        result = await management.list_global_tools(include_disabled=True, current_user=SimpleNamespace())
+    finally:
+        extension_contribution_registry.restore(snapshot)
 
     assert list_calls == [{"include_system": True, "include_inactive": True}]
     by_name = {tool.name: tool for tool in result}
@@ -1146,14 +1156,10 @@ async def test_list_global_tools_uses_catalog_rows_independent_of_agent_assignme
     assert by_name["customer_echo"].source == "custom"
     assert by_name["disabled_customer_echo"].id == "disabled-user-tool-id"
     assert by_name["disabled_customer_echo"].enabled is False
-    assert by_name["mcp_retail_demo_return_policy"].id == "mcp-tool-id"
-    assert by_name["mcp_retail_demo_return_policy"].source == "mcp_server"
-    assert by_name["mcp_retail_demo_return_policy"].enabled is False
+    assert "mcp_retail_demo_return_policy" not in by_name
     assert "deleted_customer_echo" not in by_name
     assert "legacy_inactive_customer_echo" not in by_name
-    assert availability_batches == [
-        ["search_web", "customer_echo", "disabled_customer_echo", "mcp_retail_demo_return_policy"]
-    ]
+    assert availability_batches == [["search_web", "customer_echo", "disabled_customer_echo"]]
 
 
 @pytest.mark.asyncio

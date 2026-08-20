@@ -586,11 +586,6 @@ class Settings(BaseSettings):
     MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS: str = ""
     MCP_OAUTH_PUBLIC_CALLBACK_URL: str = ""
 
-    # Vapi Voice Calling
-    VAPI_API_KEY: str | None = None
-    VAPI_PHONE_NUMBER_ID: str | None = None
-    VAPI_WEBHOOK_BASE_URL: str | None = None
-
     # Detached chat runs keep executing after the browser's SSE connection
     # closes so the answer persists for reconnect via the recovery stream.
     # While detached (no SSE subscriber: neither the originating relay nor a

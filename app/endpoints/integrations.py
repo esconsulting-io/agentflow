@@ -32,6 +32,7 @@ from app.endpoints.shared import SuccessResponse, get_agent_registry, invalidate
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.exceptions import ToolError
+from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.integrations.availability import IntegrationAvailability, get_integration_availability
 from framework.integrations.credential_resolver import get_credential_resolver
 from framework.integrations.custom_api_service import (
@@ -379,9 +380,9 @@ def _native_provisioning_response(native_state: NativeIntegrationState) -> Integ
         installed=provisioning.installed,
         enabled=provisioning.enabled,
         disabled=provisioning.disabled,
-        enabled_tool_names=list(provisioning.enabled_tool_names),
-        disabled_tool_names=list(provisioning.disabled_tool_names),
-        missing_tool_names=list(provisioning.missing_tool_names),
+        enabled_tool_names=[name for name in provisioning.enabled_tool_names if is_tool_exposed_in_catalog(name)],
+        disabled_tool_names=[name for name in provisioning.disabled_tool_names if is_tool_exposed_in_catalog(name)],
+        missing_tool_names=[name for name in provisioning.missing_tool_names if is_tool_exposed_in_catalog(name)],
         enabled_agent_names=list(provisioning.enabled_agent_names),
         disabled_agent_names=list(provisioning.disabled_agent_names),
         missing_agent_names=list(provisioning.missing_agent_names),
@@ -446,7 +447,9 @@ def _integration_response(
         capabilities=list(spec.capabilities),
         fields=field_specs,
         tool_bindings=[
-            IntegrationToolBindingResponse(**binding_payload) for binding_payload in spec.tool_bindings_to_dicts()
+            IntegrationToolBindingResponse(**binding_payload)
+            for binding_payload in spec.tool_bindings_to_dicts()
+            if is_tool_exposed_in_catalog(binding_payload["tool_name"])
         ],
         agent_bindings=[
             IntegrationAgentBindingResponse(**binding_payload) for binding_payload in spec.agent_bindings_to_dicts()
@@ -498,6 +501,7 @@ def _custom_integration_response(record: CustomApiIntegrationRecord) -> Integrat
         tool_bindings=[
             IntegrationToolBindingResponse(tool_name=tool_name, agent_name=agent_id)
             for tool_name, agent_id in record.tool_bindings
+            if is_tool_exposed_in_catalog(tool_name)
         ],
         agent_bindings=[],
         availability=_availability_response(configured=record.configured, source=source),
@@ -509,7 +513,9 @@ def _custom_integration_response(record: CustomApiIntegrationRecord) -> Integrat
         last_test_error=record.last_test_error,
         base_url=record.base_url,
         auth_header_name=record.auth_header_name,
-        operation_count=len({binding[0] for binding in record.tool_bindings}),
+        operation_count=len(
+            {tool_name for tool_name, _agent_id in record.tool_bindings if is_tool_exposed_in_catalog(tool_name)}
+        ),
         revision=record.revision,
     )
 
@@ -985,6 +991,8 @@ async def install_integration(
             status_code=400,
             detail=f"Integration {integration_id!r} is managed through its dedicated OAuth endpoints.",
         )
+    if any(not is_tool_exposed_in_catalog(binding["tool_name"]) for binding in spec.tool_bindings_to_dicts()):
+        raise HTTPException(status_code=409, detail="Integration is unavailable for catalog installation.")
     try:
         result = await get_native_integration_provisioning_service().install(integration_id, current_user.tenant_name)
     except ValueError as exc:
@@ -1001,7 +1009,10 @@ async def install_integration(
     await _invalidate_integration_caches("native integration install")
     status = await _integration_status_or_404(current_user.tenant_name, integration_id)
     integration = _integration_response(status, native_state=result.state)
-    provisioned_binding_count = len(result.provisioned_tool_names) + len(result.provisioned_agent_names)
+    exposed_provisioned_tool_names = [
+        name for name in result.provisioned_tool_names if is_tool_exposed_in_catalog(name)
+    ]
+    provisioned_binding_count = len(exposed_provisioned_tool_names) + len(result.provisioned_agent_names)
     if provisioned_binding_count:
         message = (
             f"Integration '{spec.display_name}' installed {provisioned_binding_count} new catalog bindings "
@@ -1014,7 +1025,7 @@ async def install_integration(
     return IntegrationInstallResponse(
         integration=integration,
         message=message,
-        provisioned_tool_names=list(result.provisioned_tool_names),
+        provisioned_tool_names=exposed_provisioned_tool_names,
         provisioned_agent_names=list(result.provisioned_agent_names),
     )
 

@@ -117,17 +117,24 @@ class TestInternalPathsNotUnderV1:
         )
 
 
-class TestVapiWebhookPathsPreserved:
-    """Vapi calls the URLs we registered upstream; versioning would desync."""
+class TestRetiredVapiSurface:
+    """The retired provider vertical must not leave callable routes behind."""
 
-    @pytest.mark.parametrize("vapi_prefix", ["/api/vapi", "/api/calls"])
-    def test_vapi_path_still_at_fixed_mount(self, asgi_routes: set[str], vapi_prefix: str):
-        assert any(p.startswith(f"{vapi_prefix}/") for p in asgi_routes), (
-            f"Vapi webhook prefix {vapi_prefix!r} is missing — upstream registration would 404"
-        )
+    @pytest.mark.parametrize("retired_prefix", ["/api/vapi", "/api/calls", "/api/v1/calls"])
+    def test_retired_call_prefix_has_no_routes(self, asgi_routes: set[str], retired_prefix: str):
+        bleed = [path for path in asgi_routes if path == retired_prefix or path.startswith(f"{retired_prefix}/")]
+        assert not bleed, f"Retired call prefix {retired_prefix!r} still has routes: {bleed}"
 
-    def test_call_status_has_versioned_client_alias(self, asgi_routes: set[str]):
-        assert "/api/v1/calls/{vapi_call_id}" in asgi_routes
+    def test_retired_tool_is_absent_from_runtime_discovery_and_main_defaults(self):
+        from agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
+        from config.settings import MAIN_AGENT_NAME
+        from framework.registry import tool_registry
+        from framework.tools.discovery import import_tool_modules
+
+        import_tool_modules()
+
+        assert tool_registry.get_tool("make_call") is None
+        assert "make_call" not in SYSTEM_AGENT_TOOL_DEFAULTS[MAIN_AGENT_NAME]
 
 
 class TestSystemProbesUnversioned:

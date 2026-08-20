@@ -2801,14 +2801,14 @@ async def test_conversation_stream_stays_active_for_pending_tool_progress():
         conversation_id="conv_stream_tool_progress",
         part_type="user",
         seq=0,
-        content="Call Alex",
+        content="Run the export",
     )
     agent_part = _make_part(
         part_id="p_agent",
         conversation_id="conv_stream_tool_progress",
         part_type="agent_text",
         seq=1,
-        content="Starting the call.",
+        content="Starting the export.",
         call_id="agent_root",
         status="completed",
         extra_metadata={"stream_state": "completed", "partial": False},
@@ -2821,16 +2821,16 @@ async def test_conversation_stream_stays_active_for_pending_tool_progress():
         call_id="tool_call_1",
         parent_call_id="agent_root",
         root_call_id="agent_root",
-        tool_name="make_call",
+        tool_name="long_running_operation",
         status="running",
-        input_data={"phone_number": "+14155551234"},
-        display_metadata={"label": "Make Call", "show_in_panel": True},
+        input_data={"operation": "export"},
+        display_metadata={"label": "Long Operation", "show_in_panel": True},
     )
     running_tool_first.output_data = {
         "type": "tool_result_delta",
-        "result_type": "vapi_call_transcript",
-        "call_id": "vapi_1",
-        "transcript_messages": [{"role": "assistant", "content": "Hi Alex"}],
+        "result_type": "operation_transcript",
+        "operation_id": "operation_1",
+        "transcript_messages": [{"role": "assistant", "content": "Export started"}],
     }
     running_tool_second = _make_part(
         part_id="tool_call_1",
@@ -2840,16 +2840,19 @@ async def test_conversation_stream_stays_active_for_pending_tool_progress():
         call_id="tool_call_1",
         parent_call_id="agent_root",
         root_call_id="agent_root",
-        tool_name="make_call",
+        tool_name="long_running_operation",
         status="running",
-        input_data={"phone_number": "+14155551234"},
-        display_metadata={"label": "Make Call", "show_in_panel": True},
+        input_data={"operation": "export"},
+        display_metadata={"label": "Long Operation", "show_in_panel": True},
     )
     running_tool_second.output_data = {
         "type": "tool_result_delta",
-        "result_type": "vapi_call_transcript",
-        "call_id": "vapi_1",
-        "transcript_messages": [{"role": "assistant", "content": "Hi Alex"}, {"role": "user", "content": "Hello"}],
+        "result_type": "operation_transcript",
+        "operation_id": "operation_1",
+        "transcript_messages": [
+            {"role": "assistant", "content": "Export started"},
+            {"role": "assistant", "content": "Export is halfway done"},
+        ],
     }
     completed_tool = _make_part(
         part_id="tool_call_1",
@@ -2859,10 +2862,10 @@ async def test_conversation_stream_stays_active_for_pending_tool_progress():
         call_id="tool_call_1",
         parent_call_id="agent_root",
         root_call_id="agent_root",
-        tool_name="make_call",
+        tool_name="long_running_operation",
         status="completed",
-        input_data={"phone_number": "+14155551234"},
-        display_metadata={"label": "Make Call", "show_in_panel": True},
+        input_data={"operation": "export"},
+        display_metadata={"label": "Long Operation", "show_in_panel": True},
     )
     tool_response = _make_part(
         part_id="tool_call_1__response",
@@ -2872,10 +2875,10 @@ async def test_conversation_stream_stays_active_for_pending_tool_progress():
         call_id="tool_call_1",
         parent_call_id="agent_root",
         root_call_id="agent_root",
-        tool_name="make_call",
+        tool_name="long_running_operation",
         status="completed",
     )
-    tool_response.output_data = {"status": "completed", "transcript": "assistant: Hi Alex\nuser: Hello"}
+    tool_response.output_data = {"status": "completed", "transcript": "Export completed"}
 
     part_snapshots = [
         [user_part, agent_part, running_tool_first],
@@ -2951,8 +2954,8 @@ async def test_conversation_stream_stays_active_for_pending_tool_progress():
             if event["type"] == "delta" and event["call_id"] == "tool_call_1"
         ),
     ]
-    assert live_deltas[0]["content"]["transcript_messages"][-1]["content"] == "Hi Alex"
-    assert live_deltas[1]["content"]["transcript_messages"][-1]["content"] == "Hello"
+    assert live_deltas[0]["content"]["transcript_messages"][-1]["content"] == "Export started"
+    assert live_deltas[1]["content"]["transcript_messages"][-1]["content"] == "Export is halfway done"
     assert events[0]["content"]["is_active"] is True
     assert events[1]["content"]["delta"]["is_active"] is True
     assert events[1]["content"]["delta"]["changed_parts"] == []

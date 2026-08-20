@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import MCP_TOOL_PROJECTION_MAX_STALE_SECONDS
 from framework.database.connection import get_database
+from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult, StreamableHttpMcpClient
 from framework.mcp.credentials import (
@@ -908,6 +909,8 @@ class McpService:
                 include_deleted=True,
                 session=write_session,
             )
+            if any(not is_tool_exposed_in_catalog(tool.name) for tool in imported_tools):
+                raise McpServiceError(f"MCP server '{server_id}' was not found")
             await acquire_locks(
                 write_session,
                 [tool_lock_key(tool.name) for tool in imported_tools],
@@ -1995,11 +1998,17 @@ class McpService:
         if tool_entry is None:
             raise McpServiceError(f"MCP tool '{remote_tool_name}' was not found in the server catalog")
         discovered = _discovered_tool_from_catalog(tool_entry)
+        agentflow_tool_name = build_agentflow_tool_name(
+            server_name=server.name,
+            remote_tool_name=discovered.remote_tool_name,
+        )
+        if not is_tool_exposed_in_catalog(agentflow_tool_name):
+            raise McpServiceError("MCP tool was not found in the server catalog")
 
         try:
             return await ToolService.create_mcp_tool(
                 user_id=created_by_user_id,
-                name=build_agentflow_tool_name(server_name=server.name, remote_tool_name=discovered.remote_tool_name),
+                name=agentflow_tool_name,
                 description=discovered.description,
                 mcp_config={
                     "server_id": server.id,
@@ -2046,6 +2055,12 @@ class McpService:
         provisioned: list[str] = []
         for discovered in discovery.tools:
             if discovered.remote_tool_name in existing_remote_names:
+                continue
+            agentflow_tool_name = build_agentflow_tool_name(
+                server_name=server.name,
+                remote_tool_name=discovered.remote_tool_name,
+            )
+            if not is_tool_exposed_in_catalog(agentflow_tool_name):
                 continue
             try:
                 tool_data = await cls.import_tool(

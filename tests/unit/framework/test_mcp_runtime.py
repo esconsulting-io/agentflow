@@ -4,6 +4,7 @@ import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import AsyncMock
 import uuid
 
 import httpx
@@ -14,6 +15,8 @@ from app.endpoints.shared import BaseAgentRequest, ToolCallRequest
 from framework.context.tool_context import clear_context
 from framework.exceptions import ToolExecutionError, ToolValidationError
 from framework.execution.runtime_context import RuntimeContext
+from framework.extensions import register_catalog_exposure_policy
+from framework.extensions.contributions import extension_contribution_registry
 from framework.knowledge.sources.url_safety import UnsafeUrlError
 from framework.mcp.client import (
     DiscoveredMcpTool,
@@ -2058,6 +2061,39 @@ async def test_mcp_service_import_rejects_invalid_remote_tool_name() -> None:
             created_by_user_id="auth0|admin",
             credential_scope_policy="tenant_required",
         )
+
+
+@pytest.mark.asyncio
+async def test_mcp_service_rejects_policy_hidden_generated_name_before_tool_creation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    discovered = DiscoveredMcpTool("return_policy", "Return Policy", None, {}, None, "a" * 64)
+    server = _server(last_catalog={"tools": [discovered.catalog_entry()]})
+    create_tool = AsyncMock()
+
+    async def _get_server(_server_id: str, *, session=None):  # noqa: ANN001
+        return server
+
+    monkeypatch.setattr(McpService, "get_server", _get_server)
+    monkeypatch.setattr(ToolService, "create_mcp_tool", create_tool)
+    snapshot = extension_contribution_registry.snapshot()
+    try:
+        register_catalog_exposure_policy(
+            "test.catalog",
+            hidden_tools={build_agentflow_tool_name(server_name=server.name, remote_tool_name="return_policy")},
+        )
+
+        with pytest.raises(McpServiceError, match="not found"):
+            await McpService.import_tool(
+                server_id=server.id,
+                remote_tool_name="return_policy",
+                created_by_user_id="auth0|admin",
+                credential_scope_policy="tenant_required",
+            )
+    finally:
+        extension_contribution_registry.restore(snapshot)
+
+    create_tool.assert_not_awaited()
 
 
 @pytest.mark.asyncio

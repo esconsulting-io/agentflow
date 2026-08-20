@@ -26,6 +26,8 @@ from framework.artifacts.defaults import (
     artifact_id_for,
     default_artifact_ids_for_new_agents,
 )
+from framework.extensions import register_catalog_exposure_policy
+from framework.extensions.contributions import extension_contribution_registry
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -328,9 +330,57 @@ async def test_runtime_type_specs_include_unavailable_artifacts(monkeypatch: pyt
     monkeypatch.setattr(artifacts_endpoint, "_list_artifacts", _list_artifacts)
     monkeypatch.setattr(artifacts_endpoint, "get_database", _get_database)
 
-    response = await artifacts_endpoint.list_artifact_types()
+    snapshot = extension_contribution_registry.snapshot()
+    try:
+        register_catalog_exposure_policy("test.history", hidden_artifacts={"custom_summary"})
+        response = await artifacts_endpoint.list_artifact_types()
+    finally:
+        extension_contribution_registry.restore(snapshot)
 
     assert [item["name"] for item in response] == ["custom_summary"]
+
+
+@pytest.mark.asyncio
+async def test_configuration_artifact_catalog_filters_policy_hidden_types(monkeypatch: pytest.MonkeyPatch) -> None:
+    visible = _spec(id="44444444-5555-6666-7777-888888888888", name="visible_summary")
+    hidden = _spec(id="55555555-6666-7777-8888-999999999999", name="hidden_summary")
+
+    async def _list_artifacts(*, db, include_unavailable: bool = False) -> list[Artifact]:
+        assert include_unavailable is False
+        return [visible, hidden]
+
+    monkeypatch.setattr(artifact_types_endpoint, "list_artifacts", _list_artifacts)
+    _patch_db(monkeypatch, {})
+    snapshot = extension_contribution_registry.snapshot()
+    try:
+        register_catalog_exposure_policy("test.catalog", hidden_artifacts={hidden.name})
+
+        response = await artifact_types_endpoint.get_artifact_types()
+    finally:
+        extension_contribution_registry.restore(snapshot)
+
+    assert [item["name"] for item in response] == [visible.name]
+
+
+@pytest.mark.asyncio
+async def test_artifact_schema_and_manifest_catalogs_filter_policy_hidden_types(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    schemas = {"visible_summary": {"type": "object"}, "hidden_summary": {"type": "object"}}
+    manifests = [{"type": "visible_summary"}, {"type": "hidden_summary"}]
+    monkeypatch.setattr(artifact_types_endpoint, "get_all_schemas", lambda: schemas)
+    monkeypatch.setattr(artifact_types_endpoint, "artifact_manifests", lambda: manifests)
+    snapshot = extension_contribution_registry.snapshot()
+    try:
+        register_catalog_exposure_policy("test.catalog", hidden_artifacts={"hidden_summary"})
+
+        filtered_schemas = await artifact_types_endpoint.get_artifact_type_schemas()
+        filtered_manifests = await artifact_types_endpoint.get_artifact_type_manifests()
+    finally:
+        extension_contribution_registry.restore(snapshot)
+
+    assert filtered_schemas == {"visible_summary": {"type": "object"}}
+    assert filtered_manifests == [{"type": "visible_summary"}]
 
 
 @pytest.mark.asyncio
@@ -1324,6 +1374,42 @@ async def test_attach_artifact_rejects_globally_unavailable_type(monkeypatch: py
 
     assert exc.value.status_code == 409
     assert "unavailable" in exc.value.detail
+
+
+@pytest.mark.asyncio
+async def test_attach_artifact_rejects_policy_hidden_type_before_assignment(monkeypatch: pytest.MonkeyPatch) -> None:
+    hidden = _spec(id="99999999-aaaa-bbbb-cccc-dddddddddddd", name="hidden_artifact")
+    transaction = AsyncMock()
+
+    async def _get_agent_by_id(_id: str):
+        return SimpleNamespace(_db_agent_id="agent-db-id")
+
+    async def _get_database():
+        return object()
+
+    async def _get_artifact(_db, _id_or_name: str, *, include_unavailable: bool = False) -> Artifact:
+        return hidden
+
+    monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", AsyncMock(return_value=None))
+    monkeypatch.setattr(artifact_types_endpoint, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
+    monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
+    monkeypatch.setattr(shared_endpoint, "attach_agent_resource_with_required_tools_in_transaction", transaction)
+    snapshot = extension_contribution_registry.snapshot()
+    try:
+        register_catalog_exposure_policy("test.catalog", hidden_artifacts={hidden.name})
+
+        with pytest.raises(HTTPException) as exc:
+            await artifact_types_endpoint.attach_artifact_to_agent(
+                id="agent-1",
+                artifact_id=hidden.id,
+                current_user=SimpleNamespace(),
+            )
+    finally:
+        extension_contribution_registry.restore(snapshot)
+
+    assert exc.value.status_code == 404
+    transaction.assert_not_awaited()
 
 
 @pytest.mark.asyncio

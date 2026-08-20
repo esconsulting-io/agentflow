@@ -66,6 +66,7 @@ from framework.execution.request_preparation import (
 )
 from framework.execution.runtime_context import AgentInvocationMode
 from framework.extensions import RequestUserProfile
+from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.knowledge.search_models import SearchParams
 from framework.knowledge_bases import list_knowledge_bases
@@ -674,6 +675,16 @@ async def preview_prospective_system_prompt(
     tool_rows = await ToolService.list_tools_by_ids(preview_tool_ids)
     skills = await list_skills(db=db, scope=request.skill_ids) if request.skill_ids else []
     artifacts = await list_artifacts(db=db, scope=request.artifact_ids) if request.artifact_ids else []
+    requested_tool_ids = set(request.tool_ids)
+    hidden_requested_tool_ids = [
+        tool.id for tool in tool_rows if tool.id in requested_tool_ids and not is_tool_exposed_in_catalog(tool.name)
+    ]
+    if hidden_requested_tool_ids:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Selected tool ids are unavailable: {', '.join(hidden_requested_tool_ids)}",
+        )
+    artifacts = [artifact for artifact in artifacts if is_artifact_exposed_in_catalog(artifact.name)]
     knowledge_bases = (
         await list_knowledge_bases(db=db, scope=request.kb_ids, enforce_read_policy=True) if request.kb_ids else []
     )

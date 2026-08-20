@@ -10,6 +10,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.connection import get_database
+from framework.extensions.catalog_exposure import hidden_catalog_tool_names, is_tool_exposed_in_catalog
 from framework.integrations.tool_dependencies import register_customer_tool_integration_dependencies
 from framework.logging.enhanced_logger import get_logger
 from framework.services.execution_guard import acquire_locks, tool_lock_key
@@ -70,6 +71,7 @@ def preview_customer_toolkit_source(
     """Return a preview of discovered tools without touching S3 or the DB."""
     validate_module_name(module_name)
     discovered = _parse_module_source(source, filename=filename)
+    _require_catalog_exposed_toolkit(discovered)
     digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
     return {
         "valid": True,
@@ -91,6 +93,7 @@ async def import_customer_toolkit(
     """Validate, archive, and import a tenant JavaScript toolkit module."""
     validate_module_name(module_name)
     discovered = _parse_module_source(source, filename=filename)
+    _require_catalog_exposed_toolkit(discovered)
     digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
     s3_key = await _archive_module_source(
         tenant_id=tenant_id,
@@ -210,7 +213,7 @@ async def list_customer_toolkits() -> list[dict[str, Any]]:
             break
         offset += CUSTOMER_TOOLKIT_LIST_PAGE_SIZE
 
-    modules: dict[str, dict[str, Any]] = {}
+    module_rows: dict[str, list[ToolData]] = {}
     for tool in rows:
         if tool.source != TOOLKIT_TOOL_SOURCE:
             continue
@@ -218,23 +221,32 @@ async def list_customer_toolkits() -> list[dict[str, Any]]:
         module_name = metadata.get("module_name")
         if not isinstance(module_name, str) or not module_name:
             raise CustomerToolkitError(f"Toolkit tool '{tool.name}' is missing canonical module_name metadata")
+        module_rows.setdefault(module_name, []).append(tool)
+
+    modules: dict[str, dict[str, Any]] = {}
+    for module_name, tools in module_rows.items():
+        if any(not is_tool_exposed_in_catalog(tool.name) for tool in tools):
+            continue
+        first_metadata = tools[0].metadata or {}
         entry = modules.setdefault(
             module_name,
             {
                 "module_name": module_name,
-                "sha256": metadata.get("module_sha256"),
-                "s3_key": metadata.get("module_s3_key"),
+                "sha256": first_metadata.get("module_sha256"),
+                "s3_key": first_metadata.get("module_s3_key"),
                 "tools": [],
             },
         )
-        entry["tools"].append(
-            {
-                "name": tool.name,
-                "id": tool.id,
-                "export_name": metadata.get("export_name"),
-                "revision": int(metadata.get("version") or 1),
-            }
-        )
+        for tool in tools:
+            metadata = tool.metadata or {}
+            entry["tools"].append(
+                {
+                    "name": tool.name,
+                    "id": tool.id,
+                    "export_name": metadata.get("export_name"),
+                    "revision": int(metadata.get("version") or 1),
+                }
+            )
     return sorted(modules.values(), key=lambda item: item["module_name"])
 
 
@@ -244,6 +256,7 @@ async def export_customer_toolkit(module_name: str) -> dict[str, Any]:
     tools = await _load_module_tools(module_name)
     if not tools:
         raise CustomerToolkitError(f"Module '{module_name}' is not installed")
+    _require_catalog_exposed_installed_toolkit(module_name, tools)
     first_metadata = tools[0].metadata or {}
     s3_key = first_metadata.get("module_s3_key")
     if not isinstance(s3_key, str) or not s3_key:
@@ -267,6 +280,7 @@ async def uninstall_customer_toolkit(module_name: str) -> CustomerToolkitUninsta
         tools = await _load_module_tools(module_name, session=session)
         if not tools:
             raise CustomerToolkitError(f"Module '{module_name}' is not installed")
+        _require_catalog_exposed_installed_toolkit(module_name, tools)
         await _lock_tool_names_for_import(session, [tool.name for tool in tools])
         removed: list[str] = []
         for tool in tools:
@@ -287,6 +301,16 @@ def _parse_module_source(source: str, *, filename: str) -> list[ParsedSandboxToo
         return parse_sandbox_tools_from_source(source, filename=filename)
     except JSDocToolParserError as exc:
         raise CustomerToolkitError(str(exc)) from exc
+
+
+def _require_catalog_exposed_toolkit(discovered: list[ParsedSandboxTool]) -> None:
+    if hidden_catalog_tool_names(tool.name for tool in discovered):
+        raise CustomerToolkitError("Toolkit contains a tool name that is unavailable in this installation")
+
+
+def _require_catalog_exposed_installed_toolkit(module_name: str, tools: list[ToolData]) -> None:
+    if hidden_catalog_tool_names(tool.name for tool in tools):
+        raise CustomerToolkitError(f"Module '{module_name}' is not installed")
 
 
 def _preview_tool(tool: ParsedSandboxTool) -> dict[str, Any]:

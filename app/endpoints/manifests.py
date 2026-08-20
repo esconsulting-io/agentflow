@@ -18,6 +18,7 @@ from framework.artifacts import list_artifacts
 from framework.artifacts.action_metadata import resolve_artifact_action_surface
 from framework.artifacts.defaults import get_artifact_runtime_config
 from framework.database.connection import get_database
+from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.integrations.tool_dependencies import integration_dependency_payload
 from framework.models.enums import ExecutionType
 from framework.prompts.block_registry import prompt_block_registry
@@ -100,6 +101,8 @@ def prompts(agent_name: str, *, role=None) -> dict[str, list[dict]]:
 async def artifacts(db, agent_id: str) -> list[dict]:
     result = []
     for spec in await list_artifacts(db=db, agent_id=agent_id):
+        if not is_artifact_exposed_in_catalog(spec.name):
+            continue
         runtime_config = get_artifact_runtime_config(spec.name, supports_streaming=spec.supports_streaming)
         action_surface = resolve_artifact_action_surface(spec.name, spec.actions, backend_mode="replace")
         result.append(
@@ -157,7 +160,7 @@ def tools(agent: Agent) -> list[dict]:
             "integration_dependencies": _integration_dependencies_payload(tool),
         }
         for tool in agent.get_tools()
-        if tool.role == ExecutionType.TOOL
+        if tool.role == ExecutionType.TOOL and is_tool_exposed_in_catalog(tool.name)
     ]
 
 

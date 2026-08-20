@@ -107,7 +107,7 @@ async def test_supervised_unattended_action_without_review_executor_teaches_ask_
     executed: list[str] = []
 
     events = await _run(
-        _tool("make_call", executed, require_approval=True),
+        _tool("manage_recording_bot", executed, require_approval=True),
         RuntimeContext(
             goal_mode_active=True,
             goal_unattended=True,
