@@ -14,32 +14,30 @@ from framework.models.prompt_chips import (
     PROMPT_CHIP_LABEL_MAX_LENGTH,
     PROMPT_CHIP_MAX_ITEMS,
     PROMPT_CHIP_PROMPT_MAX_LENGTH,
+    PROMPT_CHIP_TARGET_AGENT_NAME_MAX_LENGTH,
     PromptChip,
     effective_prompt_chips,
 )
 
-EXPECTED_DEFAULTS = [
-    PromptChip(
-        icon="calendar",
-        label="Upcoming meetings",
-        prompt="Can you show me my upcoming meetings for the week?",
-    ),
-    PromptChip(
-        icon="clipboard_document_check",
-        label="Outstanding tasks",
-        prompt="Which of my tasks are still outstanding?",
-    ),
-    PromptChip(
-        icon="email",
-        label="Recent Emails",
-        prompt="Can you summarize my recent emails?",
-    ),
-]
-
 
 def test_prompt_chip_defaults_preserve_the_existing_welcome_contract() -> None:
-    assert list(DEFAULT_PROMPT_CHIPS) == EXPECTED_DEFAULTS
-    assert effective_prompt_chips(None) == EXPECTED_DEFAULTS
+    values = [(chip.icon, chip.label, chip.prompt, chip.target_agent_name) for chip in DEFAULT_PROMPT_CHIPS]
+    assert values == [
+        (
+            "calendar",
+            "Upcoming meetings",
+            "Can you show me my upcoming meetings for the week?",
+            "MeetingsAgent",
+        ),
+        (
+            "clipboard_document_check",
+            "Outstanding tasks",
+            "Which of my tasks are still outstanding?",
+            "TasksAgent",
+        ),
+        ("email", "Recent Emails", "Can you summarize my recent emails?", "EmailsAgent"),
+    ]
+    assert effective_prompt_chips(None) == list(DEFAULT_PROMPT_CHIPS)
 
 
 def test_prompt_chip_inheritance_persists_as_sql_null() -> None:
@@ -50,7 +48,7 @@ def test_prompt_chip_resolution_distinguishes_inherited_empty_and_overridden() -
     custom = [PromptChip(icon="chat", label="Prepare me", prompt="Summarize my next meeting.")]
 
     inherited = effective_prompt_chips(None)
-    assert inherited == EXPECTED_DEFAULTS
+    assert inherited == list(DEFAULT_PROMPT_CHIPS)
     assert inherited is not DEFAULT_PROMPT_CHIPS
     assert effective_prompt_chips([]) == []
     assert effective_prompt_chips(custom) == custom
@@ -66,6 +64,9 @@ def test_prompt_chip_resolution_distinguishes_inherited_empty_and_overridden() -
         ("prompt", ""),
         ("prompt", "   "),
         ("prompt", "padded "),
+        ("target_agent_name", ""),
+        ("target_agent_name", "   "),
+        ("target_agent_name", " padded"),
     ],
 )
 def test_prompt_chip_rejects_blank_or_untrimmed_values(field: str, value: str) -> None:
@@ -85,8 +86,12 @@ def test_prompt_chip_rejects_unsupported_icons() -> None:
     [
         ("label", "l" * (PROMPT_CHIP_LABEL_MAX_LENGTH + 1)),
         ("prompt", "p" * (PROMPT_CHIP_PROMPT_MAX_LENGTH + 1)),
+        (
+            "target_agent_name",
+            "a" * (PROMPT_CHIP_TARGET_AGENT_NAME_MAX_LENGTH + 1),
+        ),
     ],
-    ids=["label", "prompt"],
+    ids=["label", "prompt", "target-agent-name"],
 )
 def test_prompt_chip_rejects_values_over_the_contract_limits(field: str, value: str) -> None:
     values = {"icon": "chat", "label": "Label", "prompt": "Prompt", field: value}
