@@ -818,6 +818,45 @@ async def test_executable_setup_failure_closes_open_span_and_deregisters(monkeyp
 
 
 @pytest.mark.asyncio
+async def test_nested_executable_setup_failure_closes_prepare_execution_phase(monkeypatch):
+    record_trace_phase = AsyncMock()
+    monkeypatch.setattr("framework.agents.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
+
+    def _raise_start_span(*_args, **_kwargs):
+        raise RuntimeError("tracing setup failed")
+
+    monkeypatch.setattr("framework.observability.tracing.start_span", _raise_start_span)
+
+    tool = _SimpleTool(name="nested_setup_cleanup_tool")
+    event_stream = tool.run(
+        runtime=build_tool_runtime_context(call_id="nested_setup_cleanup", conversation_id="conv_1"),
+        input="{}",
+        stream=True,
+        verbose=True,
+        call_id="nested_setup_cleanup",
+        parent_call_id="parent_call",
+        root_call_id="parent_call",
+        conversation_id="conv_1",
+        persist_trace_phases=True,
+    )
+
+    with pytest.raises(RuntimeError, match="tracing setup failed"):
+        _ = [event async for event in event_stream]
+
+    for _ in range(3):
+        if record_trace_phase.await_count:
+            break
+        await asyncio.sleep(0)
+
+    prepare_record = next(
+        call for call in record_trace_phase.await_args_list if call.kwargs.get("phase_name") == "prepare_execution"
+    )
+    assert prepare_record.kwargs["output_data"]["success"] is False
+    assert prepare_record.kwargs["error_info"]["error_type"] == "RuntimeError"
+    assert prepare_record.kwargs["status"] == "failed"
+
+
+@pytest.mark.asyncio
 async def test_executable_llmobs_close_failure_does_not_block_end_event(monkeypatch):
     class _FakeSpanContext:
         def __enter__(self):
@@ -891,24 +930,25 @@ async def test_executable_run_emits_finalize_execution_trace_phase(monkeypatch):
         for event in events
         if event.type == EventType.START and isinstance(event.content, dict) and event.content.get("role") == "phase"
     ]
-    phase_ends = [
-        event
-        for event in events
-        if event.type == EventType.END and isinstance(event.content, dict) and event.content.get("success") is True
-    ]
     terminal_end_index = max(index for index, event in enumerate(events) if event.call_id == "finalize_phase")
-    phase_start_index = events.index(phase_starts[0])
-    phase_end_index = events.index(phase_ends[0])
 
-    assert [event.content["name"] for event in phase_starts] == ["finalize_execution", "persist_trace_phase"]
-    assert phase_starts[0].parent_call_id == "finalize_phase"
-    assert phase_starts[1].parent_call_id == "finalize_phase"
-    assert phase_starts[0].metadata.show_in_timeline is False
-    assert phase_start_index < phase_end_index < terminal_end_index
-    assert {call.kwargs["phase_name"] for call in record_trace_phase.await_args_list} == {
+    phase_names = [event.content["name"] for event in phase_starts]
+    assert phase_names == ["finalize_execution", "persist_trace_phase"]
+    assert all(event.parent_call_id == "finalize_phase" for event in phase_starts)
+    assert all(event.metadata.show_in_timeline is False for event in phase_starts)
+
+    finalize_start_index = next(
+        index
+        for index, event in enumerate(events)
+        if event.type == EventType.START
+        and event.metadata
+        and event.metadata.additional_data.get("phase_name") == "finalize_execution"
+    )
+    assert finalize_start_index < terminal_end_index
+    assert [call.kwargs["phase_name"] for call in record_trace_phase.await_args_list] == [
         "finalize_execution",
         "persist_trace_phase",
-    }
+    ]
 
 
 @pytest.mark.asyncio
@@ -1044,6 +1084,82 @@ async def test_nested_sub_agent_closes_prepare_execution_when_cancelled(monkeypa
     ]
     assert [event.type for event in prepare_events] == [EventType.START, EventType.END]
     assert prepare_events[-1].content["success"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("events_to_consume", [1, 2])
+async def test_nested_sub_agent_closes_prepare_execution_when_stream_closes(
+    monkeypatch,
+    events_to_consume: int,
+):
+    record_trace_phase = AsyncMock()
+    monkeypatch.setattr("framework.agents.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
+
+    event_stream = _SimpleSubAgent(name="closed_prepare_execution_agent").run(
+        input="{}",
+        stream=True,
+        verbose=True,
+        call_id=f"closed_prepare_execution_call_{events_to_consume}",
+        parent_call_id="parent_call",
+        root_call_id="parent_call",
+        conversation_id="conv_1",
+        persist_trace_phases=True,
+    )
+    for _ in range(events_to_consume):
+        await anext(event_stream)
+    await event_stream.aclose()
+
+    for _ in range(3):
+        if record_trace_phase.await_count:
+            break
+        await asyncio.sleep(0)
+
+    prepare_record = next(
+        call for call in record_trace_phase.await_args_list if call.kwargs.get("phase_name") == "prepare_execution"
+    )
+    assert prepare_record.kwargs["output_data"]["success"] is False
+    assert prepare_record.kwargs["error_info"]["error_type"] == "GeneratorExit"
+    assert prepare_record.kwargs["status"] == "failed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("events_to_consume", "phase_name"),
+    [(1, "prepare_tool_execution"), (3, "execute_tool")],
+)
+async def test_tool_closes_open_phase_when_stream_closes(monkeypatch, events_to_consume: int, phase_name: str):
+    from framework.tools.tool import Tool
+
+    record_trace_phase = AsyncMock()
+    monkeypatch.setattr("framework.agents.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
+
+    tool = Tool(name="closed_prepare_tool", description="Close probe", func=lambda: "ok")
+    context = ExecutionContext(
+        call_id="closed_prepare_tool",
+        root_call_id="closed_prepare_tool",
+        conversation_id="conv_1",
+        persist_trace_phases=True,
+    )
+    event_stream = tool._do(
+        "{}",
+        context,
+        runtime=build_tool_runtime_context(call_id="closed_prepare_tool", conversation_id="conv_1"),
+    )
+    events = [await anext(event_stream) for _ in range(events_to_consume)]
+    assert events[-1].metadata.additional_data["phase_name"] == phase_name
+    await event_stream.aclose()
+
+    for _ in range(3):
+        if record_trace_phase.await_count:
+            break
+        await asyncio.sleep(0)
+
+    prepare_record = next(
+        call for call in record_trace_phase.await_args_list if call.kwargs.get("phase_name") == phase_name
+    )
+    assert prepare_record.kwargs["output_data"]["success"] is False
+    assert prepare_record.kwargs["error_info"]["error_type"] == "GeneratorExit"
+    assert prepare_record.kwargs["status"] == "failed"
 
 
 @pytest.mark.asyncio

@@ -794,7 +794,12 @@ class Executable(ABC):
             # gated by verbose to avoid exposing tool/sub-agent containers when verbose=False.
             if execution_start_event is not None:
                 yield execution_start_event
-        except BaseException:
+        except BaseException as exc:
+            close_execution_setup_phase(
+                success=False,
+                error_type=type(exc).__name__,
+                error_message=str(exc),
+            )
             if owns_registration:
                 await deregister_call(call_id)
             raise
@@ -866,7 +871,12 @@ class Executable(ABC):
                     input_data=sanitize_llmobs_value(input),
                     tags=span_tags,
                 )
-        except BaseException:
+        except BaseException as exc:
+            close_execution_setup_phase(
+                success=False,
+                error_type=type(exc).__name__,
+                error_message=str(exc),
+            )
             if _obs_span_cm is not None and not _obs_span_closed:
                 with contextlib.suppress(Exception):
                     _obs_span_cm.__exit__(*sys.exc_info())
@@ -874,8 +884,22 @@ class Executable(ABC):
                 await deregister_call(call_id)
             raise
 
-        if execution_setup_phase is not None:
-            yield execution_setup_phase.start_event()
+        try:
+            if execution_setup_phase is not None:
+                yield execution_setup_phase.start_event()
+        except BaseException as exc:
+            close_execution_setup_phase(
+                success=False,
+                error_type=type(exc).__name__,
+                error_message=str(exc),
+            )
+            if _obs_span_cm is not None and not _obs_span_closed:
+                with contextlib.suppress(Exception):
+                    _obs_span_cm.__exit__(type(exc), exc, exc.__traceback__)
+                _obs_span_closed = True
+            if owns_registration:
+                await deregister_call(call_id)
+            raise
 
         try:
             full_result: list[Any] = []

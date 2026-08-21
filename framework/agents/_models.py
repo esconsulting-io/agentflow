@@ -11,6 +11,7 @@ from framework.guardrails.execution import GuardrailExecutionPlan
 if TYPE_CHECKING:
     from framework.agents.response_chain import ResponseChainManager
     from framework.agents.tool_executor import ToolExecutor
+    from framework.agents.trace_phases import TracePhase
     from framework.execution.runtime_context import RuntimeContext
     from framework.models.executable import Event
     from framework.observability.llmobs import LLMObsSpanHandle
@@ -57,6 +58,7 @@ class ChatTurnResult:
     # snapshots; these counters make empty-response failures diagnosable from
     # the normal agent trace.
     stream_diagnostics: dict[str, Any] | None = None
+    turn_completion_phase: "TracePhase | None" = None
 
 
 @dataclasses.dataclass
@@ -77,6 +79,7 @@ class ChatTurnPayload:
     finish_reason: str | None = None
     streamed_artifact_ids: list[str] = dataclasses.field(default_factory=list)
     stream_diagnostics: dict[str, Any] | None = None
+    turn_completion_phase: "TracePhase | None" = None
 
 
 @dataclasses.dataclass

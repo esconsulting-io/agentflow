@@ -56,6 +56,7 @@ from framework.agents.trace_phases import (
     TracePhaseRecorder,
     completed_phase_events,
     is_trace_phase_event,
+    queue_trace_phase_persistence,
     trace_phase_events_from_exception,
 )
 from framework.artifacts import Artifact, is_llm_authored_artifact_type, list_artifact_names, list_artifacts
@@ -1570,6 +1571,20 @@ class Agent(PromptMixin, Executable):
         """
         if request_context is None:
             request_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
+
+        def _persist_aborted_phase(phase: TracePhase | None, exc: BaseException) -> None:
+            if phase is None:
+                return
+            queue_trace_phase_persistence(
+                context,
+                phase.end_event(
+                    context,
+                    success=False,
+                    error_type=type(exc).__name__,
+                    error_message=str(exc),
+                ),
+            )
+
         chat_prepare_phase = TracePhase.start(context, "prepare_model_request", "Prepare model request")
         yield chat_prepare_phase.start_event(), None
         if params is None:
@@ -1780,7 +1795,11 @@ class Agent(PromptMixin, Executable):
         # replayed as ``open_provider_stream``, a sibling phase, so model
         # latency is never filed under a row labelled "prepare".
         prepare_stream_phase = TracePhase.start(context, _PREPARE_MODEL_STREAM_DIAGNOSTIC, "Prepare model stream")
-        yield prepare_stream_phase.start_event(), None
+        try:
+            yield prepare_stream_phase.start_event(), None
+        except BaseException as exc:
+            _persist_aborted_phase(prepare_stream_phase, exc)
+            raise
         open_stream_result = {"attempts": 0}
         # Debug / agent-lab streams deliver open-window diagnostics live so the
         # provider-connect window is not silent. The default path keeps the inline
@@ -1819,6 +1838,7 @@ class Agent(PromptMixin, Executable):
             error_type: str | None = None,
             error_message: str | None = None,
         ) -> list[Event]:
+            nonlocal prepare_phase_completed
             events = _trace_diagnostic_phase_events(
                 context,
                 parent_phase=prepare_stream_phase,
@@ -1832,6 +1852,7 @@ class Agent(PromptMixin, Executable):
                     error_message=error_message,
                 )
             )
+            prepare_phase_completed = True
             events.extend(
                 _trace_diagnostic_phase_events(
                     context,
@@ -1952,13 +1973,21 @@ class Agent(PromptMixin, Executable):
                 ):
                     yield phase_event, None
             raise
+        except (asyncio.CancelledError, GeneratorExit) as exc:
+            if not prepare_phase_completed:
+                _persist_aborted_phase(prepare_stream_phase, exc)
+            for phase in live_phases.values():
+                _persist_aborted_phase(phase, exc)
+            raise
+        model_stream_phase: TracePhase | None = None
         try:
             if not live_diagnostic_events_emitted:
                 for phase_event in _stream_open_phase_events():
                     yield phase_event, None
             model_stream_phase = TracePhase.start(context, _STREAM_MODEL_RESPONSE_DIAGNOSTIC, "Stream model response")
             yield model_stream_phase.start_event(), None
-        except BaseException:
+        except BaseException as exc:
+            _persist_aborted_phase(model_stream_phase, exc)
             with contextlib.suppress(BaseException):
                 await stream_generator.aclose()
             raise
@@ -2178,6 +2207,7 @@ class Agent(PromptMixin, Executable):
                 # streaming artifact terminal ``error`` so it never sticks in
                 # ``in_progress``/``executing``. Re-raise the original so the
                 # cancel/timeout semantics (and #44's teardown) are unchanged.
+                _persist_aborted_phase(model_stream_phase, stream_exc)
                 if artifact_middleware is not None:
                     try:
                         artifact_processing_started = time.perf_counter()
@@ -2202,6 +2232,9 @@ class Agent(PromptMixin, Executable):
                         # identity (``cancelled_partial`` vs ``failed_partial``),
                         # which a substituted bare ``CancelledError`` would corrupt.
                         logger.warning("Artifact rescue on stream cancel/timeout failed", exc_info=True)
+                raise
+            except GeneratorExit as stream_exc:
+                _persist_aborted_phase(model_stream_phase, stream_exc)
                 raise
             except Exception as stream_exc:
                 stream_diagnostic_fields = _trace_diagnostic_fields(
@@ -2346,38 +2379,59 @@ class Agent(PromptMixin, Executable):
                     None,
                 )
                 raise
-            yield (
-                record_phase.end_event(
+            turn_completion_phase = (
+                TracePhase.start(
                     context,
-                    result={
-                        "has_response_id": bool(response_metadata_to_record.get("response_id")),
-                        "skipped_unusable_response": not chainable_response
-                        and bool(response_metadata.get("response_id")),
-                    },
-                ),
-                None,
+                    "complete_chat_turn",
+                    "Complete chat turn",
+                    input_data={"tool_call_count": len(tool_calls_list)},
+                )
+                if processed_buffer and context.persist_trace_phases
+                else None
             )
-
-            # Final response uses the visible processed buffer. Artifact lifecycle
-            # markers also stay in the text stream because the current SPA renders
-            # inline artifacts from RichContent markers, including after timeline
-            # refreshes from durable conversation parts. The structured artifact
-            # events are still emitted for future first-class event rendering.
-            yield (
-                None,
-                ChatTurnPayload(
-                    final_response=processed_buffer,
-                    tool_calls=tool_calls_list,
-                    reasoning_summary=reasoning_summary,
-                    thinking_blocks=thinking_blocks_buffer or None,
-                    reasoning_items=response_metadata.get("reasoning_items") or None,
-                    finish_reason=finish_reason,
-                    streamed_artifact_ids=(
-                        artifact_middleware_ref.streamed_artifact_ids if artifact_middleware_ref is not None else []
+            try:
+                if turn_completion_phase is not None:
+                    yield turn_completion_phase.start_event(), None
+                yield (
+                    record_phase.end_event(
+                        context,
+                        result={
+                            "has_response_id": bool(response_metadata_to_record.get("response_id")),
+                            "skipped_unusable_response": not chainable_response
+                            and bool(response_metadata.get("response_id")),
+                        },
                     ),
-                    stream_diagnostics=stream_diagnostics,
-                ),
-            )
+                    None,
+                )
+
+                # Final response uses the visible processed buffer. Artifact lifecycle
+                # markers also stay in the text stream because the current SPA renders
+                # inline artifacts from RichContent markers, including after timeline
+                # refreshes from durable conversation parts. The structured artifact
+                # events are still emitted for future first-class event rendering.
+                yield (
+                    None,
+                    ChatTurnPayload(
+                        final_response=processed_buffer,
+                        tool_calls=tool_calls_list,
+                        reasoning_summary=reasoning_summary,
+                        thinking_blocks=thinking_blocks_buffer or None,
+                        reasoning_items=response_metadata.get("reasoning_items") or None,
+                        finish_reason=finish_reason,
+                        streamed_artifact_ids=(
+                            artifact_middleware_ref.streamed_artifact_ids if artifact_middleware_ref is not None else []
+                        ),
+                        stream_diagnostics=stream_diagnostics,
+                        turn_completion_phase=turn_completion_phase,
+                    ),
+                )
+                if turn_completion_phase is not None:
+                    turn_completion_end = turn_completion_phase.end_event(context)
+                    queue_trace_phase_persistence(context, turn_completion_end)
+                    yield turn_completion_end, None
+            except BaseException as exc:
+                _persist_aborted_phase(turn_completion_phase, exc)
+                raise
 
     def _processed_content_events(
         self,
@@ -2610,6 +2664,7 @@ class Agent(PromptMixin, Executable):
         turn_reasoning_items: dict[str, Any] | None = None
         turn_streamed_artifact_ids: list[str] = []
         turn_stream_diagnostics: dict[str, Any] | None = None
+        turn_completion_phase: TracePhase | None = None
         durable_text_part_id: str | None = None
         durable_finalized = False
         normal_chat_done = False
@@ -2820,6 +2875,7 @@ class Agent(PromptMixin, Executable):
             ):
                 if payload is not None:
                     saw_terminal_payload = True
+                    turn_completion_phase = payload.turn_completion_phase
                     final_response = payload.final_response
                     if final_response:
                         if not content_buffer:
@@ -3022,6 +3078,7 @@ class Agent(PromptMixin, Executable):
                 reasoning_items=turn_reasoning_items,
                 streamed_artifact_ids=turn_streamed_artifact_ids,
                 stream_diagnostics=turn_stream_diagnostics,
+                turn_completion_phase=turn_completion_phase,
             ),
         )
 
@@ -4320,6 +4377,7 @@ class Agent(PromptMixin, Executable):
                 return
         if turn_result is None:
             raise RuntimeError("_process_chat_turn ended without yielding a ChatTurnResult")
+        turn_completion_phase = turn_result.turn_completion_phase
         if turn_result.stream_diagnostics:
             diagnostic_history = context.get_custom_metrics().setdefault("llm_stream_diagnostics", [])
             diagnostic_history.append(
@@ -4342,6 +4400,12 @@ class Agent(PromptMixin, Executable):
             ts.turn_stream_retries = 0
 
         if turn_result.tool_calls:
+            if turn_completion_phase is not None:
+                turn_completion_end = turn_completion_phase.end_event(context)
+                _dispatch_trace_phase_completion(context, turn_completion_end)
+                queue_trace_phase_persistence(context, turn_completion_end)
+                turn_completion_phase = None
+                yield turn_completion_end, None
             async for event in self._dispatch_tool_calls(
                 context=context,
                 run_state=run_state,
@@ -4354,12 +4418,20 @@ class Agent(PromptMixin, Executable):
 
         if turn_result.content:
             assessment = None
+            turn_completion_end = None
+            if turn_completion_phase is not None:
+                turn_completion_end = turn_completion_phase.end_event(context)
+                _dispatch_trace_phase_completion(context, turn_completion_end)
+                queue_trace_phase_persistence(context, turn_completion_end)
+                turn_completion_phase = None
             assessment_phase = TracePhase.start(
                 context,
                 "assess_final_response",
                 "Assess final response",
                 input_data={"turn": ts.turn},
             )
+            if turn_completion_end is not None:
+                yield turn_completion_end, None
             yield assessment_phase.start_event(), None
             try:
                 async for assessment_event, assessment_result in self._assess_final_candidate(

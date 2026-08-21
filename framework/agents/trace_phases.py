@@ -398,7 +398,7 @@ class TracePhaseRecorder:
         caught_exc: BaseException | None = None
         try:
             yield phase
-        except (Exception, asyncio.CancelledError) as exc:
+        except (Exception, asyncio.CancelledError, GeneratorExit) as exc:
             success = False
             error_type = type(exc).__name__
             error_message = redact_text(str(exc))

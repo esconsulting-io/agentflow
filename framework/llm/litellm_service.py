@@ -614,6 +614,17 @@ def _chunk_has_model_payload(chunk: Any) -> bool:
     return False
 
 
+def _chunk_has_visible_content(chunk: Any) -> bool:
+    """Return whether a provider chunk carries visible answer text."""
+    choices = getattr(chunk, "choices", None)
+    if not choices:
+        return False
+    return any(
+        getattr(getattr(choice, "delta", None) or getattr(choice, "message", None), "content", None)
+        for choice in choices
+    )
+
+
 class LLMProtocolError(RuntimeError):
     """Raised when provider data violates AgentFlow's LLM response channel contract."""
 
@@ -4825,8 +4836,8 @@ class LiteLLMService:
         stream_start = request_start or time.perf_counter()
         stream_iteration_start = time.perf_counter()
         last_chunk_usage = None
-        last_content_chunk_perf: float | None = None
-        last_content_chunk_at: datetime | None = None
+        last_visible_content_perf: float | None = None
+        last_visible_content_at: datetime | None = None
         last_provider_chunk_perf: float | None = None
         collected_content: list[str] = []
         collected_reasoning: list[str] = []
@@ -4927,6 +4938,7 @@ class LiteLLMService:
                 except StopAsyncIteration:
                     break
                 provider_chunk_count += 1
+                provider_chunk_started_at = datetime.now(timezone.utc)
                 last_provider_chunk_perf = time.perf_counter()
                 adapter_processing_started = time.perf_counter()
                 if not seen_first_chunk:
@@ -4945,6 +4957,8 @@ class LiteLLMService:
                         # observability teardown after the provider envelope
                         # closes, so it is a sibling of that envelope.
                         parent_span_id=None,
+                        started_at=provider_chunk_started_at,
+                        started_perf=last_provider_chunk_perf,
                     )
                 seen_first_chunk = True
                 last_stream_chunk_for_protocol_gate = chunk
@@ -4958,17 +4972,13 @@ class LiteLLMService:
                 ):
                     raise OperationCancelled(getattr(context, "call_id", "unknown"))
 
-                if _chunk_has_model_payload(chunk):
-                    if first_token_time is None:
-                        first_token_time = time.perf_counter()
-                        ttft = first_token_time - stream_start
-                        logger.info(f"TTFT for model '{model}': {ttft:.3f}s")
-                    # Overwritten by every content-bearing chunk, so it ends up
-                    # holding the last one. Whatever happens after it is the
-                    # provider finishing its stream rather than producing an
-                    # answer, and that distinction is invisible today.
-                    last_content_chunk_perf = time.perf_counter()
-                    last_content_chunk_at = datetime.now(timezone.utc)
+                if _chunk_has_model_payload(chunk) and first_token_time is None:
+                    first_token_time = time.perf_counter()
+                    ttft = first_token_time - stream_start
+                    logger.info(f"TTFT for model '{model}': {ttft:.3f}s")
+                if _chunk_has_visible_content(chunk):
+                    last_visible_content_perf = time.perf_counter()
+                    last_visible_content_at = datetime.now(timezone.utc)
 
                 usage = usage_field(chunk, "usage")
                 if usage:
@@ -5203,7 +5213,7 @@ class LiteLLMService:
             # yield no adapted chunk (see _ResponsesEventHeartbeat), so the model
             # was still working. Charging it to a drain would have blamed our
             # teardown for the provider's generation.
-            if last_content_chunk_at is not None:
+            if last_visible_content_at is not None:
                 # Last raw provider activity, which on the Responses path keeps
                 # ticking through argument accumulation and summary-less
                 # reasoning; on the chat path adapted chunks are provider chunks,
@@ -5211,8 +5221,8 @@ class LiteLLMService:
                 if responses_event_heartbeat is not None:
                     last_activity_perf = responses_event_heartbeat.last_event_at
                 else:
-                    last_activity_perf = last_provider_chunk_perf or last_content_chunk_perf
-                last_activity_perf = max(last_activity_perf or 0.0, last_content_chunk_perf or 0.0)
+                    last_activity_perf = last_provider_chunk_perf or last_visible_content_perf
+                last_activity_perf = max(last_activity_perf or 0.0, last_visible_content_perf or 0.0)
                 last_activity_at = datetime.now(timezone.utc) - timedelta(
                     seconds=max(0.0, time.perf_counter() - last_activity_perf)
                 )
@@ -5226,8 +5236,8 @@ class LiteLLMService:
                         "post_answer_generation",
                         "Post-answer generation",
                         input_data={"model": model, "operation": llmobs_operation},
-                        started_at=last_content_chunk_at,
-                        started_perf=last_content_chunk_perf,
+                        started_at=last_visible_content_at,
+                        started_perf=last_visible_content_perf,
                         parent_span_id=provider_stream_span.get("span_id") if provider_stream_span else None,
                     ),
                     success=completed,
@@ -7269,58 +7279,80 @@ class LiteLLMService:
         if response_metadata is None:
             response_metadata = {}
 
-        requested_model = target_model
-        resolved_model = _resolved_model
-        if resolved_model is None:
-            require_json_schema = bool(response_format and response_format.get("type") == "json_schema")
-            with _diagnostic_span(
-                response_metadata,
-                _PREPARE_MODEL_STREAM_DIAGNOSTIC,
-                "model_policy",
-                "Model policy",
-                input_data={
-                    "requested_model": requested_model,
-                    "policy_remap_allowed": allow_model_policy_fallback,
-                    "require_vision": require_vision_model,
-                    "require_json_schema": require_json_schema,
-                },
-            ) as model_policy_span:
-                resolved_model = await resolve_tenant_model(
-                    tenant_id,
-                    target_model,
-                    allow_fallback=allow_model_policy_fallback,
-                    require_vision=require_vision_model,
-                    require_tools=bool(tools),
-                    require_json_schema=require_json_schema,
-                )
-                if model_policy_span is not None:
-                    model_policy_span["result"] = {
-                        "requested_model": requested_model,
-                        "effective_model": resolved_model.model,
-                        "model_remapped": resolved_model.model != requested_model,
-                    }
-        target_model = resolved_model.model
-        # Guard pricing for *every* model entering create_response, not
-        # just chainable ones. Non-chainable providers fall through to
-        # create_chat_completion below — that path has its own guard,
-        # so the double-check is a cheap safety net if a future routing
-        # change ever lets a non-chainable model proceed past the
-        # dispatch (e.g. a new Responses-API provider that doesn't
-        # support previous_response_id). Guard the *resolved* model since
-        # BYO tenant policy can remap to a different model with different
-        # pricing, and the downstream `compute_cost` uses the resolved name.
-        effective_service_tier = service_tier_for_model(service_tier, target_model)
-        if self.enable_cost_tracking:
-            _require_model_pricing(target_model, service_tier=effective_service_tier)
-        _set_diagnostic_fields(
+        request_setup_span = _start_diagnostic_span(
             response_metadata,
             _PREPARE_MODEL_STREAM_DIAGNOSTIC,
-            operation="responses_api",
-            requested_model=requested_model,
-            effective_model=target_model,
-            model_provider=get_model_provider(target_model),
-            service_tier=effective_service_tier,
-            stream=stream,
+            "provider_request_setup",
+            "Prepare provider request",
+            input_data={"requested_model": target_model, "stream": stream},
+        )
+        try:
+            requested_model = target_model
+            resolved_model = _resolved_model
+            if resolved_model is None:
+                require_json_schema = bool(response_format and response_format.get("type") == "json_schema")
+                with _diagnostic_span(
+                    response_metadata,
+                    _PREPARE_MODEL_STREAM_DIAGNOSTIC,
+                    "model_policy",
+                    "Model policy",
+                    input_data={
+                        "requested_model": requested_model,
+                        "policy_remap_allowed": allow_model_policy_fallback,
+                        "require_vision": require_vision_model,
+                        "require_json_schema": require_json_schema,
+                    },
+                ) as model_policy_span:
+                    resolved_model = await resolve_tenant_model(
+                        tenant_id,
+                        target_model,
+                        allow_fallback=allow_model_policy_fallback,
+                        require_vision=require_vision_model,
+                        require_tools=bool(tools),
+                        require_json_schema=require_json_schema,
+                    )
+                    if model_policy_span is not None:
+                        model_policy_span["result"] = {
+                            "requested_model": requested_model,
+                            "effective_model": resolved_model.model,
+                            "model_remapped": resolved_model.model != requested_model,
+                        }
+            target_model = resolved_model.model
+            # Guard pricing for *every* model entering create_response, not
+            # just chainable ones. Non-chainable providers fall through to
+            # create_chat_completion below — that path has its own guard,
+            # so the double-check is a cheap safety net if a future routing
+            # change ever lets a non-chainable model proceed past the
+            # dispatch (e.g. a new Responses-API provider that doesn't
+            # support previous_response_id). Guard the *resolved* model since
+            # BYO tenant policy can remap to a different model with different
+            # pricing, and the downstream `compute_cost` uses the resolved name.
+            effective_service_tier = service_tier_for_model(service_tier, target_model)
+            if self.enable_cost_tracking:
+                _require_model_pricing(target_model, service_tier=effective_service_tier)
+            _set_diagnostic_fields(
+                response_metadata,
+                _PREPARE_MODEL_STREAM_DIAGNOSTIC,
+                operation="responses_api",
+                requested_model=requested_model,
+                effective_model=target_model,
+                model_provider=get_model_provider(target_model),
+                service_tier=effective_service_tier,
+                stream=stream,
+            )
+
+            use_chat_completions = not self._supports_previous_response_id(target_model)
+            if use_chat_completions:
+                self._assert_pending_tool_history_carries_tools(messages, tools, target_model)
+            else:
+                _validate_tool_support(target_model, tools)
+                tool_catalog_diagnostics = _tool_catalog_diagnostics(tools)
+        except BaseException as exc:
+            _finish_diagnostic_span(request_setup_span, success=False, error=exc)
+            raise
+        _finish_diagnostic_span(
+            request_setup_span,
+            result={"effective_model": target_model, "chat_completions": use_chat_completions},
         )
 
         # Non-Responses-API providers (Anthropic/Gemini/DeepSeek/Bedrock/OpenRouter)
@@ -7331,8 +7363,7 @@ class LiteLLMService:
         # governance so create_chat_completion's own gate runs once. Forward
         # response_metadata because it also carries shared trace diagnostics;
         # ResponseChainManager ignores response ids outside chaining providers.
-        if not self._supports_previous_response_id(target_model):
-            self._assert_pending_tool_history_carries_tools(messages, tools, target_model)
+        if use_chat_completions:
             return await self.create_chat_completion(
                 messages=messages,
                 model=resolved_model.model,
@@ -7360,9 +7391,6 @@ class LiteLLMService:
                 _model_pricing_checked=bool(self.enable_cost_tracking),
                 response_metadata=response_metadata,
             )
-
-        _validate_tool_support(target_model, tools)
-        tool_catalog_diagnostics = _tool_catalog_diagnostics(tools)
 
         # Native Responses API path only (non-chaining providers returned above via
         # create_chat_completion, which owns its own key). Resolve the usage-event

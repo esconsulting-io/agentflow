@@ -156,11 +156,10 @@ class TestNestedToolEventStreaming:
         assert len(delta_events) > 0, "Should have DELTA events with content"
 
         # Verify we get a meaningful result that indicates the tool was actually executed
-        final_end_event = None
-        for event in reversed(events):
-            if event.type == EventType.END:
-                final_end_event = event
-                break
+        final_end_event = next(
+            (event for event in reversed(events) if event.type == EventType.END and event.call_id == main_call_id),
+            None,
+        )
 
         assert final_end_event is not None, "Should have a final END event"
 

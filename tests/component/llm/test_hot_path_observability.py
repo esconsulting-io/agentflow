@@ -423,8 +423,8 @@ async def test_wrap_stream_with_metrics_records_trace_diagnostics():
     spans_by_name = {span["name"]: span for span in stream_diagnostics["spans"]}
     assert spans_by_name["first_chunk_wait"]["parent_span_id"] == spans_by_name["provider_stream_duration"]["span_id"]
     assert spans_by_name["provider_stream_duration"]["parent_span_id"] is None
-    # Provider-owned tail work stays under the provider envelope. Stream processing
-    # continues through accounting after that envelope closes, so it is a sibling.
+    # Stream processing continues through accounting after the provider envelope
+    # closes, so it is a sibling.
     assert spans_by_name["stream_processing"]["parent_span_id"] is None
     assert spans_by_name["stream_drain"]["parent_span_id"] == spans_by_name["provider_stream_duration"]["span_id"]
     assert (
@@ -756,6 +756,65 @@ async def test_stream_drain_measures_the_tail_after_the_last_content_chunk():
     # is whatever is left after the provider went quiet.
     assert 200 <= tail_ms < 340, f"post-answer tail was {tail_ms}ms"
     assert tail_ms < stream_ms
+
+
+@pytest.mark.asyncio
+async def test_post_answer_generation_starts_at_visible_text_before_tool_arguments():
+    """Tool-call deltas after visible text must remain in post-answer generation."""
+
+    async def paced_tool_stream():
+        yield SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(content="Answer", reasoning_content=None, tool_calls=None),
+                    finish_reason=None,
+                )
+            ],
+            model="openai/gpt-5.4",
+        )
+        await asyncio.sleep(0.1)
+        yield SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(
+                        content=None,
+                        reasoning_content="thinking",
+                        tool_calls=[SimpleNamespace(function=SimpleNamespace(arguments='{"query":"x"}'))],
+                    ),
+                    finish_reason=None,
+                )
+            ],
+            model="openai/gpt-5.4",
+        )
+        await asyncio.sleep(0.1)
+        yield SimpleNamespace(
+            choices=[],
+            usage=SimpleNamespace(prompt_tokens=7, completion_tokens=3),
+            model="openai/gpt-5.4",
+        )
+
+    service = LiteLLMService()
+    service.enable_cost_tracking = False
+    response_metadata: dict[str, Any] = {}
+
+    with (
+        patch.object(litellm_service, "_record_llm_usage_event", new=_async_noop),
+        patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
+    ):
+        wrapped = service._wrap_stream_with_metrics(
+            stream_generator=paced_tool_stream(),
+            messages=[{"role": "user", "content": "hello"}],
+            model="openai/gpt-5.4",
+            context=None,
+            stream=True,
+            response_metadata=response_metadata,
+            tenant_id="tenant-a",
+            service_tier="default",
+        )
+        [_ async for _ in wrapped]
+
+    spans = {s["name"]: s for s in response_metadata["_trace_diagnostics"]["stream_model_response"]["spans"]}
+    assert spans["post_answer_generation"]["duration_ms"] >= 180
 
 
 @pytest.mark.asyncio

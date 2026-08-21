@@ -2025,18 +2025,38 @@ class Tool(Executable):
         elif runtime.cancellation_token is not context.cancellation_token:
             raise ValueError(f"Tool {self.name!r} runtime cancellation_token does not match execution context")
 
-        from framework.agents.trace_phases import TracePhase
+        from framework.agents.trace_phases import TracePhase, queue_trace_phase_persistence
 
         prepare_phase = None
-        if context.persist_trace_phases:
-            prepare_phase = TracePhase.start(
+
+        def close_phase(
+            phase: TracePhase | None,
+            *,
+            success: bool = True,
+            exc: BaseException | None = None,
+        ) -> Event | None:
+            if phase is None:
+                return None
+            end_event = phase.end_event(
                 context,
-                "prepare_tool_execution",
-                "Prepare tool execution",
-                input_data={"tool_name": self.name},
+                result={"tool_name": self.name},
+                success=success,
+                error_type=type(exc).__name__ if exc else None,
+                error_message=str(exc) if exc else None,
             )
-            yield prepare_phase.start_event()
+            queue_trace_phase_persistence(context, end_event)
+            return end_event
+
         try:
+            if context.persist_trace_phases:
+                prepare_phase = TracePhase.start(
+                    context,
+                    "prepare_tool_execution",
+                    "Prepare tool execution",
+                    input_data={"tool_name": self.name},
+                )
+                yield prepare_phase.start_event()
+
             validated_args = self._parse_and_validate_input(
                 input,
                 eval_fixture_set=runtime.client.eval_fixture_set,
@@ -2072,17 +2092,14 @@ class Tool(Executable):
                     if approval_terminal_payload is not None:
                         approval_terminal_metadata = event.metadata
                         break
-        except (Exception, asyncio.CancelledError) as exc:
-            if prepare_phase is not None:
-                yield prepare_phase.end_event(
-                    context,
-                    success=False,
-                    error_type=type(exc).__name__,
-                    error_message=str(exc),
-                )
+        except (Exception, asyncio.CancelledError, GeneratorExit) as exc:
+            prepare_end = close_phase(prepare_phase, success=False, exc=exc)
+            if prepare_end is not None and not isinstance(exc, GeneratorExit):
+                yield prepare_end
             raise
-        if prepare_phase is not None:
-            yield prepare_phase.end_event(context, result={"tool_name": self.name})
+        prepare_end = close_phase(prepare_phase)
+        if prepare_end is not None:
+            yield prepare_end
         if approval_terminal_payload is not None:
             yield Event.delta(
                 call_id=context.call_id,
@@ -2105,15 +2122,16 @@ class Tool(Executable):
         # consumed — so the emitter must stay alive through that consumption,
         # not stop the moment the retry coroutine returns.
         execute_phase = None
-        if context.persist_trace_phases:
-            execute_phase = TracePhase.start(
-                context,
-                "execute_tool",
-                "Execute tool",
-                input_data={"tool_name": self.name},
-            )
-            yield execute_phase.start_event()
         try:
+            if context.persist_trace_phases:
+                execute_phase = TracePhase.start(
+                    context,
+                    "execute_tool",
+                    "Execute tool",
+                    input_data={"tool_name": self.name},
+                )
+                yield execute_phase.start_event()
+
             async with contextlib.AsyncExitStack() as execution_stack:
                 if execution_guard is not None and runtime.client.eval_fixture_set is None:
                     await execution_stack.enter_async_context(execution_guard)
@@ -2124,18 +2142,14 @@ class Tool(Executable):
                     execution_timeout_override=execution_timeout_override,
                 ):
                     yield event
-        except (Exception, asyncio.CancelledError) as exc:
-            if execute_phase is not None:
-                yield execute_phase.end_event(
-                    context,
-                    result={"tool_name": self.name},
-                    success=False,
-                    error_type=type(exc).__name__,
-                    error_message=str(exc),
-                )
+        except (Exception, asyncio.CancelledError, GeneratorExit) as exc:
+            execute_end = close_phase(execute_phase, success=False, exc=exc)
+            if execute_end is not None and not isinstance(exc, GeneratorExit):
+                yield execute_end
             raise
-        if execute_phase is not None:
-            yield execute_phase.end_event(context, result={"tool_name": self.name})
+        execute_end = close_phase(execute_phase)
+        if execute_end is not None:
+            yield execute_end
 
     async def _drive_with_progress_emission(
         self,

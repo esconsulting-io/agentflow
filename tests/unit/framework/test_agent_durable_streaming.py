@@ -199,7 +199,7 @@ class _ResponsesIncompleteLLMService:
         )
 
 
-async def _run_finish_reason_turn(monkeypatch, llm_service):
+async def _run_finish_reason_turn(monkeypatch, llm_service, *, persist_trace_phases: bool = False):
     agent = Agent(
         name="FinishReasonAgent",
         llm_service=llm_service,
@@ -210,6 +210,7 @@ async def _run_finish_reason_turn(monkeypatch, llm_service):
         root_call_id="call_finish_reason",
         conversation_id="conv_finish_reason",
         message_id="message_finish_reason",
+        persist_trace_phases=persist_trace_phases,
         conversation_history=[{"role": "user", "content": "Please answer."}],
     )
     captured_metadata: dict = {}
@@ -237,6 +238,42 @@ async def _run_finish_reason_turn(monkeypatch, llm_service):
         if maybe_outcome is not None:
             outcome = maybe_outcome
     return events, outcome, captured_metadata, context
+
+
+@pytest.mark.asyncio
+async def test_completion_phase_covers_chat_payload_handoff_before_assessment(monkeypatch):
+    events, outcome, _captured_metadata, _context = await _run_finish_reason_turn(
+        monkeypatch,
+        _FinishReasonLLMService("stop"),
+        persist_trace_phases=True,
+    )
+
+    assert outcome == TurnOutcome.COMPLETED
+    phase_start = next(
+        event
+        for event in events
+        if event.type == EventType.START
+        and event.metadata
+        and event.metadata.additional_data.get("phase_name") == "complete_chat_turn"
+    )
+    phase_end = next(
+        event
+        for event in events
+        if event.type == EventType.END
+        and event.metadata
+        and event.metadata.additional_data.get("phase_name") == "complete_chat_turn"
+    )
+    assessment_start = next(
+        event
+        for event in events
+        if event.type == EventType.START
+        and event.metadata
+        and event.metadata.additional_data.get("phase_name") == "assess_final_response"
+    )
+
+    assert phase_start.seq < phase_end.seq < assessment_start.seq
+    assert phase_end.timestamp <= assessment_start.timestamp
+    assert (assessment_start.timestamp - phase_end.timestamp).total_seconds() < 0.005
 
 
 def test_live_stream_metadata_marks_live_output_without_mutating_base():
@@ -373,6 +410,16 @@ async def test_agent_lab_emits_model_request_assembly_before_provider_phase():
         "finalize_model_response",
         "record_response_chain",
     ]
+    for phase_name in phase_names:
+        assert (
+            sum(
+                event.type == EventType.END
+                and event.metadata
+                and event.metadata.additional_data.get("phase_name") == phase_name
+                for event in events
+            )
+            == 1
+        )
 
 
 @pytest.mark.asyncio

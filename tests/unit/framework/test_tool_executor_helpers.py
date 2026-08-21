@@ -566,6 +566,143 @@ async def test_consume_runner_events_keeps_artifact_ids_private_and_closes_runne
 
 
 @pytest.mark.asyncio
+async def test_consume_runner_events_traces_runner_close():
+    class TerminalRunner:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            return Event.end(call_id="tool_call_1", result={"ok": True})
+
+        async def aclose(self) -> None:
+            await asyncio.sleep(0)
+
+    context = ExecutionContext(call_id="agent_root", root_call_id="agent_root", verbose=False)
+    context.persist_trace_phases = True
+    event_queue = asyncio.Queue()
+
+    await _consume_runner_events(
+        runner=TerminalRunner(),
+        context=context,
+        event_queue=event_queue,
+        tool_obj=object(),
+        tool_name="test_tool",
+        tool_call_id="tool_call_1",
+        is_sub_agent=False,
+        display_metadata=None,
+        emit_synthetic_progress=False,
+        event_timeout=None,
+        persist_foreground_interaction=lambda _event, _context: None,
+    )
+
+    queued_events = []
+    while not event_queue.empty():
+        queued_events.append(event_queue.get_nowait())
+    close_events = [
+        event
+        for event in queued_events
+        if event.type == EventType.END
+        and event.metadata is not None
+        and (event.metadata.additional_data or {}).get("phase_name") == "close_tool_runner"
+    ]
+    assert len(close_events) == 1
+    assert close_events[0].parent_call_id == "tool_call_1"
+
+
+@pytest.mark.asyncio
+async def test_consume_runner_events_marks_runner_close_failure():
+    class RunnerWithCloseFailure:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            return Event.end(call_id="tool_call_1", result={"ok": True})
+
+        async def aclose(self) -> None:
+            raise RuntimeError("runner cleanup failed")
+
+    context = ExecutionContext(call_id="agent_root", root_call_id="agent_root", verbose=False)
+    context.persist_trace_phases = True
+    event_queue = asyncio.Queue()
+
+    await _consume_runner_events(
+        runner=RunnerWithCloseFailure(),
+        context=context,
+        event_queue=event_queue,
+        tool_obj=object(),
+        tool_name="test_tool",
+        tool_call_id="tool_call_1",
+        is_sub_agent=False,
+        display_metadata=None,
+        emit_synthetic_progress=False,
+        event_timeout=None,
+        persist_foreground_interaction=lambda _event, _context: None,
+    )
+
+    close_events = []
+    while not event_queue.empty():
+        event = event_queue.get_nowait()
+        if (
+            event.type == EventType.END
+            and event.metadata is not None
+            and (event.metadata.additional_data or {}).get("phase_name") == "close_tool_runner"
+        ):
+            close_events.append(event)
+
+    assert len(close_events) == 1
+    assert close_events[0].content["success"] is False
+    assert close_events[0].content["result"] == {"closed": False}
+    assert close_events[0].content["error_type"] == "RuntimeError"
+
+
+@pytest.mark.asyncio
+async def test_consume_runner_events_marks_base_exception_runner_close_failure():
+    class RunnerWithGeneratorExit:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            return Event.end(call_id="tool_call_1", result={"ok": True})
+
+        async def aclose(self) -> None:
+            raise GeneratorExit("runner cleanup stopped")
+
+    context = ExecutionContext(call_id="agent_root", root_call_id="agent_root", verbose=False)
+    context.persist_trace_phases = True
+    event_queue = asyncio.Queue()
+
+    with pytest.raises(GeneratorExit):
+        await _consume_runner_events(
+            runner=RunnerWithGeneratorExit(),
+            context=context,
+            event_queue=event_queue,
+            tool_obj=object(),
+            tool_name="test_tool",
+            tool_call_id="tool_call_1",
+            is_sub_agent=False,
+            display_metadata=None,
+            emit_synthetic_progress=False,
+            event_timeout=None,
+            persist_foreground_interaction=lambda _event, _context: None,
+        )
+
+    close_events = []
+    while not event_queue.empty():
+        event = event_queue.get_nowait()
+        if (
+            event.type == EventType.END
+            and event.metadata is not None
+            and (event.metadata.additional_data or {}).get("phase_name") == "close_tool_runner"
+        ):
+            close_events.append(event)
+
+    assert len(close_events) == 1
+    assert close_events[0].content["success"] is False
+    assert close_events[0].content["result"] == {"closed": False}
+    assert close_events[0].content["error_type"] == "GeneratorExit"
+
+
+@pytest.mark.asyncio
 async def test_synthetic_progress_keeps_owner_in_metadata_not_status_copy():
     class TerminalRunner:
         def __init__(self) -> None:
@@ -2045,6 +2182,15 @@ async def test_sub_agent_first_invocation_keeps_empty_history_fast_path(monkeypa
     assert setup_phase_ends[0].parent_call_id == "agent_trace:phase:7:dispatch_tool_calls"
     assert setup_phase_ends[0].content["success"] is True
     assert setup_phase_ends[0].content["result"]["history_message_count"] == 0
+    finalize_phase_ends = [
+        event
+        for event in events
+        if event.type == EventType.END
+        and event.metadata is not None
+        and (event.metadata.additional_data or {}).get("phase_name") == "finalize_tool_result"
+    ]
+    assert len(finalize_phase_ends) == 1
+    assert finalize_phase_ends[0].parent_call_id == "call_scoped_history_first_contact"
 
 
 @pytest.mark.asyncio

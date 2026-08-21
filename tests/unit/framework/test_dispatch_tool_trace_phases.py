@@ -311,6 +311,198 @@ async def test_cancelled_dispatch_still_emits_the_tool_terminal_event():
 
 
 @pytest.mark.asyncio
+async def test_dispatch_finalize_phase_closes_when_the_stream_is_closed(monkeypatch):
+    """Generator shutdown must not strand the phase opened by the last tool."""
+    persisted: list[Event] = []
+    monkeypatch.setattr(
+        tool_executor_module,
+        "queue_trace_phase_persistence",
+        lambda _context, event: persisted.append(event),
+    )
+    memory = _PassthroughMemoryManager()
+    executor = _make_executor([_ok_tool("alpha")], memory)
+    context = _make_context()
+    context.persist_trace_phases = True
+    stream = executor.execute(
+        tool_calls=[_tool_call("alpha", "call_a")],
+        context=context,
+        params=LLMCallOverrides(),
+        trace_parent_call_id=DISPATCH_PARENT_CALL_ID,
+    )
+
+    try:
+        while True:
+            event = await anext(stream)
+            if event.type == EventType.START and _phase_name(event) == "finalize_tool_dispatch":
+                break
+    finally:
+        await stream.aclose()
+
+    finalize_ends = _phase_ends(persisted, "finalize_tool_dispatch")
+    assert len(finalize_ends) == 1
+    assert finalize_ends[0].content["success"] is False
+    assert finalize_ends[0].content["error_type"] == "GeneratorExit"
+
+
+@pytest.mark.asyncio
+async def test_tool_task_phase_marks_finalize_failure(monkeypatch):
+    """A failed completion bookkeeping step must not report a green task span."""
+    original_start = tool_executor_module.TracePhase.start
+
+    def _start(context, name, label, **kwargs):
+        if name == "finalize_tool_dispatch":
+            raise RuntimeError("dispatch finalization failed")
+        return original_start(context, name, label, **kwargs)
+
+    monkeypatch.setattr(tool_executor_module.TracePhase, "start", staticmethod(_start))
+    memory = _PassthroughMemoryManager()
+    executor = _make_executor([_ok_tool("alpha")], memory)
+    context = _make_context()
+    stream = executor.execute(
+        tool_calls=[_tool_call("alpha", "call_a")],
+        context=context,
+        params=LLMCallOverrides(),
+        trace_parent_call_id=DISPATCH_PARENT_CALL_ID,
+    )
+    events: list[Event] = []
+
+    try:
+        while True:
+            event = await anext(stream)
+            events.append(event)
+            if event.type == EventType.END and _phase_name(event) == "run_tool_task":
+                break
+    finally:
+        await stream.aclose()
+
+    task_ends = _phase_ends(events, "run_tool_task")
+    assert len(task_ends) == 1
+    assert task_ends[0].content["success"] is False
+    assert task_ends[0].content["error_type"] == "RuntimeError"
+
+
+@pytest.mark.asyncio
+async def test_tool_result_finalize_phase_closes_on_cancellation(monkeypatch):
+    """Cancellation during awaited result cleanup must still close its phase."""
+    entered_cache = asyncio.Event()
+    persisted: list[Event] = []
+
+    async def _blocked_cache(*_args, **_kwargs):
+        entered_cache.set()
+        await asyncio.Event().wait()
+
+    def _record_persisted(_context, event):
+        persisted.append(event)
+
+    tool = _ok_tool("alpha")
+    tool.cache = "always"
+    monkeypatch.setattr(tool_executor_module, "cache_large_result", _blocked_cache)
+    monkeypatch.setattr(tool_executor_module, "queue_trace_phase_persistence", _record_persisted)
+    executor = _make_executor([tool], _PassthroughMemoryManager())
+    context = _make_context()
+    context.conversation_id = None
+    context.persist_trace_phases = True
+    batch = tool_executor_module._ToolCallBatch(
+        context=context,
+        event_queue=asyncio.Queue(maxsize=200),
+        tool_results={},
+        tool_request_part_seqs={},
+        tool_response_part_seqs={},
+        history_cutoff_seq=context.seq_counter,
+        completed_count=0,
+        expected_tools=1,
+        params=LLMCallOverrides(),
+        mcp_use_user_credential=False,
+        request_context=None,
+        turn_reasoning_items=None,
+        turn_reasoning_anchor_call_id=None,
+        trace_parent_call_id=DISPATCH_PARENT_CALL_ID,
+    )
+    task = asyncio.create_task(executor._run_single_tool(_tool_call("alpha", "call_a"), batch))
+
+    await asyncio.wait_for(entered_cache.wait(), timeout=5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    finalize_ends = _phase_ends(persisted, "finalize_tool_result")
+    assert len(finalize_ends) == 1
+    assert finalize_ends[0].content["success"] is False
+    assert finalize_ends[0].content["error_type"] == "CancelledError"
+
+
+@pytest.mark.asyncio
+async def test_result_cache_phase_closes_on_cancellation(monkeypatch):
+    entered_cache = asyncio.Event()
+    persisted: list[Event] = []
+
+    async def _blocked_cache(*_args, **_kwargs):
+        entered_cache.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(tool_executor_module, "cache_large_result", _blocked_cache)
+    monkeypatch.setattr(
+        tool_executor_module, "queue_trace_phase_persistence", lambda _context, event: persisted.append(event)
+    )
+    context = _make_context(conversation_id=None)
+    context.persist_trace_phases = True
+    task = asyncio.create_task(
+        tool_executor_module._cache_tool_result(
+            {"value": "result"},
+            tool_name="alpha",
+            tool_call_id="call_a",
+            conversation_id=None,
+            mode="always",
+            context=context,
+            event_queue=asyncio.Queue(),
+            parent_call_id=DISPATCH_PARENT_CALL_ID,
+        )
+    )
+
+    await asyncio.wait_for(entered_cache.wait(), timeout=5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    cache_ends = _phase_ends(persisted, "result_cache")
+    assert len(cache_ends) == 1
+    assert cache_ends[0].content["success"] is False
+    assert cache_ends[0].content["error_type"] == "CancelledError"
+
+
+@pytest.mark.asyncio
+async def test_result_cache_phase_closes_on_generator_exit(monkeypatch):
+    persisted: list[Event] = []
+
+    async def _generator_exit(*_args, **_kwargs):
+        raise GeneratorExit
+
+    monkeypatch.setattr(tool_executor_module, "cache_large_result", _generator_exit)
+    monkeypatch.setattr(
+        tool_executor_module, "queue_trace_phase_persistence", lambda _context, event: persisted.append(event)
+    )
+    context = _make_context(conversation_id=None)
+    context.persist_trace_phases = True
+
+    with pytest.raises(GeneratorExit):
+        await tool_executor_module._cache_tool_result(
+            {"value": "result"},
+            tool_name="alpha",
+            tool_call_id="call_a",
+            conversation_id=None,
+            mode="always",
+            context=context,
+            event_queue=asyncio.Queue(),
+            parent_call_id=DISPATCH_PARENT_CALL_ID,
+        )
+
+    cache_ends = _phase_ends(persisted, "result_cache")
+    assert len(cache_ends) == 1
+    assert cache_ends[0].content["success"] is False
+    assert cache_ends[0].content["error_type"] == "GeneratorExit"
+
+
+@pytest.mark.asyncio
 async def test_slot_wait_is_recorded_only_when_the_batch_is_actually_throttled(monkeypatch):
     """A span that would measure nothing is not recorded.
 
@@ -336,6 +528,49 @@ async def test_slot_wait_is_recorded_only_when_the_batch_is_actually_throttled(m
     assert waits[0].parent_call_id == DISPATCH_PARENT_CALL_ID
     assert waits[0].content["input"]["max_concurrent_tools"] == 1
     assert waits[0].content["input"]["batch_size"] == 2
+
+
+@pytest.mark.asyncio
+async def test_cancelled_tool_wait_closes_its_slot_phase(monkeypatch):
+    """Cancellation while queued must not erase the time spent waiting."""
+    monkeypatch.setattr(tool_executor_module, "MAX_CONCURRENT_TOOLS", 1)
+    monkeypatch.setattr(tool_executor_module, "queue_trace_phase_persistence", lambda *_args: None)
+    first_entered = asyncio.Event()
+    never_release = asyncio.Event()
+    memory = _PassthroughMemoryManager()
+    executor = _make_executor(
+        [
+            _gated_tool("alpha", entered=first_entered, release=never_release),
+            _ok_tool("beta"),
+        ],
+        memory,
+    )
+    context = _make_context()
+    context.persist_trace_phases = True
+    context.cancellation_token = asyncio.Event()
+    calls = [_tool_call("alpha", "call_a"), _tool_call("beta", "call_b")]
+
+    async def _collect() -> list[Event]:
+        return [
+            event
+            async for event in executor.execute(
+                tool_calls=calls,
+                context=context,
+                params=LLMCallOverrides(),
+                trace_parent_call_id=DISPATCH_PARENT_CALL_ID,
+            )
+        ]
+
+    collect_task = asyncio.create_task(_collect())
+    await asyncio.wait_for(first_entered.wait(), timeout=5)
+    await asyncio.sleep(0)
+    context.cancellation_token.set()
+    events = await asyncio.wait_for(collect_task, timeout=5)
+
+    waits = _phase_ends(events, "wait_for_tool_slot")
+    assert len(waits) == 1
+    assert waits[0].content["success"] is False
+    assert waits[0].content["error_type"] == "CancelledError"
 
 
 @pytest.mark.asyncio
@@ -386,6 +621,9 @@ async def test_serial_head_and_tail_of_the_dispatch_are_attributed(monkeypatch):
     finalize = _phase_ends(events, "finalize_tool_dispatch")
     assert len(finalize) == 1
     assert finalize[0].parent_call_id == DISPATCH_PARENT_CALL_ID
+    tool_task = _phase_ends(events, "run_tool_task")
+    assert len(tool_task) == 1
+    assert tool_task[0].parent_call_id == DISPATCH_PARENT_CALL_ID
     # The memory manager's own phases (checkpoint load, summarisation, persist)
     # exist already; the tool turn simply never handed it a recorder. Nesting
     # them under the tail span is what makes summarisation visible.
@@ -455,6 +693,31 @@ async def test_dispatch_child_phases_are_emitted_for_the_owning_run():
     assert {"manage_tool_turn_history", "finalize_tool_dispatch"} <= {
         _phase_name(e) for e in events if e.type == EventType.END and _is_phase(e)
     }
+
+
+@pytest.mark.asyncio
+async def test_dispatch_child_phase_marks_generator_close_failed():
+    context = _make_context()
+    phase_events: list[Event] = []
+
+    async def _stream() -> AsyncIterator[None]:
+        async with tool_executor_module._dispatch_child_phase(
+            context=context,
+            parent_call_id=DISPATCH_PARENT_CALL_ID,
+            emit=phase_events.append,
+            name="closed_child_phase",
+            label="Closed child phase",
+        ):
+            yield None
+
+    stream = _stream()
+    await anext(stream)
+    await stream.aclose()
+
+    phase_ends = _phase_ends(phase_events, "closed_child_phase")
+    assert len(phase_ends) == 1
+    assert phase_ends[0].content["success"] is False
+    assert phase_ends[0].content["error_type"] == "GeneratorExit"
 
 
 @pytest.mark.asyncio
