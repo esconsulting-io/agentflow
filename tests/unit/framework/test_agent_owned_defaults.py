@@ -39,6 +39,14 @@ def test_agent_config_owns_generation_and_memory_defaults() -> None:
     assert config.memory_policy.conversation_auto_recall is False
 
 
+def test_agent_config_rejects_new_unsupported_top_p() -> None:
+    with pytest.raises(ValidationError, match="does not support Top P overrides"):
+        AgentConfig(
+            name="ResearchAgent",
+            llm_config={"model": "openai/gpt-5.5", "top_p": 0.8},
+        )
+
+
 @pytest.mark.parametrize(
     "retired_field",
     ["reasoning_effort", "top_p", "frequency_penalty", "presence_penalty"],

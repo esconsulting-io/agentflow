@@ -48,6 +48,7 @@ def _spec(*, input_cost: float, json_schema: bool) -> ModelSpec:
         cost_per_1k_tokens={"input": input_cost, "output": input_cost * 2, "cached": 0.0, "cache_write": 0.0},
         supports_tools=True,
         supports_json_schema_response_format=json_schema,
+        supported_sampling_params=frozenset(),
         released_at="2026-07-05",
         catalog_source="openai",
     )

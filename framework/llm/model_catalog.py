@@ -40,8 +40,10 @@ import httpx
 from config import settings as config_settings
 from framework.llm.model_registry import (
     GEMINI_REASONING_EFFORTS,
+    SAMPLING_PARAMETER_NAMES,
     TEXT_VERBOSITY_VALUES,
     ModelSpec,
+    SamplingParameter,
     get_canonical_model_id,
     get_code_model_spec,
     get_model_id_aliases,
@@ -75,7 +77,7 @@ _XAI_PRICE_DIVISOR = 10_000_000
 # models.dev costs are USD per 1M tokens; $/1k = value / 1000.
 _MODELS_DEV_PRICE_DIVISOR = 1000
 _DISCOVERY_REJECTION_LIMIT = 100
-_PERSISTED_SNAPSHOT_SCHEMA_VERSION = 3
+_PERSISTED_SNAPSHOT_SCHEMA_VERSION = 5
 _PERSISTED_SNAPSHOT_MAX_BYTES = 10 * 1024 * 1024
 _RATE_BUCKET_KEYS = frozenset({"input", "output", "cached", "cache_write"})
 
@@ -179,7 +181,10 @@ def _model_catalog_snapshot_path() -> Path:
 
 
 def _dataclass_payload(value: Any) -> dict[str, Any]:
-    return {key: item for key, item in asdict(value).items() if item is not None}
+    payload = {key: item for key, item in asdict(value).items() if item is not None}
+    if "supported_sampling_params" in payload:
+        payload["supported_sampling_params"] = sorted(payload["supported_sampling_params"])
+    return payload
 
 
 def _catalog_snapshot_to_payload(snapshot: CatalogSnapshot) -> dict[str, Any]:
@@ -381,10 +386,15 @@ def _validate_discovered_spec_from_payload(spec: ModelSpec, *, model_id: str) ->
             spec.supports_tools,
             spec.supports_json_schema_response_format,
             spec.supports_prompt_caching,
-            spec.supports_sampling_params,
         )
     ):
         raise ModelCatalogSnapshotLoadError(f"Persisted model catalog spec for {model_id!r} has invalid bool flags")
+    if not isinstance(spec.supported_sampling_params, frozenset) or not all(
+        isinstance(item, str) and item in SAMPLING_PARAMETER_NAMES for item in spec.supported_sampling_params
+    ):
+        raise ModelCatalogSnapshotLoadError(
+            f"Persisted model catalog spec for {model_id!r} has invalid supported_sampling_params"
+        )
     if not _string_list_is_valid(spec.supported_reasoning_efforts):
         raise ModelCatalogSnapshotLoadError(
             f"Persisted model catalog spec for {model_id!r} has invalid reasoning efforts"
@@ -424,8 +434,19 @@ def _validate_discovered_spec_from_payload(spec: ModelSpec, *, model_id: str) ->
 def _model_spec_from_payload(value: Any, *, model_id: str) -> ModelSpec:
     payload = _require_mapping(value, field_name=f"discovered.{model_id}")
     spec_payload = dict(payload)
-    if "supports_tools" not in spec_payload:
-        raise ModelCatalogSnapshotLoadError(f"Persisted model catalog spec for {model_id!r} is missing supports_tools")
+    for capability_field in ("supports_tools", "supported_sampling_params"):
+        if capability_field not in spec_payload:
+            raise ModelCatalogSnapshotLoadError(
+                f"Persisted model catalog spec for {model_id!r} is missing {capability_field}"
+            )
+    raw_sampling_params = spec_payload["supported_sampling_params"]
+    if not isinstance(raw_sampling_params, list) or any(
+        not isinstance(item, str) or item not in SAMPLING_PARAMETER_NAMES for item in raw_sampling_params
+    ):
+        raise ModelCatalogSnapshotLoadError(
+            f"Persisted model catalog spec for {model_id!r} has invalid supported_sampling_params"
+        )
+    spec_payload["supported_sampling_params"] = frozenset(raw_sampling_params)
     verbosity = spec_payload.get("supported_text_verbosity")
     if verbosity is not None:
         if not isinstance(verbosity, list) or any(not isinstance(item, str) for item in verbosity):
@@ -613,6 +634,45 @@ def _as_string_set(value: Any) -> set[str]:
     return {item for item in value if isinstance(item, str)}
 
 
+def _sampling_params_from_source(
+    value: Any,
+    *,
+    source: str,
+    model: str,
+    source_field: str,
+    warnings: list[dict[str, Any]],
+) -> frozenset[SamplingParameter]:
+    """Derive sampling support from an explicit provider parameter list.
+
+    A missing or malformed source list is a source-quality warning, not a
+    third capability state: every configurable sampling parameter is disabled.
+    A valid list contributes only exact membership for known sampling fields.
+    """
+    if value is None:
+        _record_discovery_warning(
+            warnings,
+            source=source,
+            model=model,
+            field="supported_sampling_params",
+            kind="missing_capability_metadata",
+            reason=f"source field {source_field!r} is missing; sampling parameters are disabled",
+        )
+        return frozenset()
+    if not isinstance(value, list) or any(
+        not isinstance(item, str) or not item or item != item.strip() for item in value
+    ):
+        _record_discovery_warning(
+            warnings,
+            source=source,
+            model=model,
+            field="supported_sampling_params",
+            kind="invalid_capability_metadata",
+            reason=f"{source_field!r} must be a list of non-empty strings; sampling parameters disabled",
+        )
+        return frozenset()
+    return frozenset(item for item in value if item in SAMPLING_PARAMETER_NAMES)
+
+
 def _display_name_from_model_id(model_id: str) -> str:
     bare = model_id.rsplit("/", 1)[-1]
     return bare.replace("-", " ").replace("_", " ").title()
@@ -635,6 +695,29 @@ def _record_discovery_rejection(
             "source": source,
             "kind": kind,
             "field": "discovered",
+            "reason": reason,
+        }
+    )
+
+
+def _record_discovery_warning(
+    warnings: list[dict[str, Any]],
+    *,
+    source: str,
+    model: str,
+    field: str,
+    kind: str,
+    reason: str,
+) -> None:
+    safe_increment("model_catalog.warning", tags=[f"source:{source}", f"kind:{kind}"])
+    if len(warnings) >= _DISCOVERY_REJECTION_LIMIT:
+        return
+    warnings.append(
+        {
+            "model": model,
+            "source": source,
+            "field": field,
+            "kind": kind,
             "reason": reason,
         }
     )
@@ -710,9 +793,10 @@ def _discover_litellm_models(
     *,
     fetched_at: str,
     static_model_ids: set[str],
-) -> tuple[dict[str, ModelSpec], list[dict[str, Any]]]:
+) -> tuple[dict[str, ModelSpec], list[dict[str, Any]], list[dict[str, Any]]]:
     discovered: dict[str, ModelSpec] = {}
     rejected: list[dict[str, Any]] = []
+    warnings: list[dict[str, Any]] = []
     discovered_at = _catalog_date(fetched_at)
 
     for raw_model_id, raw_entry in raw_map.items():
@@ -763,7 +847,19 @@ def _discover_litellm_models(
             )
             continue
 
-        params = _as_string_set(raw_entry.get("supported_openai_params"))
+        raw_params = raw_entry.get("supported_openai_params")
+        params = _as_string_set(raw_params)
+        supported_sampling_params = (
+            frozenset()
+            if raw_entry.get("supports_sampling_params") is False
+            else _sampling_params_from_source(
+                raw_params,
+                source="litellm",
+                model=canonical_id,
+                source_field="supported_openai_params",
+                warnings=warnings,
+            )
+        )
         default_temperature, min_temperature, max_temperature = _temperature_bounds_for_provider(app_provider)
         discovered[canonical_id] = ModelSpec(
             name=_display_name_from_model_id(canonical_id),
@@ -781,13 +877,13 @@ def _discover_litellm_models(
             supports_json_schema_response_format=raw_entry.get("supports_response_schema") is True,
             supported_text_verbosity=_text_verbosity_for_params(params),
             supports_prompt_caching=raw_entry.get("supports_prompt_caching") is True,
-            supports_sampling_params=raw_entry.get("supports_sampling_params") is not False,
+            supported_sampling_params=supported_sampling_params,
             released_at=discovered_at,
             catalog_source="litellm",
             catalog_discovered_at=fetched_at,
         )
 
-    return discovered, rejected
+    return discovered, rejected, warnings
 
 
 def _openrouter_modalities(entry: dict[str, Any]) -> tuple[set[str], set[str]]:
@@ -802,6 +898,7 @@ def _openrouter_discovered_spec(
     entry: dict[str, Any],
     *,
     fetched_at: str,
+    warnings: list[dict[str, Any]],
 ) -> tuple[ModelSpec | None, dict[str, Any] | None]:
     input_modalities, output_modalities = _openrouter_modalities(entry)
     if input_modalities and "text" not in input_modalities:
@@ -836,7 +933,15 @@ def _openrouter_discovered_spec(
     if context_window is None:
         return None, {"kind": "missing_context_window", "reason": "OpenRouter entry lacks context_length"}
 
-    supported_params = _as_string_set(entry.get("supported_parameters"))
+    raw_supported_params = entry.get("supported_parameters")
+    supported_params = _as_string_set(raw_supported_params)
+    supported_sampling_params = _sampling_params_from_source(
+        raw_supported_params,
+        source="openrouter",
+        model=f"{OPENROUTER_PROVIDER_ID}/{openrouter_model_id}",
+        source_field="supported_parameters",
+        warnings=warnings,
+    )
     name = entry.get("name")
     if not isinstance(name, str) or not name.strip():
         name = _display_name_from_model_id(openrouter_model_id)
@@ -861,6 +966,7 @@ def _openrouter_discovered_spec(
             supported_text_verbosity=_text_verbosity_for_params(supported_params),
             supports_prompt_caching=pricing.get("input_cache_read") is not None
             or pricing.get("input_cache_write") is not None,
+            supported_sampling_params=supported_sampling_params,
             released_at=_date_from_unix_timestamp(entry.get("created")) or _catalog_date(fetched_at),
             catalog_source="openrouter",
             catalog_discovered_at=fetched_at,
@@ -874,9 +980,10 @@ def _discover_openrouter_models(
     *,
     fetched_at: str,
     static_model_ids: set[str],
-) -> tuple[dict[str, ModelSpec], list[dict[str, Any]]]:
+) -> tuple[dict[str, ModelSpec], list[dict[str, Any]], list[dict[str, Any]]]:
     discovered: dict[str, ModelSpec] = {}
     rejected: list[dict[str, Any]] = []
+    warnings: list[dict[str, Any]] = []
     for openrouter_model_id, entry in openrouter_models.items():
         canonical_id = f"{OPENROUTER_PROVIDER_ID}/{openrouter_model_id}"
         if not is_provider_qualified_catalog_model_id(canonical_id):
@@ -890,7 +997,12 @@ def _discover_openrouter_models(
             continue
         if canonical_id in static_model_ids:
             continue
-        spec, rejection = _openrouter_discovered_spec(openrouter_model_id, entry, fetched_at=fetched_at)
+        spec, rejection = _openrouter_discovered_spec(
+            openrouter_model_id,
+            entry,
+            fetched_at=fetched_at,
+            warnings=warnings,
+        )
         if spec is None:
             _record_discovery_rejection(
                 rejected,
@@ -901,7 +1013,7 @@ def _discover_openrouter_models(
             )
             continue
         discovered[canonical_id] = spec
-    return discovered, rejected
+    return discovered, rejected, warnings
 
 
 def _merge_discovered_models(
@@ -909,15 +1021,32 @@ def _merge_discovered_models(
     target_rejections: list[dict[str, Any]],
     *,
     incoming: dict[str, ModelSpec],
+    target_warnings: list[dict[str, Any]],
 ) -> None:
     for model_id, spec in incoming.items():
         if model_id in target:
+            existing = target[model_id]
+            if existing.supported_sampling_params != spec.supported_sampling_params:
+                agreed_sampling_params = existing.supported_sampling_params & spec.supported_sampling_params
+                target[model_id] = replace(existing, supported_sampling_params=agreed_sampling_params)
+                _record_discovery_warning(
+                    target_warnings,
+                    source=spec.catalog_source or "unknown",
+                    model=model_id,
+                    field="supported_sampling_params",
+                    kind="conflicting_capability_metadata",
+                    reason=(
+                        f"{existing.catalog_source or 'existing'} and {spec.catalog_source or 'incoming'} "
+                        "disagree; only parameters affirmed by both sources remain enabled"
+                    ),
+                )
+                continue
             _record_discovery_rejection(
                 target_rejections,
                 source=spec.catalog_source or "unknown",
                 model=model_id,
                 kind="duplicate_model_id",
-                reason=f"model id was already discovered from {target[model_id].catalog_source or 'unknown'}",
+                reason=f"model id was already discovered from {existing.catalog_source or 'unknown'}",
             )
             continue
         target[model_id] = spec
@@ -1925,7 +2054,7 @@ class ModelCatalogService:
             normalized[canonical_id] = facts
             provenance[canonical_id] = source
 
-        discovered, discovery_rejections = _discover_litellm_models(
+        discovered, discovery_rejections, discovery_warnings = _discover_litellm_models(
             raw_map,
             fetched_at=fetched_at,
             static_model_ids=static_model_ids,
@@ -1934,7 +2063,7 @@ class ModelCatalogService:
             discovered
         )
         if openrouter_models is not None:
-            openrouter_discovered, openrouter_rejections = _discover_openrouter_models(
+            openrouter_discovered, openrouter_rejections, openrouter_warnings = _discover_openrouter_models(
                 openrouter_models,
                 fetched_at=fetched_at,
                 static_model_ids=static_model_ids,
@@ -1943,8 +2072,10 @@ class ModelCatalogService:
                 discovered,
                 discovery_rejections,
                 incoming=openrouter_discovered,
+                target_warnings=discovery_warnings,
             )
             discovery_rejections.extend(openrouter_rejections)
+            discovery_warnings.extend(openrouter_warnings)
 
         priced_ids = [
             cid
@@ -1959,8 +2090,15 @@ class ModelCatalogService:
                     f"expected at least {_MIN_PRICED_MODEL_COVERAGE:.0%}"
                 )
 
-        warnings: list[dict[str, Any]] = []
+        warnings: list[dict[str, Any]] = list(discovery_warnings)
         rejected: list[dict[str, Any]] = list(discovery_rejections)
+        for warning in discovery_warnings:
+            logger.warning(
+                f"Model catalog disabled an unproven capability for {warning['model']}: "
+                f"{warning['kind']} on {warning['field']} ({warning['reason']})",
+                event="model_catalog.capability_metadata_warning",
+                data=warning,
+            )
         final_facts: dict[str, CatalogFacts] = {}
         final_provenance = dict(provenance)
         for canonical_id, facts in normalized.items():

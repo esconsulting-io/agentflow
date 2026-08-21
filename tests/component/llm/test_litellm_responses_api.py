@@ -2992,14 +2992,16 @@ class TestCreateResponse:
         [
             ("openai/gpt-5.4", None),
             ("openai/gpt-5.4-mini", None),
-            # GPT-5.5 also fixes temperature at 1.0, proving top_p support is
-            # not inferred from variable-temperature support.
-            ("openai/gpt-5.5", 0.8),
+            # GPT-5.5 also fixes temperature at 1.0; fixed-temperature support
+            # does not imply Top P support.
+            ("openai/gpt-5.5", None),
+            ("openai/gpt-5.4-nano", 0.8),
         ],
     )
     async def test_responses_request_honors_code_owned_top_p_support(self, model, expected_top_p):
         """The outgoing Responses request honors the provider contract, not LiteLLM's stale capability map."""
         service = LiteLLMService()
+        response_metadata: dict = {}
 
         async def fake_stream():
             yield SimpleNamespace(
@@ -3007,7 +3009,10 @@ class TestCreateResponse:
                 response=SimpleNamespace(id="resp_sampling", output=[]),
             )
 
-        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+        with (
+            patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
+            patch("framework.observability.metrics.safe_increment") as mock_increment,
+        ):
             mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
             mock_litellm.num_retries = 3
             mock_litellm.request_timeout = 60
@@ -3021,6 +3026,7 @@ class TestCreateResponse:
                 top_p=0.8,
                 stream=True,
                 execution_role="sub_agent",
+                response_metadata=response_metadata,
             )
             async for _ in stream:
                 pass
@@ -3029,9 +3035,122 @@ class TestCreateResponse:
             if expected_top_p is None:
                 assert "temperature" not in call_kwargs
                 assert "top_p" not in call_kwargs
+                mock_increment.assert_called_once_with("llm.param_dropped", tags=["param:top_p", "provider:openai"])
+                diagnostics = response_metadata["_trace_diagnostics"]["prepare_model_stream"]["fields"]
+                assert diagnostics["omitted_top_p"] is True
+                assert diagnostics["top_p_omission_reason"] == "model_capability"
             else:
                 assert "temperature" not in call_kwargs
                 assert call_kwargs["top_p"] == expected_top_p
+                mock_increment.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_responses_request_leaves_top_p_unset_when_no_override_is_requested(self):
+        service = LiteLLMService()
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_default_sampling", output=[]),
+            )
+
+        with (
+            patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
+            patch("framework.observability.metrics.safe_increment") as mock_increment,
+        ):
+            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+
+            stream = await service.create_response(
+                messages=[{"role": "user", "content": "Hi"}],
+                model="openai/gpt-5.4-nano",
+                temperature=1.0,
+                stream=True,
+                execution_role="sub_agent",
+            )
+            async for _ in stream:
+                pass
+
+            call_kwargs = mock_litellm.aresponses.call_args.kwargs
+            assert "top_p" not in call_kwargs
+            mock_increment.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("model", "supported_sampling_params", "expected_top_p"),
+        [
+            ("openai/unknown-model", None, None),
+            ("openai/discovered-empty", frozenset(), None),
+            ("openai/discovered-malformed", frozenset(), None),
+            ("openai/discovered-top-p", frozenset({"top_p"}), 0.8),
+        ],
+    )
+    async def test_responses_request_fails_closed_for_unknown_and_discovered_sampling_metadata(
+        self,
+        model,
+        supported_sampling_params,
+        expected_top_p,
+    ):
+        """Only explicit discovered capability metadata may enable Top P."""
+        service = LiteLLMService(enable_cost_tracking=False)
+        spec = (
+            None
+            if supported_sampling_params is None
+            else SimpleNamespace(
+                supported_sampling_params=supported_sampling_params,
+                min_temperature=0.0,
+                max_temperature=2.0,
+            )
+        )
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_discovered_sampling", output=[]),
+            )
+
+        with (
+            patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
+            patch("framework.llm.litellm_service.get_model_spec", return_value=spec),
+            patch("framework.observability.metrics.safe_increment") as mock_increment,
+        ):
+            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+
+            stream = await service.create_response(
+                messages=[{"role": "user", "content": "Hi"}],
+                model=model,
+                temperature=1.0,
+                top_p=0.8,
+                stream=True,
+                execution_role="sub_agent",
+                _resolved_model=SimpleNamespace(model=model),
+            )
+            async for _ in stream:
+                pass
+
+            call_kwargs = mock_litellm.aresponses.call_args.kwargs
+            top_p_omission_calls = [
+                call
+                for call in mock_increment.call_args_list
+                if call.args[0] == "llm.param_dropped" and call.kwargs["tags"][0] == "param:top_p"
+            ]
+            if expected_top_p is None:
+                assert "top_p" not in call_kwargs
+                assert len(top_p_omission_calls) == 1
+                assert top_p_omission_calls[0].kwargs["tags"] == [
+                    "param:top_p",
+                    "provider:openai",
+                ]
+            else:
+                assert call_kwargs["top_p"] == expected_top_p
+                assert not top_p_omission_calls
 
     @pytest.mark.asyncio
     async def test_reasoning_params_passed_in_both_formats(self):

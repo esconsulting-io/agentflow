@@ -37,7 +37,7 @@ without a migration — other modules (and customer extensions) catch by type.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
 import contextlib
 import contextvars
 import copy
@@ -121,6 +121,7 @@ from framework.llm.http_client import (
     install_shared_responses_client,
 )
 from framework.llm.model_registry import (
+    SAMPLING_PARAMETER_NAMES,
     get_canonical_model_id,
     get_model_context_window,
     get_model_provider,
@@ -3756,7 +3757,37 @@ _OPTIONAL_CHAT_PARAMS_TO_PREFLIGHT: frozenset[str] = frozenset(
         "tool_choice",
     }
 )
-_LOGGED_UNSUPPORTED_LITELLM_PARAMS: set[tuple[str, str]] = set()
+_LOGGED_UNSUPPORTED_PARAMS: set[tuple[str, str, str]] = set()
+
+
+def _record_sampling_param_omission(
+    *,
+    model_name: str,
+    param_name: str,
+    response_metadata: dict[str, Any] | None,
+) -> None:
+    """Record a supplied sampling parameter that was safely omitted at dispatch."""
+    provider = _provider_tag_for_model(model_name)
+    key = (provider, param_name, "model_capability")
+    if key not in _LOGGED_UNSUPPORTED_PARAMS:
+        _LOGGED_UNSUPPORTED_PARAMS.add(key)
+        logger.warning(
+            f"Sampling parameter '{param_name}' is not supported by the AgentFlow capability contract for "
+            f"model '{model_name}'; omitting it before provider dispatch.",
+            event="llm.param_dropped",
+            data={"model": model_name, "provider": provider, "param": param_name, "reason": "model_capability"},
+        )
+    from framework.observability.metrics import safe_increment
+
+    safe_increment("llm.param_dropped", tags=[f"param:{param_name}", f"provider:{provider}"])
+    _set_diagnostic_fields(
+        response_metadata,
+        _PREPARE_MODEL_STREAM_DIAGNOSTIC,
+        **{
+            f"omitted_{param_name}": True,
+            f"{param_name}_omission_reason": "model_capability",
+        },
+    )
 
 
 def _preflight_litellm_params(
@@ -3802,9 +3833,9 @@ def _preflight_litellm_params(
 
     for param in unsupported:
         updated.pop(param, None)
-        key = (provider, param)
-        if key not in _LOGGED_UNSUPPORTED_LITELLM_PARAMS:
-            _LOGGED_UNSUPPORTED_LITELLM_PARAMS.add(key)
+        key = (provider, param, "provider_capability")
+        if key not in _LOGGED_UNSUPPORTED_PARAMS:
+            _LOGGED_UNSUPPORTED_PARAMS.add(key)
             logger.warning(
                 f"LiteLLM parameter '{param}' is not supported by provider '{provider}' for model '{model_name}'; "
                 "omitting it before provider dispatch.",
@@ -5565,29 +5596,37 @@ class LiteLLMService:
         # Normalize parameters based on model-specific requirements
         litellm_params = normalize_llm_parameters(target_model, **litellm_params)
 
-        # Claude Opus 4.7+ removed sampling parameters from the API: any
-        # request carrying temperature/top_p is rejected regardless of
-        # thinking. LiteLLM records this (supports_sampling_params=false in
-        # its model map) but still forwards the values verbatim, so omit
-        # them here.
-        sampling_params_omitted = False
+        # The provider catalog is advisory and may be incomplete. The
+        # code-owned per-parameter capability set is authoritative; omit every
+        # supplied sampling field that is not explicitly supported before
+        # LiteLLM can forward it verbatim.
         omitted_sampling_params: list[str] = []
-        sampling_params_omission_reason: str | None = None
+        sampling_omission_reasons: list[str] = []
 
-        def _omit_sampling_params(reason: str) -> None:
-            nonlocal sampling_params_omitted, sampling_params_omission_reason
-            if sampling_params_omitted:
-                return
-            for param_name in ("temperature", "top_p", "frequency_penalty", "presence_penalty"):
-                if param_name in litellm_params:
-                    omitted_sampling_params.append(param_name)
-                litellm_params.pop(param_name, None)
-            sampling_params_omitted = True
-            if omitted_sampling_params:
-                sampling_params_omission_reason = reason
+        def _omit_sampling_params(reason: str, parameter_names: Iterable[str] = SAMPLING_PARAMETER_NAMES) -> None:
+            newly_omitted = False
+            for param_name in parameter_names:
+                if param_name not in litellm_params:
+                    continue
+                if litellm_params.pop(param_name) is not None:
+                    newly_omitted = True
+                    if param_name not in omitted_sampling_params:
+                        omitted_sampling_params.append(param_name)
+                    if reason == "model_capability":
+                        _record_sampling_param_omission(
+                            model_name=target_model,
+                            param_name=param_name,
+                            response_metadata=response_metadata,
+                        )
+            if newly_omitted and reason not in sampling_omission_reasons:
+                sampling_omission_reasons.append(reason)
 
-        if target_spec is not None and not target_spec.supports_sampling_params:
-            _omit_sampling_params("model_disallows_sampling_params")
+        supported_sampling_params = target_spec.supported_sampling_params if target_spec is not None else frozenset()
+        unsupported_sampling_params = tuple(
+            param_name for param_name in SAMPLING_PARAMETER_NAMES if param_name not in supported_sampling_params
+        )
+        if unsupported_sampling_params:
+            _omit_sampling_params("model_capability", unsupported_sampling_params)
 
         # Add reasoning parameters with model-specific mapping
         effective_reasoning_effort = _effective_reasoning_effort(reasoning_effort, execution_role)
@@ -5655,7 +5694,7 @@ class LiteLLMService:
                                 f"max_tokens={max_tokens} cannot fit any declared thinking budget "
                                 f"(requested budget_tokens={thinking_budget})"
                             )
-                    elif anthropic_thinking is not None and not sampling_params_omitted:
+                    elif anthropic_thinking is not None:
                         # Anthropic rejects sampling overrides alongside
                         # thinking (budgeted or adaptive): temperature must
                         # be 1/unset and top_p unset. LiteLLM forwards both
@@ -5664,11 +5703,7 @@ class LiteLLMService:
                 if send_reasoning_effort:
                     litellm_params["reasoning_effort"] = mapped_effort
 
-        # Some models accept other sampling controls but reject Top P alone.
-        # Enforce that independent capability on the shared Chat Completions
-        # boundary as well as the Responses boundary.
-        if target_spec is not None and not target_spec.supports_top_p:
-            litellm_params.pop("top_p", None)
+        sampling_params_omission_reason = ",".join(sampling_omission_reasons) if sampling_omission_reasons else None
 
         with _diagnostic_span(
             response_metadata,
@@ -7426,14 +7461,32 @@ class LiteLLMService:
                 temperature = normalize_temperature_for_model(target_model, temperature)
 
             spec = get_model_spec(target_model)
+            supported_sampling_params = spec.supported_sampling_params if spec is not None else frozenset()
             has_variable_temperature = spec is None or spec.min_temperature != spec.max_temperature
-            if has_variable_temperature:
+            if has_variable_temperature and "temperature" in supported_sampling_params:
                 params["temperature"] = temperature
 
-            # LiteLLM currently advertises top_p for GPT-5.4/5.4-mini even
-            # though OpenAI rejects it. Keep the code-owned parameter contract
-            # authoritative without coupling top_p to temperature or penalties.
-            effective_top_p = top_p if spec is None or spec.supports_top_p else None
+            effective_sampling_params = {
+                param_name: value
+                for param_name, value in {
+                    "top_p": top_p,
+                    "frequency_penalty": frequency_penalty,
+                    "presence_penalty": presence_penalty,
+                }.items()
+                if value is not None and param_name in supported_sampling_params
+            }
+            for param_name, value in {
+                "temperature": temperature,
+                "top_p": top_p,
+                "frequency_penalty": frequency_penalty,
+                "presence_penalty": presence_penalty,
+            }.items():
+                if value is not None and param_name not in supported_sampling_params:
+                    _record_sampling_param_omission(
+                        model_name=target_model,
+                        param_name=param_name,
+                        response_metadata=response_metadata,
+                    )
 
             if use_previous:
                 params["previous_response_id"] = previous_response_id
@@ -7454,9 +7507,9 @@ class LiteLLMService:
             params.update(
                 _optional_generation_params(
                     max_tokens=max_tokens,
-                    top_p=effective_top_p,
-                    frequency_penalty=frequency_penalty,
-                    presence_penalty=presence_penalty,
+                    top_p=effective_sampling_params.get("top_p"),
+                    frequency_penalty=effective_sampling_params.get("frequency_penalty"),
+                    presence_penalty=effective_sampling_params.get("presence_penalty"),
                     stop=stop,
                     seed=seed,
                     max_tokens_key="max_output_tokens",

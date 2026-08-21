@@ -86,6 +86,7 @@ def test_compute_cost_catalog_discovered_model_stamps_snapshot_id():
                 131072,
                 "openrouter",
                 cost_per_1k_tokens={"input": 0.001, "output": 0.002, "cached": 0.001, "cache_write": 0.001},
+                supported_sampling_params=frozenset(),
                 released_at="2026-07-04",
                 catalog_source="openrouter",
             )

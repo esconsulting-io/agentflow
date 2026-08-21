@@ -354,6 +354,7 @@ async def test_models_keeps_new_catalog_models_off_until_tenant_enables_them(
                 128000,
                 "openrouter",
                 supports_tools=True,
+                supported_sampling_params=frozenset(),
                 released_at="2026-07-04",
                 catalog_source="openrouter",
             )

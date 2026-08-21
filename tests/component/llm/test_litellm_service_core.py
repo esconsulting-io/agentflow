@@ -1069,7 +1069,13 @@ def test_required_response_format_rejects_litellm_support_lookup_failure():
         )
 
 
-async def _chat_completion_request(service, resolved_model: str) -> tuple[dict, list[tuple[str, list[str] | None]]]:
+async def _chat_completion_request(
+    service,
+    resolved_model: str,
+    *,
+    supported_params: list[str] | None = None,
+    top_p: float | None = 0.8,
+) -> tuple[dict, list[tuple[str, list[str] | None]]]:
     fake_response = SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
         usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
@@ -1104,14 +1110,19 @@ async def _chat_completion_request(service, resolved_model: str) -> tuple[dict, 
             side_effect=lambda metric, tags=None: safe_increment_calls.append((metric, tags)),
         ),
     ):
-        mock_litellm.get_supported_openai_params.return_value = ["top_p", "max_tokens", "temperature", "stream"]
+        mock_litellm.get_supported_openai_params.return_value = supported_params or [
+            "top_p",
+            "max_tokens",
+            "temperature",
+            "stream",
+        ]
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
         await service.create_chat_completion(
             messages=[{"role": "user", "content": "hi"}],
             model=resolved_model,
             temperature=0.7,
             stream=False,
-            top_p=0.8,
+            top_p=top_p,
             frequency_penalty=0.5,
             seed=123,
             reasoning_effort="none",
@@ -1140,7 +1151,7 @@ async def test_unsupported_litellm_params_are_stripped_and_metered(service):
     [
         ("anthropic/claude-sonnet-4-6", 0.8),
         ("openai/gpt-5.4", None),
-        ("openai/gpt-5.5", 0.8),
+        ("openai/gpt-5.5", None),
     ],
 )
 async def test_chat_completion_honors_code_owned_top_p_support(
@@ -1148,12 +1159,48 @@ async def test_chat_completion_honors_code_owned_top_p_support(
     resolved_model,
     expected_top_p,
 ):
-    call_kwargs, _ = await _chat_completion_request(service, resolved_model)
+    call_kwargs, safe_increment_calls = await _chat_completion_request(service, resolved_model)
 
     if expected_top_p is None:
         assert "top_p" not in call_kwargs
+        assert ("llm.param_dropped", ["param:top_p", "provider:openai"]) in safe_increment_calls
     else:
         assert call_kwargs["top_p"] == expected_top_p
+        assert ("llm.param_dropped", ["param:top_p", "provider:openai"]) not in safe_increment_calls
+
+
+@pytest.mark.asyncio
+async def test_chat_completion_leaves_top_p_unset_when_no_override_is_requested(service):
+    call_kwargs, safe_increment_calls = await _chat_completion_request(
+        service,
+        "openai/gpt-5.4-nano",
+        top_p=None,
+    )
+
+    assert "top_p" not in call_kwargs
+    assert ("llm.param_dropped", ["param:top_p", "provider:openai"]) not in safe_increment_calls
+
+
+@pytest.mark.asyncio
+async def test_chat_capability_set_disables_only_unsupported_sampling_parameter(service):
+    call_kwargs, safe_increment_calls = await _chat_completion_request(
+        service,
+        "openai/gpt-5.4",
+        supported_params=[
+            "top_p",
+            "max_tokens",
+            "temperature",
+            "frequency_penalty",
+            "presence_penalty",
+            "stream",
+        ],
+    )
+
+    assert "top_p" not in call_kwargs
+    assert call_kwargs["temperature"] == 0.7
+    assert call_kwargs["frequency_penalty"] == 0.5
+    assert ("llm.param_dropped", ["param:top_p", "provider:openai"]) in safe_increment_calls
+    assert ("llm.param_dropped", ["param:frequency_penalty", "provider:openai"]) not in safe_increment_calls
 
 
 @pytest.mark.asyncio
@@ -1330,15 +1377,13 @@ async def test_anthropic_adaptive_thinking_mechanism_is_observable(service):
     assert "top_p" not in call_kwargs
     assert mock_start_span.call_args.kwargs["tags"]["llm.thinking_mechanism"] == "adaptive"
     assert mock_start_span.call_args.kwargs["tags"]["llm.omitted_sampling_params"] == "temperature,top_p"
-    assert mock_start_span.call_args.kwargs["tags"]["llm.sampling_omission_reason"] == "model_disallows_sampling_params"
+    assert mock_start_span.call_args.kwargs["tags"]["llm.sampling_omission_reason"] == "model_capability"
     assert any(metadata.get("thinking_mechanism") == "adaptive" for metadata in metadata_values)
     assert any(metadata.get("omitted_sampling_params") == ["temperature", "top_p"] for metadata in metadata_values)
-    assert any(
-        metadata.get("sampling_omission_reason") == "model_disallows_sampling_params" for metadata in metadata_values
-    )
+    assert any(metadata.get("sampling_omission_reason") == "model_capability" for metadata in metadata_values)
     assert any(tags.get("llm.thinking_mechanism") == "adaptive" for tags in tag_values)
     assert any(tags.get("llm.omitted_sampling_params") == "temperature,top_p" for tags in tag_values)
-    assert any(tags.get("llm.sampling_omission_reason") == "model_disallows_sampling_params" for tags in tag_values)
+    assert any(tags.get("llm.sampling_omission_reason") == "model_capability" for tags in tag_values)
 
 
 # ---------------------------------------------------------------------------

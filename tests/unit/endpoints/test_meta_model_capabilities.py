@@ -30,6 +30,7 @@ async def test_agent_model_selector_filters_models_without_tool_support(monkeypa
                 name="No tools",
                 context_window=128000,
                 cost_per_1k_tokens={"input": 0.001, "output": 0.001},
+                supported_sampling_params=frozenset(),
                 released_at="2026-07-13",
                 catalog_source="openrouter",
             )
@@ -59,4 +60,10 @@ async def test_agent_model_selector_filters_models_without_tool_support(monkeypa
     assert [model["id"] for model in models] == [supported_model]
     assert models[0]["capabilities"]["supportsTools"] is True
     assert models[0]["capabilities"]["supportsJsonSchemaResponseFormat"] is True
-    assert models[0]["capabilities"]["supportsTopP"] is False
+    assert models[0]["capabilities"]["supportedSamplingParameters"] == [
+        "frequency_penalty",
+        "presence_penalty",
+        "temperature",
+    ]
+    assert "supportsSamplingParameters" not in models[0]["capabilities"]
+    assert "supportsTopP" not in models[0]["capabilities"]

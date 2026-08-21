@@ -74,6 +74,7 @@ def _install_catalog_discovered_model(*, supports_tools: bool = False) -> str:
                 "openrouter",
                 cost_per_1k_tokens={"input": 0.001, "output": 0.002, "cached": 0.001, "cache_write": 0.001},
                 supports_tools=supports_tools,
+                supported_sampling_params=frozenset(),
                 released_at="2026-07-04",
                 catalog_source="openrouter",
             )
@@ -93,6 +94,7 @@ def _install_non_json_openai_model() -> str:
                 131072,
                 "openai",
                 cost_per_1k_tokens={"input": 0.001, "output": 0.002, "cached": 0.001, "cache_write": 0.001},
+                supported_sampling_params=frozenset(),
                 released_at="2026-07-05",
                 catalog_source="openai",
             )

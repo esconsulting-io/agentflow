@@ -15,9 +15,9 @@ sends ``reasoning_effort`` and LiteLLM translates it into Anthropic's native
   sampling params. ``"xhigh"`` is accepted by LiteLLM's request-build gate
   only on Opus 4.7+.
 
-Claude Opus 4.7+ additionally removed sampling parameters from the API
-(LiteLLM model map: ``supports_sampling_params=false``), so temperature and
-top_p are omitted for those specs even when thinking is off.
+Claude Opus 4.7+ additionally removed the configurable sampling parameters
+from the API, so the registry declares an empty supported-parameter set and
+the service omits them even when thinking is off.
 
 Only ``litellm.acompletion`` is mocked; param assembly, the registry mapping,
 and the effort -> thinking translation are exercised for real.
@@ -233,7 +233,7 @@ async def test_opus_4_7_plus_never_sends_sampling_params(service, model):
     # thinking off ("none"), temperature/top_p must be omitted.
     spec = get_model_spec(model)
     assert spec is not None
-    assert spec.supports_sampling_params is False
+    assert spec.supported_sampling_params == frozenset()
 
     params = await _complete_and_capture_params(
         service,
@@ -441,14 +441,12 @@ def test_thinking_mechanism_matches_declared_efforts():
 
 
 def test_sampling_params_removed_only_on_opus_4_7_plus():
-    """Locks supports_sampling_params=False to exactly the routed models whose
-    API rejects temperature/top_p outright (LiteLLM model map:
-    supports_sampling_params=false)."""
+    """Locks the empty sampling capability set to the routed Opus models."""
     no_sampling = [
         model_id
         for model_id in get_supported_model_ids()
         for spec in [get_model_spec(model_id)]
-        if spec is not None and not spec.supports_sampling_params
+        if spec is not None and not spec.supported_sampling_params
     ]
     assert sorted(no_sampling) == sorted(ANTHROPIC_NO_SAMPLING_MODELS)
 

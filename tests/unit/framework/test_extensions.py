@@ -795,6 +795,7 @@ def test_extension_platform_model_policy_replaces_platform_ids_without_removing_
         max_tokens=64_000,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=frozenset(),
         released_at="2025-10-15",
     )
 
@@ -828,6 +829,7 @@ def test_extension_platform_model_policy_rejects_unknown_targets_and_duplicate_o
         context_window=200_000,
         provider="bedrock",
         supports_tools=True,
+        supported_sampling_params=frozenset(),
         released_at="2026-01-01",
     )
 

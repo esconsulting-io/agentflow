@@ -261,9 +261,10 @@ def test_agent_lab_runtime_overrides_reject_non_strict_nested_object():
         AgentRuntimeOverrides(response_format=response_format)
 
 
-def test_agent_lab_runtime_overrides_reject_top_p_for_unsupported_model():
-    with pytest.raises(ValidationError, match="does not support Top P overrides"):
-        AgentRuntimeOverrides(model="openai/gpt-5.4-mini", top_p=0.8)
+def test_agent_lab_runtime_overrides_defer_top_p_capability_to_effective_model_resolution():
+    overrides = AgentRuntimeOverrides(model="openai/gpt-5.4-mini", top_p=0.8)
+
+    assert overrides.top_p == 0.8
 
 
 def test_agent_lab_override_update_uses_null_as_the_clear_contract():
@@ -486,6 +487,61 @@ async def test_update_target_overrides_rejects_top_p_against_target_default_mode
     assert "gpt-5.4-mini" in exc_info.value.detail
     assert "Top P" in exc_info.value.detail
     update_conversation.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_update_target_overrides_validates_top_p_against_effective_tenant_model(monkeypatch):
+    now = datetime.utcnow()
+    conversation = ConversationData(
+        id="conv_lab",
+        owner_user_id="auth0|user",
+        title="Agent Lab",
+        agent_id="agent-main",
+        origin_type=AGENT_LAB_ORIGIN_TYPE,
+        metadata=_agent_lab_metadata(
+            AGENT_LAB_SESSION_RECORD_TYPE,
+            targets=[
+                {
+                    "id": "agent-main",
+                    "kind": "agent",
+                    "agent_id": "agent-main",
+                    "name": "MainAgent",
+                    "display_name": "Main Agent",
+                }
+            ],
+            lanes=[],
+        ),
+        created_at=now,
+        updated_at=now,
+        is_active=True,
+    )
+    database = SimpleNamespace(
+        get_agent=AsyncMock(return_value=SimpleNamespace(llm_config={"model": "openai/gpt-5.4-mini"}))
+    )
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab._require_agent_lab_session",
+        AsyncMock(return_value=conversation),
+    )
+    monkeypatch.setattr("app.endpoints.agent_lab.get_database", AsyncMock(return_value=database))
+    resolve_model = AsyncMock(return_value=SimpleNamespace(model="anthropic/claude-sonnet-4-6"))
+    monkeypatch.setattr("app.endpoints.agent_lab.resolve_tenant_model", resolve_model)
+    update_conversation = AsyncMock(return_value=conversation)
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.ConversationService.update_conversation",
+        update_conversation,
+    )
+
+    await update_agent_lab_target_overrides(
+        AgentLabUpdateTargetOverridesRequest(runtime_overrides=AgentRuntimeOverrides(top_p=0.8)),
+        "conv_lab",
+        "agent-main",
+        SimpleNamespace(user_id="auth0|user"),
+    )
+
+    resolve_model.assert_awaited_once()
+    update_conversation.assert_awaited_once()
+    persisted_targets = update_conversation.call_args.kwargs["metadata"][AGENT_LAB_METADATA_KEY]["targets"]
+    assert persisted_targets[0]["runtime_overrides"] == {"top_p": 0.8}
 
 
 @pytest.mark.asyncio

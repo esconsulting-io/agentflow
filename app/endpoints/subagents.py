@@ -34,6 +34,7 @@ from app.endpoints.shared import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from config.settings import (
+    DEFAULT_AGENT_LLM_CONFIG,
     DEFAULT_MAX_REFLECTION_ATTEMPTS,
 )
 from framework.agent_request_options import (
@@ -282,6 +283,8 @@ class SubAgentCreateRequest(_SubAgentAssignments):
             unselected_ids = {mutation.block_id for mutation in self.block_mutations} - set(self.block_ids or [])
             if unselected_ids:
                 raise ValueError(f"Created prompt blocks must be selected in block_ids: {sorted(unselected_ids)}")
+        if self.llm_config is not None and self.llm_config.get("top_p") is not None:
+            build_llm_config(self.llm_config, defaults=DEFAULT_AGENT_LLM_CONFIG)
         return self
 
     @field_validator("voice")

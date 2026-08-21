@@ -59,6 +59,7 @@ from framework.llm.model_registry import (
     is_model_currently_available,
     sort_model_ids_for_display,
     supports_tools,
+    supports_top_p,
     supports_vision,
 )
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
@@ -405,6 +406,12 @@ async def llm_chat(
         )
     if resolved is not None:
         model = resolved.model
+
+    if request.top_p is not None and not supports_top_p(model):
+        raise HTTPException(
+            status_code=422,
+            detail=f"Model '{model}' does not support Top P overrides",
+        )
 
     try:
         llm_service = ServiceRegistry.get("llm_service")

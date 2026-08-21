@@ -8,6 +8,7 @@ import pytest
 from config.settings import DEFAULT_AGENT_LLM_MODEL, DEFAULT_TOOL_LLM_MODEL
 import framework.llm.model_registry as model_registry
 from framework.llm.model_registry import (
+    LLMGenerationConfig,
     ModelSpec,
     SupportedModelId,
     apply_llm_config_update,
@@ -28,6 +29,8 @@ from framework.llm.model_registry import (
     set_model_catalog_ready,
     supports_json_schema_response_format,
     supports_tools,
+    supports_top_p,
+    validate_llm_config_update,
 )
 from framework.llm.response_formats import strict_json_schema
 
@@ -36,6 +39,48 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 def test_default_reasoning_effort_stays_latency_conservative() -> None:
     assert model_registry.DEFAULT_REASONING_EFFORT == "low"
+    assert supports_top_p("openai/model-not-in-registry") is False
+
+
+def test_code_owned_models_have_an_explicit_sampling_capability_state() -> None:
+    expected_without_sampling = {
+        "anthropic/claude-opus-4-7",
+        "anthropic/claude-opus-4-8",
+        "openrouter/anthropic/claude-opus-4.8",
+    }
+    actual_without_sampling = {
+        model_id for model_id, spec in model_registry._CANONICAL_REGISTRY.items() if not spec.supported_sampling_params
+    }
+
+    assert actual_without_sampling == expected_without_sampling
+
+    expected_without_top_p = {
+        "openai/gpt-5.5",
+        "openai/gpt-5.5-pro",
+        "openai/gpt-5.4",
+        "openai/gpt-5.4-mini",
+    }
+    actual_without_top_p = {
+        model_id
+        for model_id, spec in model_registry._CANONICAL_REGISTRY.items()
+        if spec.supported_sampling_params == model_registry.SAMPLING_PARAMS_WITHOUT_TOP_P
+    }
+
+    assert actual_without_top_p == expected_without_top_p
+    nano = get_model_spec("openai/gpt-5.4-nano")
+    assert nano is not None
+    assert nano.supported_sampling_params == model_registry.ALL_SAMPLING_PARAMS
+
+
+def test_model_spec_rejects_unknown_sampling_parameters() -> None:
+    with pytest.raises(ValueError, match="Unsupported sampling parameter names"):
+        ModelSpec(
+            "Untrusted model",
+            128_000,
+            "openai",
+            supported_sampling_params=frozenset({"unknown_parameter"}),
+            released_at="2026-08-20",
+        )
 
 
 def test_gpt_55_is_registered_with_current_limits_and_pricing() -> None:
@@ -59,6 +104,7 @@ def test_gpt_55_is_registered_with_current_limits_and_pricing() -> None:
         "cache_write": 0.01,
     }
     assert spec.supported_text_verbosity == ("low", "medium", "high")
+    assert spec.supports_top_p is False
 
 
 def test_gpt_55_current_api_variants_are_registered_with_exact_ids() -> None:
@@ -93,6 +139,7 @@ def test_gpt_55_current_api_variants_are_registered_with_exact_ids() -> None:
         "cached": 0.006,
         "cache_write": 0.06,
     }
+    assert pro.supports_top_p is False
 
 
 def test_gpt_54_mini_aligned_to_litellm_catalog_272k_for_tool_defaults() -> None:
@@ -105,18 +152,36 @@ def test_gpt_54_mini_aligned_to_litellm_catalog_272k_for_tool_defaults() -> None
     assert spec.supported_reasoning_efforts == ["none", "low", "medium", "high", "xhigh"]
 
 
-@pytest.mark.parametrize("model", ["openai/gpt-5.4", "openai/gpt-5.4-mini"])
-def test_build_llm_config_preserves_legacy_top_p_for_provider_boundary_compatibility(model: str) -> None:
-    config = build_llm_config({"model": model, "top_p": 0.8})
+def test_llm_config_mutations_reject_unsupported_top_p_in_existing_and_new_configs() -> None:
+    with pytest.raises(ValueError, match="does not support Top P overrides"):
+        build_llm_config({"model": "openai/gpt-5.5", "top_p": 0.8})
 
-    assert config == {"model": model, "top_p": 0.8}
+    with pytest.raises(ValueError, match="does not support Top P overrides"):
+        validate_llm_config_update({"model": "openai/gpt-5.5", "top_p": 0.8})
+
+    with pytest.raises(ValueError, match="does not support Top P overrides"):
+        apply_llm_config_update({"model": "openai/gpt-5.5"}, {"top_p": 0.8})
+
+    for model in ("openai/gpt-5.4", "openai/gpt-5.4-mini", "openai/gpt-5.5"):
+        with pytest.raises(ValueError, match="does not support Top P overrides"):
+            apply_llm_config_update(
+                {"model": model, "top_p": 0.8},
+                {"max_tokens": 2048},
+            )
+
+    assert apply_llm_config_update(
+        {"model": "openai/gpt-5.4-nano", "top_p": 0.8},
+        {"max_tokens": 2048},
+    ) == {"model": "openai/gpt-5.4-nano", "top_p": 0.8, "max_tokens": 2048}
+    assert apply_llm_config_update(
+        {"model": "openai/gpt-5.5", "top_p": 0.8},
+        {"top_p": None},
+    ) == {"model": "openai/gpt-5.5"}
 
 
-def test_build_llm_config_preserves_top_p_for_fixed_temperature_model_that_supports_it() -> None:
-    config = build_llm_config({"model": "openai/gpt-5.5", "temperature": 1.0, "top_p": 0.8})
-
-    assert config["temperature"] == 1.0
-    assert config["top_p"] == 0.8
+def test_generation_config_rejects_new_unsupported_top_p() -> None:
+    with pytest.raises(ValueError, match="does not support Top P overrides"):
+        LLMGenerationConfig(model="openai/gpt-5.5", top_p=0.8)
 
 
 def test_openai_release_snapshot_aliases_are_lookup_only() -> None:
@@ -191,6 +256,7 @@ def test_discovered_reasoning_model_rejects_missing_default_effort() -> None:
                     context_window=128000,
                     supported_reasoning_efforts=[],
                     supports_tools=True,
+                    supported_sampling_params=frozenset(),
                     released_at="2026-07-16",
                     catalog_source="test",
                 )
@@ -430,6 +496,7 @@ def test_discovered_catalog_models_reject_internal_whitespace() -> None:
                     context_window=128000,
                     max_tokens=4096,
                     cost_per_1k_tokens={"input": 0.001, "output": 0.001},
+                    supported_sampling_params=frozenset(),
                     released_at="2026-07-04",
                     catalog_source="openrouter",
                 )
@@ -608,6 +675,7 @@ def test_catalog_model_specs_reject_malformed_provider_prefix() -> None:
                         1024,
                         "openrouter",
                         cost_per_1k_tokens={"input": 0.001, "output": 0.001, "cached": 0.001, "cache_write": 0.001},
+                        supported_sampling_params=frozenset(),
                         released_at="2026-07-04",
                         catalog_source="test",
                     )

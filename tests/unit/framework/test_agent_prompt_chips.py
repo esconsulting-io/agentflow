@@ -130,7 +130,7 @@ def test_agent_mapping_preserves_exact_user_owned_configuration() -> None:
         created_by_user_id=None,
         is_system_agent=False,
         sub_agent_count=0,
-        llm_config={},
+        llm_config={"model": "openai/gpt-5.4-nano", "top_p": 0.8},
         memory_policy=MemoryPolicy(),
         additional_context=None,
         max_turns=10,
@@ -153,3 +153,5 @@ def test_agent_mapping_preserves_exact_user_owned_configuration() -> None:
     config = agent_model_to_config(row)
     assert config.prompt_chips == []
     assert config.reflection_model == "openai/gpt-5.4"
+    assert config.llm_config["model"] == "openai/gpt-5.4-nano"
+    assert config.llm_config["top_p"] == 0.8

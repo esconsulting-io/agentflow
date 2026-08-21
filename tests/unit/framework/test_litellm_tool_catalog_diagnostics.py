@@ -90,6 +90,7 @@ def test_runtime_rejects_tool_catalog_for_non_tool_model() -> None:
                     name="No tools",
                     context_window=128000,
                     cost_per_1k_tokens={"input": 0.001, "output": 0.001},
+                    supported_sampling_params=frozenset(),
                     released_at="2026-07-13",
                     catalog_source="openrouter",
                 )

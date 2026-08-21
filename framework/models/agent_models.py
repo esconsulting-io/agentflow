@@ -19,7 +19,7 @@ from config.settings import (
     REFLECTION_ATTEMPTS_CEILING,
     REFLECTION_CRITERIA_MAX_CHARS,
 )
-from framework.llm.model_registry import JsonSchemaModelId, build_llm_config
+from framework.llm.model_registry import JsonSchemaModelId, build_llm_config, validate_top_p_capability
 from framework.models.core_models import BaseAgentInfo
 from framework.models.memory_policy import MemoryPolicy
 from framework.models.prompt_chips import PROMPT_CHIP_MAX_ITEMS, PromptChip, PromptChipSource
@@ -142,7 +142,10 @@ class AgentConfig(BaseAgentInfo):
     @field_validator("llm_config", mode="before")
     @classmethod
     def validate_llm_config(cls, value: Any) -> dict[str, Any]:
-        return build_llm_config(value)
+        validated = build_llm_config(value)
+        if validated.get("top_p") is not None and "model" not in validated:
+            validate_top_p_capability(DEFAULT_AGENT_LLM_CONFIG.get("model"), field_name="llm_config")
+        return validated
 
     def model_post_init(self, _context: Any) -> None:
         explicitly_set_fields = set(self.model_fields_set)

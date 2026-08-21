@@ -55,6 +55,7 @@ _OPENROUTER_MODELS = {
             "input_cache_write": "0.0000002",
         },
         "context_length": 400000,
+        "supported_parameters": ["top_p"],
         "top_provider": {"max_completion_tokens": 128000},
     },
     "not-curated/model": {
@@ -64,6 +65,15 @@ _OPENROUTER_MODELS = {
         "context_length": 12345,
         "architecture": {"input_modalities": ["text", "image"], "output_modalities": ["text"]},
         "supported_parameters": ["tools", "structured_outputs", "verbosity"],
+        "top_provider": {"max_completion_tokens": 6789},
+    },
+    "positive/model": {
+        "id": "positive/model",
+        "name": "Positive Capability Model",
+        "pricing": {"prompt": "0.0000001", "completion": "0.0000002"},
+        "context_length": 12345,
+        "architecture": {"input_modalities": ["text"], "output_modalities": ["text"]},
+        "supported_parameters": ["tools", "top_p"],
         "top_provider": {"max_completion_tokens": 6789},
     },
 }
@@ -669,6 +679,7 @@ def test_openrouter_source_updates_curated_and_discovers_new_catalog_models(monk
 
     assert snapshot.provenance["openrouter/openai/gpt-5.4-nano"] == "openrouter"
     assert snapshot.facts["openrouter/openai/gpt-5.4-nano"].max_tokens == 128000
+    assert get_model_spec("openrouter/openai/gpt-5.4-nano").supports_top_p is True
     discovered_id = "openrouter/not-curated/model"
     assert "openrouter/not-curated/model" not in snapshot.facts
     assert discovered_id in snapshot.discovered
@@ -684,6 +695,7 @@ def test_openrouter_source_updates_curated_and_discovers_new_catalog_models(monk
     assert spec.provider == "openrouter"
     assert spec.supports_vision is True
     assert spec.supports_tools is True
+    assert spec.supports_top_p is False
     assert spec.supports_json_schema_response_format is True
     assert spec.supported_text_verbosity == ("low", "medium", "high")
     assert spec.context_window == 12345
@@ -694,6 +706,12 @@ def test_openrouter_source_updates_curated_and_discovers_new_catalog_models(monk
         "cached": 0.0001,
         "cache_write": 0.0001,
     }
+
+    positive_id = "openrouter/positive/model"
+    positive_spec = get_model_spec(positive_id)
+    assert positive_id in snapshot.discovered
+    assert positive_spec is not None
+    assert positive_spec.supports_top_p is True
 
 
 def test_litellm_source_discovers_new_direct_provider_models(monkeypatch):
@@ -741,6 +759,7 @@ def test_litellm_source_discovers_new_direct_provider_models(monkeypatch):
     assert spec.max_tokens == 65536
     assert spec.supports_vision is True
     assert spec.supports_tools is True
+    assert spec.supports_top_p is False
     assert spec.supports_json_schema_response_format is True
     assert spec.supported_reasoning_efforts == ["none", "low", "medium", "high"]
     assert spec.supported_text_verbosity == ("low", "medium", "high")
@@ -817,6 +836,82 @@ def test_litellm_tool_capability_requires_explicit_function_calling_support(monk
         spec = get_model_spec(model_id)
         assert spec is not None
         assert spec.supports_tools is False
+
+
+def test_discovered_sampling_capabilities_are_explicit_and_fail_closed(monkeypatch):
+    raw_map = dict(_LITELLM_MAP)
+    raw_map["gpt-6-top-p"] = {
+        **raw_map["gpt-5.5"],
+        "supported_openai_params": ["top_p", "temperature", "stream"],
+    }
+    raw_map["gpt-6-missing-top-p-metadata"] = {
+        **raw_map["gpt-5.5"],
+    }
+    raw_map["gpt-6-malformed-top-p-metadata"] = {
+        **raw_map["gpt-5.5"],
+        "supported_openai_params": ["top_p", 42],
+    }
+    raw_map["gpt-6-whitespace-top-p-metadata"] = {
+        **raw_map["gpt-5.5"],
+        "supported_openai_params": [" top_p "],
+    }
+    raw_map["gpt-6-sampling-disabled"] = {
+        **raw_map["gpt-5.5"],
+        "supported_openai_params": ["top_p"],
+        "supports_sampling_params": False,
+    }
+    _patch_sources(monkeypatch, raw_map=raw_map, openrouter={})
+
+    snapshot = _refresh(ModelCatalogService())
+
+    assert get_model_spec("openai/gpt-6-top-p").supported_sampling_params == frozenset({"top_p", "temperature"})
+    assert get_model_spec("openai/gpt-6-missing-top-p-metadata").supported_sampling_params == frozenset()
+    assert get_model_spec("openai/gpt-6-malformed-top-p-metadata").supported_sampling_params == frozenset()
+    assert get_model_spec("openai/gpt-6-whitespace-top-p-metadata").supported_sampling_params == frozenset()
+    assert get_model_spec("openai/gpt-6-sampling-disabled").supported_sampling_params == frozenset()
+    assert {
+        (finding["model"], finding["kind"])
+        for finding in snapshot.warnings
+        if finding["field"] == "supported_sampling_params"
+    } == {
+        ("openai/gpt-6-missing-top-p-metadata", "missing_capability_metadata"),
+        ("openai/gpt-6-malformed-top-p-metadata", "invalid_capability_metadata"),
+        ("openai/gpt-6-whitespace-top-p-metadata", "invalid_capability_metadata"),
+    }
+
+
+def test_discovered_capability_conflicts_fail_closed(monkeypatch):
+    model_id = "openrouter/conflicting/model"
+    existing = model_catalog.ModelSpec(
+        name="Existing",
+        context_window=1024,
+        provider="openrouter",
+        supported_sampling_params=frozenset({"top_p"}),
+        released_at="2026-08-19",
+        catalog_source="litellm",
+    )
+    incoming = model_catalog.ModelSpec(
+        name="Incoming",
+        context_window=1024,
+        provider="openrouter",
+        supported_sampling_params=frozenset(),
+        released_at="2026-08-19",
+        catalog_source="openrouter",
+    )
+    target = {model_id: existing}
+    rejections: list[dict] = []
+    warnings: list[dict] = []
+
+    model_catalog._merge_discovered_models(
+        target,
+        rejections,
+        incoming={model_id: incoming},
+        target_warnings=warnings,
+    )
+
+    assert target[model_id].supports_top_p is False
+    assert rejections == []
+    assert warnings[0]["kind"] == "conflicting_capability_metadata"
 
 
 def test_malformed_litellm_discovered_model_id_is_rejected_without_failing_refresh(monkeypatch):
@@ -932,7 +1027,7 @@ def test_refresh_persists_snapshot_and_startup_load_restores_it(monkeypatch):
     assert path.exists()
     assert snapshot.discovered
     payload = json.loads(path.read_text(encoding="utf-8"))
-    assert payload["schema_version"] == 3
+    assert payload["schema_version"] == 5
     assert "available_model_ids" in payload["snapshot"]
     assert "discovered_provenance" not in payload["snapshot"]
     assert "thinking_mechanism" not in payload["snapshot"]["discovered"]["openrouter/not-curated/model"]
@@ -1098,6 +1193,53 @@ def test_persisted_discovered_spec_requires_exact_tool_capability(monkeypatch):
 
     assert service.load_persisted_snapshot() is False
     assert "missing supports_tools" in service.status()["persisted_snapshot_last_error"]
+
+
+def test_persisted_discovered_spec_requires_exact_sampling_capability_set(monkeypatch):
+    _patch_sources(monkeypatch, openrouter=_OPENROUTER_MODELS)
+    path = Path(config_settings.MODEL_CATALOG_SNAPSHOT_PATH)
+    _refresh(ModelCatalogService())
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    del payload["snapshot"]["discovered"]["openrouter/not-curated/model"]["supported_sampling_params"]
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    clear_spec_overrides()
+    service = ModelCatalogService()
+
+    assert service.load_persisted_snapshot() is False
+    assert "missing supported_sampling_params" in service.status()["persisted_snapshot_last_error"]
+
+
+def test_persisted_discovered_spec_rejects_invalid_sampling_capability_set(monkeypatch):
+    _patch_sources(monkeypatch, openrouter=_OPENROUTER_MODELS)
+    path = Path(config_settings.MODEL_CATALOG_SNAPSHOT_PATH)
+    _refresh(ModelCatalogService())
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["snapshot"]["discovered"]["openrouter/not-curated/model"]["supported_sampling_params"] = [
+        "top_p",
+        "unknown_parameter",
+    ]
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    clear_spec_overrides()
+    service = ModelCatalogService()
+
+    assert service.load_persisted_snapshot() is False
+    assert "invalid supported_sampling_params" in service.status()["persisted_snapshot_last_error"]
+
+
+def test_schema_three_snapshot_is_rejected_without_replacing_active_catalog(monkeypatch):
+    _patch_sources(monkeypatch, openrouter=_OPENROUTER_MODELS)
+    path = Path(config_settings.MODEL_CATALOG_SNAPSHOT_PATH)
+    service = ModelCatalogService()
+    active = _refresh(service)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["schema_version"] = 3
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    assert service.load_persisted_snapshot() is False
+    status = service.status()
+    assert status["snapshot_active"] is True
+    assert status["snapshot_id"] == active.snapshot_id
+    assert "schema version is unsupported" in status["persisted_snapshot_last_error"]
 
 
 def test_apply_failure_does_not_replace_active_snapshot(monkeypatch):

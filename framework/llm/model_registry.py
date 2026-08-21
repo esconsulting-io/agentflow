@@ -12,6 +12,19 @@ from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.llm.response_formats import validate_response_format
 from framework.llm.utils import extract_provider
 
+SamplingParameter: TypeAlias = Literal["temperature", "top_p", "frequency_penalty", "presence_penalty"]
+SAMPLING_PARAMETER_NAMES: tuple[SamplingParameter, ...] = (
+    "temperature",
+    "top_p",
+    "frequency_penalty",
+    "presence_penalty",
+)
+ALL_SAMPLING_PARAMS: frozenset[SamplingParameter] = frozenset(SAMPLING_PARAMETER_NAMES)
+SAMPLING_PARAMS_WITHOUT_TOP_P: frozenset[SamplingParameter] = frozenset(
+    {"temperature", "frequency_penalty", "presence_penalty"}
+)
+NO_SAMPLING_PARAMS: frozenset[SamplingParameter] = frozenset()
+
 
 @dataclass
 class ModelSpec:
@@ -72,16 +85,10 @@ class ModelSpec:
     # but never budget-clamps. None: reasoning_effort passes through
     # without request reshaping.
     thinking_mechanism: Literal["budget", "adaptive"] | None = None
-    # Whether the provider accepts sampling overrides. Claude Opus 4.7+
-    # removed temperature, top_p, and penalty parameters from the API (any
-    # request carrying them is rejected; LiteLLM's model map records this as
-    # supports_sampling_params=false but forwards the values verbatim), so
-    # the chat path must omit them for these models even without thinking.
-    supports_sampling_params: bool = True
-    # Provider support for nucleus sampling is independent from temperature
-    # and the other sampling controls. Keep this separate so one rejected
-    # parameter does not silently disable valid penalties or future controls.
-    supports_top_p: bool = True
+    # Explicit provider support for each configurable sampling parameter. An
+    # empty set is fail-closed: missing or malformed catalog metadata cannot
+    # turn an unproven provider parameter into an allowed request.
+    supported_sampling_params: frozenset[SamplingParameter] = field(default_factory=frozenset, kw_only=True)
     # ISO public release/snapshot date used for user-facing display order.
     released_at: str = field(kw_only=True)
     # Dynamic catalog metadata. Code-owned models keep this unset. Discovered
@@ -89,6 +96,18 @@ class ModelSpec:
     # exposing current provider facts for explicit BYO opt-in.
     catalog_source: str | None = None
     catalog_discovered_at: str | None = None
+
+    def __post_init__(self) -> None:
+        supported = frozenset(self.supported_sampling_params)
+        invalid = supported - set(SAMPLING_PARAMETER_NAMES)
+        if invalid:
+            raise ValueError(f"Unsupported sampling parameter names: {sorted(invalid)}")
+        self.supported_sampling_params = supported
+
+    @property
+    def supports_top_p(self) -> bool:
+        """Whether this model explicitly supports a Top P override."""
+        return "top_p" in self.supported_sampling_params
 
 
 TEXT_VERBOSITY_VALUES: tuple[str, ...] = ("low", "medium", "high")
@@ -206,6 +225,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_tools=True,
         supports_json_schema_response_format=True,
         supported_text_verbosity=TEXT_VERBOSITY_VALUES,
+        supported_sampling_params=SAMPLING_PARAMS_WITHOUT_TOP_P,
         released_at="2026-04-23",
     ),
     "openai/gpt-5.5-pro": ModelSpec(
@@ -225,6 +245,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_tools=True,
         supports_json_schema_response_format=True,
         supported_text_verbosity=TEXT_VERBOSITY_VALUES,
+        supported_sampling_params=SAMPLING_PARAMS_WITHOUT_TOP_P,
         released_at="2026-04-23",
     ),
     "openai/gpt-5.4": ModelSpec(
@@ -244,7 +265,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_tools=True,
         supports_json_schema_response_format=True,
         supported_text_verbosity=TEXT_VERBOSITY_VALUES,
-        supports_top_p=False,
+        supported_sampling_params=SAMPLING_PARAMS_WITHOUT_TOP_P,
         released_at="2026-03-05",
     ),
     "openai/gpt-5.4-mini": ModelSpec(
@@ -262,7 +283,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_tools=True,
         supports_json_schema_response_format=True,
         supported_text_verbosity=TEXT_VERBOSITY_VALUES,
-        supports_top_p=False,
+        supported_sampling_params=SAMPLING_PARAMS_WITHOUT_TOP_P,
         released_at="2026-03-17",
     ),
     "openai/gpt-5.4-nano": ModelSpec(
@@ -280,6 +301,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_tools=True,
         supports_json_schema_response_format=True,
         supported_text_verbosity=TEXT_VERBOSITY_VALUES,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2026-03-17",
     ),
     # === Anthropic Claude 4+ ===
@@ -311,6 +333,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         thinking_mechanism="budget",
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2025-05-22",
     ),
     "anthropic/claude-opus-4-20250522": ModelSpec(
@@ -327,6 +350,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         thinking_mechanism="budget",
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2025-05-22",
     ),
     "anthropic/claude-opus-4-1-20250805": ModelSpec(
@@ -343,6 +367,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         thinking_mechanism="budget",
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2025-08-05",
     ),
     "anthropic/claude-opus-4-5-20251101": ModelSpec(
@@ -359,6 +384,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         thinking_mechanism="budget",
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2025-11-24",
     ),
     "anthropic/claude-opus-4-6": ModelSpec(
@@ -375,6 +401,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         thinking_mechanism="adaptive",
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2026-02-05",
     ),
     "anthropic/claude-sonnet-4-6": ModelSpec(
@@ -391,6 +418,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         thinking_mechanism="adaptive",
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2026-02-17",
     ),
     "anthropic/claude-opus-4-7": ModelSpec(
@@ -407,7 +435,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         thinking_mechanism="adaptive",
         supports_tools=True,
         supports_json_schema_response_format=True,
-        supports_sampling_params=False,
+        supported_sampling_params=NO_SAMPLING_PARAMS,
         released_at="2026-04-16",
     ),
     "anthropic/claude-opus-4-8": ModelSpec(
@@ -424,7 +452,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         thinking_mechanism="adaptive",
         supports_tools=True,
         supports_json_schema_response_format=True,
-        supports_sampling_params=False,
+        supported_sampling_params=NO_SAMPLING_PARAMS,
         released_at="2026-05-28",
     ),
     "anthropic/claude-sonnet-4-5-20250929": ModelSpec(
@@ -441,6 +469,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         thinking_mechanism="budget",
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2025-09-29",
     ),
     "anthropic/claude-haiku-4-5-20251001": ModelSpec(
@@ -457,6 +486,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         thinking_mechanism="budget",
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2025-10-15",
     ),
     # === Amazon Bedrock ===
@@ -484,6 +514,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         thinking_mechanism="budget",
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2025-05-22",
     ),
     "bedrock/anthropic.claude-3-7-sonnet-20250219-v1:0": ModelSpec(
@@ -501,6 +532,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         thinking_mechanism="budget",
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2025-02-24",
     ),
     # AWS never took Claude 3.5 Sonnet v2 prompt caching to GA — only
@@ -518,6 +550,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_vision=True,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2024-10-22",
     ),
     "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0": ModelSpec(
@@ -533,6 +566,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_tools=True,
         supports_json_schema_response_format=True,
         supports_prompt_caching=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2024-10-22",
     ),
     # === XAI Grok 3+ ===
@@ -548,6 +582,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_vision=True,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2025-04-03",
     ),
     "xai/grok-3-mini": ModelSpec(
@@ -563,6 +598,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_vision=True,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2025-04-03",
     ),
     "xai/grok-4": ModelSpec(
@@ -577,6 +613,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_vision=True,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2025-07-09",
     ),
     "xai/grok-4.3": ModelSpec(
@@ -592,6 +629,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_vision=True,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2026-05-15",
     ),
     "xai/grok-4.20": ModelSpec(
@@ -606,6 +644,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_temperature=1.0,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2026-03-10",
     ),
     "xai/grok-4.20-0309-reasoning": ModelSpec(
@@ -620,6 +659,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_temperature=1.0,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2026-03-09",
     ),
     "xai/grok-4.20-non-reasoning": ModelSpec(
@@ -633,6 +673,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_temperature=1.0,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2026-03-10",
     ),
     "xai/grok-4.20-0309-non-reasoning": ModelSpec(
@@ -646,6 +687,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_temperature=1.0,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2026-03-09",
     ),
     "xai/grok-4.20-multi-agent": ModelSpec(
@@ -660,6 +702,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_temperature=1.0,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2026-03-10",
     ),
     "xai/grok-4.20-multi-agent-0309": ModelSpec(
@@ -674,6 +717,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_temperature=1.0,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2026-03-09",
     ),
     "xai/grok-4-1-fast-reasoning": ModelSpec(
@@ -688,6 +732,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_vision=True,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2025-11-19",
     ),
     "xai/grok-4-1-fast-non-reasoning": ModelSpec(
@@ -702,6 +747,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_vision=True,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2025-11-19",
     ),
     # === Google Gemini 2.5+ ===
@@ -719,6 +765,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_vision=True,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2026-02-19",
     ),
     "gemini/gemini-3-flash-preview": ModelSpec(
@@ -733,6 +780,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_vision=True,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2025-12-17",
     ),
     "gemini/gemini-3.5-flash": ModelSpec(
@@ -747,6 +795,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_vision=True,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2026-05-19",
     ),
     "gemini/gemini-3.1-flash-lite": ModelSpec(
@@ -761,6 +810,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_vision=True,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2026-03-03",
     ),
     "gemini/gemini-2.5-pro": ModelSpec(
@@ -782,6 +832,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_vision=True,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2025-06-17",
     ),
     "gemini/gemini-2.5-flash": ModelSpec(
@@ -796,6 +847,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_vision=True,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2025-06-17",
     ),
     "gemini/gemini-2.5-flash-lite": ModelSpec(
@@ -810,6 +862,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_vision=True,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2025-07-22",
     ),
     # === OpenRouter curated chat routes ===
@@ -831,6 +884,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_vision=True,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2026-03-05",
     ),
     "openrouter/openai/gpt-5.4-mini": ModelSpec(
@@ -846,6 +900,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_vision=True,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2026-03-17",
     ),
     "openrouter/openai/gpt-5.4-nano": ModelSpec(
@@ -861,6 +916,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_vision=True,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2026-03-17",
     ),
     "openrouter/anthropic/claude-opus-4.8": ModelSpec(
@@ -875,7 +931,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_vision=True,
         supports_tools=True,
         supports_json_schema_response_format=True,
-        supports_sampling_params=False,
+        supported_sampling_params=NO_SAMPLING_PARAMS,
         released_at="2026-05-28",
     ),
     "openrouter/anthropic/claude-sonnet-4.6": ModelSpec(
@@ -890,6 +946,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_vision=True,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2026-02-17",
     ),
     "openrouter/anthropic/claude-haiku-4.5": ModelSpec(
@@ -904,6 +961,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_vision=True,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2025-10-15",
     ),
     "openrouter/google/gemini-3.1-pro-preview": ModelSpec(
@@ -917,6 +975,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_vision=True,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2026-02-19",
     ),
     "openrouter/google/gemini-3.5-flash": ModelSpec(
@@ -935,6 +994,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_vision=True,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2026-05-19",
     ),
     "openrouter/x-ai/grok-4.3": ModelSpec(
@@ -948,6 +1008,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_vision=True,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2026-05-15",
     ),
     "openrouter/poolside/laguna-s-2.1": ModelSpec(
@@ -959,6 +1020,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=131072,
         default_temperature=0.7,
         supports_tools=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2026-07-21",
     ),
     "openrouter/thinkingmachines/inkling": ModelSpec(
@@ -970,6 +1032,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         supports_vision=True,
         supports_tools=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2026-07-17",
     ),
     "openrouter/moonshotai/kimi-k3": ModelSpec(
@@ -982,6 +1045,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_vision=True,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2026-07-16",
     ),
     "openrouter/meta/muse-spark-1.1": ModelSpec(
@@ -994,6 +1058,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_vision=True,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2026-07-16",
     ),
     "openrouter/cohere/north-mini-code:free": ModelSpec(
@@ -1005,6 +1070,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=64000,
         default_temperature=0.7,
         supports_tools=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2026-06-17",
     ),
     "openrouter/z-ai/glm-5.2": ModelSpec(
@@ -1022,6 +1088,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2026-06-16",
     ),
     "openrouter/minimax/minimax-m3": ModelSpec(
@@ -1035,6 +1102,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_vision=True,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2026-05-31",
     ),
     "openrouter/qwen/qwen3.7-max": ModelSpec(
@@ -1052,6 +1120,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2026-05-21",
     ),
     "openrouter/deepseek/deepseek-v4-pro": ModelSpec(
@@ -1069,6 +1138,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2026-04-24",
     ),
     "openrouter/deepseek/deepseek-v4-flash": ModelSpec(
@@ -1085,6 +1155,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2026-04-24",
     ),
     "openrouter/nvidia/nemotron-3-nano-30b-a3b:free": ModelSpec(
@@ -1095,6 +1166,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         cost_per_1k_tokens={"input": 0.0, "output": 0.0, "cached": 0.0, "cache_write": 0.0},
         default_temperature=0.7,
         supports_tools=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2025-12-14",
     ),
     "openrouter/mistralai/mistral-large-2512": ModelSpec(
@@ -1107,6 +1179,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_vision=True,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2025-12-01",
     ),
     "openrouter/mistralai/codestral-2508": ModelSpec(
@@ -1118,6 +1191,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2025-08-01",
     ),
     "openrouter/qwen/qwen3-235b-a22b-thinking-2507": ModelSpec(
@@ -1129,6 +1203,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=32768,
         default_temperature=0.7,
         supports_tools=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2025-07-25",
     ),
     "openrouter/google/gemma-3-27b-it": ModelSpec(
@@ -1142,6 +1217,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_vision=True,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2025-03-12",
     ),
     "openrouter/meta-llama/llama-3.3-70b-instruct": ModelSpec(
@@ -1155,6 +1231,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_temperature=1.0,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2024-12-06",
     ),
     "openrouter/openai/gpt-oss-safeguard-20b": ModelSpec(
@@ -1169,6 +1246,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_temperature=1.0,
         supports_tools=True,
         supports_json_schema_response_format=True,
+        supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2025-10-29",
     ),
 }
@@ -1686,7 +1764,7 @@ def build_llm_config(
     field_name: str = "llm_config",
     defaults: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build a validated LLM config, omitting optional null values."""
+    """Build a newly authored LLM config, omitting optional null values."""
     if not isinstance(config, dict):
         raise ValueError(f"{field_name} must be an object")
 
@@ -1698,6 +1776,8 @@ def build_llm_config(
 
     merged = {**dict(defaults or {}), **{key: value for key, value in config.items() if value is not None}}
     _validate_llm_config_values(merged, field_name)
+    if merged.get("top_p") is not None and isinstance(merged.get("model"), str):
+        validate_top_p_capability(merged["model"], field_name=field_name)
     return merged
 
 
@@ -1717,6 +1797,8 @@ def validate_llm_config_update(
         {key: value for key, value in update.items() if value is not None},
         field_name,
     )
+    if update.get("top_p") is not None and "model" in update:
+        validate_top_p_capability(update.get("model"), field_name=field_name)
     return update
 
 
@@ -1786,6 +1868,12 @@ def supports_top_p(model: str) -> bool:
     """Check whether a model accepts an explicit Top P override."""
     spec = get_model_spec(model)
     return spec.supports_top_p if spec else False
+
+
+def validate_top_p_capability(model: str | None, *, field_name: str = "llm_config") -> None:
+    """Reject a newly authored Top P override without proven model support."""
+    if not isinstance(model, str) or not supports_top_p(model):
+        raise ValueError(f"{field_name}.model {model!r} does not support Top P overrides")
 
 
 def get_model_context_window(model: str) -> int | None:
@@ -1934,17 +2022,19 @@ class LLMGenerationConfig(BaseModel):
             "frequency_penalty": self.frequency_penalty,
             "presence_penalty": self.presence_penalty,
         }
-        unsupported_sampling = [name for name, value in sampling_values.items() if value is not None]
-        if unsupported_sampling and not spec.supports_sampling_params:
+        unsupported_sampling = [
+            name
+            for name, value in sampling_values.items()
+            if value is not None and name not in spec.supported_sampling_params
+        ]
+        if unsupported_sampling:
+            if "top_p" in unsupported_sampling:
+                raise ValueError(f"llm_config.model '{self.model}' does not support Top P overrides")
             raise ValueError(
                 f"llm_config.model '{self.model}' does not support sampling parameters: "
                 f"{', '.join(unsupported_sampling)}"
             )
         thinking_enabled = self.reasoning_effort not in (None, "none") and spec.thinking_mechanism is not None
-        if thinking_enabled and unsupported_sampling:
-            raise ValueError(
-                f"llm_config.model '{self.model}' does not support sampling parameters with reasoning_effort"
-            )
         if thinking_enabled and spec.thinking_mechanism == "budget" and self.max_tokens is not None:
             budget_tokens = _REASONING_BUDGET_TOKENS[self.reasoning_effort]
             if self.max_tokens <= budget_tokens:

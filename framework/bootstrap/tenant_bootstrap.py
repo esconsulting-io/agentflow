@@ -26,6 +26,7 @@ from config.settings import DEFAULT_MAX_REFLECTION_ATTEMPTS
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent as SubAgentBase
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
+from framework.llm.model_registry import build_llm_config
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.services.execution_guard import acquire_locks, agent_lock_key
@@ -78,7 +79,7 @@ def _build_llm_config(config: dict[str, Any]) -> dict[str, Any]:
         llm_config["frequency_penalty"] = config["frequency_penalty"]
     if config.get("presence_penalty") is not None:
         llm_config["presence_penalty"] = config["presence_penalty"]
-    return llm_config
+    return build_llm_config(llm_config)
 
 
 def _build_agent_data(name: str, config: dict[str, Any]) -> dict[str, Any]:

@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 import uuid
 
 from fastapi import HTTPException, status
@@ -67,6 +68,27 @@ def test_sub_agent_mutation_requests_reject_noncanonical_names(request_model, kw
 def test_tool_assignment_request_rejects_noncanonical_identifier() -> None:
     with pytest.raises(ValidationError, match="leading or trailing whitespace"):
         subagents.ToolAssignmentRequest(tool_identifier=" tool-id")
+
+
+def test_subagent_llm_mutations_reject_top_p_without_declared_support() -> None:
+    with pytest.raises(ValidationError, match="does not support Top P overrides"):
+        subagents.SubAgentCreateRequest(
+            name="Research helper",
+            description="Researches an account",
+            llm_config={"model": "openai/gpt-5.5", "top_p": 0.8},
+            **_CREATE_ASSIGNMENTS,
+        )
+
+    with pytest.raises(ValidationError, match="does not support Top P overrides"):
+        subagents.SubAgentUpdateRequest(llm_config={"model": "openai/gpt-5.5", "top_p": 0.8})
+
+    with pytest.raises(ValidationError, match="does not support Top P overrides"):
+        subagents.SubAgentCreateRequest(
+            name="Research helper",
+            description="Researches an account",
+            llm_config={"top_p": 0.8},
+            **_CREATE_ASSIGNMENTS,
+        )
 
 
 def test_create_request_accepts_create_only_prompt_composition() -> None:
@@ -445,3 +467,44 @@ async def test_update_subagent_returns_422_for_unknown_tool_ids(monkeypatch: pyt
 
     assert exc_info.value.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
     assert exc_info.value.detail == "Tool ids not found or inactive: missing-id"
+
+
+@pytest.mark.asyncio
+async def test_update_subagent_rejects_partial_update_against_unsupported_persisted_top_p(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeDatabase:
+        async def get_agent(self, _agent_id: str):
+            return SimpleNamespace(
+                id="subagent",
+                name="Legacy Top P agent",
+                is_system_agent=False,
+                metadata={},
+                llm_config={"model": "openai/gpt-5.4", "top_p": 0.8},
+            )
+
+    async def noop_admin_check(_current_user):
+        return None
+
+    async def fake_parent_ids(_subagent_id: str):
+        return ["parent"]
+
+    monkeypatch.setattr(subagents, "_require_sub_agent_control_plane_admin", noop_admin_check)
+    monkeypatch.setattr(subagents.SubAgentService, "list_parent_agent_ids", fake_parent_ids)
+
+    async def fake_get_database():
+        return FakeDatabase()
+
+    monkeypatch.setattr("framework.services.subagent_service.get_database", fake_get_database)
+    monkeypatch.setattr(subagents.SubAgentService, "relationship_exists", AsyncMock(return_value=True))
+
+    with pytest.raises(HTTPException) as exc_info:
+        await subagents.update_sub_agent(
+            subagents.SubAgentUpdateRequest(llm_config={"temperature": 0.7}),
+            id="parent",
+            subagent_id="subagent",
+            current_user=SimpleNamespace(),
+        )
+
+    assert exc_info.value.status_code == status.HTTP_409_CONFLICT
+    assert "does not support Top P overrides" in exc_info.value.detail

@@ -48,6 +48,7 @@ from framework.services.agent_tool_assignment_service import (
 from framework.services.conversation_service import ConversationService
 from framework.services.subagent_service import SubAgentService
 from framework.services.tenant_config_service import get_agent_display_name_overrides
+from framework.services.tenant_llm_service import TenantModelPolicyError, resolve_tenant_model
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.icon_resolver import get_icon_metadata
 
@@ -778,8 +779,8 @@ async def update_agent_lab_target_overrides(
     for target in _stored_targets(conversation, payload=payload):
         if target.id == target_id:
             if request.runtime_overrides is not None and request.runtime_overrides.top_p is not None:
-                effective_model = request.runtime_overrides.model
-                if effective_model is None:
+                requested_model = request.runtime_overrides.model
+                if requested_model is None:
                     db = await get_database()
                     agent = await db.get_agent(target.agent_id)
                     if agent is None:
@@ -793,11 +794,22 @@ async def update_agent_lab_target_overrides(
                             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                             detail=f"Agent Lab target '{target_id}' has no configured model",
                         )
-                    effective_model = configured_model
-                if not supports_top_p(effective_model):
+                    requested_model = configured_model
+                try:
+                    resolved_model = await resolve_tenant_model(
+                        getattr(current_user, "tenant_name", None),
+                        requested_model,
+                        allow_fallback=request.runtime_overrides.model is None,
+                    )
+                except TenantModelPolicyError as exc:
                     raise HTTPException(
                         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                        detail=f"Model '{effective_model}' does not support Top P overrides",
+                        detail=str(exc),
+                    ) from exc
+                if not supports_top_p(resolved_model.model):
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        detail=f"Model '{resolved_model.model}' does not support Top P overrides",
                     )
             target = target.model_copy(update={"runtime_overrides": request.runtime_overrides})
             matched_target = True
