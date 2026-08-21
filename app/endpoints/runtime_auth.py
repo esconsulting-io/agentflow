@@ -29,7 +29,7 @@ from app.middleware.auth0_middleware import (
 )
 import config.settings as config_settings
 from framework.budget import BudgetContext
-from framework.database.connection import validate_tenant_name
+from framework.database.connection import tenant_context, validate_tenant_name
 from framework.execution.scoped_runtime import validate_runtime_effective_config
 from framework.extensions.budget_context import resolve_budget_context
 from framework.identity.principal import PrincipalRef, extract_standard_profile_name
@@ -451,31 +451,32 @@ async def _resolve_runtime_context(
         )
 
     effective_config: EffectiveScopedConfig | None = None
-    if scope_path is not None:
+    async with tenant_context(tenant_name):
+        if scope_path is not None:
+            try:
+                effective_config = await effective_service.get_effective_config(
+                    provider=scope_path.segments[0].ref.provider,
+                    path=tuple(segment.ref for segment in scope_path.segments),
+                )
+            except Exception as exc:  # noqa: BLE001 - scoped authorization cannot fall back to tenant defaults
+                logger.error(f"Runtime effective config resolution failed: {exc}", exc_info=True)
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Runtime scoped policy could not be resolved.",
+                ) from exc
+
         try:
-            effective_config = await effective_service.get_effective_config(
-                provider=scope_path.segments[0].ref.provider,
-                path=tuple(segment.ref for segment in scope_path.segments),
+            budget_context = await resolve_budget_context(
+                principal=principal,
+                tenant_name=tenant_name,
+                scope_path=scope_path,
             )
-        except Exception as exc:  # noqa: BLE001 - scoped authorization cannot fall back to tenant defaults
-            logger.error(f"Runtime effective config resolution failed: {exc}", exc_info=True)
+        except Exception as exc:  # noqa: BLE001 - extension failures are an admission-boundary outage
+            logger.error(f"Runtime budget context resolution failed: {exc}", exc_info=True)
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Runtime scoped policy could not be resolved.",
+                detail="Runtime budget context could not be resolved.",
             ) from exc
-
-    try:
-        budget_context = await resolve_budget_context(
-            principal=principal,
-            tenant_name=tenant_name,
-            scope_path=scope_path,
-        )
-    except Exception as exc:  # noqa: BLE001 - extension failures are an admission-boundary outage
-        logger.error(f"Runtime budget context resolution failed: {exc}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Runtime budget context could not be resolved.",
-        ) from exc
 
     return tenant_name, mapping, scope_path, effective_config, budget_context, warnings
 

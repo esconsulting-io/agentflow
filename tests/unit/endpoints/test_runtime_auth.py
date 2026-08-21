@@ -15,6 +15,8 @@ from app.endpoints.shared import BaseAgentRequest
 from app.middleware import auth0_middleware
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from config import settings as config_settings
+from framework.budget.providers import tenant_budget_context
+from framework.database.connection import get_current_tenant
 from framework.execution.runtime_sessions import (
     RuntimeSessionReplayError,
     RuntimeSessionSnapshot,
@@ -189,6 +191,7 @@ class _FakeEffectiveConfigService:
         resource_decisions: tuple[EffectiveResourceDecision, ...] = (),
     ) -> None:
         self.calls: list[dict[str, Any]] = []
+        self.tenant_contexts: list[str | None] = []
         self.config = config or {
             "features": {"runtimeScoped": True},
             "theme": {"density": "compact"},
@@ -205,6 +208,7 @@ class _FakeEffectiveConfigService:
         path: tuple[ScopeRef, ...],
         tenant_baseline: dict[str, Any] | None = None,
     ) -> EffectiveScopedConfig:
+        self.tenant_contexts.append(get_current_tenant())
         self.calls.append({"provider": provider, "path": path, "tenant_baseline": tenant_baseline})
         return EffectiveScopedConfig(
             provider=provider,
@@ -344,6 +348,14 @@ def _test_app(
 
 @pytest.mark.asyncio
 async def test_runtime_exchange_issues_scoped_session_for_existing_principal(configured_runtime):
+    budget_tenant_contexts: list[str | None] = []
+    budget_contribution_snapshot = snapshot_budget_contributions()
+
+    async def mapped_tenant_budget_provider(*, tenant_name: str, **_kwargs):
+        budget_tenant_contexts.append(get_current_tenant())
+        return tenant_budget_context(tenant_name)
+
+    register_budget_primary_context_provider(mapped_tenant_budget_provider)
     effective_service = _FakeEffectiveConfigService(
         resource_decisions=(
             EffectiveResourceDecision(
@@ -364,17 +376,20 @@ async def test_runtime_exchange_issues_scoped_session_for_existing_principal(con
     )
     app = _test_app(effective_service, configured_runtime.snapshot_service)
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        response = await client.post(
-            "/api/v1/auth/runtime/exchange",
-            json={"token": "external-runtime-token", "metadata": {"launch": "worker"}},
-        )
-        assert response.status_code == 200, response.text
-        body = response.json()
-        probe = await client.get(
-            "/api/v1/probe",
-            headers={"Authorization": f"Bearer {body['accessToken']}"},
-        )
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                "/api/v1/auth/runtime/exchange",
+                json={"token": "external-runtime-token", "metadata": {"launch": "worker"}},
+            )
+            assert response.status_code == 200, response.text
+            body = response.json()
+            probe = await client.get(
+                "/api/v1/probe",
+                headers={"Authorization": f"Bearer {body['accessToken']}"},
+            )
+    finally:
+        restore_budget_contributions(budget_contribution_snapshot)
 
     assert body["tenant"] == "runtime_tenant"
     assert body["accountId"] == "demo-account"
@@ -461,6 +476,8 @@ async def test_runtime_exchange_issues_scoped_session_for_existing_principal(con
             "tenant_baseline": None,
         }
     ]
+    assert effective_service.tenant_contexts == ["runtime_tenant"]
+    assert budget_tenant_contexts == ["runtime_tenant"]
     assert configured_runtime.calls[0]["metadata"] == {"launch": "worker"}
 
     assert probe.status_code == 200, probe.text
