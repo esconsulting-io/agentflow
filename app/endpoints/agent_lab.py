@@ -15,7 +15,11 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.endpoints.conversation_title_generation import generate_title_background, log_title_generation_error
+from app.endpoints.conversation_title_generation import (
+    generate_title_background,
+    log_title_generation_error,
+    title_service,
+)
 from app.endpoints.shared import AgentRuntimeOverrides
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.agents.agent_factory import AgentFactory
@@ -319,11 +323,7 @@ async def _schedule_agent_lab_title_generation(
     )
     if title and title != _DEFAULT_CONVERSATION_TITLE:
         try:
-            await ConversationService.update_conversation(
-                conversation.id,
-                title=_DEFAULT_CONVERSATION_TITLE,
-                return_updated=False,
-            )
+            await title_service.set_title(conversation.id, _DEFAULT_CONVERSATION_TITLE)
         except Exception as exc:  # noqa: BLE001 - title setup must not fail the persisted chat turn.
             on_error(exc)
             return

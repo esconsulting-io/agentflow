@@ -792,12 +792,18 @@ async def test_get_session_exposes_terminal_lane_run_without_assistant_reply(
         "framework.services.conversation_service.get_database",
         AsyncMock(return_value=database),
     )
+    schedule_title_generation = AsyncMock()
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab._schedule_agent_lab_title_generation",
+        schedule_title_generation,
+    )
 
     session = await get_agent_lab_session("conv_lab", SimpleNamespace(user_id="auth0|user"))
 
     lane = session.messages[0].lanes[0]
     assert lane.status == run_status
     assert lane.error_info == run_error
+    schedule_title_generation.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1413,11 +1419,11 @@ async def test_create_message_schedules_title_generation_for_default_session(mon
         warnings.append((message, kwargs))
 
     add_system_event_part = AsyncMock()
-    update_conversation = AsyncMock(return_value=None)
+    set_title = AsyncMock(return_value=None)
 
     monkeypatch.setattr("app.endpoints.agent_lab._require_agent_lab_session", fake_require_session)
     monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.add_system_event_part", add_system_event_part)
-    monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.update_conversation", update_conversation)
+    monkeypatch.setattr("app.endpoints.agent_lab.title_service.set_title", set_title)
     monkeypatch.setattr("app.endpoints.agent_lab.generate_title_background", fake_generate_title_background)
     monkeypatch.setattr("app.endpoints.agent_lab.fire_and_forget", fake_fire_and_forget)
     monkeypatch.setattr("app.endpoints.conversation_title_generation.logger.warning", warning)
@@ -1428,7 +1434,7 @@ async def test_create_message_schedules_title_generation_for_default_session(mon
         SimpleNamespace(user_id="auth0|user"),
     )
 
-    update_conversation.assert_awaited_once_with("conv_lab", title="New Conversation", return_updated=False)
+    set_title.assert_awaited_once_with("conv_lab", "New Conversation")
     assert len(scheduled) == 1
     coro, description, on_error = scheduled[0]
     assert description == "generate conversation title"
