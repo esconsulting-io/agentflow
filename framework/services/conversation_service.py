@@ -1670,6 +1670,15 @@ class ConversationService:
         )
 
     @staticmethod
+    async def get_latest_root_user_part_before_seq(
+        conversation_id: str,
+        before_seq: int,
+    ) -> ConversationPartData | None:
+        """Get the latest visible root user part before ``before_seq``."""
+        db = await get_database()
+        return await db.get_latest_root_user_part_before_seq(conversation_id, before_seq)
+
+    @staticmethod
     async def list_conversation_message_parts(
         conversation_id: str,
         *,
@@ -1801,10 +1810,14 @@ class ConversationService:
         await db.update_conversation_part(part_id, {"extra_metadata": metadata}, bump_replay_version=False)
 
     @staticmethod
-    async def get_conversation_part(part_id: str) -> ConversationPartData | None:
-        """Fetch a single conversation part by id (regardless of replaced_at)."""
+    async def get_conversation_part(
+        part_id: str,
+        *,
+        conversation_id: str | None = None,
+    ) -> ConversationPartData | None:
+        """Fetch a single conversation part, optionally scoped to a conversation."""
         db = await get_database()
-        return await db.get_conversation_part(part_id)
+        return await db.get_conversation_part(part_id, conversation_id=conversation_id)
 
     @staticmethod
     async def get_tool_response_by_call_id(

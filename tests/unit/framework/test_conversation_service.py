@@ -24,6 +24,36 @@ pytestmark = pytest.mark.unit
 
 
 @pytest.mark.asyncio
+async def test_get_conversation_part_forwards_conversation_scope() -> None:
+    part = SimpleNamespace(id="part-1")
+    database = SimpleNamespace(get_conversation_part=AsyncMock(return_value=part))
+
+    with patch("framework.services.conversation_service.get_database", AsyncMock(return_value=database)):
+        result = await ConversationService.get_conversation_part(
+            "part-1",
+            conversation_id="conversation-1",
+        )
+
+    assert result is part
+    database.get_conversation_part.assert_awaited_once_with(
+        "part-1",
+        conversation_id="conversation-1",
+    )
+
+
+@pytest.mark.asyncio
+async def test_get_latest_root_user_part_before_seq_forwards_scope() -> None:
+    part = SimpleNamespace(id="part-1")
+    database = SimpleNamespace(get_latest_root_user_part_before_seq=AsyncMock(return_value=part))
+
+    with patch("framework.services.conversation_service.get_database", AsyncMock(return_value=database)):
+        result = await ConversationService.get_latest_root_user_part_before_seq("conversation-1", 42)
+
+    assert result is part
+    database.get_latest_root_user_part_before_seq.assert_awaited_once_with("conversation-1", 42)
+
+
+@pytest.mark.asyncio
 async def test_list_markers_for_conversations_uses_one_tenant_database_call() -> None:
     markers = [SimpleNamespace(id="marker-one"), SimpleNamespace(id="marker-two")]
     database = SimpleNamespace(list_conversation_markers_for_conversations=AsyncMock(return_value=markers))

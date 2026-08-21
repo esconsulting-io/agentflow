@@ -20,6 +20,7 @@ from app.endpoints.conversation_title_generation import (
     log_title_generation_error,
     title_service,
 )
+from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import AgentRuntimeOverrides
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.agents.agent_factory import AgentFactory
@@ -27,6 +28,7 @@ from framework.agents.display_name import resolve_agent_display_name
 from framework.agents.sub_agent import SubAgent as SubAgentBase
 from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
+    AGENT_TEXT_PART_TYPE,
     ConversationData,
     ConversationGrantAccessLevel,
     ConversationRunData,
@@ -71,6 +73,7 @@ _DEFAULT_AGENT_LAB_TITLE = "Agent Lab"
 _DEFAULT_CONVERSATION_TITLE = "New Conversation"
 _TITLE_MODE_AUTO = "auto"
 _TITLE_MODE_MANUAL = "manual"
+_OBSERVED_RESPONSE_MAX_CHARS = 100_000
 
 
 class AgentLabStoredTarget(BaseModel):
@@ -107,6 +110,8 @@ class AgentLabStoredMessageLane(BaseModel):
     target_id: str
     conversation_id: str
     message_id: str
+    content: str = ""
+    observed: bool = False
     recommended: bool = False
     recommended_reason: str | None = Field(default=None, max_length=2000)
 
@@ -115,7 +120,7 @@ class AgentLabMessageLane(AgentLabStoredMessageLane):
     # None means no exact ConversationRun exists for this persisted lane
     # message. Do not synthesize queued: message creation and execution are
     # separate client requests, so an abandoned dispatch has no queued run.
-    status: ConversationRunStatus | None = None
+    status: ConversationRunStatus | Literal["idle"] | None = None
     error_info: dict[str, Any] | None = None
 
 
@@ -137,6 +142,7 @@ class AgentLabSession(BaseModel):
     updated_at: str
     targets: list[AgentLabTarget]
     lanes: list[AgentLabLane]
+    source_conversation_id: str | None = None
     messages: list[AgentLabMessage] = Field(default_factory=list)
     messages_has_more: bool = False
 
@@ -168,11 +174,42 @@ def _validate_exact_string(value: str, field_name: str, *, max_chars: int | None
     return value
 
 
+class AgentLabSeedRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_conversation_id: str
+    source_assistant_part_id: str
+    source_user_part_id: str
+    source_agent_id: str
+
+    @field_validator(
+        "source_conversation_id",
+        "source_assistant_part_id",
+        "source_user_part_id",
+        "source_agent_id",
+    )
+    @classmethod
+    def validate_ids(cls, value: str, info) -> str:
+        return _validate_exact_string(value, info.field_name, max_chars=128)
+
+
+class AgentLabSeed(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_conversation_id: str
+    source_assistant_part_id: str
+    source_user_part_id: str
+    source_agent_id: str
+    prompt: str
+    response: str
+
+
 class AgentLabCreateSessionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     title: str | None = Field(default=None, max_length=_TITLE_MAX_CHARS)
     target_ids: list[str]
+    seed: AgentLabSeedRequest | None = None
 
     @field_validator("title")
     @classmethod
@@ -252,6 +289,15 @@ class AgentLabUpdateMessageLaneResponse(BaseModel):
     lane: AgentLabStoredMessageLane
 
 
+def _stored_message_lane_payload(lane: AgentLabStoredMessageLane) -> dict[str, Any]:
+    payload = lane.model_dump()
+    if not lane.content:
+        payload.pop("content", None)
+    if not lane.observed:
+        payload.pop("observed", None)
+    return payload
+
+
 def _iso(value: datetime | None) -> str:
     if value is None:
         return datetime.now(timezone.utc).isoformat()
@@ -283,8 +329,9 @@ def _agent_lab_metadata(
     targets: list[AgentLabTarget],
     lanes: list[AgentLabLane],
     title_mode: str,
+    source_conversation_id: str | None = None,
 ) -> dict[str, Any]:
-    return {
+    payload = {
         AGENT_LAB_METADATA_KEY: {
             AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_SESSION_RECORD_TYPE,
             "targets": [target.model_dump(exclude={"tool_count"}, exclude_none=True) for target in targets],
@@ -292,6 +339,9 @@ def _agent_lab_metadata(
             "title_mode": title_mode,
         }
     }
+    if source_conversation_id is not None:
+        payload[AGENT_LAB_METADATA_KEY]["source_conversation_id"] = source_conversation_id
+    return payload
 
 
 def _conversation_title(conversation: ConversationData) -> str:
@@ -490,6 +540,7 @@ def _conversation_to_session(
         updated_at=_iso(conversation.updated_at),
         targets=targets,
         lanes=_conversation_lanes(conversation, payload=payload),
+        source_conversation_id=payload.get("source_conversation_id"),
         messages=messages or [],
         messages_has_more=messages_has_more,
     )
@@ -539,6 +590,8 @@ async def _session_messages(session_id: str) -> tuple[list[AgentLabMessage], boo
     message_ids_by_conversation: dict[str, list[str]] = {}
     for _, lanes in stored_messages:
         for lane in lanes:
+            if lane.observed:
+                continue
             message_ids_by_conversation.setdefault(lane.conversation_id, []).append(lane.message_id)
     unique_message_ids_by_conversation = {
         conversation_id: tuple(dict.fromkeys(message_ids))
@@ -564,12 +617,21 @@ async def _session_messages(session_id: str) -> tuple[list[AgentLabMessage], boo
     for part, stored_lanes in stored_messages:
         metadata = part.extra_metadata
         lanes = []
+        has_observed_lane = any(lane.observed for lane in stored_lanes)
         for lane in stored_lanes:
             run = runs_by_lane_message_id.get((lane.conversation_id, lane.message_id))
             lanes.append(
                 AgentLabMessageLane(
                     **lane.model_dump(),
-                    status=run.status if run is not None else None,
+                    status=(
+                        "completed"
+                        if lane.observed
+                        else run.status
+                        if run is not None
+                        else "idle"
+                        if has_observed_lane
+                        else None
+                    ),
                     error_info=run.error_info if run is not None else None,
                 )
             )
@@ -582,6 +644,83 @@ async def _session_messages(session_id: str) -> tuple[list[AgentLabMessage], boo
             )
         )
     return messages, has_more
+
+
+async def _load_agent_lab_seed(
+    request: AgentLabSeedRequest,
+    current_user: AuthenticatedPrincipal,
+) -> AgentLabSeed:
+    await require_tenant_admin_principal(
+        current_user,
+        detail="Tenant admin permission required to test responses in Agent Lab.",
+    )
+    await require_conversation_access(
+        request.source_conversation_id,
+        current_user.user_id,
+        required_access_level="viewer",
+    )
+    source_conversation = await ConversationService.get_conversation(request.source_conversation_id)
+    if source_conversation is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source conversation not found")
+    if source_conversation.agent_id != request.source_agent_id:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Source agent does not match the conversation")
+
+    assistant_part, user_part = await asyncio.gather(
+        ConversationService.get_conversation_part(
+            request.source_assistant_part_id,
+            conversation_id=source_conversation.id,
+        ),
+        ConversationService.get_conversation_part(
+            request.source_user_part_id,
+            conversation_id=source_conversation.id,
+        ),
+    )
+    if (
+        assistant_part is None
+        or assistant_part.part_type != AGENT_TEXT_PART_TYPE
+        or assistant_part.parent_call_id is not None
+        or assistant_part.status != "completed"
+        or not isinstance(assistant_part.content, str)
+        or not assistant_part.content.strip()
+    ):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Source response is unavailable")
+    if (
+        user_part is None
+        or user_part.part_type != "user"
+        or user_part.seq >= assistant_part.seq
+        or not isinstance(user_part.content, str)
+        or not user_part.content.strip()
+    ):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Source prompt is unavailable")
+    if len(user_part.content) > _PROMPT_MAX_CHARS:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Source prompt exceeds the {_PROMPT_MAX_CHARS}-character limit",
+        )
+    if len(assistant_part.content) > _OBSERVED_RESPONSE_MAX_CHARS:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Source response exceeds the {_OBSERVED_RESPONSE_MAX_CHARS}-character limit",
+        )
+
+    nearest_user_part = await ConversationService.get_latest_root_user_part_before_seq(
+        source_conversation.id,
+        assistant_part.seq,
+    )
+    if nearest_user_part is None or nearest_user_part.id != user_part.id:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Source prompt is not the response trigger",
+        )
+
+    return AgentLabSeed(
+        source_conversation_id=source_conversation.id,
+        source_assistant_part_id=assistant_part.id,
+        source_user_part_id=user_part.id,
+        source_agent_id=request.source_agent_id,
+        prompt=user_part.content,
+        response=assistant_part.content,
+    )
 
 
 async def _cleanup_agent_lab_conversations(conversation_ids: list[str]) -> None:
@@ -631,6 +770,85 @@ async def _create_agent_lab_child_conversation(
     return target, lane
 
 
+async def _create_seeded_agent_lab_message(
+    *,
+    session_id: str,
+    lanes: list[AgentLabLane],
+    targets: list[AgentLabTarget],
+    seed: AgentLabSeed,
+) -> AgentLabMessage:
+    message_id = f"labmsg_{uuid.uuid4().hex}"
+    target_id_by_agent_id = {target.agent_id: target.id for target in targets}
+    source_target_id = target_id_by_agent_id[seed.source_agent_id]
+    stored_lanes = [
+        AgentLabStoredMessageLane(
+            target_id=lane.target_id,
+            conversation_id=lane.conversation_id,
+            message_id=f"{message_id}_{index}",
+            content=seed.response if lane.target_id == source_target_id else "",
+            observed=lane.target_id == source_target_id,
+        )
+        for index, lane in enumerate(lanes)
+    ]
+    return await _persist_agent_lab_message(
+        session_id=session_id,
+        message_id=message_id,
+        prompt=seed.prompt,
+        stored_lanes=stored_lanes,
+    )
+
+
+async def _persist_agent_lab_message(
+    *,
+    session_id: str,
+    message_id: str,
+    prompt: str,
+    stored_lanes: list[AgentLabStoredMessageLane],
+) -> AgentLabMessage:
+    has_observed_lane = any(lane.observed for lane in stored_lanes)
+    await ConversationService.add_system_event_part(
+        conversation_id=session_id,
+        content=prompt,
+        part_id=message_id,
+        extra_metadata={
+            _AGENT_LAB_EVENT_KEY: _AGENT_LAB_MESSAGE_EVENT,
+            "message_id": message_id,
+            "lanes": [_stored_message_lane_payload(lane) for lane in stored_lanes],
+        },
+    )
+    return AgentLabMessage(
+        id=message_id,
+        prompt=prompt,
+        created_at=_iso(datetime.now(timezone.utc)),
+        lanes=[
+            AgentLabMessageLane(
+                **lane.model_dump(),
+                status=("completed" if lane.observed else "idle" if has_observed_lane else None),
+            )
+            for lane in stored_lanes
+        ],
+    )
+
+
+@router.get("/seed", response_model=AgentLabSeed)
+async def get_agent_lab_seed(
+    source_conversation_id: str = Query(...),
+    source_assistant_part_id: str = Query(...),
+    source_user_part_id: str = Query(...),
+    source_agent_id: str = Query(...),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+) -> AgentLabSeed:
+    return await _load_agent_lab_seed(
+        AgentLabSeedRequest(
+            source_conversation_id=source_conversation_id,
+            source_assistant_part_id=source_assistant_part_id,
+            source_user_part_id=source_user_part_id,
+            source_agent_id=source_agent_id,
+        ),
+        current_user,
+    )
+
+
 @router.get("/targets", response_model=AgentLabTargetListResponse)
 async def list_agent_lab_targets(
     _current_user: AuthenticatedPrincipal = Depends(get_current_principal),
@@ -678,8 +896,15 @@ async def create_agent_lab_session(
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> AgentLabSession:
     targets = await _resolve_targets(request.target_ids)
+    seed = await _load_agent_lab_seed(request.seed, current_user) if request.seed is not None else None
+    if seed is not None and seed.source_agent_id not in {target.agent_id for target in targets}:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="The source agent must remain selected for a seeded experiment",
+        )
     title = request.title or _DEFAULT_CONVERSATION_TITLE
     title_mode = _TITLE_MODE_MANUAL if request.title is not None else _TITLE_MODE_AUTO
+    source_conversation_id = seed.source_conversation_id if seed is not None else None
     lane_title = request.title or _DEFAULT_AGENT_LAB_TITLE
     main_agent = next((target for target in targets if target.kind == "agent"), None) or targets[0]
     session = await ConversationService.create_conversation(
@@ -687,10 +912,16 @@ async def create_agent_lab_session(
         title=title,
         agent_id=main_agent.agent_id,
         origin_type=AGENT_LAB_ORIGIN_TYPE,
-        metadata=_agent_lab_metadata(targets=targets, lanes=[], title_mode=title_mode),
+        metadata=_agent_lab_metadata(
+            targets=targets,
+            lanes=[],
+            title_mode=title_mode,
+            source_conversation_id=source_conversation_id,
+        ),
     )
     lanes: list[AgentLabLane] = []
     created_conversation_ids = [session.id]
+    seeded_message: AgentLabMessage | None = None
     try:
         lane_results = await asyncio.gather(
             *(
@@ -717,10 +948,22 @@ async def create_agent_lab_session(
 
         updated = await ConversationService.update_conversation(
             session.id,
-            metadata=_agent_lab_metadata(targets=targets, lanes=lanes, title_mode=title_mode),
+            metadata=_agent_lab_metadata(
+                targets=targets,
+                lanes=lanes,
+                title_mode=title_mode,
+                source_conversation_id=source_conversation_id,
+            ),
         )
         if updated is None:
             raise RuntimeError(f"Agent Lab session '{session.id}' was not updated")
+        if seed is not None:
+            seeded_message = await _create_seeded_agent_lab_message(
+                session_id=updated.id,
+                lanes=lanes,
+                targets=targets,
+                seed=seed,
+            )
     except Exception:
         await _cleanup_agent_lab_conversations(created_conversation_ids)
         raise
@@ -739,7 +982,11 @@ async def create_agent_lab_session(
         db,
         [target.agent_id for target in targets],
     )
-    return _conversation_to_session(updated, assignments_by_agent_id)
+    return _conversation_to_session(
+        updated,
+        assignments_by_agent_id,
+        messages=[seeded_message] if seed is not None and seeded_message is not None else None,
+    )
 
 
 @router.get("/sessions/{session_id}", response_model=AgentLabSession)
@@ -852,7 +1099,7 @@ async def create_agent_lab_message(
     if len(lanes) < _MIN_TARGETS or len(lanes) > _MAX_TARGETS:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Agent Lab session has invalid lane count")
 
-    message_id = f"labmsg_{uuid.uuid4().hex[:12]}"
+    message_id = f"labmsg_{uuid.uuid4().hex}"
     stored_lane_messages = [
         AgentLabStoredMessageLane(
             target_id=lane.target_id,
@@ -861,15 +1108,11 @@ async def create_agent_lab_message(
         )
         for index, lane in enumerate(lanes)
     ]
-    await ConversationService.add_system_event_part(
-        conversation_id=session_id,
-        content=request.message,
-        part_id=message_id,
-        extra_metadata={
-            _AGENT_LAB_EVENT_KEY: _AGENT_LAB_MESSAGE_EVENT,
-            "message_id": message_id,
-            "lanes": [lane.model_dump() for lane in stored_lane_messages],
-        },
+    message = await _persist_agent_lab_message(
+        session_id=session_id,
+        message_id=message_id,
+        prompt=request.message,
+        stored_lanes=stored_lane_messages,
     )
     await _schedule_agent_lab_title_generation(conversation, request.message, user_id=current_user.user_id)
     logger.info(
@@ -882,14 +1125,7 @@ async def create_agent_lab_message(
             "lane_count": len(stored_lane_messages),
         },
     )
-    return AgentLabCreateMessageResponse(
-        message=AgentLabMessage(
-            id=message_id,
-            prompt=request.message,
-            created_at=_iso(datetime.now(timezone.utc)),
-            lanes=[AgentLabMessageLane(**lane.model_dump()) for lane in stored_lane_messages],
-        )
-    )
+    return AgentLabCreateMessageResponse(message=message)
 
 
 @router.patch(
@@ -904,8 +1140,8 @@ async def update_agent_lab_message_lane(
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> AgentLabUpdateMessageLaneResponse:
     await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
-    part = await ConversationService.get_conversation_part(message_id)
-    if part is None or part.conversation_id != session_id:
+    part = await ConversationService.get_conversation_part(message_id, conversation_id=session_id)
+    if part is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Agent Lab message '{message_id}' not found")
 
     metadata = part.extra_metadata if isinstance(part.extra_metadata, dict) else {}
@@ -925,6 +1161,11 @@ async def update_agent_lab_message_lane(
             else:
                 updated_lanes.append(lane)
             continue
+        if lane.observed:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="The original Agent Lab response is read-only",
+            )
         if request.recommended is None:
             next_recommended = lane.recommended
             next_recommended_reason = lane.recommended_reason
@@ -957,7 +1198,7 @@ async def update_agent_lab_message_lane(
         extra_metadata={
             **metadata,
             "message_id": stored_message_id,
-            "lanes": [lane.model_dump() for lane in updated_lanes],
+            "lanes": [_stored_message_lane_payload(lane) for lane in updated_lanes],
         },
     )
     logger.info(

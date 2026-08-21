@@ -109,6 +109,9 @@ class _FakeSession:
             row = self._rows.get(lookup_id)
             conversation_id = row.conversation_id if row is not None else None
             return SimpleNamespace(scalar_one_or_none=lambda: conversation_id)
+        if "SELECT conversation_parts.id" in sql:
+            lookup_id = next(iter(stmt.compile().params.values()), None)
+            return SimpleNamespace(scalar_one_or_none=lambda: self._rows.get(lookup_id))
         first_row = None
         if "RETURNING next_conversation_part_seq - :block_size AS start_seq" in sql:
             first_row = SimpleNamespace(start_seq=2)

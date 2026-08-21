@@ -919,6 +919,36 @@ class _ConversationPartsMixin:
             )
             raise
 
+    async def get_latest_root_user_part_before_seq(
+        self,
+        conversation_id: str,
+        before_seq: int,
+    ) -> ConversationPartData | None:
+        """Get the latest visible root user part before ``before_seq``."""
+        statement = (
+            select(ConversationPart)
+            .where(
+                ConversationPart.conversation_id == conversation_id,
+                ConversationPart.seq < before_seq,
+                ConversationPart.parent_call_id.is_(None),
+                ConversationPart.part_type == "user",
+                active_parts_filter(),
+                *visible_message_flag_predicates(),
+            )
+            .order_by(ConversationPart.seq.desc(), ConversationPart.started_at.desc(), ConversationPart.id.desc())
+            .limit(1)
+        )
+        try:
+            async with self.async_session_factory() as session:
+                db_part = (await session.execute(statement)).scalar_one_or_none()
+                if db_part is None:
+                    return None
+                hydrated = await self._hydrate_trace_phase_payloads(session, [self._conversation_part_to_data(db_part)])
+                return hydrated[0]
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get latest root user part before seq {before_seq} in {conversation_id}: {e}")
+            raise
+
     async def list_conversation_message_parts(
         self,
         conversation_id: str,
@@ -1406,21 +1436,29 @@ class _ConversationPartsMixin:
         self,
         part_id: str,
         *,
+        conversation_id: str | None = None,
         session: AsyncSession | None = None,
     ) -> ConversationPartData | None:
-        """Fetch a single conversation part by id, regardless of replaced_at."""
+        """Fetch a single conversation part, optionally scoped to a conversation."""
+        statement = select(ConversationPart).where(ConversationPart.id == part_id)
+        if conversation_id is not None:
+            statement = statement.where(ConversationPart.conversation_id == conversation_id)
+
         try:
             if session is not None:
-                db_part = await session.get(ConversationPart, part_id)
+                db_part = (await session.execute(statement)).scalar_one_or_none()
                 if db_part is None:
                     return None
                 hydrated = await self._hydrate_trace_phase_payloads(session, [self._conversation_part_to_data(db_part)])
                 return hydrated[0]
-            async with self.async_session_factory() as session:
-                db_part = await session.get(ConversationPart, part_id)
+            async with self.async_session_factory() as db_session:
+                db_part = (await db_session.execute(statement)).scalar_one_or_none()
                 if db_part is None:
                     return None
-                hydrated = await self._hydrate_trace_phase_payloads(session, [self._conversation_part_to_data(db_part)])
+                hydrated = await self._hydrate_trace_phase_payloads(
+                    db_session,
+                    [self._conversation_part_to_data(db_part)],
+                )
                 return hydrated[0]
         except SQLAlchemyError as e:
             logger.error(f"Failed to get conversation part {part_id}: {e}")

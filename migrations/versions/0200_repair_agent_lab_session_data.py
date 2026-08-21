@@ -1,4 +1,8 @@
-"""Repair persisted Agent Lab sessions after the replay projection was removed."""
+"""Repair persisted Agent Lab sessions after the replay projection was removed.
+
+Revision ID: 0200_repair_agent_lab_session_data
+Revises: 0199_retire_budget_capture_fence
+"""
 
 from __future__ import annotations
 

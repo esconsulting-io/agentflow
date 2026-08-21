@@ -8,8 +8,12 @@ from pydantic import ValidationError
 import pytest
 
 from app.endpoints.agent_lab import (
+    _PROMPT_MAX_CHARS,
     AgentLabCreateMessageRequest,
     AgentLabCreateSessionRequest,
+    AgentLabLane,
+    AgentLabSeed,
+    AgentLabSeedRequest,
     AgentLabTarget,
     AgentLabUpdateMessageLaneRequest,
     AgentLabUpdateTargetOverridesRequest,
@@ -17,7 +21,9 @@ from app.endpoints.agent_lab import (
     _agent_lab_targets,
     _cleanup_agent_lab_conversations,
     _conversation_to_session,
+    _create_seeded_agent_lab_message,
     _iso,
+    _load_agent_lab_seed,
     _require_agent_lab_session,
     _session_messages,
     create_agent_lab_message,
@@ -31,6 +37,7 @@ from app.endpoints.agent_lab import (
 from app.endpoints.shared import AgentRuntimeOverrides
 from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
+    AGENT_TEXT_PART_TYPE,
     CONVERSATION_ORIGIN_TYPES,
     ConversationData,
     ConversationPartData,
@@ -715,7 +722,189 @@ async def test_session_messages_skips_non_dict_metadata(monkeypatch):
     messages, has_more = await _session_messages("conv_lab")
 
     assert [message.id for message in messages] == ["msg_good"]
+
+
+@pytest.mark.asyncio
+async def test_session_messages_preserves_observed_response_without_a_run(monkeypatch):
+    observed_part = SimpleNamespace(
+        id="labmsg_seeded",
+        content="Original prompt",
+        started_at=datetime(2026, 6, 21, 12, 0, tzinfo=timezone.utc),
+        completed_at=None,
+        extra_metadata={
+            "agent_lab_event": "message",
+            "message_id": "labmsg_seeded",
+            "lanes": [
+                {
+                    "target_id": "agent-main",
+                    "conversation_id": "lane-main",
+                    "message_id": "labmsg_seeded_0",
+                    "content": "Original answer",
+                    "observed": True,
+                },
+                {
+                    "target_id": "agent-research",
+                    "conversation_id": "lane-research",
+                    "message_id": "labmsg_seeded_1",
+                },
+            ],
+        },
+    )
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.ConversationService.get_conversation_parts",
+        AsyncMock(return_value=[observed_part]),
+    )
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.ConversationService.list_runs",
+        AsyncMock(return_value=[]),
+    )
+
+    messages, has_more = await _session_messages("conv_lab")
+
     assert has_more is False
+    assert messages[0].prompt == "Original prompt"
+    assert messages[0].lanes[0].content == "Original answer"
+    assert messages[0].lanes[0].observed is True
+    assert messages[0].lanes[0].status == "completed"
+    assert messages[0].lanes[1].content == ""
+    assert messages[0].lanes[1].observed is False
+    assert messages[0].lanes[1].status == "idle"
+
+
+@pytest.mark.asyncio
+async def test_load_agent_lab_seed_uses_the_root_prompt_that_triggered_the_response(monkeypatch):
+    now = datetime.now(timezone.utc)
+    source_conversation = ConversationData(
+        id="source-conversation",
+        owner_user_id="auth0|user",
+        title="Source",
+        agent_id="agent-main",
+        created_at=now,
+        updated_at=now,
+    )
+    user_part = ConversationPartData(
+        id="user-part",
+        conversation_id=source_conversation.id,
+        part_type="user",
+        seq=7,
+        content="Original prompt",
+    )
+    assistant_part = ConversationPartData(
+        id="assistant-part",
+        conversation_id=source_conversation.id,
+        part_type=AGENT_TEXT_PART_TYPE,
+        seq=8,
+        content="Original answer",
+        status="completed",
+    )
+    require_admin = AsyncMock()
+    require_access = AsyncMock()
+    monkeypatch.setattr("app.endpoints.agent_lab.require_tenant_admin_principal", require_admin)
+    monkeypatch.setattr("app.endpoints.agent_lab.require_conversation_access", require_access)
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.ConversationService.get_conversation",
+        AsyncMock(return_value=source_conversation),
+    )
+    get_conversation_part = AsyncMock(side_effect=[assistant_part, user_part])
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.ConversationService.get_conversation_part",
+        get_conversation_part,
+    )
+    get_latest_user_part = AsyncMock(return_value=user_part)
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.ConversationService.get_latest_root_user_part_before_seq",
+        get_latest_user_part,
+    )
+
+    seed = await _load_agent_lab_seed(
+        AgentLabSeedRequest(
+            source_conversation_id=source_conversation.id,
+            source_assistant_part_id=assistant_part.id,
+            source_user_part_id=user_part.id,
+            source_agent_id="agent-main",
+        ),
+        SimpleNamespace(user_id="auth0|user"),
+    )
+
+    assert seed.prompt == user_part.content
+    assert seed.response == assistant_part.content
+    assert seed.source_agent_id == "agent-main"
+    assert all(
+        call.kwargs["conversation_id"] == source_conversation.id for call in get_conversation_part.await_args_list
+    )
+    get_latest_user_part.assert_awaited_once_with(source_conversation.id, assistant_part.seq)
+    require_admin.assert_awaited_once()
+    require_access.assert_awaited_once_with(
+        source_conversation.id,
+        "auth0|user",
+        required_access_level="viewer",
+    )
+
+    oversized_user_part = user_part.model_copy(update={"content": "x" * (_PROMPT_MAX_CHARS + 1)})
+    get_conversation_part.side_effect = [assistant_part, oversized_user_part]
+    with pytest.raises(HTTPException, match="Source prompt exceeds"):
+        await _load_agent_lab_seed(
+            AgentLabSeedRequest(
+                source_conversation_id=source_conversation.id,
+                source_assistant_part_id=assistant_part.id,
+                source_user_part_id=oversized_user_part.id,
+                source_agent_id="agent-main",
+            ),
+            SimpleNamespace(user_id="auth0|user"),
+        )
+
+
+@pytest.mark.asyncio
+async def test_seeded_message_persists_original_lane_as_read_only(monkeypatch):
+    add_system_event_part = AsyncMock()
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.ConversationService.add_system_event_part",
+        add_system_event_part,
+    )
+
+    message = await _create_seeded_agent_lab_message(
+        session_id="conv_lab",
+        lanes=[
+            AgentLabLane(target_id="main-route", conversation_id="lane-main"),
+            AgentLabLane(target_id="research-route", conversation_id="lane-research"),
+        ],
+        targets=[
+            AgentLabTarget(
+                id="main-route",
+                kind="agent",
+                agent_id="agent-main",
+                name="MainAgent",
+                display_name="Main Agent",
+                tool_count=0,
+            ),
+            AgentLabTarget(
+                id="research-route",
+                kind="sub_agent",
+                agent_id="agent-research",
+                parent_agent_id="agent-main",
+                name="ResearchAgent",
+                display_name="Research",
+                tool_count=0,
+            ),
+        ],
+        seed=AgentLabSeed(
+            source_conversation_id="source-conv",
+            source_assistant_part_id="assistant-part",
+            source_user_part_id="user-part",
+            source_agent_id="agent-main",
+            prompt="Original prompt",
+            response="Original answer",
+        ),
+    )
+
+    persisted_lanes = add_system_event_part.await_args.kwargs["extra_metadata"]["lanes"]
+    assert persisted_lanes[0]["content"] == "Original answer"
+    assert persisted_lanes[0]["observed"] is True
+    assert "content" not in persisted_lanes[1]
+    assert "observed" not in persisted_lanes[1]
+    assert message.lanes[0].status == "completed"
+    assert message.lanes[1].status == "idle"
+    assert len(message.id) == len("labmsg_") + 32
 
 
 @pytest.mark.asyncio
@@ -1001,6 +1190,15 @@ async def test_create_session_materializes_one_lane_per_target_in_request_order(
     ]
     now = datetime.utcnow()
     created_conversations = []
+    seed = AgentLabSeed(
+        source_conversation_id="source-conversation",
+        source_assistant_part_id="assistant-part",
+        source_user_part_id="user-part",
+        source_agent_id="agent-main",
+        prompt="Original prompt",
+        response="Original answer",
+    )
+    add_system_event_part = AsyncMock()
 
     async def fake_resolve_targets(target_ids):
         assert target_ids == [target.id for target in targets]
@@ -1039,15 +1237,26 @@ async def test_create_session_materializes_one_lane_per_target_in_request_order(
         )
 
     monkeypatch.setattr("app.endpoints.agent_lab._resolve_targets", fake_resolve_targets)
+    monkeypatch.setattr("app.endpoints.agent_lab._load_agent_lab_seed", AsyncMock(return_value=seed))
     monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.create_conversation", fake_create_conversation)
     monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.update_conversation", fake_update_conversation)
+    monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.add_system_event_part", add_system_event_part)
 
     session = await create_agent_lab_session(
-        AgentLabCreateSessionRequest(target_ids=[target.id for target in targets]),
+        AgentLabCreateSessionRequest(
+            target_ids=[target.id for target in targets],
+            seed=AgentLabSeedRequest(
+                source_conversation_id=seed.source_conversation_id,
+                source_assistant_part_id=seed.source_assistant_part_id,
+                source_user_part_id=seed.source_user_part_id,
+                source_agent_id=seed.source_agent_id,
+            ),
+        ),
         SimpleNamespace(user_id="auth0|user"),
     )
 
     assert session.id == "conv_lab"
+    assert session.source_conversation_id == "source-conversation"
     assert session.title == "New Conversation"
     assert [target.id for target in session.targets] == [target.id for target in targets]
     assert [(lane.target_id, lane.conversation_id) for lane in session.lanes] == [
@@ -1062,6 +1271,12 @@ async def test_create_session_materializes_one_lane_per_target_in_request_order(
         "Agent Lab - Research",
         "Agent Lab - Records",
     ]
+    assert session.messages[0].prompt == "Original prompt"
+    assert session.messages[0].lanes[0].content == "Original answer"
+    assert session.messages[0].lanes[0].observed is True
+    assert session.messages[0].lanes[0].status == "completed"
+    assert session.messages[0].lanes[1].status == "idle"
+    add_system_event_part.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -1614,9 +1829,8 @@ async def test_update_message_lane_persists_new_lane_message_id(monkeypatch):
         return session
 
     monkeypatch.setattr("app.endpoints.agent_lab._require_agent_lab_session", fake_require_session)
-    monkeypatch.setattr(
-        "app.endpoints.agent_lab.ConversationService.get_conversation_part", AsyncMock(return_value=part)
-    )
+    get_conversation_part = AsyncMock(return_value=part)
+    monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.get_conversation_part", get_conversation_part)
     monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.add_system_event_part", add_system_event_part)
     monkeypatch.setattr("app.endpoints.agent_lab.logger.info", info)
 
@@ -1629,6 +1843,7 @@ async def test_update_message_lane_persists_new_lane_message_id(monkeypatch):
     )
 
     assert response.lane.message_id == "labmsg_existing_0_retry"
+    get_conversation_part.assert_awaited_once_with("labmsg_existing", conversation_id="conv_lab")
     add_system_event_part.assert_awaited_once()
     call_kwargs = add_system_event_part.await_args.kwargs
     assert call_kwargs["conversation_id"] == "conv_lab"
@@ -1667,6 +1882,20 @@ async def test_update_message_lane_persists_new_lane_message_id(monkeypatch):
             "user_id": "auth0|user",
         },
     )
+
+    part.extra_metadata["lanes"][0]["observed"] = True
+    part.extra_metadata["lanes"][0]["content"] = "Original answer"
+    with pytest.raises(HTTPException) as exc_info:
+        await update_agent_lab_message_lane(
+            AgentLabUpdateMessageLaneRequest(message_id="labmsg_existing_0_retry", recommended=True),
+            "conv_lab",
+            "labmsg_existing",
+            "agent-main",
+            SimpleNamespace(user_id="auth0|user"),
+        )
+
+    assert exc_info.value.status_code == 409
+    assert add_system_event_part.await_count == 1
 
 
 @pytest.mark.asyncio

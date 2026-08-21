@@ -62,6 +62,9 @@ class _EmptyExecuteResult:
     def mappings(self) -> _EmptyMappingResult:
         return _EmptyMappingResult()
 
+    def scalar_one_or_none(self):
+        return None
+
     def one(self):
         return SimpleNamespace(
             _mapping={
@@ -1177,3 +1180,20 @@ async def test_current_conversation_window_can_scope_to_one_sub_agent_execution(
     for statement, _params in session.statements:
         sql = compile_postgresql_sql(statement)
         assert "conversation_parts.parent_call_id = 'sub_agent_call_1'" in sql
+
+
+@pytest.mark.asyncio
+async def test_latest_root_user_part_before_seq_is_targeted_and_bounded() -> None:
+    db = make_postgresql_db()
+    session = _CapturingSession()
+    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
+
+    result = await db.get_latest_root_user_part_before_seq("conv_test", 40)
+
+    assert result is None
+    sql = compile_postgresql_sql(session.statements[0][0])
+    assert "conversation_parts.conversation_id = 'conv_test'" in sql
+    assert "conversation_parts.seq < 40" in sql
+    assert "conversation_parts.parent_call_id IS NULL" in sql
+    assert "conversation_parts.part_type = 'user'" in sql
+    assert "LIMIT 1" in sql
