@@ -89,6 +89,7 @@ from framework.services.tenant_external_api_key_service import (
     is_external_api_key_provider,
 )
 from framework.services.tenant_llm_service import (
+    SUPPORTED_EMBEDDING_MODEL_IDS,
     TenantModelPolicyError,
     bedrock_discovered_model_ids_from_preferences,
     get_available_chat_model_ids,
@@ -903,6 +904,7 @@ class LLMConfigListResponse(BaseModel):
     allowed_models: list[str]
     enabled_models: list[str]
     available_chat_models: list[str]
+    enabled_embedding_models: list[str]
     helper_models: dict[str, str | None]
     default_reflection_model: str | None
     resolved_reflection_model: str | None
@@ -923,6 +925,12 @@ class LLMModelAvailabilityRequest(BaseModel):
 
     disabled_providers: list[str]
     enabled_models: list[str]
+
+
+class LLMEmbeddingModelAvailabilityRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled_embedding_models: list[str]
 
 
 class LLMHelperModelsRequest(BaseModel):
@@ -1093,6 +1101,7 @@ async def _configuration_list_response(tenant_id: str) -> LLMConfigListResponse:
         ),
         enabled_models=sort_model_ids_for_display(enabled_model_ids),
         available_chat_models=sort_model_ids_for_display(available_chat_model_ids),
+        enabled_embedding_models=sort_model_ids_for_display(policy.enabled_embedding_models),
         helper_models=visible_helper_models,
         default_reflection_model=visible_default_reflection_model,
         resolved_reflection_model=resolved_reflection_model,
@@ -1153,10 +1162,12 @@ async def _model_options_for_tenant(
         model_id
         for model_id in credential_candidates
         if (
-            is_model_currently_available(model_id)
+            model_id in SUPPORTED_EMBEDDING_MODEL_IDS
+            or is_model_currently_available(model_id)
             or is_catalog_model(model_id)
             or (model_id in discovered_model_ids and _is_priced_chat_model(model_id))
         )
+        and (get_model_category(model_id) != "embedding" or model_id in SUPPORTED_EMBEDDING_MODEL_IDS)
         and (get_model_category(model_id) != "chat" or (_is_priced_chat_model(model_id) and supports_tools(model_id)))
     }
     agentflow_catalog_models = [_model_option_from_id(model_id) for model_id in get_agentflow_model_catalog_ids()]
@@ -1572,6 +1583,24 @@ async def set_llm_model_availability(
             current_user.tenant_name,
             disabled_providers=request.disabled_providers,
             enabled_models=request.enabled_models,
+            updated_by=current_user.user_id,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    return await _configuration_list_response(current_user.tenant_name)
+
+
+@router.put("/config/embedding-availability", response_model=LLMConfigListResponse)
+async def set_llm_embedding_model_availability(
+    request: LLMEmbeddingModelAvailabilityRequest,
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+):
+    """Set tenant-wide embedding-model availability independently of chat models."""
+    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+    try:
+        await get_tenant_llm_service().set_embedding_model_availability(
+            current_user.tenant_name,
+            enabled_embedding_models=request.enabled_embedding_models,
             updated_by=current_user.user_id,
         )
     except ValueError as e:

@@ -199,6 +199,8 @@ def apply_runtime_model_policy_overlay(
             overlay.disabled_providers if overlay.disabled_providers is not None else policy.disabled_providers
         ),
         disabled_models=overlay.disabled_models if overlay.disabled_models is not None else policy.disabled_models,
+        enabled_embedding_models=policy.enabled_embedding_models,
+        default_reflection_model=policy.default_reflection_model,
     )
 
 

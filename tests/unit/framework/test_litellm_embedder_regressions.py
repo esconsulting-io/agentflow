@@ -17,6 +17,8 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.mock_only]
         ("cohere/embed-english-v3.0", 1024),
         ("voyage/voyage-3", 1024),
         ("bedrock/amazon.titan-embed-text-v1", 1536),
+        ("bedrock/amazon.titan-embed-text-v2:0", 1024),
+        ("openrouter/openai/text-embedding-3-small", 1536),
         ("custom/provider-unknown", 768),
         ("OPENAI/TEXT-EMBEDDING-3-LARGE", 3072),
     ],

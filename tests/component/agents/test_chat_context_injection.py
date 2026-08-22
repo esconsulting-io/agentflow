@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.endpoints import chat_preparation as prep_mod
+from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.knowledge import kb_registry
 from framework.knowledge.constants import DEFAULT_EMBEDDING_DIMENSION
@@ -32,7 +33,13 @@ class _DeterministicTestEmbedder:
     provider key, so this embedder supplies stable vectors in-process.
     """
 
+    model = DEFAULT_EMBEDDING_MODEL
+    effective_model = DEFAULT_EMBEDDING_MODEL
+    dimensions = DEFAULT_EMBEDDING_DIMENSION
     dimension = DEFAULT_EMBEDDING_DIMENSION
+
+    async def prepare_model(self, _tenant_id: str | None) -> str:
+        return self.effective_model
 
     async def initialize(self) -> None:
         return None
@@ -77,6 +84,11 @@ def _stub_rehydrated_kb_embeddings(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(LiteLLMEmbedder, "embed_documents", _embed_documents)
     monkeypatch.setattr(LiteLLMEmbedder, "embed_query", _embed_query)
     monkeypatch.setattr(LiteLLMEmbedder, "get_embedding_dimension", lambda _self: embedder.dimension)
+
+    async def _prepare_model(_self, _tenant_id: str | None) -> str:
+        return DEFAULT_EMBEDDING_MODEL
+
+    monkeypatch.setattr(LiteLLMEmbedder, "prepare_model", _prepare_model)
 
 
 @contextlib.asynccontextmanager

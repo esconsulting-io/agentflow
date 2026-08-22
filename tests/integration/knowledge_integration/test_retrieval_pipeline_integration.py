@@ -13,6 +13,7 @@ import uuid
 
 import pytest
 
+from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.knowledge.base import Document
 from framework.knowledge.exceptions import SearchError
 from framework.knowledge.knowledge_base import KnowledgeBase
@@ -26,6 +27,18 @@ pytestmark = [
     pytest.mark.database,
     pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
+
+
+@pytest.fixture(autouse=True)
+def _pin_embedding_model_for_storage_tests(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep retrieval-pipeline tests independent of tenant policy storage."""
+    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+
+    async def _prepare_model(_self, _tenant_id: str | None) -> str:
+        return DEFAULT_EMBEDDING_MODEL
+
+    monkeypatch.setattr(LiteLLMEmbedder, "prepare_model", _prepare_model)
+
 
 _EMBEDDING_DIM = 16
 

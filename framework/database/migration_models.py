@@ -1718,6 +1718,11 @@ class TenantConfigModel(Base):
         nullable=False,
         server_default=sa.text(f"'{json.dumps(get_default_enabled_model_ids())}'::jsonb"),
     )
+    llm_enabled_embedding_models = Column(
+        postgresql.JSONB,
+        nullable=False,
+        server_default=sa.text("'[\"openai/text-embedding-3-small\"]'::jsonb"),
+    )
     llm_helper_models = Column(
         postgresql.JSONB,
         nullable=False,

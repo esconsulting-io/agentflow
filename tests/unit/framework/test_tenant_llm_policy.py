@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -18,6 +19,7 @@ from framework.llm.model_registry import (
 )
 from framework.services.tenant_llm_service import (
     BEDROCK_DISCOVERED_MODEL_IDS_KEY,
+    SUPPORTED_EMBEDDING_MODEL_IDS,
     TenantLLMService,
     TenantModelPolicy,
     TenantModelPolicyError,
@@ -52,7 +54,12 @@ def test_agentflow_helper_defaults_are_catalog_models() -> None:
     assert all(get_model_spec(model) is not None for model in default_agentflow_helper_models().values())
 
 
-def _byo_policy(*, allowed: set[str], disabled_models: set[str] | None = None) -> TenantModelPolicy:
+def _byo_policy(
+    *,
+    allowed: set[str],
+    disabled_models: set[str] | None = None,
+    enabled_embedding_models: set[str] | None = None,
+) -> TenantModelPolicy:
     return TenantModelPolicy(
         mode="byo",
         configured_providers=frozenset(
@@ -61,6 +68,9 @@ def _byo_policy(*, allowed: set[str], disabled_models: set[str] | None = None) -
         allowed_models=frozenset(allowed),
         enabled_models=frozenset(model for model in allowed if is_agentflow_model_catalog_id(model)),
         disabled_models=frozenset(disabled_models or set()),
+        enabled_embedding_models=frozenset(
+            SUPPORTED_EMBEDDING_MODEL_IDS if enabled_embedding_models is None else enabled_embedding_models
+        ),
     )
 
 
@@ -464,12 +474,112 @@ def test_validate_model_availability_rejects_exact_contract_violations(
         )
 
 
-def test_validate_model_availability_rejects_disabled_default_embedding_provider() -> None:
-    with pytest.raises(ValueError, match="default embedding model"):
-        TenantLLMService._validate_model_availability(
-            disabled_providers=["openai"],
-            enabled_models=["anthropic/claude-haiku-4-5-20251001"],
-        )
+def test_validate_model_availability_allows_disabling_openai_without_affecting_embeddings() -> None:
+    disabled_providers, enabled_models = TenantLLMService._validate_model_availability(
+        disabled_providers=["openai"],
+        enabled_models=["anthropic/claude-haiku-4-5-20251001"],
+    )
+
+    assert disabled_providers == ["openai"]
+    assert enabled_models == ["anthropic/claude-haiku-4-5-20251001"]
+
+
+def test_embedding_availability_ignores_chat_provider_gates() -> None:
+    policy = TenantModelPolicy(
+        mode="platform",
+        configured_providers=frozenset(),
+        allowed_models=frozenset(),
+        disabled_providers=frozenset({"openai"}),
+        enabled_embedding_models=frozenset({SUPPORTED_EMBEDDING_MODEL_IDS[0]}),
+    )
+
+    assert policy.is_model_enabled(SUPPORTED_EMBEDDING_MODEL_IDS[0]) is True
+
+
+@pytest.mark.asyncio
+async def test_resolve_embedding_model_ignores_chat_provider_gates() -> None:
+    policy = TenantModelPolicy(
+        mode="platform",
+        configured_providers=frozenset(),
+        allowed_models=frozenset(),
+        disabled_providers=frozenset({"openai"}),
+        enabled_embedding_models=frozenset({SUPPORTED_EMBEDDING_MODEL_IDS[0]}),
+    )
+
+    resolved = await TenantLLMService().resolve_model(
+        "tenant-a",
+        SUPPORTED_EMBEDDING_MODEL_IDS[0],
+        allow_fallback=False,
+        effective_policy=policy,
+    )
+
+    assert resolved.model == SUPPORTED_EMBEDDING_MODEL_IDS[0]
+
+
+@pytest.mark.asyncio
+async def test_resolve_embedding_model_uses_the_selected_embedding_model() -> None:
+    selected_model = "openai/text-embedding-3-large"
+    policy = TenantModelPolicy(
+        mode="platform",
+        configured_providers=frozenset(),
+        allowed_models=frozenset(),
+        enabled_embedding_models=frozenset({selected_model}),
+    )
+
+    resolved = await TenantLLMService().resolve_model(
+        "tenant-a",
+        SUPPORTED_EMBEDDING_MODEL_IDS[0],
+        effective_policy=policy,
+    )
+
+    assert resolved.model == selected_model
+    assert resolved.was_remapped is True
+
+
+@pytest.mark.asyncio
+async def test_embedding_selection_marks_active_knowledge_bases_for_reindex() -> None:
+    service = TenantLLMService()
+    session = SimpleNamespace()
+    session.execute = AsyncMock(
+        side_effect=[
+            SimpleNamespace(),
+            SimpleNamespace(
+                one=lambda: (
+                    "platform",
+                    [],
+                    list(get_default_enabled_model_ids()),
+                    [],
+                    [SUPPORTED_EMBEDDING_MODEL_IDS[0]],
+                )
+            ),
+            SimpleNamespace(),
+            SimpleNamespace(),
+        ]
+    )
+    session.commit = AsyncMock()
+
+    @asynccontextmanager
+    async def session_context():
+        yield session
+
+    db = SimpleNamespace(async_session_factory=session_context)
+
+    @asynccontextmanager
+    async def database_context(_tenant_id: str):
+        yield db
+
+    service._database_for_tenant = database_context  # type: ignore[method-assign]
+    service._invalidate_tenant_caches = lambda _tenant_id: None  # type: ignore[method-assign]
+
+    await service.set_embedding_model_availability(
+        "tenant-a",
+        enabled_embedding_models=["openai/text-embedding-3-large"],
+        updated_by="user-a",
+    )
+
+    executed_sql = [str(call.args[0]) for call in session.execute.await_args_list]
+    assert any("UPDATE knowledge_bases" in statement and "is_active IS TRUE" in statement for statement in executed_sql)
+    session.commit.assert_awaited_once()
 
 
 def test_validate_model_availability_accepts_openrouter_disabled_provider() -> None:
@@ -480,6 +590,18 @@ def test_validate_model_availability_accepts_openrouter_disabled_provider() -> N
 
     assert disabled_providers == ["openrouter"]
     assert enabled_models == ["openai/gpt-5.4"]
+
+
+def test_validate_embedding_model_selection_requires_exactly_one_supported_model() -> None:
+    service = TenantLLMService()
+
+    assert service._validate_enabled_embedding_model_ids([SUPPORTED_EMBEDDING_MODEL_IDS[0]]) == [
+        SUPPORTED_EMBEDDING_MODEL_IDS[0]
+    ]
+    with pytest.raises(ValueError, match="exactly one embedding model"):
+        service._validate_enabled_embedding_model_ids([])
+    with pytest.raises(ValueError, match="exactly one embedding model"):
+        service._validate_enabled_embedding_model_ids(list(SUPPORTED_EMBEDDING_MODEL_IDS[:2]))
 
 
 def test_validate_model_availability_rejects_empty_enabled_subset() -> None:
@@ -579,23 +701,29 @@ def test_validate_byo_policy_ready_rejects_embedding_only_policy() -> None:
         service._validate_byo_policy_ready(_byo_policy(allowed={"openai/text-embedding-3-small"}))
 
 
-def test_validate_byo_policy_ready_rejects_missing_openai_embedding_model() -> None:
+def test_validate_byo_policy_ready_rejects_disabled_embedding_models() -> None:
     service = TenantLLMService()
 
-    with pytest.raises(ValueError, match="OpenAI embedding model"):
-        service._validate_byo_policy_ready(_byo_policy(allowed={"openai/gpt-5.4-mini"}))
+    with pytest.raises(ValueError, match="supported embedding model"):
+        service._validate_byo_policy_ready(
+            _byo_policy(
+                allowed={"openai/gpt-5.4-mini"},
+                enabled_embedding_models=set(),
+            )
+        )
 
 
-def test_validate_byo_policy_ready_accepts_chat_and_openai_embedding_models() -> None:
+def test_validate_byo_policy_ready_accepts_chat_with_separate_embedding_policy() -> None:
     service = TenantLLMService()
 
-    service._validate_byo_policy_ready(_byo_policy(allowed={"openai/gpt-5.4-mini", "openai/text-embedding-3-small"}))
+    service._validate_byo_policy_ready(_byo_policy(allowed={"openai/gpt-5.4-mini"}))
 
 
 def test_openrouter_byo_model_options_include_curated_chat_models() -> None:
     models = get_supported_byo_model_ids("openrouter")
 
     assert "openrouter/openai/gpt-5.4-nano" in models
+    assert "openrouter/openai/text-embedding-3-small" in models
     assert "openai/chat-latest" not in models
     assert "openai/text-embedding-3-small" not in models
 
@@ -653,19 +781,21 @@ async def test_catalog_discovered_model_requires_byo_policy() -> None:
         clear_spec_overrides()
 
 
-def test_validate_byo_policy_ready_rejects_openrouter_only_policy() -> None:
-    service = TenantLLMService()
-
-    with pytest.raises(ValueError, match="OpenAI embedding model"):
-        service._validate_byo_policy_ready(_byo_policy(allowed={"openrouter/openai/gpt-5.4-nano"}))
-
-
-def test_validate_byo_policy_ready_accepts_openrouter_chat_with_openai_embedding() -> None:
+def test_validate_byo_policy_ready_accepts_openrouter_embedding_policy() -> None:
     service = TenantLLMService()
 
     service._validate_byo_policy_ready(
-        _byo_policy(allowed={"openrouter/openai/gpt-5.4-nano", "openai/text-embedding-3-small"})
+        _byo_policy(
+            allowed={"openrouter/openai/gpt-5.4-nano"},
+            enabled_embedding_models={"openrouter/openai/text-embedding-3-small"},
+        )
     )
+
+
+def test_validate_byo_policy_ready_accepts_openrouter_chat_with_openai_provider() -> None:
+    service = TenantLLMService()
+
+    service._validate_byo_policy_ready(_byo_policy(allowed={"openrouter/openai/gpt-5.4-nano", "openai/gpt-5.4-mini"}))
 
 
 def test_build_model_policy_accepts_openrouter_provider() -> None:
@@ -685,14 +815,14 @@ def test_build_model_policy_accepts_openrouter_provider() -> None:
                 key_source="tenant",
                 provider="openai",
                 encrypted_api_key="encrypted-openai",
-                allowed_models=["openai/text-embedding-3-small"],
+                allowed_models=[],
                 model_preferences=None,
             ),
         ],
     )
 
     assert policy.configured_providers == frozenset({"openrouter", "openai"})
-    assert policy.allowed_models == frozenset({"openrouter/openai/gpt-5.4-nano", "openai/text-embedding-3-small"})
+    assert policy.allowed_models == frozenset({"openrouter/openai/gpt-5.4-nano"})
 
 
 def test_openrouter_litellm_params_are_env_driven(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -723,7 +853,7 @@ def test_validate_byo_policy_ready_rejects_when_availability_disables_only_chat_
     policy = TenantModelPolicy(
         mode="byo",
         configured_providers=frozenset({"anthropic", "openai"}),
-        allowed_models=frozenset({"anthropic/claude-haiku-4-5-20251001", "openai/text-embedding-3-small"}),
+        allowed_models=frozenset({"anthropic/claude-haiku-4-5-20251001"}),
         disabled_models=frozenset({"anthropic/claude-haiku-4-5-20251001"}),
     )
 
@@ -747,6 +877,7 @@ def test_bedrock_byo_model_options_include_supported_catalog() -> None:
     models = get_supported_byo_model_ids("bedrock")
 
     assert "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0" in models
+    assert "bedrock/amazon.titan-embed-text-v2:0" in models
     assert "bedrock/amazon.nova-pro-v1:0" not in models
 
 
@@ -759,7 +890,6 @@ def test_validate_byo_policy_ready_accepts_bedrock_chat_with_openai_embedding() 
         allowed_models=frozenset(
             {
                 "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
-                "openai/text-embedding-3-small",
             }
         ),
     )
@@ -871,6 +1001,7 @@ async def test_get_model_policy_ignores_external_api_key_configs() -> None:
                 disabled_providers=frozenset(),
                 enabled_models=frozenset(),
                 disabled_models=frozenset(),
+                enabled_embedding_models=frozenset(SUPPORTED_EMBEDDING_MODEL_IDS),
             ),
             [
                 SimpleNamespace(
@@ -902,6 +1033,7 @@ async def test_get_model_policy_ignores_dormant_byo_config_in_platform_mode() ->
                 disabled_providers=frozenset(),
                 enabled_models=frozenset({"openai/gpt-5.4-mini"}),
                 disabled_models=frozenset(),
+                enabled_embedding_models=frozenset(SUPPORTED_EMBEDDING_MODEL_IDS),
             ),
             [
                 SimpleNamespace(
@@ -925,7 +1057,7 @@ async def test_get_model_policy_ignores_dormant_byo_config_in_platform_mode() ->
 
 
 @pytest.mark.asyncio
-async def test_get_model_policy_preserves_non_chat_restrictions() -> None:
+async def test_get_model_policy_keeps_embedding_availability_separate_from_legacy_disabled_models() -> None:
     embedding_model = "openai/text-embedding-3-large"
     service = TenantLLMService()
     service._load_model_policy_inputs = AsyncMock(
@@ -935,6 +1067,7 @@ async def test_get_model_policy_preserves_non_chat_restrictions() -> None:
                 disabled_providers=frozenset(),
                 enabled_models=frozenset(get_default_enabled_model_ids()),
                 disabled_models=frozenset({embedding_model}),
+                enabled_embedding_models=frozenset(SUPPORTED_EMBEDDING_MODEL_IDS),
             ),
             [],
             dict.fromkeys(default_agentflow_helper_models()),
@@ -945,7 +1078,7 @@ async def test_get_model_policy_preserves_non_chat_restrictions() -> None:
     policy = await service.get_model_policy("tenant-a")
 
     assert policy.disabled_models == frozenset({embedding_model})
-    assert policy.is_model_enabled(embedding_model) is False
+    assert policy.is_model_enabled(embedding_model) is True
 
 
 @pytest.mark.asyncio

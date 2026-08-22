@@ -543,6 +543,7 @@ class TestKeyCaching:
                 disabled_providers=frozenset(),
                 enabled_models=frozenset(),
                 disabled_models=frozenset(),
+                enabled_embedding_models=frozenset(),
             )
         )
 
@@ -577,6 +578,7 @@ class TestKeyCaching:
                 disabled_providers=frozenset(),
                 enabled_models=frozenset(),
                 disabled_models=frozenset(),
+                enabled_embedding_models=frozenset(),
             )
         )
         service._apply_byo_mode_if_policy_ready_in_session = AsyncMock()
@@ -613,6 +615,7 @@ class TestKeyCaching:
                 disabled_providers=frozenset(),
                 enabled_models=frozenset(),
                 disabled_models=frozenset(),
+                enabled_embedding_models=frozenset(),
             )
         )
 

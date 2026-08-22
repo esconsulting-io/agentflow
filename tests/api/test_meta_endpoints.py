@@ -27,7 +27,12 @@ from framework.llm.model_registry import (
     get_supported_model_ids,
     set_catalog_model_specs,
 )
-from framework.services.tenant_llm_service import ResolvedTenantModel, TenantLLMService, TenantModelPolicy
+from framework.services.tenant_llm_service import (
+    ResolvedTenantModel,
+    TenantLLMService,
+    TenantModelPolicy,
+    _TenantModelPolicyState,
+)
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.api]
@@ -251,22 +256,24 @@ async def test_models_reflects_external_availability_write_without_policy_cache_
     service._load_model_policy_inputs = AsyncMock(
         side_effect=[
             (
-                SimpleNamespace(
+                _TenantModelPolicyState(
                     mode="platform",
                     disabled_providers=frozenset(),
                     enabled_models=frozenset({"openai/gpt-5.4-mini"}),
                     disabled_models=frozenset(),
+                    enabled_embedding_models=frozenset(),
                 ),
                 [],
                 dict.fromkeys(default_agentflow_helper_models()),
                 None,
             ),
             (
-                SimpleNamespace(
+                _TenantModelPolicyState(
                     mode="platform",
                     disabled_providers=frozenset(),
                     enabled_models=frozenset({"xai/grok-4.3"}),
                     disabled_models=frozenset(),
+                    enabled_embedding_models=frozenset(),
                 ),
                 [],
                 dict.fromkeys(default_agentflow_helper_models()),

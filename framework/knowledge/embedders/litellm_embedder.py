@@ -21,7 +21,7 @@ Benefits:
 import asyncio
 from collections import OrderedDict
 import time
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import litellm
 
@@ -43,10 +43,12 @@ from framework.llm.usage_helpers import (
     usage_int,
 )
 from framework.logging.enhanced_logger import get_logger
-from framework.services.tenant_llm_service import resolve_tenant_api_key, resolve_tenant_model
-
-if TYPE_CHECKING:
-    from framework.services.tenant_llm_service import ResolvedTenantModel
+from framework.services.tenant_llm_service import (
+    ResolvedTenantModel,
+    TenantModelPolicy,
+    resolve_tenant_api_key,
+    resolve_tenant_model,
+)
 
 logger = get_logger()
 
@@ -73,6 +75,7 @@ class LiteLLMEmbedder(BaseEmbedder):
         model: str = "openai/text-embedding-3-small",
         dimensions: int | None = None,
         encoding_format: str = "float",
+        resolve_tenant_model_policy: bool = True,
     ):
         """
         Initialize LiteLLM embedder.
@@ -81,11 +84,16 @@ class LiteLLMEmbedder(BaseEmbedder):
             model: LiteLLM model identifier (e.g., "openai/text-embedding-3-small")
             dimensions: Optional output dimensions (for models that support it)
             encoding_format: Encoding format ("float" or "base64")
+            resolve_tenant_model_policy: Whether to remap the model through the
+                tenant KB embedding selection. Memory embeddings keep this off
+                because their vector column is pinned to the default model.
         """
         self.model = model
+        self.effective_model = model
         self.dimensions = dimensions
         self.encoding_format = encoding_format
-        self._embedding_dim = dimensions or self._default_dimension(model)
+        self.resolve_tenant_model_policy = resolve_tenant_model_policy
+        self._embedding_dim = self._dimension_for_model(model)
 
         # Detect if model supports asymmetric embeddings
         self.supports_input_type = self._check_input_type_support(model)
@@ -98,6 +106,27 @@ class LiteLLMEmbedder(BaseEmbedder):
         self._query_cache: OrderedDict[tuple[str, str], list[float]] = OrderedDict()
 
         logger.debug(f"LiteLLMEmbedder initialized with model: {model}")
+
+    async def prepare_model(self, tenant_id: str | None) -> str:
+        """Resolve the tenant-selected model before KB cache validation."""
+        resolved_model = await self._resolve_model(tenant_id)
+        self.effective_model = resolved_model.model
+        self._embedding_dim = self._dimension_for_model(self.effective_model)
+        return self.effective_model
+
+    def _dimension_for_model(self, model: str) -> int:
+        if self.dimensions and self._supports_dimensions(model):
+            return self.dimensions
+        return self._default_dimension(model)
+
+    async def _resolve_model(self, tenant_id: str | None) -> ResolvedTenantModel:
+        if not self.resolve_tenant_model_policy:
+            self.effective_model = self.model
+            return ResolvedTenantModel(
+                model=self.model,
+                policy=TenantModelPolicy(mode="platform", configured_providers=frozenset(), allowed_models=frozenset()),
+            )
+        return await resolve_tenant_model(tenant_id, self.model)
 
     def _emit_cache_metric(self, *, hit: bool) -> None:
         """Emit a hit/miss counter for the per-embedder query LRU cache.
@@ -274,6 +303,10 @@ class LiteLLMEmbedder(BaseEmbedder):
             return 1536
         return 768
 
+    @staticmethod
+    def _supports_dimensions(model: str) -> bool:
+        return "text-embedding-3" in model.lower()
+
     async def initialize(self) -> None:
         """Initialize embedder (no-op — dimension is resolved from model name)."""
 
@@ -303,7 +336,8 @@ class LiteLLMEmbedder(BaseEmbedder):
             # model the policy actually picks. Resolve *before* the pricing
             # guard so a BYO remap to an unpriced model is rejected at
             # preflight (the post-call cost recorder uses the resolved name).
-            resolved_model = await resolve_tenant_model(tenant_id, self.model)
+            resolved_model = await self._resolve_model(tenant_id)
+            self.effective_model = resolved_model.model
             # Reserve budget + RPM capacity once per logical request, not per
             # provider batch. Per-batch reservation would consume one shared
             # rate-limit slot per chunk, so a single ``embed_documents`` call
@@ -379,7 +413,7 @@ class LiteLLMEmbedder(BaseEmbedder):
             "encoding_format": self.encoding_format,
         }
 
-        if self.dimensions:
+        if self.dimensions and self._supports_dimensions(resolved_model.model):
             kwargs["dimensions"] = self.dimensions
 
         # Add input_type for asymmetric models (improves recall 10-15%)
@@ -426,7 +460,7 @@ class LiteLLMEmbedder(BaseEmbedder):
             "encoding_format": self.encoding_format,
         }
 
-        if self.dimensions:
+        if self.dimensions and self._supports_dimensions(resolved_model):
             kwargs["dimensions"] = self.dimensions
 
         if self.supports_input_type:
@@ -544,7 +578,8 @@ class LiteLLMEmbedder(BaseEmbedder):
             # different effective model). Cache hits skip the rest of the
             # request — including budget reservation, since no provider
             # spend will occur.
-            resolved_model = await resolve_tenant_model(tenant_id, self.model)
+            resolved_model = await self._resolve_model(tenant_id)
+            self.effective_model = resolved_model.model
             return await self._embed_query_resolved(
                 query,
                 tenant_id=tenant_id,
@@ -582,7 +617,8 @@ class LiteLLMEmbedder(BaseEmbedder):
         # surfaces as itself instead of a NameError from the fallback handler
         # referencing names that were never bound.
         tenant_id = get_tenant_id()
-        resolved_model = await resolve_tenant_model(tenant_id, self.model)
+        resolved_model = await self._resolve_model(tenant_id)
+        self.effective_model = resolved_model.model
 
         embeddings: list[list[float] | None] = [None] * len(queries)
         miss_indices: list[int] = []

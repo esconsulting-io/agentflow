@@ -234,6 +234,7 @@ async def test_update_model_preferences_filters_to_active_configuration():
             disabled_providers=frozenset(),
             enabled_models=frozenset(),
             disabled_models=frozenset(),
+            enabled_embedding_models=frozenset(),
         )
     )
     svc._key_cache[("tenant-a", "OPENAI")] = ("sk-old", time.monotonic() + 30)

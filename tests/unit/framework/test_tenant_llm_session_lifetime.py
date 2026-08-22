@@ -14,6 +14,7 @@ from framework.services.tenant_llm_service import (
     BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
     BEDROCK_AUTH_MODE_KEY,
     BEDROCK_REGION_KEY,
+    SUPPORTED_EMBEDDING_MODEL_IDS,
     TenantLLMService,
     _TenantModelPolicyState,
 )
@@ -147,6 +148,7 @@ async def test_policy_state_lock_uses_singleton_row_for_update() -> None:
         ["anthropic"],
         [selected_model],
         [non_chat_restriction],
+        [SUPPORTED_EMBEDDING_MODEL_IDS[0]],
     )
     session.execute.side_effect = [MagicMock(), locked_result]
 
@@ -189,6 +191,7 @@ async def test_model_policy_snapshot_uses_exact_persisted_selection_in_one_query
                 [],
                 [selected_model],
                 [non_chat_restriction],
+                [SUPPORTED_EMBEDDING_MODEL_IDS[0]],
                 default_agentflow_helper_models(),
                 None,
                 config,
@@ -215,6 +218,7 @@ async def test_model_policy_snapshot_rejects_persisted_chat_deny_list() -> None:
                 [],
                 ["openai/gpt-5.4-mini"],
                 ["openai/gpt-5.4"],
+                [SUPPORTED_EMBEDDING_MODEL_IDS[0]],
                 default_agentflow_helper_models(),
                 None,
                 None,
@@ -229,7 +233,21 @@ async def test_model_policy_snapshot_rejects_persisted_chat_deny_list() -> None:
 @pytest.mark.asyncio
 async def test_model_policy_snapshot_rejects_invalid_persisted_key_mode() -> None:
     service = TenantLLMService()
-    _stub_policy_query(service, [("unexpected", [], [], [], default_agentflow_helper_models(), None, None)])
+    _stub_policy_query(
+        service,
+        [
+            (
+                "unexpected",
+                [],
+                [],
+                [],
+                [SUPPORTED_EMBEDDING_MODEL_IDS[0]],
+                default_agentflow_helper_models(),
+                None,
+                None,
+            )
+        ],
+    )
 
     with pytest.raises(ValueError, match="Invalid persisted LLM key mode"):
         await service.get_model_policy("tenant-a")

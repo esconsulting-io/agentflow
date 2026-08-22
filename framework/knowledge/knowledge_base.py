@@ -304,6 +304,9 @@ class KnowledgeBase:
         # Runtime state
         self._source = None
         self._embedder = None
+        self._embedding_model_mismatch: str | None = None
+        self._prepared_embedding_model: str | None = None
+        self._indexed_embedding_model: str | None = None
         self._vector_db = None
         self._reranker = None
         self._query_rewriter = None
@@ -442,6 +445,27 @@ class KnowledgeBase:
         """Apply KB overrides to the source type's canonical chunking defaults."""
         return resolve_chunking_config(self.source_type, self._chunking_overrides())
 
+    async def _prepare_embedding_model(self) -> None:
+        prepare_model = getattr(self.embedder, "prepare_model", None)
+        if not callable(prepare_model):
+            return
+        effective_model = await cast(Callable[[str | None], Awaitable[str]], prepare_model)(
+            self._tenant or get_tenant_id()
+        )
+        if self._indexed_embedding_model is not None:
+            self._embedding_model_mismatch = (
+                effective_model if effective_model != self._indexed_embedding_model else None
+            )
+        self._prepared_embedding_model = effective_model
+
+    def _current_embedding_model(self) -> str:
+        embedder = self.embedder
+        return (
+            self._prepared_embedding_model
+            or getattr(embedder, "effective_model", None)
+            or getattr(embedder, "model", DEFAULT_EMBEDDING_MODEL)
+        )
+
     async def _is_cache_valid(self) -> bool:
         """Check if KB already has data (no need to rebuild)."""
         if not hasattr(self.vector_db, "document_count"):
@@ -449,6 +473,9 @@ class KnowledgeBase:
         count = await self.vector_db.document_count()
         if count <= 0:
             return False
+
+        if self._db_backed:
+            await self._prepare_embedding_model()
 
         get_fingerprints = getattr(self.vector_db, "cache_fingerprints", None)
         if callable(get_fingerprints):
@@ -461,6 +488,10 @@ class KnowledgeBase:
                 # identically — a real config change would have left a
                 # different fingerprint, not no fingerprint at all.
                 backfill_attr = getattr(self.vector_db, "backfill_cache_fingerprint", None)
+                effective_model = self._current_embedding_model()
+                configured_model = getattr(self.embedder, "model", None)
+                if fingerprints == {MISSING_CACHE_FINGERPRINT} and effective_model != configured_model:
+                    return False
                 if fingerprints == {MISSING_CACHE_FINGERPRINT} and callable(backfill_attr):
                     backfill_fn = cast(Callable[[str], Awaitable[int]], backfill_attr)
                     stamped = await backfill_fn(expected)
@@ -475,7 +506,11 @@ class KnowledgeBase:
                     )
                     return False
 
-        return await self._cache_covers_source_paths()
+        cache_is_complete = await self._cache_covers_source_paths()
+        if cache_is_complete:
+            self._indexed_embedding_model = self._current_embedding_model()
+            self._embedding_model_mismatch = None
+        return cache_is_complete
 
     async def _cache_covers_source_paths(self) -> bool:
         """Require every configured file source to be represented in the index.
@@ -573,9 +608,8 @@ class KnowledgeBase:
     def embedder(self) -> BaseEmbedder:
         """Get the embedder, creating if needed."""
         if self._embedder is None:
-            model = os.getenv("EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL)
-            supports_dimensions = "text-embedding-3" in model
-            dimensions = DEFAULT_EMBEDDING_DIMENSION if supports_dimensions else None
+            model = DEFAULT_EMBEDDING_MODEL
+            dimensions = DEFAULT_EMBEDDING_DIMENSION
             tenant_key = self._tenant or get_tenant_id() or "_default"
             key = (tenant_key, model, dimensions)
             embedder = _shared_embedders.get(key)
@@ -690,14 +724,22 @@ class KnowledgeBase:
             if not self._db_backed:
                 await self.save_to_database()
 
+            if self._db_backed:
+                await self._prepare_embedding_model()
+
             indexed_documents: set[str] = set()
             if load_source and self.source_paths:
                 indexed_documents = await self.build_or_load()
                 self._source_loaded = True
             elif self._db_backed and self.vector_db_type == "pgvector":
-                # For database-backed PGVector KBs with no source paths (files in S3),
-                # still create the vector DB connection to access existing chunks
+                # Runtime-only loads still need the vector DB connection so the
+                # active embedding model can be compared with stored chunks.
                 self._vector_db = self._create_vector_db()
+                if await self.vector_db.document_count() > 0 and not await self._is_cache_valid():
+                    effective_model = self._current_embedding_model()
+                    # Runtime-only KBs have no source to rebuild from, so an
+                    # invalid cache has to fail closed.
+                    self._embedding_model_mismatch = effective_model
 
             self._search_orchestrator = SearchOrchestrator(self)
 
@@ -735,6 +777,8 @@ class KnowledgeBase:
 
         try:
             self._last_build_chunk_count = None
+            if force_rebuild and self._db_backed:
+                await self._prepare_embedding_model()
             if not force_rebuild and not self._force_rebuild_after_failure and await self._is_cache_valid():
                 await self.vector_db.load("")
                 return set()
@@ -982,6 +1026,8 @@ class KnowledgeBase:
                 path for path in self.source_paths if not _source_path_is_represented(path, built_source_files)
             }
             self._force_rebuild_after_failure = False
+            self._indexed_embedding_model = self._current_embedding_model()
+            self._embedding_model_mismatch = None
             return indexed_document_ids
         except Exception:
             # A partial build leaves ``_vector_db`` referencing a half-populated
@@ -1578,6 +1624,17 @@ class KnowledgeBase:
             # With default params
             results = await kb.search("my query")
         """
+        if self._initialized:
+            await self._prepare_embedding_model()
+        if self._embedding_model_mismatch:
+            raise SearchError(
+                message=(
+                    "Knowledge base embeddings are out of date for the selected model. "
+                    "Reindex this knowledge base before searching."
+                ),
+                kb_name=self.name,
+                retryable=False,
+            )
         if timeout_seconds is None:
             timeout_seconds = float(get_performance_constant("default_search_timeout", 25.0))
         try:

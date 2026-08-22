@@ -21,7 +21,11 @@ def get_memory_embedder() -> LiteLLMEmbedder:
     """Return the process-wide default embedder used for memory vectors."""
     global _embedder
     if _embedder is None:
-        embedder = LiteLLMEmbedder(model=DEFAULT_EMBEDDING_MODEL, dimensions=MEMORY_EMBEDDING_DIM)
+        embedder = LiteLLMEmbedder(
+            model=DEFAULT_EMBEDDING_MODEL,
+            dimensions=MEMORY_EMBEDDING_DIM,
+            resolve_tenant_model_policy=False,
+        )
         resolved_dim = embedder.get_embedding_dimension()
         if resolved_dim != MEMORY_EMBEDDING_DIM:
             raise RuntimeError(

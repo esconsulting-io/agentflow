@@ -75,6 +75,75 @@ async def test_embed_documents_records_embedding_spend_and_usage_event():
     assert payload["metadata"]["operation"] == "embedding"
 
 
+async def test_embed_documents_sends_the_tenant_selected_embedding_model():
+    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+
+    current_tenant_id.set("usage-tenant")
+    embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small", dimensions=1536)
+    response = SimpleNamespace(
+        data=[{"embedding": [0.1, 0.2, 0.3]}],
+        usage=SimpleNamespace(prompt_tokens=25, total_tokens=25),
+    )
+
+    with (
+        patch(
+            "framework.knowledge.embedders.litellm_embedder.resolve_tenant_model",
+            new_callable=AsyncMock,
+            return_value=SimpleNamespace(model="openai/text-embedding-3-large"),
+        ) as resolve_model,
+        patch(
+            "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
+            new=AsyncMock(return_value=_BudgetReservationBundle()),
+        ),
+        patch(
+            "framework.knowledge.embedders.litellm_embedder.resolve_tenant_api_key",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
+        patch("litellm.aembedding", new_callable=AsyncMock, return_value=response) as embedding_call,
+        patch("framework.knowledge.embedders.litellm_embedder.record_llm_usage_event", new_callable=AsyncMock),
+    ):
+        await embedder.embed_documents(["hello"])
+
+    resolve_model.assert_awaited_once_with("usage-tenant", "openai/text-embedding-3-small")
+    assert embedding_call.await_args.kwargs["model"] == "openai/text-embedding-3-large"
+    assert embedding_call.await_args.kwargs["dimensions"] == 1536
+
+
+async def test_embed_documents_omits_dimensions_for_ada_embedding_model():
+    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+
+    current_tenant_id.set("usage-tenant")
+    embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small", dimensions=1536)
+    response = SimpleNamespace(
+        data=[{"embedding": [0.1, 0.2, 0.3]}],
+        usage=SimpleNamespace(prompt_tokens=25, total_tokens=25),
+    )
+
+    with (
+        patch(
+            "framework.knowledge.embedders.litellm_embedder.resolve_tenant_model",
+            new_callable=AsyncMock,
+            return_value=SimpleNamespace(model="openai/text-embedding-ada-002"),
+        ),
+        patch(
+            "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
+            new=AsyncMock(return_value=_BudgetReservationBundle()),
+        ),
+        patch(
+            "framework.knowledge.embedders.litellm_embedder.resolve_tenant_api_key",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
+        patch("litellm.aembedding", new_callable=AsyncMock, return_value=response) as embedding_call,
+        patch("framework.knowledge.embedders.litellm_embedder.record_llm_usage_event", new_callable=AsyncMock),
+    ):
+        await embedder.embed_documents(["hello"])
+
+    assert embedding_call.await_args.kwargs["model"] == "openai/text-embedding-ada-002"
+    assert "dimensions" not in embedding_call.await_args.kwargs
+
+
 async def test_embed_documents_ignores_split_tool_context_user_id():
     from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 

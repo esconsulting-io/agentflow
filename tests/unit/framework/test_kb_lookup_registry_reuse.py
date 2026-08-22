@@ -433,7 +433,7 @@ async def test_runtime_registration_connects_source_and_s3_backed_kbs_without_lo
     kb._db_backed = True
     kb._s3_bucket = s3_bucket
     kb._embedder = SimpleNamespace(initialize=AsyncMock())
-    vector_db = SimpleNamespace()
+    vector_db = SimpleNamespace(document_count=AsyncMock(return_value=0))
     kb._create_vector_db = MagicMock(return_value=vector_db)  # type: ignore[method-assign]
     kb.build_or_load = AsyncMock()  # type: ignore[method-assign]
 

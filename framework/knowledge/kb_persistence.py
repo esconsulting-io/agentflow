@@ -50,6 +50,7 @@ def _stable_source_config(source_config: dict[str, Any] | None) -> dict[str, Any
 def build_kb_cache_fingerprint(kb: "KnowledgeBase") -> str:
     """Build a stable fingerprint for fields that affect indexed chunks."""
     embedder = getattr(kb, "embedder", None)
+    prepared_embedding_model = getattr(kb, "_prepared_embedding_model", None)
     payload = {
         "source_type": kb.source_type,
         "source_paths": list(kb.source_paths or []),
@@ -57,7 +58,8 @@ def build_kb_cache_fingerprint(kb: "KnowledgeBase") -> str:
         "overlap_percentage": kb.overlap_percentage,
         "chunking_strategy": kb.chunking_strategy,
         "vector_db_type": kb.vector_db_type,
-        "embedder_model": getattr(embedder, "model", None),
+        "embedder_model": prepared_embedding_model
+        or getattr(embedder, "effective_model", getattr(embedder, "model", None)),
         "embedder_dimensions": getattr(embedder, "dimensions", None),
         "enrichment_schema": kb.enrichment_schema.model_dump() if kb.enrichment_schema else None,
         "contextual_model": kb.contextual_model,

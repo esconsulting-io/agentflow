@@ -201,6 +201,7 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
                 allowed_models=frozenset(),
                 default_reflection_model=None,
                 enabled_models=frozenset({"openai/gpt-5.4-mini"}),
+                enabled_embedding_models=frozenset(llm.SUPPORTED_EMBEDDING_MODEL_IDS),
                 disabled_providers=frozenset(),
                 disabled_models=frozenset(),
                 is_model_enabled=lambda model_id: model_id == "openai/gpt-5.4-mini",
@@ -220,6 +221,7 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
         "allowed_models": [],
         "enabled_models": ["openai/gpt-5.4-mini"],
         "available_chat_models": ["openai/gpt-5.4-mini"],
+        "enabled_embedding_models": llm.sort_model_ids_for_display(llm.SUPPORTED_EMBEDDING_MODEL_IDS),
         "helper_models": _HELPER_MODELS,
         "default_reflection_model": None,
         "resolved_reflection_model": "openai/gpt-5.4-mini",
@@ -250,6 +252,7 @@ def test_get_llm_configuration_hides_stale_helper_and_reflection_models(monkeypa
                 allowed_models=frozenset(),
                 default_reflection_model=stale_model,
                 enabled_models=frozenset({current_model, stale_model}),
+                enabled_embedding_models=frozenset(llm.SUPPORTED_EMBEDDING_MODEL_IDS),
                 disabled_providers=frozenset(),
                 disabled_models=frozenset(),
                 is_model_enabled=lambda model_id: model_id in {current_model, stale_model},
@@ -321,6 +324,8 @@ def test_configuration_response_hides_models_missing_from_live_catalog():
 def test_byo_model_category_distinguishes_provider_locked_models():
     assert llm.get_model_category("openai/gpt-5.4-mini") == "chat"
     assert llm.get_model_category("openai/text-embedding-3-small") == "embedding"
+    assert llm.get_model_category("bedrock/amazon.titan-embed-text-v2:0") == "embedding"
+    assert llm.get_model_category("openrouter/openai/text-embedding-3-small") == "embedding"
     assert llm.get_model_category("cohere/rerank-english-v3.0") == "rerank"
 
 
@@ -705,6 +710,7 @@ def test_set_llm_model_availability_for_admin_user(monkeypatch):
                 allowed_models=frozenset(),
                 default_reflection_model=None,
                 enabled_models=frozenset({"anthropic/claude-haiku-4-5-20251001"}),
+                enabled_embedding_models=frozenset(llm.SUPPORTED_EMBEDDING_MODEL_IDS),
                 disabled_providers=frozenset({"xai"}),
                 disabled_models=frozenset(),
                 is_model_enabled=lambda model_id: model_id == "anthropic/claude-haiku-4-5-20251001",
@@ -749,6 +755,7 @@ def test_set_llm_model_availability_accepts_openrouter_provider(monkeypatch):
                 allowed_models=frozenset(),
                 default_reflection_model=None,
                 enabled_models=frozenset({"openrouter/openai/gpt-5.4-nano"}),
+                enabled_embedding_models=frozenset(llm.SUPPORTED_EMBEDDING_MODEL_IDS),
                 disabled_providers=frozenset({"openrouter"}),
                 disabled_models=frozenset(),
                 is_model_enabled=lambda _model_id: False,
@@ -774,6 +781,95 @@ def test_set_llm_model_availability_accepts_openrouter_provider(monkeypatch):
         enabled_models=["openrouter/openai/gpt-5.4-nano"],
         updated_by=_MACHINE_USER_ID,
     )
+
+
+def test_set_llm_embedding_model_availability_for_admin_user(monkeypatch):
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _machine_principal
+    client = TestClient(app)
+
+    enabled_embedding_models = ["openai/text-embedding-3-large"]
+    tenant_service = AsyncMock()
+    tenant_service.set_embedding_model_availability = AsyncMock()
+    tenant_service.get_model_configuration_snapshot = AsyncMock(
+        return_value=(
+            [],
+            SimpleNamespace(
+                mode="platform",
+                allowed_models=frozenset(),
+                default_reflection_model=None,
+                enabled_models=frozenset({"openai/gpt-5.4-mini"}),
+                enabled_embedding_models=frozenset(enabled_embedding_models),
+                disabled_providers=frozenset({"openai"}),
+                disabled_models=frozenset(),
+                is_model_enabled=lambda model_id: model_id == "openai/gpt-5.4-mini",
+            ),
+            _HELPER_MODELS,
+        )
+    )
+    monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
+
+    response = client.put(
+        "/llm/config/embedding-availability",
+        json={"enabled_embedding_models": enabled_embedding_models},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["enabled_embedding_models"] == sorted(enabled_embedding_models)
+    tenant_service.set_embedding_model_availability.assert_awaited_once_with(
+        "tenant-a",
+        enabled_embedding_models=enabled_embedding_models,
+        updated_by=_MACHINE_USER_ID,
+    )
+
+
+def test_set_llm_embedding_model_availability_requires_tenant_admin():
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _non_admin_user_principal
+    client = TestClient(app)
+
+    response = client.put(
+        "/llm/config/embedding-availability",
+        json={"enabled_embedding_models": ["openai/text-embedding-3-small"]},
+    )
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": "This endpoint requires a tenant admin principal."}
+
+
+def test_set_llm_embedding_model_availability_rejects_unknown_model(monkeypatch):
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _machine_principal
+    client = TestClient(app)
+    tenant_service = AsyncMock()
+    tenant_service.set_embedding_model_availability = AsyncMock(
+        side_effect=ValueError("Unsupported enabled embedding model id: 'openai/not-an-embedding'")
+    )
+    monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
+
+    response = client.put(
+        "/llm/config/embedding-availability",
+        json={"enabled_embedding_models": ["openai/not-an-embedding"]},
+    )
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Unsupported enabled embedding model id: 'openai/not-an-embedding'"}
+
+
+def test_set_llm_embedding_model_availability_rejects_extra_fields():
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _machine_principal
+    client = TestClient(app)
+
+    response = client.put(
+        "/llm/config/embedding-availability",
+        json={
+            "enabled_embedding_models": ["openai/text-embedding-3-small"],
+            "unexpected": True,
+        },
+    )
+
+    assert response.status_code == 422
 
 
 def test_set_llm_model_availability_requires_full_policy_payload():
@@ -832,6 +928,7 @@ def test_set_llm_helper_models_saves_the_complete_admin_assignment(monkeypatch):
                 allowed_models=frozenset(),
                 default_reflection_model=None,
                 enabled_models=frozenset({"openai/gpt-5.4-mini"}),
+                enabled_embedding_models=frozenset(llm.SUPPORTED_EMBEDDING_MODEL_IDS),
                 disabled_providers=frozenset(),
                 disabled_models=frozenset(),
                 is_model_enabled=lambda model_id: model_id == "openai/gpt-5.4-mini",
@@ -882,7 +979,10 @@ def test_delete_llm_configuration_returns_validation_error(monkeypatch):
 
     tenant_service = AsyncMock()
     tenant_service.delete_tenant_key = AsyncMock(
-        side_effect=ValueError("BYO mode requires at least one OpenAI embedding model.")
+        side_effect=ValueError(
+            "BYO mode requires at least one supported embedding model so knowledge base ingestion and search "
+            "continue to work."
+        )
     )
     external_service = MagicMock()
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
@@ -891,7 +991,12 @@ def test_delete_llm_configuration_returns_validation_error(monkeypatch):
     response = client.delete("/llm/config/config-123")
 
     assert response.status_code == 400
-    assert response.json() == {"detail": "BYO mode requires at least one OpenAI embedding model."}
+    assert response.json() == {
+        "detail": (
+            "BYO mode requires at least one supported embedding model so knowledge base ingestion and search "
+            "continue to work."
+        )
+    }
     external_service.invalidate_tenant_cache.assert_not_called()
 
 
@@ -992,7 +1097,9 @@ def test_model_options_include_cost_metadata_without_routing_defaults(monkeypatc
     assert not any(model["id"] == "anthropic/claude-sonnet-4-20250514" for model in body["agentflow_catalog_models"])
     assert not any(model["id"] == "openrouter/example/no-tools" for model in body["byo_credential_models"])
     assert any(model["provider"] == "bedrock" for model in body["agentflow_catalog_models"])
-    assert any(model["category"] == "embedding" for model in body["byo_credential_models"])
+    embedding_models = [model for model in body["byo_credential_models"] if model["category"] == "embedding"]
+    assert {model["id"] for model in embedding_models} == set(llm.SUPPORTED_EMBEDDING_MODEL_IDS)
+    assert {model["provider"] for model in embedding_models} == {"openai", "bedrock", "openrouter"}
     assert "use_cases" not in body
     assert "use_case_options" not in body
     tenant_service.get_tenant_bedrock_discovered_model_ids.assert_awaited_once_with("tenant-a")

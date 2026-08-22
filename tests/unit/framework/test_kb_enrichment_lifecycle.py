@@ -1156,8 +1156,10 @@ def _completeness_kb(
     kb._db_backed = True
     fake_embedder = MagicMock()
     fake_embedder.model = "fake-embedder"
+    fake_embedder.effective_model = "fake-embedder"
     fake_embedder.dimensions = 4
     fake_embedder.initialize = AsyncMock()
+    fake_embedder.prepare_model = AsyncMock(return_value="fake-embedder")
     fake_embedder.embed_documents = AsyncMock(side_effect=lambda contents: [[0.1]] * len(contents))
     monkeypatch.setattr(kb, "_create_vector_db", lambda: vector_db)
     monkeypatch.setattr(

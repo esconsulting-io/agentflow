@@ -16,6 +16,8 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
         ("cohere/embed-english-v3.0", 1024),
         ("voyage/voyage-02", 1024),
         ("bedrock/amazon.titan-embed-text-v1", 1536),
+        ("bedrock/amazon.titan-embed-text-v2:0", 1024),
+        ("openrouter/openai/text-embedding-3-small", 1536),
         ("custom/unknown-embedder", 768),
     ],
 )
