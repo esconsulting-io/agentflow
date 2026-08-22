@@ -12,9 +12,12 @@ from app.endpoints.agent_lab import (
     AgentLabCreateMessageRequest,
     AgentLabCreateSessionRequest,
     AgentLabLane,
+    AgentLabMessage,
+    AgentLabMessageLane,
     AgentLabSeed,
     AgentLabSeedRequest,
     AgentLabTarget,
+    AgentLabTargetMutationRequest,
     AgentLabUpdateMessageLaneRequest,
     AgentLabUpdateTargetOverridesRequest,
     _agent_lab_should_auto_title,
@@ -25,12 +28,18 @@ from app.endpoints.agent_lab import (
     _iso,
     _load_agent_lab_seed,
     _require_agent_lab_session,
+    _require_configurable_agent_lab_session,
+    _resolve_targets,
     _session_messages,
+    _stored_targets,
+    add_agent_lab_target,
     create_agent_lab_message,
     create_agent_lab_session,
     get_agent_lab_session,
     list_agent_lab_sessions,
     list_agent_lab_targets,
+    remove_agent_lab_target,
+    replace_agent_lab_target,
     update_agent_lab_message_lane,
     update_agent_lab_target_overrides,
 )
@@ -218,20 +227,346 @@ def test_agent_lab_origin_downgrade_guards_before_replacing_constraint(monkeypat
     assert constraint_calls == []
 
 
-@pytest.mark.parametrize("target_ids", [[], ["a", "b", "c", "d"]])
-def test_create_session_rejects_target_counts_outside_one_to_three(target_ids):
+def test_create_session_rejects_empty_target_selection():
     with pytest.raises(ValidationError):
-        AgentLabCreateSessionRequest(target_ids=target_ids)
+        AgentLabCreateSessionRequest(target_ids=[])
 
 
 @pytest.mark.parametrize("target_ids", [["a"], ["a", "b"], ["a", "b", "c"]])
-def test_create_session_accepts_one_to_three_targets(target_ids):
+def test_create_session_accepts_up_to_three_targets(target_ids):
     assert AgentLabCreateSessionRequest(target_ids=target_ids).target_ids == target_ids
 
 
-def test_create_session_rejects_duplicate_targets():
-    with pytest.raises(ValidationError):
-        AgentLabCreateSessionRequest(target_ids=["a", "a"])
+def test_create_session_rejects_more_than_three_targets():
+    with pytest.raises(ValidationError, match="more than 3 targets"):
+        AgentLabCreateSessionRequest(target_ids=["a", "b", "c", "d"])
+
+
+def test_create_session_accepts_duplicate_targets_as_distinct_slots():
+    assert AgentLabCreateSessionRequest(target_ids=["a", "a"]).target_ids == ["a", "a"]
+
+
+@pytest.mark.asyncio
+async def test_resolve_targets_materializes_duplicate_slots(monkeypatch):
+    target = AgentLabTarget(
+        id="agent-main",
+        kind="agent",
+        agent_id="agent-main",
+        name="MainAgent",
+        display_name="Main Agent",
+        tool_count=0,
+    )
+    monkeypatch.setattr("app.endpoints.agent_lab._agent_lab_targets", AsyncMock(return_value=[target]))
+
+    resolved = await _resolve_targets(["agent-main", "agent-main", "agent-main"])
+
+    assert [item.id for item in resolved] == [
+        "agent-main",
+        "agent-main__agent_lab_slot_2",
+        "agent-main__agent_lab_slot_3",
+    ]
+    assert [item.agent_id for item in resolved] == ["agent-main"] * 3
+
+
+def _mutation_target(
+    target_id: str,
+    agent_id: str | None = None,
+    *,
+    runtime_overrides: dict[str, object] | None = None,
+) -> AgentLabTarget:
+    resolved_agent_id = agent_id or target_id
+    return AgentLabTarget(
+        id=target_id,
+        kind="agent",
+        agent_id=resolved_agent_id,
+        name=resolved_agent_id,
+        display_name=resolved_agent_id.title(),
+        tool_count=0,
+        runtime_overrides=runtime_overrides,
+    )
+
+
+def _mutation_conversation(
+    targets: list[AgentLabTarget],
+    lanes: list[AgentLabLane],
+    *,
+    seeded: bool = True,
+) -> ConversationData:
+    source_seed = (
+        {
+            "source_conversation_id": "source-conv",
+            "source_assistant_part_id": "assistant-part",
+            "source_user_part_id": "user-part",
+            "source_agent_id": targets[0].agent_id,
+        }
+        if seeded
+        else None
+    )
+    payload = _agent_lab_metadata(
+        AGENT_LAB_SESSION_RECORD_TYPE,
+        targets=[target.model_dump(exclude={"tool_count"}, exclude_none=True) for target in targets],
+        lanes=[lane.model_dump() for lane in lanes],
+        **({"source_seed": source_seed} if source_seed else {}),
+    )
+    now = datetime.now(timezone.utc)
+    return ConversationData(
+        id="conv_lab",
+        owner_user_id="auth0|user",
+        title="Compare agents",
+        agent_id=targets[0].agent_id,
+        origin_type=AGENT_LAB_ORIGIN_TYPE,
+        metadata=payload,
+        created_at=now,
+        updated_at=now,
+        is_active=True,
+    )
+
+
+def _seed_message_part(lanes: list[dict[str, object]]) -> SimpleNamespace:
+    return SimpleNamespace(
+        id="seed-message",
+        conversation_id="conv_lab",
+        content="Original prompt",
+        extra_metadata={
+            "agent_lab_event": "message",
+            "message_id": "labmsg_seed",
+            "lanes": lanes,
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_add_target_creates_a_new_duplicate_slot_and_seed_lane(monkeypatch):
+    main = _mutation_target("main")
+    research = _mutation_target("research")
+    lanes = [
+        AgentLabLane(target_id="main", conversation_id="lane-main"),
+        AgentLabLane(target_id="research", conversation_id="lane-research"),
+    ]
+    conversation = _mutation_conversation([main, research], lanes)
+    message_part = _seed_message_part(
+        [
+            {
+                "target_id": "main",
+                "conversation_id": "lane-main",
+                "message_id": "labmsg_seed_0",
+                "content": "Original answer",
+                "observed": True,
+            },
+            {
+                "target_id": "research",
+                "conversation_id": "lane-research",
+                "message_id": "labmsg_seed_1",
+            },
+        ]
+    )
+    new_target = _mutation_target("main", "main")
+    child = SimpleNamespace(id="lane-main-2")
+    updated_response = object()
+    update_calls = []
+    replace_seed_calls = []
+
+    async def fake_update(_session_id, *, metadata):
+        update_calls.append(metadata)
+        return conversation.model_copy(update={"metadata": metadata})
+
+    async def fake_replace(_parts, next_lanes):
+        replace_seed_calls.append(next_lanes)
+
+    monkeypatch.setattr("app.endpoints.agent_lab._require_agent_lab_session", AsyncMock(return_value=conversation))
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.ConversationService.get_conversation_parts",
+        AsyncMock(return_value=[message_part]),
+    )
+    monkeypatch.setattr("app.endpoints.agent_lab._resolve_targets", AsyncMock(return_value=[new_target]))
+
+    async def fake_create_child(**kwargs):
+        return kwargs["target"], child
+
+    monkeypatch.setattr("app.endpoints.agent_lab._create_agent_lab_child_conversation", fake_create_child)
+    monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.update_conversation", fake_update)
+    monkeypatch.setattr("app.endpoints.agent_lab._replace_seeded_message_lanes", fake_replace)
+    monkeypatch.setattr("app.endpoints.agent_lab._agent_lab_session_response", AsyncMock(return_value=updated_response))
+
+    response = await add_agent_lab_target(
+        AgentLabTargetMutationRequest(target_id="main"),
+        "conv_lab",
+        SimpleNamespace(user_id="auth0|user"),
+    )
+
+    assert response is updated_response
+    assert [target["id"] for target in update_calls[0][AGENT_LAB_METADATA_KEY]["targets"]] == [
+        "main",
+        "research",
+        "main__agent_lab_slot_2",
+    ]
+    assert [lane.target_id for lane in replace_seed_calls[0]] == [
+        "main",
+        "research",
+        "main__agent_lab_slot_2",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_replace_target_keeps_slot_identity_and_clears_overrides_for_new_agent(monkeypatch):
+    current = _mutation_target(
+        "comparison-slot",
+        "research",
+        runtime_overrides={"temperature": 0.7},
+    )
+    main = _mutation_target("main")
+    lanes = [
+        AgentLabLane(target_id="main", conversation_id="lane-main"),
+        AgentLabLane(target_id="comparison-slot", conversation_id="lane-comparison"),
+    ]
+    conversation = _mutation_conversation([main, current], lanes)
+    message_part = _seed_message_part(
+        [
+            {"target_id": "main", "conversation_id": "lane-main", "message_id": "seed-0", "observed": True},
+            {
+                "target_id": "comparison-slot",
+                "conversation_id": "lane-comparison",
+                "message_id": "seed-1",
+                "runtime_overrides": {"temperature": 0.7},
+            },
+        ]
+    )
+    next_target = _mutation_target("records")
+    child = SimpleNamespace(
+        id="lane-comparison",
+        agent_id="research",
+        metadata={"unrelated": True, AGENT_LAB_METADATA_KEY: {"target": {"id": "comparison-slot"}}},
+    )
+    child_updates = []
+    parent_updates = []
+    seed_updates = []
+
+    async def fake_update(conversation_id, **kwargs):
+        if conversation_id == "lane-comparison":
+            child_updates.append(kwargs)
+            return child
+        parent_updates.append(kwargs["metadata"])
+        return conversation.model_copy(update={"metadata": kwargs["metadata"]})
+
+    async def fake_replace(_parts, next_lanes):
+        seed_updates.append(next_lanes)
+
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab._require_configurable_agent_lab_session",
+        AsyncMock(return_value=(conversation, conversation.metadata[AGENT_LAB_METADATA_KEY], [message_part])),
+    )
+    monkeypatch.setattr("app.endpoints.agent_lab._resolve_targets", AsyncMock(return_value=[next_target]))
+    monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.get_conversation", AsyncMock(return_value=child))
+    monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.update_conversation", fake_update)
+    monkeypatch.setattr("app.endpoints.agent_lab._replace_seeded_message_lanes", fake_replace)
+    monkeypatch.setattr("app.endpoints.agent_lab._agent_lab_session_response", AsyncMock(return_value=object()))
+
+    await replace_agent_lab_target(
+        AgentLabTargetMutationRequest(target_id="records"),
+        "conv_lab",
+        "comparison-slot",
+        SimpleNamespace(user_id="auth0|user"),
+    )
+
+    assert child_updates[0]["agent_id"] == "records"
+    assert child_updates[0]["metadata"][AGENT_LAB_METADATA_KEY]["target"]["id"] == "comparison-slot"
+    replaced_target = parent_updates[0][AGENT_LAB_METADATA_KEY]["targets"][1]
+    assert replaced_target["id"] == "comparison-slot"
+    assert replaced_target["agent_id"] == "records"
+    assert "runtime_overrides" not in replaced_target
+    assert seed_updates[0][1].runtime_overrides is None
+
+
+@pytest.mark.asyncio
+async def test_remove_target_deletes_only_the_candidate_lane_and_preserves_seed_lane(monkeypatch):
+    main = _mutation_target("main")
+    research = _mutation_target("research")
+    lanes = [
+        AgentLabLane(target_id="main", conversation_id="lane-main"),
+        AgentLabLane(target_id="research", conversation_id="lane-research"),
+    ]
+    conversation = _mutation_conversation([main, research], lanes)
+    message_part = _seed_message_part(
+        [
+            {"target_id": "main", "conversation_id": "lane-main", "message_id": "seed-0", "observed": True},
+            {"target_id": "research", "conversation_id": "lane-research", "message_id": "seed-1"},
+        ]
+    )
+    parent_updates = []
+    seed_updates = []
+    deleted = []
+
+    async def fake_update(_session_id, *, metadata):
+        parent_updates.append(metadata)
+        return conversation.model_copy(update={"metadata": metadata})
+
+    async def fake_replace(_parts, next_lanes):
+        seed_updates.append(next_lanes)
+
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab._require_configurable_agent_lab_session",
+        AsyncMock(return_value=(conversation, conversation.metadata[AGENT_LAB_METADATA_KEY], [message_part])),
+    )
+    monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.update_conversation", fake_update)
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.ConversationService.delete_conversation",
+        AsyncMock(side_effect=lambda conversation_id: deleted.append(conversation_id) or True),
+    )
+    monkeypatch.setattr("app.endpoints.agent_lab._replace_seeded_message_lanes", fake_replace)
+    monkeypatch.setattr("app.endpoints.agent_lab._agent_lab_session_response", AsyncMock(return_value=object()))
+
+    await remove_agent_lab_target(
+        "conv_lab",
+        "research",
+        SimpleNamespace(user_id="auth0|user"),
+    )
+
+    assert deleted == ["lane-research"]
+    assert [target["id"] for target in parent_updates[0][AGENT_LAB_METADATA_KEY]["targets"]] == ["main"]
+    assert [lane.target_id for lane in seed_updates[0]] == ["main"]
+
+
+@pytest.mark.asyncio
+async def test_target_mutations_reject_sent_prompts_and_original_seed_slot(monkeypatch):
+    conversation = _mutation_conversation(
+        [_mutation_target("main"), _mutation_target("research")],
+        [
+            AgentLabLane(target_id="main", conversation_id="lane-main"),
+            AgentLabLane(target_id="research", conversation_id="lane-research"),
+        ],
+        seeded=False,
+    )
+    sent_part = _seed_message_part([])
+    monkeypatch.setattr("app.endpoints.agent_lab._require_agent_lab_session", AsyncMock(return_value=conversation))
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.ConversationService.get_conversation_parts",
+        AsyncMock(return_value=[sent_part]),
+    )
+
+    with pytest.raises(HTTPException) as sent_error:
+        await _require_configurable_agent_lab_session("conv_lab", "auth0|user")
+    assert sent_error.value.status_code == 409
+
+    seeded_conversation = _mutation_conversation(
+        [_mutation_target("main"), _mutation_target("research")],
+        [
+            AgentLabLane(target_id="main", conversation_id="lane-main"),
+            AgentLabLane(target_id="research", conversation_id="lane-research"),
+        ],
+    )
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab._require_configurable_agent_lab_session",
+        AsyncMock(
+            return_value=(
+                seeded_conversation,
+                seeded_conversation.metadata[AGENT_LAB_METADATA_KEY],
+                [],
+            )
+        ),
+    )
+    with pytest.raises(HTTPException) as baseline_error:
+        await remove_agent_lab_target("conv_lab", "main", SimpleNamespace(user_id="auth0|user"))
+    assert baseline_error.value.status_code == 409
 
 
 def _strict_response_format() -> dict[str, object]:
@@ -348,6 +683,33 @@ def test_conversation_to_session_reads_agent_lab_metadata():
     assert [lane.conversation_id for lane in session.lanes] == ["conv_lane_main", "conv_lane_research"]
 
 
+def test_conversation_to_session_caps_legacy_sessions_without_deleting_data():
+    targets = [_mutation_target(target_id) for target_id in ["main", "research", "records", "renewals"]]
+    lanes = [AgentLabLane(target_id=target.id, conversation_id=f"lane-{target.id}") for target in targets]
+    conversation = _mutation_conversation(targets, lanes, seeded=False)
+    message = AgentLabMessage(
+        id="labmsg-legacy",
+        prompt="Compare the legacy runs",
+        created_at="2026-08-21T00:00:00+00:00",
+        lanes=[
+            AgentLabMessageLane(
+                target_id=target.id,
+                conversation_id=f"lane-{target.id}",
+                message_id=f"lane-message-{target.id}",
+                status="dispatch_pending",
+            )
+            for target in targets
+        ],
+    )
+
+    session = _conversation_to_session(conversation, {}, messages=[message])
+
+    assert [target.id for target in session.targets] == ["main", "research", "records"]
+    assert [lane.target_id for lane in session.lanes] == ["main", "research", "records"]
+    assert [lane.target_id for lane in session.messages[0].lanes] == ["main", "research", "records"]
+    assert [target.id for target in _stored_targets(conversation)] == ["main", "research", "records", "renewals"]
+
+
 @pytest.mark.asyncio
 async def test_update_target_overrides_persists_response_format_and_preserves_metadata(monkeypatch):
     now = datetime.utcnow()
@@ -417,6 +779,22 @@ async def test_update_target_overrides_persists_response_format_and_preserves_me
         "app.endpoints.agent_lab.ConversationService.update_conversation",
         fake_update_conversation,
     )
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab._session_messages",
+        AsyncMock(
+            return_value=(
+                [
+                    AgentLabMessage(
+                        id="labmsg_1",
+                        prompt="Compare this response.",
+                        created_at=now.isoformat(),
+                        lanes=[],
+                    )
+                ],
+                False,
+            )
+        ),
+    )
 
     response = await update_agent_lab_target_overrides(
         AgentLabUpdateTargetOverridesRequest(
@@ -432,6 +810,7 @@ async def test_update_target_overrides_persists_response_format_and_preserves_me
 
     assert response.targets[1].runtime_overrides is not None
     assert response.targets[1].runtime_overrides.response_format == _strict_response_format()
+    assert [message.id for message in response.messages] == ["labmsg_1"]
     persisted_metadata = update_conversation.call_args.kwargs["metadata"]
     assert persisted_metadata["unrelated"] == {"preserved": True}
     assert persisted_metadata[AGENT_LAB_METADATA_KEY]["custom"] == "preserved"
@@ -536,6 +915,10 @@ async def test_update_target_overrides_validates_top_p_against_effective_tenant_
     monkeypatch.setattr(
         "app.endpoints.agent_lab.ConversationService.update_conversation",
         update_conversation,
+    )
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab._session_messages",
+        AsyncMock(return_value=([], False)),
     )
 
     await update_agent_lab_target_overrides(
@@ -1057,7 +1440,7 @@ async def test_session_messages_matches_each_exact_run_and_exposes_missing_dispa
 
     assert has_more is False
     assert [message.id for message in messages] == ["labmsg_missing", "labmsg_queued", "labmsg_failed"]
-    assert [message.lanes[0].status for message in messages] == [None, "queued", "failed"]
+    assert [message.lanes[0].status for message in messages] == ["dispatch_pending", "queued", "failed"]
     assert messages[0].lanes[0].error_info is None
     assert messages[2].lanes[0].error_info == {"error_message": "Provider rejected the request."}
     list_runs.assert_awaited_once_with(
@@ -1257,6 +1640,9 @@ async def test_create_session_materializes_one_lane_per_target_in_request_order(
 
     assert session.id == "conv_lab"
     assert session.source_conversation_id == "source-conversation"
+    assert session.source_seed is not None
+    assert session.source_seed.source_assistant_part_id == "assistant-part"
+    assert session.source_seed.source_user_part_id == "user-part"
     assert session.title == "New Conversation"
     assert [target.id for target in session.targets] == [target.id for target in targets]
     assert [(lane.target_id, lane.conversation_id) for lane in session.lanes] == [
@@ -1510,6 +1896,7 @@ async def test_create_message_returns_timezone_aware_created_at(monkeypatch):
                         "agent_id": "agent-main",
                         "name": "MainAgent",
                         "display_name": "Main Agent",
+                        "runtime_overrides": {"temperature": 0.2},
                     },
                     {
                         "id": "agent-research",
@@ -1555,7 +1942,9 @@ async def test_create_message_returns_timezone_aware_created_at(monkeypatch):
     )
 
     assert response.message.created_at.endswith("+00:00")
-    assert all(lane.status is None for lane in response.message.lanes)
+    assert all(lane.status == "dispatch_pending" for lane in response.message.lanes)
+    persisted_lanes = add_system_event_part.await_args.kwargs["extra_metadata"]["lanes"]
+    assert persisted_lanes[0]["runtime_overrides"] == {"temperature": 0.2}
     assert add_system_event_part.await_count == 1
     info.assert_called_once_with(
         f"Created Agent Lab message: {response.message.id}",
@@ -1567,6 +1956,70 @@ async def test_create_message_returns_timezone_aware_created_at(monkeypatch):
             "lane_count": 2,
         },
     )
+
+
+@pytest.mark.asyncio
+async def test_create_message_runs_all_configured_lanes(monkeypatch):
+    targets = [
+        _mutation_target("main"),
+        _mutation_target("research"),
+        _mutation_target("records"),
+    ]
+    lanes = [AgentLabLane(target_id=target.id, conversation_id=f"lane-{target.id}") for target in targets]
+    conversation = _mutation_conversation(targets, lanes, seeded=False)
+    add_system_event_part = AsyncMock()
+
+    monkeypatch.setattr("app.endpoints.agent_lab._require_agent_lab_session", AsyncMock(return_value=conversation))
+    monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.add_system_event_part", add_system_event_part)
+    monkeypatch.setattr("app.endpoints.agent_lab._schedule_agent_lab_title_generation", AsyncMock())
+
+    response = await create_agent_lab_message(
+        AgentLabCreateMessageRequest(message="Run every configured lane"),
+        "conv_lab",
+        SimpleNamespace(user_id="auth0|user"),
+    )
+
+    assert [lane.target_id for lane in response.message.lanes] == ["main", "research", "records"]
+    persisted_lanes = add_system_event_part.await_args.kwargs["extra_metadata"]["lanes"]
+    assert [lane["target_id"] for lane in persisted_lanes] == ["main", "research", "records"]
+
+
+@pytest.mark.asyncio
+async def test_create_seeded_message_scope_always_includes_original_lane(monkeypatch):
+    targets = [_mutation_target("main"), _mutation_target("research"), _mutation_target("records")]
+    lanes = [AgentLabLane(target_id=target.id, conversation_id=f"lane-{target.id}") for target in targets]
+    conversation = _mutation_conversation(targets, lanes, seeded=True)
+    add_system_event_part = AsyncMock()
+
+    monkeypatch.setattr("app.endpoints.agent_lab._require_agent_lab_session", AsyncMock(return_value=conversation))
+    monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.add_system_event_part", add_system_event_part)
+    monkeypatch.setattr("app.endpoints.agent_lab._schedule_agent_lab_title_generation", AsyncMock())
+
+    response = await create_agent_lab_message(
+        AgentLabCreateMessageRequest(message="Run every seeded lane"),
+        "conv_lab",
+        SimpleNamespace(user_id="auth0|user"),
+    )
+
+    assert [lane.target_id for lane in response.message.lanes] == ["main", "research", "records"]
+
+
+@pytest.mark.asyncio
+async def test_create_message_rejects_legacy_sessions_over_three_targets(monkeypatch):
+    targets = [_mutation_target(target_id) for target_id in ["main", "research", "records", "renewals"]]
+    lanes = [AgentLabLane(target_id=target.id, conversation_id=f"lane-{target.id}") for target in targets]
+    conversation = _mutation_conversation(targets, lanes, seeded=False)
+
+    monkeypatch.setattr("app.endpoints.agent_lab._require_agent_lab_session", AsyncMock(return_value=conversation))
+
+    with pytest.raises(HTTPException, match="cannot run more than 3 targets") as exc_info:
+        await create_agent_lab_message(
+            AgentLabCreateMessageRequest(message="Do not run an over-cap session"),
+            "conv_lab",
+            SimpleNamespace(user_id="auth0|user"),
+        )
+
+    assert exc_info.value.status_code == 409
 
 
 @pytest.mark.asyncio
@@ -1885,9 +2338,21 @@ async def test_update_message_lane_persists_new_lane_message_id(monkeypatch):
 
     part.extra_metadata["lanes"][0]["observed"] = True
     part.extra_metadata["lanes"][0]["content"] = "Original answer"
+    response = await update_agent_lab_message_lane(
+        AgentLabUpdateMessageLaneRequest(message_id="labmsg_existing_0", recommended=True),
+        "conv_lab",
+        "labmsg_existing",
+        "agent-main",
+        SimpleNamespace(user_id="auth0|user"),
+    )
+
+    assert response.lane.recommended is True
+    assert response.lane.message_id == "labmsg_existing_0"
+    assert add_system_event_part.await_count == 2
+
     with pytest.raises(HTTPException) as exc_info:
         await update_agent_lab_message_lane(
-            AgentLabUpdateMessageLaneRequest(message_id="labmsg_existing_0_retry", recommended=True),
+            AgentLabUpdateMessageLaneRequest(message_id="attempted-content-replacement", recommended=True),
             "conv_lab",
             "labmsg_existing",
             "agent-main",
@@ -1895,7 +2360,7 @@ async def test_update_message_lane_persists_new_lane_message_id(monkeypatch):
         )
 
     assert exc_info.value.status_code == 409
-    assert add_system_event_part.await_count == 1
+    assert add_system_event_part.await_count == 2
 
 
 @pytest.mark.asyncio
