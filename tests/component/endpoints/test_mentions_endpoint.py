@@ -44,7 +44,7 @@ class _Provider(MentionSearchProvider):
 
     async def hydrate(self, definition, *, ref_id, ref=None):
         _ = (definition, ref)
-        return MentionHydrationResult(id=ref_id, name="Acme")
+        return MentionHydrationResult(id="provider-account-1", name="Acme")
 
     async def hover(self, definition, *, ref_id):
         _ = (definition, ref_id)

@@ -274,10 +274,12 @@ class HttpMentionProvider(MentionSearchProvider):
         content_value = _extract_path(payload, content_path) if content_path else None
         content = content_value if isinstance(content_value, str) else None
         name_path = _optional_path(config, "name_path", "name") or "name"
-        name = _extract_path(payload, name_path)
+        name = _row_string(payload, name_path, "name")
+        if name is None:
+            raise MentionProviderError("http provider hydration response must include a non-empty name.")
         return MentionHydrationResult(
             id=ref_id,
-            name=str(name).strip() if name not in (None, "") else ref_id,
+            name=name,
             fields=hydrated_fields,
             content=content,
         )

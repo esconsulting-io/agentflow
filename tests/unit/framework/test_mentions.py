@@ -50,6 +50,7 @@ from framework.mentions.providers import (
     hydrate_mention_context,
     search_mentions,
 )
+from tests.utils.real_data_factory import RealTestDataFactory
 
 
 def _fake_get_database():
@@ -1534,6 +1535,51 @@ async def test_http_provider_hydrate_rejects_malformed_hydrate_url_template():
         await hydrate_mention_context(definition, ref_id="TICK-1")
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload", [{}, {"name": None}, {"name": "   "}])
+async def test_http_provider_hydrate_rejects_missing_or_blank_names(monkeypatch, payload):
+    from framework.mentions import http_provider
+
+    async def fake_assert_url_fetch_allowed(url: str) -> str:
+        return url
+
+    class _Response:
+        status_code = 200
+
+        def json(self):
+            return payload
+
+    class _Client:
+        def __init__(self, *args, **kwargs):  # noqa: ARG002
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def request(self, method, url, **kwargs):  # noqa: ARG002
+            return _Response()
+
+    monkeypatch.setattr(http_provider, "assert_url_fetch_allowed", fake_assert_url_fetch_allowed)
+    monkeypatch.setattr(http_provider.httpx, "AsyncClient", _Client)
+
+    definition = MentionDefinition(
+        id="9f07e681-ae50-4719-96bc-92ddc08723e8",
+        key="support_ticket",
+        label="Support ticket",
+        provider_key="http",
+        source_config={
+            "search_url_template": "https://tickets.example/search",
+            "hydrate_url_template": "https://tickets.example/{ref_id}",
+        },
+    )
+
+    with pytest.raises(MentionProviderError, match="name"):
+        await get_provider("http").hydrate(definition, ref_id="TICK-1")
+
+
 def test_builtin_mention_display_and_drawer_configs_are_structured():
     for definition in get_builtin_mention_definitions():
         assert definition.display_config["badge_style"]
@@ -1685,8 +1731,19 @@ def test_strict_mention_discovery_rejects_unregistered_required_provider(monkeyp
 
 @pytest.mark.asyncio
 async def test_resolve_endpoint_returns_live_names_and_marks_missing_entities(monkeypatch):
-    """Badge resolution is identity-only and never echoes an id back as a name."""
+    """Badge resolution retains request IDs and never echoes an id back as a name."""
     from app.endpoints.mention_types import MentionResolveRef, MentionResolveRequest, resolve_mentions
+
+    requested_id = RealTestDataFactory.create_unique_id("knowledge-base")
+    provider_id = RealTestDataFactory.create_unique_id("provider-knowledge-base")
+    missing_id = RealTestDataFactory.create_unique_id("deleted-knowledge-base")
+    empty_name_id = RealTestDataFactory.create_unique_id("nameless-knowledge-base")
+    whitespace_name_id = RealTestDataFactory.create_unique_id("whitespace-knowledge-base")
+    unavailable_diagnostics = []
+
+    def capture_unavailable_diagnostic(message, *_args, event=None, data=None, **_kwargs):
+        if event == "mention.resolve.unavailable":
+            unavailable_diagnostics.append((message, event, data))
 
     class _Provider(MentionSearchProvider):
         key = "knowledge_base"
@@ -1695,20 +1752,31 @@ async def test_resolve_endpoint_returns_live_names_and_marks_missing_entities(mo
 
         async def hydrate(self, definition, *, ref_id, ref=None):
             _ = (definition, ref)
-            if ref_id == "kb-live":
-                return MentionHydrationResult(id=ref_id, name="Renamed Playbook")
+            if ref_id == requested_id:
+                return MentionHydrationResult(id=provider_id, name="Renamed Playbook")
+            if ref_id == empty_name_id:
+                return MentionHydrationResult(id=ref_id, name="")
+            if ref_id == whitespace_name_id:
+                return MentionHydrationResult(id=ref_id, name="   ")
             return None
 
     monkeypatch.setattr("app.endpoints.mention_types.get_provider", lambda _key: _Provider())
     monkeypatch.setattr("app.endpoints.mention_types.get_database", _fake_get_database())
     monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context)
+    monkeypatch.setattr(
+        mention_types_endpoint.logger,
+        "info",
+        capture_unavailable_diagnostic,
+    )
 
     response = await resolve_mentions(
         MentionResolveRequest(
             refs=[
-                MentionResolveRef(type="knowledge_base", id="kb-live"),
-                MentionResolveRef(type="knowledge_base", id="kb-deleted"),
-                MentionResolveRef(type="knowledge_base", id="kb-live"),
+                MentionResolveRef(type="system:knowledge_base", id=requested_id),
+                MentionResolveRef(type="system:knowledge_base", id=missing_id),
+                MentionResolveRef(type="system:knowledge_base", id=empty_name_id),
+                MentionResolveRef(type="system:knowledge_base", id=whitespace_name_id),
+                MentionResolveRef(type="system:knowledge_base", id=requested_id),
             ]
         ),
         SimpleNamespace(user_id="u1", is_tenant_admin=True),
@@ -1716,9 +1784,36 @@ async def test_resolve_endpoint_returns_live_names_and_marks_missing_entities(mo
     )
 
     # Duplicate refs collapse to one lookup.
-    assert [(r.id, r.status, r.name) for r in response.results] == [
-        ("kb-live", "resolved", "Renamed Playbook"),
-        ("kb-deleted", "unavailable", None),
+    assert [(r.type, r.id, r.status, r.name) for r in response.results] == [
+        ("system:knowledge_base", requested_id, "resolved", "Renamed Playbook"),
+        ("system:knowledge_base", missing_id, "unavailable", None),
+        ("system:knowledge_base", empty_name_id, "unavailable", None),
+        ("system:knowledge_base", whitespace_name_id, "unavailable", None),
+    ]
+    assert unavailable_diagnostics == [
+        (
+            "Mention resolve returned unavailable",
+            "mention.resolve.unavailable",
+            {"type": "system:knowledge_base", "id": missing_id, "reason": "provider returned no identity"},
+        ),
+        (
+            "Mention resolve returned unavailable",
+            "mention.resolve.unavailable",
+            {
+                "type": "system:knowledge_base",
+                "id": empty_name_id,
+                "reason": "provider returned no display name",
+            },
+        ),
+        (
+            "Mention resolve returned unavailable",
+            "mention.resolve.unavailable",
+            {
+                "type": "system:knowledge_base",
+                "id": whitespace_name_id,
+                "reason": "provider returned no display name",
+            },
+        ),
     ]
 
 
@@ -1726,6 +1821,9 @@ async def test_resolve_endpoint_returns_live_names_and_marks_missing_entities(mo
 async def test_resolve_endpoint_reports_unavailable_when_a_provider_cannot_hydrate(monkeypatch):
     """A provider without hydration must not fail the whole batch or invent a name."""
     from app.endpoints.mention_types import MentionResolveRef, MentionResolveRequest, resolve_mentions
+
+    requested_id = RealTestDataFactory.create_unique_id("knowledge-base")
+    diagnostics = []
 
     class _NoHydrate(MentionSearchProvider):
         key = "knowledge_base"
@@ -1735,15 +1833,31 @@ async def test_resolve_endpoint_reports_unavailable_when_a_provider_cannot_hydra
     monkeypatch.setattr("app.endpoints.mention_types.get_provider", lambda _key: _NoHydrate())
     monkeypatch.setattr("app.endpoints.mention_types.get_database", _fake_get_database())
     monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context)
+    monkeypatch.setattr(
+        mention_types_endpoint.logger,
+        "warning",
+        lambda message, *, event=None, data=None: diagnostics.append((message, event, data)),
+    )
 
     response = await resolve_mentions(
-        MentionResolveRequest(refs=[MentionResolveRef(type="knowledge_base", id="kb-1")]),
+        MentionResolveRequest(refs=[MentionResolveRef(type="knowledge_base", id=requested_id)]),
         SimpleNamespace(user_id="u1", is_tenant_admin=True),
         None,
     )
 
     assert response.results[0].status == "unavailable"
     assert response.results[0].name is None
+    assert diagnostics == [
+        (
+            "Mention resolve failed",
+            "mention.resolve.failed",
+            {
+                "type": "knowledge_base",
+                "id": requested_id,
+                "error": "_NoHydrate does not implement mention hydration",
+            },
+        )
+    ]
 
 
 @pytest.mark.asyncio

@@ -633,7 +633,8 @@ class MentionResolveResult(BaseModel):
 
     ``resolved`` carries everything the caller needs to render and act on the
     badge; ``unavailable`` carries none of it, so a caller cannot accidentally
-    paint a missing entity as a live one.
+    paint a missing entity as a live one. ``type`` and ``id`` always echo the
+    requested reference so clients can correlate each result.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -674,13 +675,29 @@ async def _resolve_one_mention(
         provider = get_provider(definition.provider_key)
         hydrated = await provider.hydrate(definition, ref_id=ref.id)
     except (MentionProviderError, NotImplementedError) as exc:
-        logger.warning(f"Mention resolve failed for {definition.key} {ref.id}: {redact_text(str(exc))}")
+        logger.warning(
+            "Mention resolve failed",
+            event="mention.resolve.failed",
+            data={"type": ref.type, "id": redact_text(ref.id), "error": redact_text(str(exc))},
+        )
         return unavailable
-    if hydrated is None or not hydrated.name:
+    if hydrated is None:
+        logger.info(
+            "Mention resolve returned unavailable",
+            event="mention.resolve.unavailable",
+            data={"type": ref.type, "id": redact_text(ref.id), "reason": "provider returned no identity"},
+        )
+        return unavailable
+    if not hydrated.name.strip():
+        logger.info(
+            "Mention resolve returned unavailable",
+            event="mention.resolve.unavailable",
+            data={"type": ref.type, "id": redact_text(ref.id), "reason": "provider returned no display name"},
+        )
         return unavailable
     return MentionResolveResult(
-        type=definition.key,
-        id=hydrated.id,
+        type=ref.type,
+        id=ref.id,
         status="resolved",
         name=hydrated.name,
         icon=definition.icon,
