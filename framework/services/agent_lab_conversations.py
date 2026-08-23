@@ -50,13 +50,20 @@ def is_agent_lab_session_conversation(conversation: object) -> bool:
 
 def is_agent_lab_child_conversation(conversation: object) -> bool:
     """Whether this conversation stores one Agent Lab lane's chat history."""
+    return agent_lab_child_session_id(conversation) is not None
+
+
+def agent_lab_child_session_id(conversation: object) -> str | None:
+    """Return the parent session ID for a valid Agent Lab lane conversation."""
     metadata = _conversation_metadata(conversation)
     lane_metadata = metadata.get(AGENT_LAB_METADATA_KEY)
     lane_session_id = lane_metadata.get("session_id") if isinstance(lane_metadata, Mapping) else None
-    return (
-        _conversation_origin_type(conversation) == AGENT_LAB_ORIGIN_TYPE
-        and isinstance(lane_metadata, Mapping)
-        and lane_metadata.get(AGENT_LAB_RECORD_TYPE_KEY) == AGENT_LAB_CHILD_RECORD_TYPE
-        and isinstance(lane_session_id, str)
-        and bool(lane_session_id)
-    )
+    if (
+        _conversation_origin_type(conversation) != AGENT_LAB_ORIGIN_TYPE
+        or not isinstance(lane_metadata, Mapping)
+        or lane_metadata.get(AGENT_LAB_RECORD_TYPE_KEY) != AGENT_LAB_CHILD_RECORD_TYPE
+        or not isinstance(lane_session_id, str)
+        or not lane_session_id
+    ):
+        return None
+    return lane_session_id

@@ -18,6 +18,7 @@ import pytest
 from app.endpoints import chat_configuration_events, execution as execution_module
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.services.agent_lab_conversations import (
+    AGENT_LAB_CHILD_RECORD_TYPE,
     AGENT_LAB_METADATA_KEY,
     AGENT_LAB_RECORD_TYPE_KEY,
     AGENT_LAB_SESSION_RECORD_TYPE,
@@ -949,6 +950,42 @@ async def test_existing_agent_lab_session_rejects_non_agent_lab_continuation_wit
 
     assert exc.value.status_code == 400
     assert exc.value.detail == "Conversation conv_abc12345 is not an Agent Lab lane conversation."
+
+
+@pytest.mark.asyncio
+async def test_existing_historical_agent_lab_lane_cannot_be_reused_for_execution(monkeypatch):
+    lane = _conversation(
+        id="conv_lane123",
+        user_id=canonical_test_user_id("auth0|alice"),
+        agent_id="MainAgent",
+        origin_type="agent_lab",
+        metadata={
+            AGENT_LAB_METADATA_KEY: {
+                AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_CHILD_RECORD_TYPE,
+                "session_id": "lab_parent",
+            }
+        },
+    )
+    guard = AsyncMock(
+        side_effect=HTTPException(
+            status_code=409,
+            detail="Agent Lab session is read-only because these targets are no longer available: Removed target",
+        )
+    )
+    monkeypatch.setattr(execution_module.ConversationService, "get_conversation", AsyncMock(return_value=lane))
+    monkeypatch.setattr(execution_module, "require_conversation_access", AsyncMock(return_value=None))
+    monkeypatch.setattr("app.endpoints.agent_lab._require_writable_agent_lab_conversation", guard)
+
+    with pytest.raises(HTTPException) as exc:
+        await execution_module._resolve_or_create_conversation(
+            requested_conversation_id="conv_lane123",
+            current_user=_user(),
+            agent_id="MainAgent",
+            origin_type="user_chat",
+        )
+
+    assert exc.value.status_code == 409
+    guard.assert_awaited_once_with(lane)
 
 
 @pytest.mark.asyncio

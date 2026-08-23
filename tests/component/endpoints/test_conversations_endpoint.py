@@ -1710,6 +1710,11 @@ def test_add_conversation_message_uses_shared_seq_and_duplicate_contract():
 
     with (
         patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=_make_conversation(conversation_id="conv_1")),
+        ),
         patch("app.endpoints.chat_preparation._reserve_seq_and_persist_user_message", new=persist_mock),
         patch.object(conversations.ConversationService, "get_conversation_part", new=get_part_mock),
     ):
@@ -3283,6 +3288,11 @@ def test_update_conversation_part_feedback_sets_assistant_feedback():
         patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(
             conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=_make_conversation(conversation_id="conv_feedback")),
+        ),
+        patch.object(
+            conversations.ConversationService,
             "get_conversation_parts",
             new=AsyncMock(return_value=[agent_part]),
         ),
@@ -3312,6 +3322,60 @@ def test_update_conversation_part_feedback_sets_assistant_feedback():
     )
 
 
+def test_update_conversation_part_feedback_rejects_historical_agent_lab_lane():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    lane_conversation = _make_conversation(
+        conversation_id="conv_feedback",
+        origin_type="agent_lab",
+        metadata=_agent_lab_metadata(AGENT_LAB_CHILD_RECORD_TYPE, session_id="lab_parent"),
+    )
+    session_conversation = _make_conversation(
+        conversation_id="lab_parent",
+        origin_type="agent_lab",
+        metadata=_agent_lab_metadata(
+            AGENT_LAB_SESSION_RECORD_TYPE,
+            targets=[
+                {
+                    "id": "removed-agent",
+                    "kind": "agent",
+                    "agent_id": "removed-agent",
+                    "name": "RemovedAgent",
+                    "display_name": "Removed target",
+                }
+            ],
+            lanes=[],
+        ),
+    )
+    mock_db = AsyncMock()
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(side_effect=[lane_conversation, session_conversation]),
+        ),
+        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+        patch(
+            "app.endpoints.agent_lab._available_agent_lab_agent_ids",
+            new=AsyncMock(return_value=set()),
+        ),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation_parts",
+            new=AsyncMock(side_effect=AssertionError("read-only feedback must stop before loading parts")),
+        ),
+    ):
+        response = client.patch(
+            "/conversations/conv_feedback/parts/p_agent/feedback",
+            json={"feedback": "thumbs_up"},
+        )
+
+    assert response.status_code == 409
+    mock_db.update_conversation_part.assert_not_awaited()
+
+
 def test_update_conversation_part_feedback_tenant_scope_skips_user_grants():
     app = _build_test_app(_test_admin_user)
     client = TestClient(app)
@@ -3333,6 +3397,11 @@ def test_update_conversation_part_feedback_tenant_scope_skips_user_grants():
     with (
         patch.object(conversations, "_require_tenant_scope_conversation_access", new=tenant_guard),
         patch.object(conversations, "require_conversation_access", new=visible_guard),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=_make_conversation(conversation_id="conv_feedback")),
+        ),
         patch.object(
             conversations.ConversationService,
             "get_conversation_parts",
@@ -3363,6 +3432,11 @@ def test_update_conversation_part_feedback_rejects_user_part():
         patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(
             conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=_make_conversation(conversation_id="conv_feedback")),
+        ),
+        patch.object(
+            conversations.ConversationService,
             "get_conversation_parts",
             new=AsyncMock(return_value=[user_part]),
         ),
@@ -3391,6 +3465,11 @@ def test_update_conversation_part_feedback_rejects_non_visible_agent_part():
         patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(
             conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=_make_conversation(conversation_id="conv_feedback")),
+        ),
+        patch.object(
+            conversations.ConversationService,
             "get_conversation_parts",
             new=AsyncMock(return_value=[user_part, first_agent_part, visible_agent_part]),
         ),
@@ -3415,6 +3494,11 @@ def test_update_conversation_part_feedback_returns_404_for_missing_part():
 
     with (
         patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=_make_conversation(conversation_id="conv_feedback")),
+        ),
         patch.object(
             conversations.ConversationService,
             "get_conversation_parts",
@@ -3475,6 +3559,11 @@ def test_update_conversation_part_feedback_clears_assistant_feedback():
         patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(
             conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=_make_conversation(conversation_id="conv_feedback")),
+        ),
+        patch.object(
+            conversations.ConversationService,
             "get_conversation_parts",
             new=AsyncMock(return_value=[agent_part]),
         ),
@@ -3521,6 +3610,11 @@ def test_update_conversation_part_feedback_does_not_bump_conversation_activity_t
 
     with (
         patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=_make_conversation(conversation_id="conv_feedback")),
+        ),
         patch.object(
             conversations.ConversationService,
             "get_conversation_parts",
@@ -3634,6 +3728,11 @@ def test_delete_conversation_messages_from_part_rejects_non_user_part():
         patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(
             conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=_make_conversation(conversation_id="conv_delete")),
+        ),
+        patch.object(
+            conversations.ConversationService,
             "get_conversation_parts",
             new=AsyncMock(return_value=[non_user_part]),
         ),
@@ -3662,6 +3761,11 @@ def test_delete_conversation_messages_from_part_reports_concurrent_replacement()
 
     with (
         patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=_make_conversation(conversation_id="conv_delete")),
+        ),
         patch.object(
             conversations.ConversationService,
             "get_conversation_parts",
@@ -3701,6 +3805,7 @@ def test_delete_conversation_returns_404_for_nonexistent():
             "require_conversation_access",
             new=AsyncMock(return_value=None),
         ),
+        patch.object(conversations.ConversationService, "get_conversation", new=AsyncMock(return_value=None)),
         patch.object(
             conversations.ConversationService,
             "delete_conversation",
@@ -3722,6 +3827,11 @@ def test_delete_conversation_succeeds_for_valid_conversation():
             conversations,
             "require_conversation_access",
             new=AsyncMock(return_value=None),
+        ),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=_make_conversation(conversation_id="conv_valid")),
         ),
         patch.object(
             conversations.ConversationService,
@@ -3748,6 +3858,11 @@ def test_update_conversation_changes_title():
             conversations,
             "require_conversation_access",
             new=AsyncMock(return_value=None),
+        ),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=_make_conversation(conversation_id="conv_upd")),
         ),
         patch.object(
             conversations.ConversationService,
@@ -4257,6 +4372,11 @@ def test_update_conversation_strips_title_whitespace():
         ),
         patch.object(
             conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=_make_conversation(conversation_id="conv_upd")),
+        ),
+        patch.object(
+            conversations.ConversationService,
             "update_conversation",
             new=AsyncMock(return_value=updated),
         ) as update_mock,
@@ -4475,6 +4595,34 @@ def test_pause_conversation_goal_returns_panel_ready_response():
     events_mock.assert_awaited_once_with("goal_1", limit=20)
 
 
+def test_check_now_conversation_goal_rejects_historical_agent_lab_before_enqueue():
+    app = _build_test_app(_test_syncly_user)
+    client = TestClient(app)
+    guard = AsyncMock(
+        side_effect=HTTPException(
+            status_code=409,
+            detail="Agent Lab session is read-only because these targets are no longer available: Removed target",
+        )
+    )
+
+    with (
+        patch.object(conversations, "_require_conversation_mutation_access", new=guard),
+        patch.object(conversations.GoalService, "get_latest_conversation_goal", new=AsyncMock()) as get_goal_mock,
+        patch.object(conversations, "enqueue_goal_check_now", new=AsyncMock()) as enqueue_mock,
+    ):
+        response = client.post("/conversations/conv_goal/goal/check-now")
+
+    assert response.status_code == 409
+    assert response.json()["detail"].startswith("Agent Lab session is read-only")
+    guard.assert_awaited_once_with(
+        "conv_goal",
+        canonical_test_user_id("auth0|user_test"),
+        required_access_level="editor",
+    )
+    get_goal_mock.assert_not_awaited()
+    enqueue_mock.assert_not_awaited()
+
+
 def test_update_conversation_goal_returns_panel_ready_response():
     app = _build_test_app(_test_syncly_user)
     client = TestClient(app)
@@ -4495,6 +4643,11 @@ def test_update_conversation_goal_returns_panel_ready_response():
 
     with (
         patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)) as access_mock,
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=_make_conversation(conversation_id="conv_goal")),
+        ),
         patch.object(
             conversations.GoalService,
             "get_latest_conversation_goal",
@@ -4545,6 +4698,30 @@ def test_update_conversation_goal_returns_panel_ready_response():
     assert payload.metadata == {"autonomy": "autonomous"}
 
 
+def test_update_conversation_goal_stops_if_authorized_conversation_disappears():
+    app = _build_test_app(_test_syncly_user)
+    client = TestClient(app)
+    get_goal_mock = AsyncMock()
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(conversations.ConversationService, "get_conversation", new=AsyncMock(return_value=None)),
+        patch.object(conversations.GoalService, "get_latest_conversation_goal", new=get_goal_mock),
+    ):
+        response = client.patch(
+            "/conversations/conv_goal/goal",
+            json={
+                "expected_version": 3,
+                "summary": "The user expanded the scope.",
+                "objective": "Book a meeting with Contact A",
+            },
+        )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Conversation conv_goal not found"
+    get_goal_mock.assert_not_awaited()
+
+
 @pytest.mark.parametrize(
     ("error", "expected_status", "expected_detail"),
     [
@@ -4563,6 +4740,11 @@ def test_update_conversation_goal_maps_service_errors(error, expected_status, ex
 
     with (
         patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=_make_conversation(conversation_id="conv_goal")),
+        ),
         patch.object(
             conversations.GoalService,
             "get_latest_conversation_goal",

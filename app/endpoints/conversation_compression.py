@@ -51,6 +51,11 @@ async def compress_conversation_history(
         current_user.user_id,
         required_access_level="editor",
     )
+    conversation = await ConversationService.get_conversation(conversation_id)
+    if conversation is not None:
+        from app.endpoints.agent_lab import _require_writable_agent_lab_conversation
+
+        await _require_writable_agent_lab_conversation(conversation)
     background_job_id = manual_compression_job_id(
         tenant_id=current_user.tenant_name,
         user_id=current_user.user_id,

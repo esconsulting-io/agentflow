@@ -79,6 +79,7 @@ from framework.database.base import (
     CONVERSATION_RUN_OPEN_STATUSES,
     CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
     CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR,
+    ConversationData,
     ConversationGrantData,
     ConversationMarkerData,
     ConversationMarkerKind,
@@ -1036,6 +1037,28 @@ def _conversation_summary_payload(conversation: Any) -> dict[str, Any]:
         "negative": bool(getattr(conversation, "has_negative_feedback", False)),
     }
     return payload
+
+
+async def _require_conversation_mutation_access(
+    conversation_id: str,
+    user_id: str,
+    *,
+    required_access_level: Literal["editor", "owner"],
+) -> ConversationData | None:
+    await require_conversation_access(
+        conversation_id,
+        user_id,
+        required_access_level=required_access_level,
+    )
+    conversation = await ConversationService.get_conversation(conversation_id)
+    if conversation is None:
+        return None
+    # Keep the Agent Lab policy owned by its endpoint/service boundary while
+    # applying it to generic conversation mutation routes too.
+    from app.endpoints.agent_lab import _require_writable_agent_lab_conversation
+
+    await _require_writable_agent_lab_conversation(conversation)
+    return conversation
 
 
 def _validate_owner_user_id_filter(owner_user_id: str | None) -> str | None:
@@ -2386,13 +2409,12 @@ async def _run_conversation_goal_action(
     action: Callable[..., Awaitable[GoalSnapshot]],
 ) -> GoalOverviewResponse:
     _require_goal_feature_tenant(current_user)
-    await require_conversation_access(
+    conversation = await _require_conversation_mutation_access(
         conversation_id,
         current_user.user_id,
         required_access_level="editor",
     )
 
-    conversation = await ConversationService.get_conversation(conversation_id)
     if not conversation:
         raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
 
@@ -2504,11 +2526,13 @@ async def select_compare_variant(
     that reappear on reload.
     """
     # Selecting discards the sibling variants, so this is a write.
-    await require_conversation_access(
+    conversation = await _require_conversation_mutation_access(
         conversation_id,
         current_user.user_id,
         required_access_level="editor",
     )
+    if conversation is None:
+        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
 
     sibling_root_call_ids = await ConversationService.list_compare_variant_root_call_ids(
         conversation_id=conversation_id,
@@ -2572,13 +2596,12 @@ async def start_conversation_goal(
 ) -> GoalOverviewResponse:
     """Start and activate a goal for the conversation side panel."""
     _require_goal_feature_tenant(current_user)
-    await require_conversation_access(
+    conversation = await _require_conversation_mutation_access(
         conversation_id,
         current_user.user_id,
         required_access_level="editor",
     )
 
-    conversation = await ConversationService.get_conversation(conversation_id)
     if not conversation:
         raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
     if not conversation.agent_id:
@@ -2742,11 +2765,13 @@ async def update_conversation_goal(
 ) -> GoalOverviewResponse:
     """Update objective, deadline, or operating boundaries for the latest visible goal."""
     _require_goal_feature_tenant(current_user)
-    await require_conversation_access(
+    conversation = await _require_conversation_mutation_access(
         conversation_id,
         current_user.user_id,
         required_access_level="editor",
     )
+    if conversation is None:
+        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
 
     snapshot = await GoalService.get_latest_conversation_goal(conversation_id)
     if snapshot is None:
@@ -2814,13 +2839,12 @@ async def check_conversation_goal_now(
 ) -> GoalOverviewResponse:
     """Request an immediate reassessment of the current open goal."""
     _require_goal_feature_tenant(current_user)
-    await require_conversation_access(
+    conversation = await _require_conversation_mutation_access(
         conversation_id,
         current_user.user_id,
         required_access_level="editor",
     )
 
-    conversation = await ConversationService.get_conversation(conversation_id)
     if not conversation:
         raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
 
@@ -2986,7 +3010,7 @@ async def add_conversation_message(
     current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ) -> ConversationMessageResponse:
     """Append a manual user message to a conversation."""
-    await require_conversation_access(
+    await _require_conversation_mutation_access(
         conversation_id,
         current_user.user_id,
         required_access_level="editor",
@@ -3167,13 +3191,22 @@ async def update_conversation_part_feedback(
     """Set or clear thumbs feedback for an assistant message."""
     if scope == "tenant":
         await _require_tenant_scope_conversation_access(current_user)
+        conversation = await ConversationService.get_conversation(conversation_id)
     else:
-        await require_conversation_access(
+        conversation = await _require_conversation_mutation_access(
             conversation_id,
             current_user.user_id,
             required_access_level="editor",
         )
 
+    if conversation is not None and scope == "tenant":
+        # Import lazily to keep the generic conversations module independent
+        # during router initialization while reusing Agent Lab's catalog policy.
+        from app.endpoints.agent_lab import _require_writable_agent_lab_conversation
+
+        await _require_writable_agent_lab_conversation(conversation)
+
+    db = await get_database()
     conv_parts = await ConversationService.get_conversation_parts(conversation_id, limit=None)
     part = next((p for p in conv_parts if p.id == part_id), None)
     if part is None:
@@ -3184,7 +3217,6 @@ async def update_conversation_part_feedback(
         raise HTTPException(status_code=400, detail="Feedback can only be set on visible assistant messages")
 
     feedback_updated_at = utc_now_naive() if payload.feedback is not None else None
-    db = await get_database()
     # ``bump_conversation_activity=False`` so a thumbs-up on an already-read
     # assistant message does not bump ``last_message_at`` and re-flag the
     # conversation as unread. ``replay_version`` still ticks under the
@@ -3219,7 +3251,7 @@ async def delete_conversation_messages_from_part(
     current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ) -> None:
     """Remove a user message and every later message from the active timeline."""
-    await require_conversation_access(
+    await _require_conversation_mutation_access(
         conversation_id,
         current_user.user_id,
         required_access_level="editor",
@@ -3630,7 +3662,7 @@ async def delete_conversation(
     Returns:
         Success confirmation
     """
-    await require_conversation_access(
+    await _require_conversation_mutation_access(
         conversation_id,
         current_user.user_id,
         required_access_level="owner",
@@ -3658,7 +3690,7 @@ async def update_conversation(
     with a non-null value; ``ConversationService.update_conversation`` skips
     every field left as ``None``.
     """
-    await require_conversation_access(
+    await _require_conversation_mutation_access(
         conversation_id,
         current_user.user_id,
         required_access_level="owner",
@@ -3881,7 +3913,7 @@ async def update_conversation_title(
     current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ):
     """Update the title for a specific conversation."""
-    await require_conversation_access(
+    await _require_conversation_mutation_access(
         conversation_id,
         current_user.user_id,
         required_access_level="owner",
@@ -3906,7 +3938,7 @@ async def generate_conversation_title(
 
     See :class:`ConversationTitleGenerateRequest` for the request body contract.
     """
-    await require_conversation_access(
+    await _require_conversation_mutation_access(
         conversation_id,
         current_user.user_id,
         required_access_level="owner",

@@ -44,6 +44,7 @@ from framework.services.agent_lab_conversations import (
     AGENT_LAB_METADATA_KEY,
     AGENT_LAB_RECORD_TYPE_KEY,
     AGENT_LAB_SESSION_RECORD_TYPE,
+    agent_lab_child_session_id,
     is_agent_lab_session_conversation,
 )
 from framework.services.agent_tool_assignment_service import (
@@ -116,6 +117,7 @@ class AgentLabStoredTarget(BaseModel):
 
 class AgentLabTarget(AgentLabStoredTarget):
     tool_count: int = Field(description=AGENT_TOOL_COUNT_DESCRIPTION)
+    is_available: bool = True
 
 
 class AgentLabLane(BaseModel):
@@ -165,6 +167,7 @@ class AgentLabSession(BaseModel):
     source_seed: AgentLabSeedAudit | None = None
     messages: list[AgentLabMessage] = Field(default_factory=list)
     messages_has_more: bool = False
+    read_only: bool = False
 
 
 class AgentLabTargetListResponse(BaseModel):
@@ -370,6 +373,11 @@ def _agent_lab_payload(conversation: ConversationData) -> dict[str, Any]:
     return payload
 
 
+def _stored_target_payload(target: AgentLabStoredTarget) -> dict[str, Any]:
+    """Serialize only the target snapshot fields owned by Agent Lab."""
+    return target.model_dump(exclude={"tool_count", "is_available"}, exclude_none=True)
+
+
 def _agent_lab_metadata(
     *,
     targets: list[AgentLabTarget],
@@ -381,7 +389,7 @@ def _agent_lab_metadata(
     payload = {
         AGENT_LAB_METADATA_KEY: {
             AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_SESSION_RECORD_TYPE,
-            "targets": [target.model_dump(exclude={"tool_count"}, exclude_none=True) for target in targets],
+            "targets": [_stored_target_payload(target) for target in targets],
             "lanes": [lane.model_dump() for lane in lanes],
             "title_mode": title_mode,
         }
@@ -536,6 +544,10 @@ async def _agent_lab_targets() -> list[AgentLabTarget]:
     return targets
 
 
+async def _available_agent_lab_agent_ids() -> set[str]:
+    return {target.agent_id for target in await _agent_lab_targets()}
+
+
 async def _resolve_targets(target_ids: list[str]) -> list[AgentLabTarget]:
     targets_by_id = {target.id: target for target in await _agent_lab_targets()}
     missing = [target_id for target_id in target_ids if target_id not in targets_by_id]
@@ -581,6 +593,7 @@ def _conversation_to_session(
     messages: list[AgentLabMessage] | None = None,
     *,
     messages_has_more: bool = False,
+    available_agent_ids: set[str],
 ) -> AgentLabSession:
     payload = _agent_lab_payload(conversation)
     stored_targets = _stored_targets(conversation, payload=payload)
@@ -592,6 +605,7 @@ def _conversation_to_session(
             tool_count=(
                 assignments_by_agent_id[target.agent_id].tool_count if target.agent_id in assignments_by_agent_id else 0
             ),
+            is_available=target.agent_id in available_agent_ids,
         )
         for target in visible_stored_targets
     ]
@@ -629,6 +643,7 @@ def _conversation_to_session(
         ),
         messages=visible_messages,
         messages_has_more=messages_has_more,
+        read_only=any(target.agent_id not in available_agent_ids for target in stored_targets),
     )
 
 
@@ -858,7 +873,7 @@ async def _create_agent_lab_child_conversation(
             AGENT_LAB_METADATA_KEY: {
                 AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_CHILD_RECORD_TYPE,
                 "session_id": session_id,
-                "target": target.model_dump(exclude={"tool_count"}, exclude_none=True),
+                "target": _stored_target_payload(target),
             }
         },
     )
@@ -902,6 +917,7 @@ async def _require_configurable_agent_lab_session(
     user_id: str,
 ) -> tuple[ConversationData, dict[str, Any], list[Any]]:
     conversation = await _require_agent_lab_session(session_id, user_id, access_level="editor")
+    await _require_writable_agent_lab_session(conversation)
     payload = _agent_lab_payload(conversation)
     message_parts = await ConversationService.get_conversation_parts(
         session_id,
@@ -921,6 +937,48 @@ async def _require_configurable_agent_lab_session(
             detail="Agent Lab targets can only be changed before comparison prompts are sent",
         )
     return conversation, payload, message_parts
+
+
+async def _require_writable_agent_lab_session(conversation: ConversationData) -> None:
+    available_agent_ids = await _available_agent_lab_agent_ids()
+    unavailable_targets = [
+        target.display_name for target in _stored_targets(conversation) if target.agent_id not in available_agent_ids
+    ]
+    if unavailable_targets:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "Agent Lab session is read-only because these targets are no longer available: "
+                f"{', '.join(unavailable_targets)}"
+            ),
+        )
+
+
+async def _require_writable_agent_lab_conversation(
+    conversation: ConversationData,
+    *,
+    parent_conversation: ConversationData | None = None,
+) -> None:
+    """Apply the Agent Lab write policy to either a session or one of its lanes."""
+    if is_agent_lab_session_conversation(conversation):
+        await _require_writable_agent_lab_session(conversation)
+        return
+
+    session_id = agent_lab_child_session_id(conversation)
+    if session_id is None:
+        if getattr(conversation, "origin_type", None) == AGENT_LAB_ORIGIN_TYPE:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Conversation '{getattr(conversation, 'id', 'unknown')}' is not a valid Agent Lab record",
+            )
+        return
+    parent = parent_conversation or await ConversationService.get_conversation(session_id)
+    if parent is None or not is_agent_lab_session_conversation(parent):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Agent Lab parent session '{session_id}' is no longer available",
+        )
+    await _require_writable_agent_lab_session(parent)
 
 
 def _stored_message_lanes(part: Any) -> list[AgentLabStoredMessageLane]:
@@ -983,7 +1041,7 @@ def _target_change_metadata(
     return {
         AGENT_LAB_METADATA_KEY: {
             **payload,
-            "targets": [target.model_dump(exclude={"tool_count"}, exclude_none=True) for target in targets],
+            "targets": [_stored_target_payload(target) for target in targets],
             "lanes": [lane.model_dump() for lane in lanes],
         }
     }
@@ -996,12 +1054,14 @@ async def _agent_lab_session_response(conversation: ConversationData) -> AgentLa
         db,
         [target.agent_id for target in targets],
     )
+    available_agent_ids = await _available_agent_lab_agent_ids()
     messages, messages_has_more = await _session_messages(conversation.id)
     return _conversation_to_session(
         conversation,
         assignments_by_agent_id,
         messages,
         messages_has_more=messages_has_more,
+        available_agent_ids=available_agent_ids,
     )
 
 
@@ -1089,8 +1149,16 @@ async def list_agent_lab_sessions(
     target_agent_ids = {target.agent_id for conversation in sessions for target in _stored_targets(conversation)}
     db = await get_database()
     assignments_by_agent_id = await get_active_agent_tool_assignments(db, target_agent_ids)
+    available_agent_ids = await _available_agent_lab_agent_ids()
     return AgentLabSessionListResponse(
-        sessions=[_conversation_to_session(conversation, assignments_by_agent_id) for conversation in sessions],
+        sessions=[
+            _conversation_to_session(
+                conversation,
+                assignments_by_agent_id,
+                available_agent_ids=available_agent_ids,
+            )
+            for conversation in sessions
+        ],
         total=total,
         limit=limit,
         offset=offset,
@@ -1202,10 +1270,12 @@ async def create_agent_lab_session(
         db,
         [target.agent_id for target in targets],
     )
+    available_agent_ids = await _available_agent_lab_agent_ids()
     return _conversation_to_session(
         updated,
         assignments_by_agent_id,
         messages=[seeded_message] if seed is not None and seeded_message is not None else None,
+        available_agent_ids=available_agent_ids,
     )
 
 
@@ -1336,7 +1406,7 @@ async def replace_agent_lab_target(
                 AGENT_LAB_METADATA_KEY: {
                     AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_CHILD_RECORD_TYPE,
                     "session_id": session_id,
-                    "target": next_target.model_dump(exclude_none=True),
+                    "target": _stored_target_payload(next_target),
                 }
             },
         )
@@ -1473,11 +1543,13 @@ async def get_agent_lab_session(
         db,
         [target.agent_id for target in _stored_targets(conversation)],
     )
+    available_agent_ids = await _available_agent_lab_agent_ids()
     return _conversation_to_session(
         conversation,
         assignments_by_agent_id,
         messages,
         messages_has_more=messages_has_more,
+        available_agent_ids=available_agent_ids,
     )
 
 
@@ -1492,6 +1564,7 @@ async def update_agent_lab_target_overrides(
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> AgentLabSession:
     conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
+    await _require_writable_agent_lab_session(conversation)
     payload = _agent_lab_payload(conversation)
     updated_targets: list[AgentLabStoredTarget] = []
     matched_target = False
@@ -1545,7 +1618,7 @@ async def update_agent_lab_target_overrides(
             **conversation.metadata,
             AGENT_LAB_METADATA_KEY: {
                 **payload,
-                "targets": [target.model_dump(exclude_none=True) for target in updated_targets],
+                "targets": [_stored_target_payload(target) for target in updated_targets],
             },
         },
     )
@@ -1561,6 +1634,7 @@ async def create_agent_lab_message(
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> AgentLabCreateMessageResponse:
     conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
+    await _require_writable_agent_lab_session(conversation)
     targets = _stored_targets(conversation)
     if len(targets) > _MAX_TARGETS:
         raise HTTPException(
@@ -1617,7 +1691,8 @@ async def update_agent_lab_message_lane(
     target_id: str = Path(..., description="Agent Lab target ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> AgentLabUpdateMessageLaneResponse:
-    await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
+    conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
+    await _require_writable_agent_lab_session(conversation)
     part = await ConversationService.get_conversation_part(message_id, conversation_id=session_id)
     if part is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Agent Lab message '{message_id}' not found")

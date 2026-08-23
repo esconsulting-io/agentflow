@@ -1,6 +1,6 @@
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 from fastapi import HTTPException
 import pytest
@@ -13,6 +13,16 @@ from framework.models.executable import EventType
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+
+
+@pytest.fixture(autouse=True)
+def _ordinary_conversation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep compression endpoint tests independent of the Agent Lab lookup."""
+    monkeypatch.setattr(
+        exec_mod.ConversationService,
+        "get_conversation",
+        AsyncMock(return_value=SimpleNamespace(origin_type="user_chat")),
+    )
 
 
 def test_conversation_compression_result_fails_when_summary_is_not_persisted():
@@ -307,6 +317,47 @@ async def test_compress_endpoint_rejects_duplicate_summary_before_stream(monkeyp
     assert exc_info.value.status_code == 409
     assert "already running" in exc_info.value.detail["message"]
     assert exc_info.value.detail["background_job_id"] == "manual_conversation_compression:existing-job"
+
+
+@pytest.mark.asyncio
+async def test_compress_endpoint_rejects_historical_agent_lab_lane_before_job_creation(monkeypatch):
+    async def _allow_access(_conversation_id: str, _user_id: str, **_kwargs) -> None:
+        return None
+
+    lane = SimpleNamespace(
+        id="lane-history",
+        origin_type="agent_lab",
+        metadata={"agent_lab": {"record_type": "lane", "session_id": "lab-history"}},
+    )
+    guard = AsyncMock(
+        side_effect=HTTPException(
+            status_code=409,
+            detail="Agent Lab session is read-only because these targets are no longer available: Removed target",
+        )
+    )
+    prepare_job = AsyncMock()
+
+    monkeypatch.setattr(exec_mod, "require_conversation_access", _allow_access)
+    monkeypatch.setattr(exec_mod.ConversationService, "get_conversation", AsyncMock(return_value=lane))
+    monkeypatch.setattr("app.endpoints.agent_lab._require_writable_agent_lab_conversation", guard)
+    monkeypatch.setattr(exec_mod, "prepare_manual_compression_job", prepare_job)
+
+    current_user = authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|test"),
+        email="test@example.com",
+        tenant_name="test-tenant",
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await exec_mod.compress_conversation_history(
+            id="MainAgent",
+            conversation_id="lane-history",
+            current_user=current_user,
+        )
+
+    assert exc_info.value.status_code == 409
+    guard.assert_awaited_once_with(lane)
+    prepare_job.assert_not_awaited()
 
 
 @pytest.mark.asyncio

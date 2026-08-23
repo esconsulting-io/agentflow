@@ -29,6 +29,8 @@ from app.endpoints.agent_lab import (
     _load_agent_lab_seed,
     _require_agent_lab_session,
     _require_configurable_agent_lab_session,
+    _require_writable_agent_lab_conversation,
+    _require_writable_agent_lab_session,
     _resolve_targets,
     _session_messages,
     _stored_targets,
@@ -90,6 +92,21 @@ def _canonical_assignment_reader(monkeypatch):
     monkeypatch.setattr(
         "app.endpoints.agent_lab.get_active_agent_tool_assignments",
         fake_get_active_agent_tool_assignments,
+    )
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab._available_agent_lab_agent_ids",
+        AsyncMock(
+            return_value={
+                "agent-main",
+                "agent-research",
+                "agent-records",
+                "agent-renewals",
+                "main",
+                "research",
+                "records",
+                "renewals",
+            }
+        ),
     )
 
 
@@ -165,6 +182,21 @@ def test_agent_lab_classification_rejects_invalid_owned_metadata():
     assert is_agent_lab_session_conversation(session_conversation) is False
     assert is_agent_lab_child_conversation(empty_lane_conversation) is False
     assert is_agent_lab_child_conversation(lane_without_session) is False
+
+
+@pytest.mark.asyncio
+async def test_writable_guard_rejects_malformed_agent_lab_records(monkeypatch):
+    conversation = SimpleNamespace(
+        id="conv_malformed_agent_lab",
+        origin_type=AGENT_LAB_ORIGIN_TYPE,
+        metadata={},
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await _require_writable_agent_lab_conversation(conversation)
+
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail == "Conversation 'conv_malformed_agent_lab' is not a valid Agent Lab record"
 
 
 def test_agent_lab_classification_accepts_database_extra_metadata_shape():
@@ -304,7 +336,7 @@ def _mutation_conversation(
     )
     payload = _agent_lab_metadata(
         AGENT_LAB_SESSION_RECORD_TYPE,
-        targets=[target.model_dump(exclude={"tool_count"}, exclude_none=True) for target in targets],
+        targets=[target.model_dump(exclude={"tool_count", "is_available"}, exclude_none=True) for target in targets],
         lanes=[lane.model_dump() for lane in lanes],
         **({"source_seed": source_seed} if source_seed else {}),
     )
@@ -676,11 +708,85 @@ def test_conversation_to_session_reads_agent_lab_metadata():
             is_active=True,
         ),
         _assignment_snapshots(**{"agent-main": 3, "agent-research": 4}),
+        available_agent_ids={"agent-main", "agent-research"},
     )
 
     assert session.id == "conv_lab"
     assert [target.display_name for target in session.targets] == ["Main Agent", "Research"]
     assert [lane.conversation_id for lane in session.lanes] == ["conv_lane_main", "conv_lane_research"]
+
+
+def test_conversation_to_session_marks_removed_targets_unavailable_and_read_only():
+    targets = [_mutation_target("agent-main"), _mutation_target("agent-removed")]
+    lanes = [AgentLabLane(target_id=target.id, conversation_id=f"lane-{target.id}") for target in targets]
+    conversation = _mutation_conversation(targets, lanes, seeded=False)
+
+    session = _conversation_to_session(conversation, {}, available_agent_ids={"agent-main"})
+
+    assert [target.is_available for target in session.targets] == [True, False]
+    assert session.read_only is True
+
+
+def test_conversation_to_session_marks_unavailable_targets_beyond_visible_cap_read_only():
+    targets = [_mutation_target(f"agent-{index}") for index in range(4)]
+    conversation = _mutation_conversation(
+        targets,
+        [AgentLabLane(target_id=target.id, conversation_id=f"lane-{target.id}") for target in targets],
+        seeded=False,
+    )
+
+    session = _conversation_to_session(
+        conversation,
+        {},
+        available_agent_ids={"agent-0", "agent-1", "agent-2"},
+    )
+
+    assert len(session.targets) == 3
+    assert session.read_only is True
+
+
+@pytest.mark.asyncio
+async def test_writable_session_guard_rejects_removed_targets_without_mutating(monkeypatch):
+    targets = [_mutation_target("agent-main"), _mutation_target("agent-removed")]
+    lanes = [AgentLabLane(target_id=target.id, conversation_id=f"lane-{target.id}") for target in targets]
+    conversation = _mutation_conversation(targets, lanes, seeded=False)
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab._available_agent_lab_agent_ids",
+        AsyncMock(return_value={"agent-main"}),
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await _require_writable_agent_lab_session(conversation)
+
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail == (
+        "Agent Lab session is read-only because these targets are no longer available: Agent-Removed"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "parent",
+    [
+        None,
+        SimpleNamespace(origin_type="user_chat", metadata={}),
+    ],
+)
+async def test_writable_conversation_guard_rejects_orphaned_agent_lab_lane(monkeypatch, parent):
+    lane = SimpleNamespace(
+        origin_type=AGENT_LAB_ORIGIN_TYPE,
+        metadata=_agent_lab_metadata(AGENT_LAB_CHILD_RECORD_TYPE, session_id="missing-parent"),
+    )
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.ConversationService.get_conversation",
+        AsyncMock(return_value=parent),
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await _require_writable_agent_lab_conversation(lane)
+
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail == "Agent Lab parent session 'missing-parent' is no longer available"
 
 
 def test_conversation_to_session_caps_legacy_sessions_without_deleting_data():
@@ -702,7 +808,12 @@ def test_conversation_to_session_caps_legacy_sessions_without_deleting_data():
         ],
     )
 
-    session = _conversation_to_session(conversation, {}, messages=[message])
+    session = _conversation_to_session(
+        conversation,
+        {},
+        messages=[message],
+        available_agent_ids={target.agent_id for target in targets},
+    )
 
     assert [target.id for target in session.targets] == ["main", "research", "records"]
     assert [lane.target_id for lane in session.lanes] == ["main", "research", "records"]
@@ -1000,6 +1111,7 @@ def test_conversation_to_session_logs_invalid_agent_lab_metadata(monkeypatch):
             is_active=True,
         ),
         {},
+        available_agent_ids=set(),
     )
 
     assert session.targets == []
@@ -1985,6 +2097,117 @@ async def test_create_message_runs_all_configured_lanes(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_create_message_rejects_historical_session_before_persisting(monkeypatch):
+    targets = [_mutation_target("agent-main"), _mutation_target("agent-removed")]
+    lanes = [AgentLabLane(target_id=target.id, conversation_id=f"lane-{target.id}") for target in targets]
+    conversation = _mutation_conversation(targets, lanes, seeded=False)
+    persist_message = AsyncMock()
+
+    monkeypatch.setattr("app.endpoints.agent_lab._require_agent_lab_session", AsyncMock(return_value=conversation))
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab._available_agent_lab_agent_ids",
+        AsyncMock(return_value={"agent-main"}),
+    )
+    monkeypatch.setattr("app.endpoints.agent_lab._persist_agent_lab_message", persist_message)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await create_agent_lab_message(
+            AgentLabCreateMessageRequest(message="Do not run this historical experiment"),
+            "conv_lab",
+            SimpleNamespace(user_id="auth0|user"),
+        )
+
+    assert exc_info.value.status_code == 409
+    persist_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mutation", ["add", "replace", "remove", "override", "lane"])
+async def test_all_agent_lab_mutations_reject_historical_sessions_before_side_effects(monkeypatch, mutation):
+    targets = [_mutation_target("agent-main"), _mutation_target("agent-removed")]
+    lanes = [AgentLabLane(target_id=target.id, conversation_id=f"lane-{target.id}") for target in targets]
+    conversation = _mutation_conversation(targets, lanes, seeded=False)
+    side_effects = {
+        "create_child": AsyncMock(),
+        "delete_conversation": AsyncMock(),
+        "update_conversation": AsyncMock(),
+        "persist_message": AsyncMock(),
+        "add_system_event_part": AsyncMock(),
+        "get_conversation_part": AsyncMock(),
+    }
+
+    monkeypatch.setattr("app.endpoints.agent_lab._require_agent_lab_session", AsyncMock(return_value=conversation))
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab._available_agent_lab_agent_ids",
+        AsyncMock(return_value={"agent-main"}),
+    )
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab._create_agent_lab_child_conversation",
+        side_effects["create_child"],
+    )
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.ConversationService.delete_conversation",
+        side_effects["delete_conversation"],
+    )
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.ConversationService.update_conversation",
+        side_effects["update_conversation"],
+    )
+    monkeypatch.setattr("app.endpoints.agent_lab._persist_agent_lab_message", side_effects["persist_message"])
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.ConversationService.add_system_event_part",
+        side_effects["add_system_event_part"],
+    )
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.ConversationService.get_conversation_part",
+        side_effects["get_conversation_part"],
+    )
+
+    if mutation == "add":
+        operation = add_agent_lab_target(
+            AgentLabTargetMutationRequest(target_id="agent-main"),
+            "conv_lab",
+            SimpleNamespace(user_id="auth0|user"),
+        )
+    elif mutation == "replace":
+        operation = replace_agent_lab_target(
+            AgentLabTargetMutationRequest(target_id="agent-main"),
+            "conv_lab",
+            "agent-main",
+            SimpleNamespace(user_id="auth0|user"),
+        )
+    elif mutation == "remove":
+        operation = remove_agent_lab_target(
+            "conv_lab",
+            "agent-removed",
+            SimpleNamespace(user_id="auth0|user"),
+        )
+    elif mutation == "override":
+        operation = update_agent_lab_target_overrides(
+            AgentLabUpdateTargetOverridesRequest(runtime_overrides=None),
+            "conv_lab",
+            "agent-removed",
+            SimpleNamespace(user_id="auth0|user"),
+        )
+    else:
+        operation = update_agent_lab_message_lane(
+            AgentLabUpdateMessageLaneRequest(message_id="replacement"),
+            "conv_lab",
+            "message-id",
+            "agent-removed",
+            SimpleNamespace(user_id="auth0|user"),
+        )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await operation
+
+    assert exc_info.value.status_code == 409
+    assert "read-only" in exc_info.value.detail
+    for side_effect in side_effects.values():
+        side_effect.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_create_seeded_message_scope_always_includes_original_lane(monkeypatch):
     targets = [_mutation_target("main"), _mutation_target("research"), _mutation_target("records")]
     lanes = [AgentLabLane(target_id=target.id, conversation_id=f"lane-{target.id}") for target in targets]
@@ -2808,3 +3031,5 @@ async def test_list_agent_lab_sessions_keeps_deleted_target_with_zero_tool_count
 
     assert response.sessions[0].targets[0].agent_id == "agent-deleted"
     assert response.sessions[0].targets[0].tool_count == 0
+    assert response.sessions[0].targets[0].is_available is False
+    assert response.sessions[0].read_only is True

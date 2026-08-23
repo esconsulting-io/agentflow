@@ -697,6 +697,10 @@ async def _require_existing_origin_conversation_access(
         allow_root_agent_switch=allow_root_agent_switch,
     ):
         require_conversation_agent_scope(conversation, agent_id)
+    if is_agent_lab_child_conversation(conversation):
+        from app.endpoints.agent_lab import _require_writable_agent_lab_conversation
+
+        await _require_writable_agent_lab_conversation(conversation)
 
 
 async def _sync_existing_origin_conversation(
@@ -814,6 +818,10 @@ async def _resolve_or_create_conversation(
                 status_code=400,
                 detail=f"Conversation {requested_conversation_id} is not an Agent Lab lane conversation.",
             )
+        if is_agent_lab_child_conversation(existing):
+            from app.endpoints.agent_lab import _require_writable_agent_lab_conversation
+
+            await _require_writable_agent_lab_conversation(existing)
         return ConversationResolveResult(was_created=False, conversation=existing)
 
     if origin_type == AGENT_LAB_ORIGIN_TYPE:
