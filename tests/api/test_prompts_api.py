@@ -1480,6 +1480,108 @@ async def test_saved_full_preview_uses_real_assembler_for_each_invocation_mode(p
     assert legacy_default.json()["invocation_mode"] == "direct"
 
 
+async def test_full_prompt_preview_can_render_one_dynamic_block_without_saved_composition(
+    prompt_api_harness,
+    monkeypatch,
+):
+    async def _build_registered_prompt_blocks(_agent_name: str, **_kwargs: Any) -> tuple[dict[str, str], list[Any]]:
+        return {"catalog_context": "<catalog_context>Focused runtime output</catalog_context>"}, []
+
+    monkeypatch.setattr(prompts_endpoints, "build_registered_prompt_blocks", _build_registered_prompt_blocks)
+
+    response = await _request(
+        "POST",
+        f"/api/v1/agent/{prompt_api_harness['agent_id']}/prompts/full-preview",
+        json={
+            "invocation_mode": "direct",
+            "prompt_config": {"block_ids": ["catalog_context"], "block_mutations": []},
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert {item["block_id"] for item in body["rendered_blocks"]} == {"catalog_context"}
+    assert body["rendered_blocks"][0]["body"] == "<catalog_context>Focused runtime output</catalog_context>"
+
+
+async def test_full_prompt_preview_maps_invalid_saved_composition_to_conflict(prompt_api_harness, monkeypatch):
+    from framework.prompts.db_blocks import build_registered_prompt_blocks as real_build_registered_prompt_blocks
+
+    agent_id = prompt_api_harness["agent_id"]
+
+    async def _load_stale_prompt_configs(_user_id: str) -> dict[str, Any]:
+        return {agent_id: {"block_ids": ["crm_user_summary"]}}
+
+    async def _build_registered_prompt_blocks(_agent_name: str, **kwargs: Any) -> tuple[dict[str, str], list[Any]]:
+        return await real_build_registered_prompt_blocks(
+            _agent_name,
+            **{**kwargs, "db_prompt_blocks": []},
+        )
+
+    monkeypatch.setattr(prompts_endpoints, "_load_prompt_configs", _load_stale_prompt_configs)
+    monkeypatch.setattr(prompts_endpoints, "build_registered_prompt_blocks", _build_registered_prompt_blocks)
+
+    response = await _request(
+        "POST",
+        f"/api/v1/agent/{agent_id}/prompts/full-preview",
+        json={"invocation_mode": "direct"},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "prompt_configuration_invalid"
+    assert "crm_user_summary" in response.json()["detail"]["error"]
+
+
+async def test_full_prompt_preview_maps_saved_runtime_value_error_to_conflict(prompt_api_harness, monkeypatch):
+    agent_id = prompt_api_harness["agent_id"]
+
+    async def _load_stale_prompt_configs(_user_id: str) -> dict[str, Any]:
+        return {agent_id: {"block_ids": ["crm_context"]}}
+
+    async def _build_registered_prompt_blocks(_agent_name: str, **_kwargs: Any) -> tuple[dict[str, str], list[Any]]:
+        raise ValueError("invalid saved runtime block")
+
+    monkeypatch.setattr(prompts_endpoints, "_load_prompt_configs", _load_stale_prompt_configs)
+    monkeypatch.setattr(prompts_endpoints, "build_registered_prompt_blocks", _build_registered_prompt_blocks)
+
+    response = await _request(
+        "POST",
+        f"/api/v1/agent/{agent_id}/prompts/full-preview",
+        json={"invocation_mode": "direct"},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "prompt_configuration_invalid"
+    assert response.json()["detail"]["error"] == "invalid saved runtime block"
+
+
+async def test_full_prompt_preview_maps_saved_projection_value_error_to_conflict(prompt_api_harness, monkeypatch):
+    agent_id = prompt_api_harness["agent_id"]
+
+    async def _load_stale_prompt_configs(_user_id: str) -> dict[str, Any]:
+        return {agent_id: {"block_ids": ["crm_context"]}}
+
+    async def _build_registered_prompt_blocks(_agent_name: str, **_kwargs: Any) -> tuple[dict[str, str], list[Any]]:
+        return {}, []
+
+    def _raise_projection_error(*_args: Any, **_kwargs: Any) -> list[str]:
+        raise ValueError("invalid saved prompt composition")
+
+    monkeypatch.setattr(prompts_endpoints, "_load_prompt_configs", _load_stale_prompt_configs)
+    monkeypatch.setattr(prompts_endpoints, "build_registered_prompt_blocks", _build_registered_prompt_blocks)
+    monkeypatch.setattr(prompts_endpoints, "project_prompt_block_ids", _raise_projection_error)
+
+    response = await _request(
+        "POST",
+        f"/api/v1/agent/{agent_id}/prompts/full-preview",
+        json={"invocation_mode": "direct"},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "prompt_configuration_invalid"
+    assert response.json()["detail"]["error"] == "invalid saved prompt composition"
+
+
 def _create_draft_block(block_id: str, body: str) -> dict[str, Any]:
     return {
         "action": "create",

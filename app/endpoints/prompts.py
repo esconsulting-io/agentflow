@@ -169,6 +169,19 @@ def _prompt_config_revision_conflict_response(exc: PromptConfigRevisionConflict,
     )
 
 
+def _saved_prompt_configuration_invalid_response(exc: ValueError) -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail={
+            "code": "prompt_configuration_invalid",
+            "message": (
+                "The saved prompt configuration references unavailable blocks. Open Prompt Builder to repair it."
+            ),
+            "error": str(exc),
+        },
+    )
+
+
 # =============================================================================
 # HELPER FUNCTIONS
 # =============================================================================
@@ -847,6 +860,12 @@ async def _preview_system_prompt_for_agent(
 
         prompt_configs = {} if prospective_agent is not None else await _load_prompt_configs(current_user.user_id)
         prompt_config = prompt_configs.get(agent_db_id) if isinstance(prompt_configs, dict) else None
+        is_saved_prompt_config = (
+            request.prompt_config is None
+            and prospective_agent is None
+            and isinstance(prompt_config, dict)
+            and "block_ids" in prompt_config
+        )
         draft_db_prompt_blocks: list[dict[str, Any]] | None = None
         if request.prompt_config is not None:
             prompt_config_service = await get_prompt_config_service()
@@ -908,21 +927,32 @@ async def _preview_system_prompt_for_agent(
         # Skipped recalls are absent from the gather; their results are read back
         # from the task handles (below), defaulting to ``None`` when not scheduled.
         recall_tasks = [task for task in (archival_recall_task, conversation_recall_task) if task is not None]
-        preview_results = await asyncio.gather(
-            cast(Awaitable[Any], file_contents_task),
-            cast(Awaitable[Any], context_refs_task),
-            cast(Awaitable[Any], kb_results_task),
-            cast(
-                Awaitable[Any],
-                build_registered_prompt_blocks(
+
+        async def _build_preview_prompt_blocks() -> tuple[dict[str, str], list[dict[str, Any]]]:
+            try:
+                return await build_registered_prompt_blocks(
                     agent.name,
                     owner_agent_id=agent_db_id,
                     role=_role(agent),
                     registry=prompt_block_registry,
                     prompt_config=prompt_config if isinstance(prompt_config, dict) else None,
                     db_prompt_blocks=draft_db_prompt_blocks,
-                ),
-            ),
+                )
+            except ValueError as exc:
+                if not is_saved_prompt_config:
+                    raise
+                logger.warning(
+                    "Prompt preview rejected an invalid saved prompt composition for agent %s: %s",
+                    id,
+                    exc,
+                )
+                raise _saved_prompt_configuration_invalid_response(exc) from exc
+
+        preview_results = await asyncio.gather(
+            cast(Awaitable[Any], file_contents_task),
+            cast(Awaitable[Any], context_refs_task),
+            cast(Awaitable[Any], kb_results_task),
+            cast(Awaitable[Any], _build_preview_prompt_blocks()),
             cast(Awaitable[Any], user_profile_task),
             *(cast(Awaitable[Any], task) for task in recall_tasks),
         )
@@ -947,7 +977,14 @@ async def _preview_system_prompt_for_agent(
                 preview_catalog,
                 prompt_config.get("block_ids", []) if isinstance(prompt_config, dict) else [],
             )
-        except (ValueError, PromptBlockContractError) as exc:
+        except ValueError as exc:
+            if is_saved_prompt_config:
+                logger.warning(
+                    "Prompt preview rejected an invalid saved prompt composition for agent %s: %s",
+                    id,
+                    exc,
+                )
+                raise _saved_prompt_configuration_invalid_response(exc) from exc
             raise HTTPException(
                 status_code=400,
                 detail={"message": "Invalid prompt composition", "error": str(exc)},
