@@ -49,7 +49,7 @@ class _TenantService:
         return ResolvedLiteLLMCredentials(self.params)
 
 
-def _response(content: str = "ok") -> SimpleNamespace:
+def _response(content: str = '{"state":0,"label":"","evidence":"","triggered_guardrail_ids":[]}') -> SimpleNamespace:
     return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
 
 
@@ -89,6 +89,7 @@ async def test_platform_openai_probe_allows_environment_credentials_without_expl
     assert tenant_service.calls == [("syncly", "openai/gpt-5.4-mini")]
     assert "api_key" not in call
     assert call["num_retries"] == 0
+    assert call["response_format"]["type"] == "json_schema"
     _budgeted_probe_boundary["rate"].assert_awaited_once()
     _budgeted_probe_boundary["prepare"].assert_awaited_once()
     _budgeted_probe_boundary["mark"].assert_awaited_once_with(_budgeted_probe_boundary["attempt"])
@@ -180,17 +181,6 @@ async def test_bedrock_probe_uses_canonical_litellm_params(monkeypatch: pytest.M
     monkeypatch.setattr(model_probe, "get_tenant_llm_service", lambda: _TenantService(params))
     monkeypatch.setattr(model_probe, "install_shared_http_client", lambda _litellm: None)
     monkeypatch.setattr(model_probe.litellm, "acompletion", fake_acompletion)
-    monkeypatch.setattr(
-        "framework.guardrails.definitions.load_guardrail_definitions",
-        lambda: [
-            SimpleNamespace(
-                slug="pii_detection",
-                evaluator_type="llm",
-                allowed_models=(bedrock_model,),
-            )
-        ],
-    )
-
     await model_probe.probe_guardrail_model(
         guardrail_id="pii_detection",
         model=bedrock_model,

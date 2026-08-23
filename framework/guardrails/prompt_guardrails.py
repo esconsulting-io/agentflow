@@ -53,8 +53,9 @@ from framework.services.execution_contract import TERMINAL_OUTCOME_BLOCKED
 from framework.services.tenant_llm_service import (
     TenantModelPolicy,
     TenantModelPolicyError,
+    get_available_guardrail_model_ids,
     get_tenant_llm_service,
-    resolve_tenant_model,
+    resolve_guardrail_model_from_policy,
 )
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
@@ -356,59 +357,22 @@ async def _resolve_guardrail_models(
     tenant: str,
     model_policy: TenantModelPolicy | None = None,
 ) -> dict[str, GuardrailRuntimeSettings]:
-    """Resolve configured guardrail models against the tenant's enabled model policy."""
-    effective_models: dict[str, str] = {}
+    """Resolve configured guardrail models against one tenant policy snapshot."""
+    policy = model_policy or await get_tenant_llm_service().get_model_policy(tenant)
+    available_models = get_available_guardrail_model_ids(policy)
     resolved_settings: dict[str, GuardrailRuntimeSettings] = {}
 
     for guardrail_id, settings in guardrail_settings.items():
         configured_model = settings["model"]
-        effective_model = effective_models.get(configured_model)
-        if effective_model is None:
-            if configured_model in GUARDRAIL_POLICY_NATIVE_MODELS:
-                # Keep the specialized prompt protocol when its exact model is enabled. A remapped model must use
-                # the generic strict-schema evaluator selected later from the effective model.
-                try:
-                    resolved = await resolve_tenant_model(
-                        tenant,
-                        configured_model,
-                        allow_fallback=False,
-                        effective_policy=model_policy,
-                    )
-                except TenantModelPolicyError:
-                    resolved = await resolve_tenant_model(
-                        tenant,
-                        configured_model,
-                        allow_fallback=True,
-                        require_json_schema=True,
-                        effective_policy=model_policy,
-                    )
-            else:
-                resolved = await resolve_tenant_model(
-                    tenant,
-                    configured_model,
-                    allow_fallback=True,
-                    require_json_schema=True,
-                    effective_policy=model_policy,
-                )
-            effective_model = resolved.model
-            effective_models[configured_model] = effective_model
-            if resolved.was_remapped:
-                safe_increment("prompt_guardrails.model_fallback")
-                logger.info(
-                    f"Prompt guardrail model remapped for tenant={tenant} configured={configured_model} "
-                    f"effective={effective_model}",
-                    event="prompt_guardrails.model_fallback",
-                    data={
-                        "tenant": tenant,
-                        "configured_model": configured_model,
-                        "effective_model": effective_model,
-                    },
-                )
+        if configured_model not in available_models:
+            raise TenantModelPolicyError(
+                f"Guardrail model '{configured_model}' is not available for tenant '{tenant}'."
+            )
 
         resolved_settings[guardrail_id] = GuardrailRuntimeSettings(
             policy=settings["policy"],
             replacement_message=settings["replacement_message"],
-            model=effective_model,
+            model=configured_model,
         )
 
     return resolved_settings
@@ -533,14 +497,12 @@ async def _evaluate_policy_native_runtime_fallback(
     )
     try:
         if fallback_model is None:
-            resolved = await resolve_tenant_model(
-                tenant,
+            policy = model_policy or await get_tenant_llm_service().get_model_policy(tenant)
+            fallback_model = resolve_guardrail_model_from_policy(
+                policy,
                 DEFAULT_GUARDRAIL_LLM_MODEL,
-                allow_fallback=True,
-                require_json_schema=True,
-                effective_policy=model_policy,
+                tenant_id=tenant,
             )
-            fallback_model = resolved.model
             if fallback_model in GUARDRAIL_POLICY_NATIVE_MODELS:
                 raise TenantModelPolicyError("No non-policy-native strict-schema fallback model is available")
 

@@ -687,6 +687,19 @@ async def _sync_guardrail_catalog(db: Any) -> int:
     if not definitions:
         return 0
 
+    from framework.database.connection import get_current_tenant
+    from framework.services.tenant_llm_service import (
+        TenantModelPolicy,
+        TenantModelPolicyError,
+        get_tenant_llm_service,
+        resolve_guardrail_model_from_policy,
+    )
+
+    tenant = get_current_tenant()
+    model_policy: TenantModelPolicy | None = None
+    if tenant:
+        model_policy = await get_tenant_llm_service().get_model_policy(tenant)
+
     async with db.async_session_factory() as session:
         rows = await session.execute(text("SELECT id FROM agents WHERE is_active = true"))
         agent_ids = [r.id for r in rows.fetchall()]
@@ -694,6 +707,21 @@ async def _sync_guardrail_catalog(db: Any) -> int:
     # Upsert every catalog row before seeding any binding — assignments
     # reference guardrails.id, so the catalog must exist first.
     for definition in definitions:
+        default_model = definition.default_model
+        if definition.evaluator_type == "llm":
+            if model_policy is None:
+                raise RuntimeError(
+                    f"Cannot bootstrap LLM guardrail {definition.slug!r}: "
+                    "the tenant has no enabled chat model that supports strict JSON-schema responses"
+                )
+            try:
+                default_model = resolve_guardrail_model_from_policy(
+                    model_policy,
+                    definition.default_model,
+                    tenant_id=tenant,
+                )
+            except TenantModelPolicyError as exc:
+                raise RuntimeError(f"Cannot bootstrap LLM guardrail {definition.slug!r}: {exc}") from exc
         await db.upsert_db_guardrail(
             id=definition.id,
             slug=definition.slug,
@@ -703,8 +731,7 @@ async def _sync_guardrail_catalog(db: Any) -> int:
             execution_mode=definition.execution_mode,
             evaluator_type=definition.evaluator_type,
             default_policy=definition.default_policy,
-            default_model=definition.default_model,
-            allowed_models=definition.allowed_models,
+            default_model=default_model,
             default_config=definition.default_config,
             default_replacement_message=definition.default_replacement_message,
             cadence=definition.cadence,

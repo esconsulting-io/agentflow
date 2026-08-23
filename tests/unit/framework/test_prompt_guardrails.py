@@ -20,7 +20,7 @@ from framework.guardrails.constants import (
 from framework.guardrails.execution import GuardrailExecutionPlan, GuardrailRuntime
 from framework.guardrails.types import GuardrailRuntimeSettings
 from framework.services.execution_contract import TERMINAL_OUTCOME_BLOCKED
-from framework.services.tenant_llm_service import ResolvedTenantModel, TenantModelPolicy, TenantModelPolicyError
+from framework.services.tenant_llm_service import TenantModelPolicy, TenantModelPolicyError
 
 pytestmark = pytest.mark.unit
 
@@ -441,15 +441,64 @@ async def test_policy_native_failure_uses_existing_structured_model_fallback(mon
 
 
 @pytest.mark.asyncio
+async def test_configured_guardrail_model_is_not_remapped_when_tenant_disables_it(monkeypatch) -> None:
+    policy = TenantModelPolicy(
+        mode="platform",
+        configured_providers=frozenset({"openai"}),
+        allowed_models=frozenset(),
+        enabled_models=frozenset({"openai/gpt-5.4-mini"}),
+    )
+    monkeypatch.setattr(prompt_guardrails, "get_available_guardrail_model_ids", lambda _policy: set())
+
+    settings = {
+        PII_GUARDRAIL_ID: GuardrailRuntimeSettings(
+            policy="PII policy",
+            replacement_message="PII blocked",
+            model="openai/gpt-5.4-mini",
+        )
+    }
+
+    with pytest.raises(TenantModelPolicyError, match="not available"):
+        await prompt_guardrails._resolve_guardrail_models(
+            settings,
+            tenant="syncly",
+            model_policy=policy,
+        )
+
+
+@pytest.mark.asyncio
+async def test_guardrail_resolution_accepts_strict_schema_model_without_tools(monkeypatch) -> None:
+    model = "openrouter/example/no-tools-judge"
+    policy = TenantModelPolicy(
+        mode="byo",
+        configured_providers=frozenset({"openrouter"}),
+        allowed_models=frozenset({model}),
+    )
+    monkeypatch.setattr(prompt_guardrails, "get_available_guardrail_model_ids", lambda _policy: {model})
+
+    resolved = await prompt_guardrails._resolve_guardrail_models(
+        {
+            PII_GUARDRAIL_ID: GuardrailRuntimeSettings(
+                policy="PII policy",
+                replacement_message="PII blocked",
+                model=model,
+            )
+        },
+        tenant="syncly",
+        model_policy=policy,
+    )
+
+    assert resolved[PII_GUARDRAIL_ID]["model"] == model
+
+
+@pytest.mark.asyncio
 async def test_policy_native_only_guardrail_resolves_policy_compliant_structured_fallback(monkeypatch) -> None:
     policy = TenantModelPolicy(
         mode="platform",
         configured_providers=frozenset({"openai"}),
         allowed_models=frozenset({"openai/gpt-5.4-mini"}),
     )
-    resolve_fallback = AsyncMock(
-        return_value=ResolvedTenantModel(model="openai/gpt-5.4-mini", policy=policy, was_remapped=False)
-    )
+    resolve_fallback = Mock(return_value="openai/gpt-5.4-mini")
     structured_evaluate = AsyncMock(return_value=_verdict(state=GUARDRAIL_CLEAR_STATE))
     monkeypatch.setattr(prompt_guardrails, "_resolve_guardrail_models", AsyncMock(side_effect=lambda value, **_: value))
     monkeypatch.setattr(
@@ -458,7 +507,7 @@ async def test_policy_native_only_guardrail_resolves_policy_compliant_structured
         AsyncMock(side_effect=TimeoutError("timed out")),
     )
     monkeypatch.setattr(prompt_guardrails, "_evaluate_structured_guardrails", structured_evaluate)
-    monkeypatch.setattr(prompt_guardrails, "resolve_tenant_model", resolve_fallback)
+    monkeypatch.setattr(prompt_guardrails, "resolve_guardrail_model_from_policy", resolve_fallback)
     monkeypatch.setattr(prompt_guardrails, "safe_increment", Mock())
     monkeypatch.setattr(prompt_guardrails.logger, "warning", Mock())
     cancel = AsyncMock()
@@ -481,12 +530,10 @@ async def test_policy_native_only_guardrail_resolves_policy_compliant_structured
     )
 
     assert verdict.state == GUARDRAIL_CLEAR_STATE
-    resolve_fallback.assert_awaited_once_with(
-        "syncly",
-        "openai/gpt-5.4-mini",
-        allow_fallback=True,
-        require_json_schema=True,
-        effective_policy=policy,
+    resolve_fallback.assert_called_once_with(
+        policy,
+        prompt_guardrails.DEFAULT_GUARDRAIL_LLM_MODEL,
+        tenant_id="syncly",
     )
     assert structured_evaluate.await_args.kwargs["model"] == "openai/gpt-5.4-mini"
     cancel.assert_not_awaited()
@@ -593,8 +640,8 @@ async def test_policy_native_runtime_fallback_failure_without_sibling_is_typed_a
     )
     monkeypatch.setattr(
         prompt_guardrails,
-        "resolve_tenant_model",
-        AsyncMock(return_value=ResolvedTenantModel(model="openai/gpt-5.4-mini", policy=policy, was_remapped=False)),
+        "resolve_guardrail_model_from_policy",
+        Mock(return_value="openai/gpt-5.4-mini"),
     )
     monkeypatch.setattr(prompt_guardrails, "safe_increment", metric)
     monkeypatch.setattr(prompt_guardrails.logger, "warning", logger_warning)
@@ -679,31 +726,21 @@ def test_guardrail_runtime_defaults_allow_bounded_reasoning_output() -> None:
 
 
 @pytest.mark.asyncio
-async def test_guardrails_fall_back_to_one_structured_bedrock_evaluation(monkeypatch) -> None:
+async def test_guardrails_do_not_remap_disabled_configured_models(monkeypatch) -> None:
     configured_model = "openai/gpt-5.4-mini"
-    policy_native_model = "openrouter/openai/gpt-oss-safeguard-20b"
-    bedrock_model = "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
-    policy = TenantModelPolicy(
-        mode="byo",
-        configured_providers=frozenset({"bedrock"}),
-        allowed_models=frozenset({bedrock_model}),
+    model_service = Mock()
+    model_service.get_model_policy = AsyncMock(
+        return_value=TenantModelPolicy(
+            mode="platform",
+            configured_providers=frozenset({"openai"}),
+            allowed_models=frozenset(),
+            enabled_models=frozenset({configured_model}),
+        )
     )
-    resolve_calls: list[dict[str, object]] = []
-
-    async def resolve_model(tenant: str, model: str, **kwargs: object) -> ResolvedTenantModel:
-        resolve_calls.append({"tenant": tenant, "model": model, **kwargs})
-        if model == policy_native_model and kwargs["allow_fallback"] is False:
-            raise TenantModelPolicyError("model is not allowed")
-        return ResolvedTenantModel(model=bedrock_model, policy=policy, was_remapped=True)
-
-    structured_verdict = _verdict(state=GUARDRAIL_CLEAR_STATE, label="", evidence=None, triggered=())
-    structured_evaluate = AsyncMock(return_value=structured_verdict)
-    native_evaluate = AsyncMock()
-    metric = Mock()
-    monkeypatch.setattr(prompt_guardrails, "resolve_tenant_model", resolve_model)
+    structured_evaluate = AsyncMock()
+    monkeypatch.setattr(prompt_guardrails, "get_tenant_llm_service", lambda: model_service)
+    monkeypatch.setattr(prompt_guardrails, "get_available_guardrail_model_ids", lambda _policy: set())
     monkeypatch.setattr(prompt_guardrails, "_evaluate_structured_guardrails", structured_evaluate)
-    monkeypatch.setattr(prompt_guardrails, "_evaluate_policy_native_guardrails", native_evaluate)
-    monkeypatch.setattr(prompt_guardrails, "safe_increment", metric)
 
     settings = {
         PII_GUARDRAIL_ID: GuardrailRuntimeSettings(
@@ -711,55 +748,19 @@ async def test_guardrails_fall_back_to_one_structured_bedrock_evaluation(monkeyp
             replacement_message="PII blocked",
             model=configured_model,
         ),
-        ADHERENCE_GUARDRAIL_ID: GuardrailRuntimeSettings(
-            policy="Adherence policy",
-            replacement_message="Adherence blocked",
-            model=configured_model,
-        ),
-        ROOST_OPEN_SAFETY_GUARDRAIL_ID: GuardrailRuntimeSettings(
-            policy="ROOST policy",
-            replacement_message="ROOST blocked",
-            model=policy_native_model,
-        ),
     }
 
-    verdict = await prompt_guardrails.evaluate_guardrail_policies(
-        user_text="hello",
-        guardrail_settings=settings,
-        tenant="enterprise",
-        conversation_id="conv_1",
-        root_call_id="call_1",
-    )
+    with pytest.raises(TenantModelPolicyError, match="not available"):
+        await prompt_guardrails.evaluate_guardrail_policies(
+            user_text="hello",
+            guardrail_settings=settings,
+            tenant="enterprise",
+            conversation_id="conv_1",
+            root_call_id="call_1",
+        )
 
-    assert verdict == structured_verdict
-    native_evaluate.assert_not_awaited()
-    structured_evaluate.assert_awaited_once()
-    assert structured_evaluate.await_args.kwargs["model"] == bedrock_model
-    assert set(structured_evaluate.await_args.kwargs["guardrail_settings"]) == set(settings)
-    assert resolve_calls == [
-        {
-            "tenant": "enterprise",
-            "model": configured_model,
-            "allow_fallback": True,
-            "require_json_schema": True,
-            "effective_policy": None,
-        },
-        {
-            "tenant": "enterprise",
-            "model": policy_native_model,
-            "allow_fallback": False,
-            "effective_policy": None,
-        },
-        {
-            "tenant": "enterprise",
-            "model": policy_native_model,
-            "allow_fallback": True,
-            "require_json_schema": True,
-            "effective_policy": None,
-        },
-    ]
-    assert metric.call_count == 2
-    metric.assert_called_with("prompt_guardrails.model_fallback")
+    model_service.get_model_policy.assert_awaited_once_with("enterprise")
+    structured_evaluate.assert_not_awaited()
 
 
 def _background_prompt_plan(slug: str, *, model: str = "openai/gpt-5.4-mini") -> GuardrailExecutionPlan:

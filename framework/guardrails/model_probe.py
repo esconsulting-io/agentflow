@@ -27,6 +27,7 @@ from framework.llm.litellm_service import (
     record_provider_attempt_failure,
     record_raw_chat_completion_usage,
 )
+from framework.llm.model_registry import supports_json_schema_response_format
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
 from framework.security.redaction import redact_text
@@ -44,8 +45,8 @@ async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, p
     definition = next((item for item in load_guardrail_definitions() if item.slug == guardrail_id), None)
     if definition is None or definition.evaluator_type != "llm":
         raise ValueError("guardrail_id is invalid")
-    if model not in definition.allowed_models:
-        raise ValueError(f"model is not allowed for guardrail {guardrail_id!r}")
+    if not supports_json_schema_response_format(model):
+        raise ValueError(f"Guardrail model {model!r} must support strict JSON-schema responses")
     tenant_service = get_tenant_llm_service()
     try:
         credentials = await tenant_service.resolve_litellm_credentials(tenant, model)
@@ -63,11 +64,10 @@ async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, p
         budget_context=tenant_budget_context(tenant),
     )
 
-    response_format: dict[str, Any] | None = None
+    response_format = build_guardrail_verdict_response_format((guardrail_id,))
     try:
         if model in GUARDRAIL_POLICY_NATIVE_MODELS:
             messages = build_policy_native_messages(policy=policy, user_text=_PROBE_USER_TEXT)
-            response_format = build_guardrail_verdict_response_format((guardrail_id,))
             temperature = GUARDRAIL_POLICY_NATIVE_TEMPERATURE
             max_tokens = GUARDRAIL_POLICY_NATIVE_MAX_TOKENS
         else:
@@ -76,7 +76,7 @@ async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, p
                 {"role": "user", "content": _PROBE_USER_TEXT},
             ]
             temperature = 0.0
-            max_tokens = 32
+            max_tokens = GUARDRAIL_POLICY_NATIVE_MAX_TOKENS
 
         await check_llm_rate_limit(tenant, context=usage_context)
         usage_event_key = f"guardrail_probe_{guardrail_id}_{time.time_ns()}"
@@ -127,13 +127,12 @@ async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, p
             usage_event_key=usage_event_key,
             provider_budget_attempt=provider_budget_attempt,
         )
-        if model in GUARDRAIL_POLICY_NATIVE_MODELS:
-            content = response.choices[0].message.content if getattr(response, "choices", None) else None
-            payload = extract_json_object(content)
-            if not isinstance(payload, dict) or payload.get("state") not in (0, -1, 1):
-                raise ValueError(f"Guardrail model {model!r} returned an invalid probe verdict")
-        elif not getattr(response, "choices", None):
+        if not getattr(response, "choices", None):
             raise ValueError(f"Guardrail model {model!r} returned an empty probe response")
+        content = response.choices[0].message.content
+        payload = extract_json_object(content)
+        if not isinstance(payload, dict) or payload.get("state") not in (0, -1, 1):
+            raise ValueError(f"Guardrail model {model!r} returned an invalid probe verdict")
     except litellm.exceptions.AuthenticationError:
         # LiteLLM may legitimately source platform credentials from standard
         # provider environment variables when ``params`` has no explicit key.

@@ -47,6 +47,7 @@ def _catalog_setting(
             "required": [],
             "additionalProperties": False,
         },
+        "available_models": ["openai/gpt-5.4-mini"] if evaluator_type == "llm" else [],
         "allowed_models": ["openai/gpt-5.4-mini"] if evaluator_type == "llm" else [],
         "cadence": cadence,
         "enabled": enabled,
@@ -201,10 +202,13 @@ async def test_get_agent_guardrails_marks_assigned(monkeypatch: pytest.MonkeyPat
     assert by_id["pii_detection"].policy == "Agent-owned policy"
     assert by_id["pii_detection"].replacement_message == "Agent-owned replacement"
     assert by_id["pii_detection"].instance_id == "instance-pii_detection"
+    assert by_id["pii_detection"].available_models == ["openai/gpt-5.4-mini"]
+    assert by_id["pii_detection"].allowed_models == by_id["pii_detection"].available_models
     assert by_id["roost_open_safety"].available_in_catalog is False
     assert by_id["maximum_response_length"].stage == "response"
     assert by_id["maximum_response_length"].execution_mode == "blocking"
     assert by_id["maximum_response_length"].evaluator_type == "deterministic"
+    assert by_id["maximum_response_length"].available_models == []
     assert by_id["email_html_compatibility"].assigned is False
 
 
@@ -226,6 +230,24 @@ async def test_get_agent_guardrails_keeps_assigned_instance_when_catalog_row_is_
     assert instance.assigned is True
     assert instance.available_in_catalog is False
     assert instance.policy == "Agent-owned policy"
+    assert instance.available_models == ["openai/gpt-5.4-mini"]
+
+
+@pytest.mark.asyncio
+async def test_get_agent_guardrails_reads_model_options_from_an_llm_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = _FakeDB()
+    _patch(monkeypatch, db)
+
+    async def _deterministic_first_catalog() -> list[dict]:
+        return [_CATALOG[3], *_CATALOG[:3], *_CATALOG[4:]]
+
+    monkeypatch.setattr(guardrails_endpoint, "get_guardrail_settings", _deterministic_first_catalog)
+
+    response = await guardrails_endpoint.get_agent_guardrails(id="agent-1", current_user=_ADMIN_USER)
+
+    assert next(item for item in response if item.id == "pii_detection").available_models == ["openai/gpt-5.4-mini"]
 
 
 @pytest.mark.asyncio

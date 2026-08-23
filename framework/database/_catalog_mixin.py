@@ -480,7 +480,7 @@ class _ContentCatalogMixin:
         evaluator_type: str,
         default_policy: str | None,
         default_model: str | None,
-        allowed_models: Sequence[str],
+        allowed_models: Sequence[str] = (),
         default_config: dict[str, object],
         default_replacement_message: str,
         cadence: str,
@@ -489,12 +489,15 @@ class _ContentCatalogMixin:
 
         New rows are created with effective values equal to the shipped
         defaults. On conflict only code-owned metadata (label, description,
-        evaluator type, allowed models, and defaults are refreshed. Effective
-        values, including cadence, follow new defaults only until a tenant
-        customizes the guardrail. Runtime participation belongs exclusively to
-        the per-agent assignment.
+        evaluator type, and defaults) are refreshed. The legacy allowed-models
+        column is retained for schema compatibility; runtime eligibility is
+        resolved from the tenant model policy. Effective values, including
+        cadence, follow new defaults only until a tenant customizes the
+        guardrail. Runtime participation belongs exclusively to the per-agent
+        assignment.
         """
         try:
+            previous = await self.get_db_guardrail(id=id)
             async with self.async_session_factory() as session:
                 await session.execute(
                     text(
@@ -564,10 +567,73 @@ class _ContentCatalogMixin:
             guardrail = await self.get_db_guardrail(id=id)
             if guardrail is None:
                 raise RuntimeError(f"Upserted guardrail {id!r} not found")
+            if previous is not None:
+                await self._refresh_system_default_guardrail_instances(id, previous)
             return guardrail
         except SQLAlchemyError as e:
             logger.error(f"Failed to upsert guardrail {id!r}: {e}")
             raise
+
+    async def _refresh_system_default_guardrail_instances(
+        self,
+        guardrail_id: str,
+        previous: dict[str, Any],
+    ) -> None:
+        """Refresh untouched system-default snapshots after a catalog default changes."""
+        async with self.async_session_factory() as session:
+            await session.execute(
+                text(
+                    """
+                    UPDATE agent_guardrails AS instance
+                    SET guardrail_slug = catalog.slug,
+                        label = catalog.label,
+                        description = catalog.description,
+                        stage = catalog.stage,
+                        execution_mode = catalog.execution_mode,
+                        evaluator_type = catalog.evaluator_type,
+                        policy = catalog.policy,
+                        model = catalog.model,
+                        allowed_models = catalog.allowed_models,
+                        config = catalog.config,
+                        replacement_message = catalog.replacement_message,
+                        cadence = catalog.cadence,
+                        updated_at = CURRENT_TIMESTAMP
+                    FROM guardrails AS catalog
+                    WHERE catalog.id = instance.guardrail_id
+                      AND catalog.id = CAST(:guardrail_id AS uuid)
+                      AND instance.is_active IS TRUE
+                      AND instance.assignment_source = 'system_default'
+                      AND instance.guardrail_slug IS NOT DISTINCT FROM :previous_slug
+                      AND instance.label IS NOT DISTINCT FROM :previous_label
+                      AND instance.description IS NOT DISTINCT FROM :previous_description
+                      AND instance.stage IS NOT DISTINCT FROM :previous_stage
+                      AND instance.execution_mode IS NOT DISTINCT FROM :previous_execution_mode
+                      AND instance.evaluator_type IS NOT DISTINCT FROM :previous_evaluator_type
+                      AND instance.policy IS NOT DISTINCT FROM CAST(:previous_policy AS text)
+                      AND instance.model IS NOT DISTINCT FROM CAST(:previous_model AS text)
+                      AND instance.allowed_models IS NOT DISTINCT FROM CAST(:previous_allowed_models AS jsonb)
+                      AND instance.config IS NOT DISTINCT FROM CAST(:previous_config AS jsonb)
+                      AND instance.replacement_message IS NOT DISTINCT FROM :previous_replacement_message
+                      AND instance.cadence IS NOT DISTINCT FROM :previous_cadence
+                    """
+                ),
+                {
+                    "guardrail_id": guardrail_id,
+                    "previous_slug": previous["slug"],
+                    "previous_label": previous["label"],
+                    "previous_description": previous["description"],
+                    "previous_stage": previous["stage"],
+                    "previous_execution_mode": previous["execution_mode"],
+                    "previous_evaluator_type": previous["evaluator_type"],
+                    "previous_policy": previous["policy"],
+                    "previous_model": previous["model"],
+                    "previous_allowed_models": json.dumps(previous["allowed_models"]),
+                    "previous_config": json.dumps(previous["config"]),
+                    "previous_replacement_message": previous["replacement_message"],
+                    "previous_cadence": previous["cadence"],
+                },
+            )
+            await session.commit()
 
     _GUARDRAIL_COLUMNS = (
         "id::text, slug, label, description, stage, execution_mode, evaluator_type, policy, model, allowed_models, "
@@ -620,7 +686,12 @@ class _ContentCatalogMixin:
             raise
 
     async def set_db_guardrail_available_in_catalog(
-        self, slug: str, available: bool, *, updated_by: str
+        self,
+        slug: str,
+        available: bool,
+        *,
+        updated_by: str,
+        expected_updated_at: object | None = None,
     ) -> dict[str, Any] | None:
         """Flip a guardrail's catalog visibility; return the updated row or ``None``.
 
@@ -632,17 +703,26 @@ class _ContentCatalogMixin:
         """
         try:
             async with self.async_session_factory() as session:
-                await session.execute(
+                result = await session.execute(
                     text(
-                        "UPDATE guardrails "
+                        f"UPDATE guardrails "
                         "SET available_in_catalog = :available, updated_by_user_id = :updated_by, "
                         "updated_at = CURRENT_TIMESTAMP "
-                        "WHERE slug = :slug AND is_active = true"
+                        "WHERE slug = :slug AND is_active = true "
+                        "AND (CAST(:expected_updated_at AS timestamp) IS NULL "
+                        "OR updated_at = CAST(:expected_updated_at AS timestamp)) "
+                        f"RETURNING {self._GUARDRAIL_COLUMNS}"
                     ),
-                    {"slug": slug, "available": available, "updated_by": updated_by},
+                    {
+                        "slug": slug,
+                        "available": available,
+                        "updated_by": updated_by,
+                        "expected_updated_at": expected_updated_at,
+                    },
                 )
+                row = result.fetchone()
                 await session.commit()
-            return await self.get_db_guardrail(slug=slug)
+            return dict(row._mapping) if row else None
         except SQLAlchemyError as e:
             logger.error(f"Failed to set guardrail {slug!r} available_in_catalog={available}: {e}")
             raise

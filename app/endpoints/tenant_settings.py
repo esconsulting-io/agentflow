@@ -112,6 +112,8 @@ class TenantGuardrailSetting(BaseModel):
     enabled: bool
     default_enabled: bool
     available_in_catalog: bool
+    available_models: list[str]
+    # Deprecated wire-compatible alias; both fields use the tenant-resolved choices.
     allowed_models: list[str]
     is_custom: bool
 

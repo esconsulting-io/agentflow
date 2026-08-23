@@ -8,6 +8,7 @@ import uuid
 import pytest
 from sqlalchemy import text
 
+from framework.bootstrap import tenant_bootstrap
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
     EMAIL_HTML_COMPATIBILITY_GUARDRAIL_ID,
@@ -55,6 +56,9 @@ async def test_catalog_customization_and_hiding_do_not_change_agent_instances(
             EMAIL_HTML_COMPATIBILITY_GUARDRAIL_ID,
         }
         default = settings[PII_GUARDRAIL_ID]
+        assert default["model"] in default["available_models"]
+        assert default["allowed_models"] == default["available_models"]
+        assert settings[MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID]["available_models"] == []
         async with db.async_session_factory() as session:
             agent_id, guardrail_id = (
                 await session.execute(
@@ -180,6 +184,74 @@ async def test_catalog_customization_and_hiding_do_not_change_agent_instances(
         assert instance.replacement_message == "Agent-only replacement."
         assert instance.cadence == "first_message"
         assert instance.updated_by_user_id == "guardrail-agent-test"
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_refreshes_untouched_system_default_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with disposable_guardrail_tenant("bootstrap-refresh") as (_tenant, db):
+        settings = {item["id"]: item for item in await get_guardrail_settings()}
+        catalog_before = settings[PII_GUARDRAIL_ID]
+        old_model = next(model for model in catalog_before["available_models"] if model != catalog_before["model"])
+
+        async with db.async_session_factory() as session:
+            agent_id, guardrail_id = (
+                await session.execute(
+                    text(
+                        """
+                        SELECT agent.id, guardrail.id
+                        FROM agents AS agent CROSS JOIN guardrails AS guardrail
+                        WHERE agent.is_active IS TRUE AND guardrail.slug = :slug
+                        LIMIT 1
+                        """
+                    ),
+                    {"slug": PII_GUARDRAIL_ID},
+                )
+            ).one()
+            await db.assign_guardrail_if_absent_in_session(
+                session,
+                str(agent_id),
+                str(guardrail_id),
+                assignment_source="system_default",
+            )
+            await session.flush()
+            await session.execute(
+                text(
+                    """
+                    UPDATE guardrails
+                    SET model = :model, default_model = :model, is_custom = false
+                    WHERE slug = :slug
+                    """
+                ),
+                {"slug": PII_GUARDRAIL_ID, "model": old_model},
+            )
+            await session.execute(
+                text(
+                    """
+                    UPDATE agent_guardrails
+                    SET model = :model
+                    WHERE agent_id = :agent_id AND guardrail_slug = :slug
+                    """
+                ),
+                {"agent_id": agent_id, "slug": PII_GUARDRAIL_ID, "model": old_model},
+            )
+            await session.commit()
+
+        await tenant_bootstrap._sync_guardrail_catalog(db)
+
+        catalog_after = await db.get_db_guardrail(slug=PII_GUARDRAIL_ID)
+        instance = await db.get_agent_guardrail_instance(agent_id, PII_GUARDRAIL_ID)
+        assert catalog_after is not None
+        assert instance is not None
+        assert catalog_after["model"] == catalog_before["model"]
+        assert instance["model"] == catalog_after["model"]
+        payload = tenant_config_service._agent_guardrail_setting_payload(
+            instance,
+            available_in_catalog=True,
+            default_model=catalog_after["default_model"],
+        )
+        assert payload["is_custom"] is False
 
 
 @pytest.mark.asyncio

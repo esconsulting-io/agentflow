@@ -112,7 +112,6 @@ class GuardrailDefinition:
     mandatory: bool = False
     default_policy: str | None = None
     default_model: str | None = None
-    allowed_models: tuple[str, ...] = ()
     default_config: dict[str, object] = field(default_factory=dict)
     config_schema: dict[str, object] = field(default_factory=_empty_config_schema)
     deterministic_evaluator: DeterministicGuardrailEvaluator | None = None
@@ -137,14 +136,8 @@ class GuardrailDefinition:
                 raise ValueError(f"GuardrailDefinition {self.slug!r} requires a default policy")
             if not self.default_model:
                 raise ValueError(f"GuardrailDefinition {self.slug!r} requires a default model")
-            if not self.allowed_models:
-                raise ValueError(f"GuardrailDefinition {self.slug!r} requires at least one allowed model")
-            if self.default_model not in self.allowed_models:
-                raise ValueError(
-                    f"GuardrailDefinition {self.slug!r} default_model {self.default_model!r} must be in allowed_models"
-                )
         else:
-            if self.default_policy is not None or self.default_model is not None or self.allowed_models:
+            if self.default_policy is not None or self.default_model is not None:
                 raise ValueError(f"GuardrailDefinition {self.slug!r} cannot declare LLM configuration")
             if self.deterministic_evaluator is None:
                 raise ValueError(f"GuardrailDefinition {self.slug!r} requires a deterministic evaluator")

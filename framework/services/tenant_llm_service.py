@@ -113,6 +113,7 @@ __all__ = [
     "TenantLLMService",
     "TenantModelPolicy",
     "TenantModelPolicyError",
+    "get_available_guardrail_model_ids",
     "bedrock_litellm_params",
     "cached_tenant_litellm_credentials",
     "get_supported_byo_model_ids",
@@ -123,6 +124,7 @@ __all__ = [
     "openrouter_litellm_params",
     "resolve_reflection_model",
     "resolve_reflection_model_from_policy",
+    "resolve_guardrail_model_from_policy",
     "resolve_tenant_api_key",
     "resolve_tenant_litellm_credentials",
     "resolve_tenant_model",
@@ -164,6 +166,15 @@ class TenantModelPolicy:
             return False
         return not self.uses_byo or model in self.allowed_models
 
+    def is_guardrail_model_enabled(self, model: str) -> bool:
+        """Return whether a chat model is enabled for guardrail evaluation."""
+        if get_model_category(model) != "chat":
+            return False
+        provider = get_model_provider(model, default="")
+        if not self.is_provider_enabled(provider) or model in self.disabled_models:
+            return False
+        return model in (self.allowed_models if self.uses_byo else self.enabled_models)
+
 
 @dataclass(frozen=True)
 class ResolvedTenantModel:
@@ -193,6 +204,34 @@ class TenantModelPolicyError(RuntimeError):
 def get_available_chat_model_ids(policy: TenantModelPolicy) -> set[str]:
     """Return catalog chat models currently allowed by a tenant policy."""
     return {model_id for model_id in get_agentflow_model_catalog_ids() if policy.is_model_enabled(model_id)}
+
+
+def get_available_guardrail_model_ids(policy: TenantModelPolicy) -> set[str]:
+    """Return live tenant-enabled chat models that support strict JSON-schema responses."""
+    return {
+        model_id
+        for model_id in get_known_model_ids()
+        if is_model_currently_available(model_id)
+        and policy.is_guardrail_model_enabled(model_id)
+        and supports_json_schema_response_format(model_id)
+    }
+
+
+def resolve_guardrail_model_from_policy(
+    policy: TenantModelPolicy,
+    preferred_model: str | None,
+    *,
+    tenant_id: str | None = None,
+) -> str:
+    """Select a live strict-schema guardrail model, preferring the shipped default."""
+    available_models = get_available_guardrail_model_ids(policy)
+    if not available_models:
+        raise TenantModelPolicyError(
+            f"Tenant '{tenant_id}' has no enabled chat model that supports strict JSON-schema responses."
+        )
+    if preferred_model is not None and preferred_model in available_models:
+        return preferred_model
+    return sort_model_ids_for_display(available_models)[0]
 
 
 def get_supported_byo_model_ids(provider: str | None = None) -> list[str]:

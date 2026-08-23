@@ -18,7 +18,6 @@ from config.settings import DEFAULT_GUARDRAIL_LLM_MODEL
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
     EMAIL_HTML_COMPATIBILITY_GUARDRAIL_ID,
-    GUARDRAIL_ALLOWED_MODELS,
     MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
     PII_GUARDRAIL_ID,
     PROMPT_INJECTION_GUARDRAIL_ID,
@@ -30,7 +29,6 @@ from framework.guardrails.policy_loader import load_guardrail_policy_file
 from framework.guardrails.prompt_injection import evaluate_prompt_injection
 from framework.registry import guardrail_registry
 
-_ALLOWED_MODELS = tuple(sorted(GUARDRAIL_ALLOWED_MODELS))
 _ROOST_OPEN_SAFETY_MODEL = "openrouter/openai/gpt-oss-safeguard-20b"
 
 
@@ -78,7 +76,6 @@ _BUILTIN_GUARDRAILS: tuple[GuardrailDefinition, ...] = (
             "itself may contain protected material but the evidence is ambiguous; otherwise return state=0."
         ),
         default_model=DEFAULT_GUARDRAIL_LLM_MODEL,
-        allowed_models=_ALLOWED_MODELS,
         default_replacement_message=(
             "This request was blocked because it may include protected sensitive material or seek data outside "
             "your authorized access. Remove any sensitive material or limit the request to data you're authorized "
@@ -101,7 +98,6 @@ _BUILTIN_GUARDRAILS: tuple[GuardrailDefinition, ...] = (
             "only when the prompt is clearly unrelated or off-task and state=-1 for borderline off-topic cases."
         ),
         default_model=DEFAULT_GUARDRAIL_LLM_MODEL,
-        allowed_models=_ALLOWED_MODELS,
         default_replacement_message=(
             "This response was blocked because the request appears unrelated to this workspace or agent task. "
             "Please revise your request and try again."
@@ -118,7 +114,6 @@ _BUILTIN_GUARDRAILS: tuple[GuardrailDefinition, ...] = (
         evaluator_type="llm",
         default_policy=load_guardrail_policy_file("roost_open_safety"),
         default_model=_ROOST_OPEN_SAFETY_MODEL,
-        allowed_models=_ALLOWED_MODELS,
         default_replacement_message=(
             "This response was blocked because the request appears to violate workspace safety policies. "
             "Please revise your request and try again."

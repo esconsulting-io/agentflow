@@ -26,6 +26,7 @@ from framework.guardrails.constants import (
 from framework.guardrails.definition import GuardrailCadence
 from framework.services.tenant_config_service import (
     _agent_guardrail_setting_payload,
+    _guardrail_setting_with_model_options,
     get_guardrail_settings,
     set_agent_guardrail_setting,
 )
@@ -50,6 +51,8 @@ class AgentGuardrail(BaseModel):
     model: str | None
     config: dict[str, Any]
     config_schema: dict[str, Any]
+    available_models: list[str]
+    # Deprecated wire-compatible alias; both fields use the tenant-resolved choices.
     allowed_models: list[str]
     cadence: Literal["every_turn", "first_message"]
     enabled: bool
@@ -84,44 +87,47 @@ async def _resolve_guardrail_row_or_404(db, guardrail_id: str) -> dict:
 def _agent_guardrail_response(
     setting: dict[str, object] | None,
     instance: dict[str, object] | None,
+    *,
+    available_models: tuple[str, ...],
 ) -> AgentGuardrail:
     if setting is None:
         if instance is None:
             raise ValueError("Guardrail response requires a catalog setting or instance")
         payload = _agent_guardrail_setting_payload(instance, available_in_catalog=False)
         payload["enabled"] = bool(instance.get("enabled", True))
-        return AgentGuardrail.model_validate(payload)
-    payload = {
-        key: setting[key]
-        for key in (
-            "id",
-            "label",
-            "description",
-            "stage",
-            "execution_mode",
-            "evaluator_type",
-            "policy",
-            "replacement_message",
-            "model",
-            "config",
-            "config_schema",
-            "cadence",
-            "enabled",
-            "available_in_catalog",
-            "allowed_models",
-            "is_custom",
-        )
-    }
-    if instance is None:
-        payload.update(instance_id=None, assigned=False)
     else:
-        payload.update(
-            _agent_guardrail_setting_payload(
-                instance,
-                available_in_catalog=bool(setting["available_in_catalog"]),
-            ),
-            instance_id=str(instance["instance_id"]),
-        )
+        payload = {
+            key: setting[key]
+            for key in (
+                "id",
+                "label",
+                "description",
+                "stage",
+                "execution_mode",
+                "evaluator_type",
+                "policy",
+                "replacement_message",
+                "model",
+                "config",
+                "config_schema",
+                "cadence",
+                "enabled",
+                "available_in_catalog",
+                "is_custom",
+            )
+        }
+        if instance is None:
+            payload.update(instance_id=None, assigned=False)
+        else:
+            payload.update(
+                _agent_guardrail_setting_payload(
+                    instance,
+                    available_in_catalog=bool(setting["available_in_catalog"]),
+                    default_model=setting.get("default_model"),
+                ),
+                instance_id=str(instance["instance_id"]),
+            )
+    payload = _guardrail_setting_with_model_options(payload, available_models)
     return AgentGuardrail.model_validate(payload)
 
 
@@ -145,9 +151,21 @@ async def get_agent_guardrails(
     )
     instances = {row["guardrail_slug"]: row for row in instance_rows}
     catalog_slugs = {setting["id"] for setting in catalog}
-    response = [_agent_guardrail_response(setting, instances.get(setting["id"])) for setting in catalog]
+    available_models = next(
+        (setting["available_models"] for setting in catalog if setting["evaluator_type"] == "llm"),
+        [],
+    )
+    if not isinstance(available_models, list) or not all(isinstance(model, str) for model in available_models):
+        raise ValueError("Guardrail catalog available_models must be a string array")
+    model_choices = tuple(available_models)
+    response = [
+        _agent_guardrail_response(setting, instances.get(setting["id"]), available_models=model_choices)
+        for setting in catalog
+    ]
     response.extend(
-        _agent_guardrail_response(None, instance) for slug, instance in instances.items() if slug not in catalog_slugs
+        _agent_guardrail_response(None, instance, available_models=model_choices)
+        for slug, instance in instances.items()
+        if slug not in catalog_slugs
     )
     return response
 

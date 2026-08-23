@@ -9,7 +9,6 @@ import pytest
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
     EMAIL_HTML_COMPATIBILITY_GUARDRAIL_ID,
-    GUARDRAIL_ALLOWED_MODELS,
     MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
     PII_GUARDRAIL_ID,
     PROMPT_INJECTION_GUARDRAIL_ID,
@@ -22,8 +21,6 @@ from framework.registry import GuardrailRegistry
 
 pytestmark = pytest.mark.unit
 
-_ALLOWED = tuple(sorted(GUARDRAIL_ALLOWED_MODELS))
-
 
 def _definition(slug: str, **overrides: Any) -> GuardrailDefinition:
     kwargs: dict[str, Any] = {
@@ -34,8 +31,7 @@ def _definition(slug: str, **overrides: Any) -> GuardrailDefinition:
         "execution_mode": "background",
         "evaluator_type": "llm",
         "default_policy": "Flag anything suspicious.",
-        "default_model": _ALLOWED[0],
-        "allowed_models": _ALLOWED,
+        "default_model": "openai/gpt-5.4-mini",
         "default_replacement_message": "Blocked by the test guardrail.",
         "cadence": "every_turn",
         "assigned_by_default": True,
@@ -71,7 +67,6 @@ def test_builtin_guardrails_registered_with_shipped_defaults() -> None:
         assert definition.stage == "prompt"
         assert definition.execution_mode == "background"
         assert definition.evaluator_type == "llm"
-        assert definition.default_model in definition.allowed_models
         # Deterministic catalog id keyed on slug.
         assert definition.id == guardrail_id_for(definition.slug)
 
@@ -85,7 +80,6 @@ def test_builtin_guardrails_registered_with_shipped_defaults() -> None:
     assert maximum_length.evaluator_type == "deterministic"
     assert maximum_length.default_policy is None
     assert maximum_length.default_model is None
-    assert maximum_length.allowed_models == ()
     assert maximum_length.default_config == {"max_characters": 2000}
     assert maximum_length.config_schema == {
         "type": "object",
@@ -108,7 +102,6 @@ def test_builtin_guardrails_registered_with_shipped_defaults() -> None:
     assert prompt_injection.evaluator_type == "deterministic"
     assert prompt_injection.default_policy is None
     assert prompt_injection.default_model is None
-    assert prompt_injection.allowed_models == ()
     assert prompt_injection.default_config == {}
     assert prompt_injection.assigned_by_default is False
     assert prompt_injection.user_prompt_only is True
@@ -124,9 +117,10 @@ def test_builtin_guardrails_registered_with_shipped_defaults() -> None:
     assert email_html.deterministic_evaluator is evaluate_email_html
 
 
-def test_definition_rejects_default_model_outside_allowed() -> None:
-    with pytest.raises(ValueError, match="must be in allowed_models"):
-        _definition("bad_model", default_model="openai/not-allowed")
+def test_definition_accepts_any_preferred_model_id() -> None:
+    definition = _definition("custom_model", default_model="openai/not-in-the-built-in-catalog")
+
+    assert definition.default_model == "openai/not-in-the-built-in-catalog"
 
 
 def test_llm_definition_requires_policy_and_model() -> None:
@@ -142,8 +136,7 @@ def test_deterministic_definition_rejects_llm_configuration() -> None:
             "deterministic_with_model",
             evaluator_type="deterministic",
             default_policy=None,
-            default_model=None,
-            allowed_models=_ALLOWED,
+            default_model="openai/gpt-5.4-mini",
         )
 
 
@@ -154,7 +147,6 @@ def test_deterministic_definition_requires_evaluator() -> None:
             evaluator_type="deterministic",
             default_policy=None,
             default_model=None,
-            allowed_models=(),
         )
 
 
