@@ -795,6 +795,7 @@ class _ConversationPartsMixin:
         part_type: str | None = None,
         part_types: Collection[str] | None = None,
         root_call_id: str | None = None,
+        extra_metadata_contains: dict[str, Any] | None = None,
         include_replaced: bool = False,
     ) -> list[ConversationPartData]:
         """Get conversation parts ordered by seq.
@@ -838,6 +839,8 @@ class _ConversationPartsMixin:
                     stmt = stmt.where(ConversationPart.part_type.in_(part_types))
                 if root_call_id is not None:
                     stmt = stmt.where(ConversationPart.root_call_id == root_call_id)
+                if extra_metadata_contains is not None:
+                    stmt = stmt.where(ConversationPart.extra_metadata.contains(extra_metadata_contains))
                 if parent_call_id != "__unset__":
                     if parent_call_id is None:
                         stmt = stmt.where(ConversationPart.parent_call_id.is_(None))
@@ -1566,6 +1569,48 @@ class _ConversationPartsMixin:
             logger.error(
                 f"Failed to mark conversation parts replaced conversation_id={conversation_id} from_seq={from_seq}: {e}"
             )
+            raise
+
+    async def mark_conversation_part_replaced(self, conversation_id: str, part_id: str) -> bool:
+        """Soft-remove one internal part from the active conversation view."""
+        try:
+            async with self.async_session_factory() as session, session.begin():
+                result = await session.execute(
+                    text(
+                        """
+                        UPDATE conversation_parts
+                           SET replaced_at = :now
+                         WHERE id = :part_id
+                           AND conversation_id = :conversation_id
+                           AND replaced_at IS NULL
+                        """
+                    ),
+                    {
+                        "now": utc_now_naive(),
+                        "part_id": part_id,
+                        "conversation_id": conversation_id,
+                    },
+                )
+                replaced = (result.rowcount or 0) > 0
+                if replaced:
+                    await session.execute(
+                        text(
+                            """
+                            UPDATE conversations
+                               SET replay_version = replay_version + 1,
+                                   append_seq = append_seq + 1,
+                                   structural_version = structural_version + 1,
+                                   updated_at = :now
+                             WHERE id = :conversation_id
+                            """
+                        ),
+                        {"now": utc_now_naive(), "conversation_id": conversation_id},
+                    )
+            if replaced:
+                await notify_conversation_stream_changed(conversation_id)
+            return replaced
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to mark conversation part replaced part_id={part_id}: {e}")
             raise
 
     async def list_conversation_root_call_ids_with_prefix(

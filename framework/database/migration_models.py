@@ -971,6 +971,7 @@ class ConversationPart(Base):
             "'queued', "
             "'running', "
             "'streaming', "
+            "'pending_reflection', "
             "'completed', "
             "'failed', "
             "'cancelled', "

@@ -42,7 +42,11 @@ def _conversation(**kwargs: Any) -> SimpleNamespace:
 
 def _agent_lab_session_metadata() -> dict[str, object]:
     return {
-        AGENT_LAB_METADATA_KEY: {AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_SESSION_RECORD_TYPE, "targets": [], "lanes": []}
+        AGENT_LAB_METADATA_KEY: {
+            AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_SESSION_RECORD_TYPE,
+            "candidates": [],
+            "lanes": [],
+        }
     }
 
 

@@ -41,6 +41,7 @@ from framework.database._postgresql_helpers import (
 from framework.database._wiki_mixin import _WikiMixin
 from framework.database.agent_mapping import agent_model_to_config
 from framework.database.base import (
+    AGENT_LAB_ORIGIN_TYPE,
     AGENT_TEXT_PART_TYPE,
     CONVERSATION_ATTENTION_PRIORITIES,
     CONVERSATION_ATTENTION_STATUSES,
@@ -768,7 +769,163 @@ class PostgreSQLDatabase(
                     await notify_conversation_stream_changed(conversation_id)
         except SQLAlchemyError as e:
             logger.error(f"Failed to merge conversation metadata for {conversation_id}: {e}", exc_info=True)
+
+    async def update_agent_lab_auto_if_current(
+        self,
+        conversation_id: str,
+        expected_auto: dict[str, Any],
+        next_auto: dict[str, Any],
+    ) -> ConversationData | None:
+        """Replace one Lab auto state only if no concurrent request changed it."""
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    text(
+                        """
+                        UPDATE conversations
+                           SET extra_metadata = jsonb_set(
+                                 COALESCE(extra_metadata::jsonb, '{}'::jsonb),
+                                 '{agent_lab,auto}',
+                                 CAST(:next_auto AS jsonb),
+                                 true
+                               ),
+                               updated_at = :updated_at
+                         WHERE id = :conversation_id
+                           AND COALESCE(
+                                 NULLIF(extra_metadata::jsonb -> 'agent_lab' -> 'auto', '{}'::jsonb),
+                                 '{"mode":"manual","proposals":[]}'::jsonb
+                               )
+                               = CAST(:expected_auto AS jsonb)
+                        """
+                    ),
+                    {
+                        "conversation_id": conversation_id,
+                        "expected_auto": json.dumps(expected_auto),
+                        "next_auto": json.dumps(next_auto),
+                        "updated_at": utc_now_naive(),
+                    },
+                )
+                updated = (result.rowcount or 0) > 0
+                await session.commit()
+            if not updated:
+                return None
+            await notify_conversation_stream_changed(conversation_id)
+            return await self.get_conversation(conversation_id)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to compare-and-set Agent Lab auto state for {conversation_id}: {e}", exc_info=True)
             raise
+
+    async def commit_agent_lab_recommendation_approval(
+        self,
+        *,
+        session_id: str,
+        owner_user_id: str,
+        agent_id: str,
+        child_id: str,
+        child_title: str,
+        child_origin_id: str,
+        child_metadata: dict[str, Any],
+        session_metadata: dict[str, Any],
+        expected_agent_lab_metadata: dict[str, Any],
+        message_id: str,
+        message_lanes: list[dict[str, Any]],
+    ) -> tuple[ConversationData, ConversationData] | None:
+        """Commit one recommendation approval and its lane as one transaction.
+
+        The parent CAS, child lane, and seeded message update must either all
+        become visible or none of them may persist. The stable child origin
+        also lets a retry reuse a child created by an interrupted older
+        attempt instead of creating a second lane.
+        """
+        now = utc_now_naive()
+        async with self.async_session_factory() as session, session.begin():
+            parent_result = await session.execute(
+                select(Conversation).where(Conversation.id == session_id).with_for_update()
+            )
+            parent = parent_result.scalar_one_or_none()
+            if parent is None:
+                return None
+            parent_metadata = dict(parent.extra_metadata or {})
+            agent_lab_metadata = parent_metadata.get(AGENT_LAB_ORIGIN_TYPE)
+            if agent_lab_metadata != expected_agent_lab_metadata:
+                return None
+
+            message_result = await session.execute(
+                select(ConversationPart).where(ConversationPart.id == message_id).with_for_update()
+            )
+            message_part = message_result.scalar_one_or_none()
+            if message_part is None or typing_cast(str, message_part.conversation_id) != session_id:
+                raise ValueError("The seeded Agent Lab message is unavailable")
+
+            scope_clause = (
+                Conversation.scope_partition_key.is_(None)
+                if parent.scope_partition_key is None
+                else Conversation.scope_partition_key == parent.scope_partition_key
+            )
+            child_result = await session.execute(
+                select(Conversation)
+                .where(
+                    Conversation.owner_user_id == owner_user_id,
+                    Conversation.origin_type == AGENT_LAB_ORIGIN_TYPE,
+                    Conversation.origin_id == child_origin_id,
+                    scope_clause,
+                )
+                .limit(1)
+            )
+            child = child_result.scalar_one_or_none()
+            if child is None:
+                child = Conversation(
+                    id=child_id,
+                    owner_user_id=owner_user_id,
+                    title=child_title,
+                    agent_id=agent_id,
+                    extra_metadata=child_metadata,
+                    origin_type=AGENT_LAB_ORIGIN_TYPE,
+                    origin_id=child_origin_id,
+                    scope_partition_key=parent.scope_partition_key,
+                    created_at=now,
+                    updated_at=now,
+                    is_active=True,
+                )
+                session.add(child)
+                session.add(
+                    ConversationGrant(
+                        id=self._grant_id(child.id, "user", owner_user_id),
+                        conversation_id=child.id,
+                        grantee_type="user",
+                        grantee_id=owner_user_id,
+                        access_level="owner",
+                        grant_source=CONVERSATION_OWNER_GRANT_SOURCE,
+                        granted_by_user_id=owner_user_id,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
+            elif (
+                typing_cast(str, child.id) != child_id
+                or typing_cast(str, child.agent_id) != agent_id
+                or typing_cast(str, child.owner_user_id) != owner_user_id
+            ):
+                raise ValueError("Agent Lab approval origin belongs to a different lane")
+
+            next_agent_lab_metadata = session_metadata.get(AGENT_LAB_ORIGIN_TYPE)
+            if not isinstance(next_agent_lab_metadata, dict):
+                raise ValueError("Agent Lab approval metadata is unavailable")
+            parent_metadata[AGENT_LAB_ORIGIN_TYPE] = next_agent_lab_metadata
+            parent.extra_metadata = parent_metadata
+            parent.updated_at = now
+            message_metadata = dict(message_part.extra_metadata or {})
+            message_metadata["lanes"] = message_lanes
+            message_part.extra_metadata = message_metadata
+            message_part.completed_at = now
+
+        await notify_conversation_stream_changed(session_id)
+        await notify_conversation_stream_changed(child.id)
+        parent_data = await self.get_conversation(session_id)
+        child_data = await self.get_conversation(child.id)
+        if parent_data is None or child_data is None:
+            raise RuntimeError("Agent Lab approval committed but its conversation could not be reloaded")
+        return parent_data, child_data
 
     async def set_scoped_conversation_metadata(
         self,

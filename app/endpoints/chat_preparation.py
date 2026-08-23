@@ -1755,6 +1755,29 @@ async def _prepare_agent_chat_run(
         # renders them exactly once with its own name and values.
         request_context.set_prompt_block_overrides(raw_prompt_block_overrides)
     prompt_config_for_agent = _prompt_config_for_agent(prompt_configs, agent)
+    if request.prompt_block_removals:
+        if prompt_config_for_agent is None:
+            raise HTTPException(
+                status_code=422,
+                detail="Prompt block removals require an existing prompt configuration",
+            )
+        configured_block_ids = prompt_config_for_agent.get("block_ids")
+        if not isinstance(configured_block_ids, list):
+            raise HTTPException(status_code=422, detail="Prompt configuration block_ids must be a list")
+        removals = set(request.prompt_block_removals)
+        missing_block_ids = sorted(removals - set(configured_block_ids))
+        if missing_block_ids:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Prompt block removals reference unavailable blocks: {missing_block_ids}",
+            )
+        prompt_config_for_agent = {
+            **prompt_config_for_agent,
+            "block_ids": [block_id for block_id in configured_block_ids if block_id not in removals],
+        }
+        agent_id = getattr(agent, "_db_agent_id", None)
+        if isinstance(agent_id, str) and agent_id:
+            request_context.prompt_configs[agent_id] = prompt_config_for_agent
     prompt_block_payloads = runtime_db_prompt_blocks(
         db_prompt_blocks,
         prompt_config=prompt_config_for_agent,

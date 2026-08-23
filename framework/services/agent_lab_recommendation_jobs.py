@@ -1,0 +1,230 @@
+"""Durable queue lifecycle for Agent Lab recommendation attempts."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+from framework.batch.job_store import (
+    JobMetadata,
+    async_job_id,
+    create_job,
+    fail_unfinished_job_if_stale,
+    get_status,
+    mark_completed,
+    mark_failed,
+    mark_processing,
+    run_with_processing_lease,
+)
+from framework.logging.enhanced_logger import get_logger
+from framework.models.agent_lab_recommendations import (
+    AgentLabEvidenceSnapshot,
+    AgentLabRecommendationResult,
+    AgentLabStoredProposal,
+)
+from framework.security.redaction import redact_text
+from framework.services.agent_lab_recommendations import agent_lab_auto_state, update_agent_lab_auto_state
+from framework.services.conversation_service import ConversationService
+
+RECOMMENDATION_OPERATION = "agent_lab_recommendation"
+RECOMMENDATION_TIMEOUT_SECONDS = 120
+logger = get_logger()
+
+
+def recommendation_job_id(attempt_id: str) -> str:
+    return async_job_id(RECOMMENDATION_OPERATION, attempt_id)
+
+
+async def remove_agent_lab_recommendation_evidence(session_id: str, evidence_part_id: str, job_id: str) -> None:
+    try:
+        await ConversationService.mark_conversation_part_replaced(session_id, evidence_part_id)
+    except Exception:  # noqa: BLE001 - cleanup must not change the job outcome.
+        logger.exception(
+            "Failed to remove Agent Lab recommendation evidence",
+            extra={"job_id": job_id, "session_id": session_id, "evidence_part_id": evidence_part_id},
+        )
+
+
+async def expire_agent_lab_recommendation_if_stale(job_id: str) -> bool:
+    if await fail_unfinished_job_if_stale(
+        job_id=job_id,
+        error="Recommendation generation timed out before completion",
+        stale_after_seconds=RECOMMENDATION_TIMEOUT_SECONDS,
+    ):
+        return True
+
+    job = await get_status(job_id)
+    return job is None or job["status"] in {"completed", "failed", "cancelled"}
+
+
+async def enqueue_agent_lab_recommendation(
+    *,
+    session_id: str,
+    attempt_id: str,
+    evidence_part_id: str,
+    user_id: str,
+    tenant_id: str,
+) -> str:
+    job_id = recommendation_job_id(attempt_id)
+    await create_job(
+        job_id,
+        user_id,
+        [
+            {
+                "session_id": session_id,
+                "attempt_id": attempt_id,
+                "evidence_part_id": evidence_part_id,
+            }
+        ],
+        JobMetadata(
+            operation=RECOMMENDATION_OPERATION,
+            tenant_id=tenant_id,
+            idempotency_key=f"{RECOMMENDATION_OPERATION}:{attempt_id}",
+            config={
+                "session_id": session_id,
+                "attempt_id": attempt_id,
+                "evidence_part_id": evidence_part_id,
+            },
+        ),
+    )
+    return job_id
+
+
+async def process_agent_lab_recommendation_job(
+    *,
+    job_id: str,
+    request_payload: dict[str, Any],
+    tenant_id: str,
+) -> None:
+    """Run one recommendation attempt and publish only if its attempt is current."""
+    ownership = await mark_processing(job_id)
+    if ownership is None:
+        return
+
+    session_id = request_payload.get("session_id")
+    attempt_id = request_payload.get("attempt_id")
+    evidence_part_id = request_payload.get("evidence_part_id")
+    if not all(isinstance(value, str) and value.strip() for value in (session_id, attempt_id, evidence_part_id)):
+        await _finalize_failed_recommendation(
+            ownership,
+            session_id,
+            attempt_id,
+            "Recommendation job metadata is invalid",
+            "Recommendation job metadata is invalid",
+        )
+        if (
+            isinstance(session_id, str)
+            and session_id.strip()
+            and isinstance(evidence_part_id, str)
+            and evidence_part_id.strip()
+        ):
+            await remove_agent_lab_recommendation_evidence(session_id, evidence_part_id, job_id)
+        return
+
+    try:
+        conversation = await ConversationService.get_conversation(session_id)
+        if conversation is None:
+            raise ValueError("Agent Lab session not found")
+        auto = agent_lab_auto_state(conversation)
+        if auto.attempt is None or auto.attempt.id != attempt_id or auto.attempt.job_id != job_id:
+            await mark_completed(ownership)
+            return
+        evidence_part = await ConversationService.get_conversation_part(
+            evidence_part_id,
+            conversation_id=session_id,
+        )
+        if evidence_part is None or not isinstance(evidence_part.content, str):
+            raise ValueError("Recommendation evidence is unavailable")
+        snapshot = AgentLabEvidenceSnapshot.model_validate_json(evidence_part.content)
+
+        from framework.services.agent_lab_recommendations import recommend_agent_lab_configurations
+
+        result: AgentLabRecommendationResult = await asyncio.wait_for(
+            run_with_processing_lease(
+                recommend_agent_lab_configurations(snapshot, tenant_id=tenant_id),
+                ownership,
+            ),
+            timeout=RECOMMENDATION_TIMEOUT_SECONDS,
+        )
+
+        latest = await ConversationService.get_conversation(session_id)
+        if latest is None:
+            raise ValueError("Agent Lab session not found after recommendation")
+        latest_auto = agent_lab_auto_state(latest)
+        if latest_auto.attempt is None or latest_auto.attempt.id != attempt_id:
+            await mark_completed(ownership)
+            return
+        completed_auto = latest_auto.model_copy(
+            update={
+                "attempt": latest_auto.attempt.model_copy(update={"status": "completed", "error": None}),
+                "proposals": [AgentLabStoredProposal(proposal=proposal) for proposal in result.proposals],
+            }
+        )
+        await update_agent_lab_auto_state(latest, completed_auto, expected_auto=latest_auto)
+        await mark_completed(ownership)
+    except asyncio.TimeoutError:
+        await _finalize_failed_recommendation(
+            ownership,
+            session_id,
+            attempt_id,
+            "Recommendation generation timed out",
+            "Recommendation generation timed out",
+        )
+    except Exception as exc:  # noqa: BLE001 - worker must expose a safe terminal state.
+        safe_error = redact_text(str(exc), max_chars=512)
+        failure = safe_error or "Recommendation generation failed"
+        await _finalize_failed_recommendation(
+            ownership,
+            session_id,
+            attempt_id,
+            failure,
+            failure,
+        )
+    finally:
+        if isinstance(session_id, str) and isinstance(evidence_part_id, str):
+            await remove_agent_lab_recommendation_evidence(session_id, evidence_part_id, job_id)
+
+
+async def _finalize_failed_recommendation(
+    ownership: Any,
+    session_id: Any,
+    attempt_id: Any,
+    attempt_error: str,
+    job_error: str,
+) -> None:
+    try:
+        if isinstance(session_id, str) and isinstance(attempt_id, str):
+            await _fail_attempt(session_id, attempt_id, attempt_error)
+    except Exception:  # noqa: BLE001 - preserve the original terminal job failure.
+        logger.exception(
+            "Failed to publish Agent Lab recommendation failure state",
+            extra={"job_id": ownership.job_id, "session_id": session_id, "attempt_id": attempt_id},
+        )
+    await mark_failed(ownership, job_error)
+
+
+async def _fail_attempt(session_id: str, attempt_id: str, error: str) -> None:
+    conversation = await ConversationService.get_conversation(session_id)
+    if conversation is None:
+        return
+    auto = agent_lab_auto_state(conversation)
+    if auto.attempt is None or auto.attempt.id != attempt_id:
+        return
+    failed = auto.model_copy(
+        update={
+            "attempt": auto.attempt.model_copy(update={"status": "failed", "error": error}),
+            "proposals": [],
+        }
+    )
+    await update_agent_lab_auto_state(conversation, failed, expected_auto=auto)
+
+
+__all__ = [
+    "RECOMMENDATION_OPERATION",
+    "RECOMMENDATION_TIMEOUT_SECONDS",
+    "enqueue_agent_lab_recommendation",
+    "expire_agent_lab_recommendation_if_stale",
+    "remove_agent_lab_recommendation_evidence",
+    "process_agent_lab_recommendation_job",
+    "recommendation_job_id",
+]

@@ -1143,6 +1143,7 @@ class BaseAgentRequest(AgentRuntimeOverrides):
     # Request-time prompt context supplied by SDK/client. These persist as
     # hidden model input with the turn, separate from visible chat content.
     prompt_blocks: list[InlinePromptBlock] | None = None
+    prompt_block_removals: list[str] | None = None
 
     # Unified context references (CRM records, Slack channels/users, future sources)
     # Example: [{"ref_system": "crm", "ref_type": "account", "ref_id": "001xxx"},
@@ -1267,7 +1268,7 @@ class BaseAgentRequest(AgentRuntimeOverrides):
     def validate_origin_metadata(cls, v: dict[str, Any] | None):
         return _validate_json_object(v, "origin_metadata", ORIGIN_METADATA_MAX_BYTES)
 
-    @field_validator("attachment_ids", "knowledge_bases", "skills", "artifacts")
+    @field_validator("attachment_ids", "knowledge_bases", "skills", "artifacts", "prompt_block_removals")
     @classmethod
     def validate_optional_id_lists(cls, v: list[str] | None, info):
         """Validate optional ID lists to avoid blank values crossing boundaries."""

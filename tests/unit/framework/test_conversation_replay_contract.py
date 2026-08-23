@@ -61,6 +61,7 @@ async def test_conversation_service_parts_default_to_unbounded_history(monkeypat
             part_type: str | None = None,
             part_types=None,
             root_call_id: str | None = None,
+            extra_metadata_contains: dict[str, object] | None = None,
             include_replaced: bool = False,
         ):
             captured["conversation_id"] = conversation_id
@@ -70,6 +71,7 @@ async def test_conversation_service_parts_default_to_unbounded_history(monkeypat
             captured["part_type"] = part_type
             captured["part_types"] = part_types
             captured["root_call_id"] = root_call_id
+            captured["extra_metadata_contains"] = extra_metadata_contains
             captured["include_replaced"] = include_replaced
             return []
 
@@ -89,6 +91,7 @@ async def test_conversation_service_parts_default_to_unbounded_history(monkeypat
         "part_type": None,
         "part_types": None,
         "root_call_id": None,
+        "extra_metadata_contains": None,
         "include_replaced": False,
     }
 

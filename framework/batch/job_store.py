@@ -43,6 +43,7 @@ ASYNC_JOB_OPERATIONS = {
     "goal_start_follow_up",
     "goal_turn_review",
     "goal_timer",
+    "agent_lab_recommendation",
 }
 ASYNC_JOB_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 ASYNC_JOB_RUNNING_STATUSES = frozenset({"queued", "processing"})
@@ -846,6 +847,44 @@ async def mark_processing(job_id: str) -> BatchJobOwnership | None:
         ownership = await _claim_job_in_session(session, job_id)
         await session.commit()
         return ownership
+
+
+async def fail_unfinished_job_if_stale(
+    *,
+    job_id: str,
+    error: str,
+    stale_after_seconds: float,
+) -> bool:
+    """Terminalize a queued or processing job whose owner missed its deadline."""
+    if stale_after_seconds <= 0:
+        raise ValueError("Stale job timeout must be positive")
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(seconds=stale_after_seconds)
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa.text(
+                """
+                UPDATE batch_jobs
+                SET status = 'failed',
+                    processed_items = total_items,
+                    completed_at = :now,
+                    error = :error,
+                    claim_token = NULL,
+                    claim_started_at = NULL,
+                    claim_owner_id = NULL,
+                    lease_expires_at = NULL,
+                    heartbeat_at = NULL,
+                    abandonment_reason = 'deadline_expired'
+                WHERE id = :job_id
+                  AND status IN ('queued', 'processing')
+                  AND COALESCE(started_at, created_at) < :cutoff
+                """
+            ),
+            {"job_id": job_id, "now": now, "cutoff": cutoff, "error": error},
+        )
+        await session.commit()
+        return (result.rowcount or 0) > 0
 
 
 async def _claim_job_in_session(session: Any, job_id: str) -> BatchJobOwnership | None:
@@ -2771,6 +2810,7 @@ __all__ = [
     "increment_child_message_wake_count",
     "mark_async_job_terminal_in_session",
     "mark_processing",
+    "fail_unfinished_job_if_stale",
     "mark_completed",
     "mark_failed",
     "mark_provider_batch_submitted",

@@ -37,13 +37,13 @@ def is_agent_lab_session_conversation(conversation: object) -> bool:
     """Whether this conversation is the Agent Lab parent session record."""
     metadata = _conversation_metadata(conversation)
     session_metadata = metadata.get(AGENT_LAB_METADATA_KEY)
-    targets = session_metadata.get("targets") if isinstance(session_metadata, Mapping) else None
+    candidates = session_metadata.get("candidates") if isinstance(session_metadata, Mapping) else None
     lanes = session_metadata.get("lanes") if isinstance(session_metadata, Mapping) else None
     return (
         _conversation_origin_type(conversation) == AGENT_LAB_ORIGIN_TYPE
         and isinstance(session_metadata, Mapping)
         and session_metadata.get(AGENT_LAB_RECORD_TYPE_KEY) == AGENT_LAB_SESSION_RECORD_TYPE
-        and isinstance(targets, list)
+        and isinstance(candidates, list)
         and isinstance(lanes, list)
     )
 

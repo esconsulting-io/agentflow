@@ -108,6 +108,42 @@ async def test_batch_worker_dispatches_pending_jobs_before_goal_reconciliation()
 
 
 @pytest.mark.asyncio
+async def test_batch_worker_defers_agent_lab_recommendation_until_model_catalog_is_ready():
+    worker = BatchJobWorker(tenant="tenant_a")
+    job = {
+        "id": "job_agent_lab_recommendation",
+        "metadata": {"operation": "agent_lab_recommendation"},
+    }
+
+    with (
+        patch("framework.workers.batch_worker.is_model_catalog_ready", return_value=False),
+        patch("framework.workers.batch_worker.is_initial_catalog_refresh_complete", return_value=False),
+        patch.object(worker, "_dispatch_background_job") as dispatch_mock,
+    ):
+        await worker._process_job(job)
+
+    dispatch_mock.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_batch_worker_does_not_strand_agent_lab_job_after_catalog_attempt():
+    worker = BatchJobWorker(tenant="tenant_a")
+    job = {
+        "id": "job_agent_lab_recommendation",
+        "metadata": {"operation": "agent_lab_recommendation"},
+    }
+
+    with (
+        patch("framework.workers.batch_worker.is_model_catalog_ready", return_value=False),
+        patch("framework.workers.batch_worker.is_initial_catalog_refresh_complete", return_value=True),
+        patch.object(worker, "_dispatch_background_job", return_value=True) as dispatch_mock,
+    ):
+        await worker._process_job(job)
+
+    dispatch_mock.assert_called_once()
+
+
+@pytest.mark.asyncio
 async def test_batch_worker_respects_goal_reconciliation_interval_without_pending_jobs():
     worker = BatchJobWorker(tenant="tenant_a")
     worker._goal_reconcile_interval_seconds = 60

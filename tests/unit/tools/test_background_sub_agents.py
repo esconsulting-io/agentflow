@@ -791,6 +791,7 @@ class _InMemoryPartStore:
         part_type=None,
         part_types=None,
         root_call_id=None,
+        extra_metadata_contains=None,
         include_replaced=False,
     ):
         rows = [p for p in self._parts if p.conversation_id == conversation_id]
@@ -802,6 +803,12 @@ class _InMemoryPartStore:
             rows = [p for p in rows if p.part_type == part_type]
         if part_types is not None:
             rows = [p for p in rows if p.part_type in part_types]
+        if extra_metadata_contains is not None:
+            rows = [
+                p
+                for p in rows
+                if all((p.extra_metadata or {}).get(key) == value for key, value in extra_metadata_contains.items())
+            ]
         return sorted(rows, key=lambda p: p.seq)
 
     async def get_agent(self, _agent_id):

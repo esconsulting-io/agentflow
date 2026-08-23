@@ -1354,6 +1354,7 @@ _SPEC_OVERRIDES: dict[str, ModelSpec] = {}
 _CATALOG_REGISTRY: dict[str, ModelSpec] = {}
 _CATALOG_AVAILABLE_MODEL_IDS: frozenset[str] | None = None
 _CATALOG_READY = True
+_INITIAL_CATALOG_REFRESH_COMPLETE = True
 _OVERRIDE_SNAPSHOT_ID: str | None = None
 
 
@@ -1477,6 +1478,21 @@ def set_model_catalog_ready(ready: bool) -> None:
     """Gate user-facing catalog lists until a live or persisted snapshot is applied."""
     global _CATALOG_READY
     _CATALOG_READY = ready
+
+
+def set_initial_catalog_refresh_complete(complete: bool) -> None:
+    """Track the one startup window during which background work must wait."""
+    global _INITIAL_CATALOG_REFRESH_COMPLETE
+    _INITIAL_CATALOG_REFRESH_COMPLETE = complete
+
+
+def is_initial_catalog_refresh_complete() -> bool:
+    return _INITIAL_CATALOG_REFRESH_COMPLETE
+
+
+def is_model_catalog_ready() -> bool:
+    """Return whether the live model catalog is available for policy checks."""
+    return _CATALOG_READY
 
 
 def get_active_catalog_snapshot_id() -> str | None:

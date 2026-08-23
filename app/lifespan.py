@@ -152,12 +152,13 @@ async def lifespan(app: FastAPI):
     # snapshot synchronously before serving traffic so the last known live
     # catalog survives process restarts, then refresh in the background.
     from config.settings import MODEL_CATALOG_AUTO_REFRESH
-    from framework.llm.model_registry import set_model_catalog_ready
+    from framework.llm.model_registry import set_initial_catalog_refresh_complete, set_model_catalog_ready
 
     if MODEL_CATALOG_AUTO_REFRESH:
         from framework.llm.model_catalog import get_model_catalog_service
 
         set_model_catalog_ready(False)
+        set_initial_catalog_refresh_complete(False)
         try:
             get_model_catalog_service().load_persisted_snapshot()
         except Exception:  # noqa: BLE001
@@ -170,6 +171,7 @@ async def lifespan(app: FastAPI):
         logger.info("Model catalog refresh task started")
     else:
         set_model_catalog_ready(False)
+        set_initial_catalog_refresh_complete(True)
         logger.info("Model catalog auto-refresh disabled; catalog lists stay gated")
 
     if worker_mode in ("both", "worker"):
@@ -585,10 +587,11 @@ async def _run_model_catalog_refresh() -> None:
     """
     from config.settings import MODEL_CATALOG_REFRESH_INTERVAL_SECONDS
     from framework.llm.model_catalog import ModelCatalogRefreshError, get_model_catalog_service
-    from framework.llm.model_registry import set_model_catalog_ready
+    from framework.llm.model_registry import set_initial_catalog_refresh_complete, set_model_catalog_ready
     from framework.observability.metrics import safe_increment
 
     service = get_model_catalog_service()
+    first_refresh = True
     while True:
         try:
             await service.refresh()
@@ -601,6 +604,10 @@ async def _run_model_catalog_refresh() -> None:
             set_model_catalog_ready(False)
             logger.error("Model catalog refresh failed unexpectedly; catalog lists stay gated", exc_info=True)
             safe_increment("model_catalog.refresh_loop_error")
+        finally:
+            if first_refresh:
+                set_initial_catalog_refresh_complete(True)
+                first_refresh = False
         await asyncio.sleep(MODEL_CATALOG_REFRESH_INTERVAL_SECONDS)
 
 

@@ -41,6 +41,7 @@ from framework.batch.processor import (
     process_provider_batch_submission,
 )
 from framework.batch.provider_batches import ProviderBatchError, is_provider_batch_request
+from framework.llm.model_registry import is_initial_catalog_refresh_complete, is_model_catalog_ready
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
 from framework.services.goal_continuation_reconciliation import reconcile_stale_goal_continuations
@@ -407,6 +408,30 @@ class BatchJobWorker(PollingWorker):
                 )
                 if dispatched:
                     logger.info("Dispatched system KB reindex job", extra={"job_id": job_id, "tenant": self.tenant})
+            elif operation == "agent_lab_recommendation":
+                if not is_model_catalog_ready() and not is_initial_catalog_refresh_complete():
+                    logger.debug(
+                        "Deferring Agent Lab recommendation until the model catalog is ready",
+                        extra={"job_id": job_id, "tenant": self.tenant},
+                    )
+                    return
+                from framework.services.agent_lab_recommendation_jobs import process_agent_lab_recommendation_job
+
+                dispatched = self._dispatch_background_job(
+                    job_id=job_id,
+                    operation=operation,
+                    task_name=f"agent_lab_recommendation_{job_id}",
+                    awaitable_factory=lambda: process_agent_lab_recommendation_job(
+                        job_id=job_id,
+                        request_payload=request_payload,
+                        tenant_id=self.tenant,
+                    ),
+                )
+                if dispatched:
+                    logger.info(
+                        "Dispatched Agent Lab recommendation job",
+                        extra={"job_id": job_id, "tenant": self.tenant},
+                    )
             elif operation in ASYNC_JOB_OPERATIONS:
                 async_request_payload = dict(request_payload)
                 async_request_payload["operation"] = operation

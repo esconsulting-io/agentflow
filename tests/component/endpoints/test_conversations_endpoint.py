@@ -1137,7 +1137,7 @@ def test_create_conversation_rejects_agent_lab_origin_metadata_keys():
         "/conversations",
         json={
             "origin_type": "user_chat",
-            "origin_metadata": {AGENT_LAB_METADATA_KEY: {"session_id": "conv_lab", "targets": [], "lanes": []}},
+            "origin_metadata": {AGENT_LAB_METADATA_KEY: {"session_id": "conv_lab", "candidates": [], "lanes": []}},
         },
     )
 
@@ -4156,7 +4156,7 @@ def test_get_conversation_context_usage_detail_rejects_agent_lab_session_before_
             new=AsyncMock(
                 return_value=_make_conversation(
                     origin_type="agent_lab",
-                    metadata=_agent_lab_metadata(AGENT_LAB_SESSION_RECORD_TYPE, targets=[], lanes=[]),
+                    metadata=_agent_lab_metadata(AGENT_LAB_SESSION_RECORD_TYPE, candidates=[], lanes=[]),
                 )
             ),
         ) as get_conversation_mock,
@@ -4327,7 +4327,7 @@ def test_update_conversation_rejects_agent_lab_metadata_keys():
 
     response = client.put(
         "/conversations/conv_upd",
-        json={"metadata": _agent_lab_metadata(AGENT_LAB_SESSION_RECORD_TYPE, targets=[], lanes=[])},
+        json={"metadata": _agent_lab_metadata(AGENT_LAB_SESSION_RECORD_TYPE, candidates=[], lanes=[])},
     )
 
     assert response.status_code == 422

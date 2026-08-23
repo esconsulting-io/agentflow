@@ -182,3 +182,242 @@ def test_upgrade_repairs_agent_lab_titles_and_removed_lane_fields(
         "part-titled": expected_lane_metadata,
         "part-other": {"keep": True},
     }
+
+
+def test_agent_lab_legacy_metadata_migrates_to_candidate_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    migration = importlib.reload(
+        importlib.import_module("migrations.versions.0205_rename_agent_lab_targets_to_candidates")
+    )
+    engine = sa.create_engine(_sync_url())
+
+    with engine.begin() as connection:
+        connection.execute(
+            sa.text(
+                """
+                CREATE TEMP TABLE conversations (
+                    id TEXT PRIMARY KEY,
+                    extra_metadata JSONB NOT NULL
+                ) ON COMMIT DROP
+                """
+            )
+        )
+        connection.execute(
+            sa.text(
+                """
+                CREATE TEMP TABLE conversation_parts (
+                    id TEXT PRIMARY KEY,
+                    extra_metadata JSONB NOT NULL
+                ) ON COMMIT DROP
+                """
+            )
+        )
+        connection.execute(
+            sa.text(
+                """
+                INSERT INTO conversations (id, extra_metadata)
+                VALUES
+                    (
+                        'session',
+                        CAST(:session_metadata AS JSONB)
+                    ),
+                    (
+                        'child',
+                        CAST(:child_metadata AS JSONB)
+                    ),
+                    (
+                        'unrelated',
+                        CAST(:unrelated_metadata AS JSONB)
+                    )
+                """
+            ),
+            {
+                "session_metadata": json.dumps(
+                    {
+                        "agent_lab": {
+                            "record_type": "session",
+                            "targets": [{"id": "slot-1"}, {"id": "slot-2"}],
+                            "auto": {
+                                "proposals": [
+                                    {"id": "proposal-1", "approved_target_id": "slot-2"},
+                                    {"id": "proposal-2"},
+                                ]
+                            },
+                        }
+                    }
+                ),
+                "child_metadata": json.dumps(
+                    {
+                        "agent_lab": {
+                            "record_type": "child",
+                            "target": {"id": "slot-1"},
+                        }
+                    }
+                ),
+                "unrelated_metadata": json.dumps({"other": True}),
+            },
+        )
+        connection.execute(
+            sa.text(
+                """
+                INSERT INTO conversation_parts (id, extra_metadata)
+                VALUES (:id, CAST(:metadata AS JSONB))
+                """
+            ),
+            {
+                "id": "message",
+                "metadata": json.dumps(
+                    {
+                        "agent_lab_event": "message",
+                        "lanes": [
+                            {"target_id": "slot-1", "conversation_id": "lane-1"},
+                            {"target_id": "slot-2", "conversation_id": "lane-2"},
+                        ],
+                    }
+                ),
+            },
+        )
+        monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(connection)))
+
+        migration.upgrade()
+
+        migrated = dict(connection.execute(sa.text("SELECT id, extra_metadata FROM conversations ORDER BY id")).all())
+        migrated_part = connection.execute(
+            sa.text("SELECT extra_metadata FROM conversation_parts WHERE id = 'message'")
+        ).scalar_one()
+
+        migration.downgrade()
+
+        restored = dict(connection.execute(sa.text("SELECT id, extra_metadata FROM conversations ORDER BY id")).all())
+        restored_part = connection.execute(
+            sa.text("SELECT extra_metadata FROM conversation_parts WHERE id = 'message'")
+        ).scalar_one()
+
+    engine.dispose()
+
+    assert migrated["session"]["agent_lab"]["candidates"] == [{"id": "slot-1"}, {"id": "slot-2"}]
+    assert "targets" not in migrated["session"]["agent_lab"]
+    assert migrated["session"]["agent_lab"]["auto"]["proposals"] == [
+        {"id": "proposal-1", "approved_candidate_id": "slot-2"},
+        {"id": "proposal-2"},
+    ]
+    assert migrated["child"]["agent_lab"]["candidate"] == {"id": "slot-1"}
+    assert "target" not in migrated["child"]["agent_lab"]
+    assert migrated_part["lanes"] == [
+        {"candidate_id": "slot-1", "conversation_id": "lane-1"},
+        {"candidate_id": "slot-2", "conversation_id": "lane-2"},
+    ]
+    assert restored["session"]["agent_lab"]["targets"] == [{"id": "slot-1"}, {"id": "slot-2"}]
+    assert restored["session"]["agent_lab"]["auto"]["proposals"][0] == {
+        "id": "proposal-1",
+        "approved_target_id": "slot-2",
+    }
+    assert restored["child"]["agent_lab"]["target"] == {"id": "slot-1"}
+    assert restored_part["lanes"] == [
+        {"target_id": "slot-1", "conversation_id": "lane-1"},
+        {"target_id": "slot-2", "conversation_id": "lane-2"},
+    ]
+    assert restored["unrelated"] == {"other": True}
+
+
+def test_pending_reflection_downgrade_fails_before_replacing_constraint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    migration = importlib.reload(
+        importlib.import_module("migrations.versions.0204_allow_pending_reflection_part_status")
+    )
+    engine = sa.create_engine(_sync_url())
+
+    with engine.begin() as connection:
+        connection.execute(
+            sa.text(
+                """
+                CREATE TEMP TABLE conversation_parts (
+                    status TEXT
+                ) ON COMMIT DROP
+                """
+            )
+        )
+        connection.execute(sa.text("INSERT INTO conversation_parts (status) VALUES ('pending_reflection')"))
+        monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(connection)))
+
+        with pytest.raises(RuntimeError, match="pending reflection status"):
+            migration.downgrade()
+
+    engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("agent_lab_metadata", "message_metadata"),
+    [
+        (
+            {"record_type": "session", "targets": {}, "candidates": []},
+            None,
+        ),
+        (
+            {"record_type": "session", "targets": []},
+            {"agent_lab_event": "message"},
+        ),
+        (
+            {"record_type": "session", "targets": [{"id": "slot-1"}]},
+            {"agent_lab_event": "message", "lanes": [{"target_id": "slot-1", "candidate_id": "slot-1"}]},
+        ),
+    ],
+)
+def test_candidate_rename_migration_rejects_malformed_or_conflicting_rows(
+    monkeypatch: pytest.MonkeyPatch,
+    agent_lab_metadata: dict[str, object],
+    message_metadata: dict[str, object] | None,
+) -> None:
+    migration = importlib.reload(
+        importlib.import_module("migrations.versions.0205_rename_agent_lab_targets_to_candidates")
+    )
+    engine = sa.create_engine(_sync_url())
+
+    with engine.begin() as connection:
+        connection.execute(
+            sa.text(
+                """
+                CREATE TEMP TABLE conversations (
+                    id TEXT PRIMARY KEY,
+                    extra_metadata JSONB NOT NULL
+                ) ON COMMIT DROP
+                """
+            )
+        )
+        connection.execute(
+            sa.text(
+                """
+                CREATE TEMP TABLE conversation_parts (
+                    id TEXT PRIMARY KEY,
+                    extra_metadata JSONB NOT NULL
+                ) ON COMMIT DROP
+                """
+            )
+        )
+        connection.execute(
+            sa.text(
+                """
+                INSERT INTO conversations (id, extra_metadata)
+                VALUES ('invalid', CAST(:metadata AS JSONB))
+                """
+            ),
+            {"metadata": json.dumps({"agent_lab": agent_lab_metadata})},
+        )
+        if message_metadata is not None:
+            connection.execute(
+                sa.text(
+                    """
+                    INSERT INTO conversation_parts (id, extra_metadata)
+                    VALUES ('invalid-message', CAST(:metadata AS JSONB))
+                    """
+                ),
+                {"metadata": json.dumps(message_metadata)},
+            )
+        monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(connection)))
+
+        with pytest.raises(RuntimeError, match="malformed Agent Lab"):
+            migration.upgrade()
+
+    engine.dispose()

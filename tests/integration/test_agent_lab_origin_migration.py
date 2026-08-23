@@ -3,7 +3,6 @@ from __future__ import annotations
 import importlib
 import json
 import os
-from types import SimpleNamespace
 from uuid import uuid4
 
 from alembic.migration import MigrationContext
@@ -12,10 +11,6 @@ import pytest
 import sqlalchemy as sa
 
 from framework.database.connection import parse_database_url
-from framework.services.agent_lab_conversations import (
-    is_agent_lab_child_conversation,
-    is_agent_lab_session_conversation,
-)
 
 pytestmark = [
     pytest.mark.integration,
@@ -141,10 +136,6 @@ def test_upgrade_canonicalizes_legacy_agent_lab_lane_rows_and_constraint(
             "lanes": [],
         }
     }
-    assert is_agent_lab_session_conversation(
-        SimpleNamespace(origin_type="agent_lab", extra_metadata=metadata[session_id])
-    )
-    assert is_agent_lab_child_conversation(SimpleNamespace(origin_type="agent_lab", extra_metadata=metadata[legacy_id]))
     assert "agent_lab_lane" not in constraint
 
 

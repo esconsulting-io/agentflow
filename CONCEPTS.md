@@ -56,6 +56,14 @@ The platform-owned `data_provenance` block that tells an agent how to treat file
 
 The ordered tools, skills, artifacts, prompt blocks, and guardrails preselected for a user-created agent. These are creation-time recommendations for a flexible agent, not assignments inherited from `MainAgent` and not a statement about whether the agent will be invoked directly or by another agent.
 
+## Agent Lab candidate
+
+A selectable agent or sub-agent configuration in an Agent Lab experiment. Candidate identity is the persisted slot ID (`candidate_id`); repeated selections of the same agent are distinct candidates.
+
+## Agent Lab lane
+
+The execution record for one candidate in one Agent Lab prompt. A lane owns the child conversation and observed/run state; it is not another agent.
+
 ## Execution protocol block
 
 The platform-owned `execution_protocol` block containing universal task-completion and validation rules. It is distinct from user-authored guidance.

@@ -473,6 +473,45 @@ class ConversationService:
         return await ConversationService.get_conversation(conversation_id)
 
     @staticmethod
+    async def update_agent_lab_auto_if_current(
+        conversation_id: str,
+        expected_auto: dict[str, Any],
+        next_auto: dict[str, Any],
+    ) -> ConversationData | None:
+        db = await get_database()
+        return await db.update_agent_lab_auto_if_current(conversation_id, expected_auto, next_auto)
+
+    @staticmethod
+    async def commit_agent_lab_recommendation_approval(
+        *,
+        session_id: str,
+        owner_user_id: str,
+        agent_id: str,
+        child_id: str,
+        child_title: str,
+        child_origin_id: str,
+        child_metadata: dict[str, Any],
+        session_metadata: dict[str, Any],
+        expected_agent_lab_metadata: dict[str, Any],
+        message_id: str,
+        message_lanes: list[dict[str, Any]],
+    ) -> tuple[ConversationData, ConversationData] | None:
+        db = await get_database()
+        return await db.commit_agent_lab_recommendation_approval(
+            session_id=session_id,
+            owner_user_id=owner_user_id,
+            agent_id=agent_id,
+            child_id=child_id,
+            child_title=child_title,
+            child_origin_id=child_origin_id,
+            child_metadata=child_metadata,
+            session_metadata=session_metadata,
+            expected_agent_lab_metadata=expected_agent_lab_metadata,
+            message_id=message_id,
+            message_lanes=message_lanes,
+        )
+
+    @staticmethod
     async def list_conversations(
         user_id: str | None = None,
         limit: int = 50,
@@ -1626,6 +1665,7 @@ class ConversationService:
         part_type: str | None = None,
         part_types: Collection[str] | None = None,
         root_call_id: str | None = None,
+        extra_metadata_contains: dict[str, Any] | None = None,
         include_replaced: bool = False,
     ) -> list[ConversationPartData]:
         """Get conversation parts, optionally filtered by parent_call_id.
@@ -1649,6 +1689,7 @@ class ConversationService:
             part_type=part_type,
             part_types=part_types,
             root_call_id=root_call_id,
+            extra_metadata_contains=extra_metadata_contains,
             include_replaced=include_replaced,
         )
 
@@ -1889,6 +1930,11 @@ class ConversationService:
                 conversation_id, replaced_part_ids, replaced_call_ids
             )
         return len(replaced_parts)
+
+    @staticmethod
+    async def mark_conversation_part_replaced(conversation_id: str, part_id: str) -> bool:
+        db = await get_database()
+        return await db.mark_conversation_part_replaced(conversation_id, part_id)
 
     @staticmethod
     async def list_compare_variant_root_call_ids(
