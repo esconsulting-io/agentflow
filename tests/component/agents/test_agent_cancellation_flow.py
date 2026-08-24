@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime
 import json
 import threading
 import time
@@ -18,7 +19,7 @@ from framework.agents._models import (
 from framework.agents.agent import Agent
 from framework.cancellation import OperationCancelled
 from framework.execution.runtime_context import RuntimeContext
-from framework.models.enums import MessageRole
+from framework.models.enums import USER_TURN_STARTED_AT_KEY, MessageRole
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
 from framework.tools.tool import Tool
@@ -133,7 +134,16 @@ class _FollowUpAgent(Agent):
         assert tool_messages[0]["tool_call_id"] == "tool_call_hang"
         _assert_user_stopped_result(json.loads(tool_messages[0]["content"]))
         user_messages = [message for message in messages if message.get("role") == MessageRole.USER]
-        assert user_messages[-1] == {"role": MessageRole.USER, "content": "what next?"}
+        # Every run stamps its newest message with a ``<sent_at/>`` anchor; the
+        # user's own text follows it.
+        # This stub overrides ``chat``, so it sees the pre-injection history:
+        # the send time rides as a sidecar here and becomes a ``<sent_at/>``
+        # anchor only on the LLM-bound copy the real ``chat`` builds.
+        assert {key: value for key, value in user_messages[-1].items() if key != USER_TURN_STARTED_AT_KEY} == {
+            "role": MessageRole.USER,
+            "content": "what next?",
+        }
+        assert isinstance(user_messages[-1][USER_TURN_STARTED_AT_KEY], datetime)
 
         yield (
             Event.delta(

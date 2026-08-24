@@ -587,7 +587,6 @@ async def test_chat_endpoint_queues_background_cold_start_summary(monkeypatch):
         name="TestAgent",
         llm_service=fake_llm,
         llm_config={"model": "openai/gpt-5.5", "temperature": 0},
-        max_conversation_messages=4,
         keep_messages=2,
         max_turns=1,
         enable_reflection=False,
@@ -754,7 +753,6 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
         name = "TestAgent"
         role = ExecutionType.AGENT
         config = SimpleNamespace(
-            max_conversation_messages=50,
             keep_messages=5,
             memory_policy=MemoryPolicy(),
         )

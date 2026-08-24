@@ -197,25 +197,36 @@ MUTATIONS: tuple[Mutation, ...] = (
         "Eviction stubs silently drop server-validated artifact references from tool results.",
         ("tests/unit/framework/test_hydration_retention_build_stub.py",),
     ),
-    Mutation(
-        "M15-history-cache-tenant-fail-open",
-        "framework/agents/history_rebuilder.py",
-        '        return None\n    return f"{tenant_id}:{conversation_id}"',
-        '        return f":{conversation_id}"\n    return f"{tenant_id}:{conversation_id}"',
-        "History snapshots without a tenant use a shared empty namespace and can leak across tenants.",
-        ("tests/unit/framework/test_history_cache_migration.py::test_rebuild_without_tenant_skips_root_history_cache",),
-    ),
-    Mutation(
-        "M16-sub-agent-cache-tenant-fail-open",
-        "framework/agents/history_rebuilder.py",
-        (
-            "        return None\n"
-            '    return f"{tenant_id}:{conversation_id}:sub-agent:{tool_name}:struct:{structural_version}"'
-        ),
-        '        return f":{conversation_id}:sub-agent:{tool_name}:struct:{structural_version}"\n'
-        '    return f"{tenant_id}:{conversation_id}:sub-agent:{tool_name}:struct:{structural_version}"',
-        "Sub-agent snapshots without a tenant use a shared empty namespace and can leak across tenants.",
-        ("tests/unit/framework/test_history_cache_migration.py::test_sub_agent_history_without_tenant_skips_cache",),
+    # M15: one contract -- a history cache key without a tenant must fail closed
+    # rather than fall back to a shared empty namespace -- over the two key
+    # builders that implement it. Written once, applied to each: a gate entry
+    # has to mutate one place at a time to prove that place is covered, but the
+    # impact and the reasoning are the same sentence for both.
+    *(
+        Mutation(
+            f"M15-tenant-fail-open[{scope}]",
+            "framework/agents/history_rebuilder.py",
+            f"        return None\n    return {tenanted_key}",
+            f"        return {untenanted_key}\n    return {tenanted_key}",
+            f"{label} snapshots without a tenant use a shared empty namespace and can leak across tenants.",
+            (f"tests/unit/framework/test_history_cache_migration.py::{test_name}",),
+        )
+        for scope, label, tenanted_key, untenanted_key, test_name in (
+            (
+                "root",
+                "History",
+                'f"{tenant_id}:{conversation_id}"',
+                'f":{conversation_id}"',
+                "test_rebuild_without_tenant_skips_root_history_cache",
+            ),
+            (
+                "sub_agent",
+                "Sub-agent",
+                'f"{tenant_id}:{conversation_id}:sub-agent:{tool_name}:struct:{structural_version}"',
+                'f":{conversation_id}:sub-agent:{tool_name}:struct:{structural_version}"',
+                "test_sub_agent_history_without_tenant_skips_cache",
+            ),
+        )
     ),
     Mutation(
         "M17-replay-decay-counter",
@@ -229,6 +240,102 @@ MUTATIONS: tuple[Mutation, ...] = (
         (
             "tests/unit/framework/test_history_cache_migration.py::"
             "test_warm_delta_ages_old_enrichment_once_with_stable_structural_version",
+        ),
+    ),
+    Mutation(
+        "M18-guard-skips-remeasure",
+        "framework/agents/agent.py",
+        "                await _compact_history_through_checkpoint()\n"
+        "                projected_tokens = await _projected_request_tokens()\n"
+        "                if projected_tokens <= available_tokens:\n"
+        "                    return",
+        "                await _compact_history_through_checkpoint()\n                return",
+        "The outbound guard trusts compaction instead of re-measuring, so a request that is still over "
+        "the provider window is dispatched anyway and fails at the provider.",
+        (
+            "tests/component/agents/test_agent_chat_top_p_contract.py::"
+            "test_context_guard_raises_when_compaction_cannot_fit_the_request",
+        ),
+    ),
+    Mutation(
+        "M19-steering-trailing-only",
+        "framework/llm/_prompt_cache.py",
+        "        if message.get(ACTIVE_TURN_RUNTIME_CONTEXT_KEY) is True:\n            continue",
+        "        if message.get(ACTIVE_TURN_RUNTIME_CONTEXT_KEY) is True and index == len(messages) - 1:\n"
+        "            continue",
+        "Marked active-turn steering is exempt only while trailing, so any mid-run user continuation "
+        "after it kills the turn on every Anthropic model.",
+        (
+            "tests/unit/framework/test_agent_static_helpers.py::"
+            "test_active_turn_steering_survives_injected_user_continuation",
+        ),
+    ),
+    Mutation(
+        "M20-output-reserve-unclamped",
+        "framework/agents/agent.py",
+        "            max_reserve = policy_limit_tokens // 2\n"
+        "            if output_reserve <= max_reserve:\n"
+        "                return output_reserve",
+        "            max_reserve = policy_limit_tokens // 2\n            return output_reserve",
+        "An output reserve larger than half the compaction limit yields a negative input budget, so every "
+        "call on an unregistered model fails the guard before it is sent.",
+        (
+            "tests/component/agents/test_agent_chat_top_p_contract.py::"
+            "test_context_guard_clamps_output_reserve_for_an_unknown_context_window",
+        ),
+    ),
+    Mutation(
+        "M21-structural-bump-suppression",
+        "framework/database/_conversation_parts_mixin.py",
+        "            structural_bump = bump_structural_version or canonical_replay_change",
+        "            structural_bump = True",
+        "Every terminal stream checkpoint invalidates the structural history snapshot, so a lifecycle-only "
+        "status write forces a full history rebuild on the next request.",
+        (
+            "tests/unit/framework/test_postgresql_part_insert_bumps_parent.py::"
+            "test_terminal_stream_checkpoint_keeps_structural_version_when_content_is_unchanged",
+        ),
+    ),
+    Mutation(
+        "M22-reasoning-provenance-fence",
+        "framework/llm/litellm_service.py",
+        '        and provenance.get("model") == target_model\n    ):',
+        "        and True\n    ):",
+        "Signed reasoning blocks persisted under a different Anthropic model replay into the current one, "
+        "which the provider rejects as an invalid signature.",
+        (
+            "tests/component/llm/test_litellm_service_core.py::"
+            "test_chat_boundary_fences_persisted_anthropic_thinking_blocks",
+        ),
+    ),
+    Mutation(
+        "M23-chained-compaction-fallthrough",
+        "framework/agents/agent.py",
+        "            if previous_response_id:\n                raise ChainedContextCompactionUnsupported(",
+        "            if False:\n                raise ChainedContextCompactionUnsupported(",
+        "An over-budget request on a provider-owned response chain locally compacts history the provider "
+        "still holds, so the turn silently loses context instead of failing closed.",
+        (
+            "tests/component/agents/test_agent_chat_top_p_contract.py::"
+            "test_xai_chained_request_does_not_locally_compact_provider_owned_history",
+        ),
+    ),
+    Mutation(
+        "M24-sent-at-anchor-wall-clock",
+        "framework/agents/history_rebuilder.py",
+        "    moment_utc = started_at.replace(microsecond=0)",
+        "    moment_utc = datetime.now(timezone.utc).replace(microsecond=0)",
+        "The shared user-turn stamp renders the wall clock instead of the part's immutable started_at, so every "
+        "user message in the history changes bytes on every request and no conversation ever reads a cached prefix.",
+        # The prefix-stability matrix is the canonical owner of this contract
+        # and catches the mutation two independent ways, so both are listed:
+        # scenario 1 compares consecutive requests and sees the anchor move,
+        # scenario 11 substitutes a sentinel clock and sees its digits render.
+        (
+            "tests/component/context/test_prefix_stability_matrix.py::"
+            "test_scenario_1_user_anchors_derive_from_the_persisted_send_time",
+            "tests/component/context/test_prefix_stability_matrix.py::"
+            "test_scenario_11_no_rendered_byte_comes_from_a_wall_clock",
         ),
     ),
 )

@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -49,12 +50,19 @@ def _run_state(*, max_turns: int = 3, response_format: dict | None = None) -> _R
     )
 
 
+_PARENT_MESSAGE_STARTED_AT = datetime(2026, 8, 23, 17, 4, 5, tzinfo=timezone.utc)
+# A persisted injection row carries ``started_at``, so it replays as an
+# anchored user-role message exactly like any other replayed user turn.
+_PARENT_MESSAGE_ANCHOR = '<turn_context>\n<sent_at utc="2026-08-23T17:04:05+00:00"/>\n</turn_context>\n\n'
+
+
 def _injected_parent_message() -> SimpleNamespace:
     return SimpleNamespace(
         id="inject_1",
         seq=10,
         content="Can you give me a progress update?",
         extra_metadata={"continue_after_reply": True},
+        started_at=_PARENT_MESSAGE_STARTED_AT,
     )
 
 
@@ -367,7 +375,7 @@ async def test_parent_message_reply_is_intermediate_turn(monkeypatch):
     assert strip_seq_keys(context.conversation_history[-2:]) == [
         {
             "role": "user",
-            "content": "Can you give me a progress update?",
+            "content": _PARENT_MESSAGE_ANCHOR + "Can you give me a progress update?",
             INJECTED_CONTINUATION_KEY: True,
         },
         {"role": "assistant", "content": "I have finished source review and am checking the account notes."},
@@ -548,6 +556,7 @@ async def test_legacy_injection_without_continue_flag_completes_normally(monkeyp
         content="Here is some additional context for you.",
         # Note: no ``continue_after_reply`` key — represents legacy/auxiliary injections.
         extra_metadata={"source": "system"},
+        started_at=datetime(2026, 8, 23, 17, 5, 5, tzinfo=timezone.utc),
     )
     phases: list[str] = []
 
@@ -653,7 +662,7 @@ async def test_parent_message_continuation_survives_tool_turn_before_reply(monke
     assert strip_seq_keys(context.conversation_history[-2:]) == [
         {
             "role": "user",
-            "content": "Can you give me a progress update?",
+            "content": _PARENT_MESSAGE_ANCHOR + "Can you give me a progress update?",
             INJECTED_CONTINUATION_KEY: True,
         },
         {"role": "assistant", "content": "I checked the lookup and found the blocker."},
@@ -735,6 +744,7 @@ async def test_completion_seam_consumes_injection_that_landed_during_final_turn(
         content="One more thing: also flag the renewal date.",
         # No ``continue_after_reply`` — a plain late instruction the child folds in.
         extra_metadata={"injected": True, "message_kind": "parent_agent_message"},
+        started_at=datetime(2026, 8, 23, 17, 6, 5, tzinfo=timezone.utc),
     )
     phases: list[str] = []
     landed = False
@@ -795,7 +805,7 @@ async def test_completion_seam_consumes_injection_that_landed_during_final_turn(
     assert run_state.turn_budget.completion_continuation_extensions_granted == 1
     assert run_state.turn_state.completed is True
     # The late message was consumed exactly once on the extra turn.
-    late_messages = [m for m in context.conversation_history if m.get("content") == late_part.content]
+    late_messages = [m for m in context.conversation_history if str(late_part.content) in str(m.get("content"))]
     assert len(late_messages) == 1
 
 
@@ -856,6 +866,7 @@ async def test_parent_message_reply_extension_cap_forces_final_turn(monkeypatch)
             seq=20,
             content="One more quick update?",
             extra_metadata={"continue_after_reply": True},
+            started_at=datetime(2026, 8, 23, 17, 7, 5, tzinfo=timezone.utc),
         ),
     ]
     phases: list[str] = []

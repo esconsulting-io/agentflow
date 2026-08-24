@@ -1501,8 +1501,17 @@ class ConversationService:
         part_id: str | None = None,
         extra_metadata: dict[str, Any] | None = None,
         attachment_ids: Sequence[str] | None = None,
+        started_at: datetime | None = None,
     ) -> ConversationPartData:
-        """Add a user message part with optional replay input and attached files."""
+        """Add a user message part with optional replay input and attached files.
+
+        ``started_at`` is the row's creation moment and becomes the turn's
+        ``<sent_at/>`` anchor on every future rebuild. Callers pass it only to
+        substitute a different clock -- an eval fixture set's frozen reference
+        moment -- so that a fixture run's live anchor and its rebuilt anchor
+        are the same value because they are the same stored column, not because
+        two code paths agree.
+        """
         persisted_enrichment_data = dict(enrichment_data) if isinstance(enrichment_data, dict) else {}
         if turn_input is not None:
             extract_turn_input_content(turn_input)
@@ -1521,7 +1530,7 @@ class ConversationService:
             root_call_id=root_call_id,
             parent_call_id=parent_call_id,
             extra_metadata=json_object_arg(extra_metadata, "extra_metadata"),
-            started_at=utc_now_naive(),
+            started_at=started_at if started_at is not None else utc_now_naive(),
         )
         if attachment_ids:
             return await db.create_conversation_part_with_attachments(part, attachment_ids)
@@ -1871,6 +1880,15 @@ class ConversationService:
         """Fetch a single conversation part, optionally scoped to a conversation."""
         db = await get_database()
         return await db.get_conversation_part(part_id, conversation_id=conversation_id)
+
+    @staticmethod
+    async def get_latest_conversation_part_by_id_prefix(
+        conversation_id: str,
+        id_prefix: str,
+    ) -> ConversationPartData | None:
+        """Newest part in a conversation whose id starts with ``id_prefix``."""
+        db = await get_database()
+        return await db.get_latest_conversation_part_by_id_prefix(conversation_id, id_prefix)
 
     @staticmethod
     async def get_tool_response_by_call_id(

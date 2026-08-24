@@ -19,6 +19,7 @@ durable-row idempotency, not a re-implementation.
 """
 
 import asyncio
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -54,7 +55,7 @@ from framework.guardrails.execution import (
 )
 from framework.llm.litellm_service import StreamIdleTimeout
 from framework.llm.response_formats import strict_json_schema
-from framework.models.enums import MessageRole
+from framework.models.enums import USER_TURN_STARTED_AT_KEY, MessageRole
 from framework.models.executable import Event, EventType, ExecutionContext
 
 
@@ -1390,9 +1391,16 @@ async def test_max_turns_zero_skips_memory_and_turn_loop(monkeypatch):
     events = [event async for event in agent._do("do the work", context, max_turns=0)]
 
     assert [event for event in events if not is_trace_phase_event(event)] == []
-    # Fresh user turn appended with no DB seq yet → no ``_seq`` key.
-    assert context.conversation_history[-1] == {"role": MessageRole.USER, "content": "do the work"}
-    assert SEQ_KEY not in context.conversation_history[-1]
+    # Fresh user turn appended with no DB seq yet → no ``_seq`` key. It always
+    # carries a send time: the ``<sent_at/>`` anchor is now the only way time
+    # reaches the model, so every run stamps its newest message.
+    appended = context.conversation_history[-1]
+    assert {key: value for key, value in appended.items() if key != USER_TURN_STARTED_AT_KEY} == {
+        "role": MessageRole.USER,
+        "content": "do the work",
+    }
+    assert isinstance(appended[USER_TURN_STARTED_AT_KEY], datetime)
+    assert SEQ_KEY not in appended
     assert [message_seq(m) for m in context.conversation_history] == [1, 2, None]
 
 
@@ -2620,7 +2628,7 @@ async def test_dispatch_tool_calls_records_last_assistant_content(monkeypatch):
     )
     context = _context()
     run_state = _run_state(max_turns=3)
-    run_state.injection_invariants.request_scoped_context_blocks.append("DISTINCTIVE_RUNTIME_CONTEXT")
+    run_state.injection_invariants.persisted_context_blocks.append("<distinctive>RUNTIME_CONTEXT</distinctive>")
     executor_kwargs: dict[str, Any] = {}
 
     async def _empty_executor(*_args, **kwargs):
@@ -2670,7 +2678,7 @@ async def test_dispatch_tool_calls_records_last_assistant_content(monkeypatch):
     assert run_state.turn_state.last_assistant_content_streamed is True
     assert executor_kwargs["system_messages"] is run_state.system_messages
     assert executor_kwargs["tools"] is run_state.tools
-    assert "DISTINCTIVE_RUNTIME_CONTEXT" in str(executor_kwargs["runtime_context_messages"])
+    assert "<distinctive>RUNTIME_CONTEXT</distinctive>" in str(executor_kwargs["runtime_context_messages"])
     assert executor_kwargs["response_reserve_tokens"] == 4321
 
 

@@ -6,7 +6,7 @@ dispatch scaffolding — a plain ``ExecutionContext`` is enough.
 """
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -1481,10 +1481,21 @@ class _StubToolManager:
 
 
 class _StubMemoryManager:
-    """No-op memory manager — pruning leaves history untouched."""
+    """No-op memory manager — pruning leaves history untouched.
+
+    Token accounting is delegated to a real manager rather than stubbed: the
+    KB-document context budget is computed from those counts, so a fake counter
+    would make the budget assertions self-fulfilling.
+    """
+
+    def __init__(self):
+        self._real_manager = ConversationMemoryManager()
 
     async def manage_conversation_history(self, history, **_kwargs):  # noqa: ANN001
         return history
+
+    async def count_history_tokens(self, messages, *, model):  # noqa: ANN001
+        return await self._real_manager.count_history_tokens(messages, model=model)
 
 
 def _make_executor() -> ToolExecutor:
@@ -2242,9 +2253,14 @@ async def test_sub_agent_dispatch_removes_parent_agent_only_recall_from_blocking
         sub_agent_control_field_names=frozenset({"blocking"}),
         start_part_coro=None,
         execution_part_started=False,
+        execution_started_at=datetime(2026, 4, 20, 14, 30, 5, tzinfo=timezone.utc),
     )
 
     assert setup_task is None
+    # One instant drives the persisted delegated-query row, the live child
+    # turn's anchor, and the background job's copy, so a delegated turn and its
+    # scoped rebuild render the same bytes.
+    assert background_config["user_turn_started_at"] == "2026-04-20T14:30:05+00:00"
     background_context = RuntimeContext.from_payload(background_config["request_context"])
     assert background_context.agent_invocation_mode is AgentInvocationMode.DELEGATED
     assert background_context.archival_recall_items == []
@@ -2710,7 +2726,7 @@ async def test_read_kb_document_returns_a_graceful_history_error_when_token_acco
         async def _fail_token_count(*_args, **_kwargs):
             raise RuntimeError("tokenizer unavailable")
 
-        monkeypatch.setattr("framework.agents.tool_executor.count_message_tokens", _fail_token_count)
+        monkeypatch.setattr(_StubMemoryManager, "count_history_tokens", _fail_token_count)
     else:
 
         def _fail_result_token_count(**_kwargs):

@@ -12,6 +12,7 @@ and the ``ConversationService`` query; the SQL filter itself is pinned in
 ``test_root_artifact_action_parts_after_seq_filters_to_user_action_events``.
 """
 
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -26,7 +27,7 @@ from framework.agents._models import (
 )
 from framework.agents.agent import Agent
 from framework.agents.hydration_retention import INJECTED_CONTINUATION_KEY
-from framework.agents.message_seq import message_seq, strip_seq_keys
+from framework.agents.message_seq import SEQ_KEY, message_seq
 from framework.agents.sub_agent import SubAgent
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import EventType, ExecutionContext
@@ -82,12 +83,19 @@ def _run_state(*, max_turns: int = 3, root_user_message_seq: int | None = 5) -> 
     return run_state
 
 
+_EDIT_STARTED_AT = datetime(2026, 8, 23, 17, 4, 5, tzinfo=timezone.utc)
+# The delivered continuation is a replayed user-role row, so it carries the
+# same ``<sent_at/>`` anchor every other replayed user row does.
+_EDIT_ANCHOR = '<turn_context>\n<sent_at utc="2026-08-23T17:04:05+00:00"/>\n</turn_context>\n\n'
+
+
 def _edit_part(*, part_id: str = "ctx_action_art_1_user_edited_e1", seq: int = 10) -> SimpleNamespace:
     return SimpleNamespace(
         id=part_id,
         seq=seq,
         content=_EDIT_CONTENT,
         extra_metadata={"trigger_type": "artifact_action"},
+        started_at=_EDIT_STARTED_AT,
     )
 
 
@@ -173,12 +181,16 @@ async def test_mid_turn_artifact_edit_reaches_root_agent_exactly_once(monkeypatc
     assert outcomes == [TurnOutcome.COMPLETED]
     # Queried against the root user-message seq, not re-loaded history.
     assert query_calls == [5]
-    edit_messages = [m for m in context.conversation_history if m.get("content") == _EDIT_CONTENT]
+    edit_messages = [m for m in context.conversation_history if _EDIT_CONTENT in str(m.get("content"))]
     assert len(edit_messages) == 1
     # Delivered as a marked user continuation carrying its source row seq.
-    assert strip_seq_keys([edit_messages[0]]) == [
-        {"role": "user", "content": _EDIT_CONTENT, INJECTED_CONTINUATION_KEY: True}
-    ]
+    anchored_edit = dict(edit_messages[0])
+    anchored_edit.pop(SEQ_KEY, None)
+    assert anchored_edit == {
+        "role": "user",
+        "content": _EDIT_ANCHOR + _EDIT_CONTENT,
+        INJECTED_CONTINUATION_KEY: True,
+    }
     assert message_seq(edit_messages[0]) == 10
     assert edit_part.id in appended_part_ids
 
@@ -205,7 +217,7 @@ async def test_artifact_edit_not_redelivered_on_subsequent_iterations(monkeypatc
     await _collect_outcomes(agent, context, run_state, appended_part_ids=appended_part_ids)
     await _collect_outcomes(agent, context, run_state, appended_part_ids=appended_part_ids)
 
-    edit_messages = [m for m in context.conversation_history if m.get("content") == _EDIT_CONTENT]
+    edit_messages = [m for m in context.conversation_history if _EDIT_CONTENT in str(m.get("content"))]
     assert len(edit_messages) == 1
 
 
@@ -316,7 +328,7 @@ async def test_artifact_action_query_failure_does_not_crash_turn(monkeypatch):
 
     # Best-effort: the failed query is swallowed and the turn still completes.
     assert run_state.turn_state.completed is True
-    assert not [m for m in context.conversation_history if m.get("content") == _EDIT_CONTENT]
+    assert not [m for m in context.conversation_history if _EDIT_CONTENT in str(m.get("content"))]
     for phase_name in ("check_turn_continuations", "check_completion_continuations"):
         phase_ends = _phase_events(events, EventType.END, phase_name)
         assert len(phase_ends) == 1
@@ -382,7 +394,7 @@ async def test_completion_seam_delivers_artifact_action_that_landed_during_final
     assert run_state.turn_budget.completion_continuation_rechecks == 1
     assert run_state.turn_budget.completion_continuation_extensions_granted == 1
     assert run_state.turn_state.completed is True
-    edit_messages = [m for m in context.conversation_history if m.get("content") == _EDIT_CONTENT]
+    edit_messages = [m for m in context.conversation_history if _EDIT_CONTENT in str(m.get("content"))]
     assert len(edit_messages) == 1
     completion_end = _phase_events(events, EventType.END, "check_completion_continuations")[0]
     assert completion_end.content["result"]["pending"] is True

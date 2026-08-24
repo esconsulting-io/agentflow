@@ -279,3 +279,17 @@ def test_throwaway_registered_sub_agent_gets_context_without_implicit_tools() ->
 
     assert "<execution_protocol>" in prompt
     assert tools == set()
+
+
+def test_sent_at_convention_is_in_every_agent_static_prompt() -> None:
+    """The anchors are the model's only clock, so the convention must be taught.
+
+    It lives in a static, always-on block so it rides the cacheable prefix and
+    reaches delegated agents too -- their delegation messages are stamped as
+    well.
+    """
+    for agent_name in (*_registered_agent_names(), _DEFAULT_PROMPT_NAME):
+        prompt = _resolve_system_prompt(agent_name)
+
+        assert "<sent_at utc=" in prompt, agent_name
+        assert "The most recent anchor is the current time" in prompt, agent_name

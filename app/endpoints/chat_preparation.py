@@ -3,7 +3,7 @@ persistence, context-loading warnings, and history rebuild for agent chat."""
 
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping
-from datetime import datetime
+from datetime import datetime, timezone
 import time
 from typing import Any, Literal, NamedTuple
 
@@ -50,15 +50,13 @@ from framework.database.base import (
 )
 from framework.database.connection import get_database
 from framework.evals.context import fixture_prompt_catalog_scope
+from framework.evals.reference import fixture_reference_datetime
 from framework.execution.attachments import build_user_content
 from framework.execution.request_preparation import _build_request_context, _fetch_user_profile, _load_prompt_configs
 from framework.execution.runtime_context import RuntimeContext
-from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
 from framework.goals.metadata import GOAL_METADATA_ACTIVE_ID_KEY, GOAL_METADATA_ACTIVE_STATUS_KEY
 from framework.goals.models import GOAL_ACTIVE_STATUSES, GoalSnapshot
 from framework.goals.turn_context import (
-    ACTIVE_GOAL_REMINDER_BLOCK_NAME,
-    ACTIVE_GOAL_RUNTIME_BLOCK_NAME,
     GOAL_MODE_PROMPT_BLOCK_NAME,
     add_goal_prompt_blocks,
 )
@@ -449,6 +447,7 @@ async def _persist_user_message(
     extra_metadata: dict[str, Any] | None = None,
     turn_input: dict[str, Any] | None = None,
     attachment_ids: list[str] | None = None,
+    started_at: datetime | None = None,
 ) -> ConversationPartData:
     """Persist the raw user message and link attachments."""
     try:
@@ -467,6 +466,8 @@ async def _persist_user_message(
             add_message_kwargs["turn_input"] = turn_input
         if attachment_ids:
             add_message_kwargs["attachment_ids"] = attachment_ids
+        if started_at is not None:
+            add_message_kwargs["started_at"] = started_at
 
         return await ConversationService.add_user_message_part(**add_message_kwargs)
     except IntegrityError as e:
@@ -578,12 +579,24 @@ async def _reserve_seq_and_persist_user_message(
     turn_input: dict[str, Any] | None = None,
     attachment_ids: list[str] | None = None,
     reserved_seq_task: asyncio.Task[int] | None = None,
+    eval_fixture_set: str | None = None,
 ) -> tuple[int, datetime | None]:
     """Reserve sequence range and persist the user message + link attachments.
 
     Both the seq reservation and the DB write are awaited to guarantee the
     message is persisted before the agent starts processing.
+
+    Under an eval fixture set the row is stamped with the fixture's frozen
+    reference moment instead of the wall clock. The agent's clock is not
+    supposed to move during a fixture run, and freezing it here -- at the one
+    place the value is written -- is what makes the live turn and every later
+    rebuild of it render the identical ``<sent_at/>`` anchor. Freezing it at
+    read time instead would give the live turn the frozen moment and the
+    rebuilt turn the stored wall clock, which is a guaranteed prefix break on
+    the very next request.
     """
+    frozen_started_at = fixture_reference_datetime(eval_fixture_set)
+    started_at = frozen_started_at.astimezone(timezone.utc).replace(tzinfo=None) if frozen_started_at else None
     if reserved_seq_task is not None:
         initial_seq = await reserved_seq_task
     else:
@@ -606,6 +619,7 @@ async def _reserve_seq_and_persist_user_message(
                     extra_metadata=extra_metadata,
                     turn_input=turn_input,
                     attachment_ids=attachment_ids,
+                    started_at=started_at,
                 )
                 initial_seq = seq_to_persist + 1
                 persisted_started_at = getattr(persisted_part, "started_at", None)
@@ -981,12 +995,28 @@ def _conversation_has_agent_active_goal(conversation: ConversationData) -> bool:
     return isinstance(goal_id, str) and bool(goal_id) and isinstance(status, str) and status in GOAL_ACTIVE_STATUSES
 
 
-async def _add_active_goal_runtime_prompt_block(
+async def _enter_goal_mode_for_turn(
     request_context: RuntimeContext,
     *,
     conversation_id: str,
 ) -> GoalSnapshot | None:
-    """Attach fresh active-goal state to this turn when the conversation has one."""
+    """Turn on goal mode for this turn when the conversation has an active goal.
+
+    The only block built here is the static goal-mode guidance, which renders in
+    the session region of the system prefix and is byte-identical on every
+    request while the goal is active. Durable state reaches the model entirely
+    through the conversation's persisted ``<goal_transition>`` events, so this
+    also reconciles those events against the goal before the turn is assembled:
+    it repairs a transition whose best-effort write was lost, and when the goal
+    has been quiet for ``GOAL_REMINDER_USER_TURN_INTERVAL`` visible messages it
+    appends a re-anchor carrying the current state.
+
+    That re-anchor used to be a ``<system_reminders>`` block on the live user
+    turn. Reminders are not persisted into replay input, so the next rebuild of
+    that same turn dropped it: the live request and its own replay rendered
+    different bytes, which is the exact prompt-cache divergence the goal
+    redesign existed to remove.
+    """
     reminder_interval = GOAL_REMINDER_USER_TURN_INTERVAL
     if reminder_interval > 0:
         snapshot, visible_message_count = await asyncio.gather(
@@ -1000,56 +1030,44 @@ async def _add_active_goal_runtime_prompt_block(
         return None
     assert snapshot.goal is not None
 
-    continuations, raw_marker, drift_flags = await asyncio.gather(
-        GoalService.list_continuations(snapshot.goal.id, limit=20),
-        ConversationService.get_marker(goal_attention_marker_id(snapshot.goal.id)),
-        GoalService.list_unresolved_drift_flags(snapshot.goal.id),
-    )
-    marker = visible_goal_attention_marker(
-        raw_marker,
-        conversation_id=conversation_id,
-        goal_id=snapshot.goal.id,
-    )
-    include_progress_reminder = await _mark_goal_reminder_if_due(
+    reanchor_due = await _mark_goal_reminder_if_due(
         snapshot=snapshot,
         visible_message_count=visible_message_count,
         interval=reminder_interval,
     )
-    add_goal_prompt_blocks(
-        request_context,
-        snapshot=snapshot,
-        attention_marker=marker,
-        continuations=continuations,
-        drift_flags=drift_flags,
-        include_progress_reminder=include_progress_reminder,
+    await GoalService.reconcile_goal_state_event(
+        snapshot,
+        reanchor_at_message_count=(visible_message_count + 1) if reanchor_due else None,
     )
+    add_goal_prompt_blocks(request_context, snapshot=snapshot)
     return snapshot
 
 
-async def refresh_active_goal_runtime_prompt_block(
+async def refresh_goal_mode_for_turn(
     request_context: RuntimeContext,
     *,
     conversation_id: str,
 ) -> GoalSnapshot | None:
-    """Reload active goal prompt state after acquiring the conversation serializer."""
-    _clear_goal_runtime_prompt_blocks(request_context)
-    return await _add_active_goal_runtime_prompt_block(
+    """Re-resolve goal mode after acquiring the conversation serializer.
+
+    The goal can start or end between the first read and the serializer, so
+    goal mode is torn down and re-entered rather than patched.
+    """
+    _exit_goal_mode(request_context)
+    return await _enter_goal_mode_for_turn(
         request_context,
         conversation_id=conversation_id,
     )
 
 
-def _clear_goal_runtime_prompt_blocks(request_context: RuntimeContext) -> None:
-    request_context.runtime_prompt_blocks.pop(ACTIVE_GOAL_RUNTIME_BLOCK_NAME, None)
-    goal_reminder_tags = {
-        f"<{ACTIVE_GOAL_REMINDER_BLOCK_NAME}>",
-        f"<{GOAL_MODE_PROMPT_BLOCK_NAME}>",
-    }
-    request_context.user_prompt_reminder_blocks = [
-        block
-        for block in request_context.user_prompt_reminder_blocks
-        if not any(block.strip().startswith(tag) for tag in goal_reminder_tags)
-    ]
+def _exit_goal_mode(request_context: RuntimeContext) -> None:
+    request_context.replace_runtime_prompt_blocks(
+        {
+            name: content
+            for name, content in request_context.runtime_prompt_blocks.items()
+            if name != GOAL_MODE_PROMPT_BLOCK_NAME
+        }
+    )
     request_context.goal_mode_active = False
 
 
@@ -1231,7 +1249,8 @@ async def _rebuild_chat_history_for_request(
         preloaded_last_response = ConversationService._deserialize_last_response_state(raw_state)
         if raw_state is not None and preloaded_last_response is None:
             logger.warning(
-                "Clearing malformed persisted response-chain state",
+                "Clearing unreadable persisted response-chain state; restarting chain from canonical history",
+                event="chat.response_chain_malformed_state_cleared",
                 data={"conversation_id": conversation_id},
             )
             await ConversationService.clear_last_response_id(conversation_id)
@@ -1760,29 +1779,6 @@ async def _prepare_agent_chat_run(
         # renders them exactly once with its own name and values.
         request_context.set_prompt_block_overrides(raw_prompt_block_overrides)
     prompt_config_for_agent = _prompt_config_for_agent(prompt_configs, agent)
-    if request.prompt_block_removals:
-        if prompt_config_for_agent is None:
-            raise HTTPException(
-                status_code=422,
-                detail="Prompt block removals require an existing prompt configuration",
-            )
-        configured_block_ids = prompt_config_for_agent.get("block_ids")
-        if not isinstance(configured_block_ids, list):
-            raise HTTPException(status_code=422, detail="Prompt configuration block_ids must be a list")
-        removals = set(request.prompt_block_removals)
-        missing_block_ids = sorted(removals - set(configured_block_ids))
-        if missing_block_ids:
-            raise HTTPException(
-                status_code=422,
-                detail=f"Prompt block removals reference unavailable blocks: {missing_block_ids}",
-            )
-        prompt_config_for_agent = {
-            **prompt_config_for_agent,
-            "block_ids": [block_id for block_id in configured_block_ids if block_id not in removals],
-        }
-        agent_id = getattr(agent, "_db_agent_id", None)
-        if isinstance(agent_id, str) and agent_id:
-            request_context.prompt_configs[agent_id] = prompt_config_for_agent
     prompt_block_payloads = runtime_db_prompt_blocks(
         db_prompt_blocks,
         prompt_config=prompt_config_for_agent,
@@ -1851,6 +1847,7 @@ async def _prepare_agent_chat_run(
         turn_input=persisted_turn_input,
         attachment_ids=request.attachment_ids,
         reserved_seq_task=seq_reservation_task,
+        eval_fixture_set=request_context.eval_fixture_set,
     )
     record_preparation_timing("persist_user_message", step_start)
     record_preparation_timing("total", preparation_start)

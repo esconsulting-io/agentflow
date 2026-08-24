@@ -142,7 +142,6 @@ def test_agent_mapping_preserves_exact_user_owned_configuration() -> None:
         reflection_model="openai/gpt-5.4",
         reflection_criteria=None,
         prompt_chips=[],
-        max_conversation_messages=50,
         keep_messages=5,
         extra_metadata={},
         created_at=None,

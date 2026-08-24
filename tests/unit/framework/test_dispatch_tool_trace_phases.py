@@ -28,6 +28,7 @@ from framework.agents.conversation_memory import HistoryBudgetExceeded, MemoryCo
 from framework.agents.message_seq import SEQ_KEY
 import framework.agents.tool_executor as tool_executor_module
 from framework.agents.tool_executor import ToolExecutor
+from framework.cancellation import OperationCancelled
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.utils.kwargs_utils import build_call_id
@@ -570,7 +571,72 @@ async def test_cancelled_tool_wait_closes_its_slot_phase(monkeypatch):
     waits = _phase_ends(events, "wait_for_tool_slot")
     assert len(waits) == 1
     assert waits[0].content["success"] is False
+    # A hard task cancel from the abort drain, reported as itself.
     assert waits[0].content["error_type"] == "CancelledError"
+
+
+@pytest.mark.asyncio
+async def test_cooperatively_cancelled_slot_wait_reports_its_own_error_type(monkeypatch):
+    """The span names the exception that ended the wait, with no rename.
+
+    Two different things can end a queued tool's wait: a hard
+    ``asyncio.CancelledError`` from the abort drain, and a cooperative
+    ``OperationCancelled`` raised by ``await_with_cancellation`` when the
+    request's cancellation token is set. Which one wins is a race, and they
+    mean different things to whoever reads the trace, so the span must not
+    report one as the other.
+    """
+    monkeypatch.setattr(tool_executor_module, "MAX_CONCURRENT_TOOLS", 1)
+    monkeypatch.setattr(tool_executor_module, "queue_trace_phase_persistence", lambda *_args: None)
+
+    real_await_with_cancellation = tool_executor_module.await_with_cancellation
+
+    async def _cancel_only_the_slot_wait(awaitable, *, cancellation_token, call_id, timeout=None):
+        # Only the queued-slot acquire takes the cooperative path here; the
+        # runner start uses the same helper and must keep working.
+        if getattr(awaitable, "__qualname__", "") != "Semaphore.acquire":
+            return await real_await_with_cancellation(
+                awaitable, cancellation_token=cancellation_token, call_id=call_id, timeout=timeout
+            )
+        awaitable.close()
+        raise OperationCancelled(call_id)
+
+    monkeypatch.setattr(tool_executor_module, "await_with_cancellation", _cancel_only_the_slot_wait)
+
+    first_entered = asyncio.Event()
+    never_release = asyncio.Event()
+    memory = _PassthroughMemoryManager()
+    executor = _make_executor(
+        [
+            _gated_tool("alpha", entered=first_entered, release=never_release),
+            _ok_tool("beta"),
+        ],
+        memory,
+    )
+    context = _make_context()
+    context.persist_trace_phases = True
+    calls = [_tool_call("alpha", "call_a"), _tool_call("beta", "call_b")]
+
+    async def _collect() -> list[Event]:
+        return [
+            event
+            async for event in executor.execute(
+                tool_calls=calls,
+                context=context,
+                params=LLMCallOverrides(),
+                trace_parent_call_id=DISPATCH_PARENT_CALL_ID,
+            )
+        ]
+
+    collect_task = asyncio.create_task(_collect())
+    await asyncio.wait_for(first_entered.wait(), timeout=5)
+    never_release.set()
+    events = await asyncio.wait_for(collect_task, timeout=10)
+
+    waits = _phase_ends(events, "wait_for_tool_slot")
+    assert len(waits) == 1
+    assert waits[0].content["success"] is False
+    assert waits[0].content["error_type"] == "OperationCancelled"
 
 
 @pytest.mark.asyncio

@@ -119,7 +119,6 @@ class Agent(Base):
     max_reflection_attempts = Column(Integer, default=DEFAULT_MAX_REFLECTION_ATTEMPTS, nullable=False)
     reflection_model = Column(String(255), nullable=True, default=None)
     reflection_criteria = Column(Text, nullable=True)
-    max_conversation_messages = Column(Integer, default=50, nullable=False)
     keep_messages = Column(Integer, default=5, nullable=False)
     extra_metadata = Column(JSON)
     created_at = Column(DateTime, default=func.now(), nullable=False)

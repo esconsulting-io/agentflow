@@ -87,7 +87,6 @@ class _DbAgent:
     max_reflection_attempts: int = 3
     reflection_model: str = DEFAULT_REFLECTION_LLM_MODEL
     reflection_criteria: str | None = None
-    max_conversation_messages: int = 50
     keep_messages: int = 5
     extra_metadata: dict[str, Any] | None = None
     created_at: Any = None
@@ -122,7 +121,6 @@ class _DbAgent:
             max_reflection_attempts=agent.max_reflection_attempts,
             reflection_model=agent.reflection_model,
             reflection_criteria=agent.reflection_criteria,
-            max_conversation_messages=agent.max_conversation_messages,
             keep_messages=agent.keep_messages,
             extra_metadata=agent.metadata,
             created_at=agent.created_at,

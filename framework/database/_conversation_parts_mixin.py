@@ -1547,6 +1547,41 @@ class _ConversationPartsMixin:
             logger.error(f"Failed to get new artifact-action events after seq {after_seq} in {conversation_id}: {e}")
             raise
 
+    async def get_latest_conversation_part_by_id_prefix(
+        self,
+        conversation_id: str,
+        id_prefix: str,
+        *,
+        session: AsyncSession | None = None,
+    ) -> ConversationPartData | None:
+        """Newest part in a conversation whose id starts with ``id_prefix``.
+
+        The caller owns the id scheme; this only knows that ids are prefixed and
+        that "newest" means highest ``seq``. Reads walk the
+        ``(conversation_id, seq)`` index backwards and stop at the first match,
+        so the cost is the distance from the tail to that part, not the size of
+        the conversation.
+        """
+        statement = (
+            select(ConversationPart)
+            .where(
+                ConversationPart.conversation_id == conversation_id,
+                ConversationPart.id.startswith(id_prefix),
+            )
+            .order_by(ConversationPart.seq.desc())
+            .limit(1)
+        )
+        try:
+            if session is not None:
+                db_part = (await session.execute(statement)).scalars().first()
+            else:
+                async with self.async_session_factory() as db_session:
+                    db_part = (await db_session.execute(statement)).scalars().first()
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to read latest conversation part with prefix {id_prefix!r}: {e}")
+            raise
+        return self._conversation_part_to_data(db_part) if db_part is not None else None
+
     async def get_conversation_part(
         self,
         part_id: str,

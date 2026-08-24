@@ -10,21 +10,76 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from framework.llm.litellm_service import _BudgetReservationBundle, _preflight_litellm_params
-from framework.models.enums import CACHED_TOOL_RESULT_KEY
+from framework.llm.litellm_service import (
+    _BudgetReservationBundle,
+    _preflight_litellm_params,
+    _preserve_reasoning_content_for_dispatch,
+    _strip_internal_message_keys,
+)
+from framework.models.enums import CACHED_TOOL_RESULT_KEY, USER_TURN_STARTED_AT_KEY
 from framework.models.executable import ExecutionContext
 
 pytestmark = [
     pytest.mark.core,
     pytest.mark.unit,
 ]
+
+
+def test_deepseek_v4_tool_turn_preserves_reasoning_content_for_replay():
+    """DeepSeek V4 rejects a tool continuation that drops its prior CoT."""
+    message = {
+        "role": "assistant",
+        "content": "I will look that up.",
+        "reasoning_content": "Need to call the lookup tool.",
+        "tool_calls": [{"id": "call_1"}],
+    }
+
+    assert _preserve_reasoning_content_for_dispatch(message, "openrouter/deepseek/deepseek-v4-pro") is True
+    _strip_internal_message_keys(
+        message,
+        keep_reasoning_content=_preserve_reasoning_content_for_dispatch(
+            message,
+            "openrouter/deepseek/deepseek-v4-pro",
+        ),
+    )
+    assert message["reasoning_content"] == "Need to call the lookup tool."
+
+    non_tool_message = {
+        "role": "assistant",
+        "content": "answer",
+        "reasoning_content": "private transcript",
+    }
+    assert _preserve_reasoning_content_for_dispatch(non_tool_message, "openrouter/deepseek/deepseek-v4-pro") is False
+    _strip_internal_message_keys(non_tool_message)
+    assert "reasoning_content" not in non_tool_message
+
+
+def test_user_turn_send_time_sidecar_never_reaches_the_provider():
+    """The raw send time is AgentFlow bookkeeping, not a provider field.
+
+    The rendered ``<sent_at/>`` anchor is already inside ``content``; the
+    timestamp itself exists only so the live turn can be rendered
+    byte-identically to the replay of the same part.
+    """
+    message = {
+        "role": "user",
+        "content": '<turn_context>\n<sent_at utc="2026-04-20T14:30:05+00:00"/>\n</turn_context>\n\nhello',
+        USER_TURN_STARTED_AT_KEY: datetime(2026, 4, 20, 14, 30, 5, tzinfo=timezone.utc),
+    }
+
+    _strip_internal_message_keys(message)
+
+    assert message == {
+        "role": "user",
+        "content": '<turn_context>\n<sent_at utc="2026-04-20T14:30:05+00:00"/>\n</turn_context>\n\nhello',
+    }
 
 
 @contextlib.contextmanager

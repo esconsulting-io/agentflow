@@ -7,7 +7,6 @@ Use utc_now_naive() for naive columns and utc_now_aware() for TIMESTAMPTZ.
 
 from datetime import date, datetime, timezone
 import logging
-from zoneinfo import ZoneInfo
 
 logger = logging.getLogger(__name__)
 
@@ -66,34 +65,3 @@ def iso_or_none(value: datetime | date | None, *, assume_utc: bool = False) -> s
             value = value.replace(tzinfo=timezone.utc)
         value = value.astimezone(timezone.utc)
     return value.isoformat()
-
-
-def format_datetime_block(moment: datetime, user_tz: str | None = None) -> str:
-    """Render a compact XML ``<datetime>`` block for a specific moment.
-
-    Used by the active-turn injector with ``datetime.now()`` so the LLM sees
-    the current UTC time and, when available, the user's local time. The UTC
-    timestamp is canonical; date, time, and weekday fields are derived from it
-    and are intentionally not repeated.
-
-    Naive datetimes are treated as UTC. Invalid ``user_tz`` strings fall
-    through to UTC-only output with a debug log.
-    """
-    # Normalize to aware UTC regardless of input shape.
-    moment_utc = moment.replace(microsecond=0)
-    if moment_utc.tzinfo is None:
-        moment_utc = moment_utc.replace(tzinfo=timezone.utc)
-    else:
-        moment_utc = moment_utc.astimezone(timezone.utc)
-
-    utc_iso = moment_utc.isoformat().replace("+00:00", "Z")
-    attrs = [f'utc="{utc_iso}"']
-    if user_tz and user_tz.strip():
-        try:
-            local = moment_utc.astimezone(ZoneInfo(user_tz.strip()))
-            if local.isoformat() != moment_utc.isoformat():
-                attrs.append(f'local="{local.isoformat()}"')
-        except (KeyError, ValueError) as e:
-            logger.debug(f"Skipping invalid user timezone {user_tz!r}: {e}")
-
-    return f"<datetime {' '.join(attrs)}/>"

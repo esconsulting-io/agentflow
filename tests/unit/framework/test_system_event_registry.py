@@ -156,7 +156,23 @@ def test_registered_trigger_vocabulary_is_explicit_for_spa_parity() -> None:
         "artifact_summary",
         "chat_configuration_changed",
         "goal_completed",
+        "goal_transition",
         "history_compaction",
         "user_cancellation",
         "wiki_update",
     }
+
+
+def test_goal_events_split_history_from_the_customer_timeline() -> None:
+    """Goal state is model history; the completion card is the customer timeline.
+
+    Both used to be true of ``goal_completed``, which meant completing a goal
+    replayed the completion twice — once as the card and once as the transition
+    that carries the final state.
+    """
+    transition = SYSTEM_EVENT_REGISTRY[SystemEventKind.GOAL_TRANSITION]
+    completed = SYSTEM_EVENT_REGISTRY[SystemEventKind.GOAL_COMPLETED]
+
+    assert (transition.show_in_history, transition.show_in_timeline) == (True, False)
+    assert (completed.show_in_history, completed.show_in_timeline) == (False, True)
+    assert transition.block_name == "goal_transition"

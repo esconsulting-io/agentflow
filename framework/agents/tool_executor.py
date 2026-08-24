@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from pydantic import ValidationError
 
 from framework.agents._models import LLMCallOverrides
-from framework.agents.conversation_memory import HistoryBudgetExceeded, count_message_tokens
+from framework.agents.conversation_memory import HistoryBudgetExceeded
 from framework.agents.history_rebuilder import REASONING_PROVENANCE_KEY, get_sub_agent_scoped_history_cached
 from framework.agents.hydration_retention import evict_stale_tool_results
 from framework.agents.message_seq import SEQ_KEY, message_seq
@@ -1808,13 +1808,37 @@ class ToolExecutor:
                     )
                     if slot_wait_phase is not None:
                         _enqueue_event_nowait(slot_wait_phase.start_event())
-                    async with tool_semaphore:
-                        if slot_wait_phase is not None:
-                            slot_wait_end_event = slot_wait_phase.end_event(context)
-                            _enqueue_event_nowait(slot_wait_end_event)
-                            queue_trace_phase_persistence(context, slot_wait_end_event)
-                            slot_wait_phase = None
+                    # Acquire outside the release guard below: past this point
+                    # the slot is held, and if the acquire raises nothing was
+                    # taken, so the guard needs no "did I get it" flag.
+                    #
+                    # The free-slot branch is not redundant with the wrapper.
+                    # ``Semaphore.acquire`` does not await when a slot is
+                    # available, so a direct ``await`` takes it inside this same
+                    # task step and the next sibling to run therefore observes
+                    # ``locked()`` and opens its wait span. The wrapper always
+                    # routes through ``ensure_future`` + ``asyncio.wait``, which
+                    # defers the acquire by one scheduling hop -- long enough for
+                    # every sibling in the batch to see a free semaphore, so the
+                    # span above would stop opening for the case it exists to
+                    # measure. There is nothing to cancel on the free path.
+                    if tool_semaphore.locked():
+                        await await_with_cancellation(
+                            tool_semaphore.acquire(),
+                            cancellation_token=context.cancellation_token,
+                            call_id=call.get("id") or context.call_id,
+                        )
+                    else:
+                        await tool_semaphore.acquire()
+                    if slot_wait_phase is not None:
+                        slot_wait_end_event = slot_wait_phase.end_event(context)
+                        _enqueue_event_nowait(slot_wait_end_event)
+                        queue_trace_phase_persistence(context, slot_wait_end_event)
+                        slot_wait_phase = None
+                    try:
                         await self._run_single_tool(call, batch)
+                    finally:
+                        tool_semaphore.release()
                 except BaseException as exc:  # noqa: BLE001 — cancellation must close the wait before unwinding
                     if slot_wait_phase is not None:
                         slot_wait_end_event = slot_wait_phase.end_event(
@@ -2079,7 +2103,9 @@ class ToolExecutor:
                                             "content": json.dumps(tools, ensure_ascii=False),
                                         }
                                     )
-                                occupied_context_tokens = await count_message_tokens(request_messages, active_model)
+                                occupied_context_tokens = await self.memory_manager.count_history_tokens(
+                                    request_messages, model=active_model
+                                )
                             except Exception as exc:  # noqa: BLE001 - return a compact error instead of unmeasured source text
                                 logger.warning(f"Unable to determine KB document context budget: {exc}")
                                 history_result = kb_document_context_budget_unavailable()
@@ -2151,7 +2177,7 @@ class ToolExecutor:
         # summary path so the next iteration can continue with a pruned tail
         # and a visible "summarizing context" status instead of waiting on a
         # synchronous summarizer call with no client events. Below the
-        # threshold the count-based prune still applies.
+        # threshold the ordinary window-based retention pass still applies.
         usage_pct = context.get_llm_metrics().get("context_usage_percentage")
         proactive_compaction = False
         if usage_pct:
@@ -2451,6 +2477,7 @@ class ToolExecutor:
         archival_recall_metadata: dict[str, Any] | None,
         start_part_coro: Any | None,
         execution_part_started: bool,
+        delegated_query_started_at: datetime,
     ) -> tuple[bool, list[tuple[str, BaseException]]]:
         write_coros: list[tuple[str, Any]] = []
         if start_part_coro is not None:
@@ -2464,6 +2491,7 @@ class ToolExecutor:
                     root_call_id=context.root_call_id,
                     content=delegated_query,
                     seq=delegated_query_seq,
+                    started_at=delegated_query_started_at,
                     user_turn_metadata=archival_recall_metadata,
                 ),
             )
@@ -2551,6 +2579,7 @@ class ToolExecutor:
         archival_recall_metadata: dict[str, Any] | None,
         start_part_coro: Any | None,
         execution_part_started: bool,
+        delegated_query_started_at: datetime,
     ) -> asyncio.Task[tuple[bool, list[tuple[str, BaseException]]]] | None:
         conversation_id = context.conversation_id
         if not conversation_id:
@@ -2565,6 +2594,7 @@ class ToolExecutor:
                 archival_recall_metadata=archival_recall_metadata,
                 start_part_coro=start_part_coro,
                 execution_part_started=execution_part_started,
+                delegated_query_started_at=delegated_query_started_at,
             )
         )
 
@@ -2750,6 +2780,12 @@ class ToolExecutor:
             child_context.archival_recall_items,
             owner_user_id=context.user_id,
         )
+        # One instant serves the persisted delegated-query row, the live child
+        # turn's ``<sent_at/>`` anchor, and the background job's copy of it, so
+        # the child's first request and its scoped rebuild cannot disagree.
+        # ``execution_started_at`` is absent on dispatches that start no
+        # execution part; those still need a send time.
+        delegated_query_started_at = execution_started_at if execution_started_at is not None else utc_now_aware()
         sub_agent_setup_task = self._start_sub_agent_setup_task(
             context=context,
             tool_call_id=tool_call_id,
@@ -2758,6 +2794,7 @@ class ToolExecutor:
             archival_recall_metadata=archival_recall_metadata,
             start_part_coro=start_part_coro,
             execution_part_started=execution_part_started,
+            delegated_query_started_at=delegated_query_started_at,
         )
 
         # A parent's explicit run overrides remain available to delegated agents.
@@ -2804,6 +2841,9 @@ class ToolExecutor:
             "cancellation_token": context.cancellation_token,
             "persist_trace_phases": context.persist_trace_phases,
             "execution_started_at": execution_started_at,
+            # The delegated-query row was written with this exact instant, so the
+            # live child turn and its scoped rebuild render identical anchors.
+            "user_turn_started_at": delegated_query_started_at,
             "skip_initial_pending_injection_check": True,
             "is_blocking_sub_agent": True,
             "depth": context.depth + 1,
@@ -2823,6 +2863,10 @@ class ToolExecutor:
             "style": sa_style_override,
             "verbosity": sa_verbosity_override,
             "skip_initial_pending_injection_check": True,
+            # The instant the delegated-query row records. The background worker
+            # stamps the child's live turn from it, so a background delegation
+            # renders the same anchor its scoped rebuild will.
+            "user_turn_started_at": delegated_query_started_at.isoformat(),
             # A background sub-agent is a delegated execution; carry the child
             # depth so it never reconstructs at the conversation-root position.
             "depth": context.depth + 1,

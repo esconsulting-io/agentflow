@@ -280,7 +280,6 @@ class FakeAgent:
                 self.max_turns = overrides["max_turns"]
                 self.enable_reflection = False
                 self.max_reflection_attempts = 0
-                self.max_conversation_messages = 50
                 self.keep_messages = 30
                 self.memory_policy = MemoryPolicy()
 

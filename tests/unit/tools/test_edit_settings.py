@@ -116,7 +116,6 @@ async def test_editable_paths_are_visible_through_read_settings_but_read_only_pa
     assert read_user_paths >= edit_settings_module._USER_EDITABLE_PATHS
     assert read_agent_paths >= edit_settings_module._AGENT_EDITABLE_PATHS
     assert {
-        "model.maxConversationMessages",
         "model.keepMessages",
         "prompts.promptChipsSource",
         "prompts.configurationSource",

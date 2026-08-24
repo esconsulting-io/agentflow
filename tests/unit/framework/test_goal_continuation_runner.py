@@ -11,7 +11,7 @@ from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.goals.turn_context import add_goal_prompt_blocks
-from framework.prompts.runtime_block_names import ACTIVE_GOAL_RUNTIME_BLOCK_NAME, GOAL_MODE_PROMPT_BLOCK_NAME
+from framework.prompts.runtime_block_names import GOAL_MODE_PROMPT_BLOCK_NAME
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.services.goal_continuation_runner import (
     GoalWakeFollowUpError,
@@ -305,11 +305,12 @@ async def test_run_goal_wake_follow_up_runs_root_agent_and_checkpoints(
     assert "selected_tools" not in run_kwargs
     request_context = run_kwargs["request_context"]
     assert request_context.goal_mode_active is True
-    assert ACTIVE_GOAL_RUNTIME_BLOCK_NAME in request_context.runtime_prompt_blocks
-    assert "Book the meeting" in request_context.runtime_prompt_blocks[ACTIVE_GOAL_RUNTIME_BLOCK_NAME]
-    assert any(
-        block.startswith(f"<{GOAL_MODE_PROMPT_BLOCK_NAME}>") for block in request_context.user_prompt_reminder_blocks
-    )
+    assert "active_goal" not in request_context.runtime_prompt_blocks
+    # The goal-mode guidance is the only prompt block a background goal turn
+    # carries, and it rides the session region of the system prefix rather than
+    # the user turn, so a rebuild of that turn cannot drop it.
+    assert list(request_context.runtime_prompt_blocks) == [GOAL_MODE_PROMPT_BLOCK_NAME]
+    assert request_context.user_prompt_reminder_blocks == []
 
     review.assert_awaited_once_with(
         conversation_id="conv_1",

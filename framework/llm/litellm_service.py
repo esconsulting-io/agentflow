@@ -63,6 +63,7 @@ from weakref import WeakKeyDictionary
 import litellm
 from litellm.litellm_core_utils.prompt_templates.factory import THOUGHT_SIGNATURE_SEPARATOR
 from litellm.llms.anthropic.chat.transformation import AnthropicConfig
+import sqlalchemy as sa
 
 from config.settings import (
     AGENTFLOW_BUDGET_REDIS_MAX_CONNECTIONS,
@@ -122,6 +123,7 @@ from framework.llm.http_client import (
     install_shared_responses_client,
 )
 from framework.llm.model_registry import (
+    DEEPSEEK_V4_REASONING_MODELS,
     SAMPLING_PARAMETER_NAMES,
     get_canonical_model_id,
     get_model_context_window,
@@ -1666,19 +1668,64 @@ async def _recorded_monthly_usage_spends_in_current_tenant(
     tenant_id: str,
     user_id: str | None,
 ) -> tuple[float, float]:
-    from framework.billing.monthly_spend import recorded_and_pending_month_spend
     from framework.database.connection import get_database
 
-    now = datetime.now(timezone.utc)
-    month_start = datetime(now.year, now.month, 1, tzinfo=timezone.utc)
+    month = datetime.now(timezone.utc)
+    month_since = datetime(month.year, month.month, 1, tzinfo=timezone.utc)
+    sql = sa.text(
+        """
+        WITH monthly_spend AS (
+            SELECT
+                total_cost_usd AS cost_usd,
+                user_id
+                FROM llm_usage_events
+                WHERE tenant_name = :tenant
+                  AND created_at >= :month_since
+
+            UNION ALL
+
+            SELECT
+                pending.usage_total_cost_usd AS cost_usd,
+                pending.usage_user_id AS user_id
+                FROM (
+                    SELECT DISTINCT ON (outbox.usage_event_key)
+                        outbox.usage_event_key,
+                        outbox.usage_total_cost_usd,
+                        outbox.usage_user_id
+                    FROM persistence_outbox outbox
+                    WHERE outbox.handler = :usage_handler
+                      AND outbox.usage_created_at >= :month_since
+                      AND outbox.usage_tenant_name = :tenant
+                      AND outbox.usage_event_key IS NOT NULL
+                    ORDER BY outbox.usage_event_key, outbox.created_at, outbox.id
+                ) pending
+                WHERE NOT EXISTS (
+                    SELECT 1
+                    FROM llm_usage_events landed
+                    WHERE landed.tenant_name = :tenant
+                      AND landed.usage_event_key = pending.usage_event_key
+                  )
+        )
+        SELECT
+            COALESCE(SUM(cost_usd), 0) AS tenant_spend_usd,
+            COALESCE(SUM(cost_usd) FILTER (WHERE user_id = :user_id), 0) AS user_spend_usd
+        FROM monthly_spend
+        """
+    )
     db = await get_database()
     async with db.async_session_factory() as session:
-        return await recorded_and_pending_month_spend(
-            session,
-            tenant_name=tenant_id,
-            month_start=month_start,
-            user_id=user_id,
-        )
+        row = (
+            await session.execute(
+                sql,
+                {
+                    "tenant": tenant_id,
+                    "user_id": user_id,
+                    "month_since": month_since,
+                    "usage_handler": HANDLER_RECORD_LLM_USAGE,
+                },
+            )
+        ).one()
+    return float(row.tenant_spend_usd or 0.0), float(row.user_spend_usd or 0.0)
 
 
 async def _reserve_budget_amount(
@@ -1749,7 +1796,7 @@ async def _reserve_budget_amount(
     raise RuntimeError("Redis budget reservation failed") from last_exc
 
 
-async def _release_budget_lease(reservation: _BudgetReservation) -> bool:
+async def _release_budget_reservation(reservation: _BudgetReservation) -> bool:
     r = _require_budget_redis()
     try:
         result = await r.eval(
@@ -1801,7 +1848,7 @@ async def _adjust_budget_counter_with_retry(
     last_exc: BaseException | None = None
     for attempt in range(1, attempts + 1):
         try:
-            if await _release_budget_lease(reservation):
+            if await _release_budget_reservation(reservation):
                 return True
             last_exc = RuntimeError("Budget reservation lease is missing or expired")
         except Exception as exc:  # noqa: BLE001 - bounded cleanup retry preserves provider responses.
@@ -2267,7 +2314,7 @@ async def _user_budget_cap(tenant_id: str, user_id: str) -> float:
 
 async def _rollback_budget_reservation_amount(key: str | None, amount: float, reservation_id: str) -> None:
     if key is not None and amount > 0:
-        await _release_budget_lease(_BudgetReservation(key=key, amount=amount, reservation_id=reservation_id))
+        await _release_budget_reservation(_BudgetReservation(key=key, amount=amount, reservation_id=reservation_id))
 
 
 async def _release_unconfirmed_budget_lease(key: str | None, reservation_id: str) -> None:
@@ -2284,7 +2331,7 @@ async def _release_unconfirmed_budget_lease(key: str | None, reservation_id: str
     if key is None:
         return
     try:
-        await _release_budget_lease(_BudgetReservation(key=key, amount=0.0, reservation_id=reservation_id))
+        await _release_budget_reservation(_BudgetReservation(key=key, amount=0.0, reservation_id=reservation_id))
     except Exception as e:  # noqa: BLE001 - best-effort rollback; TTL is the backstop
         logger.warning(
             f"Best-effort release of possibly-committed budget lease failed for key={key}; "
@@ -2309,11 +2356,12 @@ async def _reserve_tenant_and_user_budget(
         "Read budget policy and spend",
         input_data=policy_result,
     ) as policy_span:
-        tenant_cap_read = _tenant_budget_cap(tenant_id)
-        spend_read = _recorded_monthly_usage_spends(tenant_id, user_id)
+        tenant_cap_task = asyncio.create_task(_tenant_budget_cap(tenant_id))
+        spend_task = asyncio.create_task(_recorded_monthly_usage_spends(tenant_id, user_id))
+        user_cap_task = asyncio.create_task(_user_budget_cap(tenant_id, user_id)) if user_id is not None else None
 
-        if user_id is None:
-            tenant_cap, spend_result = await asyncio.gather(tenant_cap_read, spend_read)
+        if user_cap_task is None:
+            tenant_cap, spend_result = await asyncio.gather(tenant_cap_task, spend_task)
             tenant_recorded_spend, user_recorded_spend = spend_result
             user_cap: float | None = None
         else:
@@ -2322,9 +2370,9 @@ async def _reserve_tenant_and_user_budget(
                 spend_result,
                 user_cap_result,
             ) = await asyncio.gather(
-                tenant_cap_read,
-                spend_read,
-                _user_budget_cap(tenant_id, user_id),
+                tenant_cap_task,
+                spend_task,
+                user_cap_task,
                 return_exceptions=True,
             )
             if isinstance(tenant_cap_result, BaseException):
@@ -2336,12 +2384,16 @@ async def _reserve_tenant_and_user_budget(
             tenant_cap = tenant_cap_result
             tenant_recorded_spend, user_recorded_spend = spend_result
             user_cap = user_cap_result
+        policy_result["tenant_cap_configured"] = tenant_cap is not None
         policy_result["user_cap_configured"] = user_cap is not None
         if policy_span is not None:
             policy_span["result"] = dict(policy_result)
 
     user_key = _user_budget_key(tenant_id, user_id) if user_id is not None and user_cap is not None else None
-    counter_result: dict[str, Any] = {"user_cap_configured": user_cap is not None}
+    counter_result: dict[str, Any] = {
+        "tenant_cap_configured": tenant_cap is not None,
+        "user_cap_configured": user_cap is not None,
+    }
     with _diagnostic_span(
         response_metadata,
         _PREPARE_MODEL_STREAM_DIAGNOSTIC,
@@ -3736,6 +3788,16 @@ _REASONING_PROVENANCE_KEY = "reasoning_provenance"
 _REASONING_REPLAY_SUPPRESSED_METRIC = "reasoning_blocks_replay_suppressed"
 
 
+def _preserve_reasoning_content_for_dispatch(message: dict[str, Any], model: str) -> bool:
+    """Keep DeepSeek V4 CoT on assistant tool-call turns for the next request."""
+    return (
+        model in DEEPSEEK_V4_REASONING_MODELS
+        and message.get("role") == MessageRole.ASSISTANT
+        and bool(message.get("tool_calls"))
+        and isinstance(message.get("reasoning_content"), str)
+    )
+
+
 def _record_sampling_param_omission(
     *,
     model_name: str,
@@ -3826,6 +3888,7 @@ def _strip_internal_message_keys(
     message: dict[str, Any],
     *,
     keep_runtime_context_marker: bool = False,
+    keep_reasoning_content: bool = False,
 ) -> None:
     """Remove AgentFlow-only message sidecars before provider dispatch."""
     # Internal hydration-retention marker on parent-agent continuation
@@ -3838,7 +3901,8 @@ def _strip_internal_message_keys(
     # Human-readable reasoning text is transcript/UI state, not a portable
     # provider replay payload. Provider-owned signed/encrypted representations
     # are handled separately and fenced to their exact replay contract.
-    message.pop("reasoning_content", None)
+    if not keep_reasoning_content:
+        message.pop("reasoning_content", None)
     # Persisted Anthropic reasoning provenance is an AgentFlow replay fence,
     # never a provider field. The thinking blocks gate consumes it first.
     message.pop(_REASONING_PROVENANCE_KEY, None)
@@ -5543,7 +5607,11 @@ class LiteLLMService:
                 target_model=target_model,
                 response_metadata=response_metadata,
             )
-            _strip_internal_message_keys(nm, keep_runtime_context_marker=True)
+            _strip_internal_message_keys(
+                nm,
+                keep_runtime_context_marker=True,
+                keep_reasoning_content=_preserve_reasoning_content_for_dispatch(nm, target_model),
+            )
             # Responses-API-only replay payload (OpenAI encrypted reasoning).
             # History rebuilt from a conversation that previously ran on an
             # OpenAI model can carry it into this path after a model switch;

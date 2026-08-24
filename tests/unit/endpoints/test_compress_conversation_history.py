@@ -146,7 +146,6 @@ async def test_compress_endpoint_hands_long_summary_to_background(monkeypatch):
     async def _get_agent_by_id(agent_id: str):
         assert agent_id == "MainAgent"
         config = SimpleNamespace(
-            max_conversation_messages=50,
             keep_messages=30,
             enable_summarization=True,
             llm_config={"model": "openai/gpt-5.4"},
@@ -447,7 +446,6 @@ async def test_compress_endpoint_preserves_original_compaction_error_if_job_fail
 
     async def _get_agent_by_id(_agent_id: str):
         config = SimpleNamespace(
-            max_conversation_messages=50,
             keep_messages=30,
             enable_summarization=True,
             llm_config={"model": "openai/gpt-5.4"},

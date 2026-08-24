@@ -13,6 +13,25 @@ from framework.llm.model_registry import get_model_spec, get_supported_model_ids
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
+
+@pytest.fixture
+def estimated_rate_buckets(monkeypatch) -> list[str]:
+    """Buckets the current test billed at a conservative substitute rate.
+
+    ``billing.cache_rate_estimated`` is the only signal that a bucket was
+    estimated; there is no field on the breakdown, because nothing consumed
+    one. Every test that cares about the distinction reads this.
+    """
+    buckets: list[str] = []
+
+    def _capture(_message, **kwargs) -> None:
+        if kwargs.get("event") == "billing.cache_rate_estimated":
+            buckets.append(str(kwargs["data"]["bucket"]))
+
+    monkeypatch.setattr(pricing.logger, "warning", _capture)
+    return buckets
+
+
 # Collect canonical provider-qualified model IDs that have a rate table. That's
 # everything the public model list should advertise as cost-trackable.
 _MODELS_WITH_RATES = sorted(
@@ -67,25 +86,43 @@ def test_anthropic_one_hour_cache_write_uses_two_x_input_rate():
     assert result["pricing_basis"]["cache_write_rate_per_1k"] == pytest.approx(0.006, abs=1e-10)
 
 
-def test_anthropic_one_hour_cache_write_fails_closed_on_unpublished_bucket(monkeypatch):
-    """An unpublished ``cache_write`` bucket means the model cannot create caches.
+def test_anthropic_one_hour_cache_write_flags_unpublished_bucket_as_estimated(monkeypatch, estimated_rate_buckets):
+    """A published ``cache_write`` rate is what makes the 1-hour price exact.
 
-    The 1-hour TTL is a multiplier on a supported operation, not evidence that
-    the operation exists — so it fails closed exactly like the 5-minute path.
+    Without it the call already spent the tokens, so it bills the conservative
+    2x-input ceiling — the same number the published path charges — but reports
+    the bucket as estimated instead of claiming a published price.
     """
     spec = get_model_spec("anthropic/claude-sonnet-4-5-20250929")
     assert spec is not None
     rates = {**spec.cost_per_1k_tokens, "cache_write": None}
     monkeypatch.setattr(pricing, "get_model_spec", lambda _model_name: replace(spec, cost_per_1k_tokens=rates))
 
-    with pytest.raises(KeyError, match="No published cache-write pricing"):
-        compute_cost(
-            model_name="anthropic/claude-sonnet-4-5-20250929",
-            input_tokens=0,
-            output_tokens=0,
-            cache_write_tokens=1_000_000,
-            cache_write_ttl="1h",
-        )
+    result = compute_cost(
+        model_name="anthropic/claude-sonnet-4-5-20250929",
+        input_tokens=0,
+        output_tokens=0,
+        cache_write_tokens=1_000_000,
+        cache_write_ttl="1h",
+    )
+
+    assert result["cache_write_cost_usd"] == pytest.approx(6.0, abs=1e-10)
+    assert result["pricing_basis"]["cache_write_rate_per_1k"] == pytest.approx(0.006, abs=1e-10)
+    assert estimated_rate_buckets == ["cache_write"]
+
+
+def test_anthropic_one_hour_cache_write_on_published_bucket_is_not_estimated(estimated_rate_buckets):
+    """The published path charges the identical rate without the estimated flag."""
+    result = compute_cost(
+        model_name="anthropic/claude-sonnet-4-5-20250929",
+        input_tokens=0,
+        output_tokens=0,
+        cache_write_tokens=1_000_000,
+        cache_write_ttl="1h",
+    )
+
+    assert result["pricing_basis"]["cache_write_rate_per_1k"] == pytest.approx(0.006, abs=1e-10)
+    assert estimated_rate_buckets == []
 
 
 def test_cache_write_rate_per_1k_reports_only_what_was_billed():
@@ -168,26 +205,107 @@ def test_gpt_55_pro_pricing_known_math():
     assert result["total_cost_usd"] == pytest.approx(0.21, abs=1e-10)
 
 
-def test_gpt_55_pro_cached_reads_require_a_published_rate():
-    """GPT-5.5 Pro's published cache-read rate is absent, so billing fails closed."""
-    with pytest.raises(KeyError, match="No published cached pricing"):
-        compute_cost(
-            model_name="openai/gpt-5.5-pro",
-            input_tokens=0,
-            output_tokens=0,
-            cached_tokens=100_000,
-        )
+def test_unpublished_cached_reads_bill_at_the_full_input_rate(estimated_rate_buckets):
+    """GPT-5.5 Pro publishes no cache-read discount, so reads bill as full input.
+
+    The tokens are already spent by the time billing runs, so the call is priced
+    at the strict ceiling (no discount) and flagged as estimated rather than
+    failing the turn.
+    """
+    result = compute_cost(
+        model_name="openai/gpt-5.5-pro",
+        input_tokens=0,
+        output_tokens=0,
+        cached_tokens=100_000,
+    )
+
+    # $30/1M input, no cached rate -> 100k cached reads bill at the input rate.
+    assert result["cached_cost_usd"] == pytest.approx(3.0, abs=1e-10)
+    assert result["total_cost_usd"] == pytest.approx(3.0, abs=1e-10)
+    assert estimated_rate_buckets == ["cached"]
 
 
-@pytest.mark.parametrize("model_name", ["openai/gpt-5.4", "gemini/gemini-2.5-flash"])
-def test_unpublished_cache_writes_fail_closed_when_provider_reports_usage(model_name: str):
-    with pytest.raises(KeyError, match="No published cache-write pricing"):
-        compute_cost(
-            model_name=model_name,
-            input_tokens=0,
-            output_tokens=0,
-            cache_write_tokens=1,
-        )
+def test_unpublished_cache_writes_bill_at_twice_the_input_rate(estimated_rate_buckets):
+    """2x input is the priciest cache write any provider publishes (Anthropic 1h)."""
+    result = compute_cost(
+        model_name="openai/gpt-5.4",
+        input_tokens=0,
+        output_tokens=0,
+        cache_write_tokens=100_000,
+    )
+
+    # $2.50/1M input (standard tier) -> 100k unpublished cache-write tokens bill at $0.50.
+    assert result["pricing_basis"]["rate_tier"] == "standard"
+    assert result["cache_write_cost_usd"] == pytest.approx(0.5, abs=1e-10)
+    assert result["total_cost_usd"] == pytest.approx(0.5, abs=1e-10)
+    assert estimated_rate_buckets == ["cache_write"]
+    assert result["pricing_basis"]["cache_write_rate_per_1k"] == pytest.approx(0.005, abs=1e-10)
+
+
+def test_unsupported_gemini_cache_writes_bill_at_the_conservative_ceiling(estimated_rate_buckets):
+    """AgentFlow never creates Gemini cached-content resources, so a reported
+    write counter is unexpected — it must overbill at 2x input, never raise
+    post-spend and never bill below cost."""
+    spec = get_model_spec("gemini/gemini-2.5-flash")
+    assert spec is not None and spec.cost_per_1k_tokens.get("cache_write") is None
+    input_rate = spec.cost_per_1k_tokens["input"]
+
+    result = compute_cost(
+        model_name="gemini/gemini-2.5-flash",
+        input_tokens=0,
+        output_tokens=0,
+        cache_write_tokens=1_000,
+    )
+
+    assert estimated_rate_buckets == ["cache_write"]
+    assert result["cache_write_cost_usd"] == pytest.approx(2 * input_rate, abs=1e-10)
+
+
+def test_unpublished_cache_rate_estimate_is_logged_with_event_fields(monkeypatch):
+    """The substitution must be loud — an estimated row is not a normal row."""
+    warnings: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        pricing.logger,
+        "warning",
+        lambda message, **kwargs: warnings.append({"message": str(message), **kwargs}),
+    )
+
+    compute_cost(model_name="openai/gpt-5.4", input_tokens=0, output_tokens=0, cache_write_tokens=1_000)
+
+    assert [warning["event"] for warning in warnings] == ["billing.cache_rate_estimated"]
+    assert warnings[0]["data"] == {
+        "model": "openai/gpt-5.4",
+        "bucket": "cache_write",
+        "tokens": 1_000,
+        "substitute_rate_per_1k": pytest.approx(0.005, abs=1e-10),
+        "input_rate_per_1k": pytest.approx(0.0025, abs=1e-10),
+        "input_rate_multiplier": 2.0,
+    }
+
+
+def test_zero_cache_tokens_never_estimate_a_rate(estimated_rate_buckets):
+    """An unpublished bucket with no usage costs nothing and flags nothing."""
+    result = compute_cost(
+        model_name="openai/gpt-5.4",
+        input_tokens=1_000,
+        output_tokens=1_000,
+        cache_write_tokens=0,
+    )
+
+    assert result["cache_write_cost_usd"] == 0.0
+    assert estimated_rate_buckets == []
+
+
+@pytest.mark.parametrize("bucket", ["input", "output"])
+def test_missing_base_rates_still_fail_closed(bucket: str, monkeypatch):
+    """input/output have no conservative ceiling, so an absent rate must raise."""
+    spec = get_model_spec("openai/gpt-5.4")
+    assert spec is not None
+    rates = {**spec.cost_per_1k_tokens, bucket: None}
+    monkeypatch.setattr(pricing, "get_model_spec", lambda _model_name: replace(spec, cost_per_1k_tokens=rates))
+
+    with pytest.raises(KeyError, match=f"No published {bucket} pricing"):
+        compute_cost(model_name="openai/gpt-5.4", input_tokens=1_000, output_tokens=1_000)
 
 
 def test_gpt_55_pro_long_context_pricing_threshold():

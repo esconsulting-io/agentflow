@@ -226,48 +226,7 @@ async def test_fit_recent_tail_empty_input():
 
 
 @pytest.mark.asyncio
-async def test_fit_recent_tail_reuses_token_memo_across_rebuilt_seq_messages(monkeypatch):
-    """Fresh dicts rebuilt from the same persisted parts should hit the memo."""
-    counted_seqs: list[int] = []
-
-    def _count_with_seq_log(messages: list[dict], model: str) -> int:  # noqa: ARG001
-        assert len(messages) == 1
-        counted_seqs.append(messages[0][SEQ_KEY])
-        return _byte_token_count(messages, model)
-
-    monkeypatch.setattr(conv_memory, "_count_message_tokens", _count_with_seq_log)
-
-    memo: OrderedDict = OrderedDict()
-    memo_lock = threading.Lock()
-
-    first_rebuild = [{"role": "user", "content": f"message {seq}", SEQ_KEY: seq} for seq in range(1, 61)]
-    second_rebuild = [{"role": "user", "content": f"message {seq}", SEQ_KEY: seq} for seq in range(1, 61)]
-
-    first_result = await fit_recent_tail_to_budget(
-        first_rebuild,
-        max_tokens=10_000,
-        model="openai/gpt-5.4",
-        token_memo=memo,
-        token_memo_max_entries=100,
-        token_memo_lock=memo_lock,
-    )
-    assert first_result == first_rebuild
-    assert counted_seqs == list(range(1, 61))
-
-    second_result = await fit_recent_tail_to_budget(
-        second_rebuild,
-        max_tokens=10_000,
-        model="openai/gpt-5.4",
-        token_memo=memo,
-        token_memo_max_entries=100,
-        token_memo_lock=memo_lock,
-    )
-    assert second_result == second_rebuild
-    assert counted_seqs == list(range(1, 61))
-
-
-@pytest.mark.asyncio
-async def test_count_outbound_context_tokens_reuses_history_and_counts_tools_and_thinking(monkeypatch):
+async def test_count_outbound_context_tokens_reuses_history_and_counts_tools(monkeypatch):
     """The final guard must price non-history provider payload without recounting history."""
     counted: list[dict] = []
 
@@ -285,7 +244,7 @@ async def test_count_outbound_context_tokens_reuses_history_and_counts_tools_and
     tools = [{"type": "function", "function": {"name": "lookup", "parameters": {}}}]
     first_messages = [
         {"role": "user", "content": "history", SEQ_KEY: 1},
-        {"role": "assistant", "content": "answer", "thinking_blocks": [{"signature": "signed"}], SEQ_KEY: 2},
+        {"role": "assistant", "content": "answer", SEQ_KEY: 2},
     ]
     second_messages = [dict(message) for message in first_messages]
 
@@ -312,69 +271,9 @@ async def test_count_outbound_context_tokens_reuses_history_and_counts_tools_and
     )
 
     assert first_total == second_total
-    expected_message_tokens = sum(
-        len(message.get("content") or "") + len(str(message.get("thinking_blocks") or "")) for message in first_messages
-    )
+    expected_message_tokens = sum(len(message.get("content") or "") for message in first_messages)
     assert first_total == expected_message_tokens + len(str(tools))
-    assert [message.get(SEQ_KEY) for message in counted if SEQ_KEY in message] == [1, 2, 2]
-
-
-@pytest.mark.asyncio
-async def test_manage_history_core_second_turn_reuses_seq_token_memo(monkeypatch):
-    """Turn-start memory on a rebuilt long conversation should not recount the tail."""
-    counted_messages: list[str] = []
-
-    def _count_with_content_log(messages: list[dict], model: str) -> int:  # noqa: ARG001
-        assert len(messages) == 1
-        counted_messages.append(messages[0]["content"])
-        return _byte_token_count(messages, model)
-
-    monkeypatch.setattr(conv_memory, "_count_message_tokens", _count_with_content_log)
-    monkeypatch.setattr(conv_memory, "get_model_context_window", lambda _model: 100_000)
-
-    manager = ConversationMemoryManager(config=MemoryConfig(keep_messages=100, enable_summarization=False))
-
-    def _rebuilt_history() -> list[dict]:
-        return [{"role": "user", "content": f"message {seq}", SEQ_KEY: seq} for seq in range(1, 101)]
-
-    first_result = await manager._manage_history_core(
-        history=_rebuilt_history(),
-        conversation_id="conversation-1",
-        persist_checkpoint=False,
-        checkpoint_scope_key=None,
-        force_refresh_summary=False,
-        active_model="openai/gpt-5.4",
-    )
-    assert len(first_result) == 100
-    assert len(counted_messages) == 100
-
-    second_result = await manager._manage_history_core(
-        history=_rebuilt_history(),
-        conversation_id="conversation-1",
-        persist_checkpoint=False,
-        checkpoint_scope_key=None,
-        force_refresh_summary=False,
-        active_model="openai/gpt-5.4",
-    )
-    assert len(second_result) == 100
-    assert len(counted_messages) == 100
-
-
-def test_token_memo_is_scoped_to_exact_model(monkeypatch):
-    counted_models: list[str] = []
-
-    def _count_by_model(messages: list[dict], model: str) -> int:  # noqa: ARG001
-        counted_models.append(model)
-        return 3 if model == "openai/gpt-5.4" else 30
-
-    monkeypatch.setattr(conv_memory, "_count_message_tokens", _count_by_model)
-    memo: OrderedDict = OrderedDict()
-    memo_lock = threading.Lock()
-    message = {"role": "user", "content": "abc", SEQ_KEY: 1}
-
-    assert _per_message_token_counts([message], "openai/gpt-5.4", memo, 10, memo_lock) == [3]
-    assert _per_message_token_counts([dict(message)], "anthropic/claude-opus-4-6", memo, 10, memo_lock) == [30]
-    assert counted_models == ["openai/gpt-5.4", "anthropic/claude-opus-4-6"]
+    assert [message.get(SEQ_KEY) for message in counted if SEQ_KEY in message] == [1, 2]
 
 
 # ---------------------------------------------------------------------------

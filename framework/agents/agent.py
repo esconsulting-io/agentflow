@@ -49,6 +49,8 @@ from framework.agents.history_rebuilder import (
     REASONING_PROVENANCE_KEY,
     history_contains_interrupted_tool_turn,
     rebuild as _rebuild_conversation_history,
+    resolve_user_turn_started_at,
+    stamp_user_message,
 )
 from framework.agents.hydration_retention import INJECTED_CONTINUATION_KEY, evict_stale_tool_results
 from framework.agents.message_seq import SEQ_KEY, strip_seq_keys
@@ -113,7 +115,7 @@ from framework.llm.response_formats import (
 from framework.llm.utils import extract_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig, ReflectionResult
-from framework.models.enums import USER_TURN_STARTED_AT_KEY, ExecutionType, MessageRole
+from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, USER_TURN_STARTED_AT_KEY, ExecutionType, MessageRole
 from framework.models.executable import (
     RESULT_SEGMENT_BOUNDARY_KEY,
     Event,
@@ -545,10 +547,7 @@ def _response_guardrail_feedback(
     attempt: int,
     max_attempts: int,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    message = {
-        "role": MessageRole.SYSTEM,
-        "content": "Guardrail feedback:\n" + "\n".join(evaluation.feedback),
-    }
+    message = _active_turn_system_message("Guardrail feedback:\n" + "\n".join(evaluation.feedback))
     status = {
         "guardrail_refinement": True,
         "guardrail_attempt": attempt,
@@ -556,6 +555,15 @@ def _response_guardrail_feedback(
         "guardrail_triggered_ids": list(evaluation.triggered_guardrail_ids),
     }
     return message, status
+
+
+def _active_turn_system_message(content: str) -> dict[str, Any]:
+    """Build temporary steering that must remain after the current user turn."""
+    return {
+        "role": MessageRole.SYSTEM,
+        "content": content,
+        ACTIVE_TURN_RUNTIME_CONTEXT_KEY: True,
+    }
 
 
 def _build_final_response_delta(context: ExecutionContext, turn_result: ChatTurnResult) -> Event:
@@ -890,7 +898,6 @@ class Agent(PromptMixin, Executable):
         enable_reflection: bool | None = None,
         max_reflection_attempts: int | None = None,
         max_turns: int | None = None,
-        max_conversation_messages: int | None = None,
         keep_messages: int | None = None,
         enable_metrics: bool = True,
         **config_overrides,
@@ -914,7 +921,6 @@ class Agent(PromptMixin, Executable):
             verbosity: Default response length/detail level for this agent
             enable_reflection: Enable reflection capabilities
             max_turns: Maximum conversation turns before stopping
-            max_conversation_messages: Maximum total messages before pruning
             keep_messages: Recent-tail size kept after compaction (also used by
                 the reactive ContextWindowExceededError recovery path)
             enable_metrics: Persist execution metrics for this agent.
@@ -934,7 +940,6 @@ class Agent(PromptMixin, Executable):
             "enable_reflection": enable_reflection,
             "max_reflection_attempts": max_reflection_attempts,
             "max_turns": max_turns,
-            "max_conversation_messages": max_conversation_messages,
             "keep_messages": keep_messages,
         }
         kwargs_config: dict[str, Any] = {k: v for k, v in named_params.items() if v is not None}
@@ -969,7 +974,6 @@ class Agent(PromptMixin, Executable):
         self._initialized = False
         # Prompt-config driven toggle for runtime datetime injection.
         # Cached to avoid repeated prompt-config store reads.
-        self._include_datetime: bool | None = None
         # Sub-agents live in the unified ``tool_manager`` registry alongside
         # tools (discriminated by ``entry.role == ExecutionType.SUB_AGENT``).
         # There is no parallel ``_sub_agents`` dict — ``sub_agents`` is a
@@ -1755,6 +1759,68 @@ class Agent(PromptMixin, Executable):
             create_response_kwargs["messages"] = strip_seq_keys(working_messages)
             _clear_response_metadata_for_reopen()
 
+        async def _compact_history_through_checkpoint() -> None:
+            """Compact through the durable checkpoint path and rebuild the request.
+
+            The guard trips *below* the turn-start proactive trigger — it
+            prices the system prefix, the tool schemas, and the output reserve
+            that the trigger ignores — so on a stateless transport this is the
+            steady-state compactor for a long conversation, not an error
+            backstop. It must therefore write the same checkpoint the next
+            turn's fast path reads; ``summarize_even_if_under_limit`` forces
+            the compaction the turn-start trigger declined to make, and
+            disabling the background refresh keeps the returned history and the
+            persisted checkpoint current before the request is re-measured.
+            """
+            nonlocal working_messages
+            is_sub_agent_call = bool(context.parent_call_id)
+            checkpoint_scope_key = self._scoped_agent_state_key(context) if is_sub_agent_call else None
+            compacted_history = await self.memory_manager.manage_conversation_history(
+                list(context.conversation_history or messages),
+                conversation_id=context.conversation_id,
+                persist_checkpoint=not is_sub_agent_call or checkpoint_scope_key is not None,
+                checkpoint_scope_key=checkpoint_scope_key,
+                summarize_even_if_under_limit=True,
+                allow_background_checkpoint_refresh=False,
+                parent_call_id=context.call_id if is_sub_agent_call else None,
+                root_call_id=context.root_call_id,
+                active_model=effective_model,
+                trigger_reason="outbound_context_guard",
+            )
+            context.conversation_history = compacted_history
+            working_messages = _finalize_llm_messages(compacted_history)
+            create_response_kwargs["messages"] = strip_seq_keys(working_messages)
+            _clear_response_metadata_for_reopen()
+
+        def _resolve_output_reserve(policy_limit_tokens: int) -> int:
+            """Size the output reserve so the input budget stays positive.
+
+            A reserve at or above the policy limit yields a negative input
+            budget, which fails the guard on every single call — the default
+            16k reserve against an unregistered model's 14.4k policy limit is
+            the pathological case, but any configured ``max_tokens`` past half
+            the window is equally unusable.
+            """
+            output_reserve = llm_config.get("max_tokens")
+            if output_reserve is None:
+                output_reserve = DEFAULT_AGENT_MAX_TOKENS
+            max_reserve = policy_limit_tokens // 2
+            if output_reserve <= max_reserve:
+                return output_reserve
+            logger.warning(
+                f"Output reserve of {output_reserve:,} tokens exceeds half the {policy_limit_tokens:,}-token "
+                f"compaction limit for model {effective_model!r}; clamping to {max_reserve:,} so the outbound "
+                "context budget stays positive.",
+                event="agent.context_guard_output_reserve_clamped",
+                data={
+                    "model": effective_model,
+                    "original_output_reserve_tokens": output_reserve,
+                    "clamped_output_reserve_tokens": max_reserve,
+                    "policy_limit_tokens": policy_limit_tokens,
+                },
+            )
+            return max_reserve
+
         async def _ensure_provider_context_budget() -> None:
             """Fit the exact assembled stateless request before opening it.
 
@@ -1771,18 +1837,19 @@ class Agent(PromptMixin, Executable):
                 # OpenAI's context_management parameter is the authoritative
                 # compaction path for an active Responses chain.
                 return
-            request_messages = working_messages
 
-            output_reserve = llm_config.get("max_tokens")
-            if output_reserve is None:
-                output_reserve = DEFAULT_AGENT_MAX_TOKENS
-            projected_tokens = await self.memory_manager.count_outbound_context_tokens(
-                request_messages,
-                tools=tools,
-                model=effective_model,
-            )
             model_context_window, policy_limit_tokens = self.memory_manager.config.compaction_limit_for(effective_model)
+            output_reserve = _resolve_output_reserve(policy_limit_tokens)
             available_tokens = policy_limit_tokens - output_reserve
+
+            async def _projected_request_tokens() -> int:
+                return await self.memory_manager.count_outbound_context_tokens(
+                    working_messages,
+                    tools=tools,
+                    model=effective_model,
+                )
+
+            projected_tokens = await _projected_request_tokens()
             if projected_tokens <= available_tokens:
                 return
 
@@ -1793,17 +1860,20 @@ class Agent(PromptMixin, Executable):
                     policy_limit_tokens=policy_limit_tokens,
                     model=effective_model,
                 )
-            if context_guard_recovered:
-                raise OutboundContextBudgetExceeded(
-                    context_tokens=projected_tokens,
-                    output_reserve_tokens=output_reserve,
-                    policy_limit_tokens=policy_limit_tokens,
-                    context_window_tokens=model_context_window,
-                    model=effective_model,
-                )
+            if not context_guard_recovered:
+                context_guard_recovered = True
+                await _compact_history_through_checkpoint()
+                projected_tokens = await _projected_request_tokens()
+                if projected_tokens <= available_tokens:
+                    return
 
-            context_guard_recovered = True
-            await _compact_history_for_retry()
+            raise OutboundContextBudgetExceeded(
+                context_tokens=projected_tokens,
+                output_reserve_tokens=output_reserve,
+                policy_limit_tokens=policy_limit_tokens,
+                context_window_tokens=model_context_window,
+                model=effective_model,
+            )
 
         async def _open_stream() -> Any:
             nonlocal working_messages
@@ -3669,8 +3739,15 @@ class Agent(PromptMixin, Executable):
         # system_event) would silently suppress the real user input. The fresh
         # user turn has no DB part seq yet, so it carries no ``_seq``.
         user_message: dict[str, Any] = {"role": MessageRole.USER, "content": input}
-        if user_turn_started_at is not None:
-            user_message[USER_TURN_STARTED_AT_KEY] = user_turn_started_at
+        # Time reaches the model only through ``<sent_at/>`` anchors, so this
+        # message is always stamped -- there is no trailing datetime block left
+        # to cover a run whose trigger was never persisted. The wall clock is
+        # read here, once for the whole run, and is used only when no persisted
+        # part timestamp applies.
+        user_message[USER_TURN_STARTED_AT_KEY] = resolve_user_turn_started_at(
+            user_turn_started_at,
+            utc_now_aware(),
+        )
         context.conversation_history.append(user_message)
 
         is_sub_agent_call = bool(context.parent_call_id)
@@ -3786,14 +3863,9 @@ class Agent(PromptMixin, Executable):
                 result=invariant_result,
             ):
                 injection_invariants = self._resolve_runtime_context_invariants(request_context)
-                invariant_result["context_block_count"] = len(injection_invariants.context_blocks_without_datetime)
-                invariant_result["persisted_context_block_count"] = len(injection_invariants.persisted_context_blocks)
-                invariant_result["request_scoped_context_block_count"] = len(
-                    injection_invariants.request_scoped_context_blocks
-                )
+                invariant_result["context_block_count"] = len(injection_invariants.persisted_context_blocks)
                 invariant_result["reminder_count"] = len(injection_invariants.reminders)
                 invariant_result["prefix_count"] = len(injection_invariants.prefixes)
-                invariant_result["includes_datetime"] = injection_invariants.should_include_datetime
 
             allowed_artifact_types = None
             if context.conversation_id:
@@ -4176,6 +4248,7 @@ class Agent(PromptMixin, Executable):
                         "content": part.content,
                         INJECTED_CONTINUATION_KEY: True,
                     }
+                    stamp_user_message(injected_message, part.started_at)
                     if isinstance(part.seq, int):
                         injected_message[SEQ_KEY] = part.seq
                     context.conversation_history.append(injected_message)
@@ -4239,6 +4312,7 @@ class Agent(PromptMixin, Executable):
                         "content": part.content,
                         INJECTED_CONTINUATION_KEY: True,
                     }
+                    stamp_user_message(artifact_action_continuation_message, part.started_at)
                     if isinstance(part.seq, int):
                         artifact_action_continuation_message[SEQ_KEY] = part.seq
                     context.conversation_history.append(artifact_action_continuation_message)
@@ -4534,7 +4608,7 @@ class Agent(PromptMixin, Executable):
                 yield assessment.terminal_event, TurnOutcome.FAIL
                 return
             if assessment.feedback is not None:
-                context.conversation_history.append({"role": MessageRole.SYSTEM, "content": assessment.feedback})
+                context.conversation_history.append(_active_turn_system_message(assessment.feedback))
                 if assessment.reflection_rejected:
                     run_state.turn_budget.grant_reflection_extension()
                 else:
@@ -4676,10 +4750,7 @@ class Agent(PromptMixin, Executable):
             return None
 
         ts.turn_budget_warning_injected = True
-        warning_message = {
-            "role": MessageRole.SYSTEM,
-            "content": _TURN_BUDGET_WARNING_CONTENT,
-        }
+        warning_message = _active_turn_system_message(_TURN_BUDGET_WARNING_CONTENT)
         context.conversation_history.append(warning_message)
         return warning_message
 
@@ -5607,16 +5678,13 @@ class Agent(PromptMixin, Executable):
         )
         # Steer the wrap-up as a temporary trailing message so Responses API
         # continuations deliver it after any pending tool outputs.
-        forced_final_message = {
-            "role": MessageRole.SYSTEM,
-            "content": (
-                "Your tool-calling budget is exhausted. Do not attempt further tool calls. "
-                + _forced_final_wrap_up_directive(
-                    response_format,
-                    run_state.request_context.agent_invocation_mode,
-                )
-            ),
-        }
+        forced_final_message = _active_turn_system_message(
+            "Your tool-calling budget is exhausted. Do not attempt further tool calls. "
+            + _forced_final_wrap_up_directive(
+                response_format,
+                run_state.request_context.agent_invocation_mode,
+            )
+        )
         forced_params = dataclasses.replace(run_state.params, tool_choice="none")
         # Temporary steering turn; carries no DB part seq.
         context.conversation_history.append(forced_final_message)
@@ -5703,7 +5771,7 @@ class Agent(PromptMixin, Executable):
                         yield assessment.terminal_event
                         return
                     if assessment.feedback is not None:
-                        feedback_message = {"role": MessageRole.SYSTEM, "content": assessment.feedback}
+                        feedback_message = _active_turn_system_message(assessment.feedback)
                         context.conversation_history.append(feedback_message)
                         temporary_messages.append(feedback_message)
                         continue
@@ -6423,10 +6491,14 @@ class Agent(PromptMixin, Executable):
         )
         try:
             async for event in self._run_reflection_tool(
+                # ``conversation_history`` is deliberately NOT part of this
+                # payload: the tool's signature never declared it (it reads the
+                # history from its runtime context below), and history messages
+                # carry non-JSON internal keys such as the ``_user_turn_started_at``
+                # datetime stamp, which made this dumps raise on stamped turns.
                 {
                     "response": response,
                     "original_query": original_query,
-                    "conversation_history": conversation_history or [],
                     "reflection_model": self.config.reflection_model,
                     "reflection_criteria": self.config.reflection_criteria,
                 },

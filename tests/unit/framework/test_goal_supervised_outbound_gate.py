@@ -202,9 +202,7 @@ async def test_follow_up_context_scopes_supervised_and_autonomous_runs(
         "get_goal",
         AsyncMock(side_effect=[_snapshot(), _snapshot(autonomy="autonomous")]),
     )
-    monkeypatch.setattr(goal_follow_up_context.GoalService, "list_continuations", AsyncMock(return_value=[]))
-    monkeypatch.setattr(goal_follow_up_context.GoalService, "list_unresolved_drift_flags", AsyncMock(return_value=[]))
-    monkeypatch.setattr(goal_follow_up_context.ConversationService, "get_marker", AsyncMock(return_value=None))
+    monkeypatch.setattr(goal_follow_up_context.GoalService, "reconcile_goal_state_event", AsyncMock())
 
     supervised = await load_goal_follow_up_context(conversation_id="conv_1", goal_id="goal_1")
     autonomous = await load_goal_follow_up_context(conversation_id="conv_1", goal_id="goal_1")
@@ -230,9 +228,7 @@ async def test_follow_up_context_fails_closed_without_persisted_budget_context(
         "get_goal",
         AsyncMock(return_value=_snapshot(include_budget_context=False)),
     )
-    monkeypatch.setattr(goal_follow_up_context.GoalService, "list_continuations", AsyncMock(return_value=[]))
-    monkeypatch.setattr(goal_follow_up_context.GoalService, "list_unresolved_drift_flags", AsyncMock(return_value=[]))
-    monkeypatch.setattr(goal_follow_up_context.ConversationService, "get_marker", AsyncMock(return_value=None))
+    monkeypatch.setattr(goal_follow_up_context.GoalService, "reconcile_goal_state_event", AsyncMock())
 
     with pytest.raises(RuntimeError, match="missing its immutable budget context"):
         await load_goal_follow_up_context(conversation_id="conv_1", goal_id="goal_1")

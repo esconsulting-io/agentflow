@@ -1273,6 +1273,22 @@ def _optional_bool_from_payload(value: Any, field_name: str) -> bool:
     return value
 
 
+def _delegated_started_at_from_payload(value: Any) -> datetime | None:
+    """Decode the delegating dispatcher's delegated-query instant.
+
+    The dispatcher persisted the delegated-query row with this exact instant, so
+    the background child must stamp its live turn from it rather than reading
+    its own clock -- otherwise the child's first request and its scoped rebuild
+    would render different ``<sent_at/>`` anchors and break its prompt-cache
+    prefix on the very next turn.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("user_turn_started_at must be an ISO-8601 string when provided")
+    return datetime.fromisoformat(value)
+
+
 def _runtime_context_payload(value: Any) -> dict[str, Any] | None:
     if value is None:
         return None
@@ -1561,6 +1577,7 @@ async def process_async_job(
                     request_payload.get("skip_initial_pending_injection_check"),
                     "skip_initial_pending_injection_check",
                 ),
+                user_turn_started_at=_delegated_started_at_from_payload(request_payload.get("user_turn_started_at")),
                 mcp_use_user_credential=_optional_bool_from_payload(
                     request_payload.get("mcp_use_user_credential"),
                     "mcp_use_user_credential",
@@ -3493,6 +3510,7 @@ async def process_sub_agent_job(
     style: str | None = None,
     verbosity: str | None = None,
     skip_initial_pending_injection_check: bool = False,
+    user_turn_started_at: datetime | None = None,
     mcp_use_user_credential: bool = False,
     persist_trace_phases: bool = False,
     request_context: RuntimeContext | None = None,
@@ -3531,6 +3549,7 @@ async def process_sub_agent_job(
             "style": style,
             "verbosity": verbosity,
             "skip_initial_pending_injection_check": skip_initial_pending_injection_check,
+            "user_turn_started_at": user_turn_started_at,
             "mcp_use_user_credential": mcp_use_user_credential,
             "persist_trace_phases": persist_trace_phases,
             "request_context": request_context,

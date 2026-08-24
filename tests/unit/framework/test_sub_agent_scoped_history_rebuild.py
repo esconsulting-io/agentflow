@@ -18,9 +18,12 @@ from framework.agents.history_rebuilder import (
     REASONING_PROVENANCE_LEGACY_MISSING,
     build_sub_agent_scoped_history,
 )
+from framework.agents.hydration_retention import evict_stale_tool_results
 from framework.agents.message_seq import SEQ_KEY, message_seq, strip_seq_keys
 from framework.database.base import ConversationPartData
+from framework.models.enums import CACHED_TOOL_RESULT_KEY
 from framework.prompts.system_context import system_event_block
+from framework.registry import tool_registry
 
 pytestmark = pytest.mark.unit
 
@@ -30,7 +33,19 @@ SUB_CALL_ID = "subagent_call_42"
 ROOT_CALL_ID = "main_call"
 
 
-def _user_part(seq: int, content: str) -> ConversationPartData:
+def _delegated_user_text(message: dict) -> str:
+    """Assert the delegated user turn carries its anchor; return the text after it.
+
+    ``build_sub_agent_scoped_history`` stamps user parts through the same shared
+    helper as the root rebuilder, so a delegated turn is never raw content.
+    """
+    anchor, separator, body = str(message["content"]).partition("\n\n")
+    assert anchor.startswith('<turn_context>\n<sent_at utc="')
+    assert separator == "\n\n"
+    return body
+
+
+def _user_part(seq: int, content: str, *, started_at: datetime | None = None) -> ConversationPartData:
     return ConversationPartData(
         id=f"user_{seq}",
         conversation_id=CONV,
@@ -39,7 +54,7 @@ def _user_part(seq: int, content: str) -> ConversationPartData:
         content=content,
         parent_call_id=SUB_CALL_ID,
         root_call_id=ROOT_CALL_ID,
-        started_at=datetime.now(timezone.utc).replace(tzinfo=None),
+        started_at=started_at or datetime.now(timezone.utc).replace(tzinfo=None),
     )
 
 
@@ -134,6 +149,7 @@ def _tool_response_part(
     call_id: str,
     tool_name: str,
     output: dict,
+    extra_metadata: dict | None = None,
 ) -> ConversationPartData:
     return ConversationPartData(
         id=f"resp_{call_id}",
@@ -146,6 +162,7 @@ def _tool_response_part(
         tool_name=tool_name,
         output_data=output,
         status="completed",
+        extra_metadata=extra_metadata or {},
         started_at=datetime.now(timezone.utc).replace(tzinfo=None),
     )
 
@@ -162,10 +179,8 @@ def test_rebuild_single_iteration_no_tools_produces_user_assistant_pair():
         _agent_text_part(2, "42", final=True),
     ]
     history = build_sub_agent_scoped_history(parts)
-    assert strip_seq_keys(history) == [
-        {"role": "user", "content": "what's the answer?"},
-        {"role": "assistant", "content": "42"},
-    ]
+    assert _delegated_user_text(history[0]) == "what's the answer?"
+    assert strip_seq_keys(history)[1] == {"role": "assistant", "content": "42"}
     # Each message still carries its source-row seq under ``_seq``.
     assert [message_seq(m) for m in history] == [1, 2]
 
@@ -183,8 +198,7 @@ def test_rebuild_iteration_with_tool_call_includes_tool_call_and_result():
 
     assert [m["role"] for m in history] == ["user", "assistant", "tool", "assistant"]
 
-    user_msg = history[0]
-    assert user_msg["content"] == "search for X"
+    assert _delegated_user_text(history[0]) == "search for X"
 
     iter1 = history[1]
     assert iter1["content"] == "Searching..."
@@ -304,9 +318,9 @@ def test_rebuild_two_invocations_alternates_user_assistant():
     ]
     history = build_sub_agent_scoped_history(parts)
     assert [m["role"] for m in history] == ["user", "assistant", "user", "assistant"]
-    assert history[0]["content"] == "first question"
+    assert _delegated_user_text(history[0]) == "first question"
     assert history[1]["content"] == "first answer"
-    assert history[2]["content"] == "follow-up question"
+    assert _delegated_user_text(history[2]) == "follow-up question"
     assert history[3]["content"] == "follow-up answer"
 
 
@@ -555,7 +569,7 @@ def test_rebuild_marks_injected_parent_continuation_user_message():
 _ROOT_AGENT_CALL = "root_agent_call"
 
 
-def _root_user_part(seq: int, content: str) -> ConversationPartData:
+def _root_user_part(seq: int, content: str, *, started_at: datetime | None = None) -> ConversationPartData:
     return ConversationPartData(
         id=f"root_user_{seq}",
         conversation_id=CONV,
@@ -564,7 +578,7 @@ def _root_user_part(seq: int, content: str) -> ConversationPartData:
         content=content,
         parent_call_id=None,
         root_call_id=ROOT_CALL_ID,
-        started_at=datetime.now(timezone.utc).replace(tzinfo=None),
+        started_at=started_at or datetime.now(timezone.utc).replace(tzinfo=None),
     )
 
 
@@ -899,8 +913,13 @@ def test_root_and_sub_agent_scopes_assemble_identical_turns():
     blocks = [{"type": "thinking", "thinking": "t", "signature": "s"}]
     reasoning_meta = {"reasoning_items": _REASONING_ITEMS_PAYLOAD, "thought_signature": "g"}
 
+    # Pin one send time on both scopes' user parts: the ``<sent_at/>`` anchor is
+    # derived from it, so a shared instant is what makes the two scopes
+    # comparable byte-for-byte instead of only within the same wall-clock second.
+    sent_at = datetime(2026, 4, 20, 14, 30, 5)
+
     root_parts = [
-        _root_user_part(1, "do it"),
+        _root_user_part(1, "do it", started_at=sent_at),
         _root_agent_reasoning_part(2, "plan"),
         _root_agent_text_part(3, "working", thinking_blocks=blocks),
         _root_tool_request_part(4, call_id="tc_1", tool_name="search", args={"q": "x"}, extra_metadata=reasoning_meta),
@@ -908,7 +927,7 @@ def test_root_and_sub_agent_scopes_assemble_identical_turns():
         _root_agent_text_part(6, "done", final=True),
     ]
     sub_parts = [
-        _user_part(1, "do it"),
+        _user_part(1, "do it", started_at=sent_at),
         _agent_reasoning_part(2, "plan"),
         _agent_text_part(3, "working", thinking_blocks=blocks),
         _tool_request_part(4, call_id="tc_1", tool_name="search", args={"q": "x"}, extra_metadata=reasoning_meta),
@@ -921,16 +940,19 @@ def test_root_and_sub_agent_scopes_assemble_identical_turns():
 
     # Same number and ordering of messages.
     assert [m["role"] for m in root_history] == [m["role"] for m in sub_history]
-    # Assistant + tool turn assembly must be byte-identical. The only allowed
-    # scope difference is the root-only datetime reminder prepended to user
-    # turns (``_wrap_with_datetime_reminder``), so compare non-user messages.
+    # Assistant + tool turn assembly must be byte-identical.
     root_turns = [m for m in root_history if m["role"] != "user"]
     sub_turns = [m for m in sub_history if m["role"] != "user"]
     assert root_turns == sub_turns
-    # And the user turns carry the same underlying content (root wraps it).
+    # The user turns too: both scopes route through the one shared stamper, so
+    # the same part renders the same anchor bytes in either scope. A second
+    # implementation in either rebuilder would show up right here.
     root_user = next(m for m in root_history if m["role"] == "user")
     sub_user = next(m for m in sub_history if m["role"] == "user")
-    assert sub_user["content"] in root_user["content"]
+    assert root_user["content"] == sub_user["content"]
+    assert root_user["content"] == (
+        '<turn_context>\n<sent_at utc="2026-04-20T14:30:05+00:00"/>\n</turn_context>\n\ndo it'
+    )
 
 
 def test_interrupted_tool_placeholder_identical_across_scopes():
@@ -1274,3 +1296,122 @@ def test_root_rebuild_admits_tool_response_by_same_anchor_as_request():
     assert assistant_with_tools["tool_calls"][0]["id"] == "tc_1"
     tool_msg = next(m for m in history if m["role"] == "tool")
     assert tool_msg["tool_call_id"] == "tc_1"
+
+
+# ---------------------------------------------------------------------------
+# Cached-tool-result summaries in the scoped rebuild (B6).
+#
+# A ``cache=`` tool persists its compact domain summary under
+# ``extra_metadata[CACHED_TOOL_RESULT_KEY]``. The root rebuild renders that
+# summary instead of the full ``output_data`` and re-attaches it as a sidecar so
+# hydration retention leaves it alone. A re-delegated sub-agent replaying its own
+# scoped history needs the identical treatment, or it re-inlines the whole
+# payload and then loses the summary (with its ``cr_`` cache reference) to
+# eviction one user turn later.
+# ---------------------------------------------------------------------------
+
+
+_CACHED_SUMMARY = {
+    "summary": "s" * 6000,
+    "cache_id": "cr_deepresearch42",
+    "result_type": "deep_research_report",
+}
+
+
+def test_scoped_rebuild_renders_cached_summary_and_attaches_marker():
+    parts = [
+        _user_part(1, "research the market"),
+        _agent_text_part(2, "Researching..."),
+        _tool_request_part(3, call_id="tc_1", tool_name="deep_research", args={"topic": "market"}),
+        _tool_response_part(
+            4,
+            call_id="tc_1",
+            tool_name="deep_research",
+            output={"full_report": "f" * 40000},
+            extra_metadata={CACHED_TOOL_RESULT_KEY: _CACHED_SUMMARY},
+        ),
+        _agent_text_part(5, "Done.", final=True),
+    ]
+
+    history = build_sub_agent_scoped_history(parts)
+
+    tool_msg = next(m for m in history if m["role"] == "tool")
+    assert json.loads(tool_msg["content"]) == _CACHED_SUMMARY
+    assert "f" * 100 not in tool_msg["content"]
+    assert tool_msg[CACHED_TOOL_RESULT_KEY] == _CACHED_SUMMARY
+
+
+def test_scoped_rebuilt_cached_summary_survives_hydration_eviction(monkeypatch):
+    monkeypatch.setattr(tool_registry, "is_evictable", lambda *_args: True)
+    parts = [
+        _user_part(1, "research the market"),
+        _agent_text_part(2, "Researching..."),
+        _tool_request_part(3, call_id="tc_1", tool_name="deep_research", args={"topic": "market"}),
+        _tool_response_part(
+            4,
+            call_id="tc_1",
+            tool_name="deep_research",
+            output={"full_report": "f" * 40000},
+            extra_metadata={CACHED_TOOL_RESULT_KEY: _CACHED_SUMMARY},
+        ),
+        _agent_text_part(5, "Done.", final=True),
+        # Three further delegations age the tool result past the hydration TTL.
+        _user_part(6, "now the competitors"),
+        _user_part(7, "now pricing"),
+        _user_part(8, "now the summary"),
+    ]
+
+    history = build_sub_agent_scoped_history(parts)
+    tool_msg = next(m for m in history if m["role"] == "tool")
+    original_content = tool_msg["content"]
+    # The result is large enough and old enough that eviction would fire without
+    # the marker, so the assertion below is not vacuous.
+    assert len(original_content) >= 5000
+
+    evicted = evict_stale_tool_results(history)
+
+    surviving = next(m for m in evicted if m["role"] == "tool")
+    assert surviving["content"] == original_content
+    assert "cr_deepresearch42" in surviving["content"]
+
+
+def test_scoped_rebuild_without_cached_metadata_renders_output_data_and_no_marker():
+    parts = [
+        _user_part(1, "search for X"),
+        _agent_text_part(2, "Searching..."),
+        _tool_request_part(3, call_id="tc_1", tool_name="search", args={"query": "X"}),
+        _tool_response_part(4, call_id="tc_1", tool_name="search", output={"hits": ["a", "b"]}),
+        _agent_text_part(5, "Found 2.", final=True),
+    ]
+
+    history = build_sub_agent_scoped_history(parts)
+
+    tool_msg = next(m for m in history if m["role"] == "tool")
+    assert json.loads(tool_msg["content"]) == {"hits": ["a", "b"]}
+    assert CACHED_TOOL_RESULT_KEY not in tool_msg
+
+
+def test_scoped_rebuild_empty_cached_metadata_falls_back_to_output_data():
+    """An empty ``cached_tool_result`` is an absence, not a summary — the scoped
+    path falls through to ``output_data`` and attaches no marker, matching the
+    root contract pinned by
+    ``test_root_rebuild_empty_cached_tool_result_falls_back_to_output_data``."""
+    parts = [
+        _user_part(1, "search for X"),
+        _agent_text_part(2, "Searching..."),
+        _tool_request_part(3, call_id="tc_1", tool_name="search", args={"query": "X"}),
+        _tool_response_part(
+            4,
+            call_id="tc_1",
+            tool_name="search",
+            output={"hits": ["a", "b"]},
+            extra_metadata={CACHED_TOOL_RESULT_KEY: {}},
+        ),
+        _agent_text_part(5, "Found 2.", final=True),
+    ]
+
+    history = build_sub_agent_scoped_history(parts)
+
+    tool_msg = next(m for m in history if m["role"] == "tool")
+    assert json.loads(tool_msg["content"]) == {"hits": ["a", "b"]}
+    assert CACHED_TOOL_RESULT_KEY not in tool_msg

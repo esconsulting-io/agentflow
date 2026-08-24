@@ -6,10 +6,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from decimal import Decimal
-import hashlib
-import json
 import re
 
+from framework.artifacts.json_contract import canonical_json_hash
 from framework.budget.context import BudgetContext, BudgetSubject
 from framework.budget.policy import exact_usd
 
@@ -28,13 +27,14 @@ def require_sha256_digest(value: str, *, field_name: str) -> str:
 
 
 def _canonical_digest(kind: str, value: object) -> str:
-    payload = json.dumps(
-        [_KEY_SCHEMA_VERSION, kind, value],
-        ensure_ascii=False,
-        separators=(",", ":"),
-        sort_keys=True,
-    )
-    return hashlib.sha256(payload.encode()).hexdigest()
+    """Version- and kind-scoped SHA-256 over the shared canonical JSON bytes.
+
+    The encoding is the contract in ``framework/artifacts/json_contract.py``;
+    what belongs to this module is the ``[schema_version, kind, value]``
+    envelope, which is what keeps two different budget dimensions from
+    colliding on the same digest.
+    """
+    return canonical_json_hash([_KEY_SCHEMA_VERSION, kind, value])
 
 
 @dataclass(frozen=True, slots=True)

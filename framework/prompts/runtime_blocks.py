@@ -25,24 +25,26 @@ from framework.prompts.metadata_overrides import (
     prompt_block_registrations_with_overrides,
     validate_prompt_block_overrides,
 )
-from framework.prompts.runtime_block_names import ACTIVE_GOAL_RUNTIME_BLOCK_NAME
 from framework.prompts.system_context import wrap_system_reminders, wrap_turn_context
 
 logger = get_logger()
 
 # Runtime prompt blocks whose content varies within a conversation and therefore
 # belongs on the active user turn rather than in the cached system prefix.
-# Only replay-safe, user-turn-local context belongs in the persisted subset.
-# Mutable catalog/controller state such as wiki counts and active goals is
-# reloaded fresh instead of being baked into historical turn input. Task counts
-# remain conversation-start snapshots; core memory is rendered live in the
-# session/system context and is never persisted into historical turn input.
+# Every key here is persisted into the durable turn input, so the live turn and
+# its later replay render the same bytes; a runtime block that could not be
+# persisted has no home here, because the next rebuild of that turn would drop
+# it. Every other runtime rider has been relocated to a cache-stable home. The
+# wiki listing renders in the cached system prefix (it is catalog state, not
+# per-turn context) and active goal state is deliberately absent: it used to
+# ride here as an ``active_goal`` block, which meant every goal-mode request
+# rebuilt a full goal snapshot into a trailing request-scoped system message
+# -- and the provider hoists that message into the cached prefix, so the prefix
+# changed whenever the goal did and no message-level cache read ever landed.
+# Goal state now reaches the model as persisted ``<goal_transition>``
+# conversation events written where the transition happens
+# (framework/goals/transition_events.py).
 PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS: tuple[str, ...] = ("page", "selection")
-RUNTIME_USER_CONTEXT_BLOCK_KEYS: tuple[str, ...] = (
-    *PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS,
-    ACTIVE_GOAL_RUNTIME_BLOCK_NAME,
-    "available_wiki",
-)
 
 # When a saved composition supplies the ordering, configured blocks sort by
 # their composition index (0..n). Blocks outside the composition — inline
@@ -420,21 +422,12 @@ def add_prompt_block_groups_to_request_context(
     return added_names
 
 
-def extract_runtime_user_context_blocks(request_context: RuntimeContext | None) -> list[str]:
-    """Return all user-turn runtime blocks in model injection order."""
-    return _extract_runtime_context_blocks(request_context, RUNTIME_USER_CONTEXT_BLOCK_KEYS)
-
-
 def extract_persisted_runtime_user_context_blocks(request_context: RuntimeContext | None) -> list[str]:
-    """Return only runtime user-context blocks safe to persist into replay input."""
-    return _extract_runtime_context_blocks(request_context, PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS)
-
-
-def _extract_runtime_context_blocks(request_context: RuntimeContext | None, keys: tuple[str, ...]) -> list[str]:
+    """Return the runtime user-context blocks, in model injection order."""
     if request_context is None:
         return []
     blocks: list[str] = []
-    for key in keys:
+    for key in PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS:
         if key not in request_context.runtime_prompt_blocks:
             continue
         block = request_context.runtime_prompt_blocks[key]
@@ -506,9 +499,21 @@ def build_user_turn_input_with_runtime_context(
 ) -> Any:
     """Compose the hidden replay input for a user turn.
 
-    This mirrors active LLM injection, excluding datetime. Datetime is rebuilt
-    from the persisted part timestamp by HistoryRebuilder, so storing it here
-    would double-inject historical turns.
+    This mirrors active LLM injection except for two things, and the difference
+    is deliberate in both cases.
+
+    The ``<sent_at/>`` anchor is not stored: ``stamp_user_message`` renders it
+    from the part's own ``started_at`` on every rebuild, so storing it here
+    would double-stamp every historical turn.
+
+    Reminders are not stored either -- they are current-turn notices, regenerated
+    from current state by their producer, and a stale copy replayed forever
+    would be worse than none. That exclusion is a real constraint on producers
+    rather than a gap: anything rendered into the reminder lane is absent from
+    this replay input, so the live request and its own rebuild render different
+    bytes and the prompt-cache prefix breaks on the next request. Content that
+    must survive the rebuild belongs in a durable conversation event, which is
+    where the goal-mode guidance and the periodic goal re-anchor both went.
     """
     return compose_user_content_with_runtime_context(
         content,
@@ -518,14 +523,13 @@ def build_user_turn_input_with_runtime_context(
 
 
 __all__ = [
-    "RUNTIME_USER_CONTEXT_BLOCK_KEYS",
+    "PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS",
     "RuntimePromptBlockGroups",
     "add_prompt_block_groups_to_request_context",
     "append_to_user_content",
     "build_user_turn_input_with_runtime_context",
     "compose_user_content_with_runtime_context",
     "configured_dynamic_block_names",
-    "extract_runtime_user_context_blocks",
     "extract_persisted_runtime_user_context_blocks",
     "get_configurable_dynamic_block_ids",
     "get_default_dynamic_block_ids",

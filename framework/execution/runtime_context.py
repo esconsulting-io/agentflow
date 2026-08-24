@@ -33,7 +33,6 @@ class RuntimeContext:
     personalization: dict[str, str] | None = None
     system_prompt_override: str | None = None
     agent_invocation_mode: AgentInvocationMode | None = None
-    include_datetime: bool | None = None
     runtime_prompt_blocks: dict[str, str] = field(default_factory=dict)
     prompt_configs: dict[str, Any] = field(default_factory=dict)
     memory_policy: dict[str, Any] | None = None
@@ -74,7 +73,6 @@ class RuntimeContext:
         self.personalization = _string_dict(self.personalization, "personalization")
         self.system_prompt_override = _optional_string(self.system_prompt_override, "system_prompt_override")
         self.agent_invocation_mode = _optional_agent_invocation_mode(self.agent_invocation_mode)
-        self.include_datetime = _optional_bool(self.include_datetime, "include_datetime")
         self.replace_runtime_prompt_blocks(self.runtime_prompt_blocks)
         self.prompt_configs = _mapping_copy(self.prompt_configs, "prompt_configs")
         self.memory_policy = _optional_mapping_copy(self.memory_policy, "memory_policy")
@@ -159,8 +157,6 @@ class RuntimeContext:
             _set_optional(payload, key, getattr(context, key))
         if context.agent_invocation_mode is not None:
             payload["agent_invocation_mode"] = context.agent_invocation_mode.value
-        if context.include_datetime is not None:
-            payload["include_datetime"] = context.include_datetime
         for key in (
             "runtime_prompt_blocks",
             "prompt_configs",

@@ -72,6 +72,10 @@ _MIN_LITELLM_MAP_ENTRIES = 1000
 _MIN_PRICED_MODEL_COVERAGE = 0.80
 _MAX_RATE_CHANGE_FACTOR = 5.0
 _CROSS_CHECK_DISAGREEMENT_RATIO = 0.10
+# Cache buckets a refresh may never unpublish out from under a code-pinned rate.
+# Unlike input/output, a null here does not make the model unpriced — it silently
+# turns a published rate into a billing estimate on the next cache-using turn.
+_RETAINED_CACHE_RATE_BUCKETS = ("cached", "cache_write")
 # xAI prices are USD cents per 100M tokens; $/1k = value / 10_000_000.
 _XAI_PRICE_DIVISOR = 10_000_000
 # models.dev costs are USD per 1M tokens; $/1k = value / 1000.
@@ -1656,6 +1660,83 @@ def _rate_change_out_of_bounds(current: float | None, new: float) -> bool:
     return max(new / current, current / new) > _MAX_RATE_CHANGE_FACTOR
 
 
+def _retain_published_cache_rates(
+    canonical_id: str,
+    code_spec: ModelSpec,
+    facts: CatalogFacts,
+) -> tuple[CatalogFacts, list[dict[str, Any]]]:
+    """Restore code-pinned cache rates a refresh stopped publishing.
+
+    A dynamic source that drops ``input_cache_read`` / ``input_cache_write`` for
+    a curated route would null a rate the code registry pins, and the next
+    cache-using turn on that route would then be billed off an estimate rather
+    than the rate we published. The refresh keeps every other fact it carries;
+    only the dropped bucket reverts to the code rate, and each reversion emits a
+    non-blocking finding.
+
+    Buckets the code registry itself leaves unpublished stay unpublished, so a
+    later refresh can still clear a stale dynamic overlay.
+    """
+    findings: list[dict[str, Any]] = []
+
+    def _retained(
+        table_name: str,
+        new_table: dict[str, float | None],
+        code_table: dict[str, float | None],
+    ) -> dict[str, float | None]:
+        retained = new_table
+        for bucket in _RETAINED_CACHE_RATE_BUCKETS:
+            code_rate = code_table.get(bucket)
+            # A zero code rate is skipped deliberately: restoring it would trip
+            # the zero_rate rejection and discard the whole refresh.
+            if not code_rate or retained.get(bucket) is not None:
+                continue
+            retained = {**retained, bucket: code_rate}
+            findings.append(
+                _finding(canonical_id, f"{table_name}.{bucket}", "retained_published_rate", code_rate, code_rate)
+            )
+        return retained
+
+    def _retained_tiers(
+        table_name: str,
+        new_tables: dict[str, dict[str, float | None]] | None,
+        code_tables: dict[str, dict[str, float | None]],
+        code_default: dict[str, float | None],
+    ) -> dict[str, dict[str, float | None]] | None:
+        if new_tables is None:
+            return None
+        return {
+            service_tier: _retained(f"{table_name}.{service_tier}", rates, code_tables.get(service_tier, code_default))
+            for service_tier, rates in new_tables.items()
+        }
+
+    code_rates = code_spec.cost_per_1k_tokens or {}
+    code_tier_rates = code_spec.long_context_cost_per_1k_tokens
+    new_tier_rates = facts.long_context_cost_per_1k_tokens
+    retained_facts = replace(
+        facts,
+        cost_per_1k_tokens=_retained("cost_per_1k_tokens", facts.cost_per_1k_tokens, code_rates),
+        long_context_cost_per_1k_tokens=(
+            None
+            if new_tier_rates is None
+            else _retained("long_context_cost_per_1k_tokens", new_tier_rates, code_tier_rates or code_rates)
+        ),
+        service_tier_cost_per_1k_tokens=_retained_tiers(
+            "service_tier_cost_per_1k_tokens",
+            facts.service_tier_cost_per_1k_tokens,
+            code_spec.service_tier_cost_per_1k_tokens or {},
+            code_rates,
+        ),
+        long_context_service_tier_cost_per_1k_tokens=_retained_tiers(
+            "long_context_service_tier_cost_per_1k_tokens",
+            facts.long_context_service_tier_cost_per_1k_tokens,
+            code_spec.long_context_service_tier_cost_per_1k_tokens or {},
+            code_tier_rates or code_rates,
+        ),
+    )
+    return retained_facts, findings
+
+
 def _validate_model_facts(
     canonical_id: str,
     effective_spec: ModelSpec,
@@ -1664,7 +1745,8 @@ def _validate_model_facts(
     """Return a rejection finding for out-of-bounds facts, or None when valid.
 
     Bounds and zero-rate checks use the currently effective rates so bad facts
-    cannot ratchet in.
+    cannot ratchet in. Runs after :func:`_retain_published_cache_rates`, which
+    already restored any pinned cache rate the refresh dropped.
     """
     new_tier_rates = facts.long_context_cost_per_1k_tokens
     rate_tables: list[tuple[str, dict[str, float | None]]] = [("cost_per_1k_tokens", facts.cost_per_1k_tokens)]
@@ -2106,6 +2188,7 @@ class ModelCatalogService:
             effective_spec = get_model_spec(canonical_id)
             if effective_spec is None:
                 effective_spec = code_spec
+            facts, retentions = _retain_published_cache_rates(canonical_id, code_spec, facts)
             rejection = _validate_model_facts(canonical_id, effective_spec, facts)
             if rejection is not None:
                 rejected.append(rejection)
@@ -2124,7 +2207,7 @@ class ModelCatalogService:
                     final_provenance[canonical_id] = "code"
                 continue
             reference_rates = _models_dev_rates(canonical_id, code_spec, models_dev) if models_dev is not None else {}
-            model_warnings = _collect_model_warnings(canonical_id, facts, reference_rates)
+            model_warnings = retentions + _collect_model_warnings(canonical_id, facts, reference_rates)
             for warning in model_warnings:
                 safe_increment("model_catalog.warning", tags=[f"kind:{warning['kind']}"])
                 logger.info(

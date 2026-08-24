@@ -733,14 +733,16 @@ def test_openrouter_source_updates_curated_and_discovers_new_catalog_models(monk
     curated_spec = get_model_spec("openrouter/openai/gpt-5.4-nano")
     assert curated_spec is not None
     assert curated_spec.supports_top_p is True
+    # Neither the code registry nor OpenRouter publishes a cache-write rate for
+    # this route, so nothing is retained and billing falls back to 2x input.
     assert curated_spec.cost_per_1k_tokens["cache_write"] is None
-    with pytest.raises(KeyError, match="cache-write pricing"):
-        compute_cost(
-            model_name="openrouter/openai/gpt-5.4-nano",
-            input_tokens=0,
-            output_tokens=0,
-            cache_write_tokens=1,
-        )
+    estimated = compute_cost(
+        model_name="openrouter/openai/gpt-5.4-nano",
+        input_tokens=0,
+        output_tokens=0,
+        cache_write_tokens=1_000,
+    )
+    assert estimated["cache_write_cost_usd"] == pytest.approx(2 * curated_spec.cost_per_1k_tokens["input"], abs=1e-12)
     discovered_id = "openrouter/not-curated/model"
     assert "openrouter/not-curated/model" not in snapshot.facts
     assert discovered_id in snapshot.discovered
@@ -784,12 +786,22 @@ def test_openrouter_source_updates_curated_and_discovers_new_catalog_models(monk
     assert zero_write_cost["total_cost_usd"] == 0.0
 
 
-def test_openrouter_source_can_unpublish_optional_static_cache_rate(monkeypatch):
+def test_openrouter_source_cannot_unpublish_a_code_published_cache_rate(monkeypatch):
+    """A refresh that drops a pinned cache rate keeps the code rate, loudly.
+
+    Without this the route bills its next cache-writing turn off an estimate
+    rather than the rate we publish for it — and before the conservative billing
+    backstop existed, that turn failed outright after the tokens were spent.
+    """
+    canonical_id = "openrouter/anthropic/claude-sonnet-4.6"
+    code_rates = get_code_model_spec(canonical_id).cost_per_1k_tokens
+    assert code_rates["cache_write"] == pytest.approx(0.00375)
     openrouter = {
         "anthropic/claude-sonnet-4.6": {
             "id": "anthropic/claude-sonnet-4.6",
             "pricing": {
-                "prompt": "0.000003",
+                # input_cache_write deliberately absent.
+                "prompt": "0.0000035",
                 "completion": "0.000015",
                 "input_cache_read": "0.0000003",
             },
@@ -801,8 +813,53 @@ def test_openrouter_source_can_unpublish_optional_static_cache_rate(monkeypatch)
 
     snapshot = _refresh(ModelCatalogService())
 
-    assert snapshot.provenance["openrouter/anthropic/claude-sonnet-4.6"] == "openrouter"
-    assert get_model_spec("openrouter/anthropic/claude-sonnet-4.6").cost_per_1k_tokens["cache_write"] is None
+    assert snapshot.provenance[canonical_id] == "openrouter"
+    applied_rates = get_model_spec(canonical_id).cost_per_1k_tokens
+    # The refresh's own input rate still lands; only the dropped bucket reverts.
+    assert applied_rates["input"] == pytest.approx(0.0035)
+    assert applied_rates["cache_write"] == pytest.approx(code_rates["cache_write"])
+    assert snapshot.facts[canonical_id].cost_per_1k_tokens["cache_write"] == pytest.approx(code_rates["cache_write"])
+    assert [finding for finding in snapshot.rejected if finding["model"] == canonical_id] == []
+    assert [finding for finding in snapshot.warnings if finding["model"] == canonical_id] == [
+        {
+            "model": canonical_id,
+            "field": "cost_per_1k_tokens.cache_write",
+            "kind": "retained_published_rate",
+            "code_value": pytest.approx(code_rates["cache_write"]),
+            "applied_value": pytest.approx(code_rates["cache_write"]),
+        }
+    ]
+    # The route bills its published rate, not a conservative estimate.
+    breakdown = compute_cost(model_name=canonical_id, input_tokens=0, output_tokens=0, cache_write_tokens=1_000)
+    assert breakdown["cache_write_cost_usd"] == pytest.approx(0.00375, abs=1e-12)
+
+
+def test_openrouter_source_can_unpublish_a_cache_rate_the_code_registry_leaves_none(monkeypatch):
+    """Stale dynamic overlays stay clearable — retention protects code rates only."""
+    canonical_id = "openrouter/x-ai/grok-4.3"
+    assert get_code_model_spec(canonical_id).cost_per_1k_tokens["cache_write"] is None
+    entry = {
+        "id": "x-ai/grok-4.3",
+        "pricing": {
+            "prompt": "0.00000125",
+            "completion": "0.0000025",
+            "input_cache_read": "0.0000002",
+            "input_cache_write": "0.0000015",
+        },
+        "context_length": 1_000_000,
+        "top_provider": {"max_completion_tokens": 64_000},
+    }
+    _patch_sources(monkeypatch, openrouter={"x-ai/grok-4.3": entry})
+    service = ModelCatalogService()
+    _refresh(service)
+    assert get_model_spec(canonical_id).cost_per_1k_tokens["cache_write"] == pytest.approx(0.0015)
+
+    without_cache_write = {**entry, "pricing": {k: v for k, v in entry["pricing"].items() if k != "input_cache_write"}}
+    _patch_sources(monkeypatch, openrouter={"x-ai/grok-4.3": without_cache_write})
+    snapshot = _refresh(service)
+
+    assert get_model_spec(canonical_id).cost_per_1k_tokens["cache_write"] is None
+    assert [finding for finding in snapshot.warnings if finding["model"] == canonical_id] == []
 
 
 @pytest.mark.parametrize(

@@ -497,7 +497,6 @@ class SubAgentService:
             reflection_criteria=reflection_criteria,
             max_reflection_attempts=max_reflection_attempts,
             knowledge_bases=validated_kb_ids,
-            max_conversation_messages=50,
             keep_messages=5,
             metadata=metadata,
             created_at=_created_at,

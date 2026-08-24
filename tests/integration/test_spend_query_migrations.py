@@ -38,6 +38,11 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 _ROOT = Path(__file__).resolve().parents[2]
 _REVISION_BEFORE_COUNTER = "0206_repair_retired_prompt_assignments"
+# The module's schema window is [0206..0208]: it proves 0208's counter arrives,
+# leaves, and backfills correctly. Later revisions are deliberately excluded --
+# 0209 is one-way (its downgrade raises after dropping column values), so a
+# head-migrated database could never downgrade back into this window at all.
+_COUNTER_REVISION = "0208_tenant_month_spend_counter"
 _COUNTER_TRIGGER = "llm_usage_events_tenant_month_spend"
 _IMMUTABILITY_TRIGGER = "llm_usage_events_counter_inputs_immutable"
 
@@ -171,7 +176,7 @@ def _run_alembic(tenant: str, *arguments: str) -> None:
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def spend_schema_database() -> AsyncIterator[str]:
-    """Provision one fully migrated throwaway database for this module."""
+    """Provision one throwaway database migrated to the module's 0208 window."""
     if not os.getenv("DATABASE_URL"):
         pytest.fail(_MISSING_DATABASE_PREREQUISITE)
 
@@ -182,7 +187,7 @@ async def spend_schema_database() -> AsyncIterator[str]:
         created = await provisioner.create_database(tenant)
         if not created:
             raise RuntimeError(f"Disposable spend-schema database already exists: {tenant}")
-        await asyncio.to_thread(_run_alembic, tenant, "upgrade", "head")
+        await asyncio.to_thread(_run_alembic, tenant, "upgrade", _COUNTER_REVISION)
         yield tenant
     finally:
         if created:
@@ -337,7 +342,7 @@ async def test_tenant_month_spend_counter_round_trips_with_its_revision(spend_sc
                     is None
                 )
     finally:
-        await asyncio.to_thread(_run_alembic, spend_schema_database, "upgrade", "head")
+        await asyncio.to_thread(_run_alembic, spend_schema_database, "upgrade", _COUNTER_REVISION)
 
     assert await _relation_exists(spend_schema_database, "tenant_month_spend")
     assert await _trigger_exists(spend_schema_database, _COUNTER_TRIGGER)
@@ -519,7 +524,7 @@ async def test_backfill_reproduces_the_ledger_for_the_months_it_covers(spend_sch
         # Without older months in the ledger, the scoping below proves nothing.
         assert skipped
     finally:
-        await asyncio.to_thread(_run_alembic, spend_schema_database, "upgrade", "head")
+        await asyncio.to_thread(_run_alembic, spend_schema_database, "upgrade", _COUNTER_REVISION)
 
     assert await _counter_rows(spend_schema_database) == expected
 

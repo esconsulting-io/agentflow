@@ -235,17 +235,13 @@ class RuntimeContextInvariants:
     purely from ``request_context``.
 
     ``request_context`` is built once in ``_prepare_run`` and never mutated
-    mid-run, so the injected prefixes, reminders, datetime, and context
+    mid-run, so the injected prefixes, reminders, and context
     blocks are invariant for the whole run and are resolved once here. The
     injection target (latest user message) is not memoized because
     compaction/recovery can replace history between turns.
     """
 
-    should_include_datetime: bool = False
-    datetime_context_block: str | None = None
-    context_blocks_without_datetime: list[str] = dataclasses.field(default_factory=list)
     persisted_context_blocks: list[str] = dataclasses.field(default_factory=list)
-    request_scoped_context_blocks: list[str] = dataclasses.field(default_factory=list)
     reminders: list[str] = dataclasses.field(default_factory=list)
     prefixes: list[str] = dataclasses.field(default_factory=list)
 

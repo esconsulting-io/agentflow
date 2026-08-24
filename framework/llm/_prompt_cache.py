@@ -249,8 +249,16 @@ def _validate_anthropic_ordered_system_messages(
 
     LiteLLM hoists ``system``/``developer`` messages into the provider system
     prefix. Leading system content remains ordered there; a system block after
-    a user turn cannot be represented at its authored position. The marked
-    request-scoped runtime context is the one known trailing exception.
+    a user turn cannot be represented at its authored position.
+
+    Marked active-turn runtime/steering messages are exempt at *any* position
+    after the first user turn, not only trailing ones. They are temporary
+    current-turn steering that is deliberately outside the persisted prefix:
+    breakpoint placement already skips them and dispatch strips the marker, so
+    their authored position carries no ordering contract for the provider
+    adapter. They also do not stay trailing — the runtime injects user-role
+    continuation messages (parent replies to sub-agents, root-agent artifact
+    actions) after them mid-run.
 
     Message ordering is a property of the provider adapter, not of prompt
     caching, so this is gated on the provider rather than on
@@ -263,11 +271,10 @@ def _validate_anthropic_ordered_system_messages(
     first_user_idx = next((index for index, message in enumerate(messages) if _is_message_user_role(message)), None)
     if first_user_idx is None:
         return
-    latest_user_idx = next(index for index in reversed(range(len(messages))) if _is_message_user_role(messages[index]))
-    for index, message in enumerate(messages[first_user_idx + 1 :], start=first_user_idx + 1):
+    for message in messages[first_user_idx + 1 :]:
         if not _is_message_system_role(message):
             continue
-        if index > latest_user_idx and message.get(ACTIVE_TURN_RUNTIME_CONTEXT_KEY) is True:
+        if message.get(ACTIVE_TURN_RUNTIME_CONTEXT_KEY) is True:
             continue
         raise ValueError("Anthropic provider adapter cannot preserve an ordered mid-history system/developer message")
 

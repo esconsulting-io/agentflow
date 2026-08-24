@@ -18,7 +18,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 import pytest
@@ -624,19 +624,47 @@ def test_non_regenerate_preloads_last_response(regenerate_client) -> None:
     assert captured["events"].index("auto_skip_pending_questions") < captured["events"].index("rebuild_history")
 
 
-def test_non_regenerate_clears_legacy_response_chain_without_model(regenerate_client) -> None:
+@pytest.mark.parametrize(
+    ("shape", "raw_state"),
+    [
+        (
+            "pre-provenance 2-field state",
+            {"provider": "openai", "response_id": "resp_legacy"},
+        ),
+        (
+            "malformed state with an empty response id",
+            {"provider": "openai", "response_id": "", "model": "openai/gpt-5.4"},
+        ),
+    ],
+)
+def test_non_regenerate_clears_unreadable_response_chain_state(regenerate_client, shape, raw_state) -> None:
+    """Any persisted chain state the deserializer rejects is cleared and warned once.
+
+    The endpoint used to sort rejected states into "expected legacy shape"
+    (INFO) and "genuinely malformed" (WARNING). Both take the identical
+    recovery -- clear the state and replay canonical history -- so the split
+    only changed a log level, and the field ``event`` already tells a reader
+    which line fired.
+    """
     client, captured = regenerate_client
-    captured["conversation_metadata"] = {
-        ConversationService.LAST_RESPONSE_ID_METADATA_KEY: {
-            "provider": "openai",
-            "response_id": "resp_legacy",
-        },
-    }
+    captured["conversation_metadata"] = {ConversationService.LAST_RESPONSE_ID_METADATA_KEY: raw_state}
     payload = _chat_payload()
     payload.pop("regenerate_after_user_part_id")
 
-    response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=payload)
+    with patch.object(prep_mod.logger, "warning") as log_warning:
+        response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=payload)
 
-    assert response.status_code == 200
+    assert response.status_code == 200, shape
     assert captured["cleared_response_chains"] == [_CONVERSATION_ID]
     assert captured["agent_run_calls"][0]["preloaded_last_response"] is None
+
+    cleared_calls = [
+        call
+        for call in log_warning.call_args_list
+        if call.kwargs.get("event") == "chat.response_chain_malformed_state_cleared"
+    ]
+    assert len(cleared_calls) == 1
+    assert cleared_calls[0].args[0] == (
+        "Clearing unreadable persisted response-chain state; restarting chain from canonical history"
+    )
+    assert cleared_calls[0].kwargs["data"] == {"conversation_id": _CONVERSATION_ID}

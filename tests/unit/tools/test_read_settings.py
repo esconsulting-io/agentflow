@@ -371,6 +371,13 @@ async def test_inactive_agents_are_not_readable(
         ),
         ("user", None, None, ["general.unknown"], "Unknown user settings path: general.unknown"),
         ("agent", None, ["general"], None, "Unknown agent settings section: general"),
+        (
+            "agent",
+            None,
+            None,
+            ["model.maxConversationMessages"],
+            "Unknown agent settings path: model.maxConversationMessages",
+        ),
         ("agent", None, None, ["response.unknown"], "Unknown agent settings path: response.unknown"),
     ],
 )

@@ -21,11 +21,16 @@ or explicitly handle the exception.
 Cached-rate convention (documented on ``ModelSpec.cost_per_1k_tokens``):
 - Rates are per model or route; no provider-wide multiplier is assumed.
 - ``None`` means the cache operation is unsupported by AgentFlow or its route
-  publishes no rate. A non-zero usage counter for that operation fails closed.
+  publishes no rate. A non-zero usage counter for an unpublished cache operation
+  bills at the bucket's conservative ceiling (see
+  ``_CONSERVATIVE_CACHE_RATE_MULTIPLIERS``) and logs
+  ``billing.cache_rate_estimated``; ``input``/``output`` have no ceiling to
+  fall back on and still fail closed.
 - Anthropic: 5-minute writes are 1.25x input and reads are 0.1x input. 1-hour
-  writes are 2x input, applied only on top of a published ``cache_write`` rate —
-  an unpublished bucket fails closed for both TTLs, because the published rate is
-  what proves the model supports cache creation at all.
+  writes are 2x input, priced exactly only on top of a published ``cache_write``
+  rate — the published rate is what proves the model supports cache creation at
+  all. An unpublished bucket reaches the same 2x number through the conservative
+  ceiling and logs the estimate, never billing it as a published price.
 - xAI publishes cached-read discounts but no separate cache-write operation.
 - Google Gemini implicit cache hits use the published cached-read rate. AgentFlow
   does not create explicit cached-content resources, so cache writes are unsupported.
@@ -42,7 +47,8 @@ provider-reported cost ticks when available, because xAI publishes model-specifi
 batch discounts rather than a single rate table.
 """
 
-from typing import TypedDict
+from collections.abc import Mapping
+from typing import Literal, TypedDict
 
 from framework.llm.model_registry import (
     get_active_catalog_snapshot_id,
@@ -51,6 +57,9 @@ from framework.llm.model_registry import (
     get_model_spec,
     is_catalog_model,
 )
+from framework.logging.enhanced_logger import get_logger
+
+logger = get_logger()
 
 PRICING_VERSION = "2026-08-22-2"
 
@@ -67,6 +76,20 @@ _OPENAI_LONG_CONTEXT_SERVICE_TIERS: dict[str, frozenset[str]] = {
     "openai/gpt-5.5-pro": frozenset({"default", "auto", "standard"}),
 }
 _ANTHROPIC_CACHE_WRITE_PROVIDERS = frozenset({"anthropic", "bedrock"})
+CacheBucket = Literal["cached", "cache_write"]
+# Anthropic's published 1-hour cache-write rate, as a multiple of input. One
+# owner: it is both the exact price of a 1h write on a model that publishes
+# cache creation, and -- being the priciest published cache write anywhere --
+# the conservative ceiling for an unpublished cache-write bucket.
+_ANTHROPIC_1H_CACHE_WRITE_INPUT_MULTIPLIER = 2.0
+# Ceiling of each cache bucket expressed as a multiple of the model's input rate.
+# A cached read is a discount on an input token, so a full input token is its
+# strict upper bound. Billing an unpublished bucket at its ceiling can only
+# overstate spend, never understate it.
+_CONSERVATIVE_CACHE_RATE_MULTIPLIERS: Mapping[CacheBucket, float] = {
+    "cached": 1.0,
+    "cache_write": _ANTHROPIC_1H_CACHE_WRITE_INPUT_MULTIPLIER,
+}
 
 
 def _catalog_service_tier_rates(
@@ -139,6 +162,11 @@ class CostBreakdown(TypedDict):
     rate snapshot produced the numbers. ``pricing_basis.pricing_source``
     records whether this model's rates came from the catalog overlay
     (``"catalog"``) or the code registry (``"code"``).
+
+    A cache bucket billed at a conservative substitute rate because the model
+    published none is reported by the ``billing.cache_rate_estimated`` warning,
+    which carries the model, bucket, token count, and both rates. It is not a
+    field here: no consumer ever read one.
     """
 
     input_cost_usd: float
@@ -227,23 +255,60 @@ def _service_tier_rates(
     )
 
 
-def _require_rate(
+def _require_rate(rates: dict[str, float | None], bucket: str, *, model_name: str) -> float:
+    """Return a published rate or fail closed.
+
+    Used for ``input`` and ``output`` only: a model missing either is simply
+    unpriced, and no other published number bounds what it costs.
+    """
+    rate = rates.get(bucket)
+    if rate is None:
+        raise KeyError(f"No published {bucket.replace('_', '-')} pricing for model: {model_name!r}")
+    return rate
+
+
+def _cache_rate(
     rates: dict[str, float | None],
-    bucket: str,
+    bucket: CacheBucket,
     *,
     model_name: str,
-    token_count: int | None = None,
+    token_count: int,
+    input_rate: float,
 ) -> float:
-    """Return a published rate or fail closed when that bucket is used."""
+    """Return the published cache rate, or its conservative ceiling when unpublished.
+
+    Failing the call would land after the tokens were already spent, so an
+    unpublished cache bucket bills at ``_CONSERVATIVE_CACHE_RATE_MULTIPLIERS``
+    times the input rate — a strict overestimate — and logs
+    ``billing.cache_rate_estimated`` with the model, bucket, token count, and
+    both rates, so the substitution is auditable. The catalog retains
+    code-published cache rates across refreshes, so reaching this path means a
+    genuinely unpriced cache bucket.
+    """
     rate = rates.get(bucket)
     if rate is not None:
         return rate
-    if token_count is None or token_count > 0:
-        raise KeyError(f"No published {bucket.replace('_', '-')} pricing for model: {model_name!r}")
-    # No tokens in this bucket, so the unpublished rate never applies. Zero is
-    # the cost of zero tokens, not a substitute rate — a published 0.0 returns
-    # above and stays distinguishable from an unpublished bucket.
-    return 0.0
+    if token_count <= 0:
+        # No tokens in this bucket, so the unpublished rate never applies. Zero is
+        # the cost of zero tokens, not a substitute rate — a published 0.0 returns
+        # above and stays distinguishable from an unpublished bucket.
+        return 0.0
+    multiplier = _CONSERVATIVE_CACHE_RATE_MULTIPLIERS[bucket]
+    substitute_rate = input_rate * multiplier
+    logger.warning(
+        f"No published {bucket.replace('_', '-')} rate for {model_name!r}; billing {token_count} tokens at "
+        f"{multiplier}x the input rate instead of failing the call after the spend",
+        event="billing.cache_rate_estimated",
+        data={
+            "model": model_name,
+            "bucket": bucket,
+            "tokens": token_count,
+            "substitute_rate_per_1k": substitute_rate,
+            "input_rate_per_1k": input_rate,
+            "input_rate_multiplier": multiplier,
+        },
+    )
+    return substitute_rate
 
 
 def compute_cost(
@@ -266,22 +331,24 @@ def compute_cost(
             ``"gpt-5.4-mini-2026-03-17"``).
         input_tokens: Non-cached input tokens.
         output_tokens: Generated output tokens (reasoning billed as output).
-        cached_tokens: Cached-read input tokens (discounted rate).
-        cache_write_tokens: Cache-creation input tokens. The active model or
-            route must publish a cache-write rate when this is non-zero.
+        cached_tokens: Cached-read input tokens (discounted rate, or the full
+            input rate when the model publishes no cached rate).
+        cache_write_tokens: Cache-creation input tokens. When the active model
+            or route publishes no cache-write rate these bill at 2x input.
         cache_write_ttl: Anthropic prompt-cache TTL that produced the
             cache-write tokens. ``"1h"`` uses Anthropic's 2x input rate;
             omitted/``"5m"`` uses the model's normal ``cache_write`` bucket.
-            Both TTLs require a published ``cache_write`` rate.
+            A published ``cache_write`` rate makes either TTL an exact price;
+            without one the bucket bills at its conservative ceiling and logs
+            ``billing.cache_rate_estimated``.
 
     Returns:
-        :class:`CostBreakdown` with typed ``float`` cost fields plus
-        ``pricing_version``.
+        :class:`CostBreakdown` with typed ``float`` cost fields,
+        ``pricing_version``, and ``pricing_basis``.
 
     Raises:
-        KeyError: If the model has no spec, no base pricing, or a non-zero
-            cache counter has no published rate. Fail loud — do not silently
-            charge zero.
+        KeyError: If the model has no spec, no base pricing, or no published
+            ``input``/``output`` rate. Fail loud — do not silently charge zero.
             Provider-returned snapshot IDs are accepted only when the model
             registry declares that exact alias; adjacent unknown dates still
             fail closed even when the canonical model family has rates.
@@ -316,23 +383,35 @@ def compute_cost(
 
     input_rate = _require_rate(rates, "input", model_name=canonical_model_name)
     output_rate = _require_rate(rates, "output", model_name=canonical_model_name)
-    cached_rate = _require_rate(rates, "cached", model_name=canonical_model_name, token_count=cached_tokens)
+    cached_rate = _cache_rate(
+        rates,
+        "cached",
+        model_name=canonical_model_name,
+        token_count=cached_tokens,
+        input_rate=input_rate,
+    )
     input_cost = (input_tokens / 1000) * input_rate
     output_cost = (output_tokens / 1000) * output_rate
     cached_cost = (cached_tokens / 1000) * cached_rate
     # A published ``cache_write`` rate is the only signal that the model supports
-    # cache creation at all. The 1-hour TTL is a multiplier on that supported
-    # operation, so it fails closed on an unpublished bucket just like 5-minute.
-    cache_write_rate = _require_rate(
-        rates,
-        "cache_write",
-        model_name=canonical_model_name,
-        token_count=cache_write_tokens,
-    )
-    if spec.provider in _ANTHROPIC_CACHE_WRITE_PROVIDERS and cache_write_ttl == "1h":
-        effective_cache_write_rate = input_rate * 2
+    # cache creation at all, so it is what makes the 1-hour TTL an exact published
+    # price (2x input) rather than a derivation. Without it the bucket falls to the
+    # conservative ceiling below — the same 2x number, but flagged estimated rather
+    # than silently charged as published.
+    if (
+        spec.provider in _ANTHROPIC_CACHE_WRITE_PROVIDERS
+        and cache_write_ttl == "1h"
+        and rates.get("cache_write") is not None
+    ):
+        effective_cache_write_rate = input_rate * _ANTHROPIC_1H_CACHE_WRITE_INPUT_MULTIPLIER
     else:
-        effective_cache_write_rate = cache_write_rate
+        effective_cache_write_rate = _cache_rate(
+            rates,
+            "cache_write",
+            model_name=canonical_model_name,
+            token_count=cache_write_tokens,
+            input_rate=input_rate,
+        )
     cache_write_cost = (cache_write_tokens / 1000) * effective_cache_write_rate
     total_cost = input_cost + output_cost + cached_cost + cache_write_cost
 

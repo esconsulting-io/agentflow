@@ -27,8 +27,8 @@ import sqlalchemy as sa
 
 from framework.database.connection import get_database
 from framework.services.llm_request_snapshot_service import (
-    _canonical_bytes,
     _compress_b64,
+    _redacted_canonical_bytes,
     _sha256,
     _system_prefix_messages,
     get_request_snapshot,
@@ -88,8 +88,8 @@ def _payload(
     params=None,
 ) -> dict:
     """Build a handler payload exactly as ``record_llm_request_snapshot`` would."""
-    system_bytes = _canonical_bytes(_system_prefix_messages(messages))
-    messages_bytes = _canonical_bytes(messages)
+    system_bytes = _redacted_canonical_bytes(_system_prefix_messages(messages))
+    messages_bytes = _redacted_canonical_bytes(messages)
     payload = {
         "usage_event_key": usage_event_key,
         "call_id": call_id,
@@ -104,7 +104,7 @@ def _payload(
         "system_byte_size": len(system_bytes),
     }
     if tools:
-        tools_bytes = _canonical_bytes(tools)
+        tools_bytes = _redacted_canonical_bytes(tools)
         payload["tools_hash"] = _sha256(tools_bytes).hex()
         payload["tools_blob_b64"] = _compress_b64(tools_bytes)
         payload["tools_byte_size"] = len(tools_bytes)
@@ -448,7 +448,7 @@ class TestRequestSnapshotRedaction:
     @pytest.mark.asyncio
     async def test_calculator_tool_description_survives_snapshot_redaction(self):
         tool_schema = calculator._tool.get_tool_definition()
-        expected_tools_hash = _sha256(_canonical_bytes([tool_schema]))
+        expected_tools_hash = _sha256(_redacted_canonical_bytes([tool_schema]))
 
         ctx = SimpleNamespace(call_id="call_calculator_schema")
         await record_llm_request_snapshot(

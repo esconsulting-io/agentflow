@@ -199,6 +199,13 @@ DEFAULT_ENABLED_MODEL_IDS: tuple[str, ...] = (
     "openrouter/z-ai/glm-5.2",
 )
 
+DEEPSEEK_V4_REASONING_MODELS: frozenset[str] = frozenset(
+    {
+        "openrouter/deepseek/deepseek-v4-pro",
+        "openrouter/deepseek/deepseek-v4-flash",
+    }
+)
+
 
 # LiteLLM route prefixes that map to a different application provider key.
 _PROVIDER_ALIASES = {"gemini": "google"}

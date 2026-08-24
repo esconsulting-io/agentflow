@@ -20,6 +20,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, ValidationInfo, field_validator
 
 from framework.database.base import ConversationPartData
+from framework.goals.transition_events import GOAL_TRANSITION_BLOCK_NAME
 from framework.prompts.system_context import system_event_block
 from framework.services.conversation_service import ConversationService
 
@@ -31,6 +32,7 @@ class SystemEventKind(StrEnum):
     ARTIFACT_SUMMARY = "artifact_summary"
     CHAT_CONFIGURATION_CHANGED = "chat_configuration_changed"
     GOAL_COMPLETED = "goal_completed"
+    GOAL_TRANSITION = "goal_transition"
     HISTORY_COMPACTION_CONTEXT = "history_compaction_context"
     HISTORY_COMPACTION_VISIBLE = "history_compaction_visible"
     USER_CANCELLATION = "user_cancellation"
@@ -42,6 +44,7 @@ class SystemEventTriggerType(StrEnum):
     ARTIFACT_SUMMARY = "artifact_summary"
     CHAT_CONFIGURATION_CHANGED = "chat_configuration_changed"
     GOAL_COMPLETED = "goal_completed"
+    GOAL_TRANSITION = "goal_transition"
     HISTORY_COMPACTION = "history_compaction"
     USER_CANCELLATION = "user_cancellation"
     WIKI_UPDATE = "wiki_update"
@@ -166,12 +169,25 @@ SYSTEM_EVENT_REGISTRY: dict[SystemEventKind, SystemEventDefinition] = {
         timeline_position=SystemEventTimelinePosition.BEFORE_TURN_USER,
         timeline_string_fields=_CHAT_CONFIGURATION_TIMELINE_FIELDS,
     ),
+    # The completion card is the customer-facing timeline entry. It is kept out
+    # of model history because the goal-transition event written by the same
+    # checkpoint already carries completion plus the full final goal state;
+    # replaying both would say the same thing twice in a row.
     SystemEventKind.GOAL_COMPLETED: SystemEventDefinition(
         trigger_type=SystemEventTriggerType.GOAL_COMPLETED,
         block_name="goal_completed",
         show_in_timeline=True,
-        show_in_history=True,
+        show_in_history=False,
         allowed_internal_actions=frozenset({SystemEventInternalActionType.OPEN_CONVERSATION_GOAL}),
+    ),
+    # Goal state reaches the model only through these. They are history-only:
+    # the goal panel and the completion card already own the customer timeline,
+    # and every journal edit or armed wait would be timeline noise.
+    SystemEventKind.GOAL_TRANSITION: SystemEventDefinition(
+        trigger_type=SystemEventTriggerType.GOAL_TRANSITION,
+        block_name=GOAL_TRANSITION_BLOCK_NAME,
+        show_in_timeline=False,
+        show_in_history=True,
     ),
     SystemEventKind.HISTORY_COMPACTION_CONTEXT: SystemEventDefinition(
         trigger_type=SystemEventTriggerType.HISTORY_COMPACTION,

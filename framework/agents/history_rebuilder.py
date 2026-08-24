@@ -112,6 +112,22 @@ def _tool_result_to_json_string_with_retrieval_source(
     )
 
 
+def _cached_tool_result_summary(part: Any) -> dict[str, Any] | None:
+    """Return the compact cached-result summary persisted on *part*, if any.
+
+    ``ToolExecutor`` writes the domain summarizer's payload under
+    ``extra_metadata[CACHED_TOOL_RESULT_KEY]`` for ``cache=`` tools. Both
+    rebuild scopes render that payload in place of the full ``output_data`` and
+    re-attach it to the rebuilt message as a sidecar, so
+    ``evict_stale_tool_results`` leaves the summary — and the ``cr_`` cache
+    reference inside it — intact. An empty dict is not a summary and falls
+    through to the full-output rendering.
+    """
+    extra = getattr(part, "extra_metadata", None)
+    cached = extra.get(CACHED_TOOL_RESULT_KEY) if isinstance(extra, dict) else None
+    return cached if isinstance(cached, dict) and cached else None
+
+
 # ---------------------------------------------------------------------------
 # History snapshot cache — avoids redundant DB queries + rebuilds when
 # conversation history hasn't changed (e.g., during tool-call loops).
@@ -137,8 +153,8 @@ def _tool_result_to_json_string_with_retrieval_source(
 
 _HISTORY_CACHE_MAX_SIZE = 500
 _HISTORY_CACHE_TTL_SEC = 1800  # 30 minutes
-_HISTORY_CACHE_SCHEMA_VERSION = 7
-_SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION = 4
+_HISTORY_CACHE_SCHEMA_VERSION = 8
+_SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION = 6
 
 _history_cache = SharedCache(
     cache_name="conversation_history",
@@ -178,9 +194,11 @@ def _cache_key(conversation_id: str) -> str | None:
     leak snapshots across tenants (defense in depth — conversation IDs
     are globally unique today, but this future-proofs the isolation).
 
-    Historical user messages use timezone-independent ``<sent_at>`` anchors.
-    The active turn's full localized datetime block is injected after rebuild,
-    so the replay snapshot no longer needs to vary by viewer timezone.
+    The key does not carry a viewer timezone. Every user message in the
+    snapshot -- historical and active alike -- renders the same
+    timezone-independent ``<sent_at/>`` UTC anchor, and the viewer's timezone
+    reaches the model once, statically, in the ``<current_user>`` block. So a
+    snapshot is valid for every viewer of the conversation.
     """
     tenant_id = get_tenant_id()
     if tenant_id is None:
@@ -239,34 +257,72 @@ def _filter_history_before_seq(history: list[Any], before_seq: int) -> list[dict
     return filtered
 
 
-def wrap_user_content_with_sent_at_anchor(content: Any, started_at: Any) -> Any:
-    """Prepend a compact ``<sent_at/>`` anchor to a historical user message.
+def resolve_user_turn_started_at(
+    persisted_started_at: datetime | None,
+    run_started_at: datetime,
+) -> datetime:
+    """Resolve the send time stamped on this run's newest user message.
 
-    Gives the LLM a temporal anchor on prior user turns without replaying the
-    full active-turn datetime reminder on every historical message. The anchor
-    is timezone-independent so root history snapshots can be cached per
-    conversation instead of per viewer timezone.
+    Time reaches the model only through ``<sent_at/>`` anchors, so every run
+    must produce one for its newest message.
 
-    Returns ``content`` unchanged when ``started_at`` is missing so the
-    call site stays a one-liner.
+    1. The persisted ``conversation_parts.started_at`` of the user row this run
+       was started for. Immutable, so every future rebuild of that part renders
+       the identical anchor and the prompt-cache prefix survives. An eval
+       fixture set's frozen moment is already *in* this value: the fixture
+       clock is applied where the row is written, not read back here, so a
+       fixture run's live anchor and its rebuilt anchor are the same bytes by
+       construction rather than by two code paths agreeing.
+    2. This run's start instant, read once and fixed for the whole run. Only
+       reachable for runs whose trigger message is never persisted and
+       therefore never rebuilt, so a clock read here cannot desynchronize a
+       later replay. Being fixed per run also keeps the intra-run tool loop
+       byte-stable.
+    """
+    return persisted_started_at if persisted_started_at is not None else run_started_at
+
+
+def stamp_user_message(message: dict[str, Any], started_at: Any) -> None:
+    """Stamp one user-role message with its persisted send time, in place.
+
+    This is the single rendering site for the ``<sent_at/>`` anchor. Every
+    producer of a user-role message routes through it -- the root rebuilder,
+    the sub-agent scoped rebuilder, the live turn-start append, and the
+    continuation-injection sites -- so the same conversation part renders the
+    same bytes no matter which path assembled the request. Any second
+    implementation would reintroduce a one-turn prompt-cache break the moment
+    the two drifted.
+
+    ``started_at`` is the part's immutable creation timestamp, never a wall
+    clock read at assembly time: the anchor must be reproducible on every
+    future rebuild of the same part, and existing conversations must pick up
+    anchors retroactively. A part with no ``started_at`` is left unstamped.
+    The stamp is rendered onto the model-bound copy and is never persisted, so
+    stored content stays the user's exact words for the audit trail and the
+    SPA's message bubbles.
+
+    The anchor is timezone-independent so root history snapshots can be cached
+    per conversation instead of per viewer timezone; the viewer's timezone
+    reaches the model once, statically, in the ``<current_user>`` block.
     """
     if not isinstance(started_at, datetime):
-        return content
+        return
     moment_utc = started_at.replace(microsecond=0)
     if moment_utc.tzinfo is None:
         logger.debug("Historical started_at is naive; treating it as UTC")
         moment_utc = moment_utc.replace(tzinfo=timezone.utc)
     else:
         moment_utc = moment_utc.astimezone(timezone.utc)
-    sent_at = moment_utc.isoformat()
-    reminder = wrap_turn_context(f'<sent_at utc="{xml_attr(sent_at)}"/>')
+    anchor = wrap_turn_context(f'<sent_at utc="{xml_attr(moment_utc.isoformat())}"/>')
+    content = message.get("content")
     if isinstance(content, list):
         # Multipart content (vision messages) — prepend a text part so the
-        # reminder renders inline with image parts.
-        return [{"type": "text", "text": reminder}, *content]
+        # anchor renders inline with image parts.
+        message["content"] = [{"type": "text", "text": anchor}, *content]
+        return
     # String / None / anything else — coerce to str and prepend.
     body = content or ""
-    return f"{reminder}\n\n{body}" if body else reminder
+    message["content"] = f"{anchor}\n\n{body}" if body else anchor
 
 
 def _is_real_user_part(part: Any) -> bool:
@@ -1015,8 +1071,17 @@ class _HistoryRebuilder:
                 # 1. Some LLM APIs don't support multiple system messages
                 # 2. User-role context is more reliably attended to for injected content
                 # 3. The content is not LLM instructions but factual context (e.g., compaction markers)
+                #
+                # They carry the same ``<sent_at/>`` anchor as real user turns:
+                # an event says *when* something happened, and goal-transition
+                # events are read as a timeline, so an undated one is close to
+                # useless. The anchor is byte-stable for the same reason it is
+                # on user turns -- it derives from the part's immutable
+                # ``started_at``, never from a clock read at assembly.
+                event_message: dict[str, Any] = {"role": MessageRole.USER, "content": part.content or ""}
+                stamp_user_message(event_message, part.started_at)
                 self._append(
-                    {"role": MessageRole.USER, "content": part.content or ""},
+                    event_message,
                     part.seq if isinstance(part.seq, int) else None,
                 )
                 i += 1
@@ -1327,11 +1392,8 @@ class _HistoryRebuilder:
             )
         else:
             user_content = replay_content if replay_content is not None else (part.content or "")
-        user_content = wrap_user_content_with_sent_at_anchor(
-            user_content,
-            getattr(part, "started_at", None),
-        )
         message: dict[str, Any] = {"role": MessageRole.USER, "content": user_content}
+        stamp_user_message(message, part.started_at)
         # Parent-agent continuation injections replay as user-role rows but are
         # not real user turns. Carry the hydration-retention marker so the
         # eviction sweep treats them the same as the live-injected dicts; the
@@ -1391,9 +1453,8 @@ class _HistoryRebuilder:
         response_part = self._response_part_for_request(tp)
         source = response_part or tp
 
-        extra = source.extra_metadata if isinstance(source.extra_metadata, dict) else {}
-        cached = extra.get(CACHED_TOOL_RESULT_KEY)
-        if isinstance(cached, dict) and cached:
+        cached = _cached_tool_result_summary(source)
+        if cached is not None:
             return _tool_result_to_json_string_with_retrieval_source(
                 cached,
                 source_part=source,
@@ -1456,15 +1517,14 @@ class _HistoryRebuilder:
                 continue
             response_part = self._response_part_for_request(tp)
             source = response_part or tp
-            extra = source.extra_metadata if isinstance(source.extra_metadata, dict) else {}
-            cached = extra.get(CACHED_TOOL_RESULT_KEY)
+            cached = _cached_tool_result_summary(source)
             message: dict[str, Any] = {
                 "role": MessageRole.TOOL,
                 "tool_call_id": tc_id,
                 "name": tp.tool_name,
                 "content": self._build_tool_result(tp) or "No output",
             }
-            if isinstance(cached, dict) and cached:
+            if cached is not None:
                 message[CACHED_TOOL_RESULT_KEY] = cached
             self._append(message, seq_cache.get(tc_id))
 
@@ -1742,7 +1802,20 @@ def format_tool_response_content(part: Any) -> str:
     applies the same size-bounding as the root rebuild (``_build_tool_result``)
     and the live ``ToolExecutor.execute()`` path —
     an oversized result must be truncated identically on rebuild and live.
+
+    A ``cache=`` tool's compact summary wins over the full ``output_data`` for
+    the same reason it does in the root rebuild: the payload is already in the
+    result cache, so replaying it inline into a re-delegated sub-agent's scoped
+    history is pure token waste.
     """
+    cached = _cached_tool_result_summary(part)
+    if cached is not None:
+        return _tool_result_to_json_string_with_retrieval_source(
+            cached,
+            source_part=part,
+            tool_name=part.tool_name,
+            tool_call_id=part.call_id,
+        )
     if _is_completed_without_output_marker(part.output_data, part.tool_name) or (
         part.status == "completed" and part.output_data is None
     ):
@@ -1878,17 +1951,19 @@ def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, An
             response = response_candidates[0] if response_candidates else None
             if response is not None:
                 response_seq = getattr(response, "seq", None)
-                history.append(
-                    _stamp(
-                        {
-                            "role": "tool",
-                            "tool_call_id": call_id,
-                            "name": tool_call.get("function", {}).get("name", ""),
-                            "content": format_tool_response_content(response),
-                        },
-                        response_seq if isinstance(response_seq, int) else None,
-                    )
-                )
+                tool_message: dict[str, Any] = {
+                    "role": "tool",
+                    "tool_call_id": call_id,
+                    "name": tool_call.get("function", {}).get("name", ""),
+                    "content": format_tool_response_content(response),
+                }
+                # Same sidecar the root rebuild attaches: it marks the content as
+                # an already-compact cached summary so ``evict_stale_tool_results``
+                # does not replace it (and its ``cr_`` reference) with a stub.
+                cached = _cached_tool_result_summary(response)
+                if cached is not None:
+                    tool_message[CACHED_TOOL_RESULT_KEY] = cached
+                history.append(_stamp(tool_message, response_seq if isinstance(response_seq, int) else None))
                 continue
             request_part = request_parts_by_call_id.get(call_id) if isinstance(call_id, str) else None
             content = (
@@ -1921,12 +1996,9 @@ def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, An
             pending_reasoning = None  # orphaned reasoning before a user turn — drop
             if part.content:
                 part_seq = getattr(part, "seq", None)
-                history.append(
-                    _stamp(
-                        {"role": "user", "content": part.content},
-                        part_seq if isinstance(part_seq, int) else None,
-                    )
-                )
+                delegated_message: dict[str, Any] = {"role": "user", "content": part.content}
+                stamp_user_message(delegated_message, part.started_at)
+                history.append(_stamp(delegated_message, part_seq if isinstance(part_seq, int) else None))
             continue
         if part.part_type == AGENT_REASONING_PART_TYPE:
             if part.content:

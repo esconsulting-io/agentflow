@@ -29,7 +29,7 @@ from app.endpoints.chat_preparation import (
     _prepare_active_goal_review_target,
     _prepare_agent_chat_run,
     _PreparedActiveGoal,
-    refresh_active_goal_runtime_prompt_block,
+    refresh_goal_mode_for_turn,
 )
 from app.endpoints.conversations import _generate_title_background
 from app.endpoints.detached_stream import (
@@ -1878,7 +1878,7 @@ async def _serialized_chat_run(
 
         async with contextlib.aclosing(event_generator) as guarded:
             if request_context is not None and request_context.goal_mode_active:
-                snapshot = await refresh_active_goal_runtime_prompt_block(
+                snapshot = await refresh_goal_mode_for_turn(
                     request_context,
                     conversation_id=conversation_id,
                 )

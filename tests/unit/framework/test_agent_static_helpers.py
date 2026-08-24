@@ -20,12 +20,83 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.agents.agent import Agent
+from framework.agents.agent import Agent, _active_turn_system_message
 from framework.agents.history_rebuilder import history_contains_interrupted_tool_turn
-from framework.models.enums import MessageRole
+from framework.agents.hydration_retention import INJECTED_CONTINUATION_KEY
+from framework.llm._prompt_cache import _validate_anthropic_ordered_system_messages
+from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, MessageRole
 from framework.vision.content_parts import extract_text_from_content
 
 pytestmark = pytest.mark.unit
+
+
+def test_active_turn_system_steering_is_allowed_after_current_user():
+    """Temporary reflection/guardrail steering must satisfy Anthropic ordering."""
+    steering = _active_turn_system_message("Please revise the answer.")
+    messages = [
+        {"role": MessageRole.SYSTEM, "content": "stable instructions"},
+        {"role": MessageRole.USER, "content": "request"},
+        steering,
+    ]
+
+    # The validator is called for effect: accepting the ordering means not raising.
+    _validate_anthropic_ordered_system_messages(
+        messages,
+        "anthropic/claude-sonnet-4-5-20250929",
+    )
+
+    assert messages[-1] is steering
+    assert steering[ACTIVE_TURN_RUNTIME_CONTEXT_KEY] is True
+
+
+def test_active_turn_steering_survives_injected_user_continuation():
+    """Marked steering stays valid once a mid-run continuation lands after it.
+
+    The runtime appends user-role continuation messages (parent replies to
+    sub-agents, root-agent artifact actions) while a turn is still running, so
+    a marked steering message does not stay trailing. Requiring it to sit after
+    the latest user message killed the turn on every Anthropic model.
+    """
+    steering = _active_turn_system_message("Turn budget warning: wrap up soon.")
+    messages = [
+        {"role": MessageRole.SYSTEM, "content": "stable instructions"},
+        {"role": MessageRole.USER, "content": "do the long task"},
+        {"role": MessageRole.ASSISTANT, "content": "working", "tool_calls": [{"id": "c1"}]},
+        {"role": MessageRole.TOOL, "content": "result", "name": "lookup", "tool_call_id": "c1"},
+        steering,
+        {
+            "role": MessageRole.USER,
+            "content": "<system_events>plan row checked</system_events>",
+            INJECTED_CONTINUATION_KEY: True,
+        },
+    ]
+
+    # The validator is called for effect: accepting the ordering means not raising.
+    _validate_anthropic_ordered_system_messages(
+        messages,
+        "anthropic/claude-sonnet-4-5-20250929",
+    )
+
+    assert messages[4] is steering
+
+
+def test_unmarked_mid_history_system_message_still_raises():
+    """The validator's actual protection: an unmarked mid-history system block."""
+    messages = [
+        {"role": MessageRole.SYSTEM, "content": "stable instructions"},
+        {"role": MessageRole.USER, "content": "do the long task"},
+        {"role": MessageRole.ASSISTANT, "content": "working", "tool_calls": [{"id": "c1"}]},
+        {"role": MessageRole.TOOL, "content": "result", "name": "lookup", "tool_call_id": "c1"},
+        {"role": MessageRole.SYSTEM, "content": "unmarked mid-history instructions"},
+        {
+            "role": MessageRole.USER,
+            "content": "<system_events>plan row checked</system_events>",
+            INJECTED_CONTINUATION_KEY: True,
+        },
+    ]
+
+    with pytest.raises(ValueError, match="cannot preserve an ordered mid-history system/developer message"):
+        _validate_anthropic_ordered_system_messages(messages, "anthropic/claude-sonnet-4-5-20250929")
 
 
 # ---------------------------------------------------------------------------

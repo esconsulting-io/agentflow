@@ -66,8 +66,9 @@ def _core_reference_guidance() -> EvalFixtureReferenceGuidance:
         reference_datetime=_REFERENCE_DATETIME,
         operation_reminder=(
             "<eval_fixture_mode>\n"
-            "Fixture evaluation mode is active for the core CRM world. The datetime block reflects "
-            "the fixture reference date (2026-07-15 UTC). Resolve relative dates such as "
+            "Fixture evaluation mode is active for the core CRM world. The newest "
+            "<sent_at/> anchor in this conversation is the fixture reference date "
+            "(2026-07-15 UTC), not today. Resolve relative dates such as "
             "'next Friday' and 'in 3 days' from that reference date.\n"
             "- Calendar and scheduling: fixture timestamps are UTC. Interpret morning, afternoon, "
             "and evening in the user's timezone from `<current_user>`.\n"
@@ -98,7 +99,8 @@ def _misdirection_reference_guidance() -> EvalFixtureReferenceGuidance:
         operation_reminder=(
             "<eval_fixture_mode>\n"
             "Fixture evaluation mode is active for the misdirection CRM and knowledge world. "
-            "The datetime block reflects the fixture reference date (2026-07-15 UTC).\n"
+            "The newest <sent_at/> anchor in this conversation is the fixture reference date "
+            "(2026-07-15 UTC), not today.\n"
             "- Wiki and knowledge base pages: use `load_wiki` with read/list actions. "
             "Do not use `read_file` or `list_directory` for wiki content.\n"
             "- CRM records: use `search_records`, `get_record`, and `get_account_information`. "

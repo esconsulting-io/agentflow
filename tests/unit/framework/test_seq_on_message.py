@@ -50,7 +50,6 @@ async def test_pruning_preserves_message_seq_with_zero_remap():
     """A message surviving compaction keeps its ``_seq`` — no remap step."""
     manager = ConversationMemoryManager(
         config=MemoryConfig(
-            max_conversation_messages=2,
             keep_messages=2,
             enable_summarization=False,
         ),
@@ -149,12 +148,11 @@ async def test_checkpoint_coverage_counts_seqs_from_messages():
             "summary_text": "prior summary",
             "covered_until_seq": 11,
             "updated_at": "2026-05-07T00:00:00+00:00",
-            "max_conversation_messages": 2,
             "keep_messages": 2,
         }
 
     manager = ConversationMemoryManager(
-        config=MemoryConfig(max_conversation_messages=2, keep_messages=2),
+        config=MemoryConfig(keep_messages=2),
         llm_service=None,
     )
 

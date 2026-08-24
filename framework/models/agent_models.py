@@ -133,7 +133,6 @@ class AgentConfig(BaseAgentInfo):
     knowledge_bases: list[str] | None = None
 
     # Memory management configuration
-    max_conversation_messages: int = 50  # Maximum total messages before pruning
     keep_messages: int = 5  # Recent-tail size kept after compaction
 
     # Strict schema enforcement to catch invalid keys at validation time.

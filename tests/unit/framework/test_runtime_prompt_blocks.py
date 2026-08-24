@@ -18,7 +18,7 @@ from framework.prompts.runtime_blocks import (
     add_prompt_block_groups_to_request_context,
     build_user_turn_input_with_runtime_context,
     configured_dynamic_block_names,
-    extract_runtime_user_context_blocks,
+    extract_persisted_runtime_user_context_blocks,
     get_default_dynamic_block_ids,
     merge_prompt_block_groups,
     route_configured_registered_prompt_blocks,
@@ -615,7 +615,7 @@ def test_build_user_turn_input_with_runtime_context_persists_only_replay_safe_co
     replay_input = build_user_turn_input_with_runtime_context(
         "What should I do next?",
         prefixes=["<selected_account>ARR $120k</selected_account>"],
-        context_blocks=extract_runtime_user_context_blocks(request_context),
+        context_blocks=extract_persisted_runtime_user_context_blocks(request_context),
     )
 
     assert replay_input == (

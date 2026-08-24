@@ -9,7 +9,7 @@ deployment.
 
 | Item | Outcome |
 |---|---|
-| A1 | A two-turn AgentFlow request reused 5,039 Anthropic cache tokens while the trailing runtime datetime changed. This verifies static-prefix reuse only: prior-turn cache anchors are not eligible until four user turns have completed. The datetime prediction remains unevidenced pending an attributed run of at least five turns. A separate mutation reportedly produced `system_changed`, but its diagnostic artifact is not checked in. |
+| A1 | Measured. A seven-turn attributed run on 2026-08-23 against `890554a0d`, model `anthropic/claude-haiku-4-5-20251001`, driven through `LiteLLMService.create_chat_completion` (script `scripts/experiments/a1_history_cache_attribution.py`; the raw capture is not checked in -- re-run the script to reproduce it, the numbers below are the record). Two arms of 14 requests each, differing only in whether the trailing runtime-context system message is rebuilt per request. With the per-request datetime (production behaviour) `cache_read_input_tokens` was 10,325 on all 14 requests — exactly the tools plus static `system[0]` prefix — while `cache_creation_input_tokens` rose from 473 to 1,422 as history accumulated. With the trailing message byte-frozen, reads grew 10,325 → 10,798 → 10,982 → 11,130 → 11,290 → 11,461 → 11,597 on the post-tool-result request, and 10,325 for four turns then 11,242 → 11,409 → 11,570 on the turn-opening request, which is where the prior-turn anchor becomes eligible after four completed user turns. Per-block attribution puts the first divergence between consecutive requests at `system[1]` — the hoisted `<request_context><datetime/></request_context>` block — on 11 of 13 consecutive pairs in the per-request arm; the remaining 2 pairs fell inside the same wall-clock second, diverged in the message tail instead, and still read nothing beyond the static prefix. All 13 divergences in the frozen arm were in the message tail. The trailing runtime datetime therefore defeats cross-turn history-cache reads while leaving the tools and static-system breakpoints intact. |
 | A2 | Unevidenced observation: repeated OpenRouter calls reportedly changed routes for DeepSeek and Qwen with no cache read, retained a Modal route for Kimi with a 15,680-token cache read, and retained an AWS route for Claude with no cache read. No supporting artifact is checked in; routing and cache usage must be measured together before relying on this conclusion. |
 | A3 | Source-audited limitation, without a checked-in telemetry capture: existing `dev-next` telemetry exposes cache reads by model, but not transport, reasoning-field bytes, compaction decisions, evicted-then-refetched results, or tools assigned versus called. It cannot currently supply C1's rollback signal. |
 | A4 | First-party and route-published pricing was reconciled into the model catalog. Unpublished cache operations remain `None` internally and fail closed if usage reports them. The model-options API exposes only published numeric rates. |
@@ -73,10 +73,118 @@ and out-of-order commits.
 
 ### D3: cross-turn cache-defeater program
 
-The two-turn A1 result does not exercise prior-turn cache anchors, so it does
-not resolve whether trailing runtime datetime defeats cross-turn reuse. Keep
-that question open until an attributed run reaches at least five user turns;
-no relocation or persistence change is justified before that evidence exists.
+The A1 seven-turn attributed run settles the premise. The trailing runtime
+datetime is hoisted into `system[]` ahead of the message history and is the
+measured first divergent block on 11 of 13 consecutive request pairs; it holds
+cross-turn reads flat at the 10,325-token tools plus static-system prefix,
+while the byte-frozen arm's reads climb to 11,597 over the same seven turns.
+Relocating or coarsening that datetime is justified on evidence and A1 no
+longer blocks it.
+
+**The datetime defeater is fixed (persisted-derivation stamps).** The trailing
+runtime datetime block is deleted outright -- there is no surviving fallback
+branch. Time now rides a `<sent_at/>` anchor on every user-role message,
+rendered at history-assembly time by one shared helper
+(`history_rebuilder.stamp_user_message`) that the live append, the root
+rebuilder, the scoped sub-agent rebuilder and the continuation-injection sites
+all route through, so a given conversation part renders identical bytes on
+every path and on every future rebuild. The anchor derives from the part's
+immutable `conversation_parts.started_at`, never from a clock read at
+assembly, which is what makes it byte-stable; runs with no part-backed trigger
+resolve the instant once per run instead. The stamp is never persisted into
+stored content, so the audit trail and the SPA's message bubbles still hold
+the user's exact words, and existing conversations pick up anchors
+retroactively. A static convention line in `50-execution_protocol` teaches the
+model that the newest anchor is the current time.
+
+The three-arm rerun measures the fix on the same model and settings: arm A
+(pre-fix) stays flat, arm B (byte-frozen control) grows, and arm S (the new
+production shape) tracks arm B rather than arm A. Reproduce with
+`scripts/experiments/a1_history_cache_attribution.py`; the per-request counters
+it measured are checked in as
+`scripts/experiments/fixtures/a1-measured-arms-2026-08-23.json`.
+
+**The wiki listing moved into the cached prefix.** `available_wiki` is catalog
+state, not per-turn context: it changes only when the wiki changes, so it now
+renders inside the cached system prefix instead of riding the trailing runtime
+message. It renders in the per-user session region, not the tenant-static
+segment, because the listing is owner-scoped: a per-user value placed before
+the tenant breakpoint would make that segment differ for every user and cost
+the tenant-level cache read for all of them, to buy nothing — the session
+region is cached too. A wiki edit therefore re-caches only the tail of the
+system message, and both static breakpoints survive it unchanged.
+
+**The goal defeater is fixed (persisted transition events).** The trailing
+message's `active_goal` block is deleted with it. It rebuilt the whole durable
+goal state -- status, summary, criteria, journal, attention, active waits,
+drift flags, and clock-relative timings -- on every goal-mode request, so the
+hoisted `system[]` prefix changed whenever the goal moved. Goal state now
+reaches the model as persisted `<goal_transition>` conversation events, written
+by the goal service at the transition itself (`framework/goals/transition_events.py`),
+which replay as ordinary dated user-role history and never change again. The
+events are edge-triggered: a mutation whose rendered state is byte-identical to
+the state before it persists nothing, so a no-op checkpoint or a journal
+rewritten to the same text adds no history. Each event carries the full state
+as of that moment, so the most recent one is the current state and the ones
+before it are the goal's timeline -- strictly more than the snapshot block ever
+showed. A static line in the goal-mode guidance teaches that convention.
+
+Clock-relative fields the block carried (`elapsed_seconds`,
+`seconds_until_deadline`, `seconds_since_last_goal_update`, and the per-wait
+countdowns) do not survive as events and were not reintroduced anywhere: an
+event is a fixed instant. The events print absolute timestamps instead, and the
+model derives elapsed time from the `<sent_at/>` anchors, which now also stamp
+system-event parts.
+
+**The goal-mode guidance moved into the session system prefix.** Persisting the
+transition events left one residual divergence, and it was the shared reminder
+mechanism rather than goal state: the static `goal_mode` guidance (~5.2 KB) was
+appended to the live user turn inside `<system_reminders>`, and reminders are
+not persisted into replay input, so the next rebuild of that same turn dropped
+the guidance and rewrote bytes the previous request had already sent. It cost
+one turn of cached history per goal-mode turn instead of the whole prefix.
+
+The guidance is now a runtime prompt block, which places it in the
+per-conversation session region of the system prefix -- after both static cache
+breakpoints, alongside `<current_user>` and user memory. The agent-static and
+tenant-static segments are byte-identical whether or not a goal is running, so
+no cached segment depends on goal state. The guidance itself is a pure function
+of the goal's autonomy: nothing per-request is interpolated, no goal id,
+objective, status, version or criterion reaches it. It is therefore edge-
+triggered like everything else in this program -- the prefix changes once when
+the goal starts and once when it ends, and every request in between reads it.
+
+Sub-agents keep the guidance. It is written after root chat preparation records
+its prepared-block ledger, so `for_child_agent` does not strip it, and the
+session region renders for delegated invocations too. It stays part of the
+leading system message, so the Anthropic ordered-system-message validator --
+which rejects only a system/developer message after the first user turn -- is
+untouched.
+
+The every-10-turns re-anchor is not a reminder any more either, for the same
+reason the guidance stopped being one. It was an `active_goal_reminder` block
+appended to the live user turn, carrying a rendering of *current* goal state --
+so on roughly one turn in ten the live request and its own replay rendered
+different bytes, which is the exact divergence this program exists to remove,
+reintroduced by the mechanism that was supposed to be retired with it. It is
+now a persisted `goal_transition` event forced at the tail of the conversation,
+written by the same renderer through the same write path. Being persisted, it
+is byte-frozen the moment it lands and every later rebuild reproduces it.
+
+Offline attribution, `tests/component/context/test_prefix_stability_matrix.py` scenario 5:
+consecutive goal-mode requests are assembled through the real rebuild and
+injector, transformed by LiteLLM's real Anthropic transform, and digested with
+the shared `tests/utils/cache_attribution.py` helpers. At the pre-fix shape the first divergence lands
+at `system[1]` on every consecutive pair; with the events persisted it moved to
+`messages[...]` at the previous request's own last block; with the guidance
+hoisted it is strictly `appended` -- the first divergence index is exactly
+`len(previous)`, so every byte the previous request sent is still a readable
+cached prefix.
+
+With every rider relocated, the trailing request-scoped runtime message has no
+content left to carry in any operation, and the code that built it -- along with
+the second, always-empty key tuple that fed it -- is deleted rather than left
+dormant.
 
 Other system blocks require a provider-adapter contract: preserve authored
 order, identify whether the transport hoists the block, and place a cache
@@ -131,10 +239,9 @@ API clients, fixtures, and stored agent definitions have been enumerated and
 migrated. This is a separate migration PR with rollback instructions.
 
 The repository enumeration found the Phase B contract is AgentFlow-internal;
-the removal is prepared as that separate PR. Its downgrade restores the column
-with the historical default but cannot recover per-agent values deleted by the
-upgrade, so rollback requires a database backup if those values must be
-preserved.
+the removal is prepared as that separate PR. The downgrade refuses to invent
+replacement values for data deleted by the upgrade; rollback requires restoring
+a database backup.
 
 ### D9: telemetry governance
 

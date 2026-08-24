@@ -6,7 +6,6 @@ from framework.prompts.system_context import (
     escape_context_body,
     named_context_block,
     system_event_block,
-    wrap_request_context,
     wrap_system_reminders,
     wrap_turn_context,
 )
@@ -64,7 +63,6 @@ def test_named_context_block_preserves_self_closing_inside_body():
 
 
 def test_wrap_helpers_round_trip():
-    assert wrap_request_context("inner") == "<request_context>\ninner\n</request_context>"
     assert wrap_system_reminders("inner") == "<system_reminders>\ninner\n</system_reminders>"
     assert wrap_turn_context("inner") == "<turn_context>\ninner\n</turn_context>"
 

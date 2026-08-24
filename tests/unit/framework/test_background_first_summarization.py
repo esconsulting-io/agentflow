@@ -124,7 +124,6 @@ def _build_manager() -> tuple[ConversationMemoryManager, _FakeLLMService]:
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
         config=MemoryConfig(
-            max_conversation_messages=4,
             keep_messages=2,
         ),
         llm_service=llm,
@@ -615,7 +614,6 @@ async def test_background_cold_start_defaults_to_correctness_first(monkeypatch):
     agent = Agent(
         name="TestAgent",
         llm_service=types.SimpleNamespace(),
-        max_conversation_messages=4,
         keep_messages=2,
     )
     calls: list[dict[str, object]] = []
@@ -651,7 +649,6 @@ async def test_background_cold_start_is_only_enabled_when_explicitly_requested(m
     agent = Agent(
         name="TestAgent",
         llm_service=types.SimpleNamespace(),
-        max_conversation_messages=4,
         keep_messages=2,
     )
     calls: list[dict[str, object]] = []

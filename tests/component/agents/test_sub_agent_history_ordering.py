@@ -45,6 +45,14 @@ pytestmark = [
 CONV_ID = "conv_ordering_test"
 
 
+def _delegated_user_text(message: dict) -> str:
+    """Assert the delegated user turn carries its ``<sent_at/>`` anchor; return the text after it."""
+    anchor, separator, body = str(message["content"]).partition("\n\n")
+    assert anchor.startswith('<turn_context>\n<sent_at utc="')
+    assert separator == "\n\n"
+    return body
+
+
 def _make_part(
     part_type: str,
     content: str | None,
@@ -120,11 +128,12 @@ class TestScopedHistoryOrdering:
         ]
         history = build_sub_agent_scoped_history(parts)
         assert len(history) == 3
-        assert strip_seq_keys(history) == [
-            {"role": "user", "content": "First question"},
-            {"role": "assistant", "content": "First answer"},
-            {"role": "user", "content": "Follow-up question"},
+        assert [_delegated_user_text(history[0]), history[1]["content"], _delegated_user_text(history[2])] == [
+            "First question",
+            "First answer",
+            "Follow-up question",
         ]
+        assert [m["role"] for m in history] == ["user", "assistant", "user"]
         assert [m[SEQ_KEY] for m in history] == [101, 105, 201]
 
     def test_separate_iterations_produce_separate_assistant_messages(self):
@@ -1085,13 +1094,13 @@ class TestScopedHistoryCaching:
         assert [call.kwargs["before_seq"] for call in get_history.await_args_list] == [100, 100]
         assert len(_RecordingSub.received_histories) == 2
         first, second = _RecordingSub.received_histories
-        expected_history = [
-            {"role": "user", "content": "First question"},
-            {"role": "assistant", "content": "First answer"},
-        ]
         # Scoped history carries per-message ``_seq``; compare on LLM-facing shape.
-        assert strip_seq_keys(first) == expected_history
-        assert strip_seq_keys(second) == expected_history
+        for history in (first, second):
+            assert [m["role"] for m in history] == ["user", "assistant"]
+            assert _delegated_user_text(history[0]) == "First question"
+            assert history[1]["content"] == "First answer"
+        # Two separate reads of one snapshot must be byte-identical, anchors included.
+        assert strip_seq_keys(first) == strip_seq_keys(second)
         assert [m[SEQ_KEY] for m in first] == [10, 12]
         assert first is not second
 

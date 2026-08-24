@@ -34,8 +34,8 @@ from framework.models.enums import ExecutionType
 from framework.models.executable import ExecutionContext
 import framework.prompts  # noqa: F401 - trigger prompt block discovery
 from framework.prompts.block_registry import PromptBlockEmpty, PromptBlockRegistration, PromptBlockRegistry
-from framework.prompts.runtime_block_names import ACTIVE_GOAL_RUNTIME_BLOCK_NAME
 from framework.prompts.runtime_blocks import (
+    PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS,
     add_prompt_block_groups_to_request_context,
     route_registered_prompt_blocks,
 )
@@ -53,7 +53,6 @@ class _MixinHost(PromptMixin):
     """Minimal stub that surfaces PromptMixin methods without pulling in Agent."""
 
     def __init__(self):
-        self._include_datetime: bool | None = None
         self.name = "PromptAgent"
         self.role = ExecutionType.AGENT
         self._db_agent_id = "agent-db-id"
@@ -114,10 +113,17 @@ def test_session_context_block_excludes_page_runtime_block():
     assert "dashboard" not in result
 
 
-def test_active_goal_runtime_block_is_available_to_delegated_agents():
+def test_no_goal_state_block_is_routed_to_any_agent_runtime_context():
+    """Replaces the delegated-agent ``active_goal`` routing contract.
+
+    Goal state is persisted as ``<goal_transition>`` conversation events that
+    every agent reads from history, so no goal block may be routed into the
+    request-scoped runtime context of a root agent or a delegated one.
+    """
+    assert "active_goal" not in PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS
     request_context = RuntimeContext(
         runtime_prompt_blocks={
-            ACTIVE_GOAL_RUNTIME_BLOCK_NAME: "<active_goal_context>{}</active_goal_context>",
+            "active_goal": "<active_goal_context>{}</active_goal_context>",
         }
     )
     sub_agent_host = _MixinHost()
@@ -125,12 +131,8 @@ def test_active_goal_runtime_block_is_available_to_delegated_agents():
     main_agent_host = _MixinHost()
     main_agent_host.name = MAIN_AGENT_NAME
 
-    assert sub_agent_host._build_runtime_user_context_blocks(request_context) == [
-        "<active_goal_context>{}</active_goal_context>"
-    ]
-    assert main_agent_host._build_runtime_user_context_blocks(request_context) == [
-        "<active_goal_context>{}</active_goal_context>"
-    ]
+    assert sub_agent_host._build_persisted_runtime_user_context_blocks(request_context) == []
+    assert main_agent_host._build_persisted_runtime_user_context_blocks(request_context) == []
 
 
 def test_session_context_block_escapes_user_controlled_identity_fields():
@@ -349,28 +351,58 @@ def test_session_context_block_keeps_tasks_overview_snapshot_in_system_prefix():
     assert "tasks_overview" in block
     assert "These task counts were captured when this chat started." in block
     assert request_context.user_prompt_prefix_blocks == []
-    assert host._build_runtime_user_context_blocks(request_context) == []
+    assert host._build_persisted_runtime_user_context_blocks(request_context) == []
 
 
-def test_mutable_catalog_blocks_route_to_runtime_user_context_not_system_prefix():
+def test_wiki_listing_routes_to_the_user_session_prefix_not_the_trailing_runtime_message():
     host = _MixinHost()
     registry = PromptBlockRegistry()
     registry._register(PromptBlockRegistration(name="available_wiki", scope="conversation"))
+    listing = '<available_wiki>\n  <root_pages>\n    <page path="a.md" />\n  </root_pages>\n</available_wiki>'
     groups = route_registered_prompt_blocks(
-        {
-            "available_wiki": "<available_wiki>\n  <page_count>1</page_count>\n</available_wiki>",
-        },
+        {"available_wiki": listing},
         agent_name=MAIN_AGENT_NAME,
         registry=registry,
     )
     request_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
     add_prompt_block_groups_to_request_context(request_context, groups)
 
+    tenant_static_parts, user_session_parts = host._build_session_context_parts(request_context)
+
     assert groups.sorted_user_prefixes() == []
-    assert host._build_session_context_block(request_context) is None
-    assert host._build_runtime_user_context_blocks(request_context) == [
-        "<available_wiki>\n  <page_count>1</page_count>\n</available_wiki>",
+    # The listing is catalog state, so it renders inside the cached system
+    # prefix rather than on a volatile trailing message. It is owner-scoped,
+    # so it renders in the per-user session region: putting it in the
+    # tenant-shared segment would make that segment differ per user and cost
+    # every tenant-level cache read.
+    assert tenant_static_parts == []
+    assert user_session_parts == [listing]
+    assert "available_wiki" not in PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS
+    assert host._build_persisted_runtime_user_context_blocks(request_context) == []
+
+
+def test_inject_runtime_context_omits_trailing_message_when_wiki_is_the_only_catalog_block():
+    """A non-goal-mode agent has nothing left to put on the trailing message."""
+    host = _MixinHost()
+    messages = [
+        {"role": "system", "content": "stable system prefix"},
+        {"role": "user", "content": "what do I know?"},
     ]
+    request_context = RuntimeContext(
+        runtime_prompt_blocks={
+            "available_wiki": "<available_wiki>\n  <root_pages />\n</available_wiki>",
+            "page": "<page_context>home</page_context>",
+        },
+    )
+
+    updated = host._inject_runtime_context_into_messages(
+        messages=messages,
+        request_context=request_context,
+    )
+
+    assert [message["role"] for message in updated] == ["system", "user"]
+    assert "<available_wiki>" not in updated[1]["content"]
+    assert "<page_context>home</page_context>" in updated[1]["content"]
 
 
 def test_user_memory_routes_to_session_system_prefix():
@@ -389,7 +421,7 @@ def test_user_memory_routes_to_session_system_prefix():
 
     assert block is not None
     assert "<user_memory>\nremembered fact\n</user_memory>" in block
-    assert host._build_runtime_user_context_blocks(request_context) == []
+    assert host._build_persisted_runtime_user_context_blocks(request_context) == []
 
 
 @pytest.mark.asyncio
@@ -586,7 +618,7 @@ def test_sub_agent_session_context_routes_page_to_current_turn_and_keeps_user_me
 
     assert result is not None
     assert "<user_memory>\n- User prefers concise answers.\n</user_memory>" in result
-    assert host._build_runtime_user_context_blocks(request_context) == [
+    assert host._build_persisted_runtime_user_context_blocks(request_context) == [
         "<page_context>dashboard</page_context>",
     ]
 
@@ -1114,45 +1146,23 @@ async def test_prepare_request_context_applies_disabled_sub_agent_static_prompt_
 
 
 # ---------------------------------------------------------------------------
-# _build_runtime_context_blocks integration
+# _build_persisted_runtime_user_context_blocks integration
 # ---------------------------------------------------------------------------
 
 
 def test_runtime_context_includes_page_when_present():
     host = _MixinHost()
-    context_blocks = host._build_runtime_context_blocks(
-        RuntimeContext(
-            runtime_prompt_blocks={"page": "<page_context>dash</page_context>"},
-            include_datetime=False,
-        )
+    context_blocks = host._build_persisted_runtime_user_context_blocks(
+        RuntimeContext(runtime_prompt_blocks={"page": "<page_context>dash</page_context>"})
     )
-    # No datetime context (disabled), only the page context.
     assert len(context_blocks) == 1
     assert "<page_context>dash</page_context>" in context_blocks[0]
 
 
-def test_runtime_context_includes_both_datetime_and_page():
-    host = _MixinHost()
-    context_blocks = host._build_runtime_context_blocks(
-        RuntimeContext(
-            runtime_prompt_blocks={"page": "<page_context>dash</page_context>"},
-            include_datetime=True,
-        )
-    )
-    assert len(context_blocks) == 2
-    datetime_context = next(block for block in context_blocks if "<datetime " in block)
-    page_context = next(block for block in context_blocks if "<page_context>" in block)
-    assert "<datetime " in datetime_context
-    assert "<page_context>dash</page_context>" in page_context
-
-
 def test_runtime_context_skips_page_when_absent():
     host = _MixinHost()
-    context_blocks = host._build_runtime_context_blocks(
-        RuntimeContext(
-            runtime_prompt_blocks={"crm_context": "<crm>crm</crm>"},
-            include_datetime=False,
-        )
+    context_blocks = host._build_persisted_runtime_user_context_blocks(
+        RuntimeContext(runtime_prompt_blocks={"crm_context": "<crm>crm</crm>"})
     )
     assert context_blocks == []
 
@@ -1170,7 +1180,6 @@ def test_inject_runtime_context_puts_page_in_latest_user_message():
     ]
     request_context = RuntimeContext(
         runtime_prompt_blocks={"page": "<page_context>home</page_context>"},
-        include_datetime=False,
     )
     updated = host._inject_runtime_context_into_messages(
         messages=messages,
@@ -1185,7 +1194,13 @@ def test_inject_runtime_context_puts_page_in_latest_user_message():
     assert "<page_context>home</page_context>" in user_content
 
 
-def test_inject_runtime_context_puts_active_goal_on_main_agent_user_turn():
+def test_goal_state_never_reaches_the_trailing_request_context_message():
+    """Replaces the main-agent ``active_goal`` trailing-message contract.
+
+    The trailing ``<request_context>`` message is hoisted into the provider's
+    cached ``system[]`` array, so anything goal-shaped riding there changed the
+    cached prefix whenever the goal moved. Goal state is now persisted events.
+    """
     host = _MixinHost()
     host.name = MAIN_AGENT_NAME
     messages = [
@@ -1193,9 +1208,8 @@ def test_inject_runtime_context_puts_active_goal_on_main_agent_user_turn():
         {"role": "user", "content": "continue"},
     ]
     request_context = RuntimeContext(
-        include_datetime=False,
         runtime_prompt_blocks={
-            ACTIVE_GOAL_RUNTIME_BLOCK_NAME: '<active_goal_context>{"goal":{"id":"goal_1"}}</active_goal_context>',
+            "active_goal": '<active_goal_context>{"goal":{"id":"goal_1"}}</active_goal_context>',
         },
     )
 
@@ -1204,16 +1218,20 @@ def test_inject_runtime_context_puts_active_goal_on_main_agent_user_turn():
         request_context=request_context,
     )
 
+    assert [message["role"] for message in updated] == ["system", "user"]
     assert updated[0]["content"] == "stable system prefix"
-    assert updated[1]["role"] == "user"
     assert updated[1]["content"] == "continue"
-    assert updated[2]["role"] == "system"
-    assert updated[2]["content"].startswith("<request_context>")
-    assert "<active_goal_context>" in updated[2]["content"]
-    assert "goal_1" in updated[2]["content"]
+    assert all("goal_1" not in str(message["content"]) for message in updated)
 
 
-def test_inject_runtime_context_appends_request_context_after_conversation_history():
+def test_inject_runtime_context_never_appends_a_trailing_request_scoped_message():
+    """No runtime rider produces a trailing system message anymore.
+
+    The wiki listing renders in the tenant-static system prefix and goal state
+    is persisted transition events, so nothing is left that could ride a
+    trailing ``<request_context>`` message: the injector only ever rewrites the
+    latest user message, and history is otherwise left untouched.
+    """
     host = _MixinHost()
     messages = [
         {"role": "system", "content": "stable system prefix"},
@@ -1222,10 +1240,7 @@ def test_inject_runtime_context_appends_request_context_after_conversation_histo
         {"role": "user", "content": "current question"},
     ]
     request_context = RuntimeContext(
-        include_datetime=False,
-        runtime_prompt_blocks={
-            ACTIVE_GOAL_RUNTIME_BLOCK_NAME: '<active_goal_context>{"goal":{"id":"goal_1"}}</active_goal_context>',
-        },
+        runtime_prompt_blocks={"available_wiki": "<available_wiki>\n- notes\n</available_wiki>"},
     )
 
     updated = host._inject_runtime_context_into_messages(
@@ -1233,12 +1248,11 @@ def test_inject_runtime_context_appends_request_context_after_conversation_histo
         request_context=request_context,
     )
 
-    assert [message["role"] for message in updated] == ["system", "user", "assistant", "user", "system"]
-    assert updated[1:4] == messages[1:]
-    assert updated[4]["content"].startswith("<request_context>")
+    assert [message["role"] for message in updated] == ["system", "user", "assistant", "user"]
+    assert all("<available_wiki>" not in str(message["content"]) for message in updated)
 
 
-def test_sub_agent_inject_runtime_context_keeps_replay_safe_user_turn_and_active_goal_suffix():
+def test_sub_agent_inject_runtime_context_keeps_replay_safe_user_turn_with_no_suffix():
     host = _MixinHost()
     host.name = "ResearchAgent"
     host.role = ExecutionType.SUB_AGENT
@@ -1247,11 +1261,11 @@ def test_sub_agent_inject_runtime_context_keeps_replay_safe_user_turn_and_active
         {"role": "user", "content": "investigate this"},
     ]
     request_context = RuntimeContext(
-        include_datetime=False,
         runtime_prompt_blocks={
             "page": "<page_context>dashboard</page_context>",
             "user_memory": "<user_memory>\n- Prefers terse answers.\n</user_memory>",
-            ACTIVE_GOAL_RUNTIME_BLOCK_NAME: '<active_goal_context>{"goal":{"id":"goal_1"}}</active_goal_context>',
+            "available_wiki": "<available_wiki>\n- notes\n</available_wiki>",
+            "active_goal": '<active_goal_context>{"goal":{"id":"goal_1"}}</active_goal_context>',
         },
     )
 
@@ -1261,15 +1275,15 @@ def test_sub_agent_inject_runtime_context_keeps_replay_safe_user_turn_and_active
     )
 
     assert updated[0]["content"] == "stable system prefix"
-    assert len(updated) == 3
+    # Persisted page context rides the user turn; the wiki listing lives in the
+    # tenant-static prefix, goal state is persisted transition events, and no
+    # trailing request-scoped message is appended at all.
+    assert len(updated) == 2
     user_content = updated[1]["content"]
     assert "<page_context>dashboard</page_context>" in user_content
     assert "<user_memory>" not in user_content
-    assert "<active_goal_context>" not in user_content
-    request_content = updated[2]["content"]
-    assert "<request_context>" in request_content
-    assert "<active_goal_context>" in request_content
-    assert "goal_1" in request_content
+    assert "<available_wiki>" not in user_content
+    assert "goal_1" not in user_content
 
 
 def test_inject_runtime_context_prepends_user_prompt_blocks_and_appends_context():
@@ -1279,7 +1293,6 @@ def test_inject_runtime_context_prepends_user_prompt_blocks_and_appends_context(
         {"role": "user", "content": "what should I do?"},
     ]
     request_context = RuntimeContext(
-        include_datetime=False,
         user_prompt_prefix_blocks=["<selected_account>\nAcme\n</selected_account>"],
         user_prompt_reminder_blocks=["<datetime>\nToday\n</datetime>"],
     )
@@ -1298,49 +1311,25 @@ def test_inject_runtime_context_prepends_user_prompt_blocks_and_appends_context(
 
 
 # ---------------------------------------------------------------------------
-# Per-run injection memo: run-invariant blocks and the turn-start datetime are
-# resolved once; the latest-user target is re-derived every turn.
+# Per-run injection memo: run-invariant blocks are resolved once; the
+# latest-user target is re-derived every turn.
 # ---------------------------------------------------------------------------
 
 
-def _strip_datetime_block(content: str) -> str:
-    """Drop the ``<datetime>...</datetime>`` slot so the rest can be compared."""
-    start = content.find("<datetime>")
-    if start == -1:
-        return content
-    end = content.find("</datetime>", start)
-    if end == -1:
-        return content
-    end += len("</datetime>")
-    return content[:start] + content[end:]
-
-
 class _CountingMixinHost(_MixinHost):
-    """Counts run-invariant resolutions and datetime reads."""
+    """Counts run-invariant resolutions."""
 
     def __init__(self):
         super().__init__()
         self.resolve_calls = 0
-        self._datetime_tick = 0
 
     def _resolve_runtime_context_invariants(self, request_context):
         self.resolve_calls += 1
         return super()._resolve_runtime_context_invariants(request_context)
 
-    def _build_datetime_context_block(self, request_context):
-        # Real injector calls datetime.now() here; substitute a deterministic
-        # monotonically-changing value so the test catches accidental datetime
-        # re-resolution within a single run.
-        self._datetime_tick += 1
-        return f"<datetime>\n  tick: {self._datetime_tick}\n</datetime>"
-
 
 class _RuntimeContextSentinelHost(_MixinHost):
-    def _build_runtime_context_blocks(self, request_context, *, include_datetime=True):
-        assert include_datetime is False
-        return ["<runtime_context_sentinel>from runtime builder</runtime_context_sentinel>"]
-
-    def _build_runtime_user_context_blocks(self, request_context):
+    def _build_persisted_runtime_user_context_blocks(self, request_context):
         return ["<user_context_sentinel>from user helper</user_context_sentinel>"]
 
 
@@ -1356,14 +1345,12 @@ def _fresh_resolve(host_cls, messages, request_context):
     )
 
 
-def test_injection_invariants_use_runtime_context_builder_without_datetime():
+def test_injection_invariants_use_the_user_context_builder():
     host = _RuntimeContextSentinelHost()
 
-    invariants = host._resolve_runtime_context_invariants(RuntimeContext(include_datetime=False))
+    invariants = host._resolve_runtime_context_invariants(RuntimeContext())
 
-    assert invariants.context_blocks_without_datetime == [
-        "<runtime_context_sentinel>from runtime builder</runtime_context_sentinel>"
-    ]
+    assert invariants.persisted_context_blocks == ["<user_context_sentinel>from user helper</user_context_sentinel>"]
 
 
 def test_injection_targets_appended_user_turn_without_reresolving_invariants():
@@ -1390,14 +1377,14 @@ def test_injection_targets_appended_user_turn_without_reresolving_invariants():
         messages=list(history), request_context=request_context, invariants=invariants
     )
     # Injection now targets the newly appended user turn, not the old one.
-    assert "parent says: also do this" in out2[-2]["content"]
-    assert "<page_context>dashboard</page_context>" in out2[-2]["content"]
+    assert "parent says: also do this" in out2[-1]["content"]
+    assert "<page_context>dashboard</page_context>" in out2[-1]["content"]
     assert out2[1] == {"role": "user", "content": "first task"}
     # Re-deriving the target never re-resolves the run-invariant blocks.
     assert host.resolve_calls == 1
     # Byte-identical to a from-scratch resolve of this exact (post-append) turn.
     fresh = _fresh_resolve(_CountingMixinHost, history, request_context)
-    assert _strip_datetime_block(fresh[-2]["content"]) == _strip_datetime_block(out2[-2]["content"])
+    assert fresh[-1]["content"] == out2[-1]["content"]
 
 
 def test_injection_target_rederived_after_compaction_shifts_same_content_turn():
@@ -1434,8 +1421,8 @@ def test_injection_target_rederived_after_compaction_shifts_same_content_turn():
     out_pre = host._inject_runtime_context_into_messages(
         messages=list(pre), request_context=request_context, invariants=invariants
     )
-    assert "continue" in out_pre[-2]["content"]
-    assert "<page_context>dashboard</page_context>" in out_pre[-2]["content"]
+    assert "continue" in out_pre[-1]["content"]
+    assert "<page_context>dashboard</page_context>" in out_pre[-1]["content"]
 
     # Compaction replaces conversation_history wholesale: front + [summary] +
     # recent. The OLD "continue" turn is now a *different*, already-answered
@@ -1454,9 +1441,9 @@ def test_injection_target_rederived_after_compaction_shifts_same_content_turn():
     )
 
     # The genuine current turn (last user message) receives the runtime context...
-    assert "now summarize the result" in out_post[-2]["content"]
-    assert "<page_context>dashboard</page_context>" in out_post[-2]["content"]
-    assert "<reminder>\nbe concise\n</reminder>" in out_post[-2]["content"]
+    assert "now summarize the result" in out_post[-1]["content"]
+    assert "<page_context>dashboard</page_context>" in out_post[-1]["content"]
+    assert "<reminder>\nbe concise\n</reminder>" in out_post[-1]["content"]
     # ...and the stale same-content collision at idx 3 is left PRISTINE
     # (no double injection into an already-answered turn).
     assert out_post[3] == {"role": "user", "content": "continue"}
@@ -1464,7 +1451,7 @@ def test_injection_target_rederived_after_compaction_shifts_same_content_turn():
     assert host.resolve_calls == 1
     # Byte-identical to a from-scratch resolve of the post-compaction list.
     fresh = _fresh_resolve(_CountingMixinHost, post, request_context)
-    assert _strip_datetime_block(fresh[-1]["content"]) == _strip_datetime_block(out_post[-1]["content"])
+    assert fresh[-1]["content"] == out_post[-1]["content"]
     assert fresh[3] == out_post[3]
 
 
@@ -1497,4 +1484,4 @@ def test_injection_byte_identical_to_es_main_behavior_no_memo():
     assert "what's here?" in no_memo[3]["content"]
     assert no_memo[3]["content"].startswith("<selected_account>")
     assert "<page_context>home</page_context>" in no_memo[3]["content"]
-    assert _strip_datetime_block(no_memo[4]["content"]) == _strip_datetime_block(with_memo[4]["content"])
+    assert no_memo[3]["content"] == with_memo[3]["content"]

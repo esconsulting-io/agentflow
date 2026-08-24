@@ -208,6 +208,97 @@ to downgrade until that drain condition is true. Pending submitted jobs remain
 intact and can be claimed after either the forward rollout or a coordinated
 downgrade.
 
+### Revision 0209 message-count field removal
+
+Revision `0209_remove_max_conversation_messages` requires
+`strict-maintenance`. It drops a column selected and written by older AgentFlow
+images, so stop every API, worker, scheduler, and administrative process before
+running migrations. Promote only the matching image after every tenant reaches
+the revision; do not use `compatible` mode.
+
+Do not roll an individual process back to an older image after revision `0209`
+is applied. The removed per-agent values cannot be reconstructed, so the
+migration refuses to downgrade. A full rollback requires restoring the
+pre-migration database backup together with the matching older image while all
+writers remain stopped.
+
+### First-deploy wave for the context-ledger stack
+
+The context-ledger stack that ships with revision `0209` changes two persisted
+runtime shapes without a migration. Nothing is dropped or rewritten in advance,
+so both shapes are converted lazily and produce a one-time fleet-wide wave on
+the first deploy. Both waves are per conversation, self-resolving, and need no
+operator action; plan capacity and alert thresholds around them. The design
+records are D5 and D7 in `docs/context-ledger-decisions.md`.
+
+**Checkpoint invalidation wave.** `MemoryCheckpoint` now carries a
+`MemoryCheckpointFingerprint` (summary model, prompt version, compaction
+adapter, compaction mode, retention policy, schema version). Checkpoints
+written by an older image have no fingerprint field, so it loads as `None` and
+`is_memory_checkpoint_compatible` rejects them. Two costs follow, both scoped
+to conversations that had already compacted before the deploy:
+
+- Every request for such a conversation loses the windowed-parts fast path.
+  `_resolve_checkpoint_window` returns no window, so history is rebuilt from
+  the full conversation-parts history instead of from `covered_until_seq`.
+  This repeats on every request until a compatible checkpoint persists.
+- The first turn that triggers compaction runs a full-rebuild summarization
+  synchronously in the request path. An incompatible checkpoint fails the
+  reuse branch, and the background cold-start branch requires that no
+  checkpoint exists at all, so the request falls through to the blocking
+  summarizer instead of returning a stale summary and refreshing off the
+  critical path. Expect added request latency and summarizer LLM spend
+  proportional to conversation length, not the usual incremental delta.
+
+The rebuild is chunked to the summarizer prompt budget; each chunk is one
+summarizer call bounded by `HISTORY_SUMMARY_TIMEOUT_SECONDS` (default `30`).
+A chunk that times out fails the whole summarization for that turn: the turn
+degrades to the recent tail plus a dropped-history notice, no checkpoint is
+written, and the next compaction retries the rebuild. Raise the timeout only
+if the wave shows repeated timeouts on long conversations; the retry is
+otherwise self-correcting. Once one compatible checkpoint persists, that
+conversation returns to the incremental summary and windowed-parts paths.
+
+**Prompt-cache invalidation wave (user-message send-time stamps).** Every
+user-role message now renders with a leading `<sent_at/>` anchor, so the first
+request of every conversation after the deploy sends new bytes from its first
+user turn onward and can read nothing from the pre-deploy prompt cache. Both
+history-snapshot schema versions are bumped (`7` to `8` root, `5` to `6`
+sub-agent scoped) so unstamped snapshots are discarded on read rather than
+mixed into stamped rebuilds. The cost is one full prompt-cache write per
+conversation on its next turn; it is per conversation, self-resolving after
+that turn, and needs no operator action. Expect a one-time spike in
+`cache_creation_input_tokens` with a matching dip in `cache_read_input_tokens`.
+
+**Response-chain reset wave.** Persisted response-chain state is now
+`provider` + `response_id` + `model`; older images wrote only the first two.
+Every such value deserializes to `None`, so the chain cannot be resumed. On a
+non-regenerate chat request the endpoint clears the root state and logs a
+WARNING with event `chat.response_chain_malformed_state_cleared`; scoped sub-agent states
+simply return no chain and are overwritten on their next successful turn. The
+effect is one chain break per conversation: that turn replays canonical history
+in full and stores a new chain id at the end of it. The break is harmless but
+visible in logs and in provider input-token counts for that one turn.
+
+**What to watch.** During the first hours after promotion, expect and confirm
+that these subside:
+
+- Summarizer call volume and latency. A spike in calls to the summarizer model
+  and in chat request latency is the expected shape of the wave. It must decay
+  as conversations re-checkpoint; a flat, non-decaying rate means checkpoints
+  are not persisting, not that the wave is still draining.
+- The chain-reset log line (`chat.response_chain_malformed_state_cleared`). It
+  should fire at most once per conversation and trend to zero. Every state the
+  deserializer rejects -- the expected pre-provenance shape and a genuinely
+  corrupt value alike -- takes the same recovery and logs this one line, so a
+  rate that does not decay is the signal to investigate, not the first spike.
+- `HistoryBudgetExceeded` events. Unlike a summarizer timeout, this is a
+  terminal sizing error and is not degraded to a tail-only turn — it surfaces
+  to the user. A rebuild prices the whole conversation through the summarizer
+  prompt budget, so any increase belongs to conversations that cannot be
+  summarized at the configured window, and those need a sizing decision rather
+  than a retry.
+
 ### Protected Deployment Files
 
 The deploy workflow and repo-local GitHub scripts are intentionally protected:

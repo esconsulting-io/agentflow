@@ -1085,6 +1085,7 @@ async def test_record_delegated_query_creates_user_part_with_dq_prefix(mock_db):
         root_call_id="root_1",
         content="find my meetings tomorrow",
         seq=42,
+        started_at=datetime(2026, 4, 20, 14, 30, 5, tzinfo=timezone.utc),
         user_turn_metadata={
             "archival_recall": {
                 "owner_user_id": "auth0|memory-owner",

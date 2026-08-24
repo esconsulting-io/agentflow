@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from framework.agents.message_seq import message_seq
@@ -157,7 +158,12 @@ async def trigger_agent_follow_up(
             parent_call_id=None,
         )
         initial_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=2)
+        # The live run must stamp its ``<sent_at/>`` anchor from the very row a
+        # later rebuild will stamp from, or turn N's prompt-cache prefix cannot
+        # be read back on turn N+1. Both branches below have that row.
+        seed_started_at: datetime | None = None
         if run_existing_seed:
+            seed_started_at = getattr(existing_seed, "started_at", None)
             history = await remove_seed_part_from_history(
                 conversation_id=conversation_id,
                 seed_part_id=seed_part_id,
@@ -173,7 +179,7 @@ async def trigger_agent_follow_up(
                 metadata.update(extra_metadata)
 
             try:
-                await ConversationService.add_user_message_part(
+                seed_part = await ConversationService.add_user_message_part(
                     conversation_id=conversation_id,
                     content=prompt,
                     seq=initial_seq,
@@ -181,6 +187,7 @@ async def trigger_agent_follow_up(
                     root_call_id=run_call_id,
                     extra_metadata=metadata,
                 )
+                seed_started_at = seed_part.started_at
             except Exception as exc:
                 if not is_duplicate_conversation_part_error(exc):
                     raise
@@ -211,6 +218,8 @@ async def trigger_agent_follow_up(
         if "user_id" in run_options:
             raise ValueError("run_kwargs cannot include user_id; pass run_user_id instead.")
         run_options["history_preloaded"] = True
+        if seed_started_at is not None:
+            run_options["user_turn_started_at"] = seed_started_at
         if effective_user_id is not None:
             run_options["user_id"] = effective_user_id
         event_stream = agent.run(

@@ -117,6 +117,7 @@ def _sub_agent_part(
     *,
     call_id: str | None = None,
     parent_call_id: str = "sub_call_1",
+    started_at: datetime | None = None,
 ) -> SimpleNamespace:
     return SimpleNamespace(
         id=f"sp{seq}",
@@ -125,6 +126,7 @@ def _sub_agent_part(
         content=content,
         call_id=call_id,
         parent_call_id=parent_call_id,
+        started_at=started_at,
         tool_name=None,
         input_data=None,
         output_data=None,
@@ -569,16 +571,45 @@ async def test_sub_agent_scoped_history_hits_shared_cache(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_pre_sidecar_sub_agent_snapshot_is_invalidated(monkeypatch):
+@pytest.mark.parametrize(
+    ("stale_schema_version", "stale_snapshot_extra", "what_it_predates"),
+    [
+        (3, {}, "the replay sidecar"),
+        (
+            4,
+            # A complete entry: every cursor the reader needs to serve it
+            # straight from cache is present, so only the schema version can
+            # reject it.
+            {"append_seq": 2, "before_seq": 42},
+            "the cached-summary sidecar on scoped tool messages",
+        ),
+    ],
+    ids=["pre_sidecar", "pre_cached_summary"],
+)
+async def test_a_stale_schema_sub_agent_snapshot_is_discarded_not_served(
+    monkeypatch,
+    stale_schema_version: int,
+    stale_snapshot_extra: dict,
+    what_it_predates: str,
+):
+    """A snapshot written before the current replay semantics must not be served.
+
+    Each older schema version is missing something the current rebuild renders
+    -- serving one would replay a shape the request no longer produces, which is
+    both wrong output and a permanent prefix break for that conversation. The
+    only thing that may reject it is the schema version, so these snapshots are
+    otherwise complete.
+    """
     monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
     cache_key = "tenant-a:conv-1:sub-agent:RecordsAgent:struct:1"
     await history_rebuilder._sub_agent_history_cache.set(
         cache_key,
         {
-            "schema_version": 3,
+            "schema_version": stale_schema_version,
             "structural_version": 1,
             "history": [{"role": "assistant", "content": "stale", SEQ_KEY: 2}],
             "max_seq": 2,
+            **stale_snapshot_extra,
         },
     )
     parts = [
@@ -598,7 +629,8 @@ async def test_pre_sidecar_sub_agent_snapshot_is_invalidated(monkeypatch):
             before_seq=42,
         )
 
-    assert [message["content"] for message in result] == ["delegated question", "fresh answer"]
+    get_history.assert_awaited_once()
+    assert [message["content"] for message in result] == ["delegated question", "fresh answer"], what_it_predates
     assert get_history.await_args.kwargs["min_seq"] is None
     cached = await history_rebuilder._sub_agent_history_cache.get(cache_key)
     assert cached["schema_version"] == history_rebuilder._SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION
@@ -1980,3 +2012,115 @@ async def test_message_role_enum_roundtrips_through_json_as_string():
     assert roundtripped["history"][0]["role"] == "user"
     assert roundtripped["history"][1]["role"] == "assistant"
     assert roundtripped["structural_version"] == 2
+
+
+@pytest.mark.asyncio
+async def test_pre_stamp_root_snapshot_is_invalidated(monkeypatch):
+    """A v7 root snapshot predates the ``<sent_at/>`` anchor on user turns.
+
+    Serving it would mix unstamped rows into a stamped rebuild, so the model
+    would see a history whose newest anchor is not the current time -- and the
+    prefix would change again the moment the snapshot expired.
+
+    A complete entry: ``structural_version``, ``append_seq`` and ``max_seq`` all
+    match what the reader expects, so it would be served straight from cache and
+    only the schema version can reject it.
+    """
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
+
+    await history_rebuilder._history_cache.set(
+        "tenant-a:conv-1",
+        {
+            "schema_version": 7,
+            "structural_version": 1,
+            "append_seq": 2,
+            "history": [
+                {"role": "user", "content": "What is 2+2?"},
+                {"role": "assistant", "content": "Four."},
+            ],
+            "max_seq": 2,
+        },
+    )
+
+    full_parts = [
+        ConversationPartData(
+            id="u1",
+            conversation_id="conv-1",
+            part_type="user",
+            seq=1,
+            content="What is 2+2?",
+            started_at=datetime(2026, 4, 20, 9, 0, 0),
+        ),
+        ConversationPartData(
+            id="a1",
+            conversation_id="conv-1",
+            part_type="agent_text",
+            seq=2,
+            content="Four.",
+            call_id="a1",
+        ),
+    ]
+    calls: list[int | None] = []
+
+    async def _get_parts(conversation_id, *, limit=None, min_seq=None):  # noqa: ARG001
+        calls.append(min_seq)
+        return full_parts
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new=_get_parts,
+    ):
+        result = await history_rebuilder.rebuild("conv-1")
+
+    # Full re-query, not a bounded delta on top of the stale snapshot.
+    assert calls == [None]
+    assert result[0]["content"] == (
+        '<turn_context>\n<sent_at utc="2026-04-20T09:00:00+00:00"/>\n</turn_context>\n\nWhat is 2+2?'
+    )
+    cached = await history_rebuilder._history_cache.get("tenant-a:conv-1")
+    assert cached["schema_version"] == history_rebuilder._HISTORY_CACHE_SCHEMA_VERSION
+
+
+@pytest.mark.asyncio
+async def test_pre_stamp_sub_agent_snapshot_is_invalidated(monkeypatch):
+    """A v5 scoped snapshot predates the anchor on delegated user turns.
+
+    A complete entry: every cursor the reader needs to serve it straight from
+    cache is present, so only the schema version can reject it.
+    """
+    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
+    cache_key = "tenant-a:conv-1:sub-agent:RecordsAgent:struct:1"
+    await history_rebuilder._sub_agent_history_cache.set(
+        cache_key,
+        {
+            "schema_version": 5,
+            "structural_version": 1,
+            "append_seq": 2,
+            "before_seq": 42,
+            "history": [{"role": "user", "content": "delegated question", SEQ_KEY: 1}],
+            "max_seq": 2,
+        },
+    )
+    user_part = _sub_agent_part(1, "user", "delegated question")
+    user_part.started_at = datetime(2026, 4, 20, 9, 0, 0)
+    parts = [user_part, _sub_agent_part(2, "agent_text", "fresh answer", call_id="sub_call_1")]
+    get_history = AsyncMock(return_value=parts)
+    get_conversation = AsyncMock(return_value=_conversation_versions(structural_version=1, append_seq=2))
+
+    with (
+        patch("framework.services.conversation_service.ConversationService.get_sub_agent_history", new=get_history),
+        patch("framework.services.conversation_service.ConversationService.get_conversation", new=get_conversation),
+    ):
+        result = await history_rebuilder.get_sub_agent_scoped_history_cached(
+            "conv-1",
+            "RecordsAgent",
+            before_seq=42,
+        )
+
+    get_history.assert_awaited_once()
+    assert get_history.await_args.kwargs["min_seq"] is None
+    assert result[0]["content"] == (
+        '<turn_context>\n<sent_at utc="2026-04-20T09:00:00+00:00"/>\n</turn_context>\n\ndelegated question'
+    )
+    cached = await history_rebuilder._sub_agent_history_cache.get(cache_key)
+    assert cached["schema_version"] == history_rebuilder._SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION

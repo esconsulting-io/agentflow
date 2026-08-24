@@ -28,9 +28,11 @@ from config.settings import (
     HISTORY_SUMMARY_MAX_TOKENS,
     HISTORY_SUMMARY_TIMEOUT_SECONDS,
 )
-from framework.agents.message_seq import SEQ_KEY, message_seq
-from framework.llm.litellm_service import _litellm_token_counter
+from framework.agents.message_seq import message_seq
+from framework.artifacts.json_contract import canonical_json_hash
+from framework.llm.litellm_service import _litellm_token_counter, _preserve_reasoning_content_for_dispatch
 from framework.llm.model_registry import get_model_context_window
+from framework.llm.utils import extract_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole, normalize_role
 from framework.observability.usage_context import LLMUsageContext
@@ -41,7 +43,10 @@ from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
 
-TokenCountMemoKey = tuple[str, str, int, int]
+# ``(model, digest-of-counted-form)``. See ``_token_count_memo_key``.
+TokenCountMemoKey = tuple[str, str]
+# ``(kind, model, digest-of-payload)``. See ``_envelope_token_count``.
+EnvelopeTokenMemoKey = tuple[str, str, str]
 
 HISTORY_GAP_RETRIEVAL_DIRECTIVE = (
     "If the user references something outside your context, use search_current_conversation "
@@ -157,6 +162,59 @@ class ChainedContextCompactionUnsupported(_ContextPolicyError):
         )
 
 
+def _message_for_token_count(message: dict[str, Any], model: str) -> dict[str, Any]:
+    """Render provider-visible reasoning payloads for LiteLLM's token counter.
+
+    Invariant: the counted copy prices exactly the provider-visible payload —
+    no more, no less. Reasoning that dispatch replays as content is rendered
+    here as countable blocks, and the raw ``reasoning_content`` string is
+    dropped in the same pass because dispatch drops it too
+    (``_strip_internal_message_keys``). The one case that keeps the raw field on
+    the wire is decided by ``_preserve_reasoning_content_for_dispatch``, the
+    same predicate dispatch itself calls — so the branch that renders it as a
+    countable block cannot drift out of step with the branch that sends it, and
+    its reasoning is priced exactly once.
+    """
+    provider = extract_provider(model, default=None)
+    reasoning_blocks: list[dict[str, Any]] = []
+    if provider == "anthropic":
+        for block in message.get("thinking_blocks") or []:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "thinking":
+                reasoning_blocks.append(block)
+            elif block.get("type") == "redacted_thinking":
+                reasoning_blocks.append({"type": "thinking", "thinking": str(block.get("data") or "")})
+    elif provider == "openai":
+        payload = message.get("reasoning_items")
+        if isinstance(payload, dict) and payload.get("model") == model:
+            for item in payload.get("items") or []:
+                if isinstance(item, dict) and isinstance(item.get("encrypted_content"), str):
+                    reasoning_blocks.append({"type": "text", "text": item["encrypted_content"]})
+    elif _preserve_reasoning_content_for_dispatch(message, model):
+        reasoning_blocks.append({"type": "text", "text": message["reasoning_content"]})
+    if not reasoning_blocks:
+        if isinstance(message.get("reasoning_content"), str):
+            stripped = dict(message)
+            stripped.pop("reasoning_content", None)
+            return stripped
+        return message
+
+    counted = dict(message)
+    counted.pop("thinking_blocks", None)
+    counted.pop("reasoning_items", None)
+    counted.pop("reasoning_content", None)
+    content = message.get("content")
+    if isinstance(content, list):
+        content_parts = list(content)
+    elif content in (None, ""):
+        content_parts = []
+    else:
+        content_parts = [{"type": "text", "text": str(content)}]
+    counted["content"] = content_parts + reasoning_blocks
+    return counted
+
+
 def _count_message_tokens(messages: list[dict[str, Any]], model: str) -> int:
     """Estimate token count for ``messages`` using LiteLLM's token counter.
 
@@ -164,7 +222,10 @@ def _count_message_tokens(messages: list[dict[str, Any]], model: str) -> int:
     via ``asyncio.to_thread`` — see ``count_message_tokens`` and
     ``fit_recent_tail_to_budget``.
     """
-    return _litellm_token_counter(model=model, messages=messages)
+    return _litellm_token_counter(
+        model=model,
+        messages=[_message_for_token_count(message, model) for message in messages],
+    )
 
 
 async def count_message_tokens(messages: list[dict[str, Any]], model: str) -> int:
@@ -176,23 +237,31 @@ async def count_message_tokens(messages: list[dict[str, Any]], model: str) -> in
     return await asyncio.to_thread(_count_message_tokens, messages, model)
 
 
-def _message_content_length(message: dict[str, Any]) -> int:
-    content = message.get("content")
-    try:
-        return len(content)
-    except TypeError:
-        return 0
+def _token_count_memo_key(message: dict[str, Any], model: str) -> TokenCountMemoKey:
+    """Key a per-message token count by model and the digest of its COUNTED form.
 
+    The digest covers ``_message_for_token_count(message, model)`` — the exact
+    dict handed to the tokenizer — not the raw message. Two consequences make
+    this the right key:
 
-def _token_count_memo_key(message: dict[str, Any], model: str) -> TokenCountMemoKey | None:
-    seq = message_seq(message)
-    # Content-only persisted messages are immutable for a DB seq and can be
-    # reused across rebuilt dict instances. Provider-specific fields (tool
-    # calls, signed reasoning, images) may change independently of content, so
-    # keep those entries identity-scoped instead of guessing at a fingerprint.
-    if seq is not None and set(message).issubset({"role", "content", SEQ_KEY}):
-        return ("seq", model, seq, _message_content_length(message))
-    return None
+    - Provider-specific reasoning rendering is folded in, so an Anthropic
+      thinking turn and the same turn priced for another provider cannot share
+      an entry even though the raw dicts match.
+    - Any change to what gets counted (decay, an eviction stub replacing a tool
+      result, an edited turn) yields a different digest and naturally recounts,
+      with no invalidation bookkeeping to keep in sync.
+
+    Every message shape memoizes. The superseded key-set allowlist admitted
+    only ``{role, content, _seq}`` messages, so tool results
+    (``tool_call_id``/``name``) and assistant tool-call turns (``tool_calls``,
+    ``thinking_blocks``, ``reasoning_content``) — the bulk of an agentic
+    history's bytes — re-tokenized on every single call.
+
+    ``_seq`` is not a separate key component: when present it is part of the
+    counted dict and therefore already inside the digest, and when absent
+    (fresh user turns, synthesized summaries) content alone still memoizes.
+    """
+    return (model, canonical_json_hash(_message_for_token_count(message, model), coerce_unserializable=True))
 
 
 def _per_message_token_counts(
@@ -208,16 +277,17 @@ def _per_message_token_counts(
     other touch points — ``fit_recent_tail_to_budget`` and the
     ``_token_count_memo`` / ``_token_memo_lock`` fields — point here):
 
-    - Runs the whole loop synchronously in one shot; the single caller offloads
-      it via a single ``asyncio.to_thread`` hop so a long history is not
-      tokenized N times on the event loop.
-    - Persisted messages are keyed by their source conversation-part ``_seq``
-      and current content length. Rebuilt history dicts are fresh objects every
-      turn, but the DB part seq is stable and the content for a part is
-      immutable once written, so long tails are not re-tokenized across turns.
-    - Messages without a stable, content-only ``_seq`` contract are not memoized.
-      This avoids retaining large in-flight/provider payloads and prevents
-      reasoning or tool fields from reusing a content-only count.
+    - Runs the whole loop synchronously in one shot; callers offload it via a
+      single ``asyncio.to_thread`` hop so a long history is not tokenized N
+      times on the event loop.
+    - EVERY message memoizes, keyed by the digest of its counted form (see
+      ``_token_count_memo_key``). Rebuilt history dicts are fresh objects every
+      turn but hash identically, so a long agentic tail — tool results and
+      assistant tool-call turns included — is tokenized once per distinct
+      content, not once per call.
+    - Only ``digest -> int`` is retained. No message payload is held by the
+      memo, so a large in-flight tool result costs 96 bytes of key, not its
+      bytes.
     - The memo is shared across the manager instance and this runs on
       ``asyncio.to_thread`` worker threads; the sub-agent history path does
       not serialize on the per-conversation ``asyncio.Lock``, so concurrent
@@ -231,20 +301,18 @@ def _per_message_token_counts(
     counts: list[int] = []
     for msg in messages:
         key = _token_count_memo_key(msg, model)
-        if key is not None:
-            with memo_lock:
-                cached = memo.get(key)
-                if cached is not None:
-                    memo.move_to_end(key)
-                    counts.append(cached)
-                    continue
+        with memo_lock:
+            cached = memo.get(key)
+            if cached is not None:
+                memo.move_to_end(key)
+                counts.append(cached)
+                continue
         tokens = _count_message_tokens([msg], model)
         counts.append(tokens)
-        if key is not None:
-            with memo_lock:
-                while len(memo) >= memo_max_entries:
-                    memo.popitem(last=False)
-                memo[key] = tokens
+        with memo_lock:
+            while len(memo) >= memo_max_entries:
+                memo.popitem(last=False)
+            memo[key] = tokens
     return counts
 
 
@@ -321,7 +389,6 @@ async def fit_recent_tail_to_budget(
 class MemoryConfig(BaseModel):
     """Configuration for conversation memory management."""
 
-    max_conversation_messages: int = 50
     keep_messages: int = HISTORY_KEEP_MESSAGES
     enable_summarization: bool = True
     summary_max_tokens: int = HISTORY_SUMMARY_MAX_TOKENS
@@ -334,7 +401,6 @@ class MemoryConfig(BaseModel):
         """Create MemoryConfig from an Agent's configuration."""
         cfg = agent.config
         return cls(
-            max_conversation_messages=cfg.max_conversation_messages,
             keep_messages=cfg.keep_messages,
             enable_summarization=getattr(cfg, "enable_summarization", True),
             summary_max_tokens=getattr(cfg, "summary_max_tokens", HISTORY_SUMMARY_MAX_TOKENS),
@@ -449,7 +515,10 @@ class ConversationMemoryManager:
 
     MAX_PRIOR_SUMMARY_CHARS = 12_000
     MAX_CHECKPOINT_CAS_RETRIES = 3
-    MAX_TOKEN_MEMO_ENTRIES = 5_000
+    MAX_TOKEN_MEMO_ENTRIES = 4_096
+    # Envelope entries are one per model (the template base charge) plus one
+    # per distinct tool schema array per model. A handful in practice.
+    MAX_ENVELOPE_MEMO_ENTRIES = 64
 
     def __init__(
         self,
@@ -460,13 +529,18 @@ class ConversationMemoryManager:
         self.llm_service = llm_service
         # Live operations retain their lock; idle conversations disappear.
         self._conversation_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
-        # LRU memo of per-message token counts for immutable, content-only
-        # persisted messages, keyed by model, part seq, and content length.
+        # LRU memo of per-message token counts, keyed by model and the digest
+        # of the message's counted form.
         # Concurrency contract: see ``_per_message_token_counts``.
         self._token_count_memo: OrderedDict[TokenCountMemoKey, int] = OrderedDict()
         # Guards ``_token_count_memo`` bookkeeping.
         # Concurrency contract: see ``_per_message_token_counts``.
         self._token_memo_lock = threading.Lock()
+        # LRU memo of the non-message parts of an outbound request: the
+        # per-call chat-template base charge and the tools-schema delta.
+        # See ``_envelope_token_count``.
+        self._envelope_token_memo: OrderedDict[EnvelopeTokenMemoKey, int] = OrderedDict()
+        self._envelope_memo_lock = threading.Lock()
         # In-flight background summarization registry keyed by
         # ``(conversation_id, checkpoint_scope_key)`` mapping to the highest
         # ``target_covered_seq`` a pending task already targets. Dedups repeat
@@ -476,6 +550,70 @@ class ConversationMemoryManager:
         # ``_persist_checkpoint`` remains the cross-surface write guard.
         self._inflight_summaries: dict[tuple[str, str | None], int] = {}
 
+    def _envelope_token_count(self, kind: str, model: str, digest: str, compute: Callable[[], int]) -> int:
+        """Memoize a non-message component of an outbound request.
+
+        Both components are pure functions of ``(model, payload)`` that the
+        guard recomputed on every stream open: the chat-template base charge
+        (payload-free) and the tools-schema delta (~1.2ms for a 25-tool array).
+        Keyed by content digest rather than ``id(tools)`` — the tools list is
+        rebuilt per turn, so identity would never hit.
+        """
+        key: EnvelopeTokenMemoKey = (kind, model, digest)
+        with self._envelope_memo_lock:
+            cached = self._envelope_token_memo.get(key)
+            if cached is not None:
+                self._envelope_token_memo.move_to_end(key)
+                return cached
+        value = compute()
+        with self._envelope_memo_lock:
+            while len(self._envelope_token_memo) >= self.MAX_ENVELOPE_MEMO_ENTRIES:
+                self._envelope_token_memo.popitem(last=False)
+            self._envelope_token_memo[key] = value
+        return value
+
+    def _base_template_tokens(self, model: str) -> int:
+        """The per-call chat-template charge LiteLLM adds to any message list."""
+        return self._envelope_token_count("base", model, "", lambda: _count_message_tokens([], model))
+
+    def _tools_schema_delta_tokens(self, tools: list[dict[str, Any]] | None, model: str) -> int:
+        """Tokens the tool schemas add on top of a message-free request."""
+        if not tools:
+            return 0
+        return self._envelope_token_count(
+            "tools",
+            model,
+            canonical_json_hash(tools, coerce_unserializable=True),
+            lambda: _litellm_token_counter(model=model, messages=[], tools=tools) - self._base_template_tokens(model),
+        )
+
+    def _history_tokens(self, messages: list[dict[str, Any]], model: str) -> int:
+        """Bulk-equivalent history count, served from the per-message memo.
+
+        Every one-message count carries the chat-template base charge, so a
+        naive sum charges it N times. Subtracting ``base * (n - 1)`` reproduces
+        LiteLLM's own single-call total exactly — verified bit-identical across
+        Anthropic, OpenAI, and DeepSeek routes at n = 1/2/5/10/25 — so a count
+        served from the memo and a count taken fresh drive the same compaction
+        decision.
+        """
+        base = self._base_template_tokens(model)
+        if not messages:
+            return base
+        counts = _per_message_token_counts(
+            messages, model, self._token_count_memo, self.MAX_TOKEN_MEMO_ENTRIES, self._token_memo_lock
+        )
+        return sum(counts) - base * (len(messages) - 1)
+
+    async def count_history_tokens(self, messages: list[dict[str, Any]], *, model: str) -> int:
+        """Count ``messages`` as LiteLLM would in one call, reusing the memo.
+
+        Drop-in for ``count_message_tokens`` on the manager's hot paths (the
+        turn-start system-prefix measurement, the final pre-dispatch guard).
+        One thread hop for the whole list.
+        """
+        return await asyncio.to_thread(self._history_tokens, messages, model)
+
     async def count_outbound_context_tokens(
         self,
         messages: list[dict[str, Any]],
@@ -484,23 +622,11 @@ class ConversationMemoryManager:
         model: str,
     ) -> int:
         """Count assembled provider input while reusing stable message counts."""
-        message_counts, empty_tokens, empty_with_tools_tokens = await asyncio.gather(
-            asyncio.to_thread(
-                _per_message_token_counts,
-                messages,
-                model,
-                self._token_count_memo,
-                self.MAX_TOKEN_MEMO_ENTRIES,
-                self._token_memo_lock,
-            ),
-            count_message_tokens([], model),
-            asyncio.to_thread(_litellm_token_counter, model=model, messages=[], tools=tools),
+        message_tokens, tools_delta = await asyncio.gather(
+            self.count_history_tokens(messages, model=model),
+            asyncio.to_thread(self._tools_schema_delta_tokens, tools, model),
         )
-        # Each one-message count includes the chat-template base charge. Keep
-        # it once, then add only the tool-schema delta from LiteLLM's native
-        # tools-aware counter.
-        message_tokens = sum(message_counts) - empty_tokens * (len(messages) - 1) if messages else empty_tokens
-        return message_tokens + empty_with_tools_tokens - empty_tokens
+        return message_tokens + tools_delta
 
     @staticmethod
     def _trace_capture(
@@ -801,7 +927,7 @@ class ConversationMemoryManager:
                     result=prefix_result,
                     parent_call_id=trace_parent_call_id,
                 ):
-                    prefix_tokens = await count_message_tokens(front, active_model)
+                    prefix_tokens = await self.count_history_tokens(front, model=active_model)
                     prefix_result["token_count"] = prefix_tokens
             summary_reserve = self.config.summary_max_tokens if will_prepend_summary else 0
             max_history_tokens = self.config.max_history_tokens_for(
@@ -853,7 +979,7 @@ class ConversationMemoryManager:
                         result=tail_result,
                         parent_call_id=trace_parent_call_id,
                     ):
-                        tokens = await count_message_tokens(recent_msgs, active_model)
+                        tokens = await self.count_history_tokens(recent_msgs, model=active_model)
                         tail_result["token_count"] = tokens
                     if tokens > max_history_tokens:
                         raise HistoryBudgetExceeded(

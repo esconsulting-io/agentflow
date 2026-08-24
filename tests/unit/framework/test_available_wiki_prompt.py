@@ -229,3 +229,28 @@ async def test_available_wiki_truncates_directories_with_compact_signal() -> Non
     assert f'name="domain-{available_wiki_prompt.MAX_TOP_LEVEL_DIRECTORIES:02d}"' not in rendered
     assert "<more_available>true</more_available>" in rendered
     assert "cursor" not in rendered
+
+
+async def test_available_wiki_root_pages_render_in_stable_sorted_order() -> None:
+    """Identical wiki state must produce identical bytes: the listing now rides
+    the cached tenant-static system prefix, so any source ordering (a fixture
+    mapping, a future query change) must not move the rendered bytes."""
+    summaries = [_summary("zulu.md"), _summary("alpha.md"), _summary("mike.md")]
+    with (
+        patch.object(available_wiki_prompt, "list_wiki_page_summaries", new=AsyncMock(return_value=summaries)),
+        patch.object(available_wiki_prompt, "list_wiki_directory_summaries", new=AsyncMock(return_value=[])),
+    ):
+        rendered = await available_wiki_prompt.render()
+    with (
+        patch.object(
+            available_wiki_prompt,
+            "list_wiki_page_summaries",
+            new=AsyncMock(return_value=list(reversed(summaries))),
+        ),
+        patch.object(available_wiki_prompt, "list_wiki_directory_summaries", new=AsyncMock(return_value=[])),
+    ):
+        reversed_rendered = await available_wiki_prompt.render()
+
+    assert rendered == reversed_rendered
+    assert rendered.index('path="alpha.md"') < rendered.index('path="mike.md"')
+    assert rendered.index('path="mike.md"') < rendered.index('path="zulu.md"')

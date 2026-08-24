@@ -7,6 +7,7 @@ import uuid
 
 import pytest
 
+from framework.billing.pricing import compute_cost
 from framework.budget import attempts
 from framework.budget.attempts import (
     AdmittedBudgetAttempt,
@@ -29,11 +30,19 @@ from framework.budget.identity import (
 from framework.budget.policy import BudgetPolicyDocument
 from framework.budget.policy_store import ActiveBudgetPolicy, BudgetPolicyNotProvisionedError
 from framework.budget.resolution import BudgetAttemptDimensions
+from framework.llm.model_registry import get_model_spec
 
 
 @pytest.mark.parametrize(
     ("model_name", "expected"),
-    [("openai/gpt-5.4-mini", Decimal("0.00300000")), ("anthropic/claude-sonnet-4-6", Decimal("0.01350000"))],
+    [
+        # gpt-5.4-mini publishes no cache-write rate ($0.75/1M in, $4.50/1M out).
+        # Billing prices an unpublished cache write at 2x input, so the bound is
+        # the cache-write shape (1000 * 0.0015 + 500 * 0.0045 per 1k), not the
+        # plain input shape it would under-reserve at.
+        ("openai/gpt-5.4-mini", Decimal("0.00375000")),
+        ("anthropic/claude-sonnet-4-6", Decimal("0.01350000")),
+    ],
 )
 def test_maximum_attempt_cost_uses_exact_published_upper_bound(model_name: str, expected: Decimal) -> None:
     amount = maximum_provider_attempt_cost_usd(model_name=model_name, input_tokens=1000, max_output_tokens=500)
@@ -41,6 +50,33 @@ def test_maximum_attempt_cost_uses_exact_published_upper_bound(model_name: str, 
     assert isinstance(amount, Decimal)
     assert amount == expected
     assert amount.as_tuple().exponent == -8
+
+
+def test_maximum_attempt_cost_covers_worst_case_billing_for_unpublished_cache_writes() -> None:
+    """Admission must reserve at least what billing can actually charge.
+
+    A route with no published cache-write rate still bills cache-write tokens at
+    2x input, so the bound has to include that scenario or the attempt spends
+    past its reservation.
+    """
+    billed = compute_cost(
+        model_name="openai/gpt-5.4-mini",
+        input_tokens=0,
+        output_tokens=500,
+        cache_write_tokens=1000,
+        cache_write_ttl="1h",
+    )
+    bound = maximum_provider_attempt_cost_usd(
+        model_name="openai/gpt-5.4-mini",
+        input_tokens=1000,
+        max_output_tokens=500,
+    )
+
+    # The 2x-input substitute really applied: the route publishes no cache-write
+    # rate, so this is the conservative ceiling, not a published price.
+    input_rate = get_model_spec("openai/gpt-5.4-mini").cost_per_1k_tokens["input"]
+    assert billed["pricing_basis"]["cache_write_rate_per_1k"] == pytest.approx(2 * input_rate, abs=1e-12)
+    assert bound >= Decimal(str(billed["total_cost_usd"]))
 
 
 def test_unbounded_provider_attempt_fails_closed() -> None:

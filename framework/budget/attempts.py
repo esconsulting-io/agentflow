@@ -63,7 +63,6 @@ from framework.budget.policy_store import (
     registered_budget_policy_default,
 )
 from framework.budget.resolution import BudgetAttemptDimensions, resolve_budget_counters
-from framework.llm.model_registry import get_model_spec
 
 
 def maximum_provider_attempt_cost_usd(
@@ -85,26 +84,19 @@ def maximum_provider_attempt_cost_usd(
         output_tokens=max_output_tokens,
         service_tier=service_tier,
     )
-    candidate_costs = [standard["total_cost_usd"]]
-    spec = get_model_spec(model_name)
-    if (
-        spec is not None
-        and spec.cost_per_1k_tokens is not None
-        and spec.cost_per_1k_tokens.get("cache_write") is not None
-    ):
-        # Only a model that publishes a cache-write rate can bill the 1h TTL,
-        # and billing fails closed on one that does not.
-        candidate_costs.append(
-            compute_cost(
-                model_name=model_name,
-                input_tokens=0,
-                output_tokens=max_output_tokens,
-                cache_write_tokens=input_tokens,
-                cache_write_ttl="1h",
-                service_tier=service_tier,
-            )["total_cost_usd"]
-        )
-    maximum = exact_usd(str(max(candidate_costs)))
+    # Sending the whole prompt as a 1-hour cache write is the priciest shape the
+    # attempt can take, and it is priced for every model: a route that publishes
+    # no cache-write rate is billed at the same conservative 2x-input ceiling, so
+    # skipping this scenario would reserve less than billing can charge.
+    cache_write = compute_cost(
+        model_name=model_name,
+        input_tokens=0,
+        output_tokens=max_output_tokens,
+        cache_write_tokens=input_tokens,
+        cache_write_ttl="1h",
+        service_tier=service_tier,
+    )
+    maximum = exact_usd(str(max(standard["total_cost_usd"], cache_write["total_cost_usd"])))
     if maximum <= 0:
         raise BudgetAdmissionUnavailable("Provider attempt pricing did not produce a positive bound")
     return maximum

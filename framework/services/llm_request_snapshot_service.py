@@ -36,6 +36,7 @@ from typing import Any, Literal
 import sqlalchemy as sa
 
 from config.settings import LLM_REQUEST_SNAPSHOT_ENABLED
+from framework.artifacts.json_contract import canonical_json_bytes
 from framework.database.connection import get_database, tenant_context
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole, normalize_role
@@ -67,15 +68,16 @@ def _redact_snapshot_value(value: Any) -> Any:
     )
 
 
-def _canonical_bytes(value: Any) -> bytes:
-    """Redact, then serialize to deterministic UTF-8 bytes for hashing/storage.
+def _redacted_canonical_bytes(value: Any) -> bytes:
+    """Redact, then serialize to the canonical JSON byte form for hashing/storage.
 
-    Key order is sorted so two structurally-equal payloads hash identically
-    regardless of dict construction order; ``default=str`` keeps the serializer
-    total over enum/datetime values that may appear in a message dict.
+    Redaction is this module's own concern; the encoding is the shared contract
+    in ``framework/artifacts/json_contract.py``, so a stored snapshot and a
+    memo digest canonicalize identically. ``coerce_unserializable`` is on
+    because an enum or datetime can appear in a message dict and telemetry must
+    not refuse to hash the request over it.
     """
-    redacted = _redact_snapshot_value(value)
-    return json.dumps(redacted, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8")
+    return canonical_json_bytes(_redact_snapshot_value(value), coerce_unserializable=True)
 
 
 def _sha256(data: bytes) -> bytes:
@@ -123,7 +125,7 @@ def _reconstructed_hash(system: list[dict[str, Any]], history: list[dict[str, An
     ``messages``) and the read path (verify against the stored ``messages_hash``)
     so the two can never diverge in how they canonicalize the reconstruction.
     """
-    return _sha256(_canonical_bytes([*system, *history]))
+    return _sha256(_redacted_canonical_bytes([*system, *history]))
 
 
 async def _rebuild_matched_at_capture(
@@ -205,8 +207,8 @@ async def record_llm_request_snapshot(
 
     try:
         system_prefix = _system_prefix_messages(messages)
-        system_bytes = _canonical_bytes(system_prefix)
-        messages_bytes = _canonical_bytes(messages)
+        system_bytes = _redacted_canonical_bytes(system_prefix)
+        messages_bytes = _redacted_canonical_bytes(messages)
         messages_hash = _sha256(messages_bytes)
 
         provider_managed_continuation = params.get("uses_previous_response_id") is True
@@ -235,7 +237,7 @@ async def record_llm_request_snapshot(
             "system_byte_size": len(system_bytes),
         }
         if tools:
-            tools_bytes = _canonical_bytes(tools)
+            tools_bytes = _redacted_canonical_bytes(tools)
             payload["tools_hash"] = _sha256(tools_bytes).hex()
             payload["tools_blob_b64"] = _compress_b64(tools_bytes)
             payload["tools_byte_size"] = len(tools_bytes)

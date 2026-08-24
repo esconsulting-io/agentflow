@@ -37,7 +37,11 @@ def _render_xml(
     directories: list[WikiDirectorySummaryData],
 ) -> str:
     visible_directories = directories[:MAX_TOP_LEVEL_DIRECTORIES]
-    root_page_paths = [page.path for page in pages if "/" not in page.path]
+    # Sorted here, not at the call sites: this block renders inside the cached
+    # system prefix, so identical wiki state must produce identical bytes. The
+    # live query already returns root pages in path order; a fixture set
+    # supplies them in mapping order.
+    root_page_paths = sorted(page.path for page in pages if "/" not in page.path)
     root_pages = root_page_paths[:MAX_ROOT_PAGES]
     root_pages_truncated = len(root_page_paths) > MAX_ROOT_PAGES
     directories_truncated = len(directories) > MAX_TOP_LEVEL_DIRECTORIES

@@ -203,7 +203,7 @@ async def test_governance_does_not_release_an_empty_bundle(monkeypatch):
 
 async def test_budget_release_uses_the_explicit_bundle_only(monkeypatch):
     release = AsyncMock(return_value=True)
-    monkeypatch.setattr(litellm_service, "_release_budget_lease", release)
+    monkeypatch.setattr(litellm_service, "_release_budget_reservation", release)
     bundle = _BudgetReservationBundle(
         tenant=_BudgetReservation(key="tenant-key", amount=1.0),
         user=_BudgetReservation(key="user-key", amount=1.0),

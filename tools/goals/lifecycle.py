@@ -444,7 +444,8 @@ async def update_goal_journal(
     name="cancel_wait",
     label="Cancel Goal Wait",
     description=(
-        "Use cancel_wait only when active_continuations contains a durable wait made moot by new input or evidence. "
+        "Use cancel_wait only when the most recent goal_transition event lists a durable wait under Active waits "
+        "that new input or evidence made moot. "
         "Artifact review actions resolve their own review wait; do not cancel them here."
     ),
     tags=["goal", "wait", "lifecycle"],

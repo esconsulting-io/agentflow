@@ -574,7 +574,6 @@ async def test_invalidate_memory_checkpoint_clears_active_summary():
         checkpoint = {
             "summary_text": "earlier turns summarized",
             "covered_until_seq": 10,
-            "max_conversation_messages": 50,
             "keep_messages": 5,
             "summary_model": "gpt-4o-mini",
             "updated_at": "2026-01-01T00:00:00+00:00",

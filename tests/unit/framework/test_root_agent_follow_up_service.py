@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -17,6 +18,11 @@ from framework.services.conversation_service import is_duplicate_conversation_pa
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
+
+# The hidden seed row's immutable timestamp. The follow-up run stamps its live
+# ``<sent_at/>`` anchor from this exact value so the anchor a later rebuild
+# renders from the same row is byte-identical.
+_SEED_STARTED_AT = datetime(2026, 4, 20, 9, 0, 0)
 
 
 @pytest.fixture(autouse=True)
@@ -81,7 +87,7 @@ async def test_trigger_agent_follow_up_persists_hidden_seed_and_runs_agent():
         ),
         patch(
             "framework.services.root_agent_follow_up_service.ConversationService.add_user_message_part",
-            new=AsyncMock(return_value=SimpleNamespace(id="msg_seed")),
+            new=AsyncMock(return_value=SimpleNamespace(id="msg_seed", started_at=_SEED_STARTED_AT)),
         ) as add_user_mock,
         patch(
             "framework.agents.agent_factory.AgentFactory.create_from_db",
@@ -164,7 +170,7 @@ async def test_trigger_agent_follow_up_uses_explicit_user_id_for_worker_runs():
         ),
         patch(
             "framework.services.root_agent_follow_up_service.ConversationService.add_user_message_part",
-            new=AsyncMock(return_value=SimpleNamespace(id="msg_seed")),
+            new=AsyncMock(return_value=SimpleNamespace(id="msg_seed", started_at=_SEED_STARTED_AT)),
         ),
         patch(
             "framework.agents.agent_factory.AgentFactory.create_from_db",
@@ -219,7 +225,7 @@ async def test_trigger_agent_follow_up_marks_empty_history_as_preloaded():
         ),
         patch(
             "framework.services.root_agent_follow_up_service.ConversationService.add_user_message_part",
-            new=AsyncMock(return_value=SimpleNamespace(id="msg_seed")),
+            new=AsyncMock(return_value=SimpleNamespace(id="msg_seed", started_at=_SEED_STARTED_AT)),
         ),
         patch(
             "framework.agents.agent_factory.AgentFactory.create_from_db",
@@ -270,7 +276,7 @@ async def test_trigger_agent_follow_up_surfaces_root_error_event_as_failure():
         ),
         patch(
             "framework.services.root_agent_follow_up_service.ConversationService.add_user_message_part",
-            new=AsyncMock(return_value=SimpleNamespace(id="msg_seed")),
+            new=AsyncMock(return_value=SimpleNamespace(id="msg_seed", started_at=_SEED_STARTED_AT)),
         ),
         patch(
             "framework.agents.agent_factory.AgentFactory.create_from_db",
@@ -319,7 +325,7 @@ async def test_trigger_agent_follow_up_projects_interaction_markers_for_hidden_r
         ),
         patch(
             "framework.services.root_agent_follow_up_service.ConversationService.add_user_message_part",
-            new=AsyncMock(return_value=SimpleNamespace(id="msg_seed")),
+            new=AsyncMock(return_value=SimpleNamespace(id="msg_seed", started_at=_SEED_STARTED_AT)),
         ),
         patch(
             "framework.agents.agent_factory.AgentFactory.create_from_db",
@@ -381,7 +387,7 @@ async def test_trigger_agent_follow_up_ignores_nested_non_root_error_event():
         ),
         patch(
             "framework.services.root_agent_follow_up_service.ConversationService.add_user_message_part",
-            new=AsyncMock(return_value=SimpleNamespace(id="msg_seed")),
+            new=AsyncMock(return_value=SimpleNamespace(id="msg_seed", started_at=_SEED_STARTED_AT)),
         ),
         patch(
             "framework.agents.agent_factory.AgentFactory.create_from_db",
@@ -406,7 +412,7 @@ async def test_trigger_agent_follow_up_ignores_nested_non_root_error_event():
 @pytest.mark.asyncio
 async def test_trigger_agent_follow_up_skips_existing_seed_before_history_rebuild(monkeypatch: pytest.MonkeyPatch):
     fake_agent = _FakeAgent()
-    existing_seed = SimpleNamespace(id="msg_seed")
+    existing_seed = SimpleNamespace(id="msg_seed", started_at=_SEED_STARTED_AT)
     rebuild_history = AsyncMock()
     reserve_seq = AsyncMock()
     add_user_message_part = AsyncMock()
@@ -727,7 +733,7 @@ async def _serialization_patches(events: list[str]):
 
     async def _add_user_message_part(**kwargs):
         events.append(f"seed-{_tag_for_seed(kwargs['part_id'])}")
-        return SimpleNamespace(id=kwargs["part_id"])
+        return SimpleNamespace(id=kwargs["part_id"], started_at=_SEED_STARTED_AT)
 
     async def _create_from_db(_agent_id: str):
         return _SerializedAgent(events)
