@@ -25,7 +25,7 @@ from framework.models.agent_lab_recommendations import (
 from framework.observability.usage_context import LLMUsageContext
 from framework.security.redaction import redact_text, redact_value
 from framework.services import ServiceRegistry
-from framework.services.agent_lab_conversations import AGENT_LAB_METADATA_KEY
+from framework.services.agent_lab_conversations import AGENT_LAB_METADATA_KEY, agent_lab_uses_legacy_target_format
 from framework.services.conversation_service import ConversationService
 from framework.services.tenant_llm_service import resolve_reflection_model, resolve_tenant_model
 
@@ -158,7 +158,36 @@ evidence.
 def agent_lab_auto_state(conversation: ConversationData) -> AgentLabAutoState:
     payload = conversation.metadata.get(AGENT_LAB_METADATA_KEY)
     raw_auto = payload.get("auto") if isinstance(payload, dict) else None
-    return AgentLabAutoState.model_validate(raw_auto or {})
+    if not isinstance(raw_auto, dict):
+        return AgentLabAutoState.model_validate(raw_auto or {})
+    proposals = raw_auto.get("proposals")
+    if not isinstance(proposals, list):
+        return AgentLabAutoState.model_validate(raw_auto)
+    canonical_proposals: list[Any] = []
+    has_legacy_approval_id = False
+    for proposal in proposals:
+        if (
+            not isinstance(proposal, dict)
+            or "approved_target_id" not in proposal
+            or "approved_candidate_id" in proposal
+        ):
+            canonical_proposals.append(proposal)
+            continue
+        has_legacy_approval_id = True
+        canonical_proposals.append(
+            {
+                "approved_candidate_id": proposal["approved_target_id"],
+                **{key: value for key, value in proposal.items() if key != "approved_target_id"},
+            }
+        )
+    if not has_legacy_approval_id:
+        return AgentLabAutoState.model_validate(raw_auto)
+    return AgentLabAutoState.model_validate(
+        {
+            **raw_auto,
+            "proposals": canonical_proposals,
+        }
+    )
 
 
 async def update_agent_lab_auto_state(
@@ -167,6 +196,8 @@ async def update_agent_lab_auto_state(
     *,
     expected_auto: AgentLabAutoState | None = None,
 ) -> ConversationData:
+    if agent_lab_uses_legacy_target_format(conversation):
+        raise ValueError("Agent Lab session is read-only because it uses the legacy target format")
     if expected_auto is not None:
         payload = conversation.metadata.get(AGENT_LAB_METADATA_KEY)
         if not isinstance(payload, dict) or not isinstance(payload.get("auto"), dict):

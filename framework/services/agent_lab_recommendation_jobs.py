@@ -23,6 +23,7 @@ from framework.models.agent_lab_recommendations import (
     AgentLabStoredProposal,
 )
 from framework.security.redaction import redact_text
+from framework.services.agent_lab_conversations import agent_lab_uses_legacy_target_format
 from framework.services.agent_lab_recommendations import agent_lab_auto_state, update_agent_lab_auto_state
 from framework.services.conversation_service import ConversationService
 
@@ -125,6 +126,9 @@ async def process_agent_lab_recommendation_job(
         conversation = await ConversationService.get_conversation(session_id)
         if conversation is None:
             raise ValueError("Agent Lab session not found")
+        if agent_lab_uses_legacy_target_format(conversation):
+            await mark_completed(ownership)
+            return
         auto = agent_lab_auto_state(conversation)
         if auto.attempt is None or auto.attempt.id != attempt_id or auto.attempt.job_id != job_id:
             await mark_completed(ownership)
@@ -150,6 +154,9 @@ async def process_agent_lab_recommendation_job(
         latest = await ConversationService.get_conversation(session_id)
         if latest is None:
             raise ValueError("Agent Lab session not found after recommendation")
+        if agent_lab_uses_legacy_target_format(latest):
+            await mark_completed(ownership)
+            return
         latest_auto = agent_lab_auto_state(latest)
         if latest_auto.attempt is None or latest_auto.attempt.id != attempt_id:
             await mark_completed(ownership)
@@ -205,7 +212,7 @@ async def _finalize_failed_recommendation(
 
 async def _fail_attempt(session_id: str, attempt_id: str, error: str) -> None:
     conversation = await ConversationService.get_conversation(session_id)
-    if conversation is None:
+    if conversation is None or agent_lab_uses_legacy_target_format(conversation):
         return
     auto = agent_lab_auto_state(conversation)
     if auto.attempt is None or auto.attempt.id != attempt_id:

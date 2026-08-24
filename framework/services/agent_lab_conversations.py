@@ -33,15 +33,39 @@ def contains_agent_lab_metadata(metadata: Mapping[str, object] | None) -> bool:
     return isinstance(metadata, Mapping) and any(key in metadata for key in AGENT_LAB_METADATA_KEYS)
 
 
+def agent_lab_uses_legacy_target_format(conversation: object) -> bool:
+    """Whether an Agent Lab session still contains pre-candidate identifiers."""
+    metadata = _conversation_metadata(conversation)
+    session_metadata = metadata.get(AGENT_LAB_METADATA_KEY)
+    if not isinstance(session_metadata, Mapping):
+        return False
+    if "targets" in session_metadata:
+        return True
+    raw_lanes = session_metadata.get("lanes")
+    if isinstance(raw_lanes, list) and any(
+        isinstance(lane, Mapping) and "target_id" in lane and "candidate_id" not in lane for lane in raw_lanes
+    ):
+        return True
+    auto = session_metadata.get("auto")
+    raw_proposals = auto.get("proposals") if isinstance(auto, Mapping) else None
+    return isinstance(raw_proposals, list) and any(
+        isinstance(proposal, Mapping) and "approved_target_id" in proposal and "approved_candidate_id" not in proposal
+        for proposal in raw_proposals
+    )
+
+
 def is_agent_lab_session_conversation(conversation: object) -> bool:
     """Whether this conversation is the Agent Lab parent session record."""
     metadata = _conversation_metadata(conversation)
     session_metadata = metadata.get(AGENT_LAB_METADATA_KEY)
-    candidates = session_metadata.get("candidates") if isinstance(session_metadata, Mapping) else None
-    lanes = session_metadata.get("lanes") if isinstance(session_metadata, Mapping) else None
+    if not isinstance(session_metadata, Mapping):
+        return False
+    candidates = session_metadata.get("candidates")
+    if "candidates" not in session_metadata:
+        candidates = session_metadata.get("targets")
+    lanes = session_metadata.get("lanes")
     return (
         _conversation_origin_type(conversation) == AGENT_LAB_ORIGIN_TYPE
-        and isinstance(session_metadata, Mapping)
         and session_metadata.get(AGENT_LAB_RECORD_TYPE_KEY) == AGENT_LAB_SESSION_RECORD_TYPE
         and isinstance(candidates, list)
         and isinstance(lanes, list)

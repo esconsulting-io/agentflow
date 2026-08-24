@@ -3,7 +3,7 @@ import importlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
-from fastapi import HTTPException
+from fastapi import HTTPException, status
 from pydantic import ValidationError
 import pytest
 
@@ -38,6 +38,7 @@ from app.endpoints.agent_lab import (
     add_agent_lab_candidate,
     create_agent_lab_message,
     create_agent_lab_session,
+    get_agent_lab_recommendation_state,
     get_agent_lab_session,
     list_agent_lab_candidates,
     list_agent_lab_sessions,
@@ -115,6 +116,65 @@ def _canonical_assignment_reader(monkeypatch):
 
 def _agent_lab_metadata(record_type: str, **payload):
     return {AGENT_LAB_METADATA_KEY: {AGENT_LAB_RECORD_TYPE_KEY: record_type, **payload}}
+
+
+def _legacy_session_conversation(*, auto: dict[str, object] | None = None) -> ConversationData:
+    payload = _agent_lab_metadata(
+        AGENT_LAB_SESSION_RECORD_TYPE,
+        targets=[
+            {
+                "id": "agent-main",
+                "kind": "agent",
+                "agent_id": "agent-main",
+                "name": "MainAgent",
+                "display_name": "Main Agent",
+                "description": "",
+            }
+        ],
+        lanes=[{"target_id": "agent-main", "conversation_id": "conv_legacy_lane_main"}],
+    )
+    if auto is not None:
+        payload[AGENT_LAB_METADATA_KEY]["auto"] = auto
+    now = datetime.now(timezone.utc)
+    return ConversationData(
+        id="conv_legacy_lab",
+        owner_user_id="auth0|user",
+        title="Legacy Agent Lab",
+        agent_id="agent-main",
+        origin_type=AGENT_LAB_ORIGIN_TYPE,
+        metadata=payload,
+        created_at=now,
+        updated_at=now,
+        is_active=True,
+    )
+
+
+def _legacy_auto_payload() -> dict[str, object]:
+    return {
+        "mode": "auto",
+        "proposals": [
+            {
+                "proposal": {
+                    "id": "proposal-1",
+                    "title": "Use a lower temperature",
+                    "hypothesis": "A lower temperature may improve consistency.",
+                    "changes": [
+                        {
+                            "path": "temperature",
+                            "operation": "replace",
+                            "value": 0.2,
+                            "rationale": "Reduce sampling variance.",
+                        }
+                    ],
+                    "effective_config": {"runtime_overrides": {"temperature": 0.2}},
+                    "expected_tradeoffs": "Responses may be less varied.",
+                },
+                "status": "recommended",
+                "revision": 0,
+                "approved_target_id": "agent-main",
+            }
+        ],
+    }
 
 
 def _is_agent_lab_child_metadata(metadata: dict[str, object]) -> bool:
@@ -267,6 +327,20 @@ def test_agent_lab_classification_rejects_invalid_owned_metadata():
     assert is_agent_lab_session_conversation(session_conversation) is False
     assert is_agent_lab_child_conversation(empty_lane_conversation) is False
     assert is_agent_lab_child_conversation(lane_without_session) is False
+
+
+def test_agent_lab_classification_accepts_pre_candidate_target_sessions():
+    conversation = SimpleNamespace(
+        id="conv_legacy_lab",
+        origin_type=AGENT_LAB_ORIGIN_TYPE,
+        metadata=_agent_lab_metadata(
+            AGENT_LAB_SESSION_RECORD_TYPE,
+            targets=[{"id": "agent-main"}],
+            lanes=[{"target_id": "agent-main", "conversation_id": "lane-main"}],
+        ),
+    )
+
+    assert is_agent_lab_session_conversation(conversation) is True
 
 
 def test_agent_lab_classification_accepts_database_extra_metadata_shape():
@@ -790,6 +864,37 @@ def test_conversation_to_session_reads_agent_lab_metadata():
     assert session.read_only is False
 
 
+def test_conversation_to_session_reads_legacy_approval_id_as_read_only():
+    conversation = _legacy_session_conversation(auto=_legacy_auto_payload())
+    payload = conversation.metadata[AGENT_LAB_METADATA_KEY]
+    payload["candidates"] = payload.pop("targets")
+    payload["lanes"] = [{"candidate_id": lane.pop("target_id"), **lane} for lane in payload["lanes"]]
+
+    session = _conversation_to_session(
+        conversation,
+        _assignment_snapshots(**{"agent-main": 3}),
+        available_agent_ids={"agent-main"},
+    )
+
+    assert [candidate.id for candidate in session.candidates] == ["agent-main"]
+    assert [lane.candidate_id for lane in session.lanes] == ["agent-main"]
+    assert session.auto.proposals[0].approved_candidate_id == "agent-main"
+    assert session.read_only is True
+
+
+@pytest.mark.asyncio
+async def test_get_agent_lab_recommendation_state_reads_legacy_approval_id(monkeypatch):
+    conversation = _legacy_session_conversation(auto=_legacy_auto_payload())
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab._require_agent_lab_session",
+        AsyncMock(return_value=conversation),
+    )
+
+    state = await get_agent_lab_recommendation_state("conv_legacy_lab", SimpleNamespace(user_id="auth0|user"))
+
+    assert state.proposals[0].approved_candidate_id == "agent-main"
+
+
 @pytest.mark.asyncio
 async def test_unavailable_candidate_makes_session_read_only_and_blocks_writes(monkeypatch):
     candidates = [_mutation_candidate("active"), _mutation_candidate("deleted")]
@@ -818,6 +923,17 @@ async def test_unavailable_candidate_makes_session_read_only_and_blocks_writes(m
         await _require_writable_agent_lab_session(conversation)
 
 
+@pytest.mark.asyncio
+async def test_pre_candidate_target_session_is_read_only_for_writes():
+    conversation = _legacy_session_conversation()
+
+    with pytest.raises(HTTPException) as exc_info:
+        await _require_writable_agent_lab_session(conversation)
+
+    assert exc_info.value.status_code == status.HTTP_409_CONFLICT
+    assert exc_info.value.detail == "Agent Lab session is read-only because it uses the legacy target format"
+
+
 def test_conversation_to_session_caps_legacy_sessions_without_deleting_data():
     candidates = [_mutation_candidate(candidate_id) for candidate_id in ["main", "research", "records", "renewals"]]
     lanes = [
@@ -843,12 +959,13 @@ def test_conversation_to_session_caps_legacy_sessions_without_deleting_data():
         conversation,
         {},
         messages=[message],
-        available_agent_ids={candidate.agent_id for candidate in candidates},
+        available_agent_ids={candidate.agent_id for candidate in candidates[:-1]},
     )
 
     assert [candidate.id for candidate in session.candidates] == ["main", "research", "records"]
     assert [lane.candidate_id for lane in session.lanes] == ["main", "research", "records"]
     assert [lane.candidate_id for lane in session.messages[0].lanes] == ["main", "research", "records"]
+    assert session.read_only is True
     assert [candidate.id for candidate in _stored_candidates(conversation)] == [
         "main",
         "research",
@@ -1304,6 +1421,44 @@ async def test_session_messages_preserves_observed_response_without_a_run(monkey
     assert messages[0].lanes[1].content == ""
     assert messages[0].lanes[1].observed is False
     assert messages[0].lanes[1].status == "idle"
+
+
+@pytest.mark.asyncio
+async def test_session_messages_reads_pre_candidate_target_lanes(monkeypatch):
+    part = SimpleNamespace(
+        id="labmsg_legacy",
+        content="Compare these",
+        started_at=datetime.now(timezone.utc),
+        completed_at=None,
+        extra_metadata={
+            "agent_lab_event": "message",
+            "message_id": "labmsg_legacy",
+            "lanes": [
+                {
+                    "target_id": "agent-main",
+                    "conversation_id": "lane-main",
+                    "message_id": "lane-message-main",
+                    "observed": True,
+                    "content": "Original answer",
+                }
+            ],
+        },
+    )
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.ConversationService.get_conversation_parts",
+        AsyncMock(return_value=[part]),
+    )
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.ConversationService.list_runs",
+        AsyncMock(return_value=[]),
+    )
+
+    messages, has_more = await _session_messages("conv_legacy_lab")
+
+    assert has_more is False
+    assert messages[0].lanes[0].candidate_id == "agent-main"
+    assert messages[0].lanes[0].content == "Original answer"
+    assert messages[0].lanes[0].status == "completed"
 
 
 @pytest.mark.asyncio
@@ -2922,6 +3077,26 @@ async def test_list_agent_lab_sessions_applies_pagination(monkeypatch):
         "metadata_contains": _agent_lab_metadata(AGENT_LAB_SESSION_RECORD_TYPE),
         "viewer_user_id": "auth0|user",
     }
+
+
+@pytest.mark.asyncio
+async def test_list_agent_lab_sessions_reads_legacy_target_session_as_read_only(monkeypatch):
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.ConversationService.list_conversations",
+        AsyncMock(return_value=[_legacy_session_conversation()]),
+    )
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.ConversationService.count_conversations",
+        AsyncMock(return_value=1),
+    )
+
+    response = await list_agent_lab_sessions(SimpleNamespace(user_id="auth0|user"), limit=25, offset=0)
+
+    session = response.sessions[0]
+    assert session.id == "conv_legacy_lab"
+    assert [candidate.id for candidate in session.candidates] == ["agent-main"]
+    assert [lane.candidate_id for lane in session.lanes] == ["agent-main"]
+    assert session.read_only is True
 
 
 @pytest.mark.asyncio

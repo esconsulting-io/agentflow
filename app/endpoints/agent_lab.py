@@ -59,6 +59,7 @@ from framework.services.agent_lab_conversations import (
     AGENT_LAB_METADATA_KEY,
     AGENT_LAB_RECORD_TYPE_KEY,
     AGENT_LAB_SESSION_RECORD_TYPE,
+    agent_lab_uses_legacy_target_format,
     is_agent_lab_child_conversation,
     is_agent_lab_session_conversation,
 )
@@ -69,6 +70,7 @@ from framework.services.agent_lab_recommendation_jobs import (
     remove_agent_lab_recommendation_evidence,
 )
 from framework.services.agent_lab_recommendations import (
+    agent_lab_auto_state,
     build_evidence_snapshot,
     update_agent_lab_auto_state,
 )
@@ -460,6 +462,15 @@ def _agent_lab_payload(conversation: ConversationData) -> dict[str, Any]:
     return payload
 
 
+def _candidate_lane_payload(item: Any) -> Any:
+    if not isinstance(item, dict) or "target_id" not in item or "candidate_id" in item:
+        return item
+    return {
+        "candidate_id": item["target_id"],
+        **{key: value for key, value in item.items() if key != "target_id"},
+    }
+
+
 def _agent_lab_metadata(
     *,
     candidates: list[AgentLabCandidate],
@@ -659,7 +670,10 @@ def _stored_candidates(
     *,
     payload: dict[str, Any] | None = None,
 ) -> list[AgentLabStoredCandidate]:
-    raw_candidates = (payload if payload is not None else _agent_lab_payload(conversation)).get("candidates")
+    session_payload = payload if payload is not None else _agent_lab_payload(conversation)
+    raw_candidates = (
+        session_payload.get("candidates") if "candidates" in session_payload else session_payload.get("targets")
+    )
     if not isinstance(raw_candidates, list):
         return []
     return [AgentLabStoredCandidate.model_validate(item) for item in raw_candidates]
@@ -673,7 +687,7 @@ def _conversation_lanes(
     raw_lanes = (payload if payload is not None else _agent_lab_payload(conversation)).get("lanes")
     if not isinstance(raw_lanes, list):
         return []
-    return [AgentLabLane.model_validate(item) for item in raw_lanes]
+    return [AgentLabLane.model_validate(_candidate_lane_payload(item)) for item in raw_lanes]
 
 
 def _conversation_to_session(
@@ -726,7 +740,8 @@ def _conversation_to_session(
         updated_at=_iso(conversation.updated_at),
         candidates=candidates,
         lanes=visible_lanes,
-        read_only=any(candidate.agent_id not in available_agent_ids for candidate in visible_stored_candidates),
+        read_only=agent_lab_uses_legacy_target_format(conversation)
+        or any(candidate.agent_id not in available_agent_ids for candidate in stored_candidates),
         source_conversation_id=payload.get("source_conversation_id"),
         source_seed=(
             AgentLabSeedAudit.model_validate(payload["source_seed"])
@@ -735,7 +750,7 @@ def _conversation_to_session(
         ),
         messages=visible_messages,
         messages_has_more=messages_has_more,
-        auto=AgentLabAutoState.model_validate(payload.get("auto") or {}),
+        auto=agent_lab_auto_state(conversation),
     )
 
 
@@ -773,7 +788,7 @@ async def _session_messages(session_id: str) -> tuple[list[AgentLabMessage], boo
             continue
         raw_lanes = metadata.get("lanes")
         lanes = (
-            [AgentLabStoredMessageLane.model_validate(item) for item in raw_lanes]
+            [AgentLabStoredMessageLane.model_validate(_candidate_lane_payload(item)) for item in raw_lanes]
             if isinstance(raw_lanes, list)
             else []
         )
@@ -1030,6 +1045,11 @@ async def _available_agent_lab_agent_ids() -> set[str]:
 
 
 async def _require_writable_agent_lab_session(conversation: ConversationData) -> None:
+    if agent_lab_uses_legacy_target_format(conversation):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Agent Lab session is read-only because it uses the legacy target format",
+        )
     available_agent_ids = await _available_agent_lab_agent_ids()
     unavailable_candidates = [
         candidate.display_name
@@ -1088,7 +1108,7 @@ def _stored_message_lanes(part: Any) -> list[AgentLabStoredMessageLane]:
     raw_lanes = metadata.get("lanes")
     if not isinstance(raw_lanes, list):
         return []
-    return [AgentLabStoredMessageLane.model_validate(item) for item in raw_lanes]
+    return [AgentLabStoredMessageLane.model_validate(_candidate_lane_payload(item)) for item in raw_lanes]
 
 
 def _stored_message_id(part: Any) -> str:
@@ -1611,8 +1631,7 @@ async def generate_agent_lab_recommendations(
     tenant_id = getattr(current_user, "tenant_name", None)
     if not isinstance(tenant_id, str) or not tenant_id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Tenant context is required")
-    payload = _agent_lab_payload(conversation)
-    auto = AgentLabAutoState.model_validate(payload.get("auto") or {})
+    auto = agent_lab_auto_state(conversation)
     if auto.attempt is not None and auto.attempt.status in {"queued", "processing"}:
         if not auto.attempt.job_id or not await expire_agent_lab_recommendation_if_stale(auto.attempt.job_id):
             raise HTTPException(
@@ -1704,7 +1723,7 @@ async def get_agent_lab_recommendation_state(
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> AgentLabAutoState:
     conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="viewer")
-    return AgentLabAutoState.model_validate(_agent_lab_payload(conversation).get("auto") or {})
+    return agent_lab_auto_state(conversation)
 
 
 def _recommendation_by_id(auto: AgentLabAutoState, proposal_id: str) -> AgentLabStoredProposal:
@@ -1747,7 +1766,7 @@ async def update_agent_lab_recommendation(
 ) -> AgentLabSession:
     conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
     await _require_writable_agent_lab_session(conversation)
-    auto = AgentLabAutoState.model_validate(_agent_lab_payload(conversation).get("auto") or {})
+    auto = agent_lab_auto_state(conversation)
     stored = _recommendation_by_id(auto, proposal_id)
     if stored.status in {"approved", "rejected"}:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This recommendation can no longer be edited")
@@ -1786,7 +1805,7 @@ async def reject_agent_lab_recommendation(
 ) -> AgentLabSession:
     conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
     await _require_writable_agent_lab_session(conversation)
-    auto = AgentLabAutoState.model_validate(_agent_lab_payload(conversation).get("auto") or {})
+    auto = agent_lab_auto_state(conversation)
     stored = _recommendation_by_id(auto, proposal_id)
     if stored.status == "approved":
         raise HTTPException(
@@ -1817,7 +1836,7 @@ async def approve_agent_lab_recommendation(
     conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
     await _require_writable_agent_lab_session(conversation)
     payload = _agent_lab_payload(conversation)
-    auto = AgentLabAutoState.model_validate(payload.get("auto") or {})
+    auto = agent_lab_auto_state(conversation)
     stored_proposal = _recommendation_by_id(auto, proposal_id)
     if stored_proposal.status == "approved":
         return await _agent_lab_session_response(conversation)
@@ -1911,7 +1930,7 @@ async def approve_agent_lab_recommendation(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     if approval_result is None:
         latest = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
-        latest_auto = AgentLabAutoState.model_validate(_agent_lab_payload(latest).get("auto") or {})
+        latest_auto = agent_lab_auto_state(latest)
         latest_proposal = _recommendation_by_id(latest_auto, proposal_id)
         if latest_proposal.status == "approved":
             return await _agent_lab_session_response(latest)
