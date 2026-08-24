@@ -40,7 +40,7 @@ class _FakeLLMService:
         temperature,  # noqa: ARG002
         stream,  # noqa: ARG002
         max_tokens,  # noqa: ARG002
-        reasoning_effort=None,  # noqa: ARG002  # noqa: ARG002
+        reasoning=None,  # noqa: ARG002
         context=None,
     ):
         from framework.llm.litellm_service import _resolve_usage_agent_id, _resolve_usage_agent_name

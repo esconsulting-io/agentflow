@@ -1,7 +1,8 @@
 """Refreshable model-catalog overlay for the canonical model registry.
 
-External sources feed validated numeric facts — per-1k pricing, long-context
-tiers, context windows, max output tokens — that are overlaid onto the
+External sources feed validated facts — per-1k pricing, long-context tiers,
+context windows, max output tokens, and provider-published reasoning
+capabilities — that are overlaid onto the
 code-owned registry. LiteLLM supplements direct-provider routing metadata but
 does not retire code-owned models with valid direct-provider rate cards. The
 same refresh retains provider-specific discoveries
@@ -63,10 +64,13 @@ from framework.billing.published_pricing_sources import (
 )
 from framework.llm.model_registry import (
     GEMINI_REASONING_EFFORTS,
+    NO_REASONING_CONTROLS,
+    REASONING_EFFORT_VALUES,
     SAMPLING_PARAMETER_NAMES,
     TEXT_VERBOSITY_VALUES,
     ModelSpec,
     RateTable,
+    ReasoningCapabilities,
     SamplingParameter,
     ServiceTierRateTables,
     canonical_rate_string,
@@ -127,7 +131,7 @@ _XAI_PRICE_DIVISOR = 10_000_000
 # models.dev costs are USD per 1M tokens; $/1k = value / 1000.
 _MODELS_DEV_PRICE_DIVISOR = 1000
 _DISCOVERY_REJECTION_LIMIT = 100
-_PERSISTED_SNAPSHOT_SCHEMA_VERSION = 6
+_PERSISTED_SNAPSHOT_SCHEMA_VERSION = 7
 _PERSISTED_SNAPSHOT_MAX_BYTES = 10 * 1024 * 1024
 _RATE_BUCKET_KEYS = frozenset({"input", "output", "cached", "cache_write"})
 _RATE_CARD_METERS = {
@@ -176,6 +180,7 @@ _OVERLAY_FIELDS = (
     "long_context_service_tier_cost_per_1k_tokens",
     "context_window",
     "max_tokens",
+    "reasoning",
 )
 
 # Providers that bill cache creation per TTL, so their rate-card entries carry a
@@ -210,7 +215,7 @@ class ModelCatalogSnapshotLoadError(Exception):
 
 @dataclass(frozen=True)
 class CatalogFacts:
-    """Externally sourced numeric facts for one model.
+    """Externally sourced facts for one model.
 
     Base input/output rates are present for rate-bearing overlays — a model
     without external input/output rates is represented by its discovered spec
@@ -228,9 +233,16 @@ class CatalogFacts:
     long_context_service_tier_cost_per_1k_tokens: ServiceTierRateTables | None = None
     context_window: int | None = None
     max_tokens: int | None = None
+    # Provider-published capability metadata. ``None`` means the source did
+    # not publish this field and the code-owned capability remains authoritative.
+    reasoning: ReasoningCapabilities | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "cost_per_1k_tokens", normalize_rate_table(self.cost_per_1k_tokens))
+        if isinstance(self.reasoning, dict):
+            object.__setattr__(self, "reasoning", ReasoningCapabilities.from_payload(self.reasoning))
+        elif self.reasoning is not None and not isinstance(self.reasoning, ReasoningCapabilities):
+            raise ValueError("reasoning must be a ReasoningCapabilities object")
         if self.long_context_cost_per_1k_tokens is not None:
             object.__setattr__(
                 self,
@@ -698,10 +710,27 @@ def _validate_catalog_facts_from_payload(facts: CatalogFacts, *, model_id: str) 
         )
     if not _optional_positive_int_is_valid(facts.max_tokens):
         raise ModelCatalogSnapshotLoadError(f"Persisted model catalog facts for {model_id!r} have invalid max tokens")
+    if facts.reasoning is not None and not isinstance(facts.reasoning, ReasoningCapabilities):
+        raise ModelCatalogSnapshotLoadError(
+            f"Persisted model catalog facts for {model_id!r} have invalid reasoning capabilities"
+        )
 
 
 def _catalog_facts_from_payload(value: Any, *, model_id: str) -> CatalogFacts:
     payload = _require_mapping(value, field_name=f"facts.{model_id}")
+    payload = dict(payload)
+    raw_reasoning = payload.get("reasoning")
+    if raw_reasoning is not None:
+        if not isinstance(raw_reasoning, dict):
+            raise ModelCatalogSnapshotLoadError(
+                f"Persisted model catalog facts for {model_id!r} have invalid reasoning capabilities"
+            )
+        try:
+            payload["reasoning"] = ReasoningCapabilities.from_payload(raw_reasoning)
+        except (TypeError, ValueError) as exc:
+            raise ModelCatalogSnapshotLoadError(
+                f"Persisted model catalog facts for {model_id!r} have invalid reasoning capabilities"
+            ) from exc
     try:
         facts = CatalogFacts(**payload)
     except ValueError as exc:
@@ -798,9 +827,9 @@ def _validate_discovered_spec_from_payload(spec: ModelSpec, *, model_id: str) ->
         raise ModelCatalogSnapshotLoadError(
             f"Persisted model catalog spec for {model_id!r} has invalid supported_prompt_cache_ttls"
         )
-    if not _string_list_is_valid(spec.supported_reasoning_efforts):
+    if not isinstance(spec.reasoning, ReasoningCapabilities):
         raise ModelCatalogSnapshotLoadError(
-            f"Persisted model catalog spec for {model_id!r} has invalid reasoning efforts"
+            f"Persisted model catalog spec for {model_id!r} has invalid reasoning capabilities"
         )
     if not _string_tuple_is_valid(spec.supported_text_verbosity):
         raise ModelCatalogSnapshotLoadError(
@@ -837,7 +866,7 @@ def _validate_discovered_spec_from_payload(spec: ModelSpec, *, model_id: str) ->
 def _model_spec_from_payload(value: Any, *, model_id: str) -> ModelSpec:
     payload = _require_mapping(value, field_name=f"discovered.{model_id}")
     spec_payload = dict(payload)
-    for capability_field in ("supports_tools", "supported_sampling_params"):
+    for capability_field in ("supports_tools", "supported_sampling_params", "reasoning"):
         if capability_field not in spec_payload:
             raise ModelCatalogSnapshotLoadError(
                 f"Persisted model catalog spec for {model_id!r} is missing {capability_field}"
@@ -850,6 +879,17 @@ def _model_spec_from_payload(value: Any, *, model_id: str) -> ModelSpec:
             f"Persisted model catalog spec for {model_id!r} has invalid supported_sampling_params"
         )
     spec_payload["supported_sampling_params"] = frozenset(raw_sampling_params)
+    raw_reasoning = spec_payload["reasoning"]
+    if not isinstance(raw_reasoning, dict):
+        raise ModelCatalogSnapshotLoadError(
+            f"Persisted model catalog spec for {model_id!r} has invalid reasoning capabilities"
+        )
+    try:
+        spec_payload["reasoning"] = ReasoningCapabilities.from_payload(raw_reasoning)
+    except (TypeError, ValueError) as exc:
+        raise ModelCatalogSnapshotLoadError(
+            f"Persisted model catalog spec for {model_id!r} has invalid reasoning capabilities"
+        ) from exc
     raw_cache_ttls = spec_payload.get("supported_prompt_cache_ttls", [])
     if not isinstance(raw_cache_ttls, list) or any(ttl not in {"5m", "1h"} for ttl in raw_cache_ttls):
         raise ModelCatalogSnapshotLoadError(
@@ -1223,21 +1263,80 @@ def _temperature_bounds_for_provider(app_provider: str) -> tuple[float, float, f
     return 0.7, 0.0, 2.0
 
 
-def _reasoning_efforts_for_discovered_model(app_provider: str, entry: dict[str, Any]) -> list[str] | None:
+def _reasoning_capabilities_for_discovered_model(app_provider: str, entry: dict[str, Any]) -> ReasoningCapabilities:
+    """Capabilities for a discovered direct-provider route.
+
+    A provider we have no published effort allowlist for declares no reasoning
+    controls, which is a fact about our metadata, not a guess about the model.
+    """
     if entry.get("supports_reasoning") is not True:
-        return None
+        return NO_REASONING_CONTROLS
     if app_provider == "google":
-        return list(GEMINI_REASONING_EFFORTS)
+        return ReasoningCapabilities.from_supported_efforts(list(GEMINI_REASONING_EFFORTS))
     if app_provider in {"openai", "xai"}:
         efforts = ["none", "low", "medium", "high"]
         if entry.get("supports_xhigh_reasoning_effort") is True:
             efforts.append("xhigh")
-        return efforts
-    return None
+        return ReasoningCapabilities.from_supported_efforts(efforts)
+    return NO_REASONING_CONTROLS
 
 
 def _text_verbosity_for_params(params: set[str]) -> tuple[str, ...] | None:
     return TEXT_VERBOSITY_VALUES if "verbosity" in params else None
+
+
+def _openrouter_reasoning_capabilities(entry: dict[str, Any]) -> ReasoningCapabilities:
+    """Parse OpenRouter reasoning metadata without collapsing presence states."""
+    if "reasoning" not in entry:
+        return ReasoningCapabilities(state="unknown")
+
+    raw_reasoning = entry["reasoning"]
+    if raw_reasoning is None:
+        return ReasoningCapabilities(state="unsupported")
+    if not isinstance(raw_reasoning, dict):
+        raise ValueError("OpenRouter reasoning metadata must be an object or null")
+
+    mandatory = raw_reasoning.get("mandatory", False)
+    if not isinstance(mandatory, bool):
+        raise ValueError("OpenRouter reasoning.mandatory must be a boolean")
+
+    if "supported_efforts" not in raw_reasoning:
+        effort_support = "none"
+        supported_efforts: tuple[str, ...] = ()
+    elif raw_reasoning["supported_efforts"] is None:
+        effort_support = "all"
+        supported_efforts = ()
+    else:
+        raw_efforts = raw_reasoning["supported_efforts"]
+        if not isinstance(raw_efforts, list):
+            raise ValueError("OpenRouter reasoning.supported_efforts must be a non-empty known-value list or null")
+        if (
+            not raw_efforts
+            or any(not isinstance(effort, str) or effort not in REASONING_EFFORT_VALUES for effort in raw_efforts)
+            or len(set(raw_efforts)) != len(raw_efforts)
+        ):
+            raise ValueError("OpenRouter reasoning.supported_efforts must be a non-empty known-value list or null")
+        effort_support = "allowlist"
+        supported_efforts = tuple(raw_efforts)
+
+    supports_max_tokens = raw_reasoning.get("supports_max_tokens")
+    if supports_max_tokens is not None and not isinstance(supports_max_tokens, bool):
+        raise ValueError("OpenRouter reasoning.supports_max_tokens must be a boolean or null")
+    default_effort = raw_reasoning.get("default_effort")
+    if default_effort is not None and (
+        not isinstance(default_effort, str) or default_effort not in REASONING_EFFORT_VALUES
+    ):
+        raise ValueError("OpenRouter reasoning.default_effort must be a known effort or null")
+
+    return ReasoningCapabilities(
+        state="mandatory" if mandatory else "supported",
+        effort_support=effort_support,
+        supported_efforts=supported_efforts,
+        supports_max_tokens=supports_max_tokens,
+        default_effort=default_effort,
+        supports_enabled=True,
+        supports_disabled=not mandatory,
+    )
 
 
 def _canonical_litellm_discovery_id(raw_model_id: str, route_provider: str) -> str | None:
@@ -1352,7 +1451,7 @@ def _discover_litellm_models(
             context_window=context_window,
             provider=app_provider,
             description=f"Catalog-discovered {app_provider} chat model from LiteLLM",
-            supported_reasoning_efforts=_reasoning_efforts_for_discovered_model(app_provider, raw_entry),
+            reasoning=_reasoning_capabilities_for_discovered_model(app_provider, raw_entry),
             cost_per_1k_tokens=rates,
             max_tokens=_positive_int(raw_entry.get("max_output_tokens")),
             default_temperature=default_temperature,
@@ -1453,7 +1552,7 @@ def _discover_xai_models(
             context_window=context_window,
             provider="xai",
             description=f"Catalog-discovered xAI chat model: {bare_id}",
-            supported_reasoning_efforts=_reasoning_efforts_for_discovered_model("xai", litellm_entry),
+            reasoning=_reasoning_capabilities_for_discovered_model("xai", litellm_entry),
             cost_per_1k_tokens=rates,
             max_tokens=_positive_int(entry.get("max_output_tokens"))
             or _positive_int(litellm_entry.get("max_output_tokens")),
@@ -1544,6 +1643,13 @@ def _openrouter_discovered_spec(
     name = entry.get("name")
     if not isinstance(name, str) or not name.strip():
         name = _display_name_from_model_id(openrouter_model_id)
+    # Unparseable reasoning metadata rejects this one model, exactly like every
+    # other per-model conversion failure. Letting it escape would abort the
+    # whole multi-provider catalog refresh over one upstream entry.
+    try:
+        reasoning = _openrouter_reasoning_capabilities(entry)
+    except ValueError as exc:
+        return (None, {"kind": "invalid_reasoning_metadata", "reason": str(exc)})
     return (
         ModelSpec(
             name=name.strip(),
@@ -1554,6 +1660,7 @@ def _openrouter_discovered_spec(
                 if supports_text_chat
                 else f"Catalog-discovered OpenRouter non-chat model: {openrouter_model_id}"
             ),
+            reasoning=reasoning,
             cost_per_1k_tokens=cost_per_1k_tokens,
             max_tokens=_positive_int(top_provider.get("max_completion_tokens"))
             or (_positive_int(litellm_entry.get("max_output_tokens")) if litellm_entry is not None else None),
@@ -1606,11 +1713,6 @@ def _merge_openrouter_litellm_metadata(
 
     supported_params = _as_string_set(entry.get("supported_openai_params"))
     changes: dict[str, Any] = {}
-    reasoning_efforts = spec.supported_reasoning_efforts
-    if reasoning_efforts is None:
-        reasoning_efforts = _reasoning_efforts_for_discovered_model(OPENROUTER_PROVIDER_ID, entry)
-        if reasoning_efforts is not None:
-            changes["supported_reasoning_efforts"] = reasoning_efforts
     text_verbosity = spec.supported_text_verbosity
     if text_verbosity is None:
         text_verbosity = _text_verbosity_for_params(supported_params)
@@ -2513,6 +2615,7 @@ def _openrouter_facts(
     max_tokens = _positive_int(top_provider.get("max_completion_tokens"))
     if max_tokens is None:
         max_tokens = code_spec.max_tokens
+    reasoning = _openrouter_reasoning_capabilities(entry) if "reasoning" in entry else None
     return CatalogFacts(
         cost_per_1k_tokens=_rate_table(
             provider=code_spec.provider,
@@ -2527,6 +2630,7 @@ def _openrouter_facts(
         long_context_service_tier_cost_per_1k_tokens=None,
         context_window=context_window,
         max_tokens=max_tokens,
+        reasoning=reasoning,
     )
 
 
@@ -3606,7 +3710,20 @@ class ModelCatalogService:
                         facts = merged
                         source = "xai"
             if openrouter_models is not None and canonical_id.startswith("openrouter/"):
-                openrouter_facts = _openrouter_facts(canonical_id, code_spec, openrouter_models)
+                # Unparseable reasoning metadata rejects this model's OpenRouter
+                # overlay instead of aborting the whole refresh; the model keeps
+                # its declared code/LiteLLM facts and the rejection is reported.
+                try:
+                    openrouter_facts = _openrouter_facts(canonical_id, code_spec, openrouter_models)
+                except ValueError as exc:
+                    _record_discovery_rejection(
+                        openrouter_rejections,
+                        source="openrouter",
+                        model=canonical_id,
+                        kind="invalid_reasoning_metadata",
+                        reason=str(exc),
+                    )
+                    openrouter_facts = None
                 if openrouter_facts is not None:
                     facts = openrouter_facts
                     source = "openrouter"

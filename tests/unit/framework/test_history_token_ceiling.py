@@ -70,7 +70,7 @@ class _FakeLLMService:
         temperature,  # noqa: ARG002
         stream,  # noqa: ARG002
         max_tokens,  # noqa: ARG002
-        reasoning_effort=None,  # noqa: ARG002  # noqa: ARG002
+        reasoning=None,  # noqa: ARG002
         context=None,  # noqa: ARG002
     ):
         self.prompts.append(messages[0]["content"])

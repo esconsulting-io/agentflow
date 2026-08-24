@@ -892,7 +892,8 @@ class TestModelOverrideValidation:
                 ],
             )
 
-        with pytest.raises(ValidationError, match="from_reasoning_effort"):
+        # Neither reasoning-target shape supplied.
+        with pytest.raises(ValidationError, match="requires both from/to reasoning targets"):
             BaseAgentRequest(
                 message="Test",
                 message_id="msg-456",
@@ -901,6 +902,39 @@ class TestModelOverrideValidation:
                         "kind": "model",
                         "from_id": "openai/gpt-5.4",
                         "to_id": "openai/gpt-5.5",
+                    },
+                ],
+            )
+
+        # Half of a shape is not a shape.
+        with pytest.raises(ValidationError, match="requires both from/to reasoning targets"):
+            BaseAgentRequest(
+                message="Test",
+                message_id="msg-456",
+                chat_configuration_changes=[
+                    {
+                        "kind": "model",
+                        "from_id": "openai/gpt-5.4",
+                        "to_id": "openai/gpt-5.5",
+                        "from_reasoning": {"mode": "effort", "effort": "low"},
+                    },
+                ],
+            )
+
+        # The two shapes are mutually exclusive, never merged.
+        with pytest.raises(ValidationError, match="cannot both be supplied"):
+            BaseAgentRequest(
+                message="Test",
+                message_id="msg-456",
+                chat_configuration_changes=[
+                    {
+                        "kind": "model",
+                        "from_id": "openai/gpt-5.4",
+                        "to_id": "openai/gpt-5.5",
+                        "from_reasoning": {"mode": "effort", "effort": "low"},
+                        "to_reasoning": {"mode": "effort", "effort": "high"},
+                        "from_reasoning_effort": "low",
+                        "to_reasoning_effort": "high",
                     },
                 ],
             )

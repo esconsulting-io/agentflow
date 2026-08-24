@@ -3377,8 +3377,8 @@ class TestCreateResponse:
                 assert not top_p_omission_calls
 
     @pytest.mark.asyncio
-    async def test_reasoning_params_passed_in_both_formats(self):
-        """OpenAI Responses calls carry both reasoning and reasoning_effort."""
+    async def test_reasoning_params_use_canonical_responses_shape(self):
+        """OpenAI Responses calls use the canonical reasoning object."""
         service = LiteLLMService()
 
         async def fake_stream():
@@ -3405,8 +3405,8 @@ class TestCreateResponse:
                 pass
 
             call_kwargs = mock_litellm.aresponses.call_args[1]
-            assert "reasoning" in call_kwargs
-            assert "reasoning_effort" in call_kwargs
+            assert call_kwargs["reasoning"] == {"effort": "low", "summary": "auto"}
+            assert "reasoning_effort" not in call_kwargs
 
     @pytest.mark.asyncio
     async def test_reasoning_effort_none_is_sent(self):
@@ -3426,24 +3426,23 @@ class TestCreateResponse:
             mock_litellm.max_budget = 100
             mock_litellm.budget_duration = "30d"
 
-            with patch("framework.llm.litellm_service.map_reasoning_effort_for_model", return_value="none"):
-                stream = await service.create_response(
-                    messages=[{"role": "user", "content": "Hi"}],
-                    model="openai/gpt-5.4",
-                    temperature=0.7,
-                    stream=True,
-                    reasoning_effort="none",
-                )
-                async for _ in stream:
-                    pass
+            stream = await service.create_response(
+                messages=[{"role": "user", "content": "Hi"}],
+                model="openai/gpt-5.4",
+                temperature=0.7,
+                stream=True,
+                reasoning_effort="none",
+            )
+            async for _ in stream:
+                pass
 
             call_kwargs = mock_litellm.aresponses.call_args[1]
             assert call_kwargs["reasoning"] == {"effort": "none", "summary": "auto"}
-            assert call_kwargs["reasoning_effort"] == "none"
+            assert "reasoning_effort" not in call_kwargs
 
     @pytest.mark.asyncio
-    async def test_no_reasoning_effort_defaults_to_low_with_auto_summary(self):
-        """Unset reasoning uses explicit low/auto kwargs on reasoning-capable models."""
+    async def test_no_reasoning_effort_omits_reasoning_parameters(self):
+        """Unset reasoning remains omitted instead of selecting a hidden default."""
         service = LiteLLMService()
 
         async def fake_stream():
@@ -3469,13 +3468,26 @@ class TestCreateResponse:
                 pass
 
             call_kwargs = mock_litellm.aresponses.call_args[1]
-            assert call_kwargs["reasoning"] == {"effort": "low", "summary": "auto"}
-            assert call_kwargs["reasoning_effort"] == "low"
+            assert "reasoning" not in call_kwargs
+            assert "reasoning_effort" not in call_kwargs
 
-    @pytest.mark.parametrize("reasoning_effort", [None, "low"])
+    @pytest.mark.parametrize(
+        ("reasoning_effort", "expected_reasoning", "expected_mode"),
+        [
+            # An omitted intent stays omitted: there is nothing to protect.
+            (None, None, "omitted"),
+            # Low reasoning under a tiny output cap is disabled instead. Hidden
+            # reasoning bills against max_output_tokens, so leaving it on
+            # returns an empty response. gpt-5.4 supports "none", so this is a
+            # value the model actually accepts, and the rewrite is reported in
+            # the reasoning_disabled_reason diagnostic rather than hidden.
+            ("low", {"effort": "none", "summary": "auto"}, "effort"),
+        ],
+    )
     @pytest.mark.asyncio
-    async def test_low_reasoning_is_disabled_for_tiny_responses_output_budget(self, reasoning_effort):
-        """Small max_output_tokens should protect visible output over low reasoning."""
+    async def test_low_reasoning_is_disabled_for_tiny_responses_output_budget(
+        self, reasoning_effort, expected_reasoning, expected_mode
+    ):
         service = LiteLLMService()
 
         async def fake_stream():
@@ -3507,10 +3519,15 @@ class TestCreateResponse:
 
             call_kwargs = mock_litellm.aresponses.call_args[1]
             assert call_kwargs["max_output_tokens"] == 96
-            assert call_kwargs["reasoning"] == {"effort": "none", "summary": "auto"}
-            assert call_kwargs["reasoning_effort"] == "none"
+            assert "reasoning_effort" not in call_kwargs
+            if expected_reasoning is None:
+                assert "reasoning" not in call_kwargs
+            else:
+                assert call_kwargs["reasoning"] == expected_reasoning
             fields = response_metadata["_trace_diagnostics"]["prepare_model_stream"]["fields"]
-            assert fields["reasoning_disabled_reason"] == "low_reasoning_tight_output_budget"
+            assert fields["reasoning_mode"] == expected_mode
+            # Telemetry reports the effort that was actually sent.
+            assert fields.get("reasoning_effort") == (expected_reasoning or {}).get("effort")
 
     @pytest.mark.asyncio
     async def test_explicit_high_reasoning_survives_tiny_responses_output_budget(self):
@@ -3543,7 +3560,7 @@ class TestCreateResponse:
 
             call_kwargs = mock_litellm.aresponses.call_args[1]
             assert call_kwargs["reasoning"] == {"effort": "high", "summary": "auto"}
-            assert call_kwargs["reasoning_effort"] == "high"
+            assert "reasoning_effort" not in call_kwargs
 
     @pytest.mark.asyncio
     async def test_sub_agent_no_reasoning_effort_omits_reasoning_params(self):

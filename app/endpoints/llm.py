@@ -12,7 +12,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Security
 from fastapi.responses import JSONResponse
 import litellm
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_serializer, model_validator
 
 from app.endpoints.principal_guards import (
     MACHINE_AGENT_CHAT_SCOPE,
@@ -32,7 +32,6 @@ from config.settings import (
     DEFAULT_AGENT_LLM_TEMPERATURE,
     DEFAULT_AGENT_MAX_TOKENS,
     DEFAULT_AUTOCOMPLETE_LLM_TEMPERATURE,
-    DEFAULT_CHAT_REASONING_EFFORT,
     DEFAULT_RECOMMENDER_LLM_TEMPERATURE,
     DEFAULT_RECOMMENDER_MAX_TOKENS,
     DEFAULT_RECOMMENDER_SYSTEM_PROMPT,
@@ -42,6 +41,9 @@ from framework.billing.provider_receipts import requires_exact_provider_cost_rec
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_catalog import get_model_catalog_provenance
 from framework.llm.model_registry import (
+    ReasoningConfig,
+    ReasoningEffortValue,
+    background_reasoning_for_model,
     get_agentflow_model_catalog_ids,
     get_model_access_catalog_ids,
     get_model_category,
@@ -50,8 +52,10 @@ from framework.llm.model_registry import (
     is_catalog_model,
     is_model_currently_available,
     public_rate_table,
+    reasoning_capability_payload,
     serialize_rate_table,
     sort_model_ids_for_display,
+    supported_reasoning_efforts_payload,
     supports_tools,
     supports_top_p,
     supports_vision,
@@ -317,7 +321,11 @@ class LLMChatRequest(BaseModel):
     seed: int | None = None
 
     # Reasoning controls
-    reasoning_effort: str | None = None  # e.g., "none" | "low" | "medium" | "high" | "xhigh" | "max"
+    reasoning: ReasoningConfig | None = None
+    reasoning_effort: ReasoningEffortValue | None = None  # Legacy alias; prefer reasoning.
+    # OpenRouter-only: controls OpenRouter's ``reasoning.exclude`` response-visibility
+    # flag. Supplying it for any other provider's model is rejected at dispatch.
+    include_reasoning: StrictBool | None = None
 
     @field_validator("verbosity")
     @classmethod
@@ -328,6 +336,8 @@ class LLMChatRequest(BaseModel):
     def validate_helper_model_contract(self) -> "LLMChatRequest":
         if self.helper is not None and self.model is not None:
             raise ValueError("model must be omitted when helper is set")
+        if self.reasoning is not None and self.reasoning_effort is not None:
+            raise ValueError("reasoning and legacy reasoning_effort cannot both be supplied")
         return self
 
 
@@ -378,9 +388,7 @@ async def llm_chat(
     temperature = request.temperature if request.temperature is not None else DEFAULT_AGENT_LLM_TEMPERATURE
     max_tokens = request.max_tokens if request.max_tokens is not None else DEFAULT_AGENT_MAX_TOKENS
     messages: list[dict[str, Any]] = [msg.model_dump(exclude_none=True) for msg in request.messages]
-    reasoning_effort = (
-        request.reasoning_effort if request.reasoning_effort is not None else DEFAULT_CHAT_REASONING_EFFORT
-    )
+    reasoning_effort = request.reasoning_effort
 
     # Extract tenant_name from the authenticated principal for multi-tenant API key management.
     tenant_id = current_user.tenant_name
@@ -434,7 +442,9 @@ async def llm_chat(
                 verbosity=request.verbosity,
                 stop=request.stop,
                 seed=request.seed,
+                reasoning=request.reasoning,
                 reasoning_effort=reasoning_effort,
+                include_reasoning=request.include_reasoning,
                 tenant_id=tenant_id,
                 allow_model_policy_fallback=False,
                 context=usage_context,
@@ -529,7 +539,9 @@ async def llm_chat(
                 verbosity=request.verbosity,
                 stop=request.stop,
                 seed=request.seed,
+                reasoning=request.reasoning,
                 reasoning_effort=reasoning_effort,
+                include_reasoning=request.include_reasoning,
                 tenant_id=tenant_id,
                 allow_model_policy_fallback=False,
                 context=usage_context,
@@ -719,6 +731,10 @@ async def llm_recommend(request: LLMRecommendRequest, current_user: Authenticate
             model=model,
             temperature=temperature,
             stream=False,
+            # Pin background reasoning explicitly: this helper must never inherit a
+            # chat-path reasoning default, whose change would silently move its
+            # cost and latency budget.
+            reasoning=background_reasoning_for_model(model),
             max_tokens=max_tokens,
             response_format=recommend_schema,
             tenant_id=current_user.tenant_name,
@@ -807,6 +823,10 @@ Rules:
             model=model,
             temperature=temperature,
             stream=False,
+            # Pin background reasoning explicitly: this helper must never inherit a
+            # chat-path reasoning default, whose change would silently move its
+            # cost and latency budget.
+            reasoning=background_reasoning_for_model(model),
             max_tokens=max_tokens,
             tenant_id=current_user.tenant_name,
             allow_model_policy_fallback=False,
@@ -975,6 +995,7 @@ class LLMModelOption(BaseModel):
     context_window: int | None = None
     max_tokens: int | None = None
     supported_reasoning_efforts: list[str] | None = None
+    reasoning: dict[str, Any] | None = None
     available: bool
     availability_reason: str | None = None
     provider_accessible: bool | None = None
@@ -1189,7 +1210,8 @@ def _model_option_from_id(
         ),
         context_window=spec.context_window if spec else None,
         max_tokens=spec.max_tokens if spec else None,
-        supported_reasoning_efforts=spec.supported_reasoning_efforts if spec else None,
+        supported_reasoning_efforts=supported_reasoning_efforts_payload(spec.reasoning) if spec else None,
+        reasoning=reasoning_capability_payload(spec.reasoning) if spec else None,
         available=availability.available,
         availability_reason=availability.reason,
     )

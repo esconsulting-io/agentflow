@@ -27,6 +27,7 @@ from framework.artifacts.progress import (
 from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError
 from framework.llm.litellm_service import LiteLLMService
+from framework.llm.model_registry import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import LLMParams
@@ -122,7 +123,10 @@ async def _llm_json(
         max_tokens=llm_config.get("max_tokens"),
         response_format=params.response_format,
         stream=False,
-        reasoning_effort=None,
+        # Pin background reasoning explicitly: this helper must never inherit a
+        # chat-path reasoning default, whose change would silently move its
+        # cost and latency budget.
+        reasoning=background_reasoning_for_model(params.model),
         tenant_id=get_tenant_id(),
         request_timeout=LLM_LONG_TOOL_REQUEST_TIMEOUT,
     )

@@ -1,3 +1,5 @@
+import pytest
+
 from framework.exceptions import ToolError, ToolExecutionError, ToolNotFoundError
 from framework.llm.litellm_service import LLMProtocolError
 from framework.services.agent_chat_error_classifier import (
@@ -135,6 +137,38 @@ def test_every_pricing_error_a_user_can_hit_is_model_policy_with_an_action() -> 
         user_message = classification["user_message"]
         assert "model" in user_message.lower(), error_type
         assert user_message.endswith("."), error_type
+
+
+def test_every_reasoning_rejection_a_user_can_hit_is_model_policy_with_its_message() -> None:
+    """Enumerated from the resolver's own rejections, so a new one that raises bare ValueError fails here."""
+    from framework.llm.model_registry import (
+        ReasoningConfig,
+        ReasoningNotSupportedError,
+        get_code_model_spec,
+        resolve_reasoning,
+    )
+
+    mandatory_spec = get_code_model_spec("anthropic/claude-opus-5")
+    no_effort_spec = get_code_model_spec("openai/gpt-5.4-mini")
+    rejections = [
+        (ReasoningConfig(mode="disabled"), mandatory_spec),
+        (ReasoningConfig(mode="effort", effort="minimal"), mandatory_spec),
+        (ReasoningConfig(mode="budget", reasoning_budget_tokens=2048), no_effort_spec),
+        (ReasoningConfig(mode="enabled"), None),
+    ]
+    for config, spec in rejections:
+        with pytest.raises(ReasoningNotSupportedError) as raised:
+            resolve_reasoning(config, spec)
+        classification = classify_agent_chat_error(exc=raised.value)
+        assert classification["error_category"] == "model_policy", config
+        assert classification["error_source"] == "agentflow", config
+        assert classification["retryable"] is False, config
+        assert classification["user_message"] == str(raised.value), config
+
+
+def test_reasoning_rejection_is_not_an_internal_error() -> None:
+    assert classify_agent_chat_error(error_type="ValueError")["error_category"] == "internal_error"
+    assert classify_agent_chat_error(error_type="ReasoningNotSupportedError")["error_category"] == "model_policy"
 
 
 def test_approval_terminal_errors_are_non_retryable_tool_approval_errors() -> None:

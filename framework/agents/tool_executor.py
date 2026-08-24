@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from pydantic import ValidationError
 
-from framework.agents._models import LLMCallOverrides
+from framework.agents._models import LLMCallOverrides, resolve_sub_agent_tool_overrides
 from framework.agents.conversation_memory import HistoryBudgetExceeded
 from framework.agents.history_rebuilder import REASONING_PROVENANCE_KEY, get_sub_agent_scoped_history_cached
 from framework.agents.hydration_retention import evict_stale_tool_results
@@ -2319,7 +2319,7 @@ class ToolExecutor:
                     "top_p": batch.params.top_p,
                     "frequency_penalty": batch.params.frequency_penalty,
                     "presence_penalty": batch.params.presence_penalty,
-                    "reasoning_effort": batch.params.reasoning_effort,
+                    "reasoning": batch.params.reasoning.model_dump() if batch.params.reasoning else None,
                 }
             )
         else:
@@ -2798,20 +2798,25 @@ class ToolExecutor:
         )
 
         # A parent's explicit run overrides remain available to delegated agents.
-        # Otherwise Agent.execute_as_tool resolves defaults from the child's config.
-        sa_model_override = batch.params.model
-        sa_reasoning_effort = (
-            tool_args.get("reasoning_effort") if "reasoning_effort" in sub_agent_control_field_names else None
+        # An explicit child tool value wins when the control is active. The
+        # parent reasoning selector is never inherited implicitly.
+        tool_overrides = resolve_sub_agent_tool_overrides(tool_args, sub_agent_control_field_names)
+        sa_model_override = (
+            normalize_supported_model_id(tool_overrides.model, field_name="sub-agent model override")
+            if tool_overrides.model is not None
+            else batch.params.model
         )
-        sa_temperature = tool_args.get("temperature") if "temperature" in sub_agent_control_field_names else None
+        sa_reasoning = tool_overrides.reasoning
+        sa_include_reasoning = tool_overrides.include_reasoning
+        sa_temperature = tool_overrides.temperature
         sa_temperature_override = sa_temperature if sa_temperature is not None else batch.params.temperature
-        sa_voice_override = tool_args.get("voice") if "voice" in sub_agent_control_field_names else None
-        sa_style_override = tool_args.get("style") if "style" in sub_agent_control_field_names else None
-        sa_verbosity_override = tool_args.get("verbosity") if "verbosity" in sub_agent_control_field_names else None
+        sa_voice_override = tool_overrides.voice
+        sa_style_override = tool_overrides.style
+        sa_verbosity_override = tool_overrides.verbosity
 
         logger.debug(
             f"Sub-agent '{tool_name}' resolved: model={sa_model_override}, "
-            f"reasoning_effort={sa_reasoning_effort}, temperature={sa_temperature_override} "
+            f"reasoning={sa_reasoning}, temperature={sa_temperature_override} "
             f"(call_id={tool_call_id})"
         )
 
@@ -2832,7 +2837,8 @@ class ToolExecutor:
             "top_p": batch.params.top_p,
             "frequency_penalty": batch.params.frequency_penalty,
             "presence_penalty": batch.params.presence_penalty,
-            "reasoning_effort": sa_reasoning_effort,
+            "reasoning": sa_reasoning,
+            "include_reasoning": sa_include_reasoning,
             "voice": sa_voice_override,
             "style": sa_style_override,
             "verbosity": sa_verbosity_override,
@@ -2858,7 +2864,8 @@ class ToolExecutor:
             "top_p": batch.params.top_p,
             "frequency_penalty": batch.params.frequency_penalty,
             "presence_penalty": batch.params.presence_penalty,
-            "reasoning_effort": sa_reasoning_effort,
+            "reasoning": sa_reasoning.model_dump() if sa_reasoning else None,
+            "include_reasoning": sa_include_reasoning,
             "voice": sa_voice_override,
             "style": sa_style_override,
             "verbosity": sa_verbosity_override,

@@ -85,7 +85,6 @@ async def _prepare_run_trace_events(agent: Agent):
         presence_penalty=None,
         response_format=None,
         verbosity=None,
-        reasoning_effort=None,
         reasoning_summary=None,
         enable_reflection=None,
         selected_tools=None,

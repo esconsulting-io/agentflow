@@ -13,10 +13,15 @@ import framework.llm.model_registry as model_registry
 from framework.llm.model_registry import (
     LLMGenerationConfig,
     ModelSpec,
+    ReasoningCapabilities,
+    ReasoningConfig,
+    ReasoningNotSupportedError,
     SupportedModelId,
     apply_llm_config_update,
     build_llm_config,
     clear_spec_overrides,
+    encode_openrouter_reasoning,
+    encode_openrouter_reasoning_visibility,
     get_agentflow_model_catalog_ids,
     get_canonical_model_id,
     get_default_reasoning_effort,
@@ -26,9 +31,9 @@ from framework.llm.model_registry import (
     get_supported_model_ids,
     get_supported_model_ids_for_display,
     is_supported_model,
-    map_reasoning_effort_for_model,
     map_text_verbosity_for_model,
     normalize_supported_model_id,
+    resolve_reasoning,
     set_catalog_model_specs,
     set_model_catalog_ready,
     supports_json_schema_response_format,
@@ -44,6 +49,15 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 def _rates(**rates: str | None) -> dict[str, Decimal | None]:
     """Build an expected rate table; ``None`` states an unpublished bucket."""
     return {name: None if value is None else Decimal(value) for name, value in rates.items()}
+
+
+def _legacy_effort(spec: ModelSpec | None, effort: str) -> str | None:
+    """The effort a legacy ``reasoning_effort`` value resolves to for one model.
+
+    ``"none"`` resolves to a disabled decision that carries no effort, which is
+    why these assertions expect ``None`` rather than the literal string.
+    """
+    return resolve_reasoning(ReasoningConfig.from_legacy(effort), spec).effective_effort
 
 
 def test_published_batch_rates_preserve_provider_specific_source_contracts() -> None:
@@ -68,6 +82,156 @@ def test_published_batch_rates_preserve_provider_specific_source_contracts() -> 
 def test_default_reasoning_effort_stays_latency_conservative() -> None:
     assert model_registry.DEFAULT_REASONING_EFFORT == "low"
     assert supports_top_p("openai/model-not-in-registry") is False
+
+
+def test_reasoning_resolver_preserves_explicit_intent_and_fails_closed() -> None:
+    spec = ModelSpec(
+        name="OpenRouter reasoning model",
+        context_window=128000,
+        provider="openrouter",
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("low", "high"),
+            supports_max_tokens=True,
+            default_effort="low",
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
+        released_at="2026-08-23",
+    )
+
+    effort = resolve_reasoning(ReasoningConfig(mode="effort", effort="high"), spec)
+    assert effort.effective_effort == "high"
+    assert effort.config.mode == "effort"
+    assert encode_openrouter_reasoning(effort, spec) == {"effort": "high"}
+    assert encode_openrouter_reasoning(resolve_reasoning(ReasoningConfig(mode="enabled"), spec), spec) == {
+        "enabled": True
+    }
+    assert encode_openrouter_reasoning(resolve_reasoning(ReasoningConfig(mode="disabled"), spec), spec) == {
+        "enabled": False
+    }
+    assert encode_openrouter_reasoning(
+        resolve_reasoning(ReasoningConfig(mode="budget", reasoning_budget_tokens=4096), spec), spec
+    ) == {"max_tokens": 4096}
+
+    with pytest.raises(ValueError, match="reasoning effort 'medium' is not supported"):
+        resolve_reasoning(ReasoningConfig(mode="effort", effort="medium"), spec)
+
+
+def test_openrouter_reasoning_visibility_is_separate_from_reasoning_config() -> None:
+    spec = ModelSpec(
+        name="OpenRouter visibility test model",
+        context_window=128000,
+        provider="openrouter",
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="none",
+            supports_max_tokens=False,
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
+        released_at="2026-08-23",
+    )
+
+    assert encode_openrouter_reasoning_visibility(None, spec) == {}
+    assert encode_openrouter_reasoning_visibility(True, spec) == {"exclude": False}
+    assert encode_openrouter_reasoning_visibility(False, spec) == {"exclude": True}
+
+    with pytest.raises(ValidationError):
+        ReasoningConfig(mode="enabled", exclude=True)  # type: ignore[call-arg]
+
+    with pytest.raises(ValueError, match="non-OpenRouter"):
+        encode_openrouter_reasoning_visibility(False, get_model_spec("openai/gpt-5.4-mini"))
+
+
+def test_reasoning_enable_and_disable_follow_provider_capabilities() -> None:
+    direct_model = get_model_spec("openai/gpt-5.4-mini")
+    assert direct_model is not None
+    enabled = resolve_reasoning(ReasoningConfig(mode="enabled"), direct_model)
+    assert enabled.effective_effort == "low"
+
+    unsupported_model = get_model_spec("bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0")
+    assert unsupported_model is not None
+    disabled = resolve_reasoning(ReasoningConfig(mode="disabled"), unsupported_model)
+    assert disabled.reason == "disabled_unsupported"
+    # A legacy "none" against a model with no reasoning controls is accepted and
+    # carries no effort to the provider — it must not become a rejection.
+    assert disabled.effective_effort is None
+    unknown = resolve_reasoning(ReasoningConfig.from_legacy("none"), get_model_spec("provider/unknown-model"))
+    assert unknown.reason == "disabled_unknown_model"
+    assert unknown.effective_effort is None
+
+
+def test_openrouter_boolean_reasoning_uses_enabled_disabled_without_fake_effort() -> None:
+    spec = ModelSpec(
+        name="OpenRouter boolean reasoning model",
+        context_window=128000,
+        provider="openrouter",
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="none",
+            supports_max_tokens=False,
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
+        released_at="2026-08-23",
+    )
+
+    enabled = resolve_reasoning(ReasoningConfig(mode="enabled"), spec)
+    disabled = resolve_reasoning(ReasoningConfig(mode="disabled"), spec)
+    assert enabled.effective_effort is None
+    assert encode_openrouter_reasoning(enabled, spec) == {"enabled": True}
+    assert encode_openrouter_reasoning(disabled, spec) == {"enabled": False}
+
+    with pytest.raises(ValueError, match="does not expose an effort selector"):
+        resolve_reasoning(ReasoningConfig(mode="effort", effort="low"), spec)
+
+
+def test_openrouter_reasoning_capabilities_do_not_require_a_gateway_default_effort() -> None:
+    model_id = "openrouter/openai/gpt-5.4"
+    spec = ModelSpec(
+        name="OpenRouter catalog reasoning model",
+        context_window=128000,
+        provider="openrouter",
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="all",
+            supports_max_tokens=True,
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
+        released_at="2026-08-23",
+    )
+
+    try:
+        set_catalog_model_specs(overrides={model_id: spec}, discovered={}, snapshot_id="test:openrouter-no-default")
+        effective = get_model_spec(model_id)
+        assert effective is not None
+        assert effective.reasoning is not None
+        assert effective.reasoning.default_effort is None
+    finally:
+        clear_spec_overrides()
+
+
+def test_curated_qwen_thinking_route_exposes_canonical_reasoning_controls() -> None:
+    spec = model_registry.get_code_model_spec("openrouter/qwen/qwen3-235b-a22b-thinking-2507")
+    assert spec.reasoning is not None
+    assert spec.reasoning.effort_support == "all"
+    assert spec.reasoning.supports_max_tokens is True
+
+
+def test_reasoning_config_rejects_ambiguous_and_legacy_shapes() -> None:
+    with pytest.raises(ValidationError):
+        ReasoningConfig(mode="effort", effort="none")
+    with pytest.raises(ValidationError):
+        LLMGenerationConfig(
+            model="openai/gpt-5.4-mini",
+            reasoning=ReasoningConfig(mode="effort", effort="low"),
+            reasoning_effort="low",
+        )
+    with pytest.raises(ValueError, match="include_reasoning must be a boolean"):
+        build_llm_config({"model": "openai/gpt-5.4-mini", "include_reasoning": "false"})
 
 
 def test_code_owned_models_have_an_explicit_sampling_capability_state() -> None:
@@ -226,7 +390,7 @@ def test_gpt_54_mini_aligned_to_litellm_catalog_272k_for_tool_defaults() -> None
     assert DEFAULT_TOOL_LLM_MODEL == "openai/gpt-5.4-mini"
     assert spec.context_window == 272_000
     assert spec.max_tokens == 128_000
-    assert spec.supported_reasoning_efforts == ["none", "low", "medium", "high", "xhigh"]
+    assert spec.reasoning.supported_efforts == ("none", "low", "medium", "high", "xhigh")
 
 
 def test_llm_config_mutations_reject_unsupported_top_p_in_existing_and_new_configs() -> None:
@@ -254,6 +418,30 @@ def test_llm_config_mutations_reject_unsupported_top_p_in_existing_and_new_confi
         {"model": "openai/gpt-5.5", "top_p": 0.8},
         {"top_p": None},
     ) == {"model": "openai/gpt-5.5"}
+
+
+def test_patching_reasoning_drops_a_stored_legacy_reasoning_effort() -> None:
+    """A config persisted before ``reasoning`` existed must stay patchable.
+
+    Without this, ``build_llm_config`` rejected the merge as "both supplied" and
+    the stored config could never be moved onto the canonical field — a real,
+    finite migration boundary, not an open-ended compatibility alias.
+    """
+    stored = {"model": "openai/gpt-5.5", "reasoning_effort": "low", "max_tokens": 2048}
+
+    merged = apply_llm_config_update(stored, {"reasoning": {"mode": "effort", "effort": "high"}})
+
+    assert "reasoning_effort" not in merged
+    assert merged["reasoning"] == {"mode": "effort", "effort": "high"}
+    assert merged["max_tokens"] == 2048
+
+
+def test_supplying_both_reasoning_shapes_in_one_patch_is_still_rejected() -> None:
+    with pytest.raises(ValueError, match="cannot both be supplied"):
+        apply_llm_config_update(
+            {"model": "openai/gpt-5.5"},
+            {"reasoning": {"mode": "effort", "effort": "high"}, "reasoning_effort": "low"},
+        )
 
 
 def test_generation_config_rejects_new_unsupported_top_p() -> None:
@@ -328,40 +516,30 @@ def test_reasoning_capable_models_support_the_declared_default_effort() -> None:
     for model_id in get_supported_model_ids():
         spec = get_model_spec(model_id)
         assert spec is not None
-        if spec.supported_reasoning_efforts is not None:
+        if spec.reasoning is not None and spec.reasoning.state in {"supported", "mandatory"}:
             default_effort = get_default_reasoning_effort(model_id)
-            assert default_effort in spec.supported_reasoning_efforts, model_id
+            if spec.reasoning.effort_support == "allowlist":
+                assert default_effort in spec.reasoning.supported_efforts, model_id
         else:
             assert get_default_reasoning_effort(model_id) is None
 
 
-def test_gpt_55_pro_clamps_low_reasoning_effort_to_medium() -> None:
+def test_gpt_55_pro_rejects_unsupported_lower_reasoning_effort() -> None:
     assert get_default_reasoning_effort("openai/gpt-5.5-pro") == "medium"
-    assert map_reasoning_effort_for_model("low", "openai/gpt-5.5-pro") == "medium"
-    assert map_reasoning_effort_for_model("none", "openai/gpt-5.5-pro") == "medium"
+    spec = get_model_spec("openai/gpt-5.5-pro")
+    with pytest.raises(ReasoningNotSupportedError, match="reasoning effort 'low' is not supported"):
+        resolve_reasoning(ReasoningConfig.from_legacy("low"), spec)
+    with pytest.raises(ReasoningNotSupportedError, match="cannot be disabled"):
+        resolve_reasoning(ReasoningConfig.from_legacy("none"), spec)
 
 
-def test_discovered_reasoning_model_rejects_missing_default_effort() -> None:
-    try:
-        set_catalog_model_specs(
-            overrides={},
-            discovered={
-                "openrouter/reasoning-without-default": ModelSpec(
-                    provider="openrouter",
-                    name="Invalid reasoning model",
-                    context_window=128000,
-                    supported_reasoning_efforts=[],
-                    supports_tools=True,
-                    supported_sampling_params=frozenset(),
-                    released_at="2026-07-16",
-                    catalog_source="test",
-                )
-            },
-            snapshot_id="test:missing-default-reasoning-effort",
-        )
-        pytest.fail("expected empty supported_reasoning_efforts to fail validation")
-    except ValueError as exc:
-        assert "must declare at least one supported reasoning effort" in str(exc)
+def test_reasoning_capabilities_reject_an_empty_effort_allowlist() -> None:
+    """An empty allowlist is not "no controls" — it is malformed metadata."""
+    with pytest.raises(ValueError, match="must declare at least one supported reasoning effort"):
+        ReasoningCapabilities.from_supported_efforts([])
+
+    with pytest.raises(ValueError, match="allowlists must not be empty"):
+        ReasoningCapabilities(state="supported", effort_support="allowlist", supported_efforts=())
 
 
 def test_supported_models_have_iso_release_dates() -> None:
@@ -396,9 +574,9 @@ def test_text_verbosity_maps_only_for_supported_models() -> None:
         map_text_verbosity_for_model("max", "openai/gpt-5.4-mini")
 
 
-def test_unknown_reasoning_effort_is_not_mapped_for_supported_models() -> None:
-    with pytest.raises(ValueError, match="reasoning_effort='turbo' is not supported"):
-        map_reasoning_effort_for_model("turbo", "openai/gpt-5.4-mini")
+def test_unknown_reasoning_effort_is_rejected_at_the_config_boundary() -> None:
+    with pytest.raises(ValueError, match="reasoning_effort must be one of"):
+        ReasoningConfig.from_legacy("turbo")
 
 
 def test_gpt_54_keeps_current_long_context_pricing() -> None:
@@ -459,17 +637,18 @@ def test_current_grok_models_are_registered_with_pricing_and_reasoning() -> None
         cached="0.0002",
         cache_write=None,
     )
-    assert map_reasoning_effort_for_model("none", "xai/grok-4.3") == "none"
-    assert map_reasoning_effort_for_model("high", "xai/grok-4.3") == "high"
+    assert _legacy_effort(grok_43, "none") is None
+    assert _legacy_effort(grok_43, "high") == "high"
 
     grok_multi_agent = get_model_spec("xai/grok-4.20-multi-agent")
     assert grok_multi_agent is not None
     assert grok_multi_agent.context_window == 2_000_000
-    assert map_reasoning_effort_for_model("xhigh", "xai/grok-4.20-multi-agent") == "xhigh"
-    assert map_reasoning_effort_for_model("xhigh", "xai/grok-4.20-multi-agent-0309") == "xhigh"
+    assert _legacy_effort(grok_multi_agent, "xhigh") == "xhigh"
+    assert _legacy_effort(get_model_spec("xai/grok-4.20-multi-agent-0309"), "xhigh") == "xhigh"
 
-    assert map_reasoning_effort_for_model("high", "xai/grok-4.20-non-reasoning") is None
-    assert map_reasoning_effort_for_model("high", "xai/grok-4.20-0309-non-reasoning") is None
+    for non_reasoning in ("xai/grok-4.20-non-reasoning", "xai/grok-4.20-0309-non-reasoning"):
+        with pytest.raises(ReasoningNotSupportedError, match="cannot prove support"):
+            resolve_reasoning(ReasoningConfig.from_legacy("high"), get_model_spec(non_reasoning))
     assert "xai/grok-4.3-beta" not in supported
 
 
@@ -487,15 +666,15 @@ def test_current_anthropic_sonnet_is_registered_with_exact_id() -> None:
     assert spec.released_at == "2026-02-17"
 
 
-def test_anthropic_and_gemini_reasoning_effort_maps_for_declared_models() -> None:
-    assert map_reasoning_effort_for_model("medium", "anthropic/claude-sonnet-4-5-20250929") == "medium"
-    assert map_reasoning_effort_for_model("high", "bedrock/anthropic.claude-sonnet-4-20250514-v1:0") == "high"
-    assert map_reasoning_effort_for_model("medium", "anthropic/claude-opus-4-8") == "medium"
-    assert map_reasoning_effort_for_model("xhigh", "anthropic/claude-opus-4-8") == "xhigh"
-    assert map_reasoning_effort_for_model("none", "gemini/gemini-3.5-flash") == "none"
-    assert map_reasoning_effort_for_model("low", "gemini/gemini-3.5-flash") == "low"
-    with pytest.raises(ValueError, match="reasoning_effort='xhigh' is not supported"):
-        map_reasoning_effort_for_model("xhigh", "gemini/gemini-3.5-flash")
+def test_anthropic_and_gemini_resolve_their_declared_reasoning_efforts() -> None:
+    assert _legacy_effort(get_model_spec("anthropic/claude-sonnet-4-5-20250929"), "medium") == "medium"
+    assert _legacy_effort(get_model_spec("bedrock/anthropic.claude-sonnet-4-20250514-v1:0"), "high") == "high"
+    assert _legacy_effort(get_model_spec("anthropic/claude-opus-4-8"), "medium") == "medium"
+    assert _legacy_effort(get_model_spec("anthropic/claude-opus-4-8"), "xhigh") == "xhigh"
+    assert _legacy_effort(get_model_spec("gemini/gemini-3.5-flash"), "none") is None
+    assert _legacy_effort(get_model_spec("gemini/gemini-3.5-flash"), "low") == "low"
+    with pytest.raises(ReasoningNotSupportedError, match="reasoning effort 'xhigh' is not supported"):
+        resolve_reasoning(ReasoningConfig.from_legacy("xhigh"), get_model_spec("gemini/gemini-3.5-flash"))
 
 
 def test_model_registry_declares_strict_json_schema_support() -> None:
@@ -516,7 +695,7 @@ def test_openrouter_curated_models_are_owned_by_openrouter() -> None:
     assert spec is not None
     assert spec.provider == "openrouter"
     assert spec.thinking_mechanism is None
-    assert spec.supported_reasoning_efforts is None
+    assert spec.reasoning.state == "unsupported"
     assert supports_json_schema_response_format("openrouter/openai/gpt-5.4-nano") is True
     assert get_model_provider("openrouter/openai/gpt-5.4-nano") == "openrouter"
     assert get_canonical_model_id("openrouter/openai/gpt-5.4-nano") == "openrouter/openai/gpt-5.4-nano"

@@ -27,6 +27,7 @@ from framework.context.entity_resolvers import ContextRefResolution
 from framework.execution import request_preparation as request_preparation_module
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
+from framework.llm.model_registry import ReasoningConfig
 from framework.memory.recall import ArchivalRecallMatch
 from framework.models.executable import Event, ExecutionContext, ExecutionMetrics
 from framework.services.prompt_config_service import PromptConfigReadTimeout
@@ -1617,7 +1618,7 @@ async def test_subagent_run_direct_skips_main_reasoning_default_and_forwards_ove
             headers={"Authorization": "Bearer test-token"},
         )
         assert default_resp.status_code == 200
-        assert OverrideCapturingSubAgent.captured_kwargs.get("reasoning_effort") is None
+        assert OverrideCapturingSubAgent.captured_kwargs.get("reasoning") is None
 
         OverrideCapturingSubAgent.captured_kwargs = {}
         OverrideCapturingSubAgent.captured_tool_overrides = {}
@@ -1631,7 +1632,7 @@ async def test_subagent_run_direct_skips_main_reasoning_default_and_forwards_ove
             "top_p": 0.55,
             "frequency_penalty": 0.1,
             "presence_penalty": -0.2,
-            "reasoning_effort": "medium",
+            "reasoning": {"mode": "effort", "effort": "medium"},
             "voice": "friendly",
             "style": "balanced",
             "verbosity": "low",
@@ -1647,7 +1648,7 @@ async def test_subagent_run_direct_skips_main_reasoning_default_and_forwards_ove
     assert OverrideCapturingSubAgent.captured_kwargs.get("top_p") == 0.55
     assert OverrideCapturingSubAgent.captured_kwargs.get("frequency_penalty") == 0.1
     assert OverrideCapturingSubAgent.captured_kwargs.get("presence_penalty") == -0.2
-    assert OverrideCapturingSubAgent.captured_kwargs.get("reasoning_effort") == "medium"
+    assert OverrideCapturingSubAgent.captured_kwargs.get("reasoning") == ReasoningConfig(mode="effort", effort="medium")
     assert OverrideCapturingSubAgent.captured_kwargs.get("verbosity") == "low"
     assert OverrideCapturingSubAgent.captured_tool_overrides == {
         "voice": "friendly",

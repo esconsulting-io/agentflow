@@ -1,13 +1,13 @@
 """Native thinking for direct Anthropic Claude 3.7+/4.x models.
 
-The model registry declares ``supported_reasoning_efforts`` for every
+The model registry declares ``reasoning`` for every
 thinking-capable ``anthropic/`` Claude spec, so ``create_chat_completion``
 sends ``reasoning_effort`` and LiteLLM translates it into Anthropic's native
 ``thinking`` parameter. Two mechanisms exist:
 
 - ``thinking_mechanism="budget"`` (Claude 4.0–4.5): LiteLLM maps the effort
   to ``{"type": "enabled", "budget_tokens": N}``; the service must fit the
-  budget under ``max_tokens`` (saturating clamp) and drop the sampling
+  budget under ``max_tokens`` and reject an unfit request, then drop the sampling
   params LiteLLM forwards verbatim.
 - ``thinking_mechanism="adaptive"`` (Claude 4.6+): LiteLLM maps every effort
   to ``{"type": "adaptive"}`` plus ``output_config {"effort": ...}`` with no
@@ -285,7 +285,7 @@ async def test_adaptive_efforts_never_budget_clamp(service, model):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("model", ANTHROPIC_THINKING_MODELS + ANTHROPIC_ADAPTIVE_MODELS)
 async def test_unsupported_effort_raises_value_error(service, model):
-    with pytest.raises(ValueError, match="not supported by model"):
+    with pytest.raises(ValueError, match="reasoning_effort must be one of"):
         await service.create_chat_completion(
             messages=[{"role": "user", "content": "hi"}],
             model=model,
@@ -319,51 +319,29 @@ async def test_xhigh_and_max_efforts_send_thinking(service, effort, budget):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("effort", ["xhigh", "max"])
-async def test_unfit_effort_clamps_to_largest_fitting_budget(service, effort):
-    # budget_tokens must be strictly < max_tokens; the xhigh (8192) and max
-    # (16384) budgets do not fit an 8192-token response cap. Saturating
-    # clamp: degrade to "high" (4096), the largest declared effort whose
-    # budget fits, keep thinking on, and drop the sampling params.
-    with patch("framework.llm.litellm_service.logger") as mock_logger:
-        params = await _complete_and_capture_params(
+async def test_unfit_effort_is_rejected_instead_of_clamped(service, effort):
+    # The resolver preserves the caller's effort; the provider adapter rejects
+    # an Anthropic budget that cannot fit under max_tokens.
+    with pytest.raises(ValueError, match="must exceed reasoning budget"):
+        await _complete_and_capture_params(
             service,
             model="anthropic/claude-sonnet-4-5-20250929",
             temperature=0.7,
             max_tokens=8192,
             reasoning_effort=effort,
         )
-    assert params["reasoning_effort"] == "high"
-    assert "temperature" not in params
-    assert params["max_tokens"] == 8192
-    warning = next(
-        call.args[0] for call in mock_logger.warning.call_args_list if "Clamping reasoning_effort" in call.args[0]
-    )
-    assert f"'{effort}'" in warning
-    assert "'high'" in warning
-    assert "budget_tokens=4096" in warning
 
 
 @pytest.mark.asyncio
-async def test_small_max_tokens_skips_thinking_with_warning(service):
-    with patch("framework.llm.litellm_service.logger") as mock_logger:
-        params = await _complete_and_capture_params(
+async def test_small_max_tokens_rejects_reasoning_instead_of_skipping(service):
+    with pytest.raises(ValueError, match="must exceed reasoning budget"):
+        await _complete_and_capture_params(
             service,
             model="anthropic/claude-opus-4-5-20251101",
             temperature=0.7,
             max_tokens=100,
             reasoning_effort="low",
         )
-    # budget_tokens must be < max_tokens; a 100-token cap cannot fit even
-    # the smallest declared budget ("low" = 1024), so the request runs
-    # without thinking, keeps its sampling params, and warns.
-    assert "reasoning_effort" not in params
-    assert params["temperature"] == 0.7
-    assert params["max_tokens"] == 100
-    warning = next(
-        call.args[0] for call in mock_logger.warning.call_args_list if "Skipping reasoning_effort" in call.args[0]
-    )
-    assert "'low'" in warning
-    assert "max_tokens=100" in warning
 
 
 @pytest.mark.asyncio
@@ -383,10 +361,7 @@ async def test_default_effort_small_cap_runs_without_thinking(service):
 
 
 @pytest.mark.asyncio
-async def test_default_chat_reasoning_effort_enables_thinking(service):
-    from config.settings import DEFAULT_CHAT_REASONING_EFFORT
-
-    assert DEFAULT_CHAT_REASONING_EFFORT == "low"
+async def test_omitted_reasoning_effort_stays_omitted(service):
     params = await _complete_and_capture_params(
         service,
         model="anthropic/claude-sonnet-4-5-20250929",
@@ -394,8 +369,8 @@ async def test_default_chat_reasoning_effort_enables_thinking(service):
         max_tokens=8192,
         reasoning_effort=None,
     )
-    assert params["reasoning_effort"] == DEFAULT_CHAT_REASONING_EFFORT
-    assert "temperature" not in params
+    assert "reasoning_effort" not in params
+    assert params["temperature"] == 0.7
 
 
 BEDROCK_THINKING_MODELS = [
@@ -421,7 +396,7 @@ def test_anthropic_family_thinking_spec_coverage():
         for spec in [get_model_spec(model_id)]
         if spec is not None
         and spec.provider in ("anthropic", "bedrock")
-        and spec.supported_reasoning_efforts is not None
+        and spec.reasoning.state in {"supported", "mandatory"}
     ]
     assert sorted(declaring) == sorted(ANTHROPIC_THINKING_MODELS + ANTHROPIC_ADAPTIVE_MODELS + BEDROCK_THINKING_MODELS)
 
@@ -446,7 +421,7 @@ def test_thinking_mechanism_matches_declared_efforts():
         for spec in [get_model_spec(model_id)]
         if spec is not None
         and spec.provider in ("anthropic", "bedrock")
-        and spec.supported_reasoning_efforts is not None
+        and spec.reasoning.state in {"supported", "mandatory"}
         and spec.thinking_mechanism is None
     ]
     assert mechanism_less_declaring == []
@@ -474,9 +449,9 @@ def test_every_supported_effort_budget_fits_under_spec_max_tokens(model):
     spec = get_model_spec(model)
     assert spec is not None
     assert spec.max_tokens is not None
-    assert spec.supported_reasoning_efforts
+    assert spec.reasoning.supported_efforts
 
-    for effort in spec.supported_reasoning_efforts:
+    for effort in spec.reasoning.supported_efforts:
         thinking = AnthropicConfig._map_reasoning_effort(
             reasoning_effort=effort,
             model=model,
@@ -498,9 +473,9 @@ def test_every_adaptive_effort_passes_litellm_request_gate(model):
     """
     spec = get_model_spec(model)
     assert spec is not None
-    assert spec.supported_reasoning_efforts
+    assert spec.reasoning.supported_efforts
 
-    for effort in spec.supported_reasoning_efforts:
+    for effort in spec.reasoning.supported_efforts:
         thinking = AnthropicConfig._map_reasoning_effort(
             reasoning_effort=effort,
             model=model,

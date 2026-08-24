@@ -17,6 +17,7 @@ from bs4 import BeautifulSoup
 
 from framework.context.tool_context import get_tenant_id
 from framework.knowledge.utils import get_document_type_from_extension
+from framework.llm.model_registry import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
@@ -180,6 +181,10 @@ class MetadataExtractor:
                 model=DEFAULT_ENRICHMENT_LLM_MODEL,
                 temperature=DEFAULT_ENRICHMENT_LLM_TEMPERATURE,
                 stream=False,
+                # Pin background reasoning explicitly: this helper must never inherit a
+                # chat-path reasoning default, whose change would silently move its
+                # cost and latency budget.
+                reasoning=background_reasoning_for_model(DEFAULT_ENRICHMENT_LLM_MODEL),
                 response_format=_METADATA_ENRICHMENT_SCHEMA,
                 tenant_id=get_tenant_id(),
                 context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME),

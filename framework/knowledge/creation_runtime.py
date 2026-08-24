@@ -6,6 +6,7 @@ from typing import Any
 from framework.budget.context import BudgetContext
 from framework.knowledge import kb_registry
 from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.llm.model_registry import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
 from framework.services import ServiceRegistry
 
@@ -45,6 +46,10 @@ async def generate_and_persist_kb_description(
         model=DEFAULT_ENRICHMENT_LLM_MODEL,
         temperature=DEFAULT_ENRICHMENT_LLM_TEMPERATURE,
         stream=False,
+        # Pin background reasoning explicitly: this helper must never inherit a
+        # chat-path reasoning default, whose change would silently move its
+        # cost and latency budget.
+        reasoning=background_reasoning_for_model(DEFAULT_ENRICHMENT_LLM_MODEL),
         tenant_id=tenant_id,
         context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME, budget_context=budget_context),
     )

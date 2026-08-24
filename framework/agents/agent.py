@@ -106,7 +106,7 @@ from framework.llm.litellm_service import (
     fold_thinking_delta,
     split_gemini_thought_signature,
 )
-from framework.llm.model_registry import normalize_supported_model_id
+from framework.llm.model_registry import ReasoningConfig, ReasoningEffortValue, normalize_supported_model_id
 from framework.llm.response_formats import (
     ResponseFormatValidationError,
     validate_response,
@@ -1650,6 +1650,20 @@ class Agent(PromptMixin, Executable):
             llm_config["temperature"] = params.temperature
         if params.max_tokens is not None:
             llm_config["max_tokens"] = params.max_tokens
+        configured_reasoning = llm_config.get("reasoning")
+        configured_legacy_effort = llm_config.get("reasoning_effort")
+        if configured_reasoning is not None and configured_legacy_effort is not None:
+            raise ValueError("llm_config.reasoning and legacy reasoning_effort cannot both be supplied")
+        if params.reasoning is not None:
+            llm_config["reasoning"] = params.reasoning
+        elif llm_config.get("reasoning") is not None and not isinstance(llm_config["reasoning"], ReasoningConfig):
+            llm_config["reasoning"] = ReasoningConfig.model_validate(llm_config["reasoning"])
+        elif configured_legacy_effort is not None:
+            # AgentConfig still accepts the legacy key at its authoring/read
+            # boundary. Convert it once before the run state is built so the
+            # execution pipeline has one semantic reasoning contract.
+            llm_config["reasoning"] = ReasoningConfig.from_legacy(configured_legacy_effort)
+        llm_config.pop("reasoning_effort", None)
         self._validate_llm_config(llm_config)
         target_model = llm_config.get("model")
         if not isinstance(target_model, str) or not target_model:
@@ -1669,10 +1683,13 @@ class Agent(PromptMixin, Executable):
         # background/capability calls use get_background_service_tier() instead.
         from framework.llm.service_tier import get_chat_service_tier
 
-        # Reasoning-effort defaults key on execution position: a sub-agent
-        # powering the chat as its root gets root-agent defaults, only
-        # delegated executions get the sub-agent defaults.
+        # Explicit per-call controls win over the configured control. A
+        # delegated sub-agent does not inherit its parent's reasoning selector.
         execution_role = context.execution_role.value
+        request_reasoning = llm_config.get("reasoning")
+        request_include_reasoning = (
+            params.include_reasoning if params.include_reasoning is not None else llm_config.get("include_reasoning")
+        )
         create_response_kwargs = {
             # ``_seq`` is internal bookkeeping for memory compaction; strip it
             # so it never reaches the provider request.
@@ -1699,9 +1716,8 @@ class Agent(PromptMixin, Executable):
                 params.presence_penalty if params.presence_penalty is not None else llm_config.get("presence_penalty")
             ),
             "verbosity": params.verbosity if params.verbosity is not None else self.config.verbosity,
-            "reasoning_effort": (
-                params.reasoning_effort if params.reasoning_effort is not None else llm_config.get("reasoning_effort")
-            ),
+            "reasoning": request_reasoning,
+            "include_reasoning": request_include_reasoning,
             "reasoning_summary": params.reasoning_summary,
             "response_metadata": response_metadata,
             "tenant_id": get_tenant_id(),
@@ -3254,7 +3270,9 @@ class Agent(PromptMixin, Executable):
         presence_penalty: float | None = None,
         response_format: dict[str, Any] | None = None,
         verbosity: str | None = None,
-        reasoning_effort: str | None = None,
+        reasoning: ReasoningConfig | None = None,
+        reasoning_effort: ReasoningEffortValue | None = None,
+        include_reasoning: bool | None = None,
         reasoning_summary: str | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         enable_reflection: bool | None = None,
@@ -3316,6 +3334,13 @@ class Agent(PromptMixin, Executable):
         self._validate_selected_tool_filter_entries(selected_tools)
 
         try:
+            if reasoning is not None and reasoning_effort is not None:
+                raise ValueError("reasoning and legacy reasoning_effort cannot both be supplied")
+            if reasoning is None and reasoning_effort is not None:
+                # ``_do`` is the compatibility boundary for older direct
+                # callers. Convert immediately; no legacy semantic value is
+                # admitted into ``LLMCallOverrides`` or ``_prepare_run``.
+                reasoning = ReasoningConfig.from_legacy(reasoning_effort)
             run_state = await self._prepare_run(
                 input=input,
                 context=context,
@@ -3329,7 +3354,8 @@ class Agent(PromptMixin, Executable):
                 presence_penalty=presence_penalty,
                 response_format=response_format,
                 verbosity=verbosity,
-                reasoning_effort=reasoning_effort,
+                reasoning=reasoning,
+                include_reasoning=include_reasoning,
                 reasoning_summary=reasoning_summary,
                 tool_choice=tool_choice,
                 enable_reflection=enable_reflection,
@@ -3566,8 +3592,9 @@ class Agent(PromptMixin, Executable):
         presence_penalty: float | None,
         response_format: dict[str, Any] | None,
         verbosity: str | None,
-        reasoning_effort: str | None,
         reasoning_summary: str | None,
+        reasoning: ReasoningConfig | None = None,
+        include_reasoning: bool | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         enable_reflection: bool | None,
         selected_tools: list[str] | None,
@@ -3921,7 +3948,8 @@ class Agent(PromptMixin, Executable):
             frequency_penalty=frequency_penalty,
             presence_penalty=presence_penalty,
             verbosity=verbosity if verbosity is not None else self.config.verbosity,
-            reasoning_effort=reasoning_effort,
+            reasoning=reasoning,
+            include_reasoning=include_reasoning,
             reasoning_summary=reasoning_summary,
             tool_choice=tool_choice,
             response_format=validated_response_format,

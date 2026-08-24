@@ -11,6 +11,7 @@ from framework.context.tool_context import get_tenant_id
 from framework.database.connection import get_current_tenant
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.litellm_service import LiteLLMService
+from framework.llm.model_registry import ReasoningConfig
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import LLMUsageContext
 from framework.services.service_registry import ServiceRegistry
@@ -182,7 +183,7 @@ class ConversationTitleService:
                 # always use the cheapest/fastest reasoning path, and
                 # pinning here protects against future global-default
                 # changes bleeding into the title latency budget.
-                reasoning_effort="low",
+                reasoning=ReasoningConfig(mode="effort", effort="low"),
                 tenant_id=tenant_id,
                 service_tier=get_background_service_tier(),
                 # The conversation owns by-agent rollup; the synthetic call id

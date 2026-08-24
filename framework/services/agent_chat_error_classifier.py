@@ -38,6 +38,11 @@ _MODEL_PRICING_USER_MESSAGES = {
     ),
 }
 PROMPT_CONFIG_RETRY_AFTER_SECONDS = 1
+# Every reasoning rejection the resolver and the dispatch-time clamp raise. The
+# message already names the model and the supported alternative, so it is shown
+# verbatim rather than replaced by canned wording — but it must never reach the
+# user as a bare ``internal_error``.
+REASONING_ERROR_TYPE = "ReasoningNotSupportedError"
 
 # Error types whose root cause is "the request no longer fits the model's
 # context window." ``HistoryBudgetExceeded`` is the agent's own pre-flight
@@ -241,8 +246,9 @@ def _category_from_error(
         return "user_budget"
     if error_type in {"LLMRateLimitExceeded", "llm_rate_limit_exceeded"}:
         return "agent_rate_limit"
-    if error_type in {"TenantModelPolicyError", "tenant_model_policy_violation"} or error_type in (
-        _MODEL_PRICING_USER_MESSAGES
+    if (
+        error_type in {"TenantModelPolicyError", "tenant_model_policy_violation", REASONING_ERROR_TYPE}
+        or error_type in _MODEL_PRICING_USER_MESSAGES
     ):
         return "model_policy"
     if error_type == "PromptConfigReadTimeout":
@@ -368,6 +374,8 @@ def classify_agent_chat_error(
         result["user_message"] = _APPROVAL_USER_MESSAGES[effective_error_type]
     elif effective_error_type in _MODEL_PRICING_USER_MESSAGES:
         result["user_message"] = _MODEL_PRICING_USER_MESSAGES[effective_error_type]
+    elif effective_error_type == REASONING_ERROR_TYPE and (reasoning_message := _clean_string(effective_error_message)):
+        result["user_message"] = reasoning_message
     if clean_provider:
         result["provider"] = clean_provider
     if clean_model:

@@ -77,6 +77,126 @@ def normalize_service_tier_rate_tables(
     return {tier: normalize_rate_table(rates) for tier, rates in value.items()}
 
 
+class ReasoningNotSupportedError(ValueError):
+    """A reasoning control the effective model cannot honour.
+
+    Every reasoning rejection — capability resolution and the dispatch-time
+    clamp alike — raises this so the chat error classifier can present it as an
+    actionable model-policy problem instead of an opaque ``internal_error``.
+    The message is user-facing: name the model and the supported alternative.
+    """
+
+
+ReasoningEffortValue: TypeAlias = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+ReasoningMode: TypeAlias = Literal["omitted", "enabled", "disabled", "effort", "budget"]
+ReasoningCapabilityState: TypeAlias = Literal["unsupported", "unknown", "supported", "mandatory"]
+ReasoningEffortSupport: TypeAlias = Literal["unknown", "none", "allowlist", "all"]
+ModelCategory: TypeAlias = Literal["chat", "embedding", "rerank"]
+REASONING_EFFORT_VALUES: frozenset[str] = frozenset(get_args(ReasoningEffortValue))
+DEFAULT_REASONING_EFFORT = "low"
+_REASONING_EFFORT_ORDER: tuple[ReasoningEffortValue, ...] = get_args(ReasoningEffortValue)
+_REASONING_EFFORT_RANK: dict[str, int] = {
+    "none": 0,
+    "minimal": 1,
+    "low": 2,
+    "medium": 3,
+    "high": 4,
+    "xhigh": 5,
+    "max": 6,
+}
+_REASONING_BUDGET_TOKENS = {"minimal": 1024, "low": 1024, "medium": 2048, "high": 4096, "xhigh": 8192, "max": 16384}
+GEMINI_REASONING_EFFORTS: list[str] = ["none", "low", "medium", "high"]
+
+
+@dataclass(frozen=True)
+class ReasoningCapabilities:
+    """Presence-aware reasoning controls for one effective model route."""
+
+    state: ReasoningCapabilityState = "unknown"
+    effort_support: ReasoningEffortSupport = "unknown"
+    supported_efforts: tuple[ReasoningEffortValue, ...] = ()
+    supports_max_tokens: bool | None = None
+    default_effort: ReasoningEffortValue | None = None
+    supports_enabled: bool = False
+    supports_disabled: bool = False
+
+    def __post_init__(self) -> None:
+        if self.state not in {"unsupported", "unknown", "supported", "mandatory"}:
+            raise ValueError(f"Invalid reasoning capability state: {self.state!r}")
+        if self.effort_support not in {"unknown", "none", "allowlist", "all"}:
+            raise ValueError(f"Invalid reasoning effort support: {self.effort_support!r}")
+        if any(effort not in REASONING_EFFORT_VALUES for effort in self.supported_efforts):
+            raise ValueError(f"Unsupported reasoning effort in capability metadata: {self.supported_efforts!r}")
+        if len(set(self.supported_efforts)) != len(self.supported_efforts):
+            raise ValueError("Reasoning effort capabilities must contain unique values")
+        if self.effort_support == "allowlist" and not self.supported_efforts:
+            raise ValueError("Reasoning effort allowlists must not be empty")
+        if self.effort_support != "allowlist" and self.supported_efforts:
+            raise ValueError("Reasoning efforts are only valid with allowlist support")
+        if self.supports_max_tokens is not None and not isinstance(self.supports_max_tokens, bool):
+            raise ValueError("supports_max_tokens must be a boolean or null")
+        if not isinstance(self.supports_enabled, bool) or not isinstance(self.supports_disabled, bool):
+            raise ValueError("supports_enabled and supports_disabled must be booleans")
+        if self.default_effort is not None and self.default_effort not in REASONING_EFFORT_VALUES:
+            raise ValueError(f"Invalid default reasoning effort: {self.default_effort!r}")
+        if self.default_effort is not None and self.effort_support == "none":
+            raise ValueError("A default reasoning effort requires effort support")
+        if (
+            self.default_effort is not None
+            and self.effort_support == "allowlist"
+            and self.default_effort not in self.supported_efforts
+        ):
+            raise ValueError("The default reasoning effort must be in the supported effort allowlist")
+        if self.state == "mandatory" and self.supports_disabled:
+            raise ValueError("Mandatory reasoning capabilities cannot support disabling")
+
+    @classmethod
+    def from_supported_efforts(
+        cls,
+        supported_efforts: list[str] | None,
+    ) -> "ReasoningCapabilities":
+        """Capabilities for a provider that publishes an exact effort allowlist.
+
+        ``None`` means the provider publishes no reasoning controls at all,
+        which is the ``unsupported`` state — not an unknown one.
+        """
+        if supported_efforts is None:
+            return NO_REASONING_CONTROLS
+        efforts = tuple(supported_efforts)
+        if not efforts:
+            raise ValueError("reasoning-capable models must declare at least one supported reasoning effort")
+        if any(effort not in REASONING_EFFORT_VALUES for effort in efforts) or len(set(efforts)) != len(efforts):
+            raise ValueError("reasoning.supported_efforts must contain unique known values")
+        default_effort = (
+            DEFAULT_REASONING_EFFORT
+            if DEFAULT_REASONING_EFFORT in efforts
+            else min(efforts, key=lambda candidate: _REASONING_EFFORT_RANK[candidate])
+        )
+        return cls(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=efforts,
+            default_effort=default_effort,
+            supports_enabled=True,
+            supports_disabled="none" in efforts,
+        )
+
+    @classmethod
+    def from_payload(cls, payload: Mapping[str, Any]) -> "ReasoningCapabilities":
+        values = dict(payload)
+        raw_efforts = values.get("supported_efforts", ())
+        if not isinstance(raw_efforts, (list, tuple)):
+            raise ValueError("reasoning.supported_efforts must be a list")
+        values["supported_efforts"] = tuple(raw_efforts)
+        return cls(**values)
+
+
+# The positive statement that a model publishes no reasoning controls. Distinct
+# from "unknown": a spec that omits ``reasoning`` is declaring this, not
+# deferring the question.
+NO_REASONING_CONTROLS = ReasoningCapabilities(state="unsupported")
+
+
 @dataclass
 class ModelSpec:
     """
@@ -87,7 +207,6 @@ class ModelSpec:
     context_window: int | None
     provider: str
     description: str = ""
-    supported_reasoning_efforts: list[str] | None = None
     # Cost per 1k tokens. Canonical source for both the /models UI endpoint
     # and billing (framework.billing.pricing.compute_cost). Keys:
     #   input          — non-cached input tokens
@@ -98,6 +217,10 @@ class ModelSpec:
     #                    billing prices such tokens at their conservative
     #                    ceiling and flags the row as an estimate.
     cost_per_1k_tokens: RateTable | None = None
+    # Canonical reasoning capability contract — the single source every runtime
+    # consumer reads. Every spec declares it explicitly; the default is the
+    # positive statement "this model publishes no reasoning controls".
+    reasoning: ReasoningCapabilities = field(default=NO_REASONING_CONTROLS, kw_only=True)
     # Optional alternate rate table for providers with prompt-length pricing tiers.
     # When present, billing switches to these rates if billable input tokens exceed
     # long_context_token_threshold.
@@ -153,6 +276,23 @@ class ModelSpec:
     catalog_discovered_at: str | None = None
 
     def __post_init__(self) -> None:
+        if isinstance(self.reasoning, Mapping):
+            self.reasoning = ReasoningCapabilities.from_payload(self.reasoning)
+        elif not isinstance(self.reasoning, ReasoningCapabilities):
+            raise ValueError("reasoning must be a ReasoningCapabilities object")
+        # A native token budget is a property of the thinking mechanism: the
+        # "budget" mechanism *is* Anthropic extended thinking's budget_tokens,
+        # so those models accept an exact reasoning budget by construction.
+        # Every such spec now declares it, so disagreement is a spec bug, not
+        # something to silently rewrite.
+        if (
+            self.thinking_mechanism == "budget"
+            and self.reasoning.state in {"supported", "mandatory"}
+            and self.reasoning.supports_max_tokens is not True
+        ):
+            raise ValueError(
+                f"'{self.name}' uses the budget thinking mechanism and must declare reasoning.supports_max_tokens=True"
+            )
         if self.cost_per_1k_tokens is not None:
             self.cost_per_1k_tokens = normalize_rate_table(self.cost_per_1k_tokens)
         if self.long_context_cost_per_1k_tokens is not None:
@@ -184,27 +324,289 @@ class ModelSpec:
 
 
 TEXT_VERBOSITY_VALUES: tuple[str, ...] = ("low", "medium", "high")
-ReasoningEffortValue: TypeAlias = Literal["none", "low", "medium", "high", "xhigh", "max"]
-ModelCategory: TypeAlias = Literal["chat", "embedding", "rerank"]
-REASONING_EFFORT_VALUES: frozenset[str] = frozenset(get_args(ReasoningEffortValue))
-DEFAULT_REASONING_EFFORT = "low"
-_REASONING_EFFORT_RANK: dict[str, int] = {
-    "none": 0,
-    "low": 1,
-    "medium": 2,
-    "high": 3,
-    "xhigh": 4,
-    "max": 5,
-}
-_REASONING_BUDGET_TOKENS = {"low": 1024, "medium": 2048, "high": 4096, "xhigh": 8192, "max": 16384}
-ANTHROPIC_REASONING_EFFORTS: list[str] = ["none", "low", "medium", "high"]
-GEMINI_REASONING_EFFORTS: list[str] = ["none", "low", "medium", "high"]
+
+
+def reasoning_capability_payload(capabilities: ReasoningCapabilities | None) -> dict[str, Any] | None:
+    """Return the one JSON-safe capability projection used by API surfaces."""
+    if capabilities is None:
+        return None
+    return {
+        "state": capabilities.state,
+        "effort_support": capabilities.effort_support,
+        "supported_efforts": list(capabilities.supported_efforts),
+        "supports_max_tokens": capabilities.supports_max_tokens,
+        "default_effort": capabilities.default_effort,
+        "supports_enabled": capabilities.supports_enabled,
+        "supports_disabled": capabilities.supports_disabled,
+    }
+
+
+class ReasoningConfig(BaseModel):
+    """One validated reasoning intent shared by API, agents, and transports."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    mode: ReasoningMode = "omitted"
+    effort: ReasoningEffortValue | None = None
+    reasoning_budget_tokens: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def validate_mode(self) -> Self:
+        if self.mode in {"omitted", "enabled", "disabled"} and (
+            self.effort is not None or self.reasoning_budget_tokens is not None
+        ):
+            raise ValueError(f"reasoning mode '{self.mode}' cannot include effort or reasoning budget")
+        if self.mode == "effort":
+            if self.effort is None or self.effort == "none":
+                raise ValueError("reasoning effort mode requires an effort other than 'none'")
+            if self.reasoning_budget_tokens is not None:
+                raise ValueError("reasoning effort and reasoning budget are mutually exclusive")
+        if self.mode == "budget" and self.reasoning_budget_tokens is None:
+            raise ValueError("reasoning budget mode requires reasoning_budget_tokens")
+        return self
+
+    @classmethod
+    def from_legacy(cls, reasoning_effort: str | None) -> "ReasoningConfig":
+        if reasoning_effort is None:
+            return cls()
+        if reasoning_effort not in REASONING_EFFORT_VALUES:
+            supported = ", ".join(sorted(REASONING_EFFORT_VALUES))
+            raise ValueError(f"reasoning_effort must be one of: {supported}")
+        if reasoning_effort == "none":
+            return cls(mode="disabled")
+        return cls(mode="effort", effort=reasoning_effort)
+
+
+@dataclass(frozen=True)
+class ReasoningDecision:
+    """Runtime-only semantic result; provider IDs and wire evidence stay elsewhere."""
+
+    config: ReasoningConfig
+    reason: str
+    effective_effort: str | None = None
+
+
+def _reasoning_is_explicit(config: ReasoningConfig) -> bool:
+    return config.mode != "omitted"
+
+
+def resolve_reasoning(config: ReasoningConfig, spec: ModelSpec | None) -> ReasoningDecision:
+    """Validate one intent against the effective model without rewriting it."""
+    capabilities = getattr(spec, "reasoning", None) if spec is not None else None
+    if spec is None or capabilities is None:
+        if config.mode == "disabled":
+            return ReasoningDecision(config=config, reason="disabled_unknown_model")
+        if _reasoning_is_explicit(config):
+            raise ReasoningNotSupportedError("Explicit reasoning controls require a known effective model capability")
+        return ReasoningDecision(config=config, reason="omitted_unknown_model")
+
+    if config.mode == "omitted":
+        return ReasoningDecision(config=config, reason="omitted")
+    if config.mode == "disabled":
+        if capabilities.state == "mandatory":
+            raise ReasoningNotSupportedError(f"Model '{spec.name}' requires reasoning and cannot be disabled")
+        if capabilities.state in {"unsupported", "unknown"}:
+            return ReasoningDecision(config=config, reason="disabled_unsupported")
+        if not capabilities.supports_disabled:
+            raise ReasoningNotSupportedError(f"Model '{spec.name}' requires reasoning and cannot be disabled")
+        return ReasoningDecision(config=config, reason="disabled")
+    if capabilities.state in {"unsupported", "unknown"}:
+        raise ReasoningNotSupportedError(f"Model '{spec.name}' cannot prove support for explicit reasoning controls")
+    if config.mode == "enabled":
+        if not capabilities.supports_enabled:
+            raise ReasoningNotSupportedError(f"Model '{spec.name}' does not expose an explicit enable control")
+        if spec.provider != OPENROUTER_PROVIDER_ID and capabilities.default_effort is None:
+            raise ReasoningNotSupportedError(
+                f"Model '{spec.name}' does not expose a default effort for explicit enable"
+            )
+        return ReasoningDecision(
+            config=config,
+            reason="enabled",
+            effective_effort=capabilities.default_effort,
+        )
+    if config.mode == "effort":
+        assert config.effort is not None
+        if capabilities.effort_support == "none":
+            raise ReasoningNotSupportedError(f"Model '{spec.name}' does not expose an effort selector")
+        if capabilities.effort_support == "unknown":
+            raise ReasoningNotSupportedError(f"Model '{spec.name}' has unknown reasoning effort capabilities")
+        if capabilities.effort_support == "allowlist" and config.effort not in capabilities.supported_efforts:
+            raise ReasoningNotSupportedError(
+                f"reasoning effort '{config.effort}' is not supported by model '{spec.name}'; "
+                f"supported values: {list(capabilities.supported_efforts)}"
+            )
+        return ReasoningDecision(config=config, reason="effort", effective_effort=config.effort)
+    if config.mode == "budget":
+        if capabilities.supports_max_tokens is not True:
+            raise ReasoningNotSupportedError(f"Model '{spec.name}' does not support an explicit reasoning token budget")
+        return ReasoningDecision(config=config, reason="budget")
+    raise ReasoningNotSupportedError(f"Unsupported reasoning mode {config.mode!r}")
+
+
+def request_reasoning_efforts(capabilities: ReasoningCapabilities | None) -> list[ReasoningEffortValue] | None:
+    """The exact effort values a request may carry for these capabilities.
+
+    ``"none"`` is a capability fact (the model can be told not to think), never
+    a request value: :class:`ReasoningConfig` rejects ``mode="effort"`` with
+    ``effort="none"`` and expresses that intent as ``mode="disabled"``. Both the
+    ``allowlist`` and ``all`` effort-support shapes go through here so the
+    picker a client renders is exactly the set ``resolve_reasoning`` accepts.
+    """
+    if capabilities is None or capabilities.effort_support in {"none", "unknown"}:
+        return None
+    if capabilities.effort_support == "all":
+        return [effort for effort in _REASONING_EFFORT_ORDER if effort != "none"]
+    return [effort for effort in capabilities.supported_efforts if effort != "none"]
+
+
+_REASONING_BUDGET_LABEL_PREFIX = "budget:"
+
+
+def reasoning_config_label(config: ReasoningConfig) -> str:
+    """One canonical short token for a reasoning intent.
+
+    Surfaces that record a reasoning *transition* rather than dispatch one — the
+    chat-configuration timeline in particular — need a single comparable,
+    persistable string for each side. Every ``ReasoningConfig`` mode maps to
+    exactly one token, so a budget change and an enable change are as
+    representable as an effort change.
+    """
+    if config.mode == "effort":
+        assert config.effort is not None
+        return config.effort
+    if config.mode == "budget":
+        assert config.reasoning_budget_tokens is not None
+        return f"{_REASONING_BUDGET_LABEL_PREFIX}{config.reasoning_budget_tokens}"
+    if config.mode == "disabled":
+        return "none"
+    if config.mode == "enabled":
+        return "enabled"
+    return "default"
+
+
+def supported_reasoning_efforts_payload(capabilities: ReasoningCapabilities | None) -> list[str] | None:
+    """The effort picker one client should render for these capabilities.
+
+    ``allowlist`` models publish exactly what they declared, including ``"none"``
+    where they can be turned off — that is the shipped wire meaning of this
+    field, and clients map ``"none"`` to ``mode="disabled"``.
+
+    ``all`` models (OpenRouter routes whose upstream declares no restriction)
+    used to publish ``null``, which rendered as an empty picker on exactly the
+    models this control exists for. They now publish the full effort enum, with
+    ``"none"`` included on the same condition an allowlist model would carry it:
+    the model can actually stop reasoning.
+    """
+    if capabilities is None or capabilities.effort_support in {"none", "unknown"}:
+        return None
+    if capabilities.effort_support == "allowlist":
+        return list(capabilities.supported_efforts)
+    return [effort for effort in _REASONING_EFFORT_ORDER if effort != "none" or capabilities.supports_disabled]
+
+
+BACKGROUND_REASONING_EFFORT: ReasoningEffortValue = "low"
+
+
+def background_reasoning_for_model(model: str) -> ReasoningConfig:
+    """The pinned reasoning intent for framework-owned background helper calls.
+
+    Summaries, titles, guardrails, KB enrichment, query rewriting, vision
+    captions and the rest are background work: they want the cheapest thinking
+    that still answers, and they must never inherit whatever the chat path
+    happens to default to — a default change would silently move their cost and
+    latency budget.
+
+    This reproduces exactly the contract the deleted global
+    ``DEFAULT_CHAT_REASONING_EFFORT = "low"`` carried through the equally
+    deleted ``map_reasoning_effort_for_model``: ``"low"``, raised to the
+    model's floor when its lowest selectable effort is above low, and omitted
+    entirely for models with no reasoning controls. Pinning a bare ``effort="low"`` instead
+    would turn every non-reasoning helper model into a hard rejection — 33 of
+    the 71 code-owned specs declare no reasoning controls at all.
+
+    The pin is computed against the model the caller names. If tenant model
+    policy later remaps the request to a model that cannot honour it, the
+    dispatch boundary rejects it loudly rather than quietly changing the intent.
+    """
+    efforts = request_reasoning_efforts(getattr(get_model_spec(model), "reasoning", None))
+    if not efforts:
+        return ReasoningConfig()
+    if BACKGROUND_REASONING_EFFORT in efforts:
+        return ReasoningConfig(mode="effort", effort=BACKGROUND_REASONING_EFFORT)
+    floor = min(efforts, key=lambda effort: _REASONING_EFFORT_RANK[effort])
+    if _REASONING_EFFORT_RANK[BACKGROUND_REASONING_EFFORT] < _REASONING_EFFORT_RANK[floor]:
+        return ReasoningConfig(mode="effort", effort=floor)
+    raise ReasoningNotSupportedError(
+        f"Model '{model}' does not support background reasoning effort "
+        f"'{BACKGROUND_REASONING_EFFORT}'; supported values: {efforts}"
+    )
+
+
+def cheapest_supported_reasoning(spec: ModelSpec | None) -> ReasoningConfig:
+    """The cheapest reasoning intent ``spec`` actually accepts.
+
+    Callers that only want to warm a connection or a prompt cache want the
+    least thinking the model will agree to. ``mode="disabled"`` is cheapest but
+    is a hard error on models that cannot stop reasoning, so fall back to the
+    lowest supported effort, then to ``mode="omitted"`` (send no reasoning
+    control at all) for models that expose no selector.
+    """
+    capabilities = getattr(spec, "reasoning", None) if spec is not None else None
+    if capabilities is None or capabilities.state in {"unsupported", "unknown"}:
+        return ReasoningConfig(mode="disabled")
+    if capabilities.supports_disabled:
+        return ReasoningConfig(mode="disabled")
+    efforts = request_reasoning_efforts(capabilities)
+    if efforts:
+        return ReasoningConfig(mode="effort", effort=min(efforts, key=lambda e: _REASONING_EFFORT_RANK[e]))
+    return ReasoningConfig(mode="omitted")
+
+
+def encode_openrouter_reasoning(decision: ReasoningDecision, spec: ModelSpec) -> dict[str, Any]:
+    """Encode an already-validated decision for OpenRouter Chat Completions."""
+    if spec.provider != "openrouter":
+        raise ValueError(f"OpenRouter reasoning encoding received non-OpenRouter model '{spec.name}'")
+    if decision.config.mode == "omitted":
+        return {}
+    if decision.config.mode == "enabled":
+        return {"enabled": True}
+    if decision.config.mode == "disabled":
+        return {"enabled": False} if spec.reasoning and spec.reasoning.state in {"supported", "mandatory"} else {}
+    if decision.config.mode == "effort":
+        assert decision.config.effort is not None
+        return {"effort": decision.config.effort}
+    if decision.config.mode == "budget":
+        assert decision.config.reasoning_budget_tokens is not None
+        return {"max_tokens": decision.config.reasoning_budget_tokens}
+    raise ValueError(f"Unsupported OpenRouter reasoning mode: {decision.config.mode!r}")
+
+
+def encode_openrouter_reasoning_visibility(
+    include_reasoning: bool | None,
+    spec: ModelSpec,
+) -> dict[str, Any]:
+    """Encode response visibility without changing the reasoning decision.
+
+    OpenRouter's ``exclude`` flag controls whether reasoning is returned to the
+    caller; it does not enable, disable, or select the model's reasoning mode.
+    Keep this carrier separate from :class:`ReasoningConfig` so the runtime
+    cannot accidentally treat a display preference as a reasoning request.
+    """
+    if include_reasoning is None:
+        return {}
+    if spec.provider != OPENROUTER_PROVIDER_ID:
+        raise ValueError(f"OpenRouter reasoning visibility received non-OpenRouter model '{spec.name}'")
+    return {"exclude": not include_reasoning}
+
+
 LLM_CONFIG_KEYS: frozenset[str] = frozenset(
     {
         "model",
         "temperature",
         "max_tokens",
+        "reasoning",
         "reasoning_effort",
+        "include_reasoning",
         "top_p",
         "frequency_penalty",
         "presence_penalty",
@@ -293,7 +695,14 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1050000,
         "openai",
         "OpenAI's frontier GPT-5.6 model for complex professional work",
-        ["none", "low", "medium", "high", "xhigh", "max"],
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("none", "low", "medium", "high", "xhigh", "max"),
+            default_effort="low",
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
         cost_per_1k_tokens={
             "input": Decimal("0.004"),
             "output": Decimal("0.02"),
@@ -323,7 +732,14 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1050000,
         "openai",
         "Balanced GPT-5.6 model for everyday production workloads",
-        ["none", "low", "medium", "high", "xhigh", "max"],
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("none", "low", "medium", "high", "xhigh", "max"),
+            default_effort="low",
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
         cost_per_1k_tokens={
             "input": Decimal("0.002"),
             "output": Decimal("0.012"),
@@ -353,7 +769,14 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1050000,
         "openai",
         "Cost-efficient GPT-5.6 model for high-volume workloads",
-        ["none", "low", "medium", "high", "xhigh", "max"],
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("none", "low", "medium", "high", "xhigh", "max"),
+            default_effort="low",
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
         cost_per_1k_tokens={
             "input": Decimal("0.0002"),
             "output": Decimal("0.0012"),
@@ -384,7 +807,14 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1050000,
         "openai",
         "OpenAI's best model for agents, coding, and long-context professional work",
-        ["none", "low", "medium", "high", "xhigh"],
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("none", "low", "medium", "high", "xhigh"),
+            default_effort="low",
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
         cost_per_1k_tokens={
             "input": Decimal("0.005"),
             "output": Decimal("0.03"),
@@ -414,7 +844,13 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1050000,
         "openai",
         "Higher-accuracy GPT-5.5 variant for the hardest professional and research workflows",
-        ["medium", "high", "xhigh"],
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("medium", "high", "xhigh"),
+            default_effort="medium",
+            supports_enabled=True,
+        ),
         cost_per_1k_tokens={"input": Decimal("0.03"), "output": Decimal("0.18"), "cached": None, "cache_write": None},
         long_context_token_threshold=272000,
         long_context_cost_per_1k_tokens={
@@ -439,7 +875,14 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1050000,
         "openai",
         "Frontier model for agentic, coding, and professional workflows",
-        ["none", "low", "medium", "high", "xhigh"],
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("none", "low", "medium", "high", "xhigh"),
+            default_effort="low",
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
         cost_per_1k_tokens={
             "input": Decimal("0.0025"),
             "output": Decimal("0.015"),
@@ -469,7 +912,14 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         272000,
         "openai",
         "Strongest mini model for coding, computer use, and subagents",
-        ["none", "low", "medium", "high", "xhigh"],
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("none", "low", "medium", "high", "xhigh"),
+            default_effort="low",
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
         cost_per_1k_tokens={
             "input": Decimal("0.00075"),
             "output": Decimal("0.0045"),
@@ -492,7 +942,14 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         272000,
         "openai",
         "Cheapest GPT-5.4-class model for high-volume tasks",
-        ["none", "low", "medium", "high", "xhigh"],
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("none", "low", "medium", "high", "xhigh"),
+            default_effort="low",
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
         cost_per_1k_tokens={
             "input": Decimal("0.0002"),
             "output": Decimal("0.00125"),
@@ -530,7 +987,15 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         200000,
         "anthropic",
         "Claude 4 Sonnet model",
-        ["none", "low", "medium", "high", "xhigh", "max"],
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("none", "low", "medium", "high", "xhigh", "max"),
+            supports_max_tokens=True,
+            default_effort="low",
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
         cost_per_1k_tokens={
             "input": Decimal("0.003"),
             "output": Decimal("0.015"),
@@ -552,7 +1017,15 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         200000,
         "anthropic",
         "Claude 4 flagship model",
-        ["none", "low", "medium", "high", "xhigh", "max"],
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("none", "low", "medium", "high", "xhigh", "max"),
+            supports_max_tokens=True,
+            default_effort="low",
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
         cost_per_1k_tokens={
             "input": Decimal("0.015"),
             "output": Decimal("0.075"),
@@ -574,7 +1047,15 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         200000,
         "anthropic",
         "Claude 4.1 enhanced model",
-        ["none", "low", "medium", "high", "xhigh", "max"],
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("none", "low", "medium", "high", "xhigh", "max"),
+            supports_max_tokens=True,
+            default_effort="low",
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
         cost_per_1k_tokens={
             "input": Decimal("0.015"),
             "output": Decimal("0.075"),
@@ -596,7 +1077,15 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         200000,
         "anthropic",
         "Claude 4.5 flagship model",
-        ["none", "low", "medium", "high", "xhigh", "max"],
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("none", "low", "medium", "high", "xhigh", "max"),
+            supports_max_tokens=True,
+            default_effort="low",
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
         cost_per_1k_tokens={
             "input": Decimal("0.005"),
             "output": Decimal("0.025"),
@@ -618,7 +1107,14 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1000000,
         "anthropic",
         "Anthropic's most intelligent model for agents and coding",
-        ["none", "low", "medium", "high", "max"],
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("none", "low", "medium", "high", "max"),
+            default_effort="low",
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
         cost_per_1k_tokens={
             "input": Decimal("0.005"),
             "output": Decimal("0.025"),
@@ -640,7 +1136,14 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1000000,
         "anthropic",
         "Anthropic's latest Sonnet model for agents, coding, and long-context reasoning",
-        ["none", "low", "medium", "high", "max"],
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("none", "low", "medium", "high", "max"),
+            default_effort="low",
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
         cost_per_1k_tokens={
             "input": Decimal("0.003"),
             "output": Decimal("0.015"),
@@ -662,7 +1165,14 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1000000,
         "anthropic",
         "Claude Opus model for complex reasoning, vision tasks, memory, and agentic coding",
-        ["none", "low", "medium", "high", "xhigh", "max"],
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("none", "low", "medium", "high", "xhigh", "max"),
+            default_effort="low",
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
         cost_per_1k_tokens={
             "input": Decimal("0.005"),
             "output": Decimal("0.025"),
@@ -684,7 +1194,14 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1000000,
         "anthropic",
         "Anthropic's newest Opus model for long-running agents, coding, and professional workflows",
-        ["none", "low", "medium", "high", "xhigh", "max"],
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("none", "low", "medium", "high", "xhigh", "max"),
+            default_effort="low",
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
         cost_per_1k_tokens={
             "input": Decimal("0.005"),
             "output": Decimal("0.025"),
@@ -706,7 +1223,15 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         200000,
         "anthropic",
         "Claude 4.5 balanced model",
-        ["none", "low", "medium", "high", "xhigh", "max"],
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("none", "low", "medium", "high", "xhigh", "max"),
+            supports_max_tokens=True,
+            default_effort="low",
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
         cost_per_1k_tokens={
             "input": Decimal("0.003"),
             "output": Decimal("0.015"),
@@ -728,7 +1253,15 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         200000,
         "anthropic",
         "Claude 4.5 fast and efficient model",
-        ["none", "low", "medium", "high", "xhigh", "max"],
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("none", "low", "medium", "high", "xhigh", "max"),
+            supports_max_tokens=True,
+            default_effort="low",
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
         cost_per_1k_tokens={
             "input": Decimal("0.001"),
             "output": Decimal("0.005"),
@@ -750,7 +1283,13 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1000000,
         "anthropic",
         "Anthropic's latest Sonnet model for fast, capable agentic work",
-        ["low", "medium", "high", "max"],
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("low", "medium", "high", "max"),
+            default_effort="low",
+            supports_enabled=True,
+        ),
         cost_per_1k_tokens={
             "input": Decimal("0.002"),
             "output": Decimal("0.01"),
@@ -773,7 +1312,13 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1000000,
         "anthropic",
         "Anthropic's flagship model for complex agentic and enterprise work",
-        ["low", "medium", "high", "xhigh", "max"],
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("low", "medium", "high", "xhigh", "max"),
+            default_effort="low",
+            supports_enabled=True,
+        ),
         cost_per_1k_tokens={
             "input": Decimal("0.005"),
             "output": Decimal("0.025"),
@@ -796,7 +1341,13 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1000000,
         "anthropic",
         "Anthropic's most capable generally available model for long-running agents",
-        ["low", "medium", "high", "xhigh", "max"],
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("low", "medium", "high", "xhigh", "max"),
+            default_effort="low",
+            supports_enabled=True,
+        ),
         cost_per_1k_tokens={
             "input": Decimal("0.01"),
             "output": Decimal("0.05"),
@@ -819,7 +1370,13 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1000000,
         "anthropic",
         "Limited-availability Anthropic model for approved Project Glasswing customers",
-        ["low", "medium", "high", "xhigh", "max"],
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("low", "medium", "high", "xhigh", "max"),
+            default_effort="low",
+            supports_enabled=True,
+        ),
         cost_per_1k_tokens={
             "input": Decimal("0.01"),
             "output": Decimal("0.05"),
@@ -852,7 +1409,15 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         200000,
         "bedrock",
         "Claude Sonnet 4 served through Amazon Bedrock",
-        ["none", "low", "medium", "high", "xhigh", "max"],
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("none", "low", "medium", "high", "xhigh", "max"),
+            supports_max_tokens=True,
+            default_effort="low",
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
         cost_per_1k_tokens={
             "input": Decimal("0.003"),
             "output": Decimal("0.015"),
@@ -876,7 +1441,15 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         200000,
         "bedrock",
         "Claude 3.7 Sonnet served through Amazon Bedrock",
-        ["none", "low", "medium", "high"],
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("none", "low", "medium", "high"),
+            supports_max_tokens=True,
+            default_effort="low",
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
         cost_per_1k_tokens={
             "input": Decimal("0.003"),
             "output": Decimal("0.015"),
@@ -966,7 +1539,13 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         131072,
         "xai",
         "Smaller, more efficient Grok 3",
-        ["low", "high"],
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("low", "high"),
+            default_effort="low",
+            supports_enabled=True,
+        ),
         cost_per_1k_tokens={
             "input": Decimal("0.0003"),
             "output": Decimal("0.0005"),
@@ -1007,7 +1586,14 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1000000,
         "xai",
         "xAI's recommended flagship model for agentic tool calling and instruction following",
-        ["none", "low", "medium", "high"],
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("none", "low", "medium", "high"),
+            default_effort="low",
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
         cost_per_1k_tokens={
             "input": Decimal("0.00125"),
             "output": Decimal("0.0025"),
@@ -1028,7 +1614,13 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         2000000,
         "xai",
         "High-context Grok 4.20 reasoning model",
-        ["low", "medium", "high"],
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("low", "medium", "high"),
+            default_effort="low",
+            supports_enabled=True,
+        ),
         cost_per_1k_tokens={
             "input": Decimal("0.00125"),
             "output": Decimal("0.0025"),
@@ -1048,7 +1640,13 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         2000000,
         "xai",
         "High-context Grok 4.20 reasoning model pinned to the 0309 release",
-        ["low", "medium", "high"],
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("low", "medium", "high"),
+            default_effort="low",
+            supports_enabled=True,
+        ),
         cost_per_1k_tokens={
             "input": Decimal("0.00125"),
             "output": Decimal("0.0025"),
@@ -1106,7 +1704,13 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         2000000,
         "xai",
         "Beta high-context Grok model that coordinates multiple agents for deeper research",
-        ["low", "medium", "high", "xhigh"],
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("low", "medium", "high", "xhigh"),
+            default_effort="low",
+            supports_enabled=True,
+        ),
         cost_per_1k_tokens={
             "input": Decimal("0.00125"),
             "output": Decimal("0.0025"),
@@ -1126,7 +1730,13 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         2000000,
         "xai",
         "Beta high-context Grok multi-agent model pinned to the 0309 release",
-        ["low", "medium", "high", "xhigh"],
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("low", "medium", "high", "xhigh"),
+            default_effort="low",
+            supports_enabled=True,
+        ),
         cost_per_1k_tokens={
             "input": Decimal("0.00125"),
             "output": Decimal("0.0025"),
@@ -1187,7 +1797,14 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1048576,
         "google",
         "Google's advanced Gemini 3 model for multimodal reasoning and agentic coding",
-        GEMINI_REASONING_EFFORTS,
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("none", "low", "medium", "high"),
+            default_effort="low",
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
         cost_per_1k_tokens={
             "input": Decimal("0.002"),
             "output": Decimal("0.012"),
@@ -1214,7 +1831,14 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1048576,
         "google",
         "Fast Gemini 3 with superior search and grounding",
-        GEMINI_REASONING_EFFORTS,
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("none", "low", "medium", "high"),
+            default_effort="low",
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
         cost_per_1k_tokens={
             "input": Decimal("0.0005"),
             "output": Decimal("0.003"),
@@ -1234,7 +1858,14 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1048576,
         "google",
         "Google's most intelligent Flash model for sustained agentic and coding workflows",
-        GEMINI_REASONING_EFFORTS,
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("none", "low", "medium", "high"),
+            default_effort="low",
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
         cost_per_1k_tokens={
             "input": Decimal("0.0015"),
             "output": Decimal("0.009"),
@@ -1254,7 +1885,14 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1048576,
         "google",
         "Cost-efficient Gemini 3.1 model for high-volume agentic tasks",
-        GEMINI_REASONING_EFFORTS,
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("none", "low", "medium", "high"),
+            default_effort="low",
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
         cost_per_1k_tokens={
             "input": Decimal("0.00025"),
             "output": Decimal("0.0015"),
@@ -1274,7 +1912,14 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1048576,
         "google",
         "Google's state-of-the-art multipurpose model",
-        GEMINI_REASONING_EFFORTS,
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("none", "low", "medium", "high"),
+            default_effort="low",
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
         cost_per_1k_tokens={
             "input": Decimal("0.00125"),
             "output": Decimal("0.01"),
@@ -1301,7 +1946,14 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1048576,
         "google",
         "Hybrid reasoning model with 1M context and thinking budgets",
-        GEMINI_REASONING_EFFORTS,
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("none", "low", "medium", "high"),
+            default_effort="low",
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
         cost_per_1k_tokens={
             "input": Decimal("0.0003"),
             "output": Decimal("0.0025"),
@@ -1321,7 +1973,14 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1048576,
         "google",
         "Most cost-effective Gemini model for scale",
-        GEMINI_REASONING_EFFORTS,
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("none", "low", "medium", "high"),
+            default_effort="low",
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
         cost_per_1k_tokens={
             "input": Decimal("0.0001"),
             "output": Decimal("0.0004"),
@@ -1754,6 +2413,16 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=32768,
         default_temperature=0.7,
         supports_tools=True,
+        # OpenRouter documents this as a thinking model with the provider
+        # reasoning object; its effort selector is gateway-normalized rather
+        # than a route-specific allowlist.
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="all",
+            supports_max_tokens=True,
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
         supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2025-07-25",
     ),
@@ -1823,32 +2492,20 @@ _PROVIDER_DISPLAY_ORDER_INDEX = {provider: index for index, provider in enumerat
 _MODEL_CATEGORY_DISPLAY_ORDER = {"chat": 0, "embedding": 1, "rerank": 2}
 
 
-def _clamp_reasoning_effort_for_model(effort: str, supported: list[str]) -> str:
-    """Upgrade or downgrade effort to the nearest tier the model actually accepts."""
-    if not supported:
-        raise ValueError("reasoning-capable models must declare at least one supported reasoning effort")
-    if effort in supported:
-        return effort
-    requested_rank = _REASONING_EFFORT_RANK.get(effort, 1)
-    upgraded = [candidate for candidate in supported if _REASONING_EFFORT_RANK.get(candidate, 0) >= requested_rank]
-    if upgraded:
-        return min(upgraded, key=lambda candidate: _REASONING_EFFORT_RANK[candidate])
-    downgraded = [candidate for candidate in supported if _REASONING_EFFORT_RANK.get(candidate, 0) <= requested_rank]
-    if downgraded:
-        return max(downgraded, key=lambda candidate: _REASONING_EFFORT_RANK[candidate])
-    return supported[0]
-
-
-def _resolve_default_reasoning_effort(supported: list[str]) -> str:
-    return _clamp_reasoning_effort_for_model(DEFAULT_REASONING_EFFORT, supported)
-
-
 def _validate_default_reasoning_effort_contract(specs: Mapping[str, ModelSpec], *, source: str) -> None:
     invalid = sorted(
         model_id
         for model_id, spec in specs.items()
-        if spec.supported_reasoning_efforts is not None
-        and _resolve_default_reasoning_effort(spec.supported_reasoning_efforts) not in spec.supported_reasoning_efforts
+        if spec.reasoning is not None
+        and spec.reasoning.state in {"supported", "mandatory"}
+        and spec.provider != OPENROUTER_PROVIDER_ID
+        and (
+            spec.reasoning.default_effort is None
+            or (
+                spec.reasoning.effort_support == "allowlist"
+                and spec.reasoning.default_effort not in spec.reasoning.supported_efforts
+            )
+        )
     )
     if invalid:
         raise ValueError(
@@ -2156,9 +2813,9 @@ def get_model_provider(model: str, *, default: str | None = "openai") -> str | N
 def get_default_reasoning_effort(model: str) -> str | None:
     """Return the catalog-owned default for a reasoning-capable model."""
     spec = get_model_spec(model)
-    if spec is None or spec.supported_reasoning_efforts is None:
+    if spec is None or spec.reasoning is None or spec.reasoning.state not in {"supported", "mandatory"}:
         return None
-    return _resolve_default_reasoning_effort(spec.supported_reasoning_efforts)
+    return spec.reasoning.default_effort
 
 
 def get_supported_model_ids() -> list[str]:
@@ -2410,6 +3067,16 @@ def _validate_llm_config_values(config: Mapping[str, Any], field_name: str) -> N
         if not isinstance(effort, str) or effort not in REASONING_EFFORT_VALUES:
             supported = ", ".join(sorted(REASONING_EFFORT_VALUES))
             raise ValueError(f"{field_name}.reasoning_effort must be one of: {supported}")
+    if "include_reasoning" in config and not isinstance(config["include_reasoning"], bool):
+        raise ValueError(f"{field_name}.include_reasoning must be a boolean")
+    if "reasoning" in config:
+        reasoning = config["reasoning"]
+        try:
+            ReasoningConfig.model_validate(reasoning)
+        except ValueError as exc:
+            raise ValueError(f"{field_name}.reasoning is invalid") from exc
+        if "reasoning_effort" in config:
+            raise ValueError(f"{field_name}.reasoning and legacy reasoning_effort cannot both be supplied")
     _validate_optional_float_range(config, "top_p", field_name, minimum=0.0, maximum=1.0)
     _validate_optional_float_range(config, "frequency_penalty", field_name, minimum=-2.0, maximum=2.0)
     _validate_optional_float_range(config, "presence_penalty", field_name, minimum=-2.0, maximum=2.0)
@@ -2478,6 +3145,15 @@ def apply_llm_config_update(
     """Apply a partial LLM-config update; null removes an optional setting."""
     patch = validate_llm_config_update(dict(update))
     merged = dict(current)
+    # MIGRATION BOUNDARY (finite, ends when no stored llm_config carries
+    # ``reasoning_effort``): a config persisted before the canonical
+    # ``reasoning`` field existed still holds the legacy key. A patch supplying
+    # ``reasoning`` is the client rewriting exactly that setting, so the legacy
+    # key it supersedes is dropped here rather than colliding with it in
+    # build_llm_config — which would make such a config permanently unpatchable.
+    # Every other path still rejects both keys together.
+    if patch.get("reasoning") is not None:
+        merged.pop("reasoning_effort", None)
     for key, value in patch.items():
         if value is None:
             merged.pop(key, None)
@@ -2623,47 +3299,6 @@ def normalize_temperature_for_model(model: str, temperature: float | None) -> fl
     return max(spec.min_temperature, min(spec.max_temperature, temperature))
 
 
-def map_reasoning_effort_for_model(effort: str | None, model: str) -> str | None:
-    """
-    Validate reasoning effort against model capabilities.
-
-    Returns the effort unchanged if supported, clamps to the nearest supported
-    tier when the requested effort is unavailable, None if the model doesn't
-    accept reasoning_effort at all, or raises ValueError on unknown efforts.
-    """
-    if effort is None:
-        return None
-
-    spec = get_model_spec(model)
-
-    if spec is not None and spec.supported_reasoning_efforts is None:
-        return None
-
-    if spec and spec.supported_reasoning_efforts is not None:
-        if effort in spec.supported_reasoning_efforts:
-            return effort
-        if effort not in _REASONING_EFFORT_RANK:
-            raise ValueError(
-                f"reasoning_effort='{effort}' is not supported by model '{model}'. "
-                f"Supported values: {spec.supported_reasoning_efforts}"
-            )
-        requested_rank = _REASONING_EFFORT_RANK[effort]
-        min_supported = min(
-            spec.supported_reasoning_efforts,
-            key=lambda candidate: _REASONING_EFFORT_RANK[candidate],
-        )
-        if requested_rank < _REASONING_EFFORT_RANK[min_supported]:
-            return min_supported
-        raise ValueError(
-            f"reasoning_effort='{effort}' is not supported by model '{model}'. "
-            f"Supported values: {spec.supported_reasoning_efforts}"
-        )
-
-    # Known spec without reasoning support (e.g. Bedrock Claude 3.5), or an
-    # unknown model — don't send reasoning_effort to avoid provider errors.
-    return None
-
-
 class LLMGenerationConfig(BaseModel):
     """Validated generation knobs for framework-owned LLM operations."""
 
@@ -2672,7 +3307,11 @@ class LLMGenerationConfig(BaseModel):
     model: SupportedModelId | None = None
     temperature: float | None = None
     max_tokens: int | None = None
+    reasoning: ReasoningConfig | None = None
     reasoning_effort: ReasoningEffortValue | None = None
+    # OpenRouter-only: controls OpenRouter's ``reasoning.exclude`` response-visibility
+    # flag. Supplying it for any other provider's model is rejected at dispatch.
+    include_reasoning: bool | None = None
     top_p: float | None = None
     frequency_penalty: float | None = None
     presence_penalty: float | None = None
@@ -2694,10 +3333,10 @@ class LLMGenerationConfig(BaseModel):
         spec = get_model_spec(self.model)
         if spec is None:
             raise ValueError(f"llm_config.model '{self.model}' has no ModelSpec")
-        if self.reasoning_effort is not None:
-            mapped_effort = map_reasoning_effort_for_model(self.reasoning_effort, self.model)
-            if mapped_effort is None:
-                raise ValueError(f"llm_config.model '{self.model}' does not support reasoning_effort")
+        if self.reasoning is not None and self.reasoning_effort is not None:
+            raise ValueError("llm_config.reasoning and legacy reasoning_effort cannot both be supplied")
+        reasoning_config = self.reasoning or ReasoningConfig.from_legacy(self.reasoning_effort)
+        resolve_reasoning(reasoning_config, spec)
         if self.max_tokens is not None and spec.max_tokens is not None and self.max_tokens > spec.max_tokens:
             raise ValueError(f"llm_config.max_tokens exceeds {spec.max_tokens} for model '{self.model}'")
         if self.temperature is not None and not spec.min_temperature <= self.temperature <= spec.max_temperature:
@@ -2723,10 +3362,11 @@ class LLMGenerationConfig(BaseModel):
                 f"llm_config.model '{self.model}' does not support sampling parameters: "
                 f"{', '.join(unsupported_sampling)}"
             )
-        thinking_enabled = self.reasoning_effort not in (None, "none") and spec.thinking_mechanism is not None
+        effective_effort = reasoning_config.effort
+        thinking_enabled = effective_effort is not None and spec.thinking_mechanism is not None
         if thinking_enabled and spec.thinking_mechanism == "budget" and self.max_tokens is not None:
-            assert self.reasoning_effort is not None
-            budget_tokens = _REASONING_BUDGET_TOKENS[self.reasoning_effort]
+            assert effective_effort is not None
+            budget_tokens = _REASONING_BUDGET_TOKENS[effective_effort]
             if self.max_tokens <= budget_tokens:
                 raise ValueError(
                     f"llm_config.max_tokens must exceed reasoning budget {budget_tokens} for model '{self.model}'"

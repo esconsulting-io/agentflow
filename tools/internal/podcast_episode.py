@@ -31,7 +31,7 @@ from framework.attachments import ingest_bytes
 from framework.context.tool_context import get_agent_id, get_tenant_id, get_user_id
 from framework.exceptions import ToolError
 from framework.llm.litellm_service import LiteLLMService
-from framework.llm.model_registry import SupportedModelId, normalize_supported_model_id
+from framework.llm.model_registry import SupportedModelId, background_reasoning_for_model, normalize_supported_model_id
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import LLMParams
@@ -386,7 +386,6 @@ async def _generate_script(
     allow_model_policy_fallback: bool,
     voice_a_id: str,
     voice_b_id: str,
-    reasoning_effort: str | None = None,
 ) -> dict[str, Any]:
     llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
     try:
@@ -422,7 +421,10 @@ async def _generate_script(
             max_tokens=llm_config["max_tokens"],
             response_format=params.response_format,
             stream=False,
-            reasoning_effort=reasoning_effort,
+            # Pin background reasoning explicitly: this helper must never inherit a
+            # chat-path reasoning default, whose change would silently move its
+            # cost and latency budget.
+            reasoning=background_reasoning_for_model(params.model),
             tenant_id=get_tenant_id(),
             allow_model_policy_fallback=False,
             request_timeout=LLM_LONG_TOOL_REQUEST_TIMEOUT,
@@ -675,7 +677,6 @@ async def create_podcast_episode(
             allow_model_policy_fallback=not explicit_script_model,
             voice_a_id=host_a_voice,
             voice_b_id=host_b_voice,
-            reasoning_effort=None,
         )
         scripted_artifact = await ArtifactService.update_artifact_content(artifact_id, content, message_id)
         if scripted_artifact is None:

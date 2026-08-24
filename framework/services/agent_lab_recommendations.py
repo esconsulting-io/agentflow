@@ -11,6 +11,7 @@ from config.settings import (
 )
 from framework.database.base import ConversationData
 from framework.llm.litellm_service import LiteLLMService
+from framework.llm.model_registry import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
 from framework.llm.service_tier import get_background_service_tier
 from framework.logging.enhanced_logger import get_logger
@@ -488,6 +489,10 @@ async def recommend_agent_lab_configurations(
         temperature=DEFAULT_RECOMMENDER_LLM_TEMPERATURE,
         max_tokens=RECOMMENDATION_MAX_TOKENS,
         stream=False,
+        # Pin background reasoning explicitly: this helper must never inherit a
+        # chat-path reasoning default, whose change would silently move its
+        # cost and latency budget.
+        reasoning=background_reasoning_for_model(resolved_model.model),
         response_format=recommendation_response_format(),
         tenant_id=tenant_id,
         service_tier=get_background_service_tier(),

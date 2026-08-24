@@ -524,7 +524,10 @@ async def test_models_exposes_default_openrouter_model(client_with_stub_registry
         if supported_efforts is None:
             assert default_effort is None
         else:
-            assert default_effort in supported_efforts
+            # A picker without a provider-declared default is legitimate —
+            # effort_support="all" routes publish the full enum and no default.
+            # What must never happen is a default outside the published picker.
+            assert default_effort is None or default_effort in supported_efforts, model["id"]
 
 
 @pytest.mark.asyncio

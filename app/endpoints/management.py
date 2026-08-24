@@ -59,7 +59,7 @@ from framework.integrations.availability import (
     get_tool_integration_availability,
 )
 from framework.integrations.tool_dependencies import integration_dependency_payload
-from framework.llm.model_registry import apply_llm_config_update
+from framework.llm.model_registry import apply_llm_config_update, background_reasoning_for_model
 from framework.mcp.service import McpService
 from framework.mentions.catalog import list_mention_types
 from framework.models.agent_models import AgentInfo
@@ -1961,6 +1961,10 @@ async def generate_tool_code(
             model=model or "openai/gpt-5.4",
             temperature=temperature,
             stream=False,
+            # Pin background reasoning explicitly: this helper must never inherit a
+            # chat-path reasoning default, whose change would silently move its
+            # cost and latency budget.
+            reasoning=background_reasoning_for_model(model or "openai/gpt-5.4"),
             tenant_id=current_user.tenant_name,
             allow_model_policy_fallback=request.model is None,
             context=LLMUsageContext(

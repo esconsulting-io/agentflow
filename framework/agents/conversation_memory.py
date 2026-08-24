@@ -31,7 +31,7 @@ from config.settings import (
 from framework.agents.message_seq import message_seq
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.llm.litellm_service import _litellm_token_counter, _preserve_reasoning_content_for_dispatch
-from framework.llm.model_registry import get_model_context_window
+from framework.llm.model_registry import ReasoningConfig, get_model_context_window
 from framework.llm.utils import extract_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole, normalize_role
@@ -2028,7 +2028,10 @@ class ConversationMemoryManager:
                 temperature=0.0,
                 stream=False,
                 max_tokens=max_tokens,
-                reasoning_effort="low",
+                # Pin reasoning explicitly so a service default cannot silently
+                # raise the summary latency budget. Summarization is background
+                # work - fastest reasoning wins.
+                reasoning=ReasoningConfig(mode="effort", effort="low"),
                 context=usage_context,
             ),
             timeout=self.config.summary_timeout_seconds,

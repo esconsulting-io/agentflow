@@ -37,6 +37,7 @@ from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fe
 from framework.knowledge.sources.website import WebsiteIngestionError, WebsiteKnowledgeSource
 from framework.knowledge.utils import get_document_type_from_extension
 from framework.llm.litellm_service import LiteLLMService
+from framework.llm.model_registry import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
 from framework.security.redaction import redact_text
@@ -472,6 +473,10 @@ async def preview_knowledge_base(
                     model=DEFAULT_ENRICHMENT_LLM_MODEL,
                     temperature=DEFAULT_ENRICHMENT_LLM_TEMPERATURE,
                     stream=False,
+                    # Pin background reasoning explicitly: this helper must never inherit a
+                    # chat-path reasoning default, whose change would silently move its
+                    # cost and latency budget.
+                    reasoning=background_reasoning_for_model(DEFAULT_ENRICHMENT_LLM_MODEL),
                     response_format=_KB_PREVIEW_SCHEMA,
                     tenant_id=current_user.tenant_name,
                     context=LLMUsageContext(

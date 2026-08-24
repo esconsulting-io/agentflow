@@ -15,6 +15,7 @@ from framework.knowledge.query_processors.base import (
     QueryProcessorResult,
 )
 from framework.knowledge.search_config import get_performance_constant
+from framework.llm.model_registry import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 
@@ -109,6 +110,10 @@ class MultiQueryProcessor(BaseQueryProcessor):
                     temperature=temperature,
                     max_tokens=max_tokens,
                     stream=False,
+                    # Pin background reasoning explicitly: this helper must never inherit a
+                    # chat-path reasoning default, whose change would silently move its
+                    # cost and latency budget.
+                    reasoning=background_reasoning_for_model(model),
                     response_format=_MULTI_QUERY_RESPONSE_FORMAT,
                     tenant_id=get_tenant_id(),
                 ),

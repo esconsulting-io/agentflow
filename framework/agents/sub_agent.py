@@ -21,16 +21,16 @@ from datetime import datetime
 from enum import Enum
 from functools import cached_property
 import json
-from typing import Any, cast
+from typing import Any, Optional, cast
 import uuid
 
-from pydantic import BaseModel, ConfigDict, Field, create_model
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, create_model
 
 from framework.agents.agent import Agent
 from framework.context.tool_context import get_personalization, set_personalization
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
-from framework.llm.model_registry import normalize_supported_model_id
+from framework.llm.model_registry import ReasoningConfig, normalize_supported_model_id
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, ExecutionContext, progress_delta_event
@@ -50,9 +50,9 @@ from framework.utils.serialization import safe_json_loads
 logger = get_logger()
 
 _SUB_AGENT_CONTROL_FIELD_NAMES = frozenset(
-    {"model", "temperature", "reasoning_effort", "blocking", "voice", "style", "verbosity"}
+    {"model", "temperature", "reasoning", "include_reasoning", "blocking", "voice", "style", "verbosity"}
 )
-_LLM_HIDDEN_CONTROL_FIELD_NAMES = frozenset({"model", "reasoning_effort"})
+_LLM_HIDDEN_CONTROL_FIELD_NAMES = frozenset({"model", "reasoning", "include_reasoning"})
 
 
 def _string_option_enum(name: str, options: dict[str, tuple[str, str]]) -> Any:
@@ -82,11 +82,23 @@ def _sub_agent_control_fields() -> dict[str, tuple[Any, Any]]:
                 description="Temperature override.",
             ),
         ),
-        "reasoning_effort": (
-            str | None,
+        "reasoning": (
+            ReasoningConfig | None,
             Field(
                 default=None,
-                description="Reasoning effort override.",
+                description="Canonical reasoning control override.",
+            ),
+        ),
+        "include_reasoning": (
+            # StrictBool is an Annotated alias, so it cannot take part in a
+            # ``X | None`` union expression; Optional[...] is the same type.
+            Optional[StrictBool],  # noqa: UP045
+            Field(
+                default=None,
+                description=(
+                    "OpenRouter-only: whether provider reasoning should be returned in the response. "
+                    "Supplying it for any other provider's model is rejected at dispatch."
+                ),
             ),
         ),
         "voice": (
@@ -289,7 +301,8 @@ class SubAgent(Agent):
         model: str | None = None,
         temperature: float | None = None,
         blocking: bool | None = None,
-        reasoning_effort: str | None = None,
+        reasoning: ReasoningConfig | None = None,
+        include_reasoning: bool | None = None,
         reasoning_summary: str | None = None,
         voice: str | None = None,
         style: str | None = None,
@@ -351,7 +364,6 @@ class SubAgent(Agent):
             call_id = build_call_id("sub_agent")
         if root_call_id is None and parent_call_id is not None:
             root_call_id = parent_call_id
-
         # When a control field is NOT active for this sub-agent (a custom
         # handoff model owns the name), the value is business payload, not
         # infrastructure metadata: demote it into ``payload_kwargs`` so it
@@ -364,7 +376,8 @@ class SubAgent(Agent):
         control_locals = {
             "model": model,
             "temperature": temperature,
-            "reasoning_effort": reasoning_effort,
+            "reasoning": reasoning,
+            "include_reasoning": include_reasoning,
             "blocking": blocking,
             "voice": voice,
             "style": style,
@@ -376,12 +389,18 @@ class SubAgent(Agent):
                 control_locals[field_name] = None
         model = control_locals["model"]
         temperature = control_locals["temperature"]
-        reasoning_effort = control_locals["reasoning_effort"]
+        reasoning = control_locals["reasoning"]
+        include_reasoning = control_locals["include_reasoning"]
         blocking = control_locals["blocking"]
         voice = control_locals["voice"]
         style = control_locals["style"]
         verbosity = control_locals["verbosity"]
-
+        if (
+            reasoning is not None
+            and "reasoning" in active_control_fields
+            and not isinstance(reasoning, ReasoningConfig)
+        ):
+            reasoning = ReasoningConfig.model_validate(reasoning)
         if payload_kwargs and getattr(type(self), "_sub_agent_input_model", None) is None:
             unexpected_fields = ", ".join(sorted(payload_kwargs))
             raise ValueError(
@@ -452,7 +471,8 @@ class SubAgent(Agent):
             "frequency_penalty": frequency_penalty,
             "presence_penalty": presence_penalty,
             "verbosity": verbosity,
-            "reasoning_effort": reasoning_effort,
+            "reasoning": reasoning,
+            "include_reasoning": include_reasoning,
             "reasoning_summary": reasoning_summary,
             "max_turns": max_turns,
             "selected_tools": selected_tools,

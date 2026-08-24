@@ -61,6 +61,7 @@ from framework.database.connection import get_current_tenant
 from framework.execution.runtime_context import AgentInvocationMode
 from framework.llm.model_registry import (
     JsonSchemaModelId,
+    ReasoningConfig,
     ReasoningEffortValue,
     SupportedModelId,
     supports_json_schema_response_format,
@@ -990,12 +991,36 @@ class ModelChatConfigurationChangeRequest(BaseModel):
     kind: Literal["model"]
     from_id: SupportedModelId
     to_id: SupportedModelId
-    from_reasoning_effort: ReasoningEffortValue
-    to_reasoning_effort: ReasoningEffortValue
+    # Canonical targets. A change record may express its reasoning transition
+    # with either the ReasoningConfig pair or the legacy effort pair, never a
+    # mixture — the legacy pair is only reachable by a client that also sends
+    # the request's legacy ``reasoning_effort`` field, and both retire together.
+    # Only the ReasoningConfig pair can express an enable or a token budget.
+    from_reasoning: ReasoningConfig | None = None
+    to_reasoning: ReasoningConfig | None = None
+    from_reasoning_effort: ReasoningEffortValue | None = None
+    to_reasoning_effort: ReasoningEffortValue | None = None
+
+    @property
+    def resolved_from_reasoning(self) -> ReasoningConfig:
+        return self.from_reasoning or ReasoningConfig.from_legacy(self.from_reasoning_effort)
+
+    @property
+    def resolved_to_reasoning(self) -> ReasoningConfig:
+        return self.to_reasoning or ReasoningConfig.from_legacy(self.to_reasoning_effort)
 
     @model_validator(mode="after")
     def validate_changed_configuration(self) -> "ModelChatConfigurationChangeRequest":
-        if self.from_id == self.to_id and self.from_reasoning_effort == self.to_reasoning_effort:
+        canonical = self.from_reasoning is not None and self.to_reasoning is not None
+        legacy = self.from_reasoning_effort is not None and self.to_reasoning_effort is not None
+        if canonical and legacy:
+            raise ValueError("reasoning and legacy reasoning_effort change targets cannot both be supplied")
+        if canonical == legacy:
+            raise ValueError(
+                "model chat configuration change requires both from/to reasoning targets "
+                "(either the reasoning pair or the legacy reasoning_effort pair)"
+            )
+        if self.from_id == self.to_id and self.resolved_from_reasoning == self.resolved_to_reasoning:
             raise ValueError("model chat configuration change must change model or reasoning effort")
         return self
 
@@ -1044,7 +1069,11 @@ class AgentRuntimeOverrides(BaseModel):
     top_p: float | None = Field(default=None, ge=0, le=1)
     frequency_penalty: float | None = Field(default=None, ge=-2, le=2)
     presence_penalty: float | None = Field(default=None, ge=-2, le=2)
+    reasoning: ReasoningConfig | None = None
     reasoning_effort: ReasoningEffortValue | None = None
+    # OpenRouter-only: controls OpenRouter's ``reasoning.exclude`` response-visibility
+    # flag. Supplying it for any other provider's model is rejected at dispatch.
+    include_reasoning: StrictBool | None = None
     reasoning_summary: Literal["auto", "concise", "detailed"] | None = None
     enable_reflection: StrictBool | None = None
     memory_policy: MemoryPolicy | None = None
@@ -1059,6 +1088,8 @@ class AgentRuntimeOverrides(BaseModel):
 
     @model_validator(mode="after")
     def validate_model_capabilities(self) -> Self:
+        if self.reasoning is not None and self.reasoning_effort is not None:
+            raise ValueError("reasoning and legacy reasoning_effort cannot both be supplied")
         if (
             self.response_format is not None
             and self.response_format["type"] == "json_schema"

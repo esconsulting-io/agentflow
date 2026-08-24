@@ -969,7 +969,7 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
         "top_p": 0.55,
         "frequency_penalty": -0.25,
         "presence_penalty": 0.75,
-        "reasoning_effort": "high",
+        "reasoning": {"mode": "effort", "effort": "high"},
         "verbosity": "low",
         "persist_trace_phases": True,
         "request_context": RuntimeContext(
@@ -1036,7 +1036,7 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
         top_p=0.55,
         frequency_penalty=-0.25,
         presence_penalty=0.75,
-        reasoning_effort="high",
+        reasoning={"mode": "effort", "effort": "high"},
         voice=None,
         style=None,
         verbosity="low",

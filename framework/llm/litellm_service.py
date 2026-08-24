@@ -70,7 +70,6 @@ from config.settings import (
     AGENTFLOW_BUDGET_REDIS_POOL_WAIT_MS,
     AGENTFLOW_BUDGET_REDIS_SOCKET_TIMEOUT_MS,
     DEFAULT_AGENT_MAX_TOKENS,
-    DEFAULT_CHAT_REASONING_EFFORT,
     DEFAULT_ENABLE_SEMANTIC_CACHE,
     DEFAULT_LLM_ACCOUNTING_DB_CONCURRENCY,
     DEFAULT_LLM_CONCURRENCY_LIMIT,
@@ -145,10 +144,8 @@ from framework.billing.provider_receipts import (
 from framework.budget.attempts import (
     AdmittedBudgetAttempt,
     ProviderAttemptBudgetManager,
-    maximum_provider_attempt_cost_usd,
 )
 from framework.budget.context import BudgetContext, get_current_budget_context
-from framework.budget.enforcement import BudgetAdmissionDenied, BudgetAdmissionUnavailable
 from framework.budget.identity import TenantShardIdentity
 from framework.cancellation import OperationCancelled
 from framework.context.tool_context import (
@@ -179,13 +176,17 @@ from framework.llm.model_registry import (
     DEEPSEEK_V4_REASONING_MODELS,
     SAMPLING_PARAMETER_NAMES,
     RateTable,
+    ReasoningConfig,
+    ReasoningNotSupportedError,
+    encode_openrouter_reasoning,
+    encode_openrouter_reasoning_visibility,
     get_canonical_model_id,
     get_model_context_window,
     get_model_provider,
     get_model_spec,
-    map_reasoning_effort_for_model,
     map_text_verbosity_for_model,
     normalize_temperature_for_model,
+    resolve_reasoning,
     supports_json_schema_response_format,
 )
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
@@ -432,6 +433,17 @@ _OPEN_PROVIDER_STREAM_DIAGNOSTIC = "open_provider_stream"
 _STREAM_MODEL_RESPONSE_DIAGNOSTIC = "stream_model_response"
 _RESERVATION_CEILING_PRICING_VERSION = "budget-reservation-ceiling"
 _RESPONSES_LOW_REASONING_MIN_OUTPUT_TOKENS = 256
+
+
+def _responses_sent_reasoning_effort(params: Mapping[str, Any]) -> str | None:
+    """The effort actually sent on the Responses path.
+
+    Responses carries the effort inside the ``reasoning`` object; the legacy
+    top-level ``reasoning_effort`` field is never sent there, so reading it
+    would report ``None`` for every request that did reason.
+    """
+    reasoning = params.get("reasoning")
+    return reasoning.get("effort") if isinstance(reasoning, Mapping) else None
 
 
 class DiagnosticPhaseChannel:
@@ -2042,6 +2054,8 @@ def _provider_request_rate_dimensions(
     """Capture provider price selectors before any network dispatch."""
     dimensions = {"service_tier": service_tier} if service_tier is not None else {}
     reasoning_effort = params.get("reasoning_effort")
+    if reasoning_effort is None and isinstance(params.get("reasoning"), dict):
+        reasoning_effort = params["reasoning"].get("effort")
     if isinstance(reasoning_effort, str) and reasoning_effort:
         dimensions["reasoning_effort"] = reasoning_effort
     if get_model_provider(model, default=None) != BEDROCK_PROVIDER_ID:
@@ -4582,68 +4596,9 @@ def _budget_context_for_provider_attempt(context: Any | None) -> BudgetContext |
     return None
 
 
-async def _prepare_provider_budget_attempt(
-    *,
-    tenant_id: str | None,
-    context: Any | None,
-    event_key: str,
-    requested_model: str,
-    resolved_model: str,
-    messages: list[dict],
-    tools: list[dict] | None,
-    max_output_tokens: int | None,
-    operation: str,
-    service_tier: str | None,
-    pricing_version: str,
-    reservation_ttl_seconds: int = 3600,
-) -> _ProviderBudgetAttempt | None:
-    """Retired. Budget enforcement is the legacy monthly-cap path again.
-
-    The provider-extensible budget subsystem is not in service: it failed closed
-    on any database with usage history, so admission refused every provider call.
-    Enforcement is ``check_and_reserve_tenant_capacity`` once more.
-
-    This returns ``None`` unconditionally -- not behind a setting. Every caller
-    already treats ``None`` as "no reservation to settle" because that was the
-    parameter's default before the refactor, so nothing downstream changes. The
-    unreachable body below is removed in a follow-up once the revert has soaked.
-    """
-
+async def _prepare_provider_budget_attempt(**_: Any) -> None:
+    """Retired provider-extensible budget path; monthly capacity owns admission."""
     return None
-    try:
-        input_tokens = await asyncio.to_thread(
-            _litellm_token_counter,
-            model=resolved_model,
-            messages=messages,
-        )
-        if tools:
-            input_tokens += await asyncio.to_thread(
-                _litellm_token_counter,
-                model=resolved_model,
-                text=json.dumps(tools, separators=(",", ":"), sort_keys=True),
-            )
-        reservation = maximum_provider_attempt_cost_usd(
-            model_name=resolved_model,
-            input_tokens=input_tokens,
-            max_output_tokens=max_output_tokens,
-            service_tier=service_tier,
-        )
-        return await prepare_provider_budget_attempt_with_reservation(
-            tenant_id=tenant_id,
-            context=context,
-            event_key=event_key,
-            requested_model=requested_model,
-            resolved_model=resolved_model,
-            reservation_usd=reservation,
-            operation=operation,
-            service_tier=service_tier,
-            pricing_version=pricing_version,
-            reservation_ttl_seconds=reservation_ttl_seconds,
-        )
-    except BudgetAdmissionDenied as exc:
-        raise BudgetLimitReached() from exc
-    except BudgetAdmissionUnavailable as exc:
-        raise BudgetEnforcementUnavailable("Budget admission is temporarily unavailable") from exc
 
 
 def _provider_attempt_budget_manager(
@@ -5277,42 +5232,6 @@ def _resolve_request_timeout(default_timeout: int | float, request_timeout: int 
     if not math.isfinite(resolved) or resolved <= 0:
         raise ValueError("request_timeout must be a positive finite number of seconds")
     return resolved
-
-
-def _effective_reasoning_effort(reasoning_effort: str | None, execution_role: str | None) -> str | None:
-    if reasoning_effort is not None:
-        return reasoning_effort
-    if execution_role == "sub_agent":
-        return None
-    return DEFAULT_CHAT_REASONING_EFFORT
-
-
-def _resolve_responses_reasoning_effort(
-    *,
-    reasoning_effort: str | None,
-    execution_role: str | None,
-    max_tokens: int | None,
-    target_model: str,
-) -> tuple[str | None, str | None]:
-    effective_effort = _effective_reasoning_effort(reasoning_effort, execution_role)
-    if effective_effort is None:
-        return None, None
-
-    disabled_reason: str | None = None
-    has_tiny_low_reasoning_budget = (
-        effective_effort == "low" and max_tokens is not None and max_tokens < _RESPONSES_LOW_REASONING_MIN_OUTPUT_TOKENS
-    )
-    if has_tiny_low_reasoning_budget:
-        spec = get_model_spec(target_model)
-        if (
-            spec is not None
-            and spec.supported_reasoning_efforts is not None
-            and "none" in spec.supported_reasoning_efforts
-        ):
-            effective_effort = "none"
-            disabled_reason = "low_reasoning_tight_output_budget"
-
-    return map_reasoning_effort_for_model(effective_effort, target_model), disabled_reason
 
 
 class InvalidPreviousResponseIdError(RuntimeError):
@@ -7432,6 +7351,8 @@ class LiteLLMService:
         context: Any | None = None,
         history_windowed: bool = False,
         reasoning_effort: str | None = None,
+        reasoning: ReasoningConfig | None = None,
+        include_reasoning: bool | None = None,
         tenant_id: str | None = None,
         service_tier: str | None = None,
         execution_role: str | None = None,
@@ -7513,18 +7434,16 @@ class LiteLLMService:
                         "model_remapped": resolved_model.model != requested_model,
                     }
         target_model = resolved_model.model
+        # Retained for caller compatibility; reasoning defaults are no longer
+        # selected from execution position.
+        _ = execution_role
         target_spec = get_model_spec(target_model)
         _validate_tool_support(target_model, tools)
         tool_catalog_diagnostics = _tool_catalog_diagnostics(tools)
-        if (
-            target_spec is None
-            and reasoning_effort not in (None, "none")
-            and extract_provider(target_model) == "anthropic"
-        ):
-            raise ValueError(
-                f"reasoning_effort='{reasoning_effort}' requires a registered Anthropic model spec for "
-                f"model '{target_model}'"
-            )
+        if reasoning is not None and reasoning_effort is not None:
+            raise ValueError("reasoning and legacy reasoning_effort cannot both be supplied")
+        reasoning_config = reasoning or ReasoningConfig.from_legacy(reasoning_effort)
+        reasoning_decision = resolve_reasoning(reasoning_config, target_spec)
         effective_service_tier = service_tier_for_model(service_tier, target_model)
         _set_diagnostic_fields(
             response_metadata,
@@ -7534,6 +7453,8 @@ class LiteLLMService:
             model_provider=get_model_provider(target_model),
             service_tier=effective_service_tier,
             stream=stream,
+            reasoning_mode=reasoning_config.mode,
+            reasoning_decision=reasoning_decision.reason,
         )
 
         # Heal a stale shared httpx if it's been closed (the OpenAI client library's
@@ -7705,80 +7626,61 @@ class LiteLLMService:
         if unsupported_sampling_params:
             _omit_sampling_params("model_capability", unsupported_sampling_params)
 
-        # Add reasoning parameters with model-specific mapping
-        effective_reasoning_effort = _effective_reasoning_effort(reasoning_effort, execution_role)
-
-        if effective_reasoning_effort is not None:
-            # Map reasoning effort based on model capabilities via model registry
-            mapped_effort = map_reasoning_effort_for_model(effective_reasoning_effort, target_model)
-
-            if mapped_effort is not None:
-                send_reasoning_effort = True
-                thinking_efforts = (
-                    target_spec.supported_reasoning_efforts
-                    if target_spec is not None and target_spec.thinking_mechanism is not None
-                    else None
+        thinking_budget: int | None = None
+        if target_spec is not None and target_spec.thinking_mechanism == "budget":
+            # Budgeted Anthropic thinking needs a strict fit check. Adaptive
+            # thinking has no budget_tokens; do not ask LiteLLM to infer the
+            # mechanism from its mutable model map.
+            if reasoning_config.mode == "budget":
+                thinking_budget = reasoning_config.reasoning_budget_tokens
+            elif reasoning_decision.effective_effort is not None:
+                anthropic_thinking = AnthropicConfig._map_reasoning_effort(
+                    reasoning_effort=reasoning_decision.effective_effort,
+                    model=target_model,
                 )
-                if thinking_efforts is not None:
-                    # LiteLLM translates reasoning_effort into Anthropic's
-                    # "thinking" parameter; resolve the same mapping here to
-                    # enforce the API constraints LiteLLM forwards verbatim.
-                    # "budget" specs map to {"type": "enabled", "budget_tokens": N}
-                    # and need the budget fitted under max_tokens; "adaptive"
-                    # specs map to {"type": "adaptive"} with no budget_tokens,
-                    # so the clamp below never engages for them.
-                    anthropic_thinking = AnthropicConfig._map_reasoning_effort(
-                        reasoning_effort=mapped_effort,
-                        model=target_model,
-                    )
-                    thinking_budget = (
-                        anthropic_thinking.get("budget_tokens") if anthropic_thinking is not None else None
-                    )
-                    if thinking_budget is not None and max_tokens is not None and max_tokens <= thinking_budget:
-                        # Anthropic requires budget_tokens < max_tokens (and
-                        # budget_tokens >= 1024). Saturating clamp: degrade to
-                        # the largest declared effort whose budget fits under
-                        # max_tokens; if even the smallest budget cannot fit,
-                        # the request runs without thinking.
-                        fitting: list[tuple[int, str]] = []
-                        for candidate_effort in thinking_efforts:
-                            candidate_thinking = AnthropicConfig._map_reasoning_effort(
-                                reasoning_effort=candidate_effort,
-                                model=target_model,
-                            )
-                            candidate_budget = (
-                                candidate_thinking.get("budget_tokens") if candidate_thinking is not None else None
-                            )
-                            if candidate_budget is not None and candidate_budget < max_tokens:
-                                fitting.append((candidate_budget, candidate_effort))
-                        if fitting:
-                            clamped_budget, clamped_effort = max(fitting)
-                            logger.warning(
-                                f"Clamping reasoning_effort='{mapped_effort}' to '{clamped_effort}' for model "
-                                f"'{target_model}': max_tokens={max_tokens} cannot fit thinking "
-                                f"budget_tokens={thinking_budget}; using budget_tokens={clamped_budget}"
-                            )
-                            mapped_effort = clamped_effort
-                            # Anthropic rejects sampling overrides alongside
-                            # extended thinking: temperature must be 1/unset
-                            # and top_p unset. LiteLLM forwards both verbatim
-                            # into the request, so drop them here.
-                            _omit_sampling_params("anthropic_thinking_disallows_sampling_params")
-                        else:
-                            send_reasoning_effort = False
-                            logger.warning(
-                                f"Skipping reasoning_effort='{mapped_effort}' for model '{target_model}': "
-                                f"max_tokens={max_tokens} cannot fit any declared thinking budget "
-                                f"(requested budget_tokens={thinking_budget})"
-                            )
-                    elif anthropic_thinking is not None:
-                        # Anthropic rejects sampling overrides alongside
-                        # thinking (budgeted or adaptive): temperature must
-                        # be 1/unset and top_p unset. LiteLLM forwards both
-                        # verbatim into the request, so drop them here.
-                        _omit_sampling_params("anthropic_thinking_disallows_sampling_params")
-                if send_reasoning_effort:
-                    litellm_params["reasoning_effort"] = mapped_effort
+                thinking_budget = anthropic_thinking.get("budget_tokens") if anthropic_thinking else None
+            if thinking_budget is not None and max_tokens is not None and max_tokens <= thinking_budget:
+                raise ReasoningNotSupportedError(
+                    f"max_tokens={max_tokens} must exceed reasoning budget {thinking_budget} for model '{target_model}'"
+                )
+        if (
+            (reasoning_decision.effective_effort is not None or reasoning_config.mode == "budget")
+            and target_spec is not None
+            and target_spec.thinking_mechanism is not None
+        ):
+            _omit_sampling_params("anthropic_thinking_disallows_sampling_params")
+
+        # ``include_reasoning`` only controls OpenRouter's ``reasoning.exclude``
+        # flag. No other provider exposes reasoning-visibility control, so a
+        # request that carries it for another model is rejected here rather
+        # than silently dropped at the encoder.
+        if include_reasoning is not None and (target_spec is None or target_spec.provider != OPENROUTER_PROVIDER_ID):
+            raise ReasoningNotSupportedError(
+                f"reasoning output visibility is an OpenRouter control; model '{target_model}' does not support it"
+            )
+
+        # The resolver is the only semantic owner. OpenRouter receives its
+        # unified object; existing direct-provider adapters retain their
+        # legacy field only after the same decision has accepted the intent.
+        if target_spec is not None and target_spec.provider == OPENROUTER_PROVIDER_ID:
+            openrouter_reasoning = encode_openrouter_reasoning(reasoning_decision, target_spec)
+            openrouter_reasoning.update(encode_openrouter_reasoning_visibility(include_reasoning, target_spec))
+            if openrouter_reasoning:
+                litellm_params["reasoning"] = openrouter_reasoning
+        elif thinking_budget is not None and reasoning_config.mode == "budget":
+            # Anthropic/Bedrock is the one direct provider with a native token
+            # budget; send the caller's exact budget instead of rounding it
+            # into an effort bucket.
+            litellm_params["thinking"] = {"type": "enabled", "budget_tokens": thinking_budget}
+        elif reasoning_decision.effective_effort is not None:
+            litellm_params["reasoning_effort"] = reasoning_decision.effective_effort
+        elif (
+            reasoning_config.mode == "disabled"
+            and target_spec is not None
+            and target_spec.reasoning is not None
+            and target_spec.reasoning.state in {"supported", "mandatory"}
+        ):
+            litellm_params["reasoning_effort"] = "none"
 
         sampling_params_omission_reason = ",".join(sampling_omission_reasons) if sampling_omission_reasons else None
 
@@ -7848,13 +7750,20 @@ class LiteLLMService:
         request_start = time.perf_counter()
 
         sent_reasoning_effort = litellm_params.get("reasoning_effort")
+        sent_reasoning = litellm_params.get("reasoning")
         sent_thinking_mechanism = (
             target_spec.thinking_mechanism
             if sent_reasoning_effort and sent_reasoning_effort != "none" and target_spec is not None
             else None
         )
         omitted_sampling_params_csv = ",".join(omitted_sampling_params)
-        reasoning_info = f", reasoning_effort={sent_reasoning_effort}" if sent_reasoning_effort else ""
+        reasoning_info = (
+            f", reasoning={sent_reasoning}"
+            if isinstance(sent_reasoning, dict)
+            else f", reasoning_effort={sent_reasoning_effort}"
+            if sent_reasoning_effort
+            else ""
+        )
         thinking_info = f", thinking_mechanism={sent_thinking_mechanism}" if sent_thinking_mechanism else ""
         sampling_info = (
             f", omitted_sampling_params={omitted_sampling_params_csv}"
@@ -7903,6 +7812,7 @@ class LiteLLMService:
                     "frequency_penalty": litellm_params.get("frequency_penalty"),
                     "presence_penalty": litellm_params.get("presence_penalty"),
                     "reasoning_effort": sent_reasoning_effort,
+                    "reasoning": sent_reasoning,
                     "tool_choice": litellm_params.get("tool_choice"),
                     "service_tier": effective_service_tier,
                     "response_format": litellm_params.get("response_format"),
@@ -7928,7 +7838,7 @@ class LiteLLMService:
             stream=stream,
             tool_choice=tool_choice if tools else None,
             tools=tools,
-            reasoning_effort=effective_reasoning_effort,
+            reasoning_effort=sent_reasoning_effort,
             reasoning_summary=None,
             tag_operation="chat_completion",
             prompt_operation="create_chat_completion",
@@ -7939,7 +7849,10 @@ class LiteLLMService:
             effective_model=target_model,
             service_tier=effective_service_tier,
             prompt_cache_key=prompt_cache_key,
+            reasoning_mode=reasoning_config.mode,
+            reasoning_decision=reasoning_decision.reason,
             reasoning_effort=sent_reasoning_effort,
+            reasoning=sent_reasoning,
             tool_count=len(litellm_params.get("tools", []) or []),
         )
         _cc_llmobs_metadata = {
@@ -9505,6 +9418,8 @@ class LiteLLMService:
         context: Any | None = None,
         history_windowed: bool = False,
         reasoning_effort: str | None = None,
+        reasoning: ReasoningConfig | None = None,
+        include_reasoning: bool | None = None,
         reasoning_summary: str | None = None,
         tenant_id: str | None = None,
         response_metadata: ResponseMetadata | None = None,
@@ -9532,12 +9447,9 @@ class LiteLLMService:
         - Input key: previous_response_id
         - Output keys: response_id, reasoning_summary
 
-        For models that support reasoning, Responses calls intentionally mirror
-        chat-completions defaults for primary chat: omitting
-        *reasoning_effort* sends ``DEFAULT_CHAT_REASONING_EFFORT`` in the raw
-        LiteLLM ``reasoning`` and ``reasoning_effort`` kwargs. Sub-agent calls
-        omit reasoning params by default; pass a sub-agent reasoning override
-        when a supported model should reason.
+        Reasoning is omitted unless the caller supplies an explicit canonical
+        reasoning intent. The same model capability resolver is applied before
+        either the native Responses or chat-completions transport is selected.
         """
         target_model = model or self.default_model
         effective_request_timeout = _resolve_request_timeout(self.request_timeout, request_timeout)
@@ -9592,6 +9504,10 @@ class LiteLLMService:
                             "model_remapped": resolved_model.model != requested_model,
                         }
             target_model = resolved_model.model
+            if reasoning is not None and reasoning_effort is not None:
+                raise ValueError("reasoning and legacy reasoning_effort cannot both be supplied")
+            reasoning_config = reasoning or ReasoningConfig.from_legacy(reasoning_effort)
+            reasoning_decision = resolve_reasoning(reasoning_config, get_model_spec(target_model))
             # Guard pricing for *every* model entering create_response, not
             # just chainable ones. Non-chainable providers fall through to
             # create_chat_completion below — that path has its own guard,
@@ -9611,6 +9527,8 @@ class LiteLLMService:
                 model_provider=get_model_provider(target_model),
                 service_tier=effective_service_tier,
                 stream=stream,
+                reasoning_mode=reasoning_config.mode,
+                reasoning_decision=reasoning_decision.reason,
             )
 
             use_chat_completions = not self._supports_previous_response_id(target_model)
@@ -9653,7 +9571,8 @@ class LiteLLMService:
                 seed=seed,
                 context=context,
                 history_windowed=history_windowed,
-                reasoning_effort=reasoning_effort,
+                reasoning=reasoning_config,
+                include_reasoning=include_reasoning,
                 tenant_id=tenant_id,
                 service_tier=service_tier,
                 execution_role=execution_role,
@@ -9880,22 +9799,27 @@ class LiteLLMService:
             if prompt_cache_key is not None:
                 params["prompt_cache_key"] = prompt_cache_key
 
-            # Primary chat defaults to low reasoning; sub-agent calls leave
-            # reasoning unset unless the caller provides a sub-agent override.
-            # For very small output caps, disable low reasoning on models
-            # that support ``none`` so hidden reasoning cannot consume the
-            # entire Responses max_output_tokens budget and leave no visible
-            # text/tool call. Higher explicit caller reasoning still wins.
-            mapped_reasoning_effort, reasoning_disabled_reason = _resolve_responses_reasoning_effort(
-                reasoning_effort=reasoning_effort,
-                execution_role=execution_role,
-                max_tokens=max_tokens,
-                target_model=target_model,
-            )
-            if mapped_reasoning_effort is not None:
+            reasoning_disabled_reason: str | None = None
+            if reasoning_decision.effective_effort is not None or reasoning_config.mode == "disabled":
                 effective_summary = reasoning_summary or "auto"
-                params["reasoning"] = {"effort": mapped_reasoning_effort, "summary": effective_summary}
-                params["reasoning_effort"] = mapped_reasoning_effort
+                effective_effort = reasoning_decision.effective_effort or "none"
+                # Hidden reasoning is billed against ``max_output_tokens``, so a
+                # tiny output cap plus low reasoning returns an empty response.
+                # Disable reasoning for very small caps on models that support
+                # ``none`` so hidden reasoning cannot consume the entire budget
+                # and leave no visible text/tool call. Higher explicit caller
+                # reasoning still wins.
+                if (
+                    effective_effort == "low"
+                    and max_tokens is not None
+                    and max_tokens < _RESPONSES_LOW_REASONING_MIN_OUTPUT_TOKENS
+                    and spec is not None
+                    and spec.reasoning is not None
+                    and spec.reasoning.supports_disabled
+                ):
+                    effective_effort = "none"
+                    reasoning_disabled_reason = "low_reasoning_tight_output_budget"
+                params["reasoning"] = {"effort": effective_effort, "summary": effective_summary}
             if conversion_span is not None:
                 conversion_span["result"] = {
                     "message_count": len(normalized_messages),
@@ -9903,7 +9827,9 @@ class LiteLLMService:
                     "tool_count": len(params.get("tools", []) or []),
                     "uses_previous_response_id": bool(use_previous),
                     "has_response_format": response_format is not None,
-                    "reasoning_effort": params.get("reasoning_effort"),
+                    "reasoning_mode": reasoning_config.mode,
+                    "reasoning_decision": reasoning_decision.reason,
+                    "reasoning_effort": _responses_sent_reasoning_effort(params),
                     "reasoning_disabled_reason": reasoning_disabled_reason,
                 }
 
@@ -9965,7 +9891,7 @@ class LiteLLMService:
 
         request_start = time.perf_counter()
         reasoning_param = params.get("reasoning")
-        sent_reasoning_effort = params.get("reasoning_effort")
+        sent_reasoning_effort = _responses_sent_reasoning_effort(params)
 
         # Capture the provider request before provider output can advance the
         # conversation. The snapshot is durable for root and delegated calls.
@@ -9988,6 +9914,7 @@ class LiteLLMService:
                     "temperature": params.get("temperature"),
                     "max_tokens": max_tokens,
                     "top_p": params.get("top_p"),
+                    "reasoning": reasoning_param,
                     "reasoning_effort": sent_reasoning_effort,
                     "tool_choice": params.get("tool_choice"),
                     "service_tier": effective_service_tier,
@@ -10001,9 +9928,10 @@ class LiteLLMService:
         _set_diagnostic_fields(
             response_metadata,
             _PREPARE_MODEL_STREAM_DIAGNOSTIC,
+            reasoning_mode=reasoning_config.mode,
+            reasoning_decision=reasoning_decision.reason,
             reasoning_effort=sent_reasoning_effort,
             max_output_tokens=max_tokens,
-            reasoning_disabled_reason=reasoning_disabled_reason,
         )
         llmobs_model_provider, llmobs_prompt, llmobs_input_data, llmobs_tags = _llmobs_setup(
             target_model=target_model,
@@ -10021,7 +9949,10 @@ class LiteLLMService:
             effective_model=target_model,
             service_tier=effective_service_tier,
             prompt_cache_key=prompt_cache_key,
+            reasoning_mode=reasoning_config.mode,
+            reasoning_decision=reasoning_decision.reason,
             reasoning_effort=sent_reasoning_effort,
+            reasoning=reasoning_param,
             uses_previous_response_id=bool(previous_response_id),
             tool_count=len(params.get("tools", []) or []),
         )
@@ -10769,7 +10700,7 @@ class LiteLLMService:
         verbosity: str | None = None,
         stop: list[str] | None = None,
         seed: int | None = None,
-        reasoning_effort: str | None = None,
+        reasoning: ReasoningConfig | None = None,
         tenant_id: str | None = None,
         cancellation_token: asyncio.Event | None = None,
         usage_event_keys: list[str | None] | None = None,
@@ -10825,7 +10756,7 @@ class LiteLLMService:
                             verbosity=verbosity,
                             stop=stop,
                             seed=seed,
-                            reasoning_effort=reasoning_effort,
+                            reasoning=reasoning,
                             tenant_id=tenant_id,
                             usage_event_key=usage_event_key,
                             context=context,

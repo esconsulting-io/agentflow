@@ -22,6 +22,7 @@ from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import set_tenant_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.llm._prompt_cache import _openai_prompt_cache_key
+from framework.llm.model_registry import _REASONING_EFFORT_RANK, ReasoningConfig, get_model_spec, resolve_reasoning
 from framework.models.enums import ExecutionType
 from tests.fixtures.settings import user_settings_fixture
 
@@ -232,18 +233,50 @@ async def test_prewarm_returns_without_awaiting_the_warm_completion(
     assert agent.llm_service.completed is True
 
 
+def _assert_warm_reasoning_is_the_cheapest_the_model_accepts(model: str, config: ReasoningConfig) -> None:
+    """Run the REAL resolver: an intent it rejects kills the warm inside fire_and_forget.
+
+    Asserting the kwarg against a fake service proves nothing — the dispatch
+    never happens, so the rejection never surfaces. The resolver is the gate the
+    live warm actually passes through.
+    """
+    spec = get_model_spec(model)
+    assert spec is not None and spec.reasoning is not None
+    decision = resolve_reasoning(config, spec)
+    if spec.reasoning.supports_disabled:
+        assert config == ReasoningConfig(mode="disabled")
+        assert decision.reason == "disabled"
+    else:
+        # Cannot stop thinking: the cheapest *supported* intent is its lowest effort.
+        assert config.mode == "effort"
+        assert config.effort == min(
+            spec.reasoning.supported_efforts,
+            key=lambda effort: _REASONING_EFFORT_RANK[effort],
+        )
+        assert decision.reason == "effort"
+
+
 @pytest.mark.asyncio
-async def test_anthropic_warm_uses_max_tokens_zero_without_stream_or_forced_choice(
+@pytest.mark.parametrize(
+    "model",
+    [
+        "anthropic/claude-opus-4-8",  # supports_disabled=True
+        "anthropic/claude-opus-5",  # cannot be disabled — rejects mode="disabled"
+        "anthropic/claude-sonnet-5",
+    ],
+)
+async def test_anthropic_warm_uses_max_tokens_zero_and_a_reasoning_intent_the_model_accepts(
     monkeypatch: pytest.MonkeyPatch,
+    model: str,
 ) -> None:
     set_tenant_context("tenant-x")
-    agent = _FakeAgent("anthropic/claude-opus-4-8")
+    agent = _FakeAgent(model)
     _patch_prewarm_dependencies(monkeypatch, agent)
 
     result = await prewarm_agent_cache(id="agent-db-id", current_user=_fake_user(), credentials=None)
     await _drain_background_warm()
 
-    assert result == {"status": "scheduled", "model": "anthropic/claude-opus-4-8"}
+    assert result == {"status": "scheduled", "model": model}
     assert agent.llm_service.response_kwargs == []
     assert len(agent.llm_service.chat_kwargs) == 1
     kw = agent.llm_service.chat_kwargs[0]
@@ -251,7 +284,7 @@ async def test_anthropic_warm_uses_max_tokens_zero_without_stream_or_forced_choi
     assert kw["stream"] is False
     # "auto" is not a forced choice; max_tokens=0 forbids forced tool_choice / thinking / streaming.
     assert kw["tool_choice"] == "auto"
-    assert kw["reasoning_effort"] == "none"
+    _assert_warm_reasoning_is_the_cheapest_the_model_accepts(model, kw["reasoning"])
     assert "model_" + "use_case" not in kw
 
 
@@ -281,18 +314,20 @@ async def test_openai_warm_uses_minimal_budget_and_matching_prompt_cache_key(
 
 
 @pytest.mark.asyncio
-async def test_sub_agent_anthropic_warm_uses_explicit_no_reasoning(
+@pytest.mark.parametrize("model", ["anthropic/claude-opus-4-8", "anthropic/claude-opus-5"])
+async def test_sub_agent_anthropic_warm_uses_the_cheapest_supported_reasoning(
     monkeypatch: pytest.MonkeyPatch,
+    model: str,
 ) -> None:
     set_tenant_context("tenant-x")
-    agent = _FakeAgent("anthropic/claude-opus-4-8", role=ExecutionType.SUB_AGENT)
+    agent = _FakeAgent(model, role=ExecutionType.SUB_AGENT)
     _patch_prewarm_dependencies(monkeypatch, agent)
 
     await prewarm_agent_cache(id="agent-db-id", current_user=_fake_user(), credentials=None)
     await _drain_background_warm()
 
     assert len(agent.llm_service.chat_kwargs) == 1
-    assert agent.llm_service.chat_kwargs[0]["reasoning_effort"] == "none"
+    _assert_warm_reasoning_is_the_cheapest_the_model_accepts(model, agent.llm_service.chat_kwargs[0]["reasoning"])
     assert "model_" + "use_case" not in agent.llm_service.chat_kwargs[0]
 
 

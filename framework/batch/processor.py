@@ -23,6 +23,7 @@ import aiohttp
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
+from framework.agents._models import resolve_sub_agent_tool_overrides
 from framework.batch.background_follow_up import (
     background_follow_up_call_id,
     background_follow_up_seed_part_id,
@@ -108,7 +109,7 @@ from framework.llm.litellm_service import (
     capture_provider_charge_plan,
     require_provider_execution_accounting,
 )
-from framework.llm.model_registry import normalize_supported_model_id
+from framework.llm.model_registry import ReasoningConfig, normalize_supported_model_id
 from framework.llm.task_executor import execute_operation
 from framework.llm.usage_helpers import usage_details, usage_field, usage_int
 from framework.logging.enhanced_logger import get_logger
@@ -1899,7 +1900,7 @@ async def process_async_job(
                 top_p=request_payload.get("top_p"),
                 frequency_penalty=request_payload.get("frequency_penalty"),
                 presence_penalty=request_payload.get("presence_penalty"),
-                reasoning_effort=request_payload.get("reasoning_effort"),
+                reasoning=request_payload.get("reasoning"),
                 voice=request_payload.get("voice"),
                 style=request_payload.get("style"),
                 verbosity=request_payload.get("verbosity"),
@@ -3252,6 +3253,37 @@ def _validate_sub_agent_approval_arguments(
         ) from exc
 
 
+def _apply_approved_sub_agent_controls(
+    *,
+    sub_agent: Any,
+    tool_args: dict[str, Any],
+    runner_kwargs: dict[str, Any],
+) -> None:
+    """Replace pre-approval controls with the approved explicit values."""
+
+    active_fields = getattr(sub_agent, "control_field_names", frozenset())
+    overrides = resolve_sub_agent_tool_overrides(tool_args, active_fields)
+    supplied = overrides.supplied_fields
+    if "model" in supplied:
+        runner_kwargs["model"] = (
+            normalize_supported_model_id(overrides.model, field_name="background sub-agent model override")
+            if overrides.model is not None
+            else None
+        )
+    if "temperature" in supplied:
+        runner_kwargs["temperature"] = overrides.temperature
+    if "reasoning" in supplied:
+        runner_kwargs["reasoning"] = overrides.reasoning
+    if "include_reasoning" in supplied:
+        runner_kwargs["include_reasoning"] = overrides.include_reasoning
+    if "voice" in supplied:
+        runner_kwargs["voice"] = overrides.voice
+    if "style" in supplied:
+        runner_kwargs["style"] = overrides.style
+    if "verbosity" in supplied:
+        runner_kwargs["verbosity"] = overrides.verbosity
+
+
 async def _approved_sub_agent_runner(
     *,
     sub_agent: Any,
@@ -3311,6 +3343,11 @@ async def _approved_sub_agent_runner(
 
     if "blocking" in getattr(sub_agent, "control_field_names", frozenset()):
         tool_args["blocking"] = False
+    _apply_approved_sub_agent_controls(
+        sub_agent=sub_agent,
+        tool_args=tool_args,
+        runner_kwargs=runner_kwargs,
+    )
     approved_raw_args = json.dumps(tool_args, ensure_ascii=False)
     child_id = getattr(sub_agent, "_db_agent_id", None) or getattr(sub_agent, "id", None)
     if parent_agent_id is not None and child_id is None:
@@ -3835,7 +3872,8 @@ async def process_sub_agent_job(
     top_p: float | None = None,
     frequency_penalty: float | None = None,
     presence_penalty: float | None = None,
-    reasoning_effort: str | None = None,
+    reasoning: ReasoningConfig | dict[str, Any] | None = None,
+    include_reasoning: bool | None = None,
     voice: str | None = None,
     style: str | None = None,
     verbosity: str | None = None,
@@ -3874,7 +3912,8 @@ async def process_sub_agent_job(
             "top_p": top_p,
             "frequency_penalty": frequency_penalty,
             "presence_penalty": presence_penalty,
-            "reasoning_effort": reasoning_effort,
+            "reasoning": reasoning,
+            "include_reasoning": include_reasoning,
             "voice": voice,
             "style": style,
             "verbosity": verbosity,

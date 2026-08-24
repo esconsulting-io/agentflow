@@ -43,6 +43,7 @@ from framework.guardrails.parsing import (
     extract_json_object,
 )
 from framework.guardrails.types import GuardrailRuntimeSettings
+from framework.llm.model_registry import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
@@ -776,6 +777,10 @@ async def _call_guardrail_model(
         "model": model,
         "temperature": temperature,
         "stream": False,
+        # Pin background reasoning explicitly: this helper must never inherit a
+        # chat-path reasoning default, whose change would silently move its
+        # cost and latency budget.
+        "reasoning": background_reasoning_for_model(model),
         "max_tokens": max_tokens,
         "tenant_id": tenant,
         "allow_model_policy_fallback": False,

@@ -53,10 +53,18 @@ _LLM_OVERRIDE_FIELDS = (
     "model",
     "temperature",
     "max_tokens",
+    "reasoning",
+    "reasoning_effort",
+    "include_reasoning",
+    "reasoning_summary",
     "top_p",
     "frequency_penalty",
     "presence_penalty",
     "response_format",
+    "tool_choice",
+    "voice",
+    "style",
+    "verbosity",
 )
 
 
@@ -129,26 +137,3 @@ def build_call_id(prefix: str = "call") -> str:
         Unique call ID string
     """
     return f"{prefix}_{uuid.uuid4().hex[:8]}"
-
-
-def build_llm_overrides_simple(
-    model: str | None = None,
-    temperature: float | None = None,
-    max_tokens: int | None = None,
-    top_p: float | None = None,
-    frequency_penalty: float | None = None,
-    presence_penalty: float | None = None,
-    reasoning_effort: str | None = None,
-) -> dict[str, Any]:
-    """Collect non-None LLM overrides from individual kwargs (for call sites
-    that don't have a BaseModel request object handy)."""
-    candidates = {
-        "model": model,
-        "temperature": temperature,
-        "max_tokens": max_tokens,
-        "top_p": top_p,
-        "frequency_penalty": frequency_penalty,
-        "presence_penalty": presence_penalty,
-        "reasoning_effort": reasoning_effort,
-    }
-    return {k: v for k, v in candidates.items() if v is not None}

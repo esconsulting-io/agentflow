@@ -7,7 +7,12 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
-from framework.llm.model_registry import REASONING_EFFORT_VALUES, ReasoningEffortValue, SupportedModelId
+from framework.llm.model_registry import (
+    REASONING_EFFORT_VALUES,
+    ReasoningConfig,
+    ReasoningEffortValue,
+    SupportedModelId,
+)
 from framework.llm.response_formats import ResponseFormat, validate_response_format
 from framework.models.memory_policy import MemoryPolicy
 from framework.personalization import validate_style, validate_verbosity, validate_voice
@@ -202,7 +207,11 @@ class AgentRequestOptions(BaseModel):
     presence_penalty: float | None = Field(default=None, ge=-2, le=2, alias="presencePenalty")
     max_turns: int | None = Field(default=None, ge=1, le=25, alias="maxTurns")
     enable_reflection: StrictBool | None = Field(default=None, alias="enableReflection")
+    reasoning: ReasoningConfig | None = None
     reasoning_effort: ReasoningEffortValue | None = Field(default=None, alias="reasoningEffort")
+    # OpenRouter-only: controls OpenRouter's ``reasoning.exclude`` response-visibility
+    # flag. Supplying it for any other provider's model is rejected at dispatch.
+    include_reasoning: StrictBool | None = Field(default=None, alias="includeReasoning")
     memory_policy: MemoryPolicy | None = Field(default=None, alias="memoryPolicy")
     voice: str | None = None
     style: str | None = None
@@ -246,6 +255,12 @@ class AgentRequestOptions(BaseModel):
     @classmethod
     def validate_agent_request_tool_approval_policy_size(cls, value: ToolApprovalPoliciesRequest | None):
         return validate_tool_approval_policy_size(value)
+
+    @model_validator(mode="after")
+    def validate_reasoning_controls(self) -> AgentRequestOptions:
+        if self.reasoning is not None and self.reasoning_effort is not None:
+            raise ValueError("'reasoning' and legacy 'reasoningEffort' cannot both be supplied")
+        return self
 
     @field_validator("response_format")
     @classmethod

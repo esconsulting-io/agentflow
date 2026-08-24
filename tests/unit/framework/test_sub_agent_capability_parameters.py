@@ -109,8 +109,12 @@ class TestSubAgentCapabilityParameters:
         sub = CapabilitySubAgentForTest()
 
         assert "model" in sub.args_schema.model_fields
-        assert "reasoning_effort" in sub.args_schema.model_fields
+        assert "reasoning" in sub.args_schema.model_fields
+        assert "include_reasoning" in sub.args_schema.model_fields
+        assert "reasoning_effort" not in sub.args_schema.model_fields
         assert "model" not in sub.input_schema_openai["properties"]
+        assert "reasoning" not in sub.input_schema_openai["properties"]
+        assert "include_reasoning" not in sub.input_schema_openai["properties"]
         assert "reasoning_effort" not in sub.input_schema_openai["properties"]
         assert sub.input_schema_openai["properties"]["temperature"]["description"] == "Temperature override."
         assert sub.input_schema_openai["properties"]["voice"]["type"] == ["string", "null"]

@@ -795,8 +795,8 @@ class TestBaseAgentRequestModel:
             effort
             for model_id in get_supported_model_ids()
             for spec in [get_model_spec(model_id)]
-            if spec is not None and spec.supported_reasoning_efforts is not None
-            for effort in spec.supported_reasoning_efforts
+            if spec is not None and spec.reasoning.state in {"supported", "mandatory"}
+            for effort in spec.reasoning.supported_efforts
         }
         assert "max" in declared
         assert declared <= AGENT_REQUEST_REASONING_EFFORT_VALUES

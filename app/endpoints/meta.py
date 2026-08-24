@@ -27,12 +27,13 @@ from framework.goals.feature_policy import is_goal_feature_enabled
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_registry import (
     get_agentflow_model_catalog_ids,
-    get_default_reasoning_effort,
     get_model_provider,
     get_model_spec,
     public_rate_table,
+    reasoning_capability_payload,
     serialize_rate_table,
     sort_model_ids_for_display,
+    supported_reasoning_efforts_payload,
     supports_vision,
 )
 from framework.llm.provider_model_access import ProviderModelAccess, resolve_provider_model_access
@@ -182,6 +183,8 @@ def _model_info_dict(
         provider_access=provider_access,
     )
     model_name = spec.name
+    reasoning = spec.reasoning
+    supported_reasoning_efforts = supported_reasoning_efforts_payload(reasoning)
     model_info: dict = {
         "id": model_str,
         "name": model_name,
@@ -196,13 +199,14 @@ def _model_info_dict(
             "supportsVision": supports_vision(model_str),
             "supportsStreaming": True,
             "supportsTools": spec.supports_tools,
-            "supportsReasoning": spec.supported_reasoning_efforts is not None,
+            "supportsReasoning": reasoning is not None and reasoning.state in {"supported", "mandatory"},
+            "reasoning": reasoning_capability_payload(reasoning),
             "supportsTextVerbosity": spec.supported_text_verbosity is not None,
             "supportsJsonSchemaResponseFormat": spec.supports_json_schema_response_format,
             "supportedSamplingParameters": sorted(spec.supported_sampling_params),
         },
-        "supportedReasoningEfforts": spec.supported_reasoning_efforts,
-        "defaultReasoningEffort": get_default_reasoning_effort(model_str),
+        "supportedReasoningEfforts": supported_reasoning_efforts,
+        "defaultReasoningEffort": reasoning.default_effort if reasoning is not None else None,
         "supportedTextVerbosity": list(spec.supported_text_verbosity) if spec.supported_text_verbosity else None,
         # Availability comes from the same predicate the dispatch gate enforces,
         # so an unpriceable model stays listed with a reason instead of silently

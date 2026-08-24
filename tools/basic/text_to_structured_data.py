@@ -10,6 +10,7 @@ from framework import tool
 from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError
 from framework.llm.litellm_service import LiteLLMService
+from framework.llm.model_registry import background_reasoning_for_model
 from framework.services.service_registry import ServiceRegistry
 
 logger = logging.getLogger(__name__)
@@ -91,6 +92,10 @@ async def convert_text_to_structured_data(
         max_tokens=DEFAULT_TOOL_MAX_TOKENS,
         response_format={"type": "json_object"},
         stream=False,
+        # Pin background reasoning explicitly: this helper must never inherit a
+        # chat-path reasoning default, whose change would silently move its
+        # cost and latency budget.
+        reasoning=background_reasoning_for_model(DEFAULT_TOOL_LLM_CONFIG["model"]),
         tenant_id=get_tenant_id(),
     )
 

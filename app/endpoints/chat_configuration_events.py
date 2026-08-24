@@ -15,7 +15,10 @@ from app.endpoints.shared import (
 )
 from framework.agents.display_name import resolve_agent_display_name
 from framework.llm.model_registry import (
+    ReasoningConfig,
     get_model_spec,
+    reasoning_config_label,
+    resolve_reasoning,
 )
 from framework.llm.utils import extract_provider
 from framework.security.redaction import redact_value
@@ -54,6 +57,15 @@ def _agent_display_name(agent: Any, overrides: dict[str, str]) -> str:
         decorator_label=agent.config.label,
         tenant_override=overrides.get(agent.name),
     )
+
+
+def _applied_reasoning(request: BaseAgentRequest) -> ReasoningConfig | None:
+    """The reasoning intent this turn actually applies, in either contract."""
+    if request.reasoning is not None:
+        return request.reasoning
+    if request.reasoning_effort is not None:
+        return ReasoningConfig.from_legacy(request.reasoning_effort)
+    return None
 
 
 def _invalid_chat_configuration_change(message: str) -> HTTPException:
@@ -101,39 +113,41 @@ def validate_applied_chat_configuration_changes(
     model_change = _model_change(request)
     if model_change is None:
         return
-    if request.model is None or request.reasoning_effort is None:
+    # The turn's own reasoning intent, whichever contract the client speaks.
+    # Requiring the legacy ``reasoning_effort`` here made this surface
+    # unreachable for a new-contract client: the runtime rejects sending
+    # ``reasoning_effort`` alongside ``reasoning``, so such a client could never
+    # satisfy both at once.
+    applied_reasoning = _applied_reasoning(request)
+    if request.model is None or applied_reasoning is None:
         raise _invalid_chat_configuration_change(
-            "A model configuration change requires explicit model and reasoning-effort targets."
+            "A model configuration change requires explicit model and reasoning targets."
         )
     if model_change.to_id != request.model:
         raise _invalid_chat_configuration_change(
             "The requested model change does not match the model applied by this turn."
         )
-    if model_change.to_reasoning_effort != request.reasoning_effort:
+    if model_change.resolved_to_reasoning != applied_reasoning:
         raise _invalid_chat_configuration_change(
-            "The requested reasoning-effort change does not match the effort applied by this turn."
+            "The requested reasoning change does not match the reasoning applied by this turn."
         )
     from_spec = get_model_spec(model_change.from_id)
-    if (
-        from_spec is not None
-        and from_spec.supported_reasoning_efforts is not None
-        and model_change.from_reasoning_effort not in from_spec.supported_reasoning_efforts
-    ):
-        raise _invalid_chat_configuration_change("The source reasoning effort is not supported by the source model.")
+    try:
+        resolve_reasoning(model_change.resolved_from_reasoning, from_spec)
+    except ValueError as exc:
+        raise _invalid_chat_configuration_change(
+            "The source reasoning configuration is not supported by the source model."
+        ) from exc
 
     to_spec = get_model_spec(request.model)
     if to_spec is None:
         raise _invalid_chat_configuration_change("The selected model is missing from the model catalog.")
-    if to_spec.supported_reasoning_efforts is None:
-        if model_change.from_reasoning_effort != model_change.to_reasoning_effort:
-            raise _invalid_chat_configuration_change(
-                "A model without reasoning controls cannot apply a reasoning-effort change."
-            )
-    elif request.reasoning_effort not in to_spec.supported_reasoning_efforts:
+    try:
+        resolve_reasoning(applied_reasoning, to_spec)
+    except ValueError as exc:
         raise _invalid_chat_configuration_change(
-            f"reasoning_effort='{request.reasoning_effort}' is not supported by model "
-            f"'{request.model}'. Supported values: {to_spec.supported_reasoning_efforts}"
-        )
+            f"reasoning {reasoning_config_label(applied_reasoning)!r} is not supported by model '{request.model}'."
+        ) from exc
 
 
 async def persist_applied_chat_configuration_changes_best_effort(
@@ -170,9 +184,9 @@ async def persist_applied_chat_configuration_changes_best_effort(
         to_model = request.model
         if to_model is None:
             return
-        to_reasoning_effort = request.reasoning_effort
-        if to_reasoning_effort is None:
-            raise ValueError("validated model configuration changes require a reasoning-effort target")
+        applied_reasoning = _applied_reasoning(request)
+        if applied_reasoning is None:
+            raise ValueError("validated model configuration changes require a reasoning target")
         to_spec = get_model_spec(to_model)
         model_provider = extract_provider(to_model, default=None)
         from_model = model_change.from_id
@@ -185,8 +199,8 @@ async def persist_applied_chat_configuration_changes_best_effort(
             from_model_display=from_spec.name if from_spec else from_model,
             to_model_display=to_spec.name if to_spec else to_model,
             model_provider=model_provider,
-            from_reasoning_effort=model_change.from_reasoning_effort,
-            to_reasoning_effort=to_reasoning_effort,
+            from_reasoning_effort=reasoning_config_label(model_change.resolved_from_reasoning),
+            to_reasoning_effort=reasoning_config_label(applied_reasoning),
         )
     except Exception as exc:  # noqa: BLE001 - timeline provenance must not break the chat turn
         logger.warning(

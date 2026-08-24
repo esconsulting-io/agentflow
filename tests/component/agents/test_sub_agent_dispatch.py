@@ -16,6 +16,7 @@ from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.context.tool_context import clear_context, get_agent_id
 from framework.execution.runtime_context import RuntimeContext
+from framework.llm.model_registry import ReasoningConfig
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus
 from framework.models.enums import MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
@@ -197,6 +198,7 @@ class _ControlCollisionHandoffInput(BaseModel):
     account_id: int
     model: str
     temperature: float
+    reasoning: str
     reasoning_effort: str
     blocking: bool
     verbosity: str
@@ -461,7 +463,7 @@ async def test_dispatch_skips_known_empty_scoped_history_and_emits_quiet_progres
 
 
 @pytest.mark.asyncio
-async def test_dispatch_prefers_sub_agent_tool_reasoning_effort_over_defaults():
+async def test_dispatch_prefers_sub_agent_tool_reasoning_over_defaults():
     master = Agent(name="ReasoningOverrideMaster", description="t")
     sub = _CaptureRunKwargsSubAgent(name="ReasoningOverrideSub")
     master.register_sub_agent(sub)
@@ -475,7 +477,8 @@ async def test_dispatch_prefers_sub_agent_tool_reasoning_effort_over_defaults():
                 "arguments": json.dumps(
                     {
                         "message": "go",
-                        "reasoning_effort": "high",
+                        "reasoning": {"mode": "effort", "effort": "high"},
+                        "include_reasoning": False,
                         "voice": "friendly",
                         "style": "balanced",
                         "verbosity": "low",
@@ -503,12 +506,14 @@ async def test_dispatch_prefers_sub_agent_tool_reasoning_effort_over_defaults():
             tool_calls=tool_calls,
             context=context,
             content="",
-            params=LLMCallOverrides(reasoning_effort="low"),
+            params=LLMCallOverrides(reasoning=ReasoningConfig(mode="effort", effort="low")),
         )
     ]
 
     assert any(event.type == EventType.END and event.call_id == "tc_reasoning_override_1" for event in events)
-    assert sub.run_kwargs["reasoning_effort"] == "high"
+    assert sub.run_kwargs["reasoning"] == ReasoningConfig(mode="effort", effort="high")
+    assert sub.run_kwargs["include_reasoning"] is False
+    assert "reasoning_effort" not in sub.run_kwargs
     assert sub.run_kwargs["verbosity"] == "low"
     request_context = sub.run_kwargs.get("request_context")
     assert isinstance(request_context, RuntimeContext)
@@ -520,7 +525,7 @@ async def test_dispatch_prefers_sub_agent_tool_reasoning_effort_over_defaults():
 
 
 @pytest.mark.asyncio
-async def test_dispatch_does_not_inherit_parent_reasoning_effort_by_default():
+async def test_dispatch_does_not_inherit_parent_reasoning_by_default():
     master = Agent(name="ParentReasoningMaster", description="t")
     sub = _CaptureRunKwargsSubAgent(name="DefaultReasoningSub")
     master.register_sub_agent(sub)
@@ -554,12 +559,13 @@ async def test_dispatch_does_not_inherit_parent_reasoning_effort_by_default():
             tool_calls=tool_calls,
             context=context,
             content="",
-            params=LLMCallOverrides(reasoning_effort="low"),
+            params=LLMCallOverrides(reasoning=ReasoningConfig(mode="effort", effort="low")),
         )
     ]
 
     assert any(event.type == EventType.END and event.call_id == "tc_default_reasoning_1" for event in events)
-    assert sub.run_kwargs["reasoning_effort"] is None
+    assert sub.run_kwargs["reasoning"] is None
+    assert "reasoning_effort" not in sub.run_kwargs
 
 
 @pytest.mark.asyncio
@@ -801,15 +807,15 @@ async def _execute_model_override_capture(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("llm_supplied_model", ["gpt-4.1", "openai/gpt-5.5"])
-async def test_dispatch_ignores_llm_supplied_sub_agent_model_override(llm_supplied_model: str):
+@pytest.mark.parametrize("llm_supplied_model", ["openai/gpt-5.5"])
+async def test_dispatch_honors_explicit_sub_agent_model_override(llm_supplied_model: str):
     events, sub = await _execute_model_override_capture(
         tool_args={"model": llm_supplied_model},
         model="openai/gpt-5.4",
     )
 
     assert any(event.type == EventType.END and event.call_id == "tc_model_override_1" for event in events)
-    assert sub.run_kwargs["model"] == "openai/gpt-5.4"
+    assert sub.run_kwargs["model"] == llm_supplied_model
 
 
 @pytest.mark.asyncio
@@ -922,6 +928,7 @@ async def test_direct_execute_as_tool_preserves_custom_control_collision_payload
             account_id=123,
             model="business-model",
             temperature=0.7,
+            reasoning="business-reasoning",
             reasoning_effort="business-effort",
             blocking=True,
             verbosity="business-detail",
@@ -938,13 +945,14 @@ async def test_direct_execute_as_tool_preserves_custom_control_collision_payload
         "account_id": 123,
         "model": "business-model",
         "temperature": 0.7,
+        "reasoning": "business-reasoning",
         "reasoning_effort": "business-effort",
         "blocking": True,
         "verbosity": "business-detail",
     }
     assert sub.run_kwargs["model"] is None
     assert sub.run_kwargs["temperature"] is None
-    assert sub.run_kwargs["reasoning_effort"] is None
+    assert "reasoning_effort" not in sub.run_kwargs
     assert sub.run_kwargs["blocking"] is True
     assert sub.run_kwargs["verbosity"] is None
 

@@ -23,6 +23,7 @@ from framework.context.tool_context import clear_context, set_agent_name
 from framework.llm import service_tier as service_tier_module
 from framework.llm._prompt_cache import _openai_prompt_cache_key
 from framework.llm.litellm_service import LiteLLMService
+from framework.llm.model_registry import ReasoningConfig
 from framework.llm.response_formats import strict_json_schema
 from framework.llm.service_tier import (
     _resolve_service_tier,
@@ -305,6 +306,102 @@ async def test_create_response_sub_agent_role_omits_default_reasoning():
     )
     assert "reasoning" not in captured_params
     assert "reasoning_effort" not in captured_params
+
+
+@contextlib.contextmanager
+def _captured_request_snapshot(captured: dict) -> Iterator[None]:
+    """Observe the telemetry values recorded for one Responses dispatch."""
+
+    async def _record(**kwargs):
+        captured.update(kwargs.get("params") or {})
+
+    with patch("framework.llm.litellm_service.record_llm_request_snapshot", new=AsyncMock(side_effect=_record)):
+        yield
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("effort", ["low", "high"])
+async def test_responses_telemetry_reports_the_effort_actually_sent(effort: str):
+    """The Responses path sends the effort inside ``reasoning``, never as ``reasoning_effort``."""
+    svc = _make_service()
+    captured_params: dict = {}
+    captured_snapshot: dict = {}
+
+    with _patched_response_call(captured_params), _captured_request_snapshot(captured_snapshot):
+        await svc.create_response(
+            messages=[{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}],
+            model="openai/gpt-5.4",
+            temperature=1.0,
+            stream=True,
+            context=ExecutionContext(call_id="c1", conversation_id="conv-1"),
+            reasoning=ReasoningConfig(mode="effort", effort=effort),
+        )
+
+    assert captured_params["reasoning"]["effort"] == effort
+    assert "reasoning_effort" not in captured_params
+    # Telemetry must report what was sent, not the never-populated legacy field.
+    assert captured_snapshot["reasoning_effort"] == effort
+
+
+@pytest.mark.asyncio
+async def test_low_reasoning_is_disabled_under_a_tiny_output_cap():
+    """Hidden reasoning bills against max_output_tokens; a tiny cap would return nothing."""
+    svc = _make_service()
+    captured_params: dict = {}
+    captured_snapshot: dict = {}
+
+    with _patched_response_call(captured_params), _captured_request_snapshot(captured_snapshot):
+        await svc.create_response(
+            messages=[{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}],
+            model="openai/gpt-5.4",
+            temperature=1.0,
+            stream=True,
+            max_tokens=16,
+            context=ExecutionContext(call_id="c1", conversation_id="conv-1"),
+            reasoning=ReasoningConfig(mode="effort", effort="low"),
+        )
+
+    assert captured_params["reasoning"]["effort"] == "none"
+    assert captured_snapshot["reasoning_effort"] == "none"
+
+
+@pytest.mark.asyncio
+async def test_a_comfortable_output_cap_keeps_low_reasoning():
+    svc = _make_service()
+    captured_params: dict = {}
+
+    with _patched_response_call(captured_params):
+        await svc.create_response(
+            messages=[{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}],
+            model="openai/gpt-5.4",
+            temperature=1.0,
+            stream=True,
+            max_tokens=4096,
+            context=ExecutionContext(call_id="c1", conversation_id="conv-1"),
+            reasoning=ReasoningConfig(mode="effort", effort="low"),
+        )
+
+    assert captured_params["reasoning"]["effort"] == "low"
+
+
+@pytest.mark.asyncio
+async def test_higher_explicit_reasoning_survives_a_tiny_output_cap():
+    """The guard targets the low default, not a caller who deliberately asked for more."""
+    svc = _make_service()
+    captured_params: dict = {}
+
+    with _patched_response_call(captured_params):
+        await svc.create_response(
+            messages=[{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}],
+            model="openai/gpt-5.4",
+            temperature=1.0,
+            stream=True,
+            max_tokens=16,
+            context=ExecutionContext(call_id="c1", conversation_id="conv-1"),
+            reasoning=ReasoningConfig(mode="effort", effort="high"),
+        )
+
+    assert captured_params["reasoning"]["effort"] == "high"
 
 
 @pytest.mark.asyncio

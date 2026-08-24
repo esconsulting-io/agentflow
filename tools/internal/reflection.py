@@ -25,7 +25,7 @@ from framework.agent_request_options import AGENT_REQUEST_MESSAGE_MAX_CHARS
 from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError
 from framework.llm.litellm_service import LiteLLMService
-from framework.llm.model_registry import JsonSchemaModelId, supports_vision
+from framework.llm.model_registry import JsonSchemaModelId, background_reasoning_for_model, supports_vision
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import ReflectionCriteria, ReflectionResult
@@ -226,6 +226,10 @@ async def reflection(
         temperature=params.temperature,
         response_format=params.response_format,
         stream=False,
+        # Pin background reasoning explicitly: this helper must never inherit a
+        # chat-path reasoning default, whose change would silently move its
+        # cost and latency budget.
+        reasoning=background_reasoning_for_model(params.model),
         tenant_id=tenant_id,
         require_vision_model=send_media,
         request_timeout=REFLECTION_JUDGE_REQUEST_TIMEOUT_SECONDS,

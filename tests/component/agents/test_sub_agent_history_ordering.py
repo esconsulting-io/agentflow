@@ -29,6 +29,7 @@ from framework.batch.processor import process_sub_agent_job
 from framework.context.tool_context import clear_context
 from framework.database.base import ConversationPartData
 from framework.execution.runtime_context import RuntimeContext
+from framework.llm.model_registry import ReasoningConfig
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.services import ServiceRegistry
 from framework.utils.datetime_utils import utc_now_naive
@@ -401,7 +402,7 @@ class TestInitialSeqPropagation:
                     top_p=0.55,
                     frequency_penalty=-0.25,
                     presence_penalty=0.75,
-                    reasoning_effort="high",
+                    reasoning=ReasoningConfig(mode="effort", effort="high"),
                 ),
             ):
                 pass
@@ -420,7 +421,8 @@ class TestInitialSeqPropagation:
         assert SeqCapturingSub.captured_kwargs.get("top_p") == 0.55
         assert SeqCapturingSub.captured_kwargs.get("frequency_penalty") == -0.25
         assert SeqCapturingSub.captured_kwargs.get("presence_penalty") == 0.75
-        assert SeqCapturingSub.captured_kwargs.get("reasoning_effort") is None
+        assert SeqCapturingSub.captured_kwargs.get("reasoning") is None
+        assert "reasoning_effort" not in SeqCapturingSub.captured_kwargs
         assert setup_order[-1] == "sub_agent"
         assert set(setup_order[:2]) == {"start", "delegated"}
 
@@ -535,7 +537,7 @@ class TestInitialSeqPropagation:
                     top_p=0.42,
                     frequency_penalty=0.1,
                     presence_penalty=-0.4,
-                    reasoning_effort="medium",
+                    reasoning=ReasoningConfig(mode="effort", effort="medium"),
                 ),
             ):
                 pass
@@ -549,7 +551,8 @@ class TestInitialSeqPropagation:
         assert payload["top_p"] == 0.42
         assert payload["frequency_penalty"] == 0.1
         assert payload["presence_penalty"] == -0.4
-        assert payload["reasoning_effort"] is None
+        assert payload["reasoning"] is None
+        assert "reasoning_effort" not in payload
         assert payload["persist_trace_phases"] is True
         assert payload["voice"] == "friendly"
         assert payload["style"] == "balanced"
@@ -937,7 +940,7 @@ class TestInitialSeqPropagation:
                 top_p=0.9,
                 frequency_penalty=0.2,
                 presence_penalty=-0.2,
-                reasoning_effort="low",
+                reasoning={"mode": "effort", "effort": "low"},
                 voice="professional",
                 style="step-by-step",
                 verbosity="high",
@@ -950,7 +953,8 @@ class TestInitialSeqPropagation:
         assert SeqCapturingBatchSub.captured_kwargs.get("top_p") == 0.9
         assert SeqCapturingBatchSub.captured_kwargs.get("frequency_penalty") == 0.2
         assert SeqCapturingBatchSub.captured_kwargs.get("presence_penalty") == -0.2
-        assert SeqCapturingBatchSub.captured_kwargs.get("reasoning_effort") == "low"
+        assert SeqCapturingBatchSub.captured_kwargs.get("reasoning") == ReasoningConfig(mode="effort", effort="low")
+        assert "reasoning_effort" not in SeqCapturingBatchSub.captured_kwargs
         assert SeqCapturingBatchSub.captured_kwargs.get("verbosity") == "high"
         request_context = SeqCapturingBatchSub.captured_kwargs.get("request_context")
         assert isinstance(request_context, RuntimeContext)

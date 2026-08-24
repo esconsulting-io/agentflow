@@ -8,6 +8,7 @@ from typing import Any
 
 from config.settings import DEFAULT_TOOL_LLM_MODEL
 from framework.context.tool_context import get_tenant_id
+from framework.llm.model_registry import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
 from framework.services.service_registry import ServiceRegistry
@@ -98,6 +99,10 @@ class VisionAnalyzer:
                 model=DEFAULT_TOOL_LLM_MODEL,
                 temperature=0.1,
                 stream=False,
+                # Pin background reasoning explicitly: this helper must never inherit a
+                # chat-path reasoning default, whose change would silently move its
+                # cost and latency budget.
+                reasoning=background_reasoning_for_model(DEFAULT_TOOL_LLM_MODEL),
                 tenant_id=get_tenant_id(),
                 require_vision_model=True,
                 context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME),
@@ -148,6 +153,10 @@ class VisionAnalyzer:
             model=model,
             temperature=0.1,
             stream=False,
+            # Pin background reasoning explicitly: this helper must never inherit a
+            # chat-path reasoning default, whose change would silently move its
+            # cost and latency budget.
+            reasoning=background_reasoning_for_model(model),
             tenant_id=get_tenant_id(),
             require_vision_model=True,
             context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME),

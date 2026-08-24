@@ -27,6 +27,7 @@ from config.settings import (
 from framework import tool
 from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError
+from framework.llm.model_registry import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import DeepResearchOutcome
@@ -123,6 +124,10 @@ async def _llm_structured_json(
         model=config["model"],
         temperature=config.get("temperature", 0.3),
         stream=False,
+        # Pin background reasoning explicitly: this helper must never inherit a
+        # chat-path reasoning default, whose change would silently move its
+        # cost and latency budget.
+        reasoning=background_reasoning_for_model(config["model"]),
         response_format=response_format,
         tenant_id=get_tenant_id(),
     )
@@ -1142,6 +1147,10 @@ Write in a professional, analytical tone suitable for business/research use."""
         model=model,
         temperature=temperature,
         stream=True,
+        # Pin background reasoning explicitly: this helper must never inherit a
+        # chat-path reasoning default, whose change would silently move its
+        # cost and latency budget.
+        reasoning=background_reasoning_for_model(model),
         tenant_id=get_tenant_id(),
     ):
         if chunk and hasattr(chunk, "choices") and chunk.choices:

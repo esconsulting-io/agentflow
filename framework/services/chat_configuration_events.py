@@ -7,10 +7,17 @@ provenance out of the model's reconstructed conversation context.
 
 from __future__ import annotations
 
+from framework.llm.model_registry import _REASONING_BUDGET_LABEL_PREFIX
 from framework.services.system_events import SystemEventKind, write_system_event
 
+# Keyed by ``reasoning_config_label``: every reasoning intent a chat turn can
+# apply, not just the effort selector. Budget-mode labels carry their token
+# count and are rendered below instead of listed here.
 _REASONING_EFFORT_DISPLAY_NAMES = {
+    "default": "Provider Default",
     "none": "None",
+    "enabled": "Enabled",
+    "minimal": "Minimal",
     "low": "Low",
     "medium": "Medium",
     "high": "High",
@@ -20,6 +27,8 @@ _REASONING_EFFORT_DISPLAY_NAMES = {
 
 
 def _reasoning_effort_display_name(value: str) -> str:
+    if value.startswith(_REASONING_BUDGET_LABEL_PREFIX):
+        return f"{int(value.removeprefix(_REASONING_BUDGET_LABEL_PREFIX)):,} Thinking Tokens"
     return _REASONING_EFFORT_DISPLAY_NAMES[value]
 
 

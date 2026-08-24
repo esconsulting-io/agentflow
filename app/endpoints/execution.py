@@ -127,6 +127,7 @@ from framework.execution.scoped_runtime import (
     runtime_resource_is_enabled,
 )
 from framework.guardrails.prompt_guardrails import prepare_prompt_guardrails
+from framework.llm.model_registry import cheapest_supported_reasoning, get_model_spec
 from framework.llm.utils import extract_provider
 from framework.memory.sleep_time import schedule_memory_creation
 from framework.models.executable import Event, EventMetadata
@@ -317,18 +318,6 @@ def _build_runtime_kwargs(
 
     if include_capability_overrides:
         kwargs.update(build_capability_overrides(request))
-
-    if include_llm_overrides:
-        if request.reasoning_effort is not None:
-            kwargs["reasoning_effort"] = request.reasoning_effort
-        if request.reasoning_summary is not None:
-            kwargs["reasoning_summary"] = request.reasoning_summary
-        if request.tool_choice is not None:
-            kwargs["tool_choice"] = request.tool_choice
-    for field in ("voice", "style", "verbosity"):
-        value = getattr(request, field, None)
-        if value is not None:
-            kwargs[field] = value
 
     return kwargs
 
@@ -2452,9 +2441,14 @@ async def prewarm_agent_cache(
 
     if provider == "anthropic":
         # max_tokens=0 prefills and writes the system+tools cache, returning
-        # empty content. Anthropic's cache is content-addressed; pass an explicit
-        # no-reasoning override so default chat thinking is not applied to the
-        # cache-write request.
+        # empty content. Anthropic's cache is content-addressed; pass the
+        # cheapest reasoning intent the model actually accepts so default chat
+        # thinking is not applied to the cache-write request.
+        # Models that cannot stop reasoning (the Claude 5 family) reject
+        # ``mode="disabled"`` outright, which used to kill this coroutine inside
+        # ``fire_and_forget`` and silently disable prewarm for the default
+        # fleet; ``cheapest_supported_reasoning`` falls back to their lowest
+        # supported effort instead.
         # Toggling thinking does not invalidate the tools+system cache tier, so
         # the real turn's adaptive thinking still reads this warmed prefix.
         warm_coro = agent.llm_service.create_chat_completion(
@@ -2465,7 +2459,7 @@ async def prewarm_agent_cache(
             tools=tools,
             tool_choice="auto",
             max_tokens=0,
-            reasoning_effort="none",
+            reasoning=cheapest_supported_reasoning(get_model_spec(target_model)),
             tenant_id=tenant_id,
             context=request_context,
             _resolved_model=resolved,
@@ -2483,6 +2477,10 @@ async def prewarm_agent_cache(
             tools=tools,
             tool_choice="auto",
             max_tokens=_OPENAI_PREWARM_MAX_OUTPUT_TOKENS,
+            # Same rule as the Anthropic branch: warm with the cheapest intent
+            # the model accepts, never a provider default. A 16-token output cap
+            # has no room for hidden reasoning.
+            reasoning=cheapest_supported_reasoning(get_model_spec(target_model)),
             tenant_id=tenant_id,
             context=request_context,
         )

@@ -25,6 +25,13 @@ from framework.llm.litellm_service import (
     _preserve_reasoning_content_for_dispatch,
     _strip_internal_message_keys,
 )
+from framework.llm.model_registry import (
+    ModelSpec,
+    ReasoningCapabilities,
+    ReasoningConfig,
+    ReasoningNotSupportedError,
+    get_model_spec,
+)
 from framework.models.enums import CACHED_TOOL_RESULT_KEY, USER_TURN_STARTED_AT_KEY
 from framework.models.executable import ExecutionContext
 
@@ -1681,7 +1688,18 @@ async def test_chat_capability_set_disables_only_unsupported_sampling_parameter(
 
 
 @pytest.mark.asyncio
-async def test_anthropic_reasoning_effort_sets_reasoning_and_drops_temperature(service):
+@pytest.mark.parametrize(
+    ("reasoning_config", "expected_reasoning_effort"),
+    [
+        (ReasoningConfig(mode="effort", effort="medium"), "medium"),
+        (ReasoningConfig(mode="enabled"), "low"),
+    ],
+)
+async def test_anthropic_reasoning_control_sets_reasoning_and_drops_temperature(
+    service,
+    reasoning_config,
+    expected_reasoning_effort,
+):
     fake_response = SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
         usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
@@ -1722,12 +1740,218 @@ async def test_anthropic_reasoning_effort_sets_reasoning_and_drops_temperature(s
             model="anthropic/claude-sonnet-4-5-20250929",
             temperature=0.3,
             stream=False,
-            reasoning_effort="medium",
+            reasoning=reasoning_config,
         )
 
     call_kwargs = mock_litellm.acompletion.call_args.kwargs
-    assert call_kwargs["reasoning_effort"] == "medium"
+    assert call_kwargs["reasoning_effort"] == expected_reasoning_effort
     assert "temperature" not in call_kwargs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reasoning_config", "include_reasoning", "expected_reasoning"),
+    [
+        (ReasoningConfig(), None, None),
+        (ReasoningConfig(), False, {"exclude": True}),
+        (ReasoningConfig(mode="enabled"), None, {"enabled": True}),
+        (ReasoningConfig(mode="enabled"), False, {"enabled": True, "exclude": True}),
+        (ReasoningConfig(mode="disabled"), None, {"enabled": False}),
+        (ReasoningConfig(mode="effort", effort="high"), None, {"effort": "high"}),
+        (ReasoningConfig(mode="budget", reasoning_budget_tokens=4096), True, {"max_tokens": 4096, "exclude": False}),
+    ],
+)
+async def test_openrouter_reasoning_is_encoded_once_at_provider_boundary(
+    service,
+    reasoning_config,
+    include_reasoning,
+    expected_reasoning,
+):
+    """The final LiteLLM call carries one OpenRouter reasoning object only."""
+    model = "openrouter/test/reasoning-model"
+    spec = ModelSpec(
+        name="OpenRouter reasoning test model",
+        context_window=128000,
+        provider="openrouter",
+        cost_per_1k_tokens={
+            "input": Decimal("0.001"),
+            "output": Decimal("0.002"),
+            "cached": Decimal("0.0001"),
+            "cache_write": Decimal("0.001"),
+        },
+        reasoning=ReasoningCapabilities(
+            state="supported",
+            effort_support="allowlist",
+            supported_efforts=("low", "high"),
+            supports_max_tokens=True,
+            supports_enabled=True,
+            supports_disabled=True,
+        ),
+        released_at="2026-08-23",
+    )
+    fake_response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
+        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+    )
+    service.enable_cost_tracking = False
+
+    with (
+        patch("framework.llm.litellm_service.litellm") as mock_litellm,
+        patch("framework.llm.litellm_service.get_model_spec", return_value=spec),
+        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
+        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
+        patch("framework.llm.litellm_service.finish_llm_span"),
+        patch("framework.llm.litellm_service.annotate_llmobs_span"),
+        patch("framework.llm.litellm_service.annotation_context"),
+        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
+        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
+        patch("framework.observability.tracing.start_span"),
+        patch("framework.observability.metrics.MetricsClient.get"),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_model",
+            new=AsyncMock(return_value=SimpleNamespace(model=model)),
+        ),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
+            new=AsyncMock(return_value=_resolved_credentials({})),
+        ),
+        patch(
+            "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+            new=AsyncMock(return_value=_BudgetReservationBundle()),
+        ),
+    ):
+        mock_litellm.get_supported_openai_params.return_value = ["stream"]
+        mock_litellm.acompletion = AsyncMock(return_value=fake_response)
+        await service.create_chat_completion(
+            messages=[{"role": "user", "content": "hi"}],
+            model=model,
+            temperature=0.7,
+            max_tokens=10000,
+            stream=False,
+            reasoning=reasoning_config,
+            include_reasoning=include_reasoning,
+        )
+
+    call_kwargs = mock_litellm.acompletion.call_args.kwargs
+    if expected_reasoning is None:
+        assert "reasoning" not in call_kwargs
+    else:
+        assert call_kwargs["reasoning"] == expected_reasoning
+    assert "reasoning_effort" not in call_kwargs
+
+    # LiteLLM's OpenRouter transformer is the last local boundary before HTTP;
+    # prove the unified object remains a top-level OpenRouter body field.
+    from litellm.llms.openrouter.chat.transformation import OpenrouterConfig
+
+    # Feed the params the service actually produced, not the expectation — the
+    # earlier version passed ``expected_reasoning`` straight through, so the
+    # assertion held no matter what the service emitted.
+    provider_body = OpenrouterConfig().transform_request(
+        model=model,
+        messages=[],
+        optional_params={k: v for k, v in call_kwargs.items() if k == "reasoning"},
+        litellm_params={},
+        headers={},
+    )
+    assert provider_body.get("reasoning") == expected_reasoning
+
+
+@contextlib.contextmanager
+def _anthropic_dispatch(model="anthropic/claude-sonnet-4-5-20250929"):
+    """The standard patch stack for one Anthropic chat dispatch."""
+    fake_response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
+        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+    )
+    with (
+        patch("framework.llm.litellm_service.litellm") as mock_litellm,
+        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
+        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
+        patch("framework.llm.litellm_service.finish_llm_span"),
+        patch("framework.llm.litellm_service.annotate_llmobs_span"),
+        patch("framework.llm.litellm_service.annotation_context"),
+        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
+        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
+        patch("framework.observability.tracing.start_span"),
+        patch("framework.observability.metrics.MetricsClient.get"),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_model",
+            new=AsyncMock(return_value=SimpleNamespace(model=model)),
+        ),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
+            new=AsyncMock(return_value=_resolved_credentials({})),
+        ),
+        patch(
+            "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+            new=AsyncMock(return_value=_BudgetReservationBundle()),
+        ),
+    ):
+        mock_litellm.get_supported_openai_params.return_value = ["temperature", "stream", "reasoning_effort"]
+        mock_litellm.acompletion = AsyncMock(return_value=fake_response)
+        yield mock_litellm
+
+
+@pytest.mark.asyncio
+async def test_budget_mode_reaches_anthropic_as_a_native_thinking_budget(service):
+    """The one provider with native token budgets must receive the exact budget."""
+    model = "anthropic/claude-sonnet-4-5-20250929"
+    assert get_model_spec(model).thinking_mechanism == "budget"
+    assert get_model_spec(model).reasoning.supports_max_tokens is True
+
+    with _anthropic_dispatch(model) as mock_litellm:
+        await service.create_chat_completion(
+            messages=[{"role": "user", "content": "hi"}],
+            model=model,
+            temperature=0.3,
+            stream=False,
+            max_tokens=8000,
+            reasoning=ReasoningConfig(mode="budget", reasoning_budget_tokens=3333),
+        )
+
+    call_kwargs = mock_litellm.acompletion.call_args.kwargs
+    assert call_kwargs["thinking"] == {"type": "enabled", "budget_tokens": 3333}
+    # The exact budget must not be rounded into an effort bucket.
+    assert "reasoning_effort" not in call_kwargs
+    assert "temperature" not in call_kwargs
+
+
+@pytest.mark.asyncio
+async def test_budget_mode_is_validated_against_max_tokens_like_the_effort_path(service):
+    """A budget that does not fit under max_tokens is rejected before dispatch."""
+    model = "anthropic/claude-sonnet-4-5-20250929"
+    with (
+        _anthropic_dispatch(model) as mock_litellm,
+        pytest.raises(ReasoningNotSupportedError, match="must exceed reasoning budget 4096"),
+    ):
+        await service.create_chat_completion(
+            messages=[{"role": "user", "content": "hi"}],
+            model=model,
+            temperature=0.3,
+            stream=False,
+            max_tokens=4096,
+            reasoning=ReasoningConfig(mode="budget", reasoning_budget_tokens=4096),
+        )
+    assert mock_litellm.acompletion.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_include_reasoning_is_rejected_for_non_openrouter_models(service):
+    """Reasoning-output visibility is an OpenRouter control; never silently dropped."""
+    model = "anthropic/claude-sonnet-4-5-20250929"
+    with (
+        _anthropic_dispatch(model) as mock_litellm,
+        pytest.raises(ReasoningNotSupportedError, match="OpenRouter control"),
+    ):
+        await service.create_chat_completion(
+            messages=[{"role": "user", "content": "hi"}],
+            model=model,
+            temperature=0.3,
+            stream=False,
+            reasoning=ReasoningConfig(mode="effort", effort="low"),
+            include_reasoning=False,
+        )
+    assert mock_litellm.acompletion.await_count == 0
 
 
 @pytest.mark.asyncio
@@ -1789,7 +2013,7 @@ async def test_unknown_anthropic_model_rejects_explicit_reasoning_effort_before_
             new=AsyncMock(return_value=SimpleNamespace(model="anthropic/claude-future-4-9")),
         ),
         patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=mock_reserve),
-        pytest.raises(ValueError, match="requires a registered Anthropic model spec"),
+        pytest.raises(ValueError, match="known effective model capability"),
     ):
         await service.create_chat_completion(
             messages=[{"role": "user", "content": "hi"}],

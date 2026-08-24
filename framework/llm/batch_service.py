@@ -9,6 +9,7 @@ import json
 from typing import Any
 
 from framework.cancellation import OperationCancelled
+from framework.llm.model_registry import ReasoningConfig
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.serialization import cleanup_json_response
 
@@ -65,7 +66,7 @@ class BatchLLMService:
         temperature: float = 0.7,
         max_tokens: int | None = None,
         response_format: dict | None = None,
-        reasoning_effort: str | None = None,
+        reasoning: ReasoningConfig | None = None,
         top_p: float | None = None,
         frequency_penalty: float | None = None,
         presence_penalty: float | None = None,
@@ -133,7 +134,7 @@ class BatchLLMService:
                 stream=False,
                 response_format=response_format,
                 max_tokens=max_tokens,
-                reasoning_effort=reasoning_effort,
+                reasoning=reasoning,
                 top_p=top_p,
                 frequency_penalty=frequency_penalty,
                 presence_penalty=presence_penalty,

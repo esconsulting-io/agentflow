@@ -6,6 +6,7 @@ Verified: Works with LiteLLM multi-provider interface
 from typing import Any
 
 from framework.context.tool_context import get_tenant_id
+from framework.llm.model_registry import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -72,6 +73,10 @@ class LLMQueryRewriter:
                 temperature=0.0,
                 max_tokens=120,
                 stream=False,
+                # Pin background reasoning explicitly: this helper must never inherit a
+                # chat-path reasoning default, whose change would silently move its
+                # cost and latency budget.
+                reasoning=background_reasoning_for_model(DEFAULT_QUERY_PROCESSOR_LLM_MODEL),
                 tenant_id=get_tenant_id(),
             )
         except Exception as e:  # noqa: BLE001 — query rewriting is optional; degrade to original query

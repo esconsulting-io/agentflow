@@ -210,6 +210,11 @@ async def validate_provider_batch_request(request: CompletionRequest, tenant_id:
     """Fail closed before a provider-batch job is persisted."""
     model = await _resolved_batch_model(request, tenant_id)
     provider = validate_provider_batch_model(model)
+    if request.reasoning is not None and request.reasoning.mode != "omitted":
+        raise ProviderBatchError(
+            "Provider batch execution does not yet support canonical reasoning controls; "
+            "use execution_mode='local' for reasoning-enabled batch completions."
+        )
     if provider in {"anthropic", "xai", "google", "openai"}:
         await _require_api_key(provider=provider, model=model, tenant_id=tenant_id)
 

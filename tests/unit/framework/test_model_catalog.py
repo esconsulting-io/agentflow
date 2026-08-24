@@ -497,6 +497,35 @@ def test_openrouter_string_rates_normalize_to_per_1k():
     assert facts.max_tokens == 128000
 
 
+def test_openrouter_reasoning_capability_overlays_static_route_from_provider_metadata():
+    model_id = "openrouter/openai/gpt-5.4-nano"
+    models = {
+        model_id.removeprefix("openrouter/"): {
+            **_OPENROUTER_MODELS[model_id.removeprefix("openrouter/")],
+            "reasoning": {
+                "supported_efforts": ["low", "high"],
+                "supports_max_tokens": True,
+            },
+        }
+    }
+    facts = model_catalog._openrouter_facts(model_id, get_code_model_spec(model_id), models)
+    assert facts is not None
+    assert facts.reasoning is not None
+    assert facts.reasoning.state == "supported"
+    assert facts.reasoning.supported_efforts == ("low", "high")
+
+    snapshot = CatalogSnapshot(
+        snapshot_id="catalog:openrouter-reasoning-overlay",
+        fetched_at="2026-08-23T00:00:00+00:00",
+        facts={model_id: facts},
+        provenance={model_id: "openrouter"},
+    )
+    overrides = ModelCatalogService._overrides_for_snapshot(snapshot)
+
+    assert overrides[model_id].reasoning == facts.reasoning
+    assert get_code_model_spec(model_id).reasoning != overrides[model_id].reasoning
+
+
 def _openai_inventory(*model_ids: str):
     return model_catalog.ProviderCatalogSourceSuccess(
         source="openai",
@@ -2408,6 +2437,148 @@ def test_openrouter_uses_exact_litellm_context_when_provider_omits_it():
     ) == frozenset({"openrouter/provider/model-without-context"})
 
 
+@pytest.mark.parametrize(
+    (
+        "reasoning",
+        "state",
+        "effort_support",
+        "supported_efforts",
+        "supports_max_tokens",
+        "mandatory",
+    ),
+    [
+        (None, "unsupported", "unknown", (), None, False),
+        ("absent", "unknown", "unknown", (), None, False),
+        (
+            {"mandatory": False},
+            "supported",
+            "none",
+            (),
+            None,
+            False,
+        ),
+        (
+            {"mandatory": False, "supports_max_tokens": True},
+            "supported",
+            "none",
+            (),
+            True,
+            False,
+        ),
+        (
+            {"mandatory": True},
+            "mandatory",
+            "none",
+            (),
+            None,
+            True,
+        ),
+        (
+            {"mandatory": False, "supported_efforts": ["xhigh", "medium", "low"]},
+            "supported",
+            "allowlist",
+            ("xhigh", "medium", "low"),
+            None,
+            False,
+        ),
+        ({"mandatory": False, "supported_efforts": None}, "supported", "all", (), None, False),
+    ],
+)
+def test_openrouter_reasoning_metadata_preserves_capability_presence_states(
+    reasoning, state, effort_support, supported_efforts, supports_max_tokens, mandatory
+):
+    entry = {
+        "id": "provider/reasoning-model",
+        "pricing": {"prompt": "0.000001", "completion": "0.000002"},
+        "context_length": 128000,
+        "architecture": {"input_modalities": ["text"], "output_modalities": ["text"]},
+    }
+    if reasoning != "absent":
+        entry["reasoning"] = reasoning
+
+    spec, rejection = model_catalog._openrouter_discovered_spec(
+        "provider/reasoning-model",
+        entry,
+        fetched_at="2026-08-23T00:00:00+00:00",
+    )
+
+    assert rejection is None
+    assert spec is not None
+    assert spec.reasoning.state == state
+    assert spec.reasoning.effort_support == effort_support
+    assert spec.reasoning.supported_efforts == supported_efforts
+    assert spec.reasoning.supports_max_tokens is supports_max_tokens
+    assert (spec.reasoning.state == "mandatory") is mandatory
+    if effort_support == "none" and state in {"supported", "mandatory"}:
+        assert spec.reasoning.supports_enabled is True
+        assert spec.reasoning.supports_disabled is not mandatory
+
+
+@pytest.mark.parametrize(
+    "reasoning",
+    [
+        {"supported_efforts": ["low", "turbo"]},
+        {"supported_efforts": ["low", "low"]},
+        {"supported_efforts": "low"},
+        {"mandatory": "yes"},
+        {"supports_max_tokens": "yes"},
+        {"default_effort": "turbo"},
+        "not-an-object",
+    ],
+)
+def test_openrouter_reasoning_metadata_rejects_the_model_instead_of_raising(reasoning):
+    """Unparseable reasoning metadata is a per-model rejection, never an exception."""
+    entry = {
+        "id": "provider/reasoning-model",
+        "pricing": {"prompt": "0.000001", "completion": "0.000002"},
+        "context_length": 128000,
+        "reasoning": reasoning,
+    }
+
+    spec, rejection = model_catalog._openrouter_discovered_spec(
+        "provider/reasoning-model",
+        entry,
+        fetched_at="2026-08-23T00:00:00+00:00",
+    )
+
+    assert spec is None
+    assert rejection is not None
+    assert rejection["kind"] == "invalid_reasoning_metadata"
+    assert rejection["reason"]
+
+
+def test_one_unparseable_reasoning_entry_does_not_abort_openrouter_discovery():
+    """One bad upstream entry must not take the whole catalog refresh down."""
+    openrouter_models = {
+        "provider/bad-reasoning": {
+            "id": "provider/bad-reasoning",
+            "pricing": {"prompt": "0.000001", "completion": "0.000002"},
+            "context_length": 128000,
+            "architecture": {"input_modalities": ["text"], "output_modalities": ["text"]},
+            "reasoning": {"supported_efforts": ["low", "turbo"]},
+        },
+        "provider/good-reasoning": {
+            "id": "provider/good-reasoning",
+            "pricing": {"prompt": "0.000001", "completion": "0.000002"},
+            "context_length": 128000,
+            "architecture": {"input_modalities": ["text"], "output_modalities": ["text"]},
+            "reasoning": {"supported_efforts": ["low", "high"]},
+        },
+    }
+
+    discovered, rejected, _warnings = model_catalog._discover_openrouter_models(
+        openrouter_models,
+        fetched_at="2026-08-23T00:00:00+00:00",
+        static_model_ids=set(),
+    )
+
+    assert set(discovered) == {"openrouter/provider/good-reasoning"}
+    assert discovered["openrouter/provider/good-reasoning"].reasoning.supported_efforts == ("low", "high")
+    assert [(item["model"], item["kind"]) for item in rejected if item["kind"] == "invalid_reasoning_metadata"] == [
+        ("openrouter/provider/bad-reasoning", "invalid_reasoning_metadata")
+    ]
+
+
 def test_litellm_source_discovers_new_direct_provider_models(monkeypatch):
     raw_map = dict(_LITELLM_MAP)
     raw_map["gpt-6-preview"] = {
@@ -2461,7 +2632,7 @@ def test_litellm_source_discovers_new_direct_provider_models(monkeypatch):
     assert spec.supports_tools is True
     assert spec.supports_top_p is False
     assert spec.supports_json_schema_response_format is True
-    assert spec.supported_reasoning_efforts == ["none", "low", "medium", "high"]
+    assert spec.reasoning.supported_efforts == ("none", "low", "medium", "high")
     assert spec.supported_text_verbosity == ("low", "medium", "high")
     assert spec.cost_per_1k_tokens is None
 
@@ -2744,7 +2915,7 @@ def test_overlay_keeps_code_owned_fields(monkeypatch):
     assert effective.name == code_spec.name
     assert effective.supports_vision == code_spec.supports_vision
     assert effective.supports_tools == code_spec.supports_tools
-    assert effective.supported_reasoning_efforts == code_spec.supported_reasoning_efforts
+    assert effective.reasoning == code_spec.reasoning
     assert effective.default_temperature == code_spec.default_temperature
 
 
@@ -2791,11 +2962,12 @@ def test_refresh_persists_snapshot_and_startup_load_restores_it(monkeypatch):
     assert path.exists()
     assert snapshot.discovered
     payload = json.loads(path.read_text(encoding="utf-8"))
-    assert payload["schema_version"] == 6
+    assert payload["schema_version"] == 7
     assert "available_model_ids" in payload["snapshot"]
     assert payload["snapshot"]["source_versions"]["litellm"] == "abc123def456"
     assert payload["snapshot"]["provenance"]["openrouter/not-curated/model"] == "openrouter"
     assert "thinking_mechanism" not in payload["snapshot"]["discovered"]["openrouter/not-curated/model"]
+    assert payload["snapshot"]["discovered"]["openrouter/not-curated/model"]["reasoning"]["state"] == "unknown"
     assert service.status()["persisted_snapshot_path"] == str(path)
     clear_spec_overrides()
 
@@ -3044,6 +3216,20 @@ def test_persisted_discovered_spec_requires_exact_sampling_capability_set(monkey
 
     assert service.load_persisted_snapshot() is False
     assert "missing supported_sampling_params" in service.status()["persisted_snapshot_last_error"]
+
+
+def test_persisted_discovered_spec_requires_reasoning_capabilities(monkeypatch):
+    _patch_sources(monkeypatch, openrouter=_OPENROUTER_MODELS)
+    path = Path(config_settings.MODEL_CATALOG_SNAPSHOT_PATH)
+    _refresh(ModelCatalogService())
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    del payload["snapshot"]["discovered"]["openrouter/not-curated/model"]["reasoning"]
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    clear_spec_overrides()
+    service = ModelCatalogService()
+
+    assert service.load_persisted_snapshot() is False
+    assert "missing reasoning" in service.status()["persisted_snapshot_last_error"]
 
 
 def test_persisted_discovered_spec_rejects_invalid_sampling_capability_set(monkeypatch):

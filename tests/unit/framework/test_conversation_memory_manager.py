@@ -13,6 +13,7 @@ from framework.agents.conversation_memory import (
 )
 from framework.agents.message_seq import SEQ_KEY
 from framework.agents.trace_phases import TracePhaseRecorder
+from framework.llm.model_registry import ReasoningConfig
 from framework.models.executable import ExecutionContext
 from framework.prompts.system_context import conversation_summary_event
 from framework.services.conversation_service import ConversationService
@@ -22,7 +23,7 @@ from framework.utils.async_tasks import drain_background_tasks
 class _FakeLLMService:
     def __init__(self):
         self.prompts: list[str] = []
-        self.reasoning_efforts: list[str | None] = []
+        self.reasoning_configs: list[ReasoningConfig | None] = []
 
     async def create_chat_completion(
         self,
@@ -32,12 +33,12 @@ class _FakeLLMService:
         temperature,  # noqa: ARG002
         stream,  # noqa: ARG002
         max_tokens,  # noqa: ARG002
-        reasoning_effort=None,  # noqa: ARG002
+        reasoning=None,  # noqa: ARG002
         context=None,  # noqa: ARG002
     ):
         prompt = messages[0]["content"]
         self.prompts.append(prompt)
-        self.reasoning_efforts.append(reasoning_effort)
+        self.reasoning_configs.append(reasoning)
         summary_text = f"summary-{len(self.prompts)}"
         return types.SimpleNamespace(
             choices=[types.SimpleNamespace(message=types.SimpleNamespace(content=summary_text))]
@@ -64,7 +65,7 @@ class _LongSummaryLLMService:
         temperature,  # noqa: ARG002
         stream,  # noqa: ARG002
         max_tokens,  # noqa: ARG002
-        reasoning_effort=None,  # noqa: ARG002
+        reasoning=None,  # noqa: ARG002
         context=None,  # noqa: ARG002
     ):
         self.prompts.append(messages[0]["content"])
@@ -83,7 +84,7 @@ class _FailingLLMService:
         temperature,  # noqa: ARG002
         stream,  # noqa: ARG002
         max_tokens,  # noqa: ARG002
-        reasoning_effort=None,  # noqa: ARG002  # noqa: ARG002
+        reasoning=None,  # noqa: ARG002  # noqa: ARG002
         context=None,  # noqa: ARG002
     ):
         raise RuntimeError("simulated llm failure")
@@ -98,7 +99,7 @@ class _WhitespaceLLMService:
         temperature,  # noqa: ARG002
         stream,  # noqa: ARG002
         max_tokens,  # noqa: ARG002
-        reasoning_effort=None,  # noqa: ARG002
+        reasoning=None,  # noqa: ARG002
         context=None,  # noqa: ARG002
     ):
         return types.SimpleNamespace(choices=[types.SimpleNamespace(message=types.SimpleNamespace(content="   "))])
@@ -216,7 +217,7 @@ async def test_memory_checkpoint_is_persisted_and_reused(monkeypatch):
     assert checkpoint_store[conv_id]["covered_until_seq"] == 3
     # Background summarization must explicitly pin the cheapest reasoning
     # so a future global default change can't inflate the summary latency.
-    assert llm.reasoning_efforts == ["low"]
+    assert llm.reasoning_configs == [ReasoningConfig(mode="effort", effort="low")]
 
     # Same history should reuse checkpoint without another summarize call.
     pruned_v1_repeat = await manager.manage_conversation_history(

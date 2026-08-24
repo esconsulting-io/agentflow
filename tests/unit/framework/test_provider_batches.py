@@ -29,6 +29,7 @@ from framework.batch.provider_batches import (
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 from framework.identity.principal import PrincipalRef
 from framework.llm.litellm_service import ProviderChargePlan
+from framework.llm.model_registry import ReasoningConfig
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 from tests.fixtures.batch_jobs import make_batch_job_ownership, make_provider_poll_ownership
 
@@ -339,6 +340,14 @@ async def test_submit_provider_batch_uses_resolved_tenant_model(monkeypatch: pyt
 async def test_validate_provider_batch_request_rejects_unsupported_provider() -> None:
     with pytest.raises(ProviderBatchError, match="not supported"):
         await provider_batches.validate_provider_batch_request(_request(model="cohere/command-r"), tenant_id=None)
+
+
+async def test_validate_provider_batch_request_rejects_reasoning_instead_of_silently_dropping_it() -> None:
+    with pytest.raises(ProviderBatchError, match="does not yet support canonical reasoning controls"):
+        await provider_batches.validate_provider_batch_request(
+            _request(reasoning=ReasoningConfig(mode="effort", effort="high")),
+            tenant_id=None,
+        )
 
 
 async def test_vertex_provider_batch_is_rejected_before_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:

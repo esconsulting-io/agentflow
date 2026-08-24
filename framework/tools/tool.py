@@ -108,7 +108,9 @@ RETIRED_TOOL_RUN_CONTEXT_PARAMS = frozenset(
         "top_p",
         "frequency_penalty",
         "presence_penalty",
+        "reasoning",
         "reasoning_effort",
+        "include_reasoning",
         "mcp_use_user_credential",
     }
 )

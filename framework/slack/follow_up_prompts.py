@@ -7,6 +7,7 @@ from typing import Any, Literal, TypedDict
 
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.llm.helper_models import AgentFlowLLMHelper
+from framework.llm.model_registry import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import LLMUsageContext
 from framework.services import ServiceRegistry
@@ -154,6 +155,10 @@ async def generate_slack_follow_up_prompts(
             model=resolved.model,
             temperature=_FOLLOW_UP_TEMPERATURE,
             stream=False,
+            # Pin background reasoning explicitly: this helper must never inherit a
+            # chat-path reasoning default, whose change would silently move its
+            # cost and latency budget.
+            reasoning=background_reasoning_for_model(resolved.model),
             response_format={"type": "json_object"},
             max_tokens=_FOLLOW_UP_MAX_TOKENS,
             tenant_id=tenant_id,

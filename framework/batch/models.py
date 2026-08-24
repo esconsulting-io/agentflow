@@ -16,6 +16,7 @@ from config.settings import (
 )
 from framework.knowledge.enrichment.models import CategoryMode, EnrichmentSchema, EnrichmentType
 from framework.knowledge.sources.url_safety import UnsafeUrlError, is_public_ip, parse_http_url
+from framework.llm.model_registry import ReasoningConfig
 from framework.llm.response_formats import strict_json_schema
 from framework.llm.task_executor import OperationConfig, OperationItem
 
@@ -104,6 +105,8 @@ class OperationItemModel(BaseModel):
 class CompletionRequest(BaseModel):
     """General-purpose completion request for completion and batch operations."""
 
+    model_config = ConfigDict(extra="forbid")
+
     items: list[OperationItemModel]
     execution_mode: Literal["local", "provider_batch"] = Field(
         default="local",
@@ -117,6 +120,7 @@ class CompletionRequest(BaseModel):
     model: str | None = None
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
     max_tokens: int | None = Field(default=None, ge=1)
+    reasoning: ReasoningConfig | None = None
     max_concurrent: int | None = Field(default=None, ge=1, le=100)
 
     # Classification-specific fields (baked-in prompts when provided)
@@ -342,6 +346,7 @@ class CompletionRequest(BaseModel):
             model=self.model or DEFAULT_TOOL_LLM_MODEL,
             temperature=(self.temperature if self.temperature is not None else DEFAULT_AGENT_LLM_TEMPERATURE),
             max_tokens=self.max_tokens or DEFAULT_AGENT_MAX_TOKENS,
+            reasoning=self.reasoning,
             items=[item.to_operation_item() for item in self.items],
         )
 

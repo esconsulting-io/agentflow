@@ -14,6 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from config.settings import DEFAULT_TOOL_LLM_MODEL
 from framework.context.tool_context import get_tenant_id
 from framework.database.base import WikiPageSummaryData
+from framework.llm.model_registry import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import main_agent_usage_attribution
@@ -218,6 +219,10 @@ async def _call_json_llm(
             model=DEFAULT_TOOL_LLM_MODEL,
             temperature=0.0,
             stream=False,
+            # Pin background reasoning explicitly: this helper must never inherit a
+            # chat-path reasoning default, whose change would silently move its
+            # cost and latency budget.
+            reasoning=background_reasoning_for_model(DEFAULT_TOOL_LLM_MODEL),
             max_tokens=max_tokens,
             response_format=schema,
             tenant_id=get_tenant_id(),

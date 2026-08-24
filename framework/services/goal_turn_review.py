@@ -32,6 +32,7 @@ from framework.goals.models import (
 )
 from framework.goals.prompt_json import json_for_goal_prompt
 from framework.llm.litellm_service import LiteLLMService
+from framework.llm.model_registry import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
 from framework.llm.service_tier import get_background_service_tier
 from framework.logging.enhanced_logger import get_logger
@@ -328,6 +329,10 @@ async def evaluate_goal_turn(
         temperature=DEFAULT_GOAL_JUDGE_LLM_TEMPERATURE,
         max_tokens=DEFAULT_GOAL_JUDGE_MAX_TOKENS,
         stream=False,
+        # Pin background reasoning explicitly: this helper must never inherit a
+        # chat-path reasoning default, whose change would silently move its
+        # cost and latency budget.
+        reasoning=background_reasoning_for_model(DEFAULT_GOAL_JUDGE_LLM_MODEL),
         response_format=_decision_response_format(),
         tenant_id=get_tenant_id(),
         service_tier=get_background_service_tier(),
