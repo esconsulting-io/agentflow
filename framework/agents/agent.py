@@ -2397,15 +2397,21 @@ class Agent(PromptMixin, Executable):
                             yield processed_event, None
                         for live_event in _drain_artifact_live_stream_events():
                             yield live_event, None
+                    except GeneratorExit:
+                        # A close signal (``aclose()``/GC) at the rescue's await
+                        # or yields. It must propagate as itself — substituting
+                        # ``stream_exc`` hands ``aclose()`` a foreign exception
+                        # ("async generator ignored GeneratorExit").
+                        raise
                     except BaseException:  # noqa: BLE001 - best-effort rescue must never replace the original stream exc
                         # ``rescue_on_exception``/``yield`` run while a cancel or
                         # idle-timeout is already in flight, so they can raise a
-                        # fresh ``CancelledError``/``GeneratorExit`` (BaseException,
-                        # not Exception). Swallowing it here is safe because the
-                        # ``raise`` below re-raises the *original* ``stream_exc``;
-                        # downstream ``_process_chat_turn`` branches on that
-                        # identity (``cancelled_partial`` vs ``failed_partial``),
-                        # which a substituted bare ``CancelledError`` would corrupt.
+                        # fresh ``CancelledError`` (BaseException, not Exception).
+                        # Swallowing it here is safe because the ``raise`` below
+                        # re-raises the *original* ``stream_exc``; downstream
+                        # ``_process_chat_turn`` branches on that identity
+                        # (``cancelled_partial`` vs ``failed_partial``), which a
+                        # substituted bare ``CancelledError`` would corrupt.
                         logger.warning("Artifact rescue on stream cancel/timeout failed", exc_info=True)
                 raise
             except GeneratorExit as stream_exc:

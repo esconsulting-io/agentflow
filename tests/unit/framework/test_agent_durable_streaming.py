@@ -2248,25 +2248,18 @@ async def test_c4_rescue_failure_preserves_original_stream_exception(monkeypatch
     assert exc_info.value is exc
 
 
-@pytest.mark.parametrize(
-    "rescue_exc",
-    [
-        asyncio.CancelledError(),  # fresh task cancellation during best-effort rescue
-        GeneratorExit(),  # generator closed (aclose) while emitting rescue output
-    ],
-    ids=["cancelled_error", "generator_exit"],
-)
 @pytest.mark.asyncio
-async def test_c4_rescue_baseexception_preserves_original_stream_exception(monkeypatch, rescue_exc):
-    """A fresh ``BaseException`` from the rescue path must not replace ``stream_exc``.
+async def test_c4_rescue_cancellation_preserves_original_stream_exception(monkeypatch):
+    """A fresh ``CancelledError`` from the rescue must not replace ``stream_exc``.
 
-    ``rescue_on_exception``/the rescue ``yield`` run while a cancel/idle-timeout
-    is already pending, so they can raise ``CancelledError``/``GeneratorExit``
-    (``BaseException``, not ``Exception``). If that escaped, the bare ``raise``
-    would be skipped and the original ``StreamIdleTimeout`` identity that
-    ``_process_chat_turn`` branches on (``cancelled_partial`` vs
-    ``failed_partial``) would be lost — replaced by a bare ``CancelledError``.
+    The rescue runs while a cancel/idle-timeout is already pending, so it can
+    raise a fresh ``CancelledError``. If that escaped, the original
+    ``StreamIdleTimeout`` identity that ``_process_chat_turn`` branches on
+    (``cancelled_partial`` vs ``failed_partial``) would be lost. ``GeneratorExit``
+    is the one exception the rescue must NOT absorb — see
+    ``test_c4_rescue_generator_exit_propagates_the_close_signal``.
     """
+    rescue_exc = asyncio.CancelledError()
     _install_agent_artifact_fakes(monkeypatch, artifact_id="art_c4_base_exc")
     exc = StreamIdleTimeout("gpt-5.4", 30.0, "inter_chunk")
     agent = Agent(name="C4Agent", llm_service=_MidArtifactInterruptLLMService(exc))
@@ -2291,3 +2284,34 @@ async def test_c4_rescue_baseexception_preserves_original_stream_exception(monke
 
     assert exc_info.value is exc
     assert not isinstance(exc_info.value, asyncio.CancelledError)
+
+
+@pytest.mark.asyncio
+async def test_c4_rescue_generator_exit_propagates_the_close_signal(monkeypatch):
+    """A close (``GeneratorExit``) during the rescue propagates as itself.
+
+    The old broad catch swallowed it and re-raised the original idle-timeout,
+    handing ``aclose()`` a foreign exception — the "async generator ignored
+    GeneratorExit" run error users hit on long reasoning streams.
+    """
+    _install_agent_artifact_fakes(monkeypatch, artifact_id="art_c4_gen_exit")
+    exc = StreamIdleTimeout("gpt-5.4", 30.0, "inter_chunk")
+    agent = Agent(name="C4CloseAgent", llm_service=_MidArtifactInterruptLLMService(exc))
+    context = ExecutionContext(
+        call_id="call_c4_gen_exit",
+        root_call_id="call_c4_gen_exit",
+        conversation_id="conv_c4_gen_exit",
+        message_id="message_c4_gen_exit",
+    )
+
+    async def closing_rescue(_self, _exc):
+        raise GeneratorExit()
+
+    monkeypatch.setattr(
+        "framework.streaming.artifact_middleware.ArtifactMiddleware.rescue_on_exception",
+        closing_rescue,
+    )
+
+    with pytest.raises(GeneratorExit):
+        async for _event, _result in agent._process_chat_turn(context):
+            pass
