@@ -697,11 +697,11 @@ async def test_tenant_isolation_put_on_a_does_not_affect_b_cache():
     # Populate a hand-set entry for tenant B directly in the cache —
     # simulates tenant B having previously read its own (different) value
     # without needing to hit a second DB.
-    tenant_config_service._cache_put(OTHER_TENANT, 999.0)
+    tenant_config_service._cache.set(OTHER_TENANT, 999.0)
 
     # Another write on tenant A busts tenant A's cache entry only.
     await set_tenant_monthly_budget(10.0, updated_by=canonical_test_user_id("auth0|admin"))
     assert TENANT not in tenant_config_service._cache, "tenant A's cache should be busted on PUT"
-    assert tenant_config_service._cache[OTHER_TENANT][0] == 999.0, (
+    assert tenant_config_service._cache.get(OTHER_TENANT) == 999.0, (
         "tenant B's cache entry must survive a PUT against tenant A"
     )

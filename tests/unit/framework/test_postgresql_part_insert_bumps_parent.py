@@ -110,6 +110,9 @@ class _CapturingSession:
         return self
 
     async def __aexit__(self, exc_type, exc, tb):
+        # Recorded so tests can assert that post-commit work (the conversation
+        # stream wake) runs after the pooled connection is released.
+        self._captured.append({"op": "session_exit"})
         return False
 
     def add(self, obj):
@@ -676,9 +679,12 @@ async def test_complete_execution_part_atomic_does_not_rewrite_after_terminal_re
     assert request_row.status == "cancelled"
     assert response_row.status == "cancelled"
     assert response_row.output_data == {"original": True}
-    assert len(captured) == 2
-    assert "SELECT conversation_parts.conversation_id" in str(captured[0]["stmt"])
-    assert "FOR UPDATE" in str(captured[1]["stmt"])
+    # Only the two lookups reach the DB — the session's exit marker is
+    # bookkeeping for the notification-ordering tests, not a statement.
+    statements = [entry for entry in captured if entry["op"] == "execute"]
+    assert len(statements) == 2
+    assert "SELECT conversation_parts.conversation_id" in str(statements[0]["stmt"])
+    assert "FOR UPDATE" in str(statements[1]["stmt"])
     assert not [entry for entry in captured if entry.get("op") in {"add", "flush", "commit"}]
     assert len(_bump_executes(captured)) == 0
     assert len(_seq_reservation_executes(captured)) == 0
@@ -1193,3 +1199,137 @@ async def test_update_conversation_part_rejects_none_extra_metadata():
             {"extra_metadata": None},
             bump_conversation_activity=True,
         )
+
+
+@pytest.mark.asyncio
+async def test_part_write_wakes_streams_after_releasing_the_db_session(monkeypatch: pytest.MonkeyPatch):
+    """The Redis wake must not run while the pooled DB connection is held.
+
+    ``notify_conversation_stream_changed`` talks to Redis, and a streamed
+    response issues it roughly 25 times. Firing it inside the session context
+    pinned one of the few pooled connections across that Redis I/O for every
+    one. It still has to follow the commit — a woken subscriber immediately
+    re-reads the conversation — so the order is commit, session exit, notify.
+    """
+    captured: list[dict[str, Any]] = []
+    order: list[str] = []
+    db = make_postgresql_db()
+    db._async_session_factory = _SessionFactory(captured, part_row=None)
+
+    async def _notify(conversation_id: str) -> None:
+        order.append(f"notify:{conversation_id}")
+        captured.append({"op": "notify"})
+
+    monkeypatch.setattr(
+        "framework.database._conversation_parts_mixin.notify_conversation_stream_changed",
+        _notify,
+    )
+
+    part = ConversationPartData(
+        id="part_order_1",
+        conversation_id="conv_order",
+        part_type="tool_request",
+        seq=1,
+        content="hello",
+        status="completed",
+    )
+    created = await db.create_conversation_part(part)
+
+    assert created.id == "part_order_1"
+    assert order == ["notify:conv_order"]
+    ops = [entry["op"] for entry in captured if entry["op"] in {"commit", "session_exit", "notify"}]
+    assert ops == ["commit", "session_exit", "notify"]
+
+
+@pytest.mark.asyncio
+async def test_part_update_wakes_streams_after_releasing_the_db_session(monkeypatch: pytest.MonkeyPatch):
+    """Same ordering contract on the update path."""
+    captured: list[dict[str, Any]] = []
+    db = make_postgresql_db()
+    row = _FakePartRow(part_id="part_update_1", conversation_id="conv_update")
+    db._async_session_factory = _SessionFactory(captured, part_row=row)
+
+    async def _notify(conversation_id: str) -> None:
+        captured.append({"op": "notify", "conversation_id": conversation_id})
+
+    monkeypatch.setattr(
+        "framework.database._conversation_parts_mixin.notify_conversation_stream_changed",
+        _notify,
+    )
+
+    await db.update_conversation_part("part_update_1", {"status": "completed"})
+
+    ops = [entry["op"] for entry in captured if entry["op"] in {"commit", "session_exit", "notify"}]
+    assert ops == ["commit", "session_exit", "notify"]
+    assert [e["conversation_id"] for e in captured if e["op"] == "notify"] == ["conv_update"]
+
+
+@pytest.mark.asyncio
+async def test_execution_completion_wakes_streams_after_releasing_the_db_session(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Same ordering contract on the atomic execution-completion path.
+
+    Every tool call and sub-agent call completes through here, so this was the
+    highest-frequency remaining site holding a pooled connection across the
+    Redis wake.
+    """
+    captured: list[dict[str, Any]] = []
+    request_row = _FakePartRow(part_id="call_wake", conversation_id="conv_complete")
+    request_row.part_type = "tool_request"
+    request_row.status = "running"
+    db = make_postgresql_db()
+    db._async_session_factory = _SessionFactory(captured, part_row=request_row)
+
+    async def _notify(conversation_id: str) -> None:
+        captured.append({"op": "notify", "conversation_id": conversation_id})
+
+    monkeypatch.setattr(
+        "framework.database._conversation_parts_mixin.notify_conversation_stream_changed",
+        _notify,
+    )
+
+    await db.complete_execution_part_atomic(
+        request_part_id="call_wake",
+        response_part_id="call_wake__response",
+        request_updates={"status": "completed"},
+        response_updates={"status": "completed"},
+    )
+
+    ops = [entry["op"] for entry in captured if entry["op"] in {"commit", "session_exit", "notify"}]
+    assert ops == ["commit", "session_exit", "notify"]
+    assert [e["conversation_id"] for e in captured if e["op"] == "notify"] == ["conv_complete"]
+
+
+@pytest.mark.asyncio
+async def test_execution_completion_does_not_wake_streams_when_nothing_was_updated(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A missing request row writes nothing, so it must not wake subscribers.
+
+    The wake now lives outside the session, where it no longer sits behind the
+    commit that used to gate it. Without the ``is not None`` guard a no-op
+    completion would both publish a spurious generation bump and dereference
+    ``None`` for the conversation id.
+    """
+    captured: list[dict[str, Any]] = []
+    db = make_postgresql_db()
+    db._async_session_factory = _SessionFactory(captured, part_row=None)
+
+    async def _notify(conversation_id: str) -> None:
+        captured.append({"op": "notify", "conversation_id": conversation_id})
+
+    monkeypatch.setattr(
+        "framework.database._conversation_parts_mixin.notify_conversation_stream_changed",
+        _notify,
+    )
+
+    result = await db.complete_execution_part_atomic(
+        request_part_id="call_missing",
+        response_part_id="call_missing__response",
+        request_updates={"status": "completed"},
+        response_updates={"status": "completed"},
+    )
+
+    assert result is None
+    assert [entry["op"] for entry in captured if entry["op"] == "notify"] == []

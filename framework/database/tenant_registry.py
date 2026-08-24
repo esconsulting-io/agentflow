@@ -15,7 +15,12 @@ from typing import Protocol
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from framework.database.base import parse_env_bool
+from framework.database.base import (
+    DB_MAX_OVERFLOW_DEFAULT,
+    DB_POOL_SIZE_DEFAULT,
+    parse_env_bool,
+    parse_env_int,
+)
 from framework.database.errors import DatabaseBusyError
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_gauge, safe_histogram, safe_increment
@@ -46,15 +51,29 @@ class TenantDatabase(Protocol):
     def install_session_factory(self, factory: SessionFactory) -> None: ...
 
 
-def _env_int(name: str, default: int, *, minimum: int) -> int:
-    raw = os.getenv(name)
-    try:
-        value = default if raw is None else int(raw)
-    except ValueError as exc:
-        raise ValueError(f"{name} must be an integer") from exc
-    if value < minimum:
-        raise ValueError(f"{name} must be greater than or equal to {minimum}")
-    return value
+def _assert_admission_limit_fits_pool_capacity(limit: int) -> None:
+    """Hold the per-tenant admission limit to pool capacity.
+
+    The limit must never exceed ``DB_POOL_SIZE + DB_MAX_OVERFLOW``: admission
+    beyond pool capacity reintroduces QueuePool waits up to ``DB_POOL_TIMEOUT``
+    — the silent 30s stall the fast retryable 503 exists to prevent. Defaults
+    (12 <= 5 + 10) satisfy the invariant; a config that breaks it fails loudly
+    instead of degrading latency quietly.
+
+    Checked when the registry is constructed *and enabled*, not at import: a
+    stale ``DB_TENANT_ADMISSION_LIMIT`` left behind by an operator turning the
+    managed registry off must not brick the ``DB_TENANT_REGISTRY_ENABLED=false``
+    rollback, which never opens a managed lease and so cannot hit the stall.
+    """
+    pool_capacity = parse_env_int("DB_POOL_SIZE", DB_POOL_SIZE_DEFAULT, minimum=1) + parse_env_int(
+        "DB_MAX_OVERFLOW", DB_MAX_OVERFLOW_DEFAULT, minimum=0
+    )
+    if limit > pool_capacity:
+        raise ValueError(
+            f"DB_TENANT_ADMISSION_LIMIT ({limit}) exceeds pool capacity "
+            f"DB_POOL_SIZE + DB_MAX_OVERFLOW ({pool_capacity}); admission past pool capacity "
+            "queues on the pool for up to DB_POOL_TIMEOUT instead of failing fast"
+        )
 
 
 def _env_float(name: str, default: float, *, minimum: float) -> float:
@@ -86,10 +105,10 @@ class TenantDatabaseRegistrySettings:
     def from_env(cls) -> TenantDatabaseRegistrySettings:
         return cls(
             enabled=parse_env_bool("DB_TENANT_REGISTRY_ENABLED", False),
-            tenant_admission_limit=_env_int("DB_TENANT_ADMISSION_LIMIT", 5, minimum=1),
-            process_admission_limit=_env_int("DB_PROCESS_ADMISSION_LIMIT", 50, minimum=1),
+            tenant_admission_limit=parse_env_int("DB_TENANT_ADMISSION_LIMIT", 12, minimum=1),
+            process_admission_limit=parse_env_int("DB_PROCESS_ADMISSION_LIMIT", 50, minimum=1),
             admission_timeout_seconds=_env_float("DB_ADMISSION_TIMEOUT_SECONDS", 1.0, minimum=0.001),
-            retry_after_seconds=_env_int("DB_BUSY_RETRY_AFTER_SECONDS", 1, minimum=1),
+            retry_after_seconds=parse_env_int("DB_BUSY_RETRY_AFTER_SECONDS", 1, minimum=1),
             idle_eviction_enabled=parse_env_bool("DB_TENANT_IDLE_EVICTION_ENABLED", False),
             idle_ttl_seconds=_env_float("DB_TENANT_IDLE_TTL_SECONDS", 900.0, minimum=0.001),
             sweep_interval_seconds=_env_float("DB_TENANT_SWEEP_INTERVAL_SECONDS", 60.0, minimum=0.001),
@@ -195,6 +214,8 @@ class TenantDatabaseRegistry:
         max_instances: int,
         settings: TenantDatabaseRegistrySettings,
     ):
+        if settings.enabled:
+            _assert_admission_limit_fits_pool_capacity(settings.tenant_admission_limit)
         self._create_database = create_database
         self._max_instances = max_instances
         self.settings = settings

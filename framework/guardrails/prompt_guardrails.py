@@ -190,12 +190,26 @@ async def prepare_prompt_guardrails(
         model_policy_overlay=model_policy_overlay,
         variant_targets=variant_targets,
     )
-    is_first_message = await _is_first_target_message(job)
-    if is_first_message is None:
+    # Two independent reads: the assignment list for this agent, and the COUNT
+    # that decides whether once-per-conversation guardrails apply. The plan
+    # resolve no longer takes the COUNT's answer as an argument — cadence is
+    # applied afterwards by ``for_turn`` — so the two are genuinely independent
+    # and running them together saves a serial DB round trip on the TTFT path
+    # whenever the assignment read misses its cache.
+    first_message_outcome, plan_outcome = await asyncio.gather(
+        _is_first_target_message(job),
+        resolve_guardrail_execution_plan(agent_id),
+        return_exceptions=True,
+    )
+    if isinstance(first_message_outcome, BaseException):
+        raise first_message_outcome
+    if isinstance(plan_outcome, BaseException):
+        raise plan_outcome
+    if first_message_outcome is None:
         raise RuntimeError(
             f"Prompt guardrail target {message_id!r} is not the persisted user message at seq {target_user_seq}"
         )
-    plan = await resolve_guardrail_execution_plan(agent_id, is_first_message=is_first_message)
+    plan = plan_outcome.for_turn(is_first_message=first_message_outcome)
     _schedule_prompt_guardrails(
         job,
         execution_plan=plan,

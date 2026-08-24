@@ -1998,6 +1998,58 @@ class TestCreateResponse:
             assert provider_request["input"] == call_kwargs["input"]
 
     @pytest.mark.asyncio
+    async def test_full_history_responses_snapshot_records_the_wire_payload(self):
+        """A non-chained Responses call still records what it sent.
+
+        The snapshot blob holds the chat-shaped ``messages`` the caller passed;
+        ``input`` is the Responses-API translation of it. They are not the same
+        bytes, so dropping ``input``/``tools`` from the recorded provider
+        request as "already blob-backed" lost the only copy of the wire form.
+        """
+        service = LiteLLMService()
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_full", output=[]),
+            )
+
+        tools = [{"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}]
+
+        with (
+            patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
+            patch("framework.llm.litellm_service.record_llm_request_snapshot", new=AsyncMock()) as snapshot,
+        ):
+            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+
+            stream = await service.create_response(
+                messages=[
+                    {"role": MessageRole.SYSTEM, "content": "Be helpful"},
+                    {"role": MessageRole.USER, "content": "first question"},
+                ],
+                model="openai/gpt-5.4",
+                temperature=0.7,
+                tools=tools,
+                stream=True,
+                response_metadata={},
+            )
+            async for _ in stream:
+                pass
+
+            call_kwargs = mock_litellm.aresponses.call_args[1]
+
+            provider_request = snapshot.await_args.kwargs["params"]["provider_request"]
+            assert provider_request["input"] == call_kwargs["input"]
+            assert provider_request["tools"] == call_kwargs["tools"]
+            assert provider_request["model"] == "openai/gpt-5.4"
+            assert provider_request["stream"] is True
+            assert snapshot.await_args.kwargs["tools"] == tools
+
+    @pytest.mark.asyncio
     async def test_previous_response_id_ignored_for_non_native_provider(self):
         """Non-server-side providers (Anthropic, Gemini, ...) dispatch to
         chat completions and send full history. ``previous_response_id`` is

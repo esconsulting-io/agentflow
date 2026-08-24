@@ -15,7 +15,12 @@ from framework.agents._models import (
     TurnState,
     _RunState,
 )
-from framework.agents.agent import Agent, _finish_reason_value, _segment_part_id
+from framework.agents.agent import (
+    DURABLE_TEXT_CHECKPOINT_MIN_INTERVAL_SECONDS,
+    Agent,
+    _finish_reason_value,
+    _segment_part_id,
+)
 from framework.cancellation import OperationCancelled
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.llm.litellm_service import LiteLLMService, StreamIdleTimeout
@@ -696,6 +701,76 @@ async def test_process_chat_turn_coalesces_small_visible_delta_checkpoints(monke
     assert checkpoint.await_args.kwargs["stream_state"] == "streaming"
     assert context.assistant_message_state_part_id == durable_part_id
     assert context.assistant_message_state == "streaming"
+
+
+@pytest.mark.asyncio
+async def test_mid_stream_checkpoints_honor_the_configured_interval(monkeypatch):
+    """A slow drip of small deltas checkpoints on the interval, not per delta.
+
+    Each mid-stream checkpoint is a full ``update_conversation_part``
+    transaction that takes an exclusive ``conversations`` row lock, so the
+    interval is the knob that bounds how much that serialises against the
+    rest of the turn. Nine deltas 0.3s apart span 2.4s of stream time; the
+    expected checkpoint times are derived from
+    ``DURABLE_TEXT_CHECKPOINT_MIN_INTERVAL_SECONDS`` rather than written out,
+    so this asserts the constant is *honoured* instead of re-encoding its
+    current value. Each delta is one character, well under
+    ``DURABLE_TEXT_CHECKPOINT_MIN_CHARS``, so only the interval can fire.
+    """
+    agent = Agent(name="DurableAgent")
+    context = ExecutionContext(
+        call_id="call_1",
+        root_call_id="call_1",
+        conversation_id="conv_1",
+        message_id="message_1",
+    )
+
+    clock = {"now": 0.0}
+    fake_time = SimpleNamespace(
+        monotonic=lambda: clock["now"],
+        perf_counter=lambda: clock["now"],
+    )
+    monkeypatch.setattr("framework.agents.agent.time", fake_time)
+
+    delta_count = 9
+    delta_spacing = 0.3
+
+    async def fake_chat(**_kwargs):
+        for index in range(delta_count):
+            clock["now"] = index * delta_spacing
+            yield Event.delta(call_id="call_1", content="x", root_call_id="call_1", seq=3 + index), None
+            # Let the fire-and-forget durable write settle so the next
+            # checkpoint is gated by the interval, not by an in-flight task.
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+        yield None, _terminal_payload(final_response="x" * delta_count)
+
+    checkpoint_clock_times: list[float] = []
+
+    async def _checkpoint(**kwargs):
+        checkpoint_clock_times.append(clock["now"])
+        return None
+
+    monkeypatch.setattr(agent, "chat", fake_chat)
+    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", AsyncMock())
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", _checkpoint)
+
+    async for _event, _maybe_result in agent._process_chat_turn(context):
+        pass
+
+    # The last entry is the forced terminal flush that lands trailing text
+    # below both thresholds; everything before it is a mid-stream checkpoint.
+    mid_stream_times = checkpoint_clock_times[:-1]
+
+    expected: list[float] = []
+    last_checkpoint = 0.0
+    for index in range(delta_count):
+        delta_time = index * delta_spacing
+        if delta_time - last_checkpoint >= DURABLE_TEXT_CHECKPOINT_MIN_INTERVAL_SECONDS:
+            expected.append(delta_time)
+            last_checkpoint = delta_time
+    assert expected, "the drip must span more than one interval or this test proves nothing"
+    assert mid_stream_times == expected
 
 
 @pytest.mark.asyncio

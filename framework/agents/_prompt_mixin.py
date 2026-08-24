@@ -61,6 +61,7 @@ from framework.prompts.user_templates import (
     render_prompt_block_templates,
     render_runtime_prompt_block_bodies,
 )
+from framework.utils.local_ttl_cache import MISSING
 
 logger = get_logger()
 
@@ -151,7 +152,12 @@ class PromptMixin:
 
         return request_context.prompt_config_for(self._db_agent_id)
 
+    # Bounds for ``_configured_prompt_cache`` (built in ``Agent.__init__``).
+    # The TTL exists because a ``@prompt_block`` builder's output can evolve
+    # without the stored prompt_config dict changing, so a rendered prompt must
+    # not be cacheable forever.
     _CONFIGURED_PROMPT_CACHE_TTL_SEC = 600  # 10 minutes
+    _CONFIGURED_PROMPT_CACHE_MAX_ENTRIES = 100
 
     def _build_invocation_overlay_parts(self, mode: AgentInvocationMode) -> list[str]:
         parts: list[str] = []
@@ -286,16 +292,9 @@ class PromptMixin:
         if static_overrides:
             cache_key_payload["static_content_overrides"] = static_overrides
         cache_key = json.dumps(cache_key_payload, sort_keys=True)
-        now = time.monotonic()
         cached = self._configured_prompt_cache.get(cache_key)
-        if cached is not None:
-            content, write_ts = cached
-            if now - write_ts < self._CONFIGURED_PROMPT_CACHE_TTL_SEC:
-                # LRU touch so eviction targets least-recently-used
-                self._configured_prompt_cache.move_to_end(cache_key)
-                return content
-            # Expired — drop and rebuild.
-            self._configured_prompt_cache.pop(cache_key, None)
+        if cached is not MISSING:
+            return cached
 
         try:
             builder = PromptBuilder(self.name, role=self.role)
@@ -309,9 +308,7 @@ class PromptMixin:
                 builder.set_block_contents(static_overrides)
 
             result = builder.build()
-            if len(self._configured_prompt_cache) >= 100:
-                self._configured_prompt_cache.popitem(last=False)  # Evict LRU
-            self._configured_prompt_cache[cache_key] = (result.prompt, now)
+            self._configured_prompt_cache.set(cache_key, result.prompt)
             return result.prompt
         except (ValueError, TypeError, RuntimeError) as exc:
             raise PromptBlockContractError(

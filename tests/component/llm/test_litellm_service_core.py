@@ -3211,3 +3211,66 @@ async def test_non_transient_errors_not_retried_and_typed(service, make_error, e
     assert mock_litellm.acompletion.await_count == 1
     assert type(exc_info.value).__name__ == exc_name
     await _assert_semaphore_permits(service._llm_semaphore, 1)
+
+
+@pytest.mark.asyncio
+async def test_chat_snapshot_provider_request_records_the_wire_payload(service):
+    """The recorded provider request is the only record of the sent bytes.
+
+    The snapshot blobs hold the arrays ``create_chat_completion`` was handed;
+    ``litellm_params`` is what goes on the wire, after role normalization and
+    Anthropic cache tagging. Dropping ``messages``/``tools`` from the record as
+    "already blob-backed" silently discarded the transformed form, so the
+    provider request must carry them whole.
+    """
+
+    async def _stream():
+        yield SimpleNamespace(
+            choices=[SimpleNamespace(delta=SimpleNamespace(content=None), finish_reason="stop")],
+            usage=SimpleNamespace(prompt_tokens=0, completion_tokens=0),
+            model="openai/gpt-5.4",
+        )
+
+    async def _side_effect(**_kwargs):
+        return _stream()
+
+    tools = [
+        {
+            "type": "function",
+            "function": {"name": "lookup", "description": "x" * 512, "parameters": {"type": "object"}},
+        }
+    ]
+    messages = [
+        {"role": "system", "content": "Be helpful"},
+        {"role": "user", "content": "y" * 4096},
+    ]
+
+    with (
+        _optb_boundary(_side_effect) as mock_litellm,
+        patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock),
+        patch("framework.llm.litellm_service._emit_llm_histograms_async"),
+        patch("framework.llm.litellm_service.record_llm_request_snapshot", new=AsyncMock()) as snapshot,
+    ):
+        stream = await service.create_chat_completion(
+            messages=messages,
+            model="openai/gpt-5.4",
+            temperature=0.7,
+            tools=tools,
+            stream=True,
+            response_metadata={},
+        )
+        async for _ in stream:
+            pass
+
+    assert mock_litellm.acompletion.await_count == 1
+    sent = mock_litellm.acompletion.await_args.kwargs
+
+    provider_request = snapshot.await_args.kwargs["params"]["provider_request"]
+    assert provider_request["messages"] == sent["messages"]
+    assert provider_request["tools"] == sent["tools"]
+    assert provider_request["model"] == "openai/gpt-5.4"
+    assert provider_request["stream"] is True
+    assert provider_request["tool_choice"] == "auto"
+    # The exact prompt is still captured, through the blob arguments.
+    assert snapshot.await_args.kwargs["messages"] == messages
+    assert snapshot.await_args.kwargs["tools"] == tools

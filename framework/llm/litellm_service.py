@@ -2247,69 +2247,74 @@ async def _await_stream_chunk(
                 await next_chunk
 
 
+async def _scoped_budget_cap(
+    tenant_id: str,
+    read_cap: Callable[[], Awaitable[float]],
+    *,
+    scope_label: str,
+    event: str,
+    log_data: dict[str, Any],
+) -> float:
+    """Read a monthly cap with the tenant DB scope forced to ``tenant_id``.
+
+    ``tenant_id`` is what the caller resolved from
+    :func:`framework.context.tool_context.get_tenant_id` (the
+    ``current_tenant_id`` ContextVar), while the DB read goes through
+    :func:`framework.database.connection.get_database`, which keys on the
+    sibling ``_current_tenant`` ContextVar. Auth middleware sets both together;
+    some background workers and ingestion flows only set one. When they diverge
+    we temporarily scope the read to ``tenant_id`` so configured caps are still
+    enforced instead of being read from the wrong tenant database.
+    """
+    # Import locally to avoid a module-load cycle: the config services import
+    # from framework.database.connection, which (indirectly, via lifespan
+    # startup) imports from framework.llm.litellm_service.
+    from framework.database.connection import get_current_tenant, tenant_context
+
+    db_tenant = get_current_tenant()
+    if db_tenant == tenant_id:
+        return await read_cap()
+    logger.warning(
+        f"Tenant ContextVar mismatch resolving {scope_label}; "
+        f"using explicit tenant DB scope. "
+        f"tool_context tenant_id={tenant_id!r}, db connection tenant={db_tenant!r}",
+        event=event,
+        data={"tool_context_tenant": tenant_id, "db_connection_tenant": db_tenant, **log_data},
+    )
+    async with tenant_context(tenant_id):
+        return await read_cap()
+
+
 async def _tenant_budget_cap(tenant_id: str) -> float:
     """Resolve the per-tenant monthly LLM cap.
 
     Single source of truth lives in
     :func:`framework.services.tenant_config_service.get_tenant_monthly_cap`
     so admin-dashboard reporting and enforcement can't drift apart.
-    Reads go through a short-TTL cache because this runs in the LLM
-    hot path.
-
-    Tenant resolution: ``tenant_id`` is what the caller resolved from
-    :func:`framework.context.tool_context.get_tenant_id` (the
-    ``current_tenant_id`` ContextVar). The ``tenant_config`` DB read
-    goes through :func:`framework.database.connection.get_database`,
-    which keys on the sibling ``_current_tenant`` ContextVar. Auth
-    middleware sets both together; some background workers and ingestion
-    flows only set one. When they diverge we temporarily scope the DB
-    read to ``tenant_id`` so configured caps are still enforced without
-    reading from the wrong tenant database.
+    Reads go through a short-TTL cache because this runs in the LLM hot path.
     """
-    # Import locally to avoid a module-load cycle: tenant_config_service
-    # imports from framework.database.connection, which (indirectly, via
-    # lifespan startup) imports from framework.llm.litellm_service.
-    from framework.database.connection import get_current_tenant, tenant_context
     from framework.services.tenant_config_service import get_tenant_monthly_cap
 
-    db_tenant = get_current_tenant()
-    if db_tenant != tenant_id:
-        logger.warning(
-            f"Tenant ContextVar mismatch resolving budget cap; "
-            f"using explicit tenant DB scope. "
-            f"tool_context tenant_id={tenant_id!r}, db connection tenant={db_tenant!r}",
-            event="budget.cap.context_mismatch",
-            data={
-                "tool_context_tenant": tenant_id,
-                "db_connection_tenant": db_tenant,
-            },
-        )
-        async with tenant_context(tenant_id):
-            return await get_tenant_monthly_cap()
-    return await get_tenant_monthly_cap()
+    return await _scoped_budget_cap(
+        tenant_id,
+        get_tenant_monthly_cap,
+        scope_label="budget cap",
+        event="budget.cap.context_mismatch",
+        log_data={},
+    )
 
 
 async def _user_budget_cap(tenant_id: str, user_id: str) -> float:
     """Resolve the per-user monthly LLM cap; database failures propagate."""
-    from framework.database.connection import get_current_tenant, tenant_context
     from framework.services.user_budget_service import get_user_monthly_cap
 
-    db_tenant = get_current_tenant()
-    if db_tenant != tenant_id:
-        logger.warning(
-            f"Tenant ContextVar mismatch resolving user budget cap; "
-            f"using explicit tenant DB scope. "
-            f"tool_context tenant_id={tenant_id!r}, db connection tenant={db_tenant!r}",
-            event="user_budget.cap.context_mismatch",
-            data={
-                "tool_context_tenant": tenant_id,
-                "db_connection_tenant": db_tenant,
-                "user_id": user_id,
-            },
-        )
-        async with tenant_context(tenant_id):
-            return await get_user_monthly_cap(user_id)
-    return await get_user_monthly_cap(user_id)
+    return await _scoped_budget_cap(
+        tenant_id,
+        lambda: get_user_monthly_cap(user_id),
+        scope_label="user budget cap",
+        event="user_budget.cap.context_mismatch",
+        log_data={"user_id": user_id},
+    )
 
 
 async def _rollback_budget_reservation_amount(key: str | None, amount: float, reservation_id: str) -> None:
@@ -5456,6 +5461,7 @@ class LiteLLMService:
         stop: list[str] | None = None,
         seed: int | None = None,
         context: Any | None = None,
+        history_windowed: bool = False,
         reasoning_effort: str | None = None,
         tenant_id: str | None = None,
         service_tier: str | None = None,
@@ -5833,6 +5839,11 @@ class LiteLLMService:
             model_name=target_model,
             required_params=required_litellm_params,
         )
+        # The snapshot blobs store the *pre-transformation* arrays this function
+        # was handed; ``litellm_params`` is the wire payload, after role
+        # normalization, Anthropic cache tagging, and marker stripping. They are
+        # different bytes, so this is the only record of what actually went to
+        # the provider — keep it whole.
         snapshot_provider_request = dict(litellm_params)
 
         # Configure LiteLLM to drop unsupported parameters instead of failing
@@ -5900,6 +5911,7 @@ class LiteLLMService:
                     "tool_choice": litellm_params.get("tool_choice"),
                     "service_tier": effective_service_tier,
                     "response_format": litellm_params.get("response_format"),
+                    "history_windowed": history_windowed,
                     "provider_request": snapshot_provider_request,
                 },
             )
@@ -7329,6 +7341,7 @@ class LiteLLMService:
         stop: list[str] | None = None,
         seed: int | None = None,
         context: Any | None = None,
+        history_windowed: bool = False,
         reasoning_effort: str | None = None,
         reasoning_summary: str | None = None,
         tenant_id: str | None = None,
@@ -7477,6 +7490,7 @@ class LiteLLMService:
                 stop=stop,
                 seed=seed,
                 context=context,
+                history_windowed=history_windowed,
                 reasoning_effort=reasoning_effort,
                 tenant_id=tenant_id,
                 service_tier=service_tier,
@@ -7750,6 +7764,9 @@ class LiteLLMService:
             model_name=target_model,
             candidate_params=_OPTIONAL_CHAT_PARAMS_TO_PREFLIGHT - {"response_format"},
         )
+        # As on the chat path: ``input`` and ``tools`` here are the Responses-API
+        # wire forms, not the arrays the snapshot blobs hold, so the record is
+        # kept whole.
         snapshot_provider_request = dict(params)
 
         params["drop_params"] = True
@@ -7784,6 +7801,7 @@ class LiteLLMService:
                     "service_tier": effective_service_tier,
                     "response_format": response_format,
                     "uses_previous_response_id": bool(previous_response_id),
+                    "history_windowed": history_windowed,
                     "provider_request": snapshot_provider_request,
                 },
             )

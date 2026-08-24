@@ -9,7 +9,6 @@ type they just created or switched off is still (or not yet) available.
 
 from __future__ import annotations
 
-from collections import OrderedDict
 from typing import Any
 
 import pytest
@@ -20,7 +19,9 @@ from framework.artifacts.catalog import (
     invalidate_agent_artifact_names,
     list_artifact_names,
 )
+from framework.utils import local_ttl_cache
 from framework.utils.async_tasks import drain_background_tasks
+from framework.utils.local_ttl_cache import TtlLruCache
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 
@@ -145,7 +146,7 @@ async def test_a_scoped_turn_cannot_narrow_the_entry_every_later_turn_reads(db: 
     """
     await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-1", scope=["id-report"])
 
-    stored, _stored_at, _generation = catalog._agent_artifact_names_cache[("tenant-a", "agent-1")]
+    stored, _generation = catalog._agent_artifact_names_cache.get(("tenant-a", "agent-1"))
     assert stored == frozenset({("id-report", "report"), ("id-magazine", "magazine")})
 
     later = await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-1")
@@ -166,7 +167,7 @@ class _Clock:
 @pytest.fixture
 def clock(monkeypatch) -> _Clock:
     controlled = _Clock()
-    monkeypatch.setattr(catalog, "time", type("_T", (), {"monotonic": staticmethod(controlled)}))
+    monkeypatch.setattr(local_ttl_cache, "time", type("_T", (), {"monotonic": staticmethod(controlled)}))
     return controlled
 
 
@@ -189,10 +190,16 @@ async def test_the_entry_expires_so_an_unheard_write_cannot_stick(db: _Recording
 
 
 @pytest.mark.asyncio
-async def test_a_fresh_entry_is_not_expired_at_exactly_the_ttl(db: _RecordingDb, clock: _Clock) -> None:
+async def test_a_fresh_entry_survives_right_up_to_the_ttl(db: _RecordingDb, clock: _Clock) -> None:
+    """The window is half-open: live below the TTL, gone at it.
+
+    ``TtlLruCache`` expires on ``>= expires_at``, so the entry is dead exactly
+    at the boundary — see ``test_local_ttl_cache.py``. What must not happen is
+    a fresh entry being discarded early.
+    """
     await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-1")
 
-    clock.now = catalog.AGENT_ARTIFACT_NAMES_TTL_SECONDS
+    clock.now = catalog.AGENT_ARTIFACT_NAMES_TTL_SECONDS - 0.001
     await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-1")
 
     assert db.reads == ["agent-1"]
@@ -205,7 +212,7 @@ async def test_a_failed_read_raises_and_caches_nothing(db: _RecordingDb) -> None
     with pytest.raises(RuntimeError):
         await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-1")
 
-    assert catalog._agent_artifact_names_cache == {}
+    assert len(catalog._agent_artifact_names_cache) == 0
 
     db.failure = None
     assert await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-1") == frozenset(
@@ -230,7 +237,7 @@ async def test_a_missing_tenant_falls_through_to_an_uncached_read(db: _Recording
     assert await list_artifact_names(db=db, tenant_id="", agent_id="agent-1") == frozenset({"report", "magazine"})
 
     assert db.reads == ["agent-1", "agent-1"]
-    assert catalog._agent_artifact_names_cache == {}
+    assert len(catalog._agent_artifact_names_cache) == 0
 
 
 @pytest.mark.asyncio
@@ -268,7 +275,11 @@ async def test_invalidating_a_tenant_clears_every_agent_in_it(db: _RecordingDb) 
 @pytest.mark.asyncio
 async def test_the_cache_is_bounded_and_evicts_the_least_recently_used(db: _RecordingDb, monkeypatch) -> None:
     """Unbounded growth would keep every agent of every tenant resident forever."""
-    monkeypatch.setattr(catalog, "MAX_AGENT_ARTIFACT_NAME_CACHE_ENTRIES", 2)
+    monkeypatch.setattr(
+        catalog,
+        "_agent_artifact_names_cache",
+        TtlLruCache(max_entries=2, ttl_seconds=catalog.AGENT_ARTIFACT_NAMES_TTL_SECONDS),
+    )
 
     await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-1")
     await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-2")
@@ -326,10 +337,10 @@ class _Replicas:
 
     def __init__(self, monkeypatch) -> None:
         self._monkeypatch = monkeypatch
-        self.a: OrderedDict = OrderedDict()
-        self.b: OrderedDict = OrderedDict()
+        self.a: TtlLruCache = TtlLruCache(max_entries=8, ttl_seconds=catalog.AGENT_ARTIFACT_NAMES_TTL_SECONDS)
+        self.b: TtlLruCache = TtlLruCache(max_entries=8, ttl_seconds=catalog.AGENT_ARTIFACT_NAMES_TTL_SECONDS)
 
-    def use(self, replica: OrderedDict) -> None:
+    def use(self, replica: TtlLruCache) -> None:
         self._monkeypatch.setattr(catalog, "_agent_artifact_names_cache", replica)
 
 

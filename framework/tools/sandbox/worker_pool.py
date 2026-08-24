@@ -15,6 +15,7 @@ import time
 from typing import Any
 import uuid
 
+from framework.database.base import parse_env_int
 from framework.logging.enhanced_logger import get_logger
 from framework.tools.sandbox.bundle import materialize_sandbox_bundle
 from framework.tools.sandbox.deno_argv import build_deno_run_argv
@@ -25,13 +26,6 @@ logger = get_logger()
 _POOL_LOCK = threading.Lock()
 _POOL: SandboxWorkerPool | None = None
 _TERMINATE_TIMEOUT_SECONDS = 2.0
-
-
-def _env_int(name: str, default: int) -> int:
-    raw = os.getenv(name, "").strip()
-    if not raw:
-        return default
-    return int(raw)
 
 
 @dataclass(frozen=True)
@@ -191,9 +185,9 @@ class SandboxWorkerPool:
         self._lock = threading.Lock()
         self._active_condition = threading.Condition(self._lock)
         self._shutting_down = False
-        self._max_workers = _env_int("SANDBOX_MAX_WORKERS", 20)
-        self._idle_ttl = float(_env_int("SANDBOX_WORKER_IDLE_TTL_SECONDS", 300))
-        self._evict_interval = float(_env_int("SANDBOX_WORKER_EVICT_INTERVAL_SECONDS", 60))
+        self._max_workers = parse_env_int("SANDBOX_MAX_WORKERS", 20, minimum=1)
+        self._idle_ttl = float(parse_env_int("SANDBOX_WORKER_IDLE_TTL_SECONDS", 300, minimum=1))
+        self._evict_interval = float(parse_env_int("SANDBOX_WORKER_EVICT_INTERVAL_SECONDS", 60, minimum=1))
         self._stop_eviction = threading.Event()
         self._eviction_thread = threading.Thread(
             target=self._eviction_loop,

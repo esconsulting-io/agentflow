@@ -27,7 +27,6 @@ the cache stays coherent.
 from __future__ import annotations
 
 import json
-import time
 from typing import Any, cast
 
 from sqlalchemy import text as sa_text
@@ -51,6 +50,7 @@ from framework.services.tenant_llm_service import (
     get_tenant_llm_service,
 )
 from framework.utils.async_tasks import fire_and_forget
+from framework.utils.local_ttl_cache import MISSING, TtlLruCache
 
 logger = get_logger()
 
@@ -63,10 +63,19 @@ _SINGLETON_ID = "00000000-0000-0000-0000-000000000001"
 # admin PUT is acceptable and we bust the entry on write anyway.
 _CACHE_TTL_SECONDS = 60.0
 
-# Keyed by tenant name (the same key ContextVar identity used across the
-# app). Value is ``(monthly_budget_usd | None, expires_at_unix)``.
-_cache: dict[str, tuple[float | None, float]] = {}
-_service_tier_cache: dict[str, tuple[ServiceTier | None, float]] = {}
+# Both caches are keyed by tenant name, and a single process can be routed
+# traffic for any tenant in the installation, so the key space is only as
+# bounded as the customer list. An unbounded map here retains one entry per
+# tenant ever seen for the life of the worker. The bound makes the worst case
+# a DB round trip for the least-recently-used tenant instead of unbounded
+# growth; ``None`` is a cached answer in both ("no override configured"), so
+# reads test the ``MISSING`` sentinel rather than truthiness.
+_CACHE_MAX_ENTRIES = 1024
+
+_cache: TtlLruCache[str, float | None] = TtlLruCache(max_entries=_CACHE_MAX_ENTRIES, ttl_seconds=_CACHE_TTL_SECONDS)
+_service_tier_cache: TtlLruCache[str, ServiceTier | None] = TtlLruCache(
+    max_entries=_CACHE_MAX_ENTRIES, ttl_seconds=_CACHE_TTL_SECONDS
+)
 
 
 def _validate_agent_display_name_key(value: object) -> str:
@@ -250,37 +259,6 @@ def _cache_key() -> str:
     return tenant
 
 
-def _cache_get(tenant: str) -> tuple[bool, float | None]:
-    """Return ``(hit, value)``. ``hit=False`` when missing or expired."""
-    entry = _cache.get(tenant)
-    if entry is None:
-        return False, None
-    value, expires_at = entry
-    if time.monotonic() >= expires_at:
-        _cache.pop(tenant, None)
-        return False, None
-    return True, value
-
-
-def _cache_put(tenant: str, value: float | None) -> None:
-    _cache[tenant] = (value, time.monotonic() + _CACHE_TTL_SECONDS)
-
-
-def _service_tier_cache_get(tenant: str) -> tuple[bool, ServiceTier | None]:
-    entry = _service_tier_cache.get(tenant)
-    if entry is None:
-        return False, None
-    value, expires_at = entry
-    if time.monotonic() >= expires_at:
-        _service_tier_cache.pop(tenant, None)
-        return False, None
-    return True, value
-
-
-def _service_tier_cache_put(tenant: str, value: ServiceTier | None) -> None:
-    _service_tier_cache[tenant] = (value, time.monotonic() + _CACHE_TTL_SECONDS)
-
-
 def invalidate_tenant_cache(tenant: str | None = None) -> None:
     """Drop the cached entry for ``tenant`` (or the current-context tenant).
 
@@ -290,8 +268,8 @@ def invalidate_tenant_cache(tenant: str | None = None) -> None:
     if tenant is None:
         tenant = get_current_tenant()
     if tenant:
-        _cache.pop(tenant, None)
-        _service_tier_cache.pop(tenant, None)
+        _cache.delete(tenant)
+        _service_tier_cache.delete(tenant)
 
 
 async def get_tenant_monthly_cap() -> float:
@@ -321,8 +299,8 @@ async def get_tenant_monthly_budget() -> float | None:
     Reads the short-TTL cache first; falls through to the DB on miss.
     """
     tenant = _cache_key()
-    hit, cached = _cache_get(tenant)
-    if hit:
+    cached = _cache.get(tenant)
+    if cached is not MISSING:
         return cached
 
     db = await get_database()
@@ -333,15 +311,15 @@ async def get_tenant_monthly_budget() -> float | None:
         )
         result = row.first()
     value = float(result[0]) if result is not None and result[0] is not None else None
-    _cache_put(tenant, value)
+    _cache.set(tenant, value)
     return value
 
 
 async def get_tenant_service_tier() -> ServiceTier | None:
     """Return the tenant service-tier override, or ``None`` when unset."""
     tenant = _cache_key()
-    hit, cached = _service_tier_cache_get(tenant)
-    if hit:
+    cached = _service_tier_cache.get(tenant)
+    if cached is not MISSING:
         return cached
 
     db = await get_database()
@@ -352,7 +330,7 @@ async def get_tenant_service_tier() -> ServiceTier | None:
         )
         result = row.first()
     value = validate_service_tier(result[0]) if result is not None else None
-    _service_tier_cache_put(tenant, value)
+    _service_tier_cache.set(tenant, value)
     return value
 
 

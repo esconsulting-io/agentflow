@@ -38,6 +38,19 @@ HNSW_EF_SEARCH = int(os.getenv("PGVECTOR_HNSW_EF_SEARCH", "200"))
 HNSW_EF_SEARCH_MAX = int(os.getenv("PGVECTOR_HNSW_EF_SEARCH_MAX", "1000"))
 
 
+# Per-tenant SQLAlchemy pool defaults, shared by the engine builder
+# (framework/database/connection.py), the ``DatabaseConfig`` field defaults
+# below, and the admission-limit validation
+# (framework/database/tenant_registry.py) so the invariant check and the pool
+# it guards can never disagree about the defaults. Base pool slots are held
+# while idle; overflow slots are opened for bursts and closed on return, so
+# burst capacity lives in overflow. The admission limit must stay at or below
+# pool + overflow — validated when the managed tenant registry is constructed
+# with the registry enabled.
+DB_POOL_SIZE_DEFAULT = 5
+DB_MAX_OVERFLOW_DEFAULT = 10
+
+
 def parse_env_bool(name: str, default: bool) -> bool:
     raw = os.getenv(name)
     if raw is None:
@@ -48,6 +61,25 @@ def parse_env_bool(name: str, default: bool) -> bool:
     if value in {"0", "false", "f", "no", "n", "off"}:
         return False
     raise ValueError(f"{name} must be a boolean value")
+
+
+def parse_env_int(name: str, default: int, *, minimum: int) -> int:
+    """Read an integer env var, holding it to ``minimum``.
+
+    An unparseable or out-of-bounds value raises rather than falling back to the
+    default: a typo in a pool/concurrency knob must not silently ship the
+    shipped-default sizing under an operator who believes they retuned it.
+    """
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    try:
+        value = int(raw.strip())
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an integer") from exc
+    if value < minimum:
+        raise ValueError(f"{name} must be greater than or equal to {minimum}")
+    return value
 
 
 def db_pgbouncer_mode_enabled() -> bool:
@@ -299,8 +331,8 @@ class DatabaseConfig(BaseModel):
 
     database_type: str  # Currently "postgresql"; other values are rejected by connection.create_database_instance.
     connection_string: str
-    pool_size: int = 5
-    max_overflow: int = 0
+    pool_size: int = DB_POOL_SIZE_DEFAULT
+    max_overflow: int = DB_MAX_OVERFLOW_DEFAULT
     pool_timeout: int = 30
     pool_recycle: int = 3600
     pool_pre_ping: bool = True

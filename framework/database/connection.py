@@ -18,7 +18,14 @@ from sqlalchemy.engine.url import URL, make_url
 from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 
 from config.settings import local_development_features_enabled
-from framework.database.base import DatabaseConfig, db_pgbouncer_mode_enabled, parse_env_bool
+from framework.database.base import (
+    DB_MAX_OVERFLOW_DEFAULT,
+    DB_POOL_SIZE_DEFAULT,
+    DatabaseConfig,
+    db_pgbouncer_mode_enabled,
+    parse_env_bool,
+    parse_env_int,
+)
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
 from framework.extensions.migrations import ExtensionMigrationError, build_migration_plan
@@ -47,19 +54,6 @@ DATABASE_CONNECTIVITY_ERRORS = (ConnectionError, OSError, SQLAlchemyError)
 _MISSING_TENANT_MESSAGE = "Tenant is required"
 _VALID_TENANT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
 _POSTGRESQL_IDENTIFIER_PREPARER = postgresql.dialect().identifier_preparer
-
-
-def _int_env(name: str, default: int, *, minimum: int) -> int:
-    raw = os.getenv(name)
-    try:
-        value = default if raw is None else int(raw)
-    except ValueError as exc:
-        logger.error(f"Invalid database pool configuration: {name} must be an integer")
-        raise ValueError(f"{name} must be an integer") from exc
-    if value < minimum:
-        logger.error(f"Invalid database pool configuration: {name} must be greater than or equal to {minimum}")
-        raise ValueError(f"{name} must be greater than or equal to {minimum}")
-    return value
 
 
 def validate_tenant_name(name: str) -> str:
@@ -189,17 +183,31 @@ def parse_database_url(database_url: str) -> DatabaseConfig:
 
     # Connection math for multi-replica deployment:
     # Total worst-case PG connections = replicas * tenants * (pool_size + max_overflow)
-    # plus one readiness slot per process. Defaults favor slot conservation
-    # because each tenant has an independent SQLAlchemy engine/pool in every
-    # replica. Use DB_MAX_OVERFLOW only when the database's max_connections
-    # budget has been checked against tenant count and replica count.
+    # plus one readiness slot per process. Base pool slots are HELD while idle;
+    # overflow slots open for bursts and close on return, so burst capacity is
+    # deliberately carried in DB_MAX_OVERFLOW (default 10) over a small held
+    # floor (DB_POOL_SIZE default 5). The managed registry's
+    # DB_TENANT_ADMISSION_LIMIT (default 12) gates concurrent leases per tenant
+    # and MUST stay <= pool_size + max_overflow — validated when the managed
+    # registry is constructed with DB_TENANT_REGISTRY_ENABLED on — so
+    # saturation beyond the limit still fails fast with a retryable 503
+    # instead of queueing up to DB_POOL_TIMEOUT.
+    #
+    # Sizing recipe when tuning per environment: set the admission limit from
+    # demand (p95 concurrent in-flight turns for the busiest tenant x ~1.5
+    # connections per turn, plus ~30% headroom), set pool + overflow >= that
+    # limit with the growth in overflow, then check supply:
+    # replicas * warm tenants * pool_size (held) plus
+    # replicas * concurrently-bursting tenants * max_overflow (borrowed)
+    # must stay under ~80% of the server's max_connections. Past that,
+    # add pgbouncer rather than starving tenants.
     return DatabaseConfig(
         database_type="postgresql",
         connection_string=parsed.render_as_string(hide_password=False),
-        pool_size=_int_env("DB_POOL_SIZE", 5, minimum=1),
-        max_overflow=_int_env("DB_MAX_OVERFLOW", 0, minimum=0),
-        pool_timeout=_int_env("DB_POOL_TIMEOUT", 30, minimum=1),
-        pool_recycle=_int_env("DB_POOL_RECYCLE", 3600, minimum=1),
+        pool_size=parse_env_int("DB_POOL_SIZE", DB_POOL_SIZE_DEFAULT, minimum=1),
+        max_overflow=parse_env_int("DB_MAX_OVERFLOW", DB_MAX_OVERFLOW_DEFAULT, minimum=0),
+        pool_timeout=parse_env_int("DB_POOL_TIMEOUT", 30, minimum=1),
+        pool_recycle=parse_env_int("DB_POOL_RECYCLE", 3600, minimum=1),
         pool_pre_ping=parse_env_bool("DB_POOL_PRE_PING", True),
         pool_use_lifo=parse_env_bool("DB_POOL_USE_LIFO", True),
         echo=parse_env_bool("DB_ECHO", False),

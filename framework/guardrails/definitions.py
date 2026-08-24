@@ -14,6 +14,8 @@ catalog definition.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from config.settings import DEFAULT_GUARDRAIL_LLM_MODEL
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
@@ -34,7 +36,7 @@ _ROOST_OPEN_SAFETY_MODEL = "openrouter/openai/gpt-oss-safeguard-20b"
 
 def _maximum_response_length_feedback(
     content: str,
-    config: dict[str, object],
+    config: Mapping[str, object],
 ) -> tuple[str, ...]:
     maximum = config["max_characters"]
     if not isinstance(maximum, int):

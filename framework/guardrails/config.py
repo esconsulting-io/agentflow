@@ -8,6 +8,13 @@ from framework.guardrails.definition import GuardrailDefinition
 
 
 def validate_guardrail_config(definition: GuardrailDefinition, value: object) -> dict[str, object]:
+    """Return ``value`` itself — not a copy — once it satisfies the schema.
+
+    A real ``dict`` both ways: jsonschema's ``"object"`` type check is an
+    ``isinstance(..., dict)`` and rejects other mappings. Callers that hand the
+    result on to a shared consumer are the ones responsible for making it
+    read-only; see ``framework/guardrails/execution.py``.
+    """
     if not isinstance(value, dict):
         raise ValueError("config must be an object")
     error = next(Draft202012Validator(definition.config_schema).iter_errors(value), None)

@@ -524,7 +524,6 @@ class _ConversationPartsMixin:
         await self._bump_conversation_activity_for_part(session, part)
         if commit:
             await session.commit()
-            await notify_conversation_stream_changed(part.conversation_id)
         else:
             await session.flush()
         return self._conversation_part_to_data(db_part)
@@ -543,12 +542,21 @@ class _ConversationPartsMixin:
         untouched). ``last_message_at`` is bumped only when the part is
         user-visible (see ``is_user_visible_part``) so the SPA's unread-dot
         comparison ignores tool/system/sub-agent churn.
+
+        When this owns the session, the stream wake fires after the session
+        context exits: the notification still follows the commit, but it no
+        longer holds one of the few pooled DB connections across Redis I/O —
+        which a streamed response does roughly 25 times per response. A
+        caller-supplied session owns its own commit, and with it its own
+        notification.
         """
         try:
             if session is not None:
                 return await self._create_conversation_part_in_session(session, part, commit=False)
-            async with self.async_session_factory() as session:
-                return await self._create_conversation_part_in_session(session, part, commit=True)
+            async with self.async_session_factory() as owned_session:
+                created = await self._create_conversation_part_in_session(owned_session, part, commit=True)
+            await notify_conversation_stream_changed(part.conversation_id)
+            return created
         except IntegrityError as e:
             # PK collisions (outbox idempotent retry) and FK violations
             # (missing conversation) are both absorbed by the upstream
@@ -607,8 +615,11 @@ class _ConversationPartsMixin:
                         attachment.conversation_id = part.conversation_id
 
                 await session.commit()
-                await notify_conversation_stream_changed(part.conversation_id)
-                return self._conversation_part_to_data(db_part)
+                created = self._conversation_part_to_data(db_part)
+            # Post-commit, and outside the session, so the pooled connection is
+            # already back in the pool before the Redis wake goes out.
+            await notify_conversation_stream_changed(part.conversation_id)
+            return created
         except IntegrityError as e:
             logger.debug(f"Integrity error creating conversation part {part.id} with attachments: {e}")
             raise
@@ -721,7 +732,6 @@ class _ConversationPartsMixin:
 
             if commit:
                 await active_session.commit()
-                await notify_conversation_stream_changed(db_part.conversation_id)
             else:
                 await active_session.flush()
             return self._conversation_part_to_data(db_part)
@@ -730,7 +740,12 @@ class _ConversationPartsMixin:
             if session is not None:
                 return await _update(session, commit=False)
             async with self.async_session_factory() as owned_session:
-                return await _update(owned_session, commit=True)
+                updated = await _update(owned_session, commit=True)
+            # Post-commit, and outside the session, so the pooled connection is
+            # already back in the pool before the Redis wake goes out.
+            if updated is not None:
+                await notify_conversation_stream_changed(updated.conversation_id)
+            return updated
         except SQLAlchemyError as e:
             logger.error(f"Failed to update conversation part {part_id}: {e}")
             raise
@@ -750,6 +765,11 @@ class _ConversationPartsMixin:
         session makes completion all-or-nothing: a connection drop between
         the two operations can't leave the request marked ``completed``
         with no matching response.
+
+        When this owns the session, the stream wake fires after the session
+        context exits — same ordering contract as ``create_conversation_part``
+        and ``update_conversation_part``. A caller-supplied session owns its
+        own commit, and with it its own notification.
         """
 
         async def _complete(active_session: AsyncSession, *, commit: bool) -> ConversationPartData | None:
@@ -886,7 +906,6 @@ class _ConversationPartsMixin:
 
             if commit:
                 await active_session.commit()
-                await notify_conversation_stream_changed(request_row.conversation_id)
             else:
                 await active_session.flush()
             return self._conversation_part_to_data(response_row)
@@ -894,8 +913,13 @@ class _ConversationPartsMixin:
         try:
             if session is not None:
                 return await _complete(session, commit=False)
-            async with self.async_session_factory() as session:
-                return await _complete(session, commit=True)
+            async with self.async_session_factory() as owned_session:
+                completed = await _complete(owned_session, commit=True)
+            # Post-commit, and outside the session, so the pooled connection is
+            # already back in the pool before the Redis wake goes out.
+            if completed is not None:
+                await notify_conversation_stream_changed(completed.conversation_id)
+            return completed
         except SQLAlchemyError as e:
             logger.error(
                 f"Failed to atomically complete execution part "

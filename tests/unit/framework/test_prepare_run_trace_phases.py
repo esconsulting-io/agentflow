@@ -133,6 +133,49 @@ async def test_prepare_run_traces_every_phase_that_can_block(prepared_agent):
 
 
 @pytest.mark.asyncio
+async def test_prepare_run_resolves_the_tool_catalog_once(prepared_agent, monkeypatch):
+    """One catalog resolution per turn, not one before and one after the context build.
+
+    ``_resolve_selected_tool_definitions`` walks every tool definition, resolves
+    each provider name, and consults the runtime resource decisions; the MCP
+    filter and the name extraction walk the same list again. The only runtime
+    context fields any of that reads are ``eval_fixture_set`` and
+    ``goal_mode_active``, and ``_prepare_request_context`` returns a copy that
+    carries both through untouched — so the second pass could only ever
+    reproduce the first.
+    """
+    resolve_calls: list[object] = []
+    filter_calls: list[object] = []
+
+    def _counting_resolve(_selected_tools, *, request_context=None):  # noqa: ANN001
+        resolve_calls.append(request_context)
+        return []
+
+    def _counting_filter(tools, *, visible_mcp_tool_names):  # noqa: ANN001
+        filter_calls.append(visible_mcp_tool_names)
+        return tools
+
+    monkeypatch.setattr(prepared_agent, "_resolve_selected_tool_definitions", _counting_resolve)
+    monkeypatch.setattr(prepared_agent, "_filter_mcp_tool_definitions_by_name", _counting_filter)
+
+    await _prepare_run_trace_events(prepared_agent)
+
+    assert len(resolve_calls) == 1
+    assert len(filter_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_prepare_request_context_preserves_the_tool_filter_inputs(prepared_agent):
+    """The dedup is only safe because the copy keeps what the tool filter reads."""
+    request_context = RuntimeContext(eval_fixture_set="fixtures", goal_mode_active=True)
+
+    copied = request_context.copy()
+
+    assert copied.eval_fixture_set == "fixtures"
+    assert copied.goal_mode_active is True
+
+
+@pytest.mark.asyncio
 async def test_prompt_guardrail_failure_keeps_its_trace_phase(prepared_agent, monkeypatch):
     async def _fail_guardrails(**_kwargs):
         raise _PromptGuardrailError("PromptGuardrailBlockedError", "blocked")

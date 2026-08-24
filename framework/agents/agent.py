@@ -156,6 +156,7 @@ from framework.tools.tool_manager import ToolManager
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import iso_or_none, utc_now_aware
 from framework.utils.kwargs_utils import build_call_id
+from framework.utils.local_ttl_cache import TtlLruCache
 from framework.vision.content_parts import extract_text_from_content
 from framework.workflow_output import (
     WORKFLOW_OUTPUT_METADATA_KEY,
@@ -165,7 +166,20 @@ from framework.workflow_output import (
 logger = get_logger()
 
 DURABLE_TEXT_CHECKPOINT_MIN_CHARS = 256
-DURABLE_TEXT_CHECKPOINT_MIN_INTERVAL_SECONDS = 0.25
+# Time-based floor for mid-stream durable checkpoints. Each checkpoint is a
+# full ``update_conversation_part`` transaction: a part SELECT, an exclusive
+# ``SELECT id FROM conversations ... FOR UPDATE``, the part UPDATE, a
+# ``conversations`` version bump, and a COMMIT. That conversation-row lock
+# serialises against tool-result applies and part inserts for the same
+# conversation, so the checkpoint rate is a direct tax on every other write in
+# the turn. At 0.25s a slow 5s answer that never reaches the char threshold
+# spent ~20 checkpoints (~100 round trips, 20 exclusive row locks) to buy
+# crash-recovery granularity nobody asked for. 1.0s keeps the same guarantee
+# shape at a quarter of the cost; the char threshold still bounds how much
+# text a fast stream can accumulate between checkpoints. Trailing text below
+# both thresholds is flushed by the forced terminal checkpoint, so this only
+# widens the *mid-stream crash* window to <=1.0s of already-lossy deltas.
+DURABLE_TEXT_CHECKPOINT_MIN_INTERVAL_SECONDS = 1.0
 REFLECTION_TOOL_NAME = "reflection"
 PLANNING_TOOL_NAME = "planning"
 UPDATE_PLAN_TOOL_NAME = "update_plan"
@@ -994,12 +1008,12 @@ class Agent(PromptMixin, Executable):
         self._sub_agents_cache: OrderedDict[str, Agent] = OrderedDict()
         self._sub_agent_load_locks: dict[str, asyncio.Lock] = {}
         self._registered_knowledge_bases: list[str] = []
-        # LRU+TTL cache for _build_configured_system_prompt keyed on prompt config hash.
-        # OrderedDict so .move_to_end() and .popitem(last=False) give LRU eviction;
-        # each entry carries its insertion timestamp so stale renders get evicted
-        # after TTL (prevents indefinite staleness when a @prompt_block builder
-        # output evolves without the stored prompt_config dict changing).
-        self._configured_prompt_cache: OrderedDict[str, tuple[str, float]] = OrderedDict()
+        # LRU+TTL cache for _build_configured_system_prompt, keyed on a hash of
+        # the prompt config. Bounds live on PromptMixin next to the reader.
+        self._configured_prompt_cache: TtlLruCache[str, str] = TtlLruCache(
+            max_entries=self._CONFIGURED_PROMPT_CACHE_MAX_ENTRIES,
+            ttl_seconds=self._CONFIGURED_PROMPT_CACHE_TTL_SEC,
+        )
 
     @cached_property
     def config_as_json(self) -> dict[str, Any]:
@@ -1669,6 +1683,10 @@ class Agent(PromptMixin, Executable):
             "tools": tools,
             "tool_choice": self._tool_choice_for_llm_request(params.tool_choice, tools),
             "context": context,
+            # Preparation resolved the checkpoint window, so it is the only
+            # thing that knows whether this array is a window; the request
+            # snapshot needs the fact, not a guess from the message shapes.
+            "history_windowed": request_context.history_windowed,
             # Per-call override > agent llm_config > None (no cap param sent).
             "max_tokens": llm_config.get("max_tokens"),
             "top_p": params.top_p if params.top_p is not None else llm_config.get("top_p"),
@@ -3451,9 +3469,8 @@ class Agent(PromptMixin, Executable):
         run_id: str | None,
         is_first_message: bool,
     ) -> GuardrailExecutionPlan:
-        plan = execution_plan or await resolve_guardrail_execution_plan(
-            self._db_agent_id,
-            is_first_message=is_first_message,
+        plan = execution_plan or (await resolve_guardrail_execution_plan(self._db_agent_id)).for_turn(
+            is_first_message=is_first_message
         )
         prompt_blocking_groups = _group_prompt_guardrails_by_input(
             plan.prompt_blocking,
@@ -3586,6 +3603,12 @@ class Agent(PromptMixin, Executable):
             "Prepare request context",
             result=request_context_result,
         ):
+            # Resolve the catalog once. ``_prepare_request_context`` returns a
+            # copy of this runtime context and only rewrites prompt-block state;
+            # the two fields the runtime tool filter reads --
+            # ``eval_fixture_set`` and ``goal_mode_active`` -- round-trip through
+            # ``RuntimeContext.copy()`` unchanged, so re-resolving afterwards
+            # reproduced this exact list over the full catalog every turn.
             cached_tools = self._resolve_selected_tool_definitions(selected_tools, request_context=request_context)
             visible_mcp_tool_names = await self._resolve_user_visible_mcp_tool_names(
                 cached_tools,
@@ -3600,13 +3623,6 @@ class Agent(PromptMixin, Executable):
             request_context = await self._prepare_request_context(request_context, context)
             context.budget_context = request_context.budget_context
             request_context_result["context_blocks_injected"] = request_context.context_blocks_injected
-            cached_tools = self._resolve_selected_tool_definitions(selected_tools, request_context=request_context)
-            cached_tools = self._filter_mcp_tool_definitions_by_name(
-                cached_tools,
-                visible_mcp_tool_names=visible_mcp_tool_names,
-            )
-            allowed_tool_names = self._tool_names_from_definitions(cached_tools)
-            set_tools(allowed_tool_names)
         _record_request_context_custom_metrics(context, request_context)
 
         # Root-only DB rebuild; ToolExecutor supplies sub-agent scoped history.

@@ -1161,10 +1161,15 @@ async def _rebuild_chat_history_for_request(
     is_new_conversation: bool,
     origin_type: str,
     current_user: AuthenticatedPrincipal,
-) -> tuple[Any, tuple[str, str, str] | None, str | None]:
+) -> tuple[Any, tuple[str, str, str] | None, str | None, bool]:
     """Rebuild history and handle regenerate-replaced-at cascades.
 
     Each returned message carries its source part seq under ``_seq``.
+
+    The trailing flag reports whether a memory checkpoint made this a *window*
+    of the conversation rather than its full history. Only this function knows
+    it — ``_resolve_checkpoint_window`` hands it the window right here — so it
+    is returned rather than inferred later from the shape of the messages.
     """
     checkpoint_invalidated = False
     conversation_metadata = getattr(conversation, "metadata", None)
@@ -1281,13 +1286,13 @@ async def _rebuild_chat_history_for_request(
                     "content": conversation_summary_event(summary_text),
                 }
                 history.insert(0, summary_msg)
-            return history, preloaded_last_response, conversation_origin_type
+            return history, preloaded_last_response, conversation_origin_type, checkpoint_min_seq is not None
         except ValueError as e:
             logger.warning(
                 f"Skipping canonical history for conversation {conversation_id!r} due to integrity validation: {e}"
             )
 
-    return [], preloaded_last_response, conversation_origin_type
+    return [], preloaded_last_response, conversation_origin_type, False
 
 
 async def _build_conversation_recall_body(
@@ -1417,6 +1422,27 @@ async def _prepare_agent_chat_run(
         ConversationService.reserve_conversation_part_seq_block(conversation_id),
     )
 
+    preflight_active_goal = prepared_active_goal
+
+    async def _resolve_active_goal() -> _PreparedActiveGoal:
+        """The goal read takes only ``conversation`` and ``conversation_id``.
+
+        Both are already in hand, so this depends on nothing the gather
+        produces and belongs inside it rather than after it. A caller that
+        already resolved the goal during preflight short-circuits with no I/O.
+        """
+        if preflight_active_goal is not None:
+            return preflight_active_goal
+        return await _prepare_active_goal_review_target(
+            conversation,
+            conversation_id=conversation_id,
+            surface=gather_label,
+        )
+
+    # Emits its own timing, so it is not wrapped in ``create_preparation_task``;
+    # like the recall tasks its result is read back from the handle.
+    active_goal_task = asyncio.create_task(_resolve_active_goal(), name=f"{gather_label}_active_goal")
+
     async def _auto_skip_pending_questions() -> None:
         """Resolve stale pending-question markers ahead of the history rebuild.
 
@@ -1515,7 +1541,7 @@ async def _prepare_agent_chat_run(
 
     async def _search_kb_with_authorized_history():
         """Start KB search as soon as access-checked history is available."""
-        conversation_history, _, _ = await asyncio.shield(history_task)
+        conversation_history, *_ = await asyncio.shield(history_task)
         return await _kb_search_with_timeout(_conversation_history_for_query_rewrite(conversation_history))
 
     kb_search_awaitable = (
@@ -1594,7 +1620,10 @@ async def _prepare_agent_chat_run(
     # Gathered for cancel-drain safety, but their results are read back from the
     # task handles (below) rather than positionally — a skipped recall is absent
     # from this list, not a ``None`` placeholder.
-    recall_tasks = [task for task in (archival_recall_task, conversation_recall_task) if task is not None]
+    handle_read_tasks = [
+        *(task for task in (archival_recall_task, conversation_recall_task) if task is not None),
+        active_goal_task,
+    ]
     all_db_prompt_blocks_task = create_preparation_task(
         "prompt_block_rows",
         _with_required_timeout(
@@ -1629,7 +1658,7 @@ async def _prepare_agent_chat_run(
         prompt_blocks_task,
         seq_reservation_task,
     ]
-    gathered = await _gather_or_cancel([*fixed_tasks, *recall_tasks])
+    gathered = await _gather_or_cancel([*fixed_tasks, *handle_read_tasks])
     (
         conv_history_result,
         file_contents,
@@ -1652,6 +1681,7 @@ async def _prepare_agent_chat_run(
         conversation_history,
         preloaded_last_response,
         conversation_origin_type,
+        history_windowed,
     ) = conv_history_result  # type: ignore[misc]
     should_auto_title = _should_auto_title(conversation_origin_type)
     automated_turn = _resolve_automated_turn(request, conversation_origin_type)
@@ -1745,6 +1775,7 @@ async def _prepare_agent_chat_run(
         origin_type=conversation_origin_type,
     )
     request_context.origin_type = conversation_origin_type
+    request_context.history_windowed = history_windowed
     request_context.eval_fixture_set = eval_fixture_set
     if eval_fixture_set is not None:
         from framework.evals.reference import eval_fixture_operation_reminder
@@ -1815,12 +1846,7 @@ async def _prepare_agent_chat_run(
         registered_prompt_groups,
     )
     request_context.set_prepared_runtime_prompt_block_names(prepared_prompt_block_names)
-    if prepared_active_goal is None:
-        prepared_active_goal = await _prepare_active_goal_review_target(
-            conversation,
-            conversation_id=conversation_id,
-            surface=gather_label,
-        )
+    prepared_active_goal = active_goal_task.result()
     if prepared_active_goal.duration_ms is not None:
         preparation_timings_ms["active_goal"] = prepared_active_goal.duration_ms
     active_goal_snapshot = prepared_active_goal.snapshot

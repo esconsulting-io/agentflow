@@ -77,7 +77,7 @@ async def test_conversation_trace_joins_usage_snapshot_phases_and_child_parts(mo
                 messages_hash="123",
                 reconstructed_messages=[{"role": "system", "content": "Be useful"}],
                 reconstructed_messages_hash="123",
-                rebuild_hash_matched_at_capture=True,
+                capture_reason="verified",
                 fidelity="verified_at_capture",
             )
         }
@@ -155,7 +155,7 @@ async def test_conversation_trace_joins_each_snapshot_by_usage_event_key(monkeyp
             messages_hash="123",
             reconstructed_messages=[],
             reconstructed_messages_hash="123",
-            rebuild_hash_matched_at_capture=None,
+            capture_reason=None,
             fidelity="unknown",
             provider_request={"input": provider_input},
         )
@@ -210,7 +210,7 @@ async def test_conversation_trace_uses_call_id_for_legacy_usage_event(monkeypatc
                 messages_hash="123",
                 reconstructed_messages=[],
                 reconstructed_messages_hash="123",
-                rebuild_hash_matched_at_capture=None,
+                capture_reason=None,
                 fidelity="unknown",
             )
         }

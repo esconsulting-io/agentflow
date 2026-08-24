@@ -431,23 +431,21 @@ async def _record_llm_request_snapshot(payload: dict[str, Any], *, session: Any 
             "system_hash": bytes.fromhex(payload["system_hash"]),
             "tools_hash": bytes.fromhex(tools_hash_hex) if tools_hash_hex is not None else None,
             "messages_hash": bytes.fromhex(payload["messages_hash"]),
-            "rebuild_hash_matched_at_capture": _outbox_bool(
-                payload.get("rebuild_hash_matched_at_capture"), "rebuild_hash_matched_at_capture"
-            ),
+            "capture_reason": payload.get("capture_reason"),
             "history_scope": history_scope,
             "params": json.dumps(params),
         }
         # The capture-time HistoryRebuilder verdict is computed at capture (where
         # the rebuild and the as-sent history are defined to agree) and carried in
-        # the payload; NULL means no capture-time proof is available, including
-        # older queued payloads created before this field existed.
+        # the payload as an explicit reason. NULL means the payload predates the
+        # column, which reads back as no capture-time proof.
         columns = [
             "usage_event_key",
             "call_id",
             "system_hash",
             "tools_hash",
             "messages_hash",
-            "rebuild_hash_matched_at_capture",
+            "capture_reason",
             "history_scope",
             "params",
         ]
@@ -602,10 +600,11 @@ async def _trigger_child_message_wake(payload: dict[str, Any], *, session: Any) 
             user_id=user_id,
         )
 
-    return OutboxPostCommit(
-        callback=_dispatch,
-        description=f"child_message_wake.dispatch[{wake_job_id}]",
-    )
+    # The label ends up in ``fire_and_forget``'s failure log line, which is a
+    # log-aggregation grouping key. Interpolating ``wake_job_id`` gave every
+    # dispatch its own label, so identical failures never grouped. Every other
+    # label in the codebase names the operation, not the row.
+    return OutboxPostCommit(callback=_dispatch, description="child_message_wake.dispatch")
 
 
 def register_default_outbox_handlers() -> None:

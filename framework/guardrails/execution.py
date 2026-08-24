@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 import time
+from types import MappingProxyType
 from typing import TYPE_CHECKING, cast
 
 from framework.context.tool_context import get_auth_principal
@@ -27,6 +28,7 @@ from framework.guardrails.definition import (
     GuardrailStage,
 )
 from framework.guardrails.definitions import load_guardrail_definitions
+from framework.guardrails.plan_cache import list_active_agent_guardrails_cached
 from framework.guardrails.types import GuardrailRuntimeSettings
 
 if TYPE_CHECKING:
@@ -42,7 +44,7 @@ class GuardrailRuntime:
     cadence: GuardrailCadence
     policy: str | None
     model: str | None
-    config: dict[str, object]
+    config: Mapping[str, object]
     replacement_message: str
     resource_id: str | None = None
     deterministic_evaluator: DeterministicGuardrailEvaluator | None = None
@@ -68,6 +70,27 @@ class GuardrailExecutionPlan:
     prompt_background: tuple[GuardrailRuntime, ...] = ()
     response_blocking: tuple[GuardrailRuntime, ...] = ()
     response_background: tuple[GuardrailRuntime, ...] = ()
+
+    def for_turn(self, *, is_first_message: bool) -> GuardrailExecutionPlan:
+        """Narrow the agent's plan to the guardrails this turn should run.
+
+        Cadence is the only per-turn dimension: ``once_per_conversation``
+        guardrails run on the first message and are dropped afterwards. It is
+        a pure post-filter over an already-resolved plan, which is why the
+        resolve is cacheable per agent and this is not.
+        """
+        if is_first_message:
+            return self
+
+        def _every_turn(items: tuple[GuardrailRuntime, ...]) -> tuple[GuardrailRuntime, ...]:
+            return tuple(item for item in items if item.cadence == "every_turn")
+
+        return GuardrailExecutionPlan(
+            prompt_blocking=_every_turn(self.prompt_blocking),
+            prompt_background=_every_turn(self.prompt_background),
+            response_blocking=_every_turn(self.response_blocking),
+            response_background=_every_turn(self.response_background),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,7 +133,10 @@ def _runtime_from_row(
     model = row.get("model")
     if model is not None and not isinstance(model, str):
         raise ValueError(f"Guardrail {slug!r} model must be a string or null")
-    config = validate_guardrail_config(definition, row.get("config"))
+    # ``row`` is the plan cache's own row, shared across every caller in the
+    # tenant rather than deep-copied per read. Park a read-only view on the
+    # runtime so an evaluator cannot rewrite the entry everyone else reads.
+    config = MappingProxyType(validate_guardrail_config(definition, row.get("config")))
     return GuardrailRuntime(
         slug=slug,
         resource_id=str(row.get("id") or slug),
@@ -128,11 +154,14 @@ def _runtime_from_row(
     )
 
 
-async def resolve_guardrail_execution_plan(
-    agent_id: str | None,
-    *,
-    is_first_message: bool,
-) -> GuardrailExecutionPlan:
+async def resolve_guardrail_execution_plan(agent_id: str | None) -> GuardrailExecutionPlan:
+    """Resolve every guardrail assigned to this agent and enabled for this caller.
+
+    Turn-scoped narrowing is not done here: cadence is a pure post-filter, so
+    it lives in ``GuardrailExecutionPlan.for_turn``. Keeping it out means this
+    result depends only on the agent and the caller's resource decisions,
+    which is what makes the row read behind it cacheable.
+    """
     if agent_id is None:
         return GuardrailExecutionPlan()
     db = await get_database()
@@ -140,16 +169,13 @@ async def resolve_guardrail_execution_plan(
     resource_decisions = runtime_resource_decisions(get_auth_principal())
     guardrails = [
         guardrail
-        for row in await db.list_active_agent_guardrails(agent_id)
-        if ((guardrail := _runtime_from_row(row, definitions)).cadence == "every_turn" or is_first_message)
-        and (
-            guardrail.mandatory
-            or resource_is_enabled_by_runtime_decisions(
-                resource_decisions,
-                resource_type="guardrail",
-                resource_name=guardrail.slug,
-                resource_id=guardrail.resource_id or guardrail.slug,
-            )
+        for row in await list_active_agent_guardrails_cached(db, agent_id)
+        if (guardrail := _runtime_from_row(row, definitions)).mandatory
+        or resource_is_enabled_by_runtime_decisions(
+            resource_decisions,
+            resource_type="guardrail",
+            resource_name=guardrail.slug,
+            resource_id=guardrail.resource_id or guardrail.slug,
         )
     ]
     return GuardrailExecutionPlan(

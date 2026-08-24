@@ -1586,3 +1586,126 @@ def test_hide_assistant_row_handles_null_metadata() -> None:
     assert row.extra_metadata["stream_state"] == "completed"
     assert row.extra_metadata["partial"] is False
     assert row.extra_metadata["guardrail_replaced_by"] == "guardrail_block_1"
+
+
+def _cadence_runtime(slug: str, cadence: str) -> GuardrailRuntime:
+    return GuardrailRuntime(
+        slug=slug,
+        stage="prompt",
+        execution_mode="background",
+        evaluator_type="llm",
+        cadence=cadence,
+        policy="policy",
+        model="openai/gpt-5.4-mini",
+        config={},
+        replacement_message="blocked",
+    )
+
+
+def _mixed_cadence_plan() -> GuardrailExecutionPlan:
+    """What the first-message superset looks like: both cadences resolved."""
+    return GuardrailExecutionPlan(
+        prompt_blocking=(_cadence_runtime("blocking_first", "first_message"),),
+        prompt_background=(
+            _cadence_runtime("background_every", "every_turn"),
+            _cadence_runtime("background_first", "first_message"),
+        ),
+        response_blocking=(_cadence_runtime("response_every", "every_turn"),),
+        response_background=(_cadence_runtime("response_first", "first_message"),),
+    )
+
+
+def _patch_plan_resolution(monkeypatch, resolver) -> None:
+    monkeypatch.setattr(guardrail_execution, "resolve_guardrail_execution_plan", resolver)
+    monkeypatch.setattr(prompt_guardrails, "_schedule_prompt_guardrails", Mock())
+
+
+async def _prepare(**overrides):
+    kwargs = {
+        "tenant": "syncly",
+        "user_id": "auth0|user",
+        "agent_id": "agent_db_1",
+        "conversation_id": "conv_1",
+        "message_id": "user_1",
+        "root_call_id": "call_1",
+        "run_id": "run_1",
+        "user_text": "hello",
+        "target_user_seq": 0,
+        "target_assistant_seq": 1,
+        "eval_guardrails_enabled": True,
+    }
+    kwargs.update(overrides)
+    return await prompt_guardrails.prepare_prompt_guardrails(**kwargs)
+
+
+@pytest.mark.asyncio
+async def test_guardrail_list_overlaps_the_first_message_check(monkeypatch) -> None:
+    """Two independent reads must not cost two serial DB round trips.
+
+    The first-message COUNT waits for the assignment read to have started.
+    Serial ordering runs the COUNT first and deadlocks it out; concurrent
+    ordering has both in flight.
+    """
+    plan_started = asyncio.Event()
+
+    async def _resolve(_agent_id):
+        plan_started.set()
+        return _mixed_cadence_plan()
+
+    async def _first_message(_job):
+        await asyncio.wait_for(plan_started.wait(), timeout=2)
+        return True
+
+    _patch_plan_resolution(monkeypatch, _resolve)
+    monkeypatch.setattr(prompt_guardrails, "_is_first_target_message", _first_message)
+
+    plan = await _prepare()
+
+    assert plan_started.is_set()
+    assert {item.slug for item in plan.prompt_background} == {"background_every", "background_first"}
+
+
+@pytest.mark.asyncio
+async def test_later_turns_filter_the_first_message_guardrails_back_out(monkeypatch) -> None:
+    """The agent-wide plan is only safe if the non-first-message turn narrows it."""
+
+    async def _resolve(_agent_id):
+        return _mixed_cadence_plan()
+
+    _patch_plan_resolution(monkeypatch, _resolve)
+    monkeypatch.setattr(prompt_guardrails, "_is_first_target_message", AsyncMock(return_value=False))
+
+    plan = await _prepare()
+
+    assert plan.prompt_blocking == ()
+    assert {item.slug for item in plan.prompt_background} == {"background_every"}
+    assert {item.slug for item in plan.response_blocking} == {"response_every"}
+    assert plan.response_background == ()
+
+
+@pytest.mark.asyncio
+async def test_unpersisted_guardrail_target_still_raises(monkeypatch) -> None:
+    """A ``None`` first-message answer stays fatal even though the plan resolved."""
+
+    async def _resolve(_agent_id):
+        return _mixed_cadence_plan()
+
+    _patch_plan_resolution(monkeypatch, _resolve)
+    monkeypatch.setattr(prompt_guardrails, "_is_first_target_message", AsyncMock(return_value=None))
+
+    with pytest.raises(RuntimeError, match="is not the persisted user message"):
+        await _prepare()
+
+
+@pytest.mark.asyncio
+async def test_guardrail_list_failure_propagates(monkeypatch) -> None:
+    """The gather must not swallow either side's failure."""
+
+    async def _resolve(_agent_id):
+        raise ValueError("assignment read failed")
+
+    _patch_plan_resolution(monkeypatch, _resolve)
+    monkeypatch.setattr(prompt_guardrails, "_is_first_target_message", AsyncMock(return_value=True))
+
+    with pytest.raises(ValueError, match="assignment read failed"):
+        await _prepare()

@@ -13,7 +13,7 @@ low-level ``framework.registry`` can import it without a cycle.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 import uuid
@@ -22,7 +22,7 @@ GuardrailCadence = Literal["every_turn", "first_message"]
 GuardrailStage = Literal["prompt", "response"]
 GuardrailExecutionMode = Literal["blocking", "background"]
 GuardrailEvaluatorType = Literal["llm", "deterministic"]
-DeterministicGuardrailEvaluator = Callable[[str, dict[str, object]], tuple[str, ...]]
+DeterministicGuardrailEvaluator = Callable[[str, Mapping[str, object]], tuple[str, ...]]
 GUARDRAIL_CADENCES: frozenset[str] = frozenset({"every_turn", "first_message"})
 _GUARDRAIL_STAGES: frozenset[str] = frozenset({"prompt", "response"})
 _GUARDRAIL_EXECUTION_MODES: frozenset[str] = frozenset({"blocking", "background"})

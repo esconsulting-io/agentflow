@@ -528,16 +528,29 @@ def test_parse_database_url_preserves_special_password():
     assert parsed.password == "p@w/rd"
 
 
-def test_parse_database_url_uses_slot_conserving_pool_defaults():
+def test_parse_database_url_holds_a_small_pool_floor_with_burst_overflow():
+    """Base pool slots are held while idle, so the floor stays small; burst
+    capacity lives in overflow, which closes on return. The admission limit
+    (12) must fit inside pool + overflow — pinned in the registry tests."""
     cfg = parse_database_url("postgresql://u:p@h:5432/db")
 
-    assert cfg.pool_size == 5
-    assert cfg.max_overflow == 0
+    assert cfg.pool_size == database_base.DB_POOL_SIZE_DEFAULT
+    assert cfg.max_overflow == database_base.DB_MAX_OVERFLOW_DEFAULT
     assert cfg.pool_timeout == 30
     assert cfg.pool_recycle == 3600
     assert cfg.pool_pre_ping is True
     assert cfg.pool_use_lifo is True
     assert cfg.echo is False
+
+
+def test_database_config_pool_defaults_track_the_module_constants():
+    """The field defaults and the constants the engine builder reads are one
+    source of truth. Editing one without the other silently sizes a pool the
+    admission-limit invariant was never checked against."""
+    cfg = database_base.DatabaseConfig(database_type="postgresql", connection_string="postgresql://u:p@h/db")
+
+    assert cfg.pool_size == database_base.DB_POOL_SIZE_DEFAULT
+    assert cfg.max_overflow == database_base.DB_MAX_OVERFLOW_DEFAULT
 
 
 def test_parse_database_url_reads_explicit_pool_config(monkeypatch):

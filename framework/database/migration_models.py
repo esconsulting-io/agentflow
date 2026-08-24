@@ -2967,7 +2967,7 @@ class LLMRequestSnapshot(Base):
     system_hash = Column(postgresql.BYTEA, nullable=False)
     tools_hash = Column(postgresql.BYTEA, nullable=True)
     messages_hash = Column(postgresql.BYTEA, nullable=False)
-    rebuild_hash_matched_at_capture = Column(Boolean, nullable=True)
+    capture_reason = Column(Text, nullable=True)
     history_scope = Column(Text, nullable=True)
     params = Column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())

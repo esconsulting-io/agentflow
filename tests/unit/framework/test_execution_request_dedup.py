@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 from datetime import datetime
 import json
+import logging
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock, call
@@ -5411,3 +5412,263 @@ async def test_direct_subagent_non_stream_survives_client_disconnect(monkeypatch
 
     finish_run_mock.assert_awaited_once_with(run_id="run-subagent", status="completed", error_info=None)
     assert release_lock_mock.await_args_list.count(main_lock_release) == 1
+
+
+def _fake_sse_lease() -> SimpleNamespace:
+    """A slot lease that records its own release, like ``SseSlotLease`` does."""
+    lease = SimpleNamespace(released=False)
+    lease.release = lambda: setattr(lease, "released", True)
+    return lease
+
+
+@pytest.mark.asyncio
+async def test_request_lock_and_sse_slot_are_acquired_concurrently(monkeypatch):
+    """Two independent Redis admissions must not cost two serial round trips.
+
+    The lock waits for the slot acquisition to have *started*. Under serial
+    acquisition the slot never starts until the lock returns, so this deadlocks
+    out; under a gather both are in flight at once.
+    """
+    slot_started = asyncio.Event()
+    lease = _fake_sse_lease()
+
+    async def _lock(**_kwargs):
+        await asyncio.wait_for(slot_started.wait(), timeout=2)
+        return True
+
+    async def _slot(**_kwargs):
+        slot_started.set()
+        await asyncio.sleep(0)
+        return lease
+
+    monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _lock)
+    monkeypatch.setattr(exec_mod, "acquire_sse_slot_or_503", _slot)
+
+    lifecycle = await exec_mod._acquire_request_lock_and_slot(
+        current_user=TEST_USER,
+        stream=True,
+        lock_conversation_id="conv-gather",
+        lock_message_id="msg-gather",
+        lock_ttl_sec=30,
+        duplicate_detail="duplicate",
+    )
+
+    assert lifecycle.sse_lease is lease
+    assert lifecycle.lock_lease is not None
+    assert lease.released is False
+
+
+@pytest.mark.asyncio
+async def test_lost_request_lock_releases_the_sse_slot(monkeypatch):
+    """Losing the dedup race must not strand the slot the gather already took."""
+    lease = _fake_sse_lease()
+    release_lock_mock = AsyncMock(return_value=None)
+
+    async def _lock(**_kwargs):
+        return False
+
+    async def _slot(**_kwargs):
+        return lease
+
+    monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _lock)
+    monkeypatch.setattr(exec_mod, "acquire_sse_slot_or_503", _slot)
+    monkeypatch.setattr(request_dedup_module, "release_request_lock", release_lock_mock)
+
+    with pytest.raises(HTTPException) as excinfo:
+        await exec_mod._acquire_request_lock_and_slot(
+            current_user=TEST_USER,
+            stream=True,
+            lock_conversation_id="conv-dup",
+            lock_message_id="msg-dup",
+            lock_ttl_sec=30,
+            duplicate_detail="duplicate submit",
+        )
+
+    assert excinfo.value.status_code == 409
+    assert lease.released is True
+    # The lock was never ours, so nothing may release it on the loser's behalf.
+    release_lock_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_sse_slot_rejection_releases_the_request_lock(monkeypatch):
+    """The reverse order: the slot refuses, so the lock the gather took goes back."""
+    release_lock_mock = AsyncMock(return_value=None)
+
+    async def _lock(**_kwargs):
+        return True
+
+    async def _slot(**_kwargs):
+        raise HTTPException(status_code=503, detail="no slots")
+
+    monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _lock)
+    monkeypatch.setattr(exec_mod, "acquire_sse_slot_or_503", _slot)
+    monkeypatch.setattr(request_dedup_module, "release_request_lock", release_lock_mock)
+
+    with pytest.raises(HTTPException) as excinfo:
+        await exec_mod._acquire_request_lock_and_slot(
+            current_user=TEST_USER,
+            stream=True,
+            lock_conversation_id="conv-slot",
+            lock_message_id="msg-slot",
+            lock_ttl_sec=30,
+            duplicate_detail="duplicate submit",
+        )
+
+    assert excinfo.value.status_code == 503
+    release_lock_mock.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_cancelling_the_gather_releases_the_slot_the_lock_never_needed(monkeypatch):
+    """A client that disconnects mid-admission must not strand the taken slot.
+
+    The slot lands while the lock round trip is still in flight, so the gather
+    is cancelled with an acquisition held that no awaited return value will ever
+    describe. Only the lifecycle knows about it, and only the unwind can free
+    it — otherwise the slot stays consumed until its TTL.
+    """
+    lease = _fake_sse_lease()
+    release_lock_mock = AsyncMock(return_value=None)
+    slot_taken = asyncio.Event()
+
+    async def _lock(**_kwargs):
+        await asyncio.Event().wait()  # never returns; cancelled below
+        raise AssertionError("unreachable")
+
+    async def _slot(**_kwargs):
+        slot_taken.set()
+        return lease
+
+    monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _lock)
+    monkeypatch.setattr(exec_mod, "acquire_sse_slot_or_503", _slot)
+    monkeypatch.setattr(request_dedup_module, "release_request_lock", release_lock_mock)
+
+    task = asyncio.ensure_future(
+        exec_mod._acquire_request_lock_and_slot(
+            current_user=TEST_USER,
+            stream=True,
+            lock_conversation_id="conv-cancel-slot",
+            lock_message_id="msg-cancel-slot",
+            lock_ttl_sec=30,
+            duplicate_detail="duplicate submit",
+        )
+    )
+    await asyncio.wait_for(slot_taken.wait(), timeout=2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert lease.released is True
+    # The lock round trip was cancelled before it answered, so we never held it.
+    release_lock_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_cancelling_the_gather_releases_the_lock_the_slot_never_needed(monkeypatch):
+    """The mirror case: the lock lands, then the disconnect cancels the gather."""
+    release_lock_mock = AsyncMock(return_value=None)
+    lock_taken = asyncio.Event()
+
+    async def _lock(**_kwargs):
+        lock_taken.set()
+        return True
+
+    async def _slot(**_kwargs):
+        await asyncio.Event().wait()  # never returns; cancelled below
+        raise AssertionError("unreachable")
+
+    monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _lock)
+    monkeypatch.setattr(exec_mod, "acquire_sse_slot_or_503", _slot)
+    monkeypatch.setattr(request_dedup_module, "release_request_lock", release_lock_mock)
+
+    task = asyncio.ensure_future(
+        exec_mod._acquire_request_lock_and_slot(
+            current_user=TEST_USER,
+            stream=True,
+            lock_conversation_id="conv-cancel-lock",
+            lock_message_id="msg-cancel-lock",
+            lock_ttl_sec=30,
+            duplicate_detail="duplicate submit",
+        )
+    )
+    await asyncio.wait_for(lock_taken.wait(), timeout=2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    release_lock_mock.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_slot_error_behind_a_duplicate_refusal_is_logged(monkeypatch, caplog):
+    """The 409 wins, but the slot failure it hides must not vanish silently."""
+    release_lock_mock = AsyncMock(return_value=None)
+
+    async def _lock(**_kwargs):
+        return False
+
+    async def _slot(**_kwargs):
+        raise HTTPException(status_code=503, detail="no slots")
+
+    monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _lock)
+    monkeypatch.setattr(exec_mod, "acquire_sse_slot_or_503", _slot)
+    monkeypatch.setattr(request_dedup_module, "release_request_lock", release_lock_mock)
+
+    with caplog.at_level(logging.WARNING), pytest.raises(HTTPException) as excinfo:
+        await exec_mod._acquire_request_lock_and_slot(
+            current_user=TEST_USER,
+            stream=True,
+            lock_conversation_id="conv-both-fail",
+            lock_message_id="msg-both-fail",
+            lock_ttl_sec=30,
+            duplicate_detail="duplicate submit",
+        )
+
+    assert excinfo.value.status_code == 409
+    assert "no slots" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_active_goal_read_runs_inside_the_preparation_gather(monkeypatch):
+    """The goal read must overlap the gather, not queue up behind it.
+
+    ``_prepare_active_goal_review_target`` needs only the conversation row and
+    its id, both already in hand before the gather starts, so running it after
+    the gather added a full DB round trip to the serial part of the TTFT path.
+    Here the seq reservation -- an ordinary gather member -- blocks until the
+    goal read has started: serial ordering deadlocks it, concurrent ordering
+    does not.
+    """
+    from app.endpoints import execution as exec_mod
+
+    fake_agent = _FakeAgent()
+    _patch_common_chat_dependencies(monkeypatch, exec_mod, fake_agent=fake_agent)
+
+    goal_started = asyncio.Event()
+    waited = False
+
+    async def _goal(*_args, **_kwargs):
+        goal_started.set()
+        return prep_mod._PreparedActiveGoal(snapshot=None, duration_ms=None)
+
+    async def _reserve_seq(_conversation_id, **_kwargs):
+        nonlocal waited
+        if not waited:
+            waited = True
+            await asyncio.wait_for(goal_started.wait(), timeout=2)
+        return 1
+
+    monkeypatch.setattr(prep_mod, "_prepare_active_goal_review_target", _goal)
+    monkeypatch.setattr(prep_mod.ConversationService, "reserve_conversation_part_seq_block", _reserve_seq)
+
+    response = await exec_mod.chat_with_agent(
+        _build_request(exec_mod, message="Summarize my tasks."),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
+    assert goal_started.is_set()
+    assert waited is True

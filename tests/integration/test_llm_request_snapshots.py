@@ -83,7 +83,7 @@ def _payload(
     tools=None,
     usage_event_key="usage_snap_1",
     call_id="call_snap_1",
-    rebuild_hash_matched_at_capture=None,
+    capture_reason=None,
     history_scope="conversation",
     params=None,
 ) -> dict:
@@ -97,7 +97,7 @@ def _payload(
         "messages_hash": _sha256(messages_bytes).hex(),
         "messages_blob_b64": _compress_b64(messages_bytes),
         "messages_byte_size": len(messages_bytes),
-        "rebuild_hash_matched_at_capture": rebuild_hash_matched_at_capture,
+        "capture_reason": capture_reason,
         "history_scope": history_scope,
         "params": params if params is not None else {"model": "openai/gpt-5.4", "temperature": 1.0},
         "system_blob_b64": _compress_b64(system_bytes),
@@ -117,7 +117,7 @@ async def _fetch_snapshots() -> list[dict]:
         result = await session.execute(
             sa.text(
                 "SELECT usage_event_key, call_id, system_hash, tools_hash, messages_hash, "
-                "rebuild_hash_matched_at_capture, history_scope, params, created_at "
+                "capture_reason, history_scope, params, created_at "
                 "FROM llm_request_snapshots ORDER BY created_at ASC"
             )
         )
@@ -172,9 +172,7 @@ class TestRecordLlmRequestSnapshotHandler:
     async def test_direct_handler_writes_snapshot_and_blobs(self):
         messages = [{"role": "system", "content": "Be helpful."}, {"role": "user", "content": "Hi"}]
         tools = [{"type": "function", "function": {"name": "search", "parameters": {}}}]
-        await _record_llm_request_snapshot(
-            _payload(messages=messages, tools=tools, rebuild_hash_matched_at_capture=True)
-        )
+        await _record_llm_request_snapshot(_payload(messages=messages, tools=tools, capture_reason="verified"))
 
         rows = await _fetch_snapshots()
         assert len(rows) == 1
@@ -184,7 +182,7 @@ class TestRecordLlmRequestSnapshotHandler:
         assert row["system_hash"] is not None
         assert row["tools_hash"] is not None
         assert row["params"] == {"model": "openai/gpt-5.4", "temperature": 1.0}
-        assert row["rebuild_hash_matched_at_capture"] is True
+        assert row["capture_reason"] == "verified"
         assert row["history_scope"] == "conversation"
         # Prefix, exact messages, and tools blobs all landed.
         assert await _count_blobs() == 3
@@ -350,7 +348,7 @@ class TestRecordLlmRequestSnapshotHandler:
         snapshot = await get_request_snapshot("call_responses_continuation")
 
         assert snapshot is not None
-        assert snapshot.rebuild_hash_matched_at_capture is None
+        assert snapshot.capture_reason == "continuation"
         assert snapshot.fidelity == "unknown"
         assert snapshot.provider_request["previous_response_id"] == "resp_previous"
 
@@ -493,7 +491,7 @@ class TestGetRequestSnapshotReadPath:
         assert snapshot is not None
         assert snapshot.conversation_id is None
         assert snapshot.system == [{"role": "system", "content": "Be helpful and concise."}]
-        assert snapshot.rebuild_hash_matched_at_capture is True
+        assert snapshot.capture_reason == "verified"
         assert snapshot.fidelity == "verified_at_capture"
         assert snapshot.reconstructed_messages == [{"role": "system", "content": "Be helpful and concise."}]
 
@@ -514,7 +512,7 @@ class TestGetRequestSnapshotReadPath:
         snapshot = await get_request_snapshot("call_developer_prefix")
         assert snapshot is not None
         assert snapshot.system == messages
-        assert snapshot.rebuild_hash_matched_at_capture is True
+        assert snapshot.capture_reason == "verified"
         assert snapshot.fidelity == "verified_at_capture"
         assert snapshot.reconstructed_messages == messages
 
@@ -559,7 +557,7 @@ class TestGetRequestSnapshotReadPath:
         assert snapshot.request_messages == messages
         assert snapshot.messages_hash_matches is True
         # messages_hash verifies against a faithful (system-only) reconstruction.
-        assert snapshot.rebuild_hash_matched_at_capture is True
+        assert snapshot.capture_reason == "verified"
         assert snapshot.fidelity == "verified_at_capture"
         assert snapshot.params == {"model": "openai/gpt-5.4", "temperature": 0.0}
 
@@ -587,7 +585,7 @@ class TestGetRequestSnapshotReadPath:
         assert snapshot is not None
         assert snapshot.request_messages == messages
         assert snapshot.messages_hash_matches is False
-        assert snapshot.rebuild_hash_matched_at_capture is False
+        assert snapshot.capture_reason == "mismatch"
         assert snapshot.fidelity == "mismatch_at_capture"
 
     @pytest.mark.asyncio
@@ -615,10 +613,10 @@ class TestGetRequestSnapshotReadPath:
         await _drain_until_clear()
 
         rows = await _fetch_snapshots()
-        assert rows[0]["rebuild_hash_matched_at_capture"] is False
+        assert rows[0]["capture_reason"] == "mismatch"
         snapshot = await get_request_snapshot("call_broken")
         assert snapshot is not None
-        assert snapshot.rebuild_hash_matched_at_capture is False
+        assert snapshot.capture_reason == "mismatch"
         assert snapshot.fidelity == "mismatch_at_capture"
 
     @pytest.mark.asyncio
@@ -656,7 +654,7 @@ class TestGetRequestSnapshotReadPath:
 
         snapshot = await get_request_snapshot("call_adv")
         assert snapshot is not None
-        assert snapshot.rebuild_hash_matched_at_capture is True
+        assert snapshot.capture_reason == "verified"
         assert snapshot.fidelity == "conversation_advanced"
 
     @pytest.mark.asyncio

@@ -253,7 +253,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         "The outbound guard trusts compaction instead of re-measuring, so a request that is still over "
         "the provider window is dispatched anyway and fails at the provider.",
         (
-            "tests/component/agents/test_agent_chat_top_p_contract.py::"
+            "tests/component/agents/test_agent_chat_context_budget.py::"
             "test_context_guard_raises_when_compaction_cannot_fit_the_request",
         ),
     ),
@@ -280,7 +280,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         "An output reserve larger than half the compaction limit yields a negative input budget, so every "
         "call on an unregistered model fails the guard before it is sent.",
         (
-            "tests/component/agents/test_agent_chat_top_p_contract.py::"
+            "tests/component/agents/test_agent_chat_context_budget.py::"
             "test_context_guard_clamps_output_reserve_for_an_unknown_context_window",
         ),
     ),
@@ -316,7 +316,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         "An over-budget request on a provider-owned response chain locally compacts history the provider "
         "still holds, so the turn silently loses context instead of failing closed.",
         (
-            "tests/component/agents/test_agent_chat_top_p_contract.py::"
+            "tests/component/agents/test_agent_chat_context_budget.py::"
             "test_xai_chained_request_does_not_locally_compact_provider_owned_history",
         ),
     ),

@@ -43,6 +43,37 @@ class TestDrainHappyPath:
     async def test_no_pending_tasks_returns_immediately(self):
         await drain_background_tasks(timeout=0.01)
 
+    @pytest.mark.asyncio
+    async def test_waits_for_a_task_scheduled_by_a_draining_task(self):
+        """A row applied during the drain must not lose its post-commit action.
+
+        The inline outbox apply is exactly this shape: the applying task runs
+        the handler, then fire-and-forgets whatever the handler returned as a
+        post-commit action. Draining from a single snapshot returned before
+        that second task existed, so shutdown dropped the stream wake for any
+        row that happened to be applying at the time.
+        """
+        landed: list[str] = []
+
+        async def post_commit() -> None:
+            # A real post-commit action does I/O, so it cannot finish in the
+            # same event-loop tick that ``asyncio.wait`` uses to notice its
+            # parent finished. Without that, the drain looks correct by luck.
+            await asyncio.sleep(0.05)
+            landed.append("post_commit")
+
+        async def apply() -> None:
+            await asyncio.sleep(0)
+            fire_and_forget(post_commit(), description="post_commit")
+            landed.append("apply")
+
+        fire_and_forget(apply(), description="apply")
+
+        await drain_background_tasks(timeout=2.0)
+
+        assert landed == ["apply", "post_commit"]
+        assert _background_tasks == set()
+
 
 class TestDrainTimeoutDoesNotCancelInFlightWork:
     """At the timeout boundary, completed tasks keep their results and

@@ -77,7 +77,7 @@ async def test_catalog_customization_and_hiding_do_not_change_agent_instances(
             ).one()
         assert await db.assign_guardrail(agent_id, str(guardrail_id)) is True
 
-        initial_plan = await resolve_guardrail_execution_plan(agent_id, is_first_message=True)
+        initial_plan = await resolve_guardrail_execution_plan(agent_id)
         initial_runtime = next(item for item in initial_plan.prompt_background if item.slug == PII_GUARDRAIL_ID)
         assert initial_runtime.policy == default["policy"]
         assert initial_runtime.replacement_message == default["replacement_message"]
@@ -97,7 +97,7 @@ async def test_catalog_customization_and_hiding_do_not_change_agent_instances(
         assert agent_custom["replacement_message"] == "Agent-only replacement."
         assert agent_custom["cadence"] == "first_message"
 
-        agent_custom_plan = await resolve_guardrail_execution_plan(agent_id, is_first_message=True)
+        agent_custom_plan = await resolve_guardrail_execution_plan(agent_id)
         agent_custom_runtime = next(
             item for item in agent_custom_plan.prompt_background if item.slug == PII_GUARDRAIL_ID
         )
@@ -118,7 +118,7 @@ async def test_catalog_customization_and_hiding_do_not_change_agent_instances(
         assert custom["cadence"] == "first_message"
         assert custom["available_in_catalog"] is True
 
-        unchanged_plan = await resolve_guardrail_execution_plan(agent_id, is_first_message=True)
+        unchanged_plan = await resolve_guardrail_execution_plan(agent_id)
         unchanged_runtime = next(item for item in unchanged_plan.prompt_background if item.slug == PII_GUARDRAIL_ID)
         assert unchanged_runtime.policy == "Agent-only policy."
         assert unchanged_runtime.replacement_message == "Agent-only replacement."
@@ -130,7 +130,7 @@ async def test_catalog_customization_and_hiding_do_not_change_agent_instances(
             updated_by="guardrail-disposable-test",
         )
         assert hidden["available_in_catalog"] is False
-        hidden_plan = await resolve_guardrail_execution_plan(agent_id, is_first_message=True)
+        hidden_plan = await resolve_guardrail_execution_plan(agent_id)
         assert PII_GUARDRAIL_ID in {item.slug for item in hidden_plan.prompt_background}
 
         restored = await set_guardrail_setting(
@@ -144,7 +144,7 @@ async def test_catalog_customization_and_hiding_do_not_change_agent_instances(
         )
         assert restored["is_custom"] is False
 
-        default_plan = await resolve_guardrail_execution_plan(agent_id, is_first_message=True)
+        default_plan = await resolve_guardrail_execution_plan(agent_id)
         default_runtime = next(item for item in default_plan.prompt_background if item.slug == PII_GUARDRAIL_ID)
         assert default_runtime.policy == "Agent-only policy."
         assert default_runtime.replacement_message == "Agent-only replacement."
@@ -316,7 +316,7 @@ async def test_agent_instances_are_isolated_and_reactivation_preserves_edits(
         )
 
         async def runtime(agent_id: str):
-            plan = await resolve_guardrail_execution_plan(agent_id, is_first_message=True)
+            plan = await resolve_guardrail_execution_plan(agent_id)
             return next(item for item in plan.prompt_background if item.slug == PII_GUARDRAIL_ID)
 
         runtime_a = await runtime(agent_a)

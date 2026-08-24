@@ -1318,38 +1318,76 @@ async def _acquire_request_lock_and_slot(
     duplicate_error_code: str | None = None,
 ) -> _ExecutionLifecycle:
     lifecycle = _ExecutionLifecycle(tenant_name=current_user.tenant_name)
-    if lock_conversation_id is not None and lock_message_id is not None:
+    lock_requested = lock_conversation_id is not None and lock_message_id is not None
+
+    # Both children register what they took on ``lifecycle`` *before* returning.
+    # That is what makes the cancellation unwind below possible: if the gather
+    # is cancelled after a child has completed its Redis round trip, the awaited
+    # value never reaches this frame, so the lifecycle is the only remaining
+    # handle on the acquisition.
+    async def _acquire_lock() -> bool:
+        if not lock_requested:
+            return True
         acquired = await try_acquire_request_lock(
             tenant_id=current_user.tenant_name,
             conversation_id=lock_conversation_id,
             message_id=lock_message_id,
             ttl_sec=lock_ttl_sec,
         )
-        if not acquired:
-            if duplicate_error_code is not None:
-                raise conflict_error(error_code=duplicate_error_code, message=duplicate_detail)
-            raise HTTPException(status_code=409, detail=duplicate_detail)
-        lifecycle.lock_lease = RequestLockLease(
-            tenant_id=current_user.tenant_name,
-            conversation_id=lock_conversation_id,
-            message_id=lock_message_id,
-            owner_token=get_request_lock_owner_token(
+        if acquired:
+            lifecycle.lock_lease = RequestLockLease(
                 tenant_id=current_user.tenant_name,
                 conversation_id=lock_conversation_id,
                 message_id=lock_message_id,
-            ),
+                owner_token=get_request_lock_owner_token(
+                    tenant_id=current_user.tenant_name,
+                    conversation_id=lock_conversation_id,
+                    message_id=lock_message_id,
+                ),
+            )
+        return acquired
+
+    async def _acquire_slot() -> None:
+        if not stream:
+            return
+        lifecycle.sse_lease = await acquire_sse_slot_or_503(
+            tenant_id=current_user.tenant_name,
+            user_id=current_user.user_id,
+            acquire=try_acquire_sse_slot,
         )
 
+    # Two independent Redis admissions. Serializing them cost one extra round
+    # trip on every streaming turn, so take both at once and unwind whichever
+    # one landed when the other refuses. Lock refusal keeps precedence: the
+    # duplicate-submit answer is the one the client acted on before.
     try:
-        if stream:
-            lifecycle.sse_lease = await acquire_sse_slot_or_503(
-                tenant_id=current_user.tenant_name,
-                user_id=current_user.user_id,
-                acquire=try_acquire_sse_slot,
-            )
+        acquired, slot_outcome = await asyncio.gather(_acquire_lock(), _acquire_slot(), return_exceptions=True)
     except BaseException:
+        # ``return_exceptions=True`` handles the children's own failures; this
+        # catches cancellation of the *gather*, where a disconnecting client
+        # would otherwise strand a held lock and a consumed SSE slot until their
+        # TTLs expired.
+        lifecycle.release_sse_lease()
         await lifecycle.release_lock_if_unhanded()
         raise
+
+    if isinstance(acquired, BaseException) or not acquired:
+        lifecycle.release_sse_lease()
+        if isinstance(acquired, BaseException):
+            raise acquired
+        if isinstance(slot_outcome, BaseException):
+            logger.warning(
+                f"Discarding SSE slot error behind a duplicate-submit refusal: {slot_outcome}",
+                event="execution.slot_error_discarded",
+                data={"tenant": current_user.tenant_name, "error": str(slot_outcome)},
+            )
+        if duplicate_error_code is not None:
+            raise conflict_error(error_code=duplicate_error_code, message=duplicate_detail)
+        raise HTTPException(status_code=409, detail=duplicate_detail)
+
+    if isinstance(slot_outcome, BaseException):
+        await lifecycle.release_lock_if_unhanded()
+        raise slot_outcome
     return lifecycle
 
 

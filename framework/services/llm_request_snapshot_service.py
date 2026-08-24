@@ -31,7 +31,7 @@ from datetime import datetime, timezone
 import gzip
 import hashlib
 import json
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 import sqlalchemy as sa
 
@@ -42,7 +42,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole, normalize_role
 from framework.security.redaction import redact_value
 from framework.services.outbox_handlers import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
-from framework.services.outbox_service import enqueue_outbox_and_apply
+from framework.services.outbox_service import enqueue_outbox
 
 logger = get_logger()
 
@@ -118,6 +118,52 @@ def _has_non_prefix_system_message(messages: list[dict[str, Any]]) -> bool:
     return False
 
 
+def _sends_a_window_no_root_rebuild_reproduces(messages: list[dict[str, Any]], *, history_windowed: bool) -> bool:
+    """Return whether the sent array is a window the capture rebuild cannot match.
+
+    The capture-time check compares ``[system prefix, rebuild(conversation)]``
+    against the array being dispatched, so it is only defined when that array
+    *is* the full root history at the turn boundary. Three shapes are not:
+
+    * A turn-local system/developer message (request context, an active-turn
+      reminder) is not a conversation part and so can never appear in a rebuild.
+    * A checkpointed conversation is prepared with ``min_seq=covered_until_seq``
+      and a synthesized summary prepended (``app.endpoints.chat_preparation``),
+      so a *full* rebuild is a different window by construction and the hash can
+      never match — which recorded a false ``mismatch_at_capture`` for every
+      checkpointed conversation. Preparation reports that directly through
+      ``history_windowed``; this used to be inferred by matching the summary
+      envelope against the head of a message's ``content``, which silently
+      missed every block-shaped (non-``str``) content and any change to the
+      envelope. Rebuilding the checkpoint window here instead stays rejected:
+      it would put a second copy of preparation's checkpoint resolution in a
+      telemetry path, and the two would drift.
+    * Any dispatch after the turn's first one — every tool-loop iteration, the
+      forced-final message, an injected continuation — carries turn-local
+      content past the user message. Comparing there also cost a full
+      ``get_conversation_parts`` scan per iteration, because a delta window that
+      splits a compare group forces the history cache into a full rebuild, and
+      the whole rebuilt history was discarded after yielding one boolean.
+
+    The boundary is exactly the array whose conversation content ends at the
+    turn's user message, which is what preparation appends to the rebuilt
+    history. An array that is only the system prefix carries no conversation
+    content at all and stays comparable — it reconstructs against an empty
+    history without reading anything.
+    """
+    if history_windowed or _has_non_prefix_system_message(messages):
+        return True
+    prefix_roles = {MessageRole.SYSTEM.value, "developer"}
+    conversation_content = [
+        message
+        for message in messages
+        if isinstance(message, dict) and normalize_role(message.get("role")) not in prefix_roles
+    ]
+    return bool(conversation_content) and (
+        normalize_role(conversation_content[-1].get("role")) != MessageRole.USER.value
+    )
+
+
 def _reconstructed_hash(system: list[dict[str, Any]], history: list[dict[str, Any]]) -> bytes:
     """Hash of the ``[system prefix, rebuilt history]`` reconstruction.
 
@@ -128,34 +174,76 @@ def _reconstructed_hash(system: list[dict[str, Any]], history: list[dict[str, An
     return _sha256(_redacted_canonical_bytes([*system, *history]))
 
 
-async def _rebuild_matched_at_capture(
+# Why a capture-time rebuild verdict was, or was not, recorded.
+#
+# The stored value used to be a bare ``bool | None``, where ``None`` meant
+# "no verdict" — and covered five unrelated situations at once: a delegated
+# call, a provider-managed continuation, a checkpointed window, a mid-turn
+# dispatch, and a rebuild that failed or timed out. Four of those are expected
+# and one is a bug, so an operator looking at a row of NULLs could not tell
+# whether anything was wrong. Recording the reason separates them.
+#
+#   verified       - the capture-time rebuild reproduced the sent history
+#   mismatch       - it did not: real drift, caught at the one moment the
+#                    rebuild and the as-sent array are defined to agree
+#   delegated      - delegated history is scoped elsewhere, so no root-history
+#                    claim is possible
+#   continuation   - a provider-managed continuation sends only the new delta
+#                    and lets the provider own the prior history
+#   checkpointed   - preparation sent a checkpoint *window* rather than the
+#                    full history, which a full rebuild cannot reproduce
+#   mid_turn       - a dispatch carrying turn-local content past the user
+#                    message (tool-loop iteration, forced final, injected
+#                    continuation, turn-local system/developer message)
+#   rebuild_error  - the capture-time rebuild raised or timed out. The only
+#                    ACTIONABLE absence: it means the rebuilder is faulting.
+CaptureReason = Literal[
+    "verified",
+    "mismatch",
+    "delegated",
+    "continuation",
+    "checkpointed",
+    "mid_turn",
+    "rebuild_error",
+]
+
+
+async def _rebuild_capture_reason(
     *, conversation_id: str | None, system_prefix: list[dict[str, Any]], messages_hash: bytes
-) -> bool | None:
+) -> CaptureReason:
     """Did the canonical ``HistoryRebuilder`` reproduce the history we are sending?
 
     Runs the same rebuild + reconstruction the read path uses, but *now* — while
     the conversation is still at the turn's boundary, which is the only moment the
-    rebuilt history and the as-sent history are defined to agree. Returns the
-    verdict (``True`` reproduced, ``False`` drift) so it can be stored on the row;
-    ``None`` when the rebuild raised or timed out, so a rebuilder fault never
-    drops the snapshot nor stalls the request. See ``record_llm_request_snapshot``
-    for why this runs at capture rather than in the outbox handler.
+    rebuilt history and the as-sent history are defined to agree. Returns
+    ``verified``/``mismatch``, or ``rebuild_error`` when the rebuild raised or
+    timed out, so a rebuilder fault never drops the snapshot nor stalls the
+    request. See ``record_llm_request_snapshot`` for why this runs at capture
+    rather than in the outbox handler.
+
+    Only reached for the un-checkpointed root turn's first dispatch — see
+    ``_sends_a_window_no_root_rebuild_reproduces`` for the windows that are
+    turned away before getting here — which is the moment preparation just
+    rebuilt this same conversation, so the rebuild is served from the history
+    cache behind one conversation-cursor point read.
     """
     try:
         from framework.agents.history_rebuilder import rebuild
         from framework.agents.message_seq import strip_seq_keys
 
         if not conversation_id:
-            return _reconstructed_hash(system_prefix, []) == messages_hash
-        rebuilt = await asyncio.wait_for(rebuild(conversation_id), timeout=_CAPTURE_REBUILD_TIMEOUT_S)
-        return _reconstructed_hash(system_prefix, strip_seq_keys(rebuilt)) == messages_hash
+            matched = _reconstructed_hash(system_prefix, []) == messages_hash
+        else:
+            rebuilt = await asyncio.wait_for(rebuild(conversation_id), timeout=_CAPTURE_REBUILD_TIMEOUT_S)
+            matched = _reconstructed_hash(system_prefix, strip_seq_keys(rebuilt)) == messages_hash
+        return "verified" if matched else "mismatch"
     except Exception as exc:  # noqa: BLE001 - a rebuilder fault/timeout must not drop the snapshot
         logger.warning(
             f"Capture-time rebuild fidelity check failed for conversation_id={conversation_id}: {exc}",
             event="llm_request_snapshot.capture_rebuild_failed",
             data={"conversation_id": conversation_id, "error": str(exc)},
         )
-        return None
+        return "rebuild_error"
 
 
 async def record_llm_request_snapshot(
@@ -175,22 +263,34 @@ async def record_llm_request_snapshot(
     ``call_id`` with the usage event so the two join. Returns ``False`` when
     capture is disabled or there is no tenant to write under.
 
+    The outbox row is committed before this returns, but applying it — the
+    blob upserts plus the snapshot INSERT, half a dozen round trips — is
+    deferred to a fire-and-forget task exactly as the sibling usage event
+    does. Nothing on this request path reads the snapshot row back, so the
+    caller only needs the durability the committed row already provides: a
+    crash between enqueue and apply leaves the row for the outbox worker.
+
     Runs the canonical ``HistoryRebuilder`` here — at capture — and stores the
-    boolean verdict (``rebuild_hash_matched_at_capture``) in the enqueued payload.
-    The verdict is computed here rather than in the outbox handler on purpose: the
+    resulting ``capture_reason`` in the enqueued payload, which is either a
+    verdict (``verified``/``mismatch``) or the specific reason no verdict was
+    possible. The verdict is computed here rather than in the outbox handler on purpose: the
     handler is drained by a background worker that runs *after* the turn's output
     parts are committed, so a rebuild there would see the advanced conversation
     and reproduce the exact stale-comparison failure this check exists to remove.
     For the same reason the caller ``await``\\s this function *before* dispatching
     the provider request rather than deferring it: the boundary rebuild must
     observe the conversation before this turn commits its output parts, and only
-    a synchronous read guarantees that ordering. Capture is gated on the
-    request. Root-level rebuild is cache-served for the turn that just assembled
-    the request, so the extra rebuild is cheap. Delegated calls and provider-managed
-    Responses continuations still persist the exact provider request, but do not
-    make a root-history fidelity claim: delegated history is scoped elsewhere,
-    while a continuation sends only the new delta and lets the provider own the
-    prior history.
+    a synchronous read guarantees that ordering.
+
+    The rebuild runs only for the dispatch whose message array a root rebuild
+    can actually reproduce — the first call of an un-checkpointed root turn,
+    which preparation just rebuilt, so it is served from the history cache.
+    Every other shape records no verdict (``fidelity="unknown"``) rather than a
+    claim it cannot support: delegated history is scoped elsewhere, a
+    provider-managed continuation sends only the new delta and lets the provider
+    own the prior history, and the windows in
+    ``_sends_a_window_no_root_rebuild_reproduces`` are not comparable to a full
+    rebuild at all. All of them still persist the exact provider request.
 
     Telemetry must never break an LLM call, so all capture work is wrapped and
     failures are logged and swallowed — mirroring ``record_llm_usage_event``.
@@ -209,17 +309,23 @@ async def record_llm_request_snapshot(
         system_prefix = _system_prefix_messages(messages)
         system_bytes = _redacted_canonical_bytes(system_prefix)
         messages_bytes = _redacted_canonical_bytes(messages)
+        tools_bytes = _redacted_canonical_bytes(tools) if tools else None
         messages_hash = _sha256(messages_bytes)
 
-        provider_managed_continuation = params.get("uses_previous_response_id") is True
-        local_rebuild_incomparable = _has_non_prefix_system_message(messages)
-        rebuild_hash_matched_at_capture = (
-            None
-            if delegated or provider_managed_continuation or local_rebuild_incomparable
-            else await _rebuild_matched_at_capture(
+        history_windowed = params.get("history_windowed") is True
+        capture_reason: CaptureReason
+        if delegated:
+            capture_reason = "delegated"
+        elif params.get("uses_previous_response_id") is True:
+            capture_reason = "continuation"
+        elif history_windowed:
+            capture_reason = "checkpointed"
+        elif _sends_a_window_no_root_rebuild_reproduces(messages, history_windowed=False):
+            capture_reason = "mid_turn"
+        else:
+            capture_reason = await _rebuild_capture_reason(
                 conversation_id=conversation_id, system_prefix=system_prefix, messages_hash=messages_hash
             )
-        )
         history_scope: HistoryScope = "delegated" if delegated else "conversation"
 
         payload: dict[str, Any] = {
@@ -230,20 +336,19 @@ async def record_llm_request_snapshot(
             "messages_hash": messages_hash.hex(),
             "messages_blob_b64": _compress_b64(messages_bytes),
             "messages_byte_size": len(messages_bytes),
-            "rebuild_hash_matched_at_capture": rebuild_hash_matched_at_capture,
+            "capture_reason": capture_reason,
             "history_scope": history_scope,
             "params": _redact_snapshot_value(params),
             "system_blob_b64": _compress_b64(system_bytes),
             "system_byte_size": len(system_bytes),
         }
-        if tools:
-            tools_bytes = _redacted_canonical_bytes(tools)
+        if tools_bytes is not None:
             payload["tools_hash"] = _sha256(tools_bytes).hex()
             payload["tools_blob_b64"] = _compress_b64(tools_bytes)
             payload["tools_byte_size"] = len(tools_bytes)
 
         async with tenant_context(tenant_id):
-            await enqueue_outbox_and_apply(HANDLER_RECORD_LLM_REQUEST_SNAPSHOT, payload)
+            await enqueue_outbox(HANDLER_RECORD_LLM_REQUEST_SNAPSHOT, payload)
         return True
     except Exception as exc:  # noqa: BLE001 - snapshot telemetry must not break LLM calls
         logger.warning(
@@ -273,10 +378,8 @@ async def record_llm_request_snapshot(
 #                           history: real drift caught at the moment the two were
 #                           defined to agree.
 #   unknown                - no capture-time proof exists, so the snapshot cannot
-#                           make a fidelity claim. This includes legacy rows,
-#                           delegated calls, provider-managed continuations,
-#                           turn-local system messages, and capture-time rebuild
-#                           failures/timeouts.
+#                           make a fidelity claim. ``capture_reason`` says which
+#                           of the several unrelated causes applied.
 SnapshotFidelity = Literal["verified_at_capture", "conversation_advanced", "mismatch_at_capture", "unknown"]
 HistoryScope = Literal["conversation", "delegated"]
 
@@ -297,7 +400,8 @@ class RequestSnapshot:
     messages_hash: str
     reconstructed_messages: list[dict[str, Any]]
     reconstructed_messages_hash: str
-    rebuild_hash_matched_at_capture: bool | None
+    # ``None`` only for rows written before the reason was recorded.
+    capture_reason: CaptureReason | None
     fidelity: SnapshotFidelity
     provider_request: Any | None = None
     history_scope: HistoryScope = "conversation"
@@ -357,7 +461,7 @@ async def _get_request_snapshots(
                         f"""
                     SELECT {select_modifier}
                            s.usage_event_key, s.call_id, s.system_hash, s.tools_hash,
-                           s.messages_hash, s.rebuild_hash_matched_at_capture,
+                           s.messages_hash, s.capture_reason,
                            s.history_scope, s.params, s.created_at, u.conversation_id
                     FROM llm_request_snapshots s
                     LEFT JOIN llm_usage_events u ON u.usage_event_key = s.usage_event_key
@@ -415,7 +519,7 @@ async def _get_request_snapshots(
         reconstructed: list[dict[str, Any]] = [*system, *history]
         reconstructed_hash = _reconstructed_hash(system, history)
         stored_messages_hash = bytes(row["messages_hash"])
-        matched_at_capture = row["rebuild_hash_matched_at_capture"]
+        capture_reason = _capture_reason(row["capture_reason"])
 
         snapshots[row[lookup_column]] = RequestSnapshot(
             usage_event_key=row["usage_event_key"],
@@ -432,9 +536,9 @@ async def _get_request_snapshots(
             request_messages=request_messages,
             reconstructed_messages=reconstructed,
             reconstructed_messages_hash=reconstructed_hash.hex(),
-            rebuild_hash_matched_at_capture=matched_at_capture,
+            capture_reason=capture_reason,
             fidelity=_snapshot_fidelity(
-                matched_at_capture=matched_at_capture,
+                capture_reason=capture_reason,
                 matches_now=reconstructed_hash == stored_messages_hash,
             ),
             history_scope=history_scope,
@@ -458,6 +562,15 @@ async def get_request_snapshots_by_usage_event_keys(
     return await _get_request_snapshots(usage_event_keys, lookup_column="usage_event_key")
 
 
+def _capture_reason(value: Any) -> CaptureReason | None:
+    """Validate the stored reason; ``NULL`` is a row written before it existed."""
+    if value is None:
+        return None
+    if value not in get_args(CaptureReason):
+        raise ValueError(f"LLM request snapshot capture_reason has invalid value {value!r}")
+    return value
+
+
 def _history_scope(value: Any, params: dict[str, Any]) -> HistoryScope:
     """Resolve explicit scope, retaining compatibility with queued legacy rows."""
     if value is None:
@@ -467,23 +580,20 @@ def _history_scope(value: Any, params: dict[str, Any]) -> HistoryScope:
     return value
 
 
-def _snapshot_fidelity(*, matched_at_capture: bool | None, matches_now: bool) -> SnapshotFidelity:
-    """Resolve fidelity from the stored capture verdict + a live re-check.
+def _snapshot_fidelity(*, capture_reason: CaptureReason | None, matches_now: bool) -> SnapshotFidelity:
+    """Resolve fidelity from the stored capture reason + a live re-check.
 
-    The capture-time verdict is authoritative: a stored ``False`` is
-    ``mismatch_at_capture`` regardless of what a rebuild says now, and only a
-    stored ``True`` earns ``verified_at_capture`` (and only while the live rebuild
-    still reproduces it — otherwise the conversation has advanced). A ``None``
-    verdict (the capture-time rebuild could not run) carries no capture-time
-    proof and is therefore ``unknown``; it must not be presented as evidence
-    that the conversation advanced.
+    The capture-time verdict is authoritative: a stored ``mismatch`` stays
+    ``mismatch_at_capture`` regardless of what a rebuild says now, and only
+    ``verified`` earns ``verified_at_capture`` (and only while the live rebuild
+    still reproduces it — otherwise the conversation has advanced). Every other
+    reason means no capture-time proof exists and is therefore ``unknown``; it
+    must not be presented as evidence that the conversation advanced.
     """
-    if matched_at_capture is False:
+    if capture_reason == "mismatch":
         return "mismatch_at_capture"
-    if matched_at_capture is True and matches_now:
-        return "verified_at_capture"
-    if matched_at_capture is True:
-        return "conversation_advanced"
+    if capture_reason == "verified":
+        return "verified_at_capture" if matches_now else "conversation_advanced"
     return "unknown"
 
 

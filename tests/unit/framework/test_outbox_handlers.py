@@ -195,6 +195,11 @@ async def test_child_message_wake_handler_enqueues_long_running_wake_job(monkeyp
     )
     process_async_job.assert_not_awaited()
 
+    # The description is ``fire_and_forget``'s failure-log grouping key, so it
+    # names the operation only — interpolating the wake job id made every
+    # dispatch its own label and identical failures never grouped.
+    assert post_commit.description == "child_message_wake.dispatch"
+
     await post_commit.callback()
 
     process_async_job.assert_awaited_once_with(

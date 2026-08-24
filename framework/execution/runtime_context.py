@@ -56,6 +56,13 @@ class RuntimeContext:
     user_prompt_reminder_blocks: list[str] = field(default_factory=list)
     preparation_timings_ms: dict[str, float] = field(default_factory=dict)
     latency_timings_ms: dict[str, float] = field(default_factory=dict)
+    # Set by chat preparation when a memory checkpoint made it send a *window*
+    # of the conversation (``min_seq=covered_until_seq`` plus a synthesized
+    # summary) instead of the full history. Request-scoped telemetry for the
+    # LLM request snapshot, which cannot make a root-rebuild fidelity claim
+    # about a windowed array; deliberately not part of the async-job payload,
+    # because a re-prepared job resolves its own window.
+    history_windowed: bool = False
     goal_mode_active: bool = False
     goal_unattended: bool = False
     goal_autonomy: GoalAutonomy | None = None
@@ -108,6 +115,7 @@ class RuntimeContext:
             self.latency_timings_ms,
             "latency_timings_ms",
         )
+        self.history_windowed = _bool_or_default(self.history_windowed, "history_windowed", default=False)
         self.goal_mode_active = _bool_or_default(self.goal_mode_active, "goal_mode_active", default=False)
         self.goal_unattended = _bool_or_default(self.goal_unattended, "goal_unattended", default=False)
         self.goal_autonomy = _optional_goal_autonomy(self.goal_autonomy)

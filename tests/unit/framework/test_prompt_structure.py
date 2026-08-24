@@ -123,17 +123,20 @@ def test_default_disabled_block_stays_catalog_visible_and_out_of_default_composi
 
 
 def test_default_disabled_block_renders_when_prompt_config_explicitly_includes_it() -> None:
-    from collections import OrderedDict
     from types import SimpleNamespace
 
     from framework.agents._prompt_mixin import PromptMixin
+    from framework.utils.local_ttl_cache import TtlLruCache
 
     class _Host(PromptMixin):
         def __init__(self) -> None:
             self.name = MAIN_AGENT_NAME
             self.role = ExecutionType.AGENT
             self.config = SimpleNamespace()
-            self._configured_prompt_cache: OrderedDict[str, tuple[str, float]] = OrderedDict()
+            self._configured_prompt_cache: TtlLruCache[str, str] = TtlLruCache(
+                max_entries=self._CONFIGURED_PROMPT_CACHE_MAX_ENTRIES,
+                ttl_seconds=self._CONFIGURED_PROMPT_CACHE_TTL_SEC,
+            )
             self._db_agent_id = None
 
     catalog = build_prompt_block_catalog(agent_name=MAIN_AGENT_NAME, role=ExecutionType.AGENT)

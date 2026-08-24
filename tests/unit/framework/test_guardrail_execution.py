@@ -89,7 +89,7 @@ async def test_resolve_execution_plan_partitions_stage_and_mode(monkeypatch) -> 
         )
     monkeypatch.setattr(execution, "get_database", AsyncMock(return_value=_GuardrailDB(rows)))
 
-    plan = await execution.resolve_guardrail_execution_plan("agent-1", is_first_message=False)
+    plan = (await execution.resolve_guardrail_execution_plan("agent-1")).for_turn(is_first_message=False)
 
     assert [item.slug for item in plan.prompt_blocking] == ["prompt_injection_detection"]
     assert [item.slug for item in plan.prompt_background] == ["pii_detection"]
@@ -128,8 +128,8 @@ async def test_resolve_execution_plan_uses_assigned_instance_cadence(monkeypatch
     ]
     monkeypatch.setattr(execution, "get_database", AsyncMock(return_value=_GuardrailDB(rows)))
 
-    first_message_plan = await execution.resolve_guardrail_execution_plan("agent-1", is_first_message=True)
-    later_message_plan = await execution.resolve_guardrail_execution_plan("agent-1", is_first_message=False)
+    first_message_plan = await execution.resolve_guardrail_execution_plan("agent-1")
+    later_message_plan = (await execution.resolve_guardrail_execution_plan("agent-1")).for_turn(is_first_message=False)
 
     assert [item.slug for item in first_message_plan.prompt_background] == [
         "pii_detection",
@@ -152,7 +152,7 @@ async def test_scoped_guardrail_remove_filters_execution_plan_and_direct_evaluat
     monkeypatch.setattr(execution, "get_database", AsyncMock(return_value=_GuardrailDB([row])))
     set_auth_principal(_scoped_guardrail_principal(slug="maximum_response_length", enabled=False))
     try:
-        plan = await execution.resolve_guardrail_execution_plan("agent-1", is_first_message=True)
+        plan = await execution.resolve_guardrail_execution_plan("agent-1")
         guardrail = execution._runtime_from_row(  # noqa: SLF001 - direct-boundary regression
             row,
             {item.slug: item for item in load_guardrail_definitions()},
@@ -230,7 +230,7 @@ async def test_invalid_maximum_response_length_config_fails_at_plan_boundary(mon
     monkeypatch.setattr(execution, "get_database", AsyncMock(return_value=_GuardrailDB(rows)))
 
     with pytest.raises(ValueError, match="config.max_characters"):
-        await execution.resolve_guardrail_execution_plan("agent-1", is_first_message=True)
+        await execution.resolve_guardrail_execution_plan("agent-1")
 
 
 @pytest.mark.asyncio
@@ -247,7 +247,7 @@ async def test_non_matching_cadence_is_still_validated(monkeypatch) -> None:
     monkeypatch.setattr(execution, "get_database", AsyncMock(return_value=_GuardrailDB(rows)))
 
     with pytest.raises(ValueError, match="invalid cadence"):
-        await execution.resolve_guardrail_execution_plan("agent-1", is_first_message=False)
+        (await execution.resolve_guardrail_execution_plan("agent-1")).for_turn(is_first_message=False)
 
 
 @pytest.mark.asyncio
