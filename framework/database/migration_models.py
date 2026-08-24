@@ -3565,6 +3565,38 @@ class LLMUsageEvent(Base):
     )
 
 
+class TenantMonthSpend(Base):
+    """Trigger-maintained month-to-date LLM spend per tenant month and principal.
+
+    Written only by ``apply_tenant_month_spend`` in the same transaction as the
+    ``llm_usage_events`` insert that produced it. ``user_id`` is part of the key
+    and therefore not nullable: ledger rows with no attributed principal
+    accumulate under the empty-string bucket, which a resolved principal id can
+    never collide with. ``principal_type`` is keyed too so the admin enforcement
+    diagnostics can break spend down without going back to the ledger.
+    """
+
+    __tablename__ = "tenant_month_spend"
+
+    tenant_name = Column(Text, primary_key=True)
+    month = Column(sa.Date, primary_key=True)
+    user_id = Column(Text, primary_key=True)
+    principal_type = Column(Text, primary_key=True)
+    total_cost_usd = Column(sa.Numeric(20, 8), nullable=False, server_default=sa.text("0"))
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint(
+            "EXTRACT(DAY FROM month) = 1",
+            name="check_tenant_month_spend_month_is_first_of_month",
+        ),
+        CheckConstraint(
+            "total_cost_usd >= 0",
+            name="check_tenant_month_spend_total_cost_non_negative",
+        ),
+    )
+
+
 class PersistenceOutbox(Base):
     """Durable retry intent for asynchronous persistence handlers."""
 

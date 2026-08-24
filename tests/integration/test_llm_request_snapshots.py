@@ -66,6 +66,7 @@ async def _cleanup_tables(processing_tenant):
         "DELETE FROM llm_request_blobs",
         "DELETE FROM persistence_outbox",
         "DELETE FROM llm_usage_events",
+        "DELETE FROM tenant_month_spend",
     )
     for _phase in ("before", "after"):
         async with db.async_session_factory() as session:

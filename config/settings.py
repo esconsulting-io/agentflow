@@ -4,6 +4,7 @@ Constants are defined BEFORE imports to avoid circular dependencies.
 """
 
 from dataclasses import dataclass
+import math
 import os
 from typing import Annotated, Any
 
@@ -47,6 +48,22 @@ def _unit_fraction_env(name: str, default: str) -> float:
     value = float(os.getenv(name, default))
     if not 0.0 <= value <= 1.0:
         raise ValueError(f"{name} must be a float in [0.0, 1.0]")
+    return value
+
+
+def _positive_finite_float_env(name: str, default: str) -> float:
+    """Read a strictly positive, finite float setting, failing fast on bad values.
+
+    ``float()`` accepts ``inf`` and ``nan``, and a budget cap holding either is
+    not enforcement with an unusual limit — it is enforcement silently switched
+    off. The reservation script admits while ``recorded + reserved < cap``, so
+    ``inf`` admits every request and ``nan`` makes every comparison false. A cap
+    ``<= 0`` refuses every request. None of the three is a supported budget, so
+    they are rejected here rather than being discovered at dispatch.
+    """
+    value = float(os.getenv(name, default))
+    if not math.isfinite(value) or value <= 0.0:
+        raise ValueError(f"{name} must be a finite float greater than 0")
     return value
 
 
@@ -251,8 +268,12 @@ DEFAULT_TOOL_BACKOFF_FACTOR = 2.0
 DEFAULT_LLM_CONCURRENCY_LIMIT = int(os.getenv("LLM_CONCURRENCY_LIMIT", "30"))
 # Usage-budget reads and durable usage writes share each tenant's SQLAlchemy
 # pool with request traffic. Keep their independent admission limit below the
-# default pool size so batch fan-out cannot consume every checkout slot.
-DEFAULT_LLM_ACCOUNTING_DB_CONCURRENCY = _positive_int_env("LLM_ACCOUNTING_DB_CONCURRENCY", "2")
+# default pool size (DB_POOL_SIZE=5 with DB_MAX_OVERFLOW=0) so batch fan-out
+# cannot consume every checkout slot. 2 was sized against a spend read that
+# scanned the tenant-month of llm_usage_events and held its slot for the whole
+# scan; the tenant_month_spend counter makes it a primary-key lookup, so a slot
+# is now held briefly enough to admit more of them without starving requests.
+DEFAULT_LLM_ACCOUNTING_DB_CONCURRENCY = _positive_int_env("LLM_ACCOUNTING_DB_CONCURRENCY", "4")
 
 # Shared, cross-replica request-per-minute limits for outbound LLM calls. A
 # value <= 0 disables that limiter; the local semaphore above still provides
@@ -262,8 +283,8 @@ LLM_RATE_LIMIT_RPM_PER_USER = int(os.getenv("LLM_RATE_LIMIT_RPM_PER_USER", "0"))
 HEAVY_ROUTE_RATE_LIMIT_RPM = int(os.getenv("AGENTFLOW_HEAVY_ROUTE_RPM", "30"))
 
 # ============ PER-TENANT LLM BUDGET ============
-LLM_BUDGET_PER_TENANT = float(os.getenv("LLM_BUDGET_PER_TENANT", "100.0"))
-LLM_BUDGET_PER_USER = float(os.getenv("LLM_BUDGET_PER_USER", str(LLM_BUDGET_PER_TENANT)))
+LLM_BUDGET_PER_TENANT = _positive_finite_float_env("LLM_BUDGET_PER_TENANT", "100.0")
+LLM_BUDGET_PER_USER = _positive_finite_float_env("LLM_BUDGET_PER_USER", str(LLM_BUDGET_PER_TENANT))
 LLM_BUDGET_PER_USER_ENABLED_DEFAULT = os.getenv("LLM_BUDGET_PER_USER_ENABLED_DEFAULT", "true").strip().lower() in {
     "1",
     "true",

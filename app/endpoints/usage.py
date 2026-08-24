@@ -48,6 +48,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import LLM_BUDGET_PER_USER
+from framework.billing.monthly_spend import month_spend_by_principal
 from framework.database import DatabaseInterface
 from framework.database.connection import get_database
 from framework.llm.litellm_service import get_live_budget_reservation_balances
@@ -58,7 +59,6 @@ from framework.services.execution_contract import (
     TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
     TERMINAL_OUTCOME_QUESTION_TIMEOUT,
 )
-from framework.services.outbox_handlers import HANDLER_RECORD_LLM_USAGE
 from framework.services.tenant_config_service import get_tenant_monthly_cap
 from framework.services.user_budget_service import list_user_monthly_budgets
 
@@ -1313,86 +1313,16 @@ async def get_usage_enforcement_reconciliation(
     )
     tenant = current_user.tenant_name
     month_since = _month_start(datetime.now(timezone.utc))
-    sql = sa.text(
-        """
-        WITH recorded AS (
-            SELECT
-                user_id,
-                COALESCE(principal_type, 'system') AS principal_type,
-                COALESCE(SUM(total_cost_usd), 0) AS cost_usd
-            FROM llm_usage_events
-            WHERE tenant_name = :tenant
-              AND created_at >= :month_since
-            GROUP BY user_id, COALESCE(principal_type, 'system')
-        ),
-        pending_events AS (
-            SELECT DISTINCT ON (outbox.usage_event_key)
-                outbox.usage_event_key,
-                outbox.usage_user_id AS user_id,
-                COALESCE(outbox.usage_principal_type, 'system') AS principal_type,
-                outbox.usage_total_cost_usd AS cost_usd
-            FROM persistence_outbox outbox
-            WHERE outbox.handler = :usage_handler
-              AND outbox.usage_created_at >= :month_since
-              AND outbox.usage_tenant_name = :tenant
-              AND outbox.usage_event_key IS NOT NULL
-              AND NOT EXISTS (
-                SELECT 1
-                FROM llm_usage_events landed
-                WHERE landed.tenant_name = :tenant
-                  AND landed.usage_event_key = outbox.usage_event_key
-              )
-            ORDER BY outbox.usage_event_key, outbox.created_at, outbox.id
-        ),
-        pending AS (
-            SELECT
-                user_id,
-                principal_type,
-                SUM(cost_usd) AS cost_usd
-            FROM pending_events
-            GROUP BY user_id, principal_type
-        ),
-        combined AS (
-            SELECT user_id, principal_type, cost_usd AS recorded_cost_usd, 0::DOUBLE PRECISION AS pending_cost_usd
-            FROM recorded
-            UNION ALL
-            SELECT user_id, principal_type, 0::DOUBLE PRECISION AS recorded_cost_usd, cost_usd AS pending_cost_usd
-            FROM pending
-        )
-        SELECT
-            user_id,
-            principal_type,
-            COALESCE(SUM(recorded_cost_usd), 0) AS recorded_cost_usd,
-            COALESCE(SUM(pending_cost_usd), 0) AS pending_cost_usd
-        FROM combined
-        GROUP BY user_id, principal_type
-        ORDER BY COALESCE(SUM(recorded_cost_usd), 0) + COALESCE(SUM(pending_cost_usd), 0) DESC,
-                 user_id NULLS LAST
-        """
-    )
     db = await get_database()
     async with db.async_session_factory() as session:
-        rows = (
-            (
-                await session.execute(
-                    sql,
-                    {
-                        "tenant": tenant,
-                        "month_since": month_since,
-                        "usage_handler": HANDLER_RECORD_LLM_USAGE,
-                    },
-                )
-            )
-            .mappings()
-            .all()
-        )
+        rows = await month_spend_by_principal(session, tenant_name=tenant, month_start=month_since)
 
     resolved_rows = [
         (
-            _user_budget_lookup_id(_usage_user_id(row["user_id"])),
-            str(row["principal_type"] or "system"),
-            float(row["recorded_cost_usd"] or 0.0),
-            float(row["pending_cost_usd"] or 0.0),
+            _user_budget_lookup_id(_usage_user_id(row.user_id)),
+            row.principal_type,
+            row.recorded_cost_usd,
+            row.pending_cost_usd,
         )
         for row in rows
     ]

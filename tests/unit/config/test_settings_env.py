@@ -84,6 +84,32 @@ def test_goal_judge_settings_reject_invalid_contracts(monkeypatch):
         config_settings._unit_fraction_env("GOAL_JUDGE_SAMPLE_RATE", "0.2")
 
 
+@pytest.mark.parametrize("invalid_value", ["nan", "inf", "-1"])
+@pytest.mark.parametrize("setting_name", ["LLM_BUDGET_PER_TENANT", "LLM_BUDGET_PER_USER"])
+def test_llm_budget_caps_reject_non_finite_and_non_positive_values(monkeypatch, setting_name, invalid_value):
+    """``float()`` happily returns inf/nan, and either one silently disables enforcement."""
+    from config import settings as config_settings
+
+    monkeypatch.setenv(setting_name, invalid_value)
+    with pytest.raises(ValueError, match=f"{setting_name} must be a finite float greater than 0"):
+        config_settings._positive_finite_float_env(setting_name, "100.0")
+
+
+@pytest.mark.parametrize("setting_name", ["LLM_BUDGET_PER_TENANT", "LLM_BUDGET_PER_USER"])
+def test_llm_budget_cap_of_infinity_fails_startup(setting_name):
+    """The rejection must land at import, not at the first budget preflight of the day."""
+    result = subprocess.run(
+        [sys.executable, "-c", "import config.settings"],
+        cwd=Path(__file__).parents[3],
+        env={**os.environ, setting_name: "inf"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert f"{setting_name} must be a finite float greater than 0" in result.stderr
+
+
 @pytest.mark.parametrize(
     ("setting_name", "invalid_value"),
     [

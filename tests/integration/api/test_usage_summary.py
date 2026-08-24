@@ -164,6 +164,7 @@ async def _cleanup_usage_sources():
     db = await get_database()
     async with db.async_session_factory() as session:
         await session.execute(sa.text("DELETE FROM llm_usage_events"))
+        await session.execute(sa.text("DELETE FROM tenant_month_spend"))
         await session.execute(sa.text("DELETE FROM persistence_outbox"))
         await session.execute(sa.text("DELETE FROM execution_metrics"))
         await session.execute(sa.text("DELETE FROM conversations WHERE id LIKE 'usage_conv_%'"))
@@ -173,6 +174,7 @@ async def _cleanup_usage_sources():
     yield
     async with db.async_session_factory() as session:
         await session.execute(sa.text("DELETE FROM llm_usage_events"))
+        await session.execute(sa.text("DELETE FROM tenant_month_spend"))
         await session.execute(sa.text("DELETE FROM persistence_outbox"))
         await session.execute(sa.text("DELETE FROM execution_metrics"))
         await session.execute(sa.text("DELETE FROM conversations WHERE id LIKE 'usage_conv_%'"))

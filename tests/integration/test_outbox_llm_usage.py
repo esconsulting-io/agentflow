@@ -59,12 +59,14 @@ async def _cleanup_tables():
     async with db.async_session_factory() as session:
         await session.execute(sa.text("UPDATE budget_schema_state SET state = 'capture_ready' WHERE singleton_id = 1"))
         await session.execute(sa.text("DELETE FROM llm_usage_events"))
+        await session.execute(sa.text("DELETE FROM tenant_month_spend"))
         await session.execute(sa.text("DELETE FROM persistence_outbox"))
         await session.execute(sa.text("DELETE FROM budget_legacy_capture"))
         await session.commit()
     yield
     async with db.async_session_factory() as session:
         await session.execute(sa.text("DELETE FROM llm_usage_events"))
+        await session.execute(sa.text("DELETE FROM tenant_month_spend"))
         await session.execute(sa.text("DELETE FROM persistence_outbox"))
         await session.execute(sa.text("DELETE FROM budget_legacy_capture"))
         await session.execute(sa.text("UPDATE budget_schema_state SET state = 'active' WHERE singleton_id = 1"))

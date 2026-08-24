@@ -60,6 +60,7 @@ async def _cleanup_usage_metric_sources():
         await session.execute(sa.text("DELETE FROM execution_metrics"))
         await session.execute(sa.text("DELETE FROM conversations"))
         await session.execute(sa.text("DELETE FROM llm_usage_events"))
+        await session.execute(sa.text("DELETE FROM tenant_month_spend"))
         await session.execute(sa.text("DELETE FROM agents WHERE id LIKE 'usage_metrics_agent_%'"))
         await session.commit()
     yield
@@ -68,6 +69,7 @@ async def _cleanup_usage_metric_sources():
         await session.execute(sa.text("DELETE FROM execution_metrics"))
         await session.execute(sa.text("DELETE FROM conversations"))
         await session.execute(sa.text("DELETE FROM llm_usage_events"))
+        await session.execute(sa.text("DELETE FROM tenant_month_spend"))
         await session.execute(sa.text("DELETE FROM agents WHERE id LIKE 'usage_metrics_agent_%'"))
         await session.commit()
 

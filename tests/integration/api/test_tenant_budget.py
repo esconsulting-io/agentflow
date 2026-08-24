@@ -173,6 +173,7 @@ async def _clear_usage_rows() -> None:
     db = await get_database()
     async with db.async_session_factory() as session:
         await session.execute(sa.text("DELETE FROM llm_usage_events"))
+        await session.execute(sa.text("DELETE FROM tenant_month_spend"))
         await session.execute(sa.text("DELETE FROM persistence_outbox"))
         await session.commit()
 
