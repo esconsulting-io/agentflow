@@ -9,6 +9,12 @@ _PROMPT_CHIP_ICON_MERGE_REVISION = "0150_merge_prompt_chip_icon_heads"
 _LEGACY_MONTHLY_SPEND_REVISION = "0182_llm_monthly_spend"
 _CURRENT_ABOUT_USER_REVISION = "0182_move_about_user_into_current_user"
 _MEMORY_METADATA_REVISION = "0183_remove_legacy_user_memory_snapshot_metadata"
+# The exact-accounting stack now lands behind the whole deployed chain, whose
+# tip is the snapshot-capture revision, rather than branching off Agent Lab.
+_DEPLOYED_TIP_REVISION = "0210_snapshot_capture_reason"
+_EXACT_COST_REVISION = "0211_exact_provider_cost_precision"
+_EXECUTION_CHARGE_REVISION = "0212_execution_charges"
+_BYO_PRICING_AUTHORIZATION_REVISION = "0213_byo_pricing_authorization"
 
 
 def _script_directory() -> ScriptDirectory:
@@ -38,6 +44,18 @@ def _ancestors(script: ScriptDirectory, revision_id: str) -> set[str]:
 
 def test_alembic_has_single_head() -> None:
     assert len(_script_directory().get_heads()) == 1
+
+
+def test_exact_accounting_appends_to_the_deployed_chain_tip() -> None:
+    script = _script_directory()
+
+    assert _down_revisions(script.get_revision(_EXACT_COST_REVISION)) == (_DEPLOYED_TIP_REVISION,)
+    assert _down_revisions(script.get_revision(_EXECUTION_CHARGE_REVISION)) == (_EXACT_COST_REVISION,)
+    assert _down_revisions(script.get_revision(_BYO_PRICING_AUTHORIZATION_REVISION)) == (_EXECUTION_CHARGE_REVISION,)
+    assert [
+        step.revision.revision
+        for step in script._upgrade_revs(_BYO_PRICING_AUTHORIZATION_REVISION, _DEPLOYED_TIP_REVISION)
+    ] == [_EXACT_COST_REVISION, _EXECUTION_CHARGE_REVISION, _BYO_PRICING_AUTHORIZATION_REVISION]
 
 
 def test_artifact_review_merge_runs_pending_backfill_after_database_telemetry() -> None:

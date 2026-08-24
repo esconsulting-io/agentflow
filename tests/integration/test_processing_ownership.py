@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 import os
+from unittest.mock import AsyncMock
 
 import pytest
 import sqlalchemy as sa
@@ -22,6 +23,7 @@ from framework.batch.job_store import (
     BatchJobOwnership,
     JobMetadata,
     RetryProcessingOutcome,
+    checkpoint_provider_batch_submission_intent,
     claim_submitted_provider_jobs,
     complete_provider_batch_poll,
     create_claimed_job,
@@ -37,6 +39,12 @@ from framework.batch.job_store import (
     reset_failed_job_to_queued,
     retry_processing_job,
     save_results,
+)
+from framework.batch.provider_batch_recovery import (
+    ProviderBatchRecoveryConflictError,
+    ProviderBatchRecoveryNotFoundError,
+    attach_provider_batch_submission,
+    list_ambiguous_provider_batch_submissions,
 )
 from framework.database.connection import get_database
 from tests.utils.real_data_factory import RealTestDataFactory
@@ -64,6 +72,9 @@ async def batch_job_id(processing_tenant: str):
 
 
 async def _create_job(job_id: str, *, execution_mode: str = "local") -> None:
+    config = {"execution_mode": execution_mode}
+    if execution_mode == "provider_batch":
+        config["model"] = "openai/gpt-5"
     await create_job(
         job_id,
         _TEST_USER_ID,
@@ -71,7 +82,7 @@ async def _create_job(job_id: str, *, execution_mode: str = "local") -> None:
         JobMetadata(
             operation="completion",
             tenant_id=os.environ["TENANT"],
-            config={"execution_mode": execution_mode},
+            config=config,
         ),
     )
 
@@ -153,7 +164,7 @@ async def _job_row(job_id: str):
                         """
                     SELECT status, claim_token, claim_generation, failed_attempts,
                            lease_expires_at, heartbeat_at,
-                           processed_items, abandonment_reason
+                           processed_items, abandonment_reason, metadata
                     FROM batch_jobs
                     WHERE id = :job_id
                     """
@@ -442,13 +453,169 @@ async def test_expired_provider_handoff_is_failed_as_ambiguous_not_resubmitted(b
     await _create_job(batch_job_id, execution_mode="provider_batch")
     claim = await mark_processing(batch_job_id)
     assert claim is not None
+    charge_plan = {"schema": "agentflow.provider_charge_plan.v1", "rate_card_id": "rate-card-1"}
+    assert await checkpoint_provider_batch_submission_intent(
+        claim,
+        provider="openai",
+        model="openai/gpt-5",
+        item_count=1,
+        request_digest="0" * 64,
+        execution_charge_plan=charge_plan,
+    )
     await _expire(batch_job_id)
 
     assert await recover_stale_batch_jobs(tenant_id=os.environ["TENANT"]) == 1
     row = await _job_row(batch_job_id)
-    assert row["status"] == "failed"
+    assert row["status"] == "submission_unknown"
     assert row["abandonment_reason"] == "provider_submission_outcome_unknown"
+    assert row["metadata"]["provider_batch_submission"]["agentflow_execution_charge_plan"] == charge_plan
     assert await mark_processing(batch_job_id) is None
+
+
+@pytest.mark.asyncio
+async def test_provider_job_without_submission_checkpoint_is_safely_requeued(batch_job_id: str) -> None:
+    await _create_job(batch_job_id, execution_mode="provider_batch")
+    assert await mark_processing(batch_job_id) is not None
+    await _expire(batch_job_id)
+
+    assert await recover_stale_batch_jobs(tenant_id=os.environ["TENANT"]) == 1
+    row = await _job_row(batch_job_id)
+    assert row["status"] == "queued"
+    assert row["abandonment_reason"] == "lease_expired"
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_provider_handoff_can_be_attached_and_polled_exactly_once(
+    batch_job_id: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.batch import provider_batch_recovery
+
+    await _create_job(batch_job_id, execution_mode="provider_batch")
+    claim = await mark_processing(batch_job_id)
+    assert claim is not None
+    assert await checkpoint_provider_batch_submission_intent(
+        claim,
+        provider="openai",
+        model="openai/gpt-5",
+        item_count=1,
+        request_digest="0" * 64,
+    )
+    await _expire(batch_job_id)
+    assert await recover_stale_batch_jobs(tenant_id=os.environ["TENANT"]) == 1
+
+    pending, total = await list_ambiguous_provider_batch_submissions(
+        tenant_id=os.environ["TENANT"],
+        limit=10,
+        offset=0,
+    )
+    assert total == 1
+    assert pending[0]["job_id"] == batch_job_id
+    assert pending[0]["correlation_id"] == batch_job_id
+
+    monkeypatch.setattr(
+        provider_batch_recovery,
+        "verify_provider_batch_attachment",
+        AsyncMock(
+            return_value={
+                "provider_status": "in_progress",
+                "provider_correlation_id": batch_job_id,
+                "verified_item_count": 1,
+            }
+        ),
+    )
+
+    expected = {"job_id": batch_job_id, "status": "submitted"}
+    assert (
+        await attach_provider_batch_submission(
+            tenant_id=os.environ["TENANT"],
+            job_id=batch_job_id,
+            provider_batch_id="batch-provider-123",
+            evidence_reference="provider-dashboard/batches/batch-provider-123",
+            actor_user_id=_TEST_USER_ID,
+            actor_principal_type="user",
+        )
+        == expected
+    )
+    assert (
+        await attach_provider_batch_submission(
+            tenant_id=os.environ["TENANT"],
+            job_id=batch_job_id,
+            provider_batch_id="batch-provider-123",
+            evidence_reference="provider-dashboard/batches/batch-provider-123",
+            actor_user_id=_TEST_USER_ID,
+            actor_principal_type="user",
+        )
+        == expected
+    )
+    with pytest.raises(ProviderBatchRecoveryNotFoundError):
+        await attach_provider_batch_submission(
+            tenant_id="another-tenant",
+            job_id=batch_job_id,
+            provider_batch_id="batch-provider-123",
+            evidence_reference="provider-dashboard/batches/batch-provider-123",
+            actor_user_id=_TEST_USER_ID,
+            actor_principal_type="user",
+        )
+
+    duplicate_job_id = f"{batch_job_id}-duplicate"
+    await _create_job(duplicate_job_id, execution_mode="provider_batch")
+    duplicate_claim = await mark_processing(duplicate_job_id)
+    assert duplicate_claim is not None
+    assert await checkpoint_provider_batch_submission_intent(
+        duplicate_claim,
+        provider="openai",
+        model="openai/gpt-5",
+        item_count=1,
+        request_digest="1" * 64,
+    )
+    await _expire(duplicate_job_id)
+    assert await recover_stale_batch_jobs(tenant_id=os.environ["TENANT"]) == 1
+    with pytest.raises(ProviderBatchRecoveryConflictError, match="already attributed"):
+        await attach_provider_batch_submission(
+            tenant_id=os.environ["TENANT"],
+            job_id=duplicate_job_id,
+            provider_batch_id="batch-provider-123",
+            evidence_reference="provider-dashboard/batches/batch-provider-123",
+            actor_user_id=_TEST_USER_ID,
+            actor_principal_type="user",
+        )
+
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        job = (
+            (
+                await session.execute(
+                    sa.text("SELECT status, processed_items, metadata FROM batch_jobs WHERE id = :job_id"),
+                    {"job_id": batch_job_id},
+                )
+            )
+            .mappings()
+            .one()
+        )
+        item = (
+            (
+                await session.execute(
+                    sa.text("SELECT status, error, processed_at FROM batch_job_items WHERE job_id = :job_id"),
+                    {"job_id": batch_job_id},
+                )
+            )
+            .mappings()
+            .one()
+        )
+        audit_count = await session.scalar(
+            sa.text(
+                "SELECT count(*) FROM admin_audit_events "
+                "WHERE resource_type = 'provider_batch_submission' AND resource_id = :job_id"
+            ),
+            {"job_id": batch_job_id},
+        )
+    assert job["status"] == "submitted"
+    assert job["processed_items"] == 0
+    assert job["metadata"]["provider_batch"]["provider_batch_id"] == "batch-provider-123"
+    assert "provider_batch_submission" not in job["metadata"]
+    assert dict(item) == {"status": "pending", "error": None, "processed_at": None}
+    assert audit_count == 1
 
 
 @pytest.mark.asyncio

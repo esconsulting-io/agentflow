@@ -43,7 +43,7 @@ import contextvars
 import copy
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import hashlib
 import inspect
 import itertools
@@ -63,8 +63,8 @@ from weakref import WeakKeyDictionary
 import litellm
 from litellm.litellm_core_utils.prompt_templates.factory import THOUGHT_SIGNATURE_SEPARATOR
 from litellm.llms.anthropic.chat.transformation import AnthropicConfig
-import sqlalchemy as sa
 
+import config.settings as config_settings
 from config.settings import (
     AGENTFLOW_BUDGET_REDIS_MAX_CONNECTIONS,
     AGENTFLOW_BUDGET_REDIS_POOL_WAIT_MS,
@@ -88,8 +88,60 @@ from config.settings import (
     REDIS_URL,
     settings,
 )
+from framework.billing.bedrock_billing_dimensions import (
+    BedrockBillingDimensionError,
+    bedrock_billing_dimensions,
+    bedrock_pricing_model_id,
+)
+from framework.billing.bedrock_price_list import (
+    AWS_BEDROCK_RATE_CARD_SOURCE,
+    is_exact_bedrock_source_version,
+)
+from framework.billing.budget_reservation_release import BUDGET_RESERVATION_METADATA_KEY
+from framework.billing.execution_charges import (
+    BillableLineItem,
+    ExecutionCharge,
+    as_estimated_ceiling,
+    canonical_decimal,
+    request_ceiling_charge,
+)
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
-from framework.billing.pricing import CostBreakdown, compute_cost, get_pricing_version
+from framework.billing.openrouter_exact_receipt_adapter import install_openrouter_exact_receipt_adapter
+from framework.billing.pricing import (
+    CacheBucket,
+    CostBreakdown,
+    apply_provider_reported_total_cost,
+    compute_cost,
+    conservative_cache_rate,
+    get_pricing_version,
+)
+from framework.billing.provider_dispatch_attempt import (
+    ProviderDispatchAttempt,
+    arm_provider_dispatch_attempt,
+    cancel_provider_dispatch_attempt,
+    mark_provider_dispatch_attempt_dispatchable,
+    prepare_provider_dispatch_finalization_in_session,
+)
+from framework.billing.provider_rate_cards import (
+    ProviderRateCard,
+    ProviderRateCardMissingEntryError,
+    ProviderRateCardModelResolutionError,
+    ProviderRateCardPricingError,
+    ProviderRateEntry,
+    canonical_provider_rate_card_model_id,
+    get_effective_rate_card,
+    price_provider_rate_card,
+)
+from framework.billing.provider_receipts import (
+    InvalidProviderCostReceiptError,
+    ProviderCostReceipt,
+    credential_reference,
+    openrouter_generation_id,
+    openrouter_request_id,
+    provider_cost_receipt,
+    provider_for_model,
+    requires_exact_provider_cost_receipt,
+)
 from framework.budget.attempts import (
     AdmittedBudgetAttempt,
     ProviderAttemptBudgetManager,
@@ -110,12 +162,13 @@ from framework.llm._prompt_cache import (
     _apply_anthropic_history_cache,
     _apply_anthropic_prompt_cache,
     _apply_anthropic_tool_cache,
-    _cache_write_ttl_for_pricing,
+    _cache_write_quantities_for_pricing,
     _emit_anthropic_cache_metric,
     _openai_prompt_cache_key,
     _strip_system_cache_breakpoint_offset,
     _supports_anthropic_prompt_cache,
     _validate_anthropic_ordered_system_messages,
+    resolve_anthropic_cache_ttls,
 )
 from framework.llm.http_client import (
     capture_request_timing,
@@ -125,6 +178,7 @@ from framework.llm.http_client import (
 from framework.llm.model_registry import (
     DEEPSEEK_V4_REASONING_MODELS,
     SAMPLING_PARAMETER_NAMES,
+    RateTable,
     get_canonical_model_id,
     get_model_context_window,
     get_model_provider,
@@ -138,7 +192,13 @@ from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.llm.response_formats import to_responses_text_format
 from framework.llm.retry_manager import RetryManager
 from framework.llm.service_tier import service_tier_for_model
-from framework.llm.usage_helpers import embedding_input_pricing, usage_details, usage_field, usage_int
+from framework.llm.usage_helpers import (
+    embedding_input_pricing,
+    rerank_input_pricing,
+    usage_details,
+    usage_field,
+    usage_int,
+)
 from framework.llm.utils import RESPONSE_CHAINING_PROVIDERS, extract_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import RetryStrategy
@@ -165,11 +225,11 @@ from framework.observability.llmobs import (
 )
 from framework.observability.tracing import start_span
 from framework.observability.usage_context import get_usage_principal_id, get_usage_principal_type
-from framework.security.redaction import redact_text, redact_value
+from framework.security.redaction import is_sensitive_key, redact_text, redact_value
 from framework.services.bedrock_llm import BEDROCK_PROVIDER_ID
 from framework.services.llm_request_snapshot_service import record_llm_request_snapshot
 from framework.services.outbox_handlers import HANDLER_RECORD_LLM_USAGE
-from framework.services.outbox_service import enqueue_outbox
+from framework.services.outbox_service import enqueue_outbox, enqueue_outbox_in_session, schedule_outbox_apply
 from framework.services.tenant_llm_service import (
     ResolvedTenantModel,
     cached_tenant_litellm_credentials,
@@ -177,7 +237,9 @@ from framework.services.tenant_llm_service import (
     resolve_tenant_model,
     store_tenant_litellm_credentials,
 )
-from framework.utils.async_tasks import fire_and_forget
+from framework.utils.async_tasks import await_cancellation_safe, fire_and_forget
+
+install_openrouter_exact_receipt_adapter()
 
 # LiteLLM's ModelResponse Pydantic model defines choices as Union[Choices, StreamingChoices].
 # When serializing non-streaming responses, Pydantic warns that Choices doesn't match
@@ -334,6 +396,8 @@ class ResponseMetadata(TypedDict, total=False):
       ``response.completed``; underscore-prefixed so it is treated as an
       internal channel between ``create_response`` and the streaming-metrics
       wrapper (``_wrap_stream_with_metrics``) rather than a public field.
+    - ``_provider_generation_id`` (output): OpenRouter generation identifier
+      retained for provider diagnostics.
     - ``_responses_terminal`` (output): Responses terminal event shape summary
       used for trace diagnostics when the provider completes without public
       text or tool calls.
@@ -351,6 +415,11 @@ class ResponseMetadata(TypedDict, total=False):
     reasoning_items: dict[str, Any]
     reasoning_blocks_replay_suppressed: int
     _usage: dict[str, int]
+    _provider_cost_receipt: ProviderCostReceipt
+    _provider_generation_id: str
+    _provider_request_id: str
+    _provider_credential_reference: str
+    _provider_credential_version_id: str
     _responses_terminal: dict[str, Any]
     _trace_diagnostics: dict[str, Any]
     _trace_diagnostic_channel: DiagnosticPhaseChannel
@@ -361,6 +430,7 @@ _TRACE_DIAGNOSTIC_CHANNEL_KEY = "_trace_diagnostic_channel"
 _PREPARE_MODEL_STREAM_DIAGNOSTIC = "prepare_model_stream"
 _OPEN_PROVIDER_STREAM_DIAGNOSTIC = "open_provider_stream"
 _STREAM_MODEL_RESPONSE_DIAGNOSTIC = "stream_model_response"
+_RESERVATION_CEILING_PRICING_VERSION = "budget-reservation-ceiling"
 _RESPONSES_LOW_REASONING_MIN_OUTPUT_TOKENS = 256
 
 
@@ -453,6 +523,10 @@ def _set_diagnostic_fields(response_metadata: dict[str, Any] | None, section: st
 # ``framework.llm`` importing ``framework.agents`` would invert the layering.
 _OPEN_DIAGNOSTIC_SPAN_IDS: contextvars.ContextVar[tuple[int, ...]] = contextvars.ContextVar(
     "agentflow_open_diagnostic_span_ids", default=()
+)
+_LAST_EXECUTION_COST_USD: contextvars.ContextVar[Decimal | None] = contextvars.ContextVar(
+    "agentflow_last_execution_cost_usd",
+    default=None,
 )
 _diagnostic_span_ids = itertools.count(1)
 _PARENT_SPAN_UNSET = object()
@@ -914,13 +988,37 @@ class _ThinkingTagSplit:
     reasoning_text: str
 
 
+@dataclass(frozen=True, eq=False)
+class _CacheTokenUsage:
+    cache_read_tokens: int
+    cache_creation_tokens: int
+    cache_write_5m_tokens: int = 0
+    cache_write_1h_tokens: int = 0
+    ttl_breakdown_present: bool = False
+
+    def __iter__(self):
+        yield self.cache_read_tokens
+        yield self.cache_creation_tokens
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, _CacheTokenUsage):
+            return self.__dict__ == other.__dict__
+        if isinstance(other, tuple):
+            return (self.cache_read_tokens, self.cache_creation_tokens) == other
+        return False
+
+
 @dataclass(frozen=True)
 class _StreamUsageTokens:
     input_tokens: int
     output_tokens: int
     cache_read_tokens: int
     cache_creation_tokens: int
+    cache_write_5m_tokens: int
+    cache_write_1h_tokens: int
+    cache_write_ttl_breakdown_present: bool
     reasoning_tokens: int
+    provider_reported: bool = False
 
 
 @dataclass(frozen=True)
@@ -928,9 +1026,9 @@ class _StreamAccountingResult:
     input_tokens: int
     output_tokens: int
     reasoning_tokens: int
-    total_cost: float | None
-    input_cost: float | None
-    output_cost: float | None
+    total_cost: Decimal | None
+    input_cost: Decimal | None
+    output_cost: Decimal | None
 
 
 def _json_safe_provider_usage(value: Any) -> Any | None:
@@ -948,6 +1046,53 @@ def _json_safe_provider_usage(value: Any) -> Any | None:
 def _provider_usage_metadata(value: Any) -> dict[str, Any]:
     usage = _json_safe_provider_usage(value)
     return {"provider_usage": usage} if usage is not None else {}
+
+
+# Large enough that no real provider request is truncated, while still bounding
+# a pathological value. redact_text's cap is a diagnostic-sized default; this
+# snapshot is a record, and a truncated record is a lost one.
+_PROVIDER_REQUEST_MAX_STRING = 1 << 22
+
+
+def _scrubbed_provider_request(value: Any) -> Any:
+    """Remove credentials from a provider request without bounding the payload.
+
+    Deliberately not :func:`redact_value`: that caps string length, item counts
+    and depth, which is right for a diagnostic and wrong here. This snapshot is
+    the only record of what actually went to the provider, so an elided tool
+    schema or a clipped message is a lost record, not a smaller one.
+
+    Two scrubs, because credentials arrive two ways: as their own keys
+    (``api_key``, ``aws_secret_access_key``), which are dropped, and embedded in
+    string values such as a URL's ``?api_key=`` query parameter, which
+    :func:`redact_text` rewrites in place.
+    """
+    if isinstance(value, dict):
+        return {key: _scrubbed_provider_request(item) for key, item in value.items() if not is_sensitive_key(str(key))}
+    if isinstance(value, (list, tuple)):
+        return [_scrubbed_provider_request(item) for item in value]
+    if isinstance(value, str):
+        return redact_text(value, max_chars=_PROVIDER_REQUEST_MAX_STRING)
+    return value
+
+
+def _provider_request_snapshot(params: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the whole provider request, minus every credential it carried."""
+    sanitized = _scrubbed_provider_request(dict(params))
+    return sanitized if isinstance(sanitized, dict) else {}
+
+
+def _provider_request_digest(params: Mapping[str, Any]) -> str:
+    snapshot = _provider_request_snapshot(params)
+    encoded = json.dumps(snapshot, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def provider_credential_reference(params: Mapping[str, Any]) -> str | None:
+    api_key = params.get("api_key")
+    if not isinstance(api_key, str) or not api_key:
+        return None
+    return credential_reference(api_key)
 
 
 class _ThinkingTagSplitter:
@@ -1279,20 +1424,20 @@ class _ManagedStream:
             return
         self._closed = True
         try:
-            await _close_async_resource(self._stream)
+            if not self._started and self._on_unstarted_close is not None:
+                try:
+                    maybe_awaitable = self._on_unstarted_close()
+                    if inspect.isawaitable(maybe_awaitable):
+                        await maybe_awaitable
+                except Exception as exc:  # noqa: BLE001 - cleanup must continue.
+                    logger.error(
+                        f"Failed to run unstarted LLM stream cleanup callback: {exc}",
+                        exc_info=True,
+                        event="llm.stream_unstarted_close.failed",
+                    )
         finally:
             try:
-                if not self._started and self._on_unstarted_close is not None:
-                    try:
-                        maybe_awaitable = self._on_unstarted_close()
-                        if inspect.isawaitable(maybe_awaitable):
-                            await maybe_awaitable
-                    except Exception as exc:  # noqa: BLE001 - cleanup must continue.
-                        logger.error(
-                            f"Failed to run unstarted LLM stream cleanup callback: {exc}",
-                            exc_info=True,
-                            event="llm.stream_unstarted_close.failed",
-                        )
+                await _close_async_resource(self._stream)
             finally:
                 await _close_async_resource(self._cleanup)
 
@@ -1498,7 +1643,7 @@ return count
 @dataclass(frozen=True)
 class _BudgetReservation:
     key: str
-    amount: float
+    amount: Decimal
     reservation_id: str = field(default_factory=lambda: uuid.uuid4().hex)
 
     @property
@@ -1511,16 +1656,408 @@ class _BudgetReservationBundle:
     tenant: _BudgetReservation | None = None
     user: _BudgetReservation | None = None
     accounting_failed: bool = False
+    release_delegated: bool = False
 
     @property
     def has_reservations(self) -> bool:
         return self.tenant is not None or self.user is not None
 
 
-@dataclass(frozen=True)
-class _GovernedCredentials:
-    credentials: Any
-    budget_reservations: _BudgetReservationBundle
+@dataclass(frozen=True, slots=True)
+class ProviderChargePlan:
+    """Immutable billing identity and optional captured provider rate card."""
+
+    installation_id: str
+    billing_scope_id: str
+    credential_version_id: str
+    provider: str
+    operation: str
+    effective_at: datetime
+    request_dimensions: Mapping[str, str]
+    rate_card: ProviderRateCard | None = None
+    # The prompt-cache TTL this request's cache_control markers actually asked
+    # for, resolved once at the dispatch boundary. Settlement prices an
+    # aggregate cache-write with no provider TTL split at this TTL, so the
+    # charge matches the marker instead of failing after the spend.
+    #
+    # The default is the pricier 1h because it is only ever read on a path that
+    # emitted no marker of its own (embedding, rerank, tts, provider batch). If
+    # such a path somehow reports cache-write tokens, AgentFlow has no request
+    # of its own to price them against, so the conservative bound is the only
+    # honest answer. Chat dispatch always passes its resolved TTL explicitly.
+    requested_cache_write_ttl: str = "1h"
+
+    @property
+    def rate_card_id(self) -> str | None:
+        return self.rate_card.rate_card_id if self.rate_card is not None else None
+
+
+def _agentflow_execution_installation_id() -> str:
+    if config_settings.AGENTFLOW_INSTALLATION_ID:
+        return config_settings.AGENTFLOW_INSTALLATION_ID
+    if not config_settings.AGENTFLOW_CONTROL_DATABASE_URL and config_settings.local_development_features_enabled():
+        return "local-development"
+    raise RuntimeError(
+        "AGENTFLOW_INSTALLATION_ID is required to attribute provider execution spend outside local development."
+    )
+
+
+def require_provider_execution_accounting(*, enabled: bool, tenant_id: str | None) -> None:
+    """Reject paid production dispatches that cannot own durable execution spend."""
+    local_compatibility = (
+        not config_settings.AGENTFLOW_CONTROL_DATABASE_URL and config_settings.local_development_features_enabled()
+    )
+    if local_compatibility:
+        return
+    if not enabled:
+        raise LLMUsageAccountingError(
+            "Provider execution spend accounting cannot be disabled outside local development"
+        )
+    if not isinstance(tenant_id, str) or not tenant_id:
+        raise LLMUsageAccountingError("Paid provider execution requires a tenant_id outside local development")
+
+
+def _local_development_rate_card(
+    *,
+    model: str,
+    provider: str,
+    operation: str,
+    effective_at: datetime,
+) -> ProviderRateCard:
+    """Snapshot local adapter pricing into an immutable, local-only card."""
+    canonical_model = get_canonical_model_id(model) or model
+    entries: list[ProviderRateEntry] = []
+    source_version = get_pricing_version()
+    if operation == "chat_completion":
+        spec = get_model_spec(canonical_model)
+        if spec is None or spec.cost_per_1k_tokens is None:
+            raise ModelPricingMissingError(model)
+
+        def add_rates(rates: RateTable, *, service_tier: str, long_context_tier: str) -> None:
+            for bucket, meter in (
+                ("input", "input_tokens"),
+                ("output", "output_tokens"),
+                ("cached", "cached_input_tokens"),
+                ("cache_write", "cache_write_input_tokens"),
+            ):
+                rate = rates[bucket]
+                if rate is None:
+                    # The provider publishes no rate for this operation, so the
+                    # card asserts none. Settlement prices the bucket at its
+                    # conservative ceiling and flags the charge instead.
+                    continue
+                dimensions = {
+                    "service_tier": service_tier,
+                    "long_context_tier": long_context_tier,
+                }
+                if meter == "cache_write_input_tokens" and provider in {"anthropic", "bedrock"}:
+                    dimensions["cache_ttl"] = "5m"
+                entries.append(
+                    ProviderRateEntry(
+                        model=canonical_model,
+                        operation=operation,
+                        meter=meter,
+                        unit="token",
+                        unit_size=Decimal(1000),
+                        unit_price=rate,
+                        dimensions=dimensions,
+                    )
+                )
+                if (
+                    meter == "cache_write_input_tokens"
+                    and provider in {"anthropic", "bedrock"}
+                    and rates["input"] is not None
+                ):
+                    entries.append(
+                        ProviderRateEntry(
+                            model=canonical_model,
+                            operation=operation,
+                            meter=meter,
+                            unit="token",
+                            unit_size=Decimal(1000),
+                            unit_price=rates["input"] * 2,
+                            dimensions={**dimensions, "cache_ttl": "1h"},
+                        )
+                    )
+
+        add_rates(spec.cost_per_1k_tokens, service_tier="default", long_context_tier="standard")
+        for tier, rates in (spec.service_tier_cost_per_1k_tokens or {}).items():
+            add_rates(rates, service_tier=tier, long_context_tier="standard")
+        if spec.long_context_token_threshold is not None and spec.long_context_cost_per_1k_tokens is not None:
+            long_tier = f"above_{spec.long_context_token_threshold}_tokens"
+            add_rates(spec.long_context_cost_per_1k_tokens, service_tier="default", long_context_tier=long_tier)
+            for tier, rates in (spec.long_context_service_tier_cost_per_1k_tokens or {}).items():
+                add_rates(rates, service_tier=tier, long_context_tier=long_tier)
+    else:
+        pricing = (
+            embedding_input_pricing(canonical_model)
+            if operation == "embedding"
+            else rerank_input_pricing(canonical_model)
+        )
+        if pricing is None:
+            raise ModelPricingMissingError(model)
+        source_version = pricing["pricing_version"]
+        meter = "input_tokens" if pricing["basis"] == "token" else "search_queries"
+        entries.append(
+            ProviderRateEntry(
+                model=canonical_model,
+                operation=operation,
+                meter=meter,
+                unit="token" if pricing["basis"] == "token" else "query",
+                unit_size=Decimal(1),
+                unit_price=pricing["rate"],
+                dimensions={"service_tier": "default"},
+            )
+        )
+    return ProviderRateCard(
+        rate_card_id=f"local-development:{source_version}:{provider}:{canonical_model}:{operation}",
+        billing_scope_id=None,
+        provider=provider,
+        source="local-development-compatibility",
+        source_version=source_version,
+        currency="USD",
+        effective_from=effective_at,
+        entries=tuple(entries),
+    )
+
+
+_DYNAMIC_PROVIDER_RATE_DIMENSIONS = frozenset({"cache_ttl", "long_context_tier"})
+
+
+def _preflight_provider_rate_card(
+    *,
+    rate_card: ProviderRateCard,
+    model: str,
+    operation: str,
+    request_dimensions: Mapping[str, str],
+) -> dict[str, str]:
+    """Prove every meter that must be exactly priceable is, before dispatch.
+
+    ``input_tokens`` and ``output_tokens`` are mandatory: no other published
+    number bounds them, so a card without them cannot price the request at all
+    and the request must not go out. The cache meters are deliberately not
+    mandatory -- a card carries no entry for an operation the provider publishes
+    no rate for, and settlement bounds those tokens at their conservative
+    ceiling and flags the charge. Requiring them here would refuse dispatch for
+    every model whose provider simply does not sell cache creation.
+    """
+    priced_model = (
+        bedrock_pricing_model_id(model)
+        if get_model_provider(model, default=None) == BEDROCK_PROVIDER_ID
+        else get_canonical_model_id(model) or model
+    )
+    operation_entries = rate_card.entries_for_model_operation(priced_model, operation)
+    meters = {entry.meter for entry in operation_entries}
+    mandatory_meters = {
+        "chat_completion": {"input_tokens", "output_tokens"},
+        "embedding": {"input_tokens"},
+        "tts": {"input_characters"},
+    }.get(operation, set())
+    if operation == "rerank":
+        rerank_meters = meters & {"input_tokens", "search_queries"}
+        if not rerank_meters:
+            raise ModelPricingMissingError(model)
+        mandatory_meters.update(rerank_meters)
+    if not mandatory_meters.issubset(meters):
+        raise ModelPricingMissingError(model)
+
+    resolved_dimensions = dict(request_dimensions)
+    try:
+        while True:
+            additions: dict[str, str] = {}
+            for meter in mandatory_meters:
+                candidates = tuple(
+                    entry
+                    for entry in operation_entries
+                    if entry.meter == meter
+                    and all(
+                        key not in resolved_dimensions or resolved_dimensions[key] == value
+                        for key, value in entry.dimensions.items()
+                    )
+                )
+                if not candidates:
+                    raise ModelPricingMissingError(model)
+                if any(
+                    all(
+                        key in resolved_dimensions or key in _DYNAMIC_PROVIDER_RATE_DIMENSIONS
+                        for key in entry.dimensions
+                    )
+                    for entry in candidates
+                ):
+                    continue
+                unresolved_assignments = {
+                    tuple(
+                        sorted(
+                            (key, value)
+                            for key, value in entry.dimensions.items()
+                            if key not in resolved_dimensions and key not in _DYNAMIC_PROVIDER_RATE_DIMENSIONS
+                        )
+                    )
+                    for entry in candidates
+                }
+                if len(unresolved_assignments) != 1:
+                    raise ModelPricingMissingError(model)
+                for key, value in next(iter(unresolved_assignments)):
+                    if key in additions and additions[key] != value:
+                        raise ModelPricingMissingError(model)
+                    additions[key] = value
+            if not additions:
+                break
+            resolved_dimensions.update(additions)
+
+        dynamic_values: dict[str, set[str]] = {}
+        for entry in operation_entries:
+            if entry.meter in mandatory_meters and all(
+                key not in resolved_dimensions or resolved_dimensions[key] == value
+                for key, value in entry.dimensions.items()
+            ):
+                for key, value in entry.dimensions.items():
+                    if key in _DYNAMIC_PROVIDER_RATE_DIMENSIONS and key not in resolved_dimensions:
+                        dynamic_values.setdefault(key, set()).add(value)
+        dynamic_keys = sorted(dynamic_values)
+        dynamic_combinations = itertools.product(*(sorted(dynamic_values[key]) for key in dynamic_keys))
+        for combination in dynamic_combinations:
+            dimensions = {**resolved_dimensions, **dict(zip(dynamic_keys, combination, strict=True))}
+            for meter in mandatory_meters:
+                price_provider_rate_card(
+                    rate_card=rate_card,
+                    model=priced_model,
+                    operation=operation,
+                    request_dimensions=dimensions,
+                    meter_quantities={meter: Decimal(0)},
+                )
+    except ProviderRateCardPricingError as exc:
+        raise ModelPricingMissingError(model) from exc
+    return resolved_dimensions
+
+
+async def capture_provider_charge_plan(
+    *,
+    model: str,
+    operation: str,
+    credentials: Any,
+    effective_at: datetime,
+    request_dimensions: Mapping[str, str] | None = None,
+    requested_cache_write_ttl: str = "1h",
+) -> ProviderChargePlan:
+    """Capture the immutable rate schedule in effect before provider dispatch."""
+    local_compatibility = (
+        not config_settings.AGENTFLOW_CONTROL_DATABASE_URL and config_settings.local_development_features_enabled()
+    )
+    if not config_settings.AGENTFLOW_CONTROL_DATABASE_URL and not local_compatibility:
+        raise LLMUsageAccountingError(
+            "AGENTFLOW_CONTROL_DATABASE_URL is required for provider execution spend outside local development"
+        )
+    billing_scope_id = getattr(credentials, "billing_scope_id", None)
+    credential_version_id = getattr(credentials, "credential_version_id", None)
+    if local_compatibility and billing_scope_id is None and credential_version_id is None:
+        billing_scope_id = "local-development"
+        credential_version_id = "local-development"
+    if not isinstance(billing_scope_id, str) or not billing_scope_id:
+        raise LLMUsageAccountingError("Resolved provider credentials omitted billing_scope_id")
+    if not isinstance(credential_version_id, str) or not credential_version_id:
+        raise LLMUsageAccountingError("Resolved provider credentials omitted credential_version_id")
+    if effective_at.tzinfo is None or effective_at.utcoffset() is None:
+        raise ValueError("Provider charge plan effective_at must be timezone-aware")
+    provider = get_model_provider(model)
+    if not provider:
+        raise LLMUsageAccountingError(f"Cannot identify provider billing scope for model {model!r}")
+    dimensions = dict(request_dimensions or {})
+    if any(type(key) is not str or type(value) is not str or not key or not value for key, value in dimensions.items()):
+        raise ValueError("Provider charge plan dimensions must be non-empty strings")
+
+    rate_card = None
+    if config_settings.AGENTFLOW_CONTROL_DATABASE_URL and not requires_exact_provider_cost_receipt(model):
+        rate_card = await get_effective_rate_card(
+            provider=provider,
+            billing_scope_id=billing_scope_id,
+            effective_at=effective_at,
+        )
+        if rate_card is None:
+            raise ModelPricingMissingError(model)
+    elif not requires_exact_provider_cost_receipt(model):
+        rate_card = _local_development_rate_card(
+            model=model,
+            provider=provider,
+            operation=operation,
+            effective_at=effective_at,
+        )
+    if rate_card is not None:
+        if provider == BEDROCK_PROVIDER_ID and (
+            rate_card.source != AWS_BEDROCK_RATE_CARD_SOURCE
+            or not is_exact_bedrock_source_version(rate_card.source_version)
+        ):
+            raise ModelPricingMissingError(model)
+        dimensions = _preflight_provider_rate_card(
+            rate_card=rate_card,
+            model=model,
+            operation=operation,
+            request_dimensions=dimensions,
+        )
+    if provider == BEDROCK_PROVIDER_ID:
+        if rate_card is None:
+            raise ModelPricingMissingError(model)
+        try:
+            priced_model = bedrock_pricing_model_id(model)
+            standard_dimensions = {**dimensions, "long_context_tier": "standard"}
+            required_meters = [
+                ("input_tokens", standard_dimensions),
+                ("output_tokens", standard_dimensions),
+                ("cached_input_tokens", standard_dimensions),
+            ]
+            required_meters.extend(
+                ("cache_write_input_tokens", {**standard_dimensions, "cache_ttl": ttl})
+                for ttl in sorted(get_model_spec(priced_model).supported_prompt_cache_ttls)
+            )
+            for meter, meter_dimensions in required_meters:
+                price_provider_rate_card(
+                    rate_card=rate_card,
+                    model=priced_model,
+                    operation=operation,
+                    request_dimensions=meter_dimensions,
+                    meter_quantities={meter: Decimal(1)},
+                )
+        except (KeyError, BedrockBillingDimensionError, ProviderRateCardPricingError) as exc:
+            raise ModelPricingMissingError(model) from exc
+
+    return ProviderChargePlan(
+        installation_id=_agentflow_execution_installation_id(),
+        billing_scope_id=billing_scope_id,
+        credential_version_id=credential_version_id,
+        provider=provider,
+        operation=operation,
+        effective_at=effective_at,
+        request_dimensions=dimensions,
+        rate_card=rate_card,
+        requested_cache_write_ttl=requested_cache_write_ttl,
+    )
+
+
+def _provider_request_rate_dimensions(
+    *,
+    model: str,
+    params: Mapping[str, Any],
+    service_tier: str | None,
+) -> dict[str, str]:
+    """Capture provider price selectors before any network dispatch."""
+    dimensions = {"service_tier": service_tier} if service_tier is not None else {}
+    reasoning_effort = params.get("reasoning_effort")
+    if isinstance(reasoning_effort, str) and reasoning_effort:
+        dimensions["reasoning_effort"] = reasoning_effort
+    if get_model_provider(model, default=None) != BEDROCK_PROVIDER_ID:
+        return dimensions
+    source_region = params.get("aws_region_name")
+    try:
+        bedrock_dimensions = bedrock_billing_dimensions(
+            model=model,
+            source_region=source_region if isinstance(source_region, str) else "",
+        )
+    except BedrockBillingDimensionError as exc:
+        raise LLMUsageAccountingError(str(exc)) from exc
+    dimensions.update(bedrock_dimensions.as_request_dimensions())
+    normalized_tier = dimensions.get("service_tier", "default").lower()
+    dimensions["service_tier"] = "default" if normalized_tier in {"auto", "default", "standard"} else normalized_tier
+    return dimensions
 
 
 @dataclass(frozen=True, slots=True)
@@ -1563,6 +2100,21 @@ async def close_llm_counter_redis() -> None:
         await close_redis_client(redis_client)
 
 
+async def close_litellm_request_cache() -> None:
+    """Disconnect LiteLLM's process-wide request cache and remove its callbacks."""
+    cache = getattr(_litellm_any, "cache", None)
+    try:
+        disconnect = getattr(cache, "disconnect", None)
+        if callable(disconnect):
+            result = disconnect()
+            if inspect.isawaitable(result):
+                await result
+    finally:
+        disable_cache = getattr(_litellm_any, "disable_cache", None)
+        if callable(disable_cache):
+            disable_cache()
+
+
 def _llmobs_payloads_enabled() -> bool:
     return llmobs_active() or getattr(annotation_context, "__module__", "") != "framework.observability.llmobs"
 
@@ -1601,7 +2153,7 @@ def _require_budget_redis() -> Any:
 async def get_live_budget_reservation_balances(
     tenant_id: str,
     user_ids: list[str] | None = None,
-) -> tuple[float, dict[str, float]]:
+) -> tuple[Decimal, dict[str, Decimal]]:
     """Return outstanding reservation balances for admin diagnostics.
 
     These values are enforcement internals only. They are additive to recorded
@@ -1628,23 +2180,23 @@ async def get_live_budget_reservation_balances(
     if len(values) != len(keys):
         raise RuntimeError("Budget reservation Redis response shape is invalid")
     try:
-        tenant_value = float(values[0] or 0.0)
-        user_values = {user_id: float(values[index] or 0.0) for index, user_id in enumerate(user_keys, start=1)}
-    except (TypeError, ValueError) as exc:
+        tenant_value = Decimal(str(values[0] or 0))
+        user_values = {user_id: Decimal(str(values[index] or 0)) for index, user_id in enumerate(user_keys, start=1)}
+    except (TypeError, ValueError, ArithmeticError) as exc:
         raise RuntimeError("Budget reservation Redis response contains malformed values") from exc
     if (
-        not math.isfinite(tenant_value)
+        not tenant_value.is_finite()
         or tenant_value < 0
-        or any(not math.isfinite(value) or value < 0 for value in user_values.values())
+        or any(not value.is_finite() or value < 0 for value in user_values.values())
     ):
         raise RuntimeError("Budget reservation Redis response contains non-finite or negative values")
     return tenant_value, user_values
 
 
-async def _recorded_monthly_usage_spends(tenant_id: str | None, user_id: str | None) -> tuple[float, float]:
+async def _recorded_monthly_usage_spends(tenant_id: str | None, user_id: str | None) -> tuple[Decimal, Decimal]:
     """Return tenant and user month-to-date spend."""
     if not tenant_id:
-        return 0.0, 0.0
+        return Decimal(0), Decimal(0)
 
     from framework.database.connection import get_current_tenant, tenant_context
 
@@ -1667,75 +2219,61 @@ async def _recorded_monthly_usage_spends(tenant_id: str | None, user_id: str | N
 async def _recorded_monthly_usage_spends_in_current_tenant(
     tenant_id: str,
     user_id: str | None,
-) -> tuple[float, float]:
+) -> tuple[Decimal, Decimal]:
+    """Read month-to-date spend from the one module that owns the question.
+
+    ``framework.billing.monthly_spend`` is the single owner: the preflight here
+    and the admin enforcement diagnostics must never disagree about what a
+    tenant has spent, so they share its CTE rather than each carrying a copy of
+    the query. It counts every ledger row in the month whatever accounting
+    contract wrote it -- filtering on ``accounting_contract_version`` would read
+    every pre-cutover row as zero on the deploy that raises the version,
+    silently releasing every budget cap until a full month of new rows
+    accumulates.
+    """
+    from framework.billing.monthly_spend import recorded_and_pending_month_spend
     from framework.database.connection import get_database
 
-    month = datetime.now(timezone.utc)
-    month_since = datetime(month.year, month.month, 1, tzinfo=timezone.utc)
-    sql = sa.text(
-        """
-        WITH monthly_spend AS (
-            SELECT
-                total_cost_usd AS cost_usd,
-                user_id
-                FROM llm_usage_events
-                WHERE tenant_name = :tenant
-                  AND created_at >= :month_since
-
-            UNION ALL
-
-            SELECT
-                pending.usage_total_cost_usd AS cost_usd,
-                pending.usage_user_id AS user_id
-                FROM (
-                    SELECT DISTINCT ON (outbox.usage_event_key)
-                        outbox.usage_event_key,
-                        outbox.usage_total_cost_usd,
-                        outbox.usage_user_id
-                    FROM persistence_outbox outbox
-                    WHERE outbox.handler = :usage_handler
-                      AND outbox.usage_created_at >= :month_since
-                      AND outbox.usage_tenant_name = :tenant
-                      AND outbox.usage_event_key IS NOT NULL
-                    ORDER BY outbox.usage_event_key, outbox.created_at, outbox.id
-                ) pending
-                WHERE NOT EXISTS (
-                    SELECT 1
-                    FROM llm_usage_events landed
-                    WHERE landed.tenant_name = :tenant
-                      AND landed.usage_event_key = pending.usage_event_key
-                  )
-        )
-        SELECT
-            COALESCE(SUM(cost_usd), 0) AS tenant_spend_usd,
-            COALESCE(SUM(cost_usd) FILTER (WHERE user_id = :user_id), 0) AS user_spend_usd
-        FROM monthly_spend
-        """
-    )
+    now = datetime.now(timezone.utc)
+    month_start = datetime(now.year, now.month, 1, tzinfo=timezone.utc)
     db = await get_database()
     async with db.async_session_factory() as session:
-        row = (
-            await session.execute(
-                sql,
-                {
-                    "tenant": tenant_id,
-                    "user_id": user_id,
-                    "month_since": month_since,
-                    "usage_handler": HANDLER_RECORD_LLM_USAGE,
-                },
-            )
-        ).one()
-    return float(row.tenant_spend_usd or 0.0), float(row.user_spend_usd or 0.0)
+        return await recorded_and_pending_month_spend(
+            session,
+            tenant_name=tenant_id,
+            month_start=month_start,
+            user_id=user_id,
+        )
+
+
+def _redis_amount_to_decimal(value: object) -> Decimal:
+    """Read one Redis-returned budget amount back as an exact Decimal.
+
+    Redis returns the script's numbers as byte strings of their decimal
+    rendering, so parsing the text keeps whatever precision Redis actually
+    holds instead of routing it through a second float conversion.
+    """
+    text = value.decode() if isinstance(value, bytes) else str(value)
+    return Decimal(text)
 
 
 async def _reserve_budget_amount(
     key: str,
     *,
-    cap: float,
-    recorded_spend: float,
+    cap: Decimal,
+    recorded_spend: Decimal,
     reservation_id: str | None = None,
-) -> tuple[bool, float, float]:
-    """Atomically reserve one request, retrying ambiguous Redis responses by lease ID."""
+) -> tuple[bool, Decimal, Decimal]:
+    """Atomically reserve one request, retrying ambiguous Redis responses by lease ID.
+
+    One server-side script does the whole read-decide-write, so a concurrent
+    reservation cannot interleave and no WATCH retry loop is needed. Redis
+    arithmetic is float64, so the reservation counter is float64: it is an
+    in-flight admission gate, not the ledger. Authoritative spend is re-read
+    from the database on every preflight (see ``recorded_and_pending_month_spend``),
+    so rounding here cannot accumulate. Money that gets persisted stays Decimal
+    end to end -- the conversion is confined to this Redis boundary.
+    """
     reservation_id = reservation_id or uuid.uuid4().hex
     r = _require_budget_redis()
     last_exc: BaseException | None = None
@@ -1776,12 +2314,13 @@ async def _reserve_budget_amount(
                 2,
                 key,
                 f"{key}:lease:{reservation_id}",
-                max(recorded_spend, 0.0),
-                cap,
+                float(max(recorded_spend, Decimal(0))),
+                float(cap),
                 LLM_BUDGET_RESERVATION_USD,
                 _BUDGET_KEY_TTL,
             )
-            return bool(int(result[0])), float(result[1]), float(result[2])
+            admitted = bool(int(result[0]))
+            return admitted, _redis_amount_to_decimal(result[1]), _redis_amount_to_decimal(result[2])
         except Exception as exc:  # noqa: BLE001 - retry the same ID after an indeterminate mutation.
             last_exc = exc
             if attempt < 3:
@@ -1797,6 +2336,11 @@ async def _reserve_budget_amount(
 
 
 async def _release_budget_reservation(reservation: _BudgetReservation) -> bool:
+    """Release one reservation lease and decrement its counter in a single script.
+
+    Atomic server-side, so a release cannot lose a concurrent reservation the
+    way a WATCH/MULTI loop can only retry around.
+    """
     r = _require_budget_redis()
     try:
         result = await r.eval(
@@ -1825,17 +2369,17 @@ async def _release_budget_reservation(reservation: _BudgetReservation) -> bool:
             _BUDGET_KEY_TTL,
         )
         return bool(int(result))
-    except Exception as e:  # noqa: BLE001 - do not hide an indeterminate Redis mutation.
+    except Exception as exc:  # noqa: BLE001 - do not hide an indeterminate Redis mutation.
         logger.error(
-            f"Redis budget lease release failed for key={reservation.key}: {e}",
+            f"Redis budget lease release failed for key={reservation.key}: {exc}",
             event="budget.adjustment.redis_failed",
             data={
                 "budget_key": reservation.key,
                 "reservation_id": reservation.reservation_id,
-                "error": str(e),
+                "error": str(exc),
             },
         )
-        raise RuntimeError("Redis budget lease release failed") from e
+        raise RuntimeError("Redis budget lease release failed") from exc
 
 
 async def _adjust_budget_counter_with_retry(
@@ -1899,10 +2443,11 @@ async def _release_budget_reservation_bundle(
 ) -> bool:
     if reservations is None:
         return False
-    if reservations.accounting_failed:
+    if reservations.accounting_failed or reservations.release_delegated:
         # A successful provider call whose usage could not be durably enqueued
-        # must keep its lease as the fail-closed backstop. The lease expires
-        # naturally; cleanup paths must not undo that protection.
+        # must keep its lease as the fail-closed backstop. Once usage *is*
+        # durably enqueued, its transactional release intent owns the lease;
+        # direct cleanup must not race that outbox handler.
         return True
     released = True
     for reservation in (reservations.tenant, reservations.user):
@@ -1919,6 +2464,26 @@ async def _release_budget_reservation_bundle(
             )
         released = released and reservation_released
     return released
+
+
+async def _release_budget_after_accounting_error(
+    reservations: _BudgetReservationBundle,
+    *,
+    error: LLMUsageAccountingError,
+    model: str,
+    operation: str,
+) -> None:
+    if isinstance(error, ProviderCostReceiptMissingError):
+        reservations.accounting_failed = True
+    if reservations.has_reservations and not reservations.accounting_failed:
+        await await_cancellation_safe(
+            _release_budget_reservation_bundle(
+                reservations,
+                model=model,
+                operation=operation,
+                raise_on_exhaustion=False,
+            )
+        )
 
 
 async def _release_stream_open_budget_reservation(
@@ -2019,8 +2584,8 @@ class TenantBudgetExceeded(RuntimeError):
         self,
         *,
         tenant_id: str,
-        current_spend: float,
-        limit: float,
+        current_spend: Decimal,
+        limit: Decimal,
         period: str = "month",
         period_resets_at: datetime | None = None,
     ) -> None:
@@ -2044,8 +2609,8 @@ class UserBudgetExceeded(RuntimeError):
         *,
         tenant_id: str,
         user_id: str,
-        current_spend: float,
-        limit: float,
+        current_spend: Decimal,
+        limit: Decimal,
         period: str = "month",
         period_resets_at: datetime | None = None,
     ) -> None:
@@ -2073,10 +2638,82 @@ class BudgetLimitReached(RuntimeError):
 _PROVEN_NO_SPEND_PROVIDER_REJECTIONS = frozenset({"AuthenticationError"})
 
 
-def _provider_rejection_proves_no_spend(error_type: str | None) -> bool:
+def attach_provider_request_correlation(kwargs: dict[str, Any], model: str) -> str | None:
+    """Attach a provider-documented request correlation value when available."""
+    provider = provider_for_model(model)
+    if provider not in {"openai", OPENROUTER_PROVIDER_ID}:
+        return None
+    request_id = f"agentflow-{uuid.uuid4().hex}"
+    if provider == OPENROUTER_PROVIDER_ID:
+        kwargs["user"] = request_id
+        return request_id
+    headers = dict(kwargs.get("extra_headers") or {})
+    headers["X-Client-Request-Id"] = request_id
+    kwargs["extra_headers"] = headers
+    return request_id
+
+
+def provider_rejection_proves_no_spend(error_type: str | None) -> bool:
     """Return whether a provider response proves generation never started."""
 
     return error_type in _PROVEN_NO_SPEND_PROVIDER_REJECTIONS
+
+
+_provider_rejection_proves_no_spend = provider_rejection_proves_no_spend
+
+
+async def _record_failed_provider_attempt(
+    *,
+    tenant_id: str | None,
+    context: Any | None,
+    model: str,
+    usage_event_key: str,
+    duration_ms: int,
+    error_type: str,
+    operation: str,
+    stream: bool,
+    reasoning_effort: str | None,
+    provider_started: bool,
+    provider_request_id: str | None,
+    budget_reservations: _BudgetReservationBundle | None,
+    provider_dispatch_attempt: ProviderDispatchAttempt | None = None,
+    billing_provider: str | None = None,
+    requested_model_name: str | None = None,
+    resolved_model_name: str | None = None,
+    served_model_name: str | None = None,
+) -> bool:
+    metadata = {
+        "operation": operation,
+        "stream": stream,
+        "reasoning_effort": reasoning_effort if isinstance(reasoning_effort, str) else None,
+    }
+    if provider_started and not provider_rejection_proves_no_spend(error_type):
+        # The provider may have completed billable work after the connection
+        # failed. Keep the durable dispatch evidence and delegated admission
+        # hold until its stale-attempt lifecycle runs; booking a local estimate
+        # or erasing the attempt would both misstate exact execution spend.
+        del provider_request_id, budget_reservations, provider_dispatch_attempt
+        return False
+    return await _record_llm_usage_event(
+        tenant_id=tenant_id,
+        context=context,
+        model=model,
+        input_tokens=0,
+        output_tokens=0,
+        cached_tokens=0,
+        cache_write_tokens=0,
+        usage_event_key=usage_event_key,
+        duration_ms=duration_ms,
+        success=False,
+        error_type=error_type,
+        metadata=metadata,
+        budget_reservations=budget_reservations,
+        provider_dispatch_attempt=provider_dispatch_attempt,
+        billing_provider=billing_provider,
+        requested_model_name=requested_model_name,
+        resolved_model_name=resolved_model_name,
+        served_model_name=served_model_name,
+    )
 
 
 class LLMRateLimitExceeded(RuntimeError):
@@ -2102,12 +2739,39 @@ class LLMRateLimitExceeded(RuntimeError):
         )
 
 
-class ModelPricingMissingError(RuntimeError):
+class ModelPricingMissingError(LLMUsageAccountingError):
     """Raised when cost-tracked chat traffic targets an unpriced model."""
 
     def __init__(self, model_name: str) -> None:
         self.model_name = model_name
         super().__init__(f"Model {model_name!r} is missing pricing in the AgentFlow model registry")
+
+
+class ProviderCostReceiptMissingError(ModelPricingMissingError):
+    """Raised when a provider-authoritative route omits its exact request charge."""
+
+    def __init__(self, model_name: str) -> None:
+        self.model_name = model_name
+        RuntimeError.__init__(
+            self,
+            f"Provider did not return an exact cost receipt for model {model_name!r}; spend was not recorded",
+        )
+
+
+class ProviderBillableUsageMissingError(LLMUsageAccountingError):
+    """Raised when a rate-card provider omits authoritative billable usage."""
+
+    def __init__(self, model_name: str) -> None:
+        self.model_name = model_name
+        super().__init__(f"Provider did not return billable usage for model {model_name!r}; spend was not recorded")
+
+
+class ProviderServiceTierMissingError(LLMUsageAccountingError):
+    """Raised when an automatic service tier cannot be identified exactly."""
+
+    def __init__(self, model_name: str) -> None:
+        self.model_name = model_name
+        super().__init__(f"Provider did not report the actual service tier for model {model_name!r}")
 
 
 class StreamTokenCountingError(RuntimeError):
@@ -2247,6 +2911,38 @@ async def _await_stream_chunk(
                 await next_chunk
 
 
+async def _await_stream_chunk_without_cancelling_provider(
+    stream_iter: AsyncIterator[Any],
+    *,
+    model: str,
+    timeout: float,
+    stage: str,
+    responses_event_heartbeat: _ResponsesEventHeartbeat | None,
+) -> tuple[Any, bool]:
+    """Preserve an in-flight provider read when downstream is cancelled."""
+    task = asyncio.create_task(
+        _await_stream_chunk(
+            stream_iter,
+            model=model,
+            timeout=timeout,
+            stage=stage,
+            responses_event_heartbeat=responses_event_heartbeat,
+        )
+    )
+    cancelled = False
+    while True:
+        try:
+            return await asyncio.shield(task), cancelled
+        except StopAsyncIteration:
+            if cancelled:
+                raise asyncio.CancelledError from None
+            raise
+        except asyncio.CancelledError:
+            if task.cancelled():
+                raise
+            cancelled = True
+
+
 async def _scoped_budget_cap(
     tenant_id: str,
     read_cap: Callable[[], Awaitable[float]],
@@ -2254,7 +2950,7 @@ async def _scoped_budget_cap(
     scope_label: str,
     event: str,
     log_data: dict[str, Any],
-) -> float:
+) -> Decimal:
     """Read a monthly cap with the tenant DB scope forced to ``tenant_id``.
 
     ``tenant_id`` is what the caller resolved from
@@ -2273,7 +2969,7 @@ async def _scoped_budget_cap(
 
     db_tenant = get_current_tenant()
     if db_tenant == tenant_id:
-        return await read_cap()
+        return Decimal(str(await read_cap()))
     logger.warning(
         f"Tenant ContextVar mismatch resolving {scope_label}; "
         f"using explicit tenant DB scope. "
@@ -2282,10 +2978,10 @@ async def _scoped_budget_cap(
         data={"tool_context_tenant": tenant_id, "db_connection_tenant": db_tenant, **log_data},
     )
     async with tenant_context(tenant_id):
-        return await read_cap()
+        return Decimal(str(await read_cap()))
 
 
-async def _tenant_budget_cap(tenant_id: str) -> float:
+async def _tenant_budget_cap(tenant_id: str) -> Decimal:
     """Resolve the per-tenant monthly LLM cap.
 
     Single source of truth lives in
@@ -2304,7 +3000,7 @@ async def _tenant_budget_cap(tenant_id: str) -> float:
     )
 
 
-async def _user_budget_cap(tenant_id: str, user_id: str) -> float:
+async def _user_budget_cap(tenant_id: str, user_id: str) -> Decimal:
     """Resolve the per-user monthly LLM cap; database failures propagate."""
     from framework.services.user_budget_service import get_user_monthly_cap
 
@@ -2317,7 +3013,7 @@ async def _user_budget_cap(tenant_id: str, user_id: str) -> float:
     )
 
 
-async def _rollback_budget_reservation_amount(key: str | None, amount: float, reservation_id: str) -> None:
+async def _rollback_budget_reservation_amount(key: str | None, amount: Decimal, reservation_id: str) -> None:
     if key is not None and amount > 0:
         await _release_budget_reservation(_BudgetReservation(key=key, amount=amount, reservation_id=reservation_id))
 
@@ -2336,7 +3032,7 @@ async def _release_unconfirmed_budget_lease(key: str | None, reservation_id: str
     if key is None:
         return
     try:
-        await _release_budget_reservation(_BudgetReservation(key=key, amount=0.0, reservation_id=reservation_id))
+        await _release_budget_reservation(_BudgetReservation(key=key, amount=Decimal(0), reservation_id=reservation_id))
     except Exception as e:  # noqa: BLE001 - best-effort rollback; TTL is the backstop
         logger.warning(
             f"Best-effort release of possibly-committed budget lease failed for key={key}; "
@@ -2368,7 +3064,7 @@ async def _reserve_tenant_and_user_budget(
         if user_cap_task is None:
             tenant_cap, spend_result = await asyncio.gather(tenant_cap_task, spend_task)
             tenant_recorded_spend, user_recorded_spend = spend_result
-            user_cap: float | None = None
+            user_cap: Decimal | None = None
         else:
             (
                 tenant_cap_result,
@@ -2431,7 +3127,7 @@ async def _reserve_tenant_and_user_budget(
 
         if user_result_task is None:
             tenant_result = await tenant_result_task
-            user_result: tuple[bool, float, float] | BaseException | None = None
+            user_result: tuple[bool, Decimal, Decimal] | BaseException | None = None
         else:
             tenant_result, user_result = await asyncio.gather(
                 tenant_result_task,
@@ -2439,7 +3135,7 @@ async def _reserve_tenant_and_user_budget(
                 return_exceptions=True,
             )
 
-        user_amount = 0.0
+        user_amount = Decimal(0)
         if isinstance(user_result, tuple):
             _user_reserved, _user_current, user_amount = user_result
 
@@ -2497,6 +3193,10 @@ async def _reserve_tenant_and_user_budget(
 
 
 def _require_model_pricing(model_name: str, *, service_tier: str | None = None) -> None:
+    # Receipt-authoritative providers do not require a local token table. The
+    # response accounting path must use their exact charge or fail closed.
+    if requires_exact_provider_cost_receipt(model_name):
+        return
     try:
         compute_cost(model_name=model_name, input_tokens=0, output_tokens=0, service_tier=service_tier)
     except KeyError as exc:
@@ -2511,8 +3211,31 @@ def _response_model_name(result: Any, requested_model: str) -> str:
     return requested_model
 
 
+def _rate_card_accounting_model_name(
+    model: str,
+    *,
+    charge_plan: ProviderChargePlan | None,
+) -> str:
+    """Resolve served-model evidence within the request's captured rate card."""
+    if charge_plan is None or charge_plan.rate_card is None:
+        return model
+    candidate = (
+        bedrock_pricing_model_id(model) if get_model_provider(model, default=None) == BEDROCK_PROVIDER_ID else model
+    )
+    try:
+        return canonical_provider_rate_card_model_id(
+            rate_card=charge_plan.rate_card,
+            model=candidate,
+            operation=charge_plan.operation,
+        )
+    except ProviderRateCardModelResolutionError as exc:
+        raise ModelPricingMissingError(model) from exc
+
+
 def _provider_reported_service_tier(result: Any) -> str | None:
     provider_tier = usage_field(result, "service_tier")
+    if not isinstance(provider_tier, str) or not provider_tier:
+        provider_tier = usage_field(usage_field(result, "usage"), "service_tier")
     if isinstance(provider_tier, str) and provider_tier:
         return provider_tier
     return None
@@ -2524,6 +3247,53 @@ def _response_service_tier(result: Any, requested_service_tier: str | None) -> s
     if provider_tier is not None:
         return provider_tier
     return requested_service_tier
+
+
+def _service_tier_for_exact_accounting(
+    *,
+    model: str,
+    charge_plan: ProviderChargePlan | None,
+    requested_service_tier: str | None,
+    provider_reported_service_tier: str | None,
+) -> str | None:
+    if provider_reported_service_tier is not None:
+        return provider_reported_service_tier
+    if charge_plan is not None and charge_plan.rate_card is not None:
+        requested = (requested_service_tier or "default").lower()
+        if requested == "auto":
+            raise ProviderServiceTierMissingError(model)
+    return requested_service_tier
+
+
+def _require_rate_card_provider_usage(
+    *,
+    model: str,
+    usage: Any,
+    charge_plan: ProviderChargePlan | None,
+    receipt: ProviderCostReceipt | None,
+) -> None:
+    if (
+        receipt is not None
+        or charge_plan is None
+        or charge_plan.rate_card is None
+        or not config_settings.AGENTFLOW_CONTROL_DATABASE_URL
+    ):
+        return
+    input_count = usage_field(usage, "prompt_tokens")
+    if input_count is None:
+        input_count = usage_field(usage, "input_tokens")
+    output_count = usage_field(usage, "completion_tokens")
+    if output_count is None:
+        output_count = usage_field(usage, "output_tokens")
+    if input_count is None or output_count is None:
+        raise ProviderBillableUsageMissingError(model)
+
+
+def _stream_chunk_has_terminal_provider_evidence(chunk: Any, usage: Any) -> bool:
+    choices = usage_field(chunk, "choices")
+    if isinstance(choices, list) and any(usage_field(choice, "finish_reason") is not None for choice in choices):
+        return True
+    return usage is not None and (not isinstance(choices, list) or not choices)
 
 
 def _pricing_basis_with_service_tier_audit(
@@ -2544,49 +3314,70 @@ def _pricing_basis_with_service_tier_audit(
 
 
 def _is_openrouter_model(model: str) -> bool:
-    canonical_model = get_canonical_model_id(model) or model
-    return extract_provider(canonical_model, default=None) == OPENROUTER_PROVIDER_ID
+    return provider_for_model(model) == OPENROUTER_PROVIDER_ID
 
 
-def _hidden_additional_headers(result: Any) -> dict[str, Any]:
-    hidden_params = getattr(result, "_hidden_params", None)
-    if not isinstance(hidden_params, dict):
-        return {}
-    headers = hidden_params.get("additional_headers")
-    return headers if isinstance(headers, dict) else {}
+CostAmount = Decimal | int | float
 
 
-def _openrouter_reported_cost(result: Any | None = None, usage: Any | None = None) -> float | None:
-    """Return OpenRouter's diagnostic cost when usage or response headers expose it.
+def _decimal_cost(amount: CostAmount) -> Decimal:
+    if isinstance(amount, Decimal):
+        return amount
+    return Decimal(str(amount))
 
-    Streaming paths can provide final usage without a response object, while
-    non-stream paths can expose cost only through LiteLLM's hidden response
-    headers. Missing or unparsable values intentionally return ``None``.
-    """
-    raw_cost = usage_field(usage, "cost") if usage is not None else None
-    if raw_cost is None and result is not None:
-        raw_cost = _hidden_additional_headers(result).get("llm_provider-x-litellm-response-cost")
-    if isinstance(raw_cost, bool) or raw_cost is None:
-        return None
-    if isinstance(raw_cost, (int, float)):
-        return float(raw_cost)
-    if isinstance(raw_cost, str):
-        try:
-            return float(raw_cost)
-        except ValueError:
-            return None
-    return None
+
+def _sum_costs(*amounts: CostAmount) -> Decimal:
+    """Add cost components without a binary-float round trip."""
+    return sum((_decimal_cost(amount) for amount in amounts), Decimal(0))
 
 
 def _openrouter_generation_id(result: Any | None = None) -> str | None:
-    if result is None:
+    return openrouter_generation_id(result)
+
+
+def _provider_cost_receipt_or_none(
+    *,
+    requested_model_name: str,
+    result: Any | None = None,
+    usage: Any | None = None,
+) -> ProviderCostReceipt | None:
+    """Return the provider receipt, failing closed when it is malformed."""
+    try:
+        return provider_cost_receipt(
+            requested_model_name=requested_model_name,
+            result=result,
+            usage=usage,
+        )
+    except InvalidProviderCostReceiptError as exc:
+        logger.error(
+            f"Provider returned an invalid exact cost receipt for model '{requested_model_name}'",
+            event="llm.cost_computation.provider_receipt_invalid",
+            data={"model": requested_model_name},
+        )
+        raise ProviderCostReceiptMissingError(requested_model_name) from exc
+
+
+def _provider_cost_receipt_or_default(
+    *,
+    requested_model_name: str,
+    result: Any | None = None,
+    usage: Any | None = None,
+) -> ProviderCostReceipt | None:
+    """Probe for a receipt without failing the turn on a malformed one.
+
+    Callers that only need to know whether the provider priced the request
+    use this. Whether a missing or malformed receipt is fatal is decided where
+    the charge is actually priced, so it can degrade to a flagged ceiling
+    instead of discarding spend the provider has already taken.
+    """
+    try:
+        return _provider_cost_receipt_or_none(
+            requested_model_name=requested_model_name,
+            result=result,
+            usage=usage,
+        )
+    except ProviderCostReceiptMissingError:
         return None
-    headers = _hidden_additional_headers(result)
-    for key in ("x-generation-id", "X-Generation-Id"):
-        value = headers.get(key)
-        if isinstance(value, str) and value:
-            return value
-    return None
 
 
 def _annotate_openrouter_pricing_basis(
@@ -2596,6 +3387,7 @@ def _annotate_openrouter_pricing_basis(
     observed_model_name: str,
     result: Any | None = None,
     usage: Any | None = None,
+    receipt: ProviderCostReceipt | None = None,
 ) -> dict[str, Any]:
     if not _is_openrouter_model(requested_model_name):
         return pricing_basis
@@ -2604,19 +3396,141 @@ def _annotate_openrouter_pricing_basis(
     annotated["requested_model_name"] = requested_model_name
     if observed_model_name and observed_model_name != requested_model_name:
         annotated["observed_provider_model_name"] = observed_model_name
-    reported_cost = _openrouter_reported_cost(result=result, usage=usage)
-    if reported_cost is not None:
-        annotated["openrouter_reported_cost_usd"] = reported_cost
-        annotated["openrouter_reported_cost_is_diagnostic"] = True
+    provider_cost = receipt or provider_cost_receipt(
+        requested_model_name=requested_model_name, result=result, usage=usage
+    )
+    if provider_cost is not None:
+        annotated["openrouter_reported_cost_usd"] = str(provider_cost.total_cost_usd)
+        annotated["provider_reported_cost"] = True
+        annotated["provider_reported_cost_source"] = provider_cost.source
     generation_id = _openrouter_generation_id(result=result)
     if generation_id is not None:
         annotated["openrouter_generation_id"] = generation_id
     return annotated
 
 
-# Private helper shared by stream and non-stream accounting; the old stream-only
-# name was intentionally retired when non-stream provider drift started using it.
-def _cost_breakdown_with_requested_floor(
+def _captured_rate_card_dimensions(
+    *,
+    charge_plan: ProviderChargePlan,
+    model: str,
+    service_tier: str | None,
+    billable_input_tokens: int,
+    cache_write_tokens: int,
+    cache_write_ttl: str | None,
+) -> dict[str, str]:
+    """Derive final dimensions only from request facts and the captured card."""
+    rate_card = charge_plan.rate_card
+    if rate_card is None:
+        return dict(charge_plan.request_dimensions)
+    normalized_service_tier = (service_tier or "default").lower()
+    if normalized_service_tier in {"default", "auto", "standard"}:
+        normalized_service_tier = "default"
+    dimensions = {
+        **charge_plan.request_dimensions,
+        "service_tier": normalized_service_tier,
+    }
+    long_context_thresholds: list[tuple[int, str]] = []
+    has_standard_tier = False
+    cache_ttl_required = False
+    for entry in rate_card.entries_for_model_operation(model, charge_plan.operation):
+        tier = entry.dimensions.get("long_context_tier")
+        if tier == "standard":
+            has_standard_tier = True
+        elif tier is not None and (match := re.fullmatch(r"above_(\d+)_tokens", tier)):
+            long_context_thresholds.append((int(match.group(1)), tier))
+        if entry.meter == "cache_write_input_tokens" and "cache_ttl" in entry.dimensions:
+            cache_ttl_required = True
+    eligible_tiers = [item for item in long_context_thresholds if billable_input_tokens > item[0]]
+    if eligible_tiers:
+        dimensions["long_context_tier"] = max(eligible_tiers)[1]
+    elif has_standard_tier:
+        dimensions["long_context_tier"] = "standard"
+    if cache_write_tokens > 0 and cache_ttl_required:
+        if cache_write_ttl is None:
+            raise LLMUsageAccountingError("Cache-write pricing requires an exact cache_ttl dimension")
+        dimensions["cache_ttl"] = cache_write_ttl
+    return dimensions
+
+
+def _card_input_unit_price(
+    *,
+    rate_card: ProviderRateCard,
+    model: str,
+    operation: str,
+    request_dimensions: Mapping[str, str],
+) -> Decimal:
+    """Read the captured card's published input rate for these dimensions."""
+    probe = price_provider_rate_card(
+        rate_card=rate_card,
+        model=model,
+        operation=operation,
+        request_dimensions=request_dimensions,
+        meter_quantities={"input_tokens": Decimal(1)},
+    )
+    return probe.lines[0].unit_price
+
+
+def _ceiling_cache_charge(
+    *,
+    rate_card: ProviderRateCard,
+    model: str,
+    operation: str,
+    request_dimensions: Mapping[str, str],
+    input_dimensions: Mapping[str, str],
+    bucket: CacheBucket,
+    meter: str,
+    quantity: int,
+) -> ExecutionCharge:
+    """Price a cache bucket the captured card does not publish, as a flagged bound.
+
+    A rate card asserts exact prices, so it carries no entry for an operation the
+    provider publishes no rate for. The tokens were still spent, so failing here
+    would lose a charge AgentFlow can bound: price the bucket at its conservative
+    ceiling over the card's own input rate and mark the line ``estimated_ceiling``
+    so no reader mistakes the bound for a published price.
+    """
+    input_rate = _card_input_unit_price(
+        rate_card=rate_card,
+        model=model,
+        operation=operation,
+        request_dimensions=input_dimensions,
+    )
+    unit_price = conservative_cache_rate(bucket, input_rate=input_rate)
+    unit_size = Decimal(1000)
+    amount = Decimal(quantity) * unit_price / unit_size
+    logger.warning(
+        f"Captured rate card {rate_card.rate_card_id!r} publishes no {meter} rate for {model!r}; "
+        f"billing {quantity} tokens at the conservative ceiling instead of failing after the spend",
+        event="billing.cache_rate_estimated",
+        data={
+            "model": model,
+            "bucket": bucket,
+            "tokens": quantity,
+            "rate_card_id": rate_card.rate_card_id,
+            "substitute_rate_per_1k": canonical_decimal(unit_price),
+            "input_rate_per_1k": canonical_decimal(input_rate),
+        },
+    )
+    return ExecutionCharge(
+        source="estimated_ceiling",
+        source_reference=rate_card.rate_card_id,
+        currency=rate_card.currency,
+        lines=(
+            BillableLineItem(
+                meter=meter,
+                quantity=Decimal(quantity),
+                unit="token",
+                unit_size=unit_size,
+                unit_price=unit_price,
+                amount=amount,
+                dimensions=dict(request_dimensions),
+            ),
+        ),
+        total=amount,
+    )
+
+
+def _cost_breakdown_for_exact_model(
     *,
     model_name: str,
     requested_model_name: str,
@@ -2625,88 +3539,494 @@ def _cost_breakdown_with_requested_floor(
     cached_tokens: int,
     cache_write_tokens: int,
     service_tier: str | None,
-    cache_write_ttl: str | None = None,
+    cache_write_5m_tokens: int = 0,
+    cache_write_1h_tokens: int = 0,
+    cache_write_ttl_breakdown_present: bool = False,
+    result: Any | None = None,
+    usage: Any | None = None,
+    receipt: ProviderCostReceipt | None = None,
+    charge_plan: ProviderChargePlan | None = None,
 ) -> tuple[CostBreakdown | None, bool]:
-    """Compute cost, falling back to requested-model pricing after provider drift.
+    """Compute exact spend for the provider-reported billable model.
 
-    Provider responses can report variant IDs that the registry does not know
-    even though AgentFlow routed to a priced requested model. In that case,
-    charge the requested/resolved model's rate as a floor and emit a
-    cost-accounting failure counter for the drift.
+    Unknown served variants fail closed. Charging the requested model would
+    invent a price-equivalence contract the provider did not supply.
     """
-    if _is_openrouter_model(requested_model_name):
-        try:
-            breakdown = compute_cost(
-                model_name=requested_model_name,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                cached_tokens=cached_tokens,
-                cache_write_tokens=cache_write_tokens,
-                service_tier=service_tier,
-            )
-        except KeyError:
+    try:
+        provider_reported_cost = receipt or provider_cost_receipt(
+            requested_model_name=requested_model_name, result=result, usage=usage
+        )
+    except InvalidProviderCostReceiptError as exc:
+        raise ProviderCostReceiptMissingError(requested_model_name) from exc
+    provider = provider_for_model(requested_model_name) or "provider"
+    if requires_exact_provider_cost_receipt(requested_model_name):
+        if provider_reported_cost is None:
             logger.error(
-                f"Pricing missing for requested OpenRouter model '{requested_model_name}' during cost computation",
-                event="llm.cost_computation.pricing_missing",
+                f"{provider} omitted the exact cost receipt for requested model '{requested_model_name}'",
+                event="llm.cost_computation.provider_receipt_missing",
                 data={"model": requested_model_name, "observed_model": model_name},
             )
-            raise ModelPricingMissingError(requested_model_name) from None
+            raise ProviderCostReceiptMissingError(requested_model_name)
+        pricing_version = f"provider-receipt:{provider_reported_cost.source}"
+        breakdown: CostBreakdown = {
+            "input_cost_usd": Decimal(0),
+            "output_cost_usd": Decimal(0),
+            "cached_cost_usd": Decimal(0),
+            "cache_write_cost_usd": Decimal(0),
+            "total_cost_usd": Decimal(0),
+            "pricing_version": pricing_version,
+            "pricing_basis": {
+                "model_name": requested_model_name,
+                "provider": provider,
+                "service_tier": service_tier or "default",
+                "pricing_version": pricing_version,
+                "pricing_source": "provider_receipt",
+                "cost_source": "provider_reported_total",
+            },
+            "execution_charge": ExecutionCharge(
+                source="provider_receipt",
+                source_reference=provider_reported_cost.reference or provider_reported_cost.source,
+                lines=(
+                    BillableLineItem(
+                        meter="provider_request_total",
+                        quantity=Decimal(1),
+                        unit="request",
+                        unit_size=Decimal(1),
+                        unit_price=Decimal(0),
+                        amount=Decimal(0),
+                        dimensions={"model_name": requested_model_name, "provider": provider},
+                    ),
+                ),
+                total=Decimal(0),
+            ),
+        }
+        apply_provider_reported_total_cost(
+            breakdown,
+            total_cost_usd=provider_reported_cost.total_cost_usd,
+            source=provider_reported_cost.source,
+            reference=provider_reported_cost.reference,
+        )
         breakdown["pricing_basis"] = _annotate_openrouter_pricing_basis(
             breakdown["pricing_basis"],
             requested_model_name=requested_model_name,
             observed_model_name=model_name,
+            result=result,
+            usage=usage,
+            receipt=provider_reported_cost,
         )
         return breakdown, False
 
+    if charge_plan is None or charge_plan.rate_card is None:
+        raise ModelPricingMissingError(model_name)
+
+    priced_model = _rate_card_accounting_model_name(
+        model_name,
+        charge_plan=charge_plan,
+    )
+    billable_input_tokens = input_tokens + cached_tokens + cache_write_tokens
     try:
-        return (
-            compute_cost(
-                model_name=model_name,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                cached_tokens=cached_tokens,
-                cache_write_tokens=cache_write_tokens,
-                service_tier=service_tier,
-                cache_write_ttl=cache_write_ttl,
-            ),
-            False,
+        cache_write_quantities = _cache_write_quantities_for_pricing(
+            priced_model,
+            cache_write_tokens=cache_write_tokens,
+            cache_write_5m_tokens=cache_write_5m_tokens,
+            cache_write_1h_tokens=cache_write_1h_tokens,
+            ttl_breakdown_present=cache_write_ttl_breakdown_present,
+            requested_ttl=charge_plan.requested_cache_write_ttl,
         )
-    except KeyError:
-        if requested_model_name and requested_model_name != model_name:
+    except ValueError as exc:
+        raise LLMUsageAccountingError(str(exc)) from exc
+
+    charges: list[ExecutionCharge] = []
+    base_quantities = {
+        "input_tokens": Decimal(input_tokens),
+        "output_tokens": Decimal(output_tokens),
+        "cached_input_tokens": Decimal(cached_tokens),
+    }
+    base_dimensions = _captured_rate_card_dimensions(
+        charge_plan=charge_plan,
+        model=priced_model,
+        service_tier=service_tier,
+        billable_input_tokens=billable_input_tokens,
+        cache_write_tokens=0,
+        cache_write_ttl=None,
+    )
+    if any(base_quantities.values()) or not cache_write_tokens:
+        try:
+            base_charge = price_provider_rate_card(
+                rate_card=charge_plan.rate_card,
+                model=priced_model,
+                operation=charge_plan.operation,
+                request_dimensions=base_dimensions,
+                meter_quantities=base_quantities,
+            )
+        except ProviderRateCardMissingEntryError as exc:
+            # The card publishes no cached-read rate. Price the tokens at their
+            # ceiling rather than failing a call the provider was already paid
+            # for; input/output have no ceiling and still fail closed.
+            if not cached_tokens:
+                raise ModelPricingMissingError(model_name) from exc
+            priced_quantities = {key: value for key, value in base_quantities.items() if key != "cached_input_tokens"}
             try:
-                fallback = compute_cost(
-                    model_name=requested_model_name,
-                    input_tokens=input_tokens,
-                    output_tokens=output_tokens,
-                    cached_tokens=cached_tokens,
-                    cache_write_tokens=cache_write_tokens,
+                if any(priced_quantities.values()):
+                    charges.append(
+                        price_provider_rate_card(
+                            rate_card=charge_plan.rate_card,
+                            model=priced_model,
+                            operation=charge_plan.operation,
+                            request_dimensions=base_dimensions,
+                            meter_quantities=priced_quantities,
+                        )
+                    )
+                charges.append(
+                    _ceiling_cache_charge(
+                        rate_card=charge_plan.rate_card,
+                        model=priced_model,
+                        operation=charge_plan.operation,
+                        request_dimensions=base_dimensions,
+                        input_dimensions=base_dimensions,
+                        bucket="cached",
+                        meter="cached_input_tokens",
+                        quantity=cached_tokens,
+                    )
+                )
+            except ProviderRateCardMissingEntryError as inner:
+                raise ModelPricingMissingError(model_name) from inner
+            except ProviderRateCardPricingError as inner:
+                raise LLMUsageAccountingError(str(inner)) from inner
+        except ProviderRateCardPricingError as exc:
+            raise LLMUsageAccountingError(str(exc)) from exc
+        else:
+            charges.append(base_charge)
+    for cache_ttl, quantity in cache_write_quantities.items():
+        if not quantity:
+            continue
+        try:
+            cache_charge = price_provider_rate_card(
+                rate_card=charge_plan.rate_card,
+                model=priced_model,
+                operation=charge_plan.operation,
+                request_dimensions=_captured_rate_card_dimensions(
+                    charge_plan=charge_plan,
+                    model=priced_model,
                     service_tier=service_tier,
-                    cache_write_ttl=cache_write_ttl,
+                    billable_input_tokens=billable_input_tokens,
+                    cache_write_tokens=quantity,
+                    cache_write_ttl=cache_ttl,
+                ),
+                meter_quantities={"cache_write_input_tokens": Decimal(quantity)},
+            )
+        except ProviderRateCardMissingEntryError:
+            # No published cache-creation rate for this route or TTL. Bound it.
+            try:
+                cache_charge = _ceiling_cache_charge(
+                    rate_card=charge_plan.rate_card,
+                    model=priced_model,
+                    operation=charge_plan.operation,
+                    request_dimensions=_captured_rate_card_dimensions(
+                        charge_plan=charge_plan,
+                        model=priced_model,
+                        service_tier=service_tier,
+                        billable_input_tokens=billable_input_tokens,
+                        cache_write_tokens=quantity,
+                        cache_write_ttl=cache_ttl,
+                    ),
+                    input_dimensions=base_dimensions,
+                    bucket="cache_write",
+                    meter="cache_write_input_tokens",
+                    quantity=quantity,
                 )
-            except KeyError:
-                logger.error(
-                    f"Pricing missing for provider model '{model_name}' and requested fallback "
-                    f"'{requested_model_name}' during cost computation",
-                    event="llm.cost_computation.pricing_missing",
-                    data={
-                        "model": model_name,
-                        "requested_model": requested_model_name,
-                    },
-                )
-                raise ModelPricingMissingError(model_name) from None
-            fallback["pricing_basis"] = {
-                **fallback["pricing_basis"],
-                "cost_accounting_fallback": "requested_model_floor",
-                "unpriced_provider_model_name": model_name,
-                "requested_model_name": requested_model_name,
-            }
-            return fallback, True
-        logger.error(
-            f"Pricing missing for model '{model_name}' and no distinct requested-model fallback is available",
-            event="llm.cost_computation.pricing_missing",
-            data={"model": model_name},
+            except ProviderRateCardMissingEntryError as inner:
+                raise ModelPricingMissingError(model_name) from inner
+            except ProviderRateCardPricingError as inner:
+                raise LLMUsageAccountingError(str(inner)) from inner
+        except ProviderRateCardPricingError as exc:
+            raise LLMUsageAccountingError(str(exc)) from exc
+        charges.append(cache_charge)
+    # One bounded line makes the whole charge a bound: the source travels with
+    # the charge and its digest so settlement can never present it as exact.
+    priced_at_ceiling = any(partial.source == "estimated_ceiling" for partial in charges)
+    charge = ExecutionCharge(
+        source="estimated_ceiling" if priced_at_ceiling else "rate_card",
+        source_reference=charge_plan.rate_card.rate_card_id,
+        lines=tuple(line for partial in charges for line in partial.lines),
+        total=sum((partial.total for partial in charges), Decimal(0)),
+    )
+
+    def meter_total(meter: str) -> Decimal:
+        return sum((line.amount for line in charge.lines if line.meter == meter), Decimal(0))
+
+    return (
+        {
+            "input_cost_usd": meter_total("input_tokens"),
+            "output_cost_usd": meter_total("output_tokens"),
+            "cached_cost_usd": meter_total("cached_input_tokens"),
+            "cache_write_cost_usd": meter_total("cache_write_input_tokens"),
+            "total_cost_usd": charge.total,
+            "pricing_version": charge_plan.rate_card.source_version,
+            "pricing_basis": {
+                "model_name": priced_model,
+                "provider": charge_plan.provider,
+                "service_tier": service_tier or "default",
+                "cache_write_5m_tokens": cache_write_5m_tokens,
+                "cache_write_1h_tokens": cache_write_1h_tokens,
+                "pricing_version": charge_plan.rate_card.source_version,
+                "pricing_source": "provider_rate_card",
+                "rate_card_id": charge_plan.rate_card.rate_card_id,
+                "rate_card_source": charge_plan.rate_card.source,
+                "rate_card_digest": charge_plan.rate_card.digest,
+                "cost_source": "estimated_ceiling" if priced_at_ceiling else "published_rate",
+            },
+            "execution_charge": charge,
+        },
+        False,
+    )
+
+
+def _card_priced_ceiling(
+    *,
+    requested_model_name: str,
+    charge_plan: ProviderChargePlan,
+    input_tokens: int,
+    output_tokens: int,
+    cached_tokens: int,
+    cache_write_tokens: int,
+    service_tier: str | None,
+    cache_write_5m_tokens: int,
+    cache_write_1h_tokens: int,
+    cache_write_ttl_breakdown_present: bool,
+) -> CostBreakdown | None:
+    """Price the observed tokens against the pre-dispatch card entry."""
+    try:
+        breakdown, _ = _cost_breakdown_for_exact_model(
+            model_name=requested_model_name,
+            requested_model_name=requested_model_name,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cached_tokens=cached_tokens,
+            cache_write_tokens=cache_write_tokens,
+            service_tier=service_tier,
+            cache_write_5m_tokens=cache_write_5m_tokens,
+            cache_write_1h_tokens=cache_write_1h_tokens,
+            cache_write_ttl_breakdown_present=cache_write_ttl_breakdown_present,
+            charge_plan=charge_plan,
         )
-        raise ModelPricingMissingError(model_name) from None
+    except LLMUsageAccountingError:
+        # Even the pre-dispatch entry cannot price this shape; the caller
+        # falls back to the reserved capacity rather than to nothing.
+        return None
+    return breakdown
+
+
+def _estimated_ceiling_breakdown(
+    *,
+    requested_model_name: str,
+    charge_plan: ProviderChargePlan | None,
+    budget_reservations: _BudgetReservationBundle | None,
+    input_tokens: int = 0,
+    output_tokens: int = 0,
+    cached_tokens: int = 0,
+    cache_write_tokens: int = 0,
+    service_tier: str | None = None,
+    cache_write_5m_tokens: int = 0,
+    cache_write_1h_tokens: int = 0,
+    cache_write_ttl_breakdown_present: bool = False,
+) -> CostBreakdown | None:
+    """Bound spend the provider already took but would not price exactly.
+
+    Two bases, in order of how much they know:
+
+    1. The captured rate card, priced for the observed tokens against the
+       REQUESTED model — the entry validated before dispatch. A served
+       snapshot id the card has never seen carries no price of its own, and
+       the requested entry is the schedule the tenant actually agreed to.
+    2. The largest budget reservation the request held. Receipt-authoritative
+       providers have no card at all, so when their receipt goes missing the
+       reserved capacity is the only number bounding the charge.
+
+    Returns ``None`` when neither basis exists — the caller then has nothing
+    to record and its original error stands.
+    """
+    if charge_plan is not None and charge_plan.rate_card is not None:
+        breakdown = _card_priced_ceiling(
+            requested_model_name=requested_model_name,
+            charge_plan=charge_plan,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cached_tokens=cached_tokens,
+            cache_write_tokens=cache_write_tokens,
+            service_tier=service_tier,
+            cache_write_5m_tokens=cache_write_5m_tokens,
+            cache_write_1h_tokens=cache_write_1h_tokens,
+            cache_write_ttl_breakdown_present=cache_write_ttl_breakdown_present,
+        )
+        if breakdown is not None:
+            breakdown["execution_charge"] = as_estimated_ceiling(breakdown["execution_charge"])
+            breakdown["pricing_basis"] = {
+                **breakdown["pricing_basis"],
+                "cost_source": "estimated_ceiling",
+                "ceiling_basis": "captured_rate_card",
+                "ceiling_priced_model": requested_model_name,
+            }
+            return breakdown
+
+    reservation = _largest_budget_reservation(budget_reservations)
+    if reservation is None:
+        return None
+    provider = charge_plan.provider if charge_plan is not None else provider_for_model(requested_model_name)
+    dimensions = {"model_name": requested_model_name}
+    if provider:
+        dimensions["provider"] = provider
+    return {
+        "input_cost_usd": Decimal(0),
+        "output_cost_usd": Decimal(0),
+        "cached_cost_usd": Decimal(0),
+        "cache_write_cost_usd": Decimal(0),
+        "total_cost_usd": reservation.amount,
+        "pricing_version": _RESERVATION_CEILING_PRICING_VERSION,
+        "pricing_basis": {
+            "model_name": requested_model_name,
+            "provider": provider,
+            "service_tier": service_tier or "default",
+            "pricing_source": "budget_reservation_ceiling",
+            "cost_source": "estimated_ceiling",
+            "ceiling_basis": "budget_reservation",
+        },
+        "execution_charge": request_ceiling_charge(
+            amount=reservation.amount,
+            reference=f"budget_reservation:{reservation.reservation_id}",
+            dimensions=dimensions,
+        ),
+    }
+
+
+def _charge_allocates_across_meters(charge: ExecutionCharge | None, rate_card_id: str | None) -> bool:
+    """True when the charge's component costs must sum to its total.
+
+    Mirrors the durable envelope: exact card prices always allocate, a
+    ceiling allocates only when it was priced from a card, and a request-total
+    charge never does.
+    """
+    if charge is None:
+        return False
+    return charge.source == "rate_card" or (charge.source == "estimated_ceiling" and rate_card_id is not None)
+
+
+def _charge_rate_card_id(charge: ExecutionCharge | None, charge_plan: ProviderChargePlan | None) -> str | None:
+    """Name the captured card only when the charge was actually priced from it.
+
+    A reservation-basis ceiling is not a card price even on a request that
+    captured one, and the durable envelope rejects a charge that claims a card
+    its source_reference does not name.
+    """
+    if charge is None or charge_plan is None or charge_plan.rate_card_id is None:
+        return None
+    return charge_plan.rate_card_id if charge.source_reference == charge_plan.rate_card_id else None
+
+
+def _priced_execution_breakdown(
+    *,
+    requested_model: str,
+    charge_plan: ProviderChargePlan | None,
+    budget_reservations: _BudgetReservationBundle | None,
+    tenant_id: str | None,
+    operation: str,
+    result: Any | None,
+    usage: Any,
+    input_tokens: int,
+    output_tokens: int,
+    cached_tokens: int,
+    cache_write_tokens: int,
+    service_tier: str | None,
+    cache_write_5m_tokens: int = 0,
+    cache_write_1h_tokens: int = 0,
+    cache_write_ttl_breakdown_present: bool = False,
+) -> tuple[CostBreakdown, str, ProviderCostReceipt | None]:
+    """Price one already-paid provider execution, degrading to a flagged ceiling.
+
+    Every path out of here records spend. The provider has taken the money;
+    refusing to price it would fail the user's turn AND lose the charge. Exact
+    pricing wins when the receipt or the captured card can supply it, and an
+    explicitly flagged ceiling covers the rest. Only an execution with no
+    ceiling basis at all still raises.
+
+    Returns the breakdown, the model id to record as served, and the receipt.
+    """
+    observed_model = _response_model_name(result, requested_model) if result is not None else requested_model
+    try:
+        receipt = _provider_cost_receipt_or_none(
+            requested_model_name=requested_model,
+            result=result,
+            usage=usage,
+        )
+        accounting_model = _rate_card_accounting_model_name(observed_model, charge_plan=charge_plan)
+        breakdown, _ = _cost_breakdown_for_exact_model(
+            model_name=accounting_model,
+            requested_model_name=requested_model,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cached_tokens=cached_tokens,
+            cache_write_tokens=cache_write_tokens,
+            service_tier=service_tier,
+            cache_write_5m_tokens=cache_write_5m_tokens,
+            cache_write_1h_tokens=cache_write_1h_tokens,
+            cache_write_ttl_breakdown_present=cache_write_ttl_breakdown_present,
+            result=result,
+            usage=usage,
+            receipt=receipt,
+            charge_plan=charge_plan,
+        )
+        if breakdown is None:
+            raise ModelPricingMissingError(accounting_model)
+        return breakdown, accounting_model, receipt
+    except ModelPricingMissingError as pricing_exc:
+        ceiling = _estimated_ceiling_breakdown(
+            requested_model_name=requested_model,
+            charge_plan=charge_plan,
+            budget_reservations=budget_reservations,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cached_tokens=cached_tokens,
+            cache_write_tokens=cache_write_tokens,
+            service_tier=service_tier,
+            cache_write_5m_tokens=cache_write_5m_tokens,
+            cache_write_1h_tokens=cache_write_1h_tokens,
+            cache_write_ttl_breakdown_present=cache_write_ttl_breakdown_present,
+        )
+        breakdown = _apply_estimated_ceiling(
+            ceiling,
+            exc=pricing_exc,
+            model=requested_model,
+            tenant_id=tenant_id,
+            operation=operation,
+        )
+        return breakdown, observed_model, None
+
+
+def _apply_estimated_ceiling(
+    breakdown: CostBreakdown | None,
+    *,
+    exc: ModelPricingMissingError,
+    model: str,
+    tenant_id: str | None,
+    operation: str,
+) -> CostBreakdown:
+    """Log the degradation and hand back the ceiling, or re-raise if unbounded."""
+    if breakdown is None:
+        raise exc
+    logger.warning(
+        f"Provider was paid for '{model}' but would not price the request exactly; "
+        f"recording an estimated ceiling of {canonical_decimal(breakdown['total_cost_usd'])} USD",
+        event="llm.cost_computation.estimated_ceiling_recorded",
+        data={
+            "model": model,
+            "tenant_id": tenant_id,
+            "operation": operation,
+            "error_type": type(exc).__name__,
+            "ceiling_basis": breakdown["pricing_basis"].get("ceiling_basis"),
+            "ceiling_usd": canonical_decimal(breakdown["total_cost_usd"]),
+        },
+    )
+    return breakdown
 
 
 async def _increment_rate_limit_counter(key: str) -> tuple[int, int]:
@@ -2821,11 +4141,11 @@ async def record_llm_usage_event(
     cached_tokens: int,
     cache_write_tokens: int,
     reasoning_tokens: int = 0,
-    input_cost_usd: float = 0.0,
-    output_cost_usd: float = 0.0,
-    cached_cost_usd: float = 0.0,
-    cache_write_cost_usd: float = 0.0,
-    total_cost_usd: float = 0.0,
+    input_cost_usd: float | Decimal = 0.0,
+    output_cost_usd: float | Decimal = 0.0,
+    cached_cost_usd: float | Decimal = 0.0,
+    cache_write_cost_usd: float | Decimal = 0.0,
+    total_cost_usd: float | Decimal = 0.0,
     pricing_version: str | None = None,
     pricing_basis: dict[str, Any] | None = None,
     usage_event_key: str | None = None,
@@ -2835,8 +4155,49 @@ async def record_llm_usage_event(
     metadata: dict[str, Any] | None = None,
     budget_reservations: _BudgetReservationBundle | None = None,
     provider_budget_attempt: _ProviderBudgetAttempt | None = None,
+    provider_dispatch_attempt: ProviderDispatchAttempt | None = None,
     event_created_at: datetime | None = None,
+    execution_charge: ExecutionCharge | None = None,
+    installation_id: str | None = None,
+    billing_scope_id: str | None = None,
+    credential_version_id: str | None = None,
+    rate_card_id: str | None = None,
+    billing_provider: str | None = None,
+    requested_model_name: str | None = None,
+    resolved_model_name: str | None = None,
+    served_model_name: str | None = None,
 ) -> bool:
+    billable = execution_charge is not None
+    if success and not billable:
+        require_provider_execution_accounting(enabled=True, tenant_id=tenant_id)
+        raise LLMUsageAccountingError("Successful LLM usage requires a complete ExecutionCharge")
+    if billable:
+        require_provider_execution_accounting(enabled=True, tenant_id=tenant_id)
+        if not isinstance(execution_charge, ExecutionCharge):
+            raise LLMUsageAccountingError("Billable LLM usage requires a complete ExecutionCharge")
+        identities = {
+            "installation_id": installation_id,
+            "billing_scope_id": billing_scope_id,
+            "credential_version_id": credential_version_id,
+        }
+        missing_identities = [name for name, value in identities.items() if type(value) is not str or not value]
+        if missing_identities:
+            raise LLMUsageAccountingError(
+                f"Billable LLM usage requires billing identities: {', '.join(missing_identities)}"
+            )
+        try:
+            recorded_total = _decimal_cost(total_cost_usd)
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise ValueError("record_llm_usage payload 'total_cost_usd' must be numeric") from exc
+        if execution_charge.total != recorded_total:
+            raise LLMUsageAccountingError("ExecutionCharge total must equal total_cost_usd")
+        if execution_charge.source == "rate_card" or (
+            execution_charge.source == "estimated_ceiling" and rate_card_id is not None
+        ):
+            if not rate_card_id or rate_card_id != execution_charge.source_reference:
+                raise LLMUsageAccountingError("Card-priced execution charges require the matching rate_card_id")
+        elif rate_card_id is not None:
+            raise LLMUsageAccountingError("Request-total execution charges cannot carry rate_card_id")
     if not tenant_id:
         return False
     conversation_id = getattr(context, "conversation_id", None)
@@ -2846,7 +4207,25 @@ async def record_llm_usage_event(
         # No precomputed cost breakdown (failure paths, zero-token calls):
         # stamp the rate snapshot in effect when the row is written.
         pricing_version = get_pricing_version()
-    canonical_model = get_canonical_model_id(model) or model
+    canonical_model = get_canonical_model_id(served_model_name or model) or served_model_name or model
+    canonical_requested_model = (
+        get_canonical_model_id(requested_model_name) or requested_model_name if requested_model_name else None
+    )
+    canonical_resolved_model = (
+        get_canonical_model_id(resolved_model_name) or resolved_model_name if resolved_model_name else None
+    )
+    canonical_served_model = (
+        get_canonical_model_id(served_model_name) or served_model_name if served_model_name else None
+    )
+    recorded_provider = billing_provider or get_model_provider(canonical_model)
+    if type(recorded_provider) is not str or not recorded_provider:
+        raise LLMUsageAccountingError(f"Cannot identify billing provider for model {canonical_model!r}")
+    if metadata is not None and type(metadata) is not dict:
+        raise ValueError(f"record_llm_usage payload 'metadata' must be a dict, got {type(metadata).__name__}")
+    event_metadata = dict(metadata) if metadata is not None else {}
+    reservation_identities = _budget_reservation_identities(budget_reservations)
+    if reservation_identities:
+        event_metadata[BUDGET_RESERVATION_METADATA_KEY] = {"budget_reservations": reservation_identities}
     usage_event = LlmUsageOutboxPayload(
         usage_event_key=usage_event_key or f"llm_usage_{uuid.uuid4().hex}",
         created_at=event_created_at or datetime.now(timezone.utc),
@@ -2857,7 +4236,7 @@ async def record_llm_usage_event(
         agent_name=_resolve_usage_agent_name(context),
         conversation_id=conversation_id,
         call_id=getattr(context, "call_id", None),
-        provider=get_model_provider(canonical_model),
+        provider=recorded_provider,
         model_name=canonical_model,
         input_tokens=input_tokens,
         output_tokens=output_tokens,
@@ -2874,12 +4253,20 @@ async def record_llm_usage_event(
         duration_ms=duration_ms,
         success=success,
         error_type=error_type,
-        metadata=metadata if metadata is not None else {},
+        metadata=event_metadata,
+        execution_charge=execution_charge,
+        installation_id=installation_id,
+        billing_scope_id=billing_scope_id,
+        credential_version_id=credential_version_id,
+        rate_card_id=rate_card_id,
+        requested_model_name=canonical_requested_model,
+        resolved_model_name=canonical_resolved_model,
+        served_model_name=canonical_served_model or canonical_model,
     )
     payload = usage_event.to_payload()
     if provider_budget_attempt is not None:
         try:
-            if usage_event.success:
+            if billable:
                 outcome = await provider_budget_attempt.manager.settle(
                     provider_budget_attempt.admitted,
                     usage_event=usage_event,
@@ -2915,49 +4302,119 @@ async def record_llm_usage_event(
             raise LLMUsageAccountingError(
                 "LLM usage and its budget operation could not be committed atomically"
             ) from exc
-    if usage_event.total_cost_usd <= 0 and budget_reservations and budget_reservations.has_reservations:
-        await _release_budget_reservation_bundle(
-            budget_reservations,
-            model=model,
-            operation=usage_event.metadata.get("operation"),
-            raise_on_exhaustion=False,
-        )
     usage_recorded = await _enqueue_llm_usage_event_payload(
         tenant_id=tenant_id,
         model=model,
         payload=payload,
         budget_reservations=budget_reservations,
+        provider_dispatch_attempt=provider_dispatch_attempt,
     )
-    if usage_recorded and total_cost_usd > 0 and budget_reservations and budget_reservations.has_reservations:
-        try:
-            released = await _release_budget_reservation_bundle(
-                budget_reservations,
-                model=model,
-                operation=(metadata or {}).get("operation"),
-                raise_on_exhaustion=False,
-            )
-            if not released:
-                raise RuntimeError("Budget reservation release retry exhausted")
-        except Exception as exc:  # noqa: BLE001 - usage is durable; preserve the provider response.
-            logger.error(
-                f"Failed to release LLM budget reservations for model '{model}' after usage event enqueue; "
-                f"preserving successful provider response: {exc}",
-                exc_info=True,
-                event="llm.budget_reservation_release.failed",
-                data={
-                    "tenant_id": tenant_id,
-                    "user_id": payload.get("user_id"),
-                    "operation": (metadata or {}).get("operation"),
-                    "cost": total_cost_usd,
-                    "usage_event_enqueue_started": True,
-                },
-            )
-            _emit_llm_histograms_async(
-                model=model,
-                histograms={},
-                counters={"llm.budget_reservation_release.failed": 1},
-            )
     return usage_recorded
+
+
+def _largest_budget_reservation(
+    budget_reservations: _BudgetReservationBundle | None,
+) -> _BudgetReservation | None:
+    """Return the held reservation that bounds the request's spend."""
+    if budget_reservations is None:
+        return None
+    held = [
+        reservation for reservation in (budget_reservations.tenant, budget_reservations.user) if reservation is not None
+    ]
+    return max(held, key=lambda reservation: reservation.amount) if held else None
+
+
+def _budget_reservation_ceiling(budget_reservations: _BudgetReservationBundle | None) -> str | None:
+    reservation = _largest_budget_reservation(budget_reservations)
+    return canonical_decimal(reservation.amount) if reservation is not None else None
+
+
+def _budget_reservation_identities(
+    budget_reservations: _BudgetReservationBundle | None,
+) -> list[dict[str, str]]:
+    if budget_reservations is None or not budget_reservations.has_reservations:
+        return []
+    return [
+        {"key": reservation.key, "reservation_id": reservation.reservation_id}
+        for reservation in (
+            budget_reservations.tenant if budget_reservations is not None else None,
+            budget_reservations.user if budget_reservations is not None else None,
+        )
+        if reservation is not None
+    ]
+
+
+async def arm_provider_dispatch_accounting(
+    *,
+    tenant_id: str | None,
+    model: str,
+    usage_event_key: str,
+    budget_reservations: _BudgetReservationBundle | None,
+    operation: str = "chat_completion",
+    provider_request_id: str | None = None,
+    charge_plan: ProviderChargePlan | None = None,
+    request_params: Mapping[str, Any] | None = None,
+    requested_model_name: str | None = None,
+    resolved_model_name: str | None = None,
+) -> ProviderDispatchAttempt | None:
+    if tenant_id is None:
+        return None
+    reservations = _budget_reservation_identities(budget_reservations)
+    if config_settings.AGENTFLOW_CONTROL_DATABASE_URL and charge_plan is None:
+        raise LLMUsageAccountingError("Provider dispatch evidence requires a captured charge plan")
+    canonical_model = get_canonical_model_id(model) or model
+    canonical_requested_model = (
+        get_canonical_model_id(requested_model_name) or requested_model_name
+        if requested_model_name
+        else canonical_model
+    )
+    canonical_resolved_model = get_canonical_model_id(resolved_model_name or model) or resolved_model_name or model
+    provider = charge_plan.provider if charge_plan is not None else get_model_provider(canonical_model)
+    billing_scope_id = charge_plan.billing_scope_id if charge_plan is not None else "local-development"
+    credential_version_id = charge_plan.credential_version_id if charge_plan is not None else "local-development"
+    release_payload = (
+        {
+            "usage_event_key": usage_event_key,
+            "provider": provider,
+            "model_name": canonical_model,
+            "reservations": reservations,
+        }
+        if reservations
+        else None
+    )
+    attempt = await arm_provider_dispatch_attempt(
+        tenant_id=tenant_id,
+        usage_event_key=usage_event_key,
+        budget_reservation_release=release_payload,
+        dispatch_evidence={
+            "provider": provider,
+            "model_name": canonical_model,
+            "requested_model_name": canonical_requested_model or canonical_model,
+            "resolved_model_name": canonical_resolved_model,
+            "operation": operation,
+            "installation_id": (
+                charge_plan.installation_id if charge_plan is not None else _agentflow_execution_installation_id()
+            ),
+            "billing_scope_id": billing_scope_id,
+            "credential_version_id": credential_version_id,
+            "principal_type": get_usage_principal_type(),
+            "rate_card_id": charge_plan.rate_card_id if charge_plan is not None else None,
+            # The one durable bound on this request's spend if the process
+            # dies before any outcome comes back.
+            "reservation_ceiling_usd": _budget_reservation_ceiling(budget_reservations),
+            "provider_request_id": provider_request_id,
+            "request_digest": _provider_request_digest(request_params or {"model": canonical_model}),
+        },
+    )
+    if attempt is not None:
+        try:
+            await mark_provider_dispatch_attempt_dispatchable(attempt)
+        except (asyncio.CancelledError, Exception):
+            await await_cancellation_safe(cancel_provider_dispatch_attempt(attempt))
+            raise
+    if attempt is not None and budget_reservations is not None:
+        budget_reservations.release_delegated = True
+    return attempt
 
 
 async def _enqueue_llm_usage_event_payload(
@@ -2966,12 +4423,29 @@ async def _enqueue_llm_usage_event_payload(
     model: str,
     payload: dict[str, Any],
     budget_reservations: _BudgetReservationBundle | None = None,
+    provider_dispatch_attempt: ProviderDispatchAttempt | None = None,
 ) -> bool:
     try:
-        from framework.database.connection import tenant_context
+        from framework.database.connection import get_database, tenant_context
 
+        if provider_dispatch_attempt is not None and provider_dispatch_attempt.tenant_id != tenant_id:
+            raise ValueError("Provider dispatch attempt tenant does not match the usage event tenant")
         async with _accounting_db_semaphore(tenant_id), tenant_context(tenant_id):
-            await enqueue_outbox(HANDLER_RECORD_LLM_USAGE, payload)
+            if provider_dispatch_attempt is None:
+                await enqueue_outbox(HANDLER_RECORD_LLM_USAGE, payload)
+            else:
+                database = await get_database()
+                async with database.async_session_factory() as session:
+                    await prepare_provider_dispatch_finalization_in_session(
+                        session,
+                        provider_dispatch_attempt,
+                    )
+                    outbox_id = await enqueue_outbox_in_session(session, HANDLER_RECORD_LLM_USAGE, payload)
+                    await session.commit()
+                schedule_outbox_apply(outbox_id, HANDLER_RECORD_LLM_USAGE, payload)
+        if budget_reservations is not None and budget_reservations.has_reservations:
+            budget_reservations.accounting_failed = False
+            budget_reservations.release_delegated = True
         return True
     except Exception as exc:  # noqa: BLE001 - convert durable accounting failures into a typed runtime error
         logger.warning(
@@ -2979,7 +4453,18 @@ async def _enqueue_llm_usage_event_payload(
             event="llm_usage.enqueue_failed",
             data={"tenant": tenant_id, "model": model, "error": str(exc)},
         )
-        if float(payload["total_cost_usd"]) > 0 and budget_reservations and budget_reservations.has_reservations:
+        if payload.get("success") is True:
+            if budget_reservations is not None and budget_reservations.has_reservations:
+                budget_reservations.accounting_failed = True
+            reservation_detail = (
+                "; the budget reservation will remain until its lease expires"
+                if budget_reservations is not None and budget_reservations.has_reservations
+                else ""
+            )
+            raise LLMUsageAccountingError(
+                f"Successful LLM usage could not be durably recorded{reservation_detail}"
+            ) from exc
+        if Decimal(str(payload["total_cost_usd"])) > 0 and budget_reservations and budget_reservations.has_reservations:
             budget_reservations.accounting_failed = True
             raise LLMUsageAccountingError(
                 "LLM usage could not be durably recorded; the budget reservation will remain until its lease expires"
@@ -3057,11 +4542,20 @@ async def check_and_reserve_tenant_capacity(
             response_metadata=response_metadata,
         )
         raise
-    await _release_budget_reservation_bundle_with_trace(
-        reservations,
-        response_metadata=response_metadata,
-    )
     return reservations
+
+
+async def reserve_tenant_budget_capacity(
+    tenant_id: str | None,
+    context: Any | None = None,
+) -> _BudgetReservationBundle:
+    """Reserve one additional provider attempt without consuming another logical-request RPM slot."""
+    if not tenant_id:
+        return _BudgetReservationBundle()
+    return await _reserve_tenant_and_user_budget(
+        tenant_id,
+        _resolve_usage_user_id(context),
+    )
 
 
 def _budget_context_for_provider_attempt(context: Any | None) -> BudgetContext | None:
@@ -3277,64 +4771,35 @@ prepare_chat_provider_budget_attempt = _prepare_provider_budget_attempt
 mark_provider_budget_attempt_started = _mark_provider_budget_attempt_started
 
 
-async def _resolve_litellm_credentials_with_governance(
+async def _resolve_cached_litellm_credentials(
     tenant_id: str | None,
     *,
-    context: Any | None,
     target_model: str,
     response_metadata: dict[str, Any] | None = None,
-) -> _GovernedCredentials:
-    async def _resolve_credentials() -> Any:
-        with _diagnostic_span(
-            response_metadata,
-            _PREPARE_MODEL_STREAM_DIAGNOSTIC,
-            "credential_lookup",
-            "Credential lookup",
-            input_data={"tenant_scoped": bool(tenant_id), "model": target_model},
-        ) as credential_span:
-            cached = cached_tenant_litellm_credentials(tenant_id, target_model)
-            if cached is not None:
-                if credential_span is not None:
-                    credential_span["result"] = {
-                        "credential_param_count": len(cached.params),
-                        "cache_hit": True,
-                    }
-                return cached
-            credentials = await resolve_tenant_litellm_credentials(tenant_id, target_model)
-            store_tenant_litellm_credentials(tenant_id, target_model, credentials)
+) -> Any:
+    with _diagnostic_span(
+        response_metadata,
+        _PREPARE_MODEL_STREAM_DIAGNOSTIC,
+        "credential_lookup",
+        "Credential lookup",
+        input_data={"tenant_scoped": bool(tenant_id), "model": target_model},
+    ) as credential_span:
+        cached = cached_tenant_litellm_credentials(tenant_id, target_model)
+        if cached is not None:
             if credential_span is not None:
                 credential_span["result"] = {
-                    "credential_param_count": len(getattr(credentials, "params", {}) or {}),
-                    "cache_hit": False,
+                    "credential_param_count": len(cached.params),
+                    "cache_hit": True,
                 }
-            return credentials
-
-    credential_task = asyncio.create_task(_resolve_credentials())
-    budget_reservations = _BudgetReservationBundle()
-    try:
-        # Legacy monthly-cap enforcement. Every consumer of this bundle
-        # (release, settle, accounting-failure) stayed wired through the
-        # provider-extensible refactor; only its producer was replaced. This
-        # restores the producer. ``check_and_reserve_tenant_capacity`` performs
-        # the per-user rate-limit reservation itself, after the budget check, so
-        # a budget-exceeded request never consumes shared RPM allowance.
-        budget_reservations = await check_and_reserve_tenant_capacity(
-            tenant_id,
-            context=context,
-            response_metadata=response_metadata,
-        )
-    except (asyncio.CancelledError, Exception):
-        if not credential_task.done():
-            credential_task.cancel()
-        await asyncio.gather(credential_task, return_exceptions=True)
-        raise
-
-    try:
-        return _GovernedCredentials(await credential_task, budget_reservations)
-    except (asyncio.CancelledError, Exception):
-        if budget_reservations.has_reservations:
-            await _release_budget_reservation_bundle(budget_reservations, operation="credential_lookup")
-        raise
+            return cached
+        credentials = await resolve_tenant_litellm_credentials(tenant_id, target_model)
+        store_tenant_litellm_credentials(tenant_id, target_model, credentials)
+        if credential_span is not None:
+            credential_span["result"] = {
+                "credential_param_count": len(getattr(credentials, "params", {}) or {}),
+                "cache_hit": False,
+            }
+        return credentials
 
 
 async def record_raw_chat_completion_usage(
@@ -3346,13 +4811,23 @@ async def record_raw_chat_completion_usage(
     duration_ms: int,
     usage_event_key: str | None = None,
     provider_budget_attempt: _ProviderBudgetAttempt | None = None,
+    budget_reservations: _BudgetReservationBundle | None = None,
+    provider_dispatch_attempt: ProviderDispatchAttempt | None = None,
+    credential_version_reference: str | None = None,
+    charge_plan: ProviderChargePlan | None = None,
+    success: bool = True,
+    error_type: str | None = None,
+    operation: str = "chat_completion",
+    requested_model_name: str | None = None,
+    resolved_model_name: str | None = None,
+    requested_service_tier: str | None = None,
 ) -> None:
     """Record a usage event for a non-streaming chat completion obtained from a
     raw ``litellm.acompletion`` call that bypasses ``create_chat_completion``.
 
     Reuses the same token/cost extraction as the service's non-streaming
     recording path (``_extract_cache_tokens`` / ``_extract_reasoning_tokens`` /
-    ``_cost_breakdown_with_requested_floor``) so probe calls bill identically to
+    ``_cost_breakdown_for_exact_model``) so probe calls bill identically to
     served traffic. ``context`` carries attribution (e.g. the ``System`` bucket
     for admin connectivity tests)."""
     # Keep this token/cost/record/spend sequence in sync with the service's
@@ -3361,13 +4836,15 @@ async def record_raw_chat_completion_usage(
     # shared helper: the service copy interleaves these steps with
     # ``_record_context_metrics``, LLMObs span annotation, ``effective_service_tier``
     # and ``enable_cost_tracking`` gating that this probe path has no use for.
+    del credential_version_reference
+    if tenant_id is not None and charge_plan is None:
+        raise LLMUsageAccountingError("Successful raw chat usage requires a captured provider charge plan")
     usage = getattr(response, "usage", None)
     input_tokens = usage_int(usage, "prompt_tokens", "input_tokens")
     output_tokens = usage_int(usage, "completion_tokens", "output_tokens")
-    cache_read_tokens, cache_creation_tokens = _extract_cache_tokens(usage)
+    cache_usage = _extract_cache_tokens(usage)
+    cache_read_tokens, cache_creation_tokens = cache_usage
     reasoning_tokens = _extract_reasoning_tokens(usage)
-    total_tokens = input_tokens + output_tokens
-
     usage_input_cost = 0.0
     output_cost = 0.0
     cached_cost = 0.0
@@ -3375,33 +4852,55 @@ async def record_raw_chat_completion_usage(
     total_cost = 0.0
     pricing_version = get_pricing_version()
     pricing_basis: dict[str, Any] = {}
-    if total_tokens > 0:
-        non_cached_input = max(0, input_tokens - cache_read_tokens - cache_creation_tokens)
-        cost_model = _response_model_name(response, model)
-        breakdown, _ = _cost_breakdown_with_requested_floor(
-            model_name=cost_model,
-            requested_model_name=model,
-            input_tokens=non_cached_input,
-            output_tokens=output_tokens,
-            cached_tokens=cache_read_tokens,
-            cache_write_tokens=cache_creation_tokens,
-            service_tier=None,
-            cache_write_ttl=_cache_write_ttl_for_pricing(cost_model, cache_creation_tokens),
-        )
-        if breakdown is None:
-            raise ModelPricingMissingError(cost_model)
-        usage_input_cost = breakdown["input_cost_usd"]
-        output_cost = breakdown["output_cost_usd"]
-        cached_cost = breakdown["cached_cost_usd"]
-        cache_write_cost = breakdown["cache_write_cost_usd"]
-        total_cost = breakdown["total_cost_usd"]
-        pricing_version = breakdown["pricing_version"]
-        pricing_basis = breakdown["pricing_basis"]
+    exact_receipt = _provider_cost_receipt_or_none(requested_model_name=model, result=response, usage=usage)
+    _require_rate_card_provider_usage(
+        model=model,
+        usage=usage,
+        charge_plan=charge_plan,
+        receipt=exact_receipt,
+    )
+    execution_charge: ExecutionCharge | None = None
+    non_cached_input = max(0, input_tokens - cache_read_tokens - cache_creation_tokens)
+    cost_model = _rate_card_accounting_model_name(
+        _response_model_name(response, model),
+        charge_plan=charge_plan,
+    )
+    breakdown, _ = _cost_breakdown_for_exact_model(
+        model_name=cost_model,
+        requested_model_name=model,
+        input_tokens=non_cached_input,
+        output_tokens=output_tokens,
+        cached_tokens=cache_read_tokens,
+        cache_write_tokens=cache_creation_tokens,
+        service_tier=_service_tier_for_exact_accounting(
+            model=model,
+            charge_plan=charge_plan,
+            requested_service_tier=requested_service_tier,
+            provider_reported_service_tier=_provider_reported_service_tier(response),
+        ),
+        cache_write_5m_tokens=cache_usage.cache_write_5m_tokens,
+        cache_write_1h_tokens=cache_usage.cache_write_1h_tokens,
+        cache_write_ttl_breakdown_present=cache_usage.ttl_breakdown_present,
+        result=response,
+        usage=usage,
+        receipt=exact_receipt,
+        charge_plan=charge_plan,
+    )
+    if breakdown is None:
+        raise ModelPricingMissingError(cost_model)
+    usage_input_cost = breakdown["input_cost_usd"]
+    output_cost = breakdown["output_cost_usd"]
+    cached_cost = breakdown["cached_cost_usd"]
+    cache_write_cost = breakdown["cache_write_cost_usd"]
+    total_cost = breakdown["total_cost_usd"]
+    pricing_version = breakdown["pricing_version"]
+    pricing_basis = breakdown["pricing_basis"]
+    execution_charge = breakdown["execution_charge"]
 
-    await record_llm_usage_event(
+    recorded = await record_llm_usage_event(
         tenant_id=tenant_id,
         context=context,
-        model=model,
+        model=cost_model,
         input_tokens=input_tokens,
         output_tokens=output_tokens,
         cached_tokens=cache_read_tokens,
@@ -3416,10 +4915,24 @@ async def record_raw_chat_completion_usage(
         pricing_basis=pricing_basis,
         usage_event_key=usage_event_key,
         duration_ms=duration_ms,
-        success=True,
-        metadata={"operation": "chat_completion", "stream": False},
+        success=success,
+        error_type=error_type,
+        metadata={"operation": operation, "stream": False},
         provider_budget_attempt=provider_budget_attempt,
+        budget_reservations=budget_reservations,
+        provider_dispatch_attempt=provider_dispatch_attempt,
+        execution_charge=execution_charge,
+        installation_id=charge_plan.installation_id if charge_plan is not None else None,
+        billing_scope_id=charge_plan.billing_scope_id if charge_plan is not None else None,
+        credential_version_id=charge_plan.credential_version_id if charge_plan is not None else None,
+        rate_card_id=charge_plan.rate_card_id if charge_plan is not None else None,
+        billing_provider=charge_plan.provider if charge_plan is not None else None,
+        requested_model_name=requested_model_name or model,
+        resolved_model_name=resolved_model_name or model,
+        served_model_name=cost_model,
     )
+    if tenant_id and not recorded:
+        raise LLMUsageAccountingError("Billable raw chat usage could not be durably recorded")
 
 
 async def record_raw_embedding_usage(
@@ -3431,46 +4944,204 @@ async def record_raw_embedding_usage(
     duration_ms: int,
     usage_event_key: str | None = None,
     provider_budget_attempt: _ProviderBudgetAttempt | None = None,
+    budget_reservations: _BudgetReservationBundle | None = None,
+    provider_dispatch_attempt: ProviderDispatchAttempt | None = None,
+    credential_version_reference: str | None = None,
+    charge_plan: ProviderChargePlan | None = None,
+    metadata: dict[str, Any] | None = None,
+    requested_model_name: str | None = None,
+    resolved_model_name: str | None = None,
 ) -> None:
     """Record a usage event for an embedding obtained from a raw
     ``litellm.aembedding`` call that bypasses the embedder pipeline.
 
-    Like ``LiteLLMEmbedder._record_embedding_usage``, bills input tokens only at
-    ``embedding_input_cost_per_token`` and stamps the ``operation='embedding'``
-    marker so the by-agent usage rollup keeps excluding embeddings (they stay in
-    totals/by-model only)."""
+    Direct providers use the request-time embedding rate card with Decimal
+    arithmetic. Receipt-authoritative providers must return their exact charge
+    in the completed response or accounting fails closed."""
+    del credential_version_reference
+    if tenant_id is not None and charge_plan is None:
+        raise LLMUsageAccountingError("Successful raw embedding usage requires a captured provider charge plan")
     usage = getattr(response, "usage", None)
-    input_tokens = usage_int(usage, "prompt_tokens", "input_tokens", "total_tokens")
-    pricing = embedding_input_pricing(model)
-    if input_tokens > 0 and pricing is None:
-        raise ModelPricingMissingError(model)
+    event_metadata = {"operation": "embedding", **(metadata or {}), **_provider_usage_metadata(usage)}
+    usage_fields = ("prompt_tokens", "input_tokens", "total_tokens")
+    input_tokens = usage_int(usage, *usage_fields)
+    requested_model = requested_model_name or model
+    resolved_model = resolved_model_name or model
+    served_model = _response_model_name(response, resolved_model)
+    accounting_model = served_model
+    ceiling: CostBreakdown | None = None
+    exact_receipt: ProviderCostReceipt | None = None
+    try:
+        exact_receipt = _provider_cost_receipt_or_none(requested_model_name=model, result=response, usage=usage)
+        if exact_receipt is None and not any(usage_field(usage, field) is not None for field in usage_fields):
+            raise LLMUsageAccountingError("Successful embedding response omitted billable token usage")
+        if requires_exact_provider_cost_receipt(model) and exact_receipt is None:
+            raise ProviderCostReceiptMissingError(model)
+        if charge_plan is not None and charge_plan.rate_card is not None:
+            accounting_model = _rate_card_accounting_model_name(served_model, charge_plan=charge_plan)
+    except ModelPricingMissingError as pricing_exc:
+        # The embedding was produced and billed; only its exact price is
+        # unavailable. Bound it rather than dropping the charge.
+        exact_receipt = None
+        ceiling = _apply_estimated_ceiling(
+            _estimated_ceiling_breakdown(
+                requested_model_name=model,
+                charge_plan=charge_plan,
+                budget_reservations=budget_reservations,
+                input_tokens=input_tokens,
+            ),
+            exc=pricing_exc,
+            model=model,
+            tenant_id=tenant_id,
+            operation="embedding",
+        )
+    pricing = embedding_input_pricing(accounting_model)
+    if (
+        ceiling is None
+        and not requires_exact_provider_cost_receipt(model)
+        and input_tokens > 0
+        and pricing is None
+        and (charge_plan is None or charge_plan.rate_card is None)
+    ):
+        # Preflight proved the REQUESTED embedding model priceable; the provider
+        # served a model id we have no rate for. The embedding was produced and
+        # billed, so bound the charge instead of dropping it. The ceiling still
+        # re-raises when no basis exists at all.
+        ceiling = _apply_estimated_ceiling(
+            _estimated_ceiling_breakdown(
+                requested_model_name=model,
+                charge_plan=charge_plan,
+                budget_reservations=budget_reservations,
+                input_tokens=input_tokens,
+            ),
+            exc=ModelPricingMissingError(accounting_model),
+            model=accounting_model,
+            tenant_id=tenant_id,
+            operation="embedding",
+        )
     rate = pricing["rate"] if pricing is not None else None
-    cost = input_tokens * rate if rate is not None and input_tokens > 0 else 0.0
+    cost = Decimal(input_tokens) * rate if rate is not None and input_tokens > 0 else Decimal(0)
+    pricing_version = pricing["pricing_version"] if pricing is not None else get_pricing_version()
+    pricing_basis: dict[str, Any]
+    execution_charge: ExecutionCharge | None = None
+    rate_card_id: str | None = None
+    if ceiling is not None:
+        cost = ceiling["total_cost_usd"]
+        pricing_version = ceiling["pricing_version"]
+        pricing_basis = {**ceiling["pricing_basis"], "billable_units": input_tokens, "operation": "embedding"}
+        execution_charge = ceiling["execution_charge"]
+        rate_card_id = _charge_rate_card_id(execution_charge, charge_plan)
+    elif exact_receipt is not None:
+        breakdown, _ = _cost_breakdown_for_exact_model(
+            model_name=accounting_model,
+            requested_model_name=model,
+            input_tokens=input_tokens,
+            output_tokens=0,
+            cached_tokens=0,
+            cache_write_tokens=0,
+            service_tier=None,
+            result=response,
+            usage=usage,
+            receipt=exact_receipt,
+            charge_plan=charge_plan,
+        )
+        if breakdown is None:
+            raise ModelPricingMissingError(model)
+        cost = breakdown["total_cost_usd"]
+        pricing_version = breakdown["pricing_version"]
+        pricing_basis = {**breakdown["pricing_basis"], "billable_units": input_tokens, "operation": "embedding"}
+        execution_charge = breakdown["execution_charge"]
+    elif charge_plan is not None and charge_plan.rate_card is not None:
+        execution_charge = price_provider_rate_card(
+            rate_card=charge_plan.rate_card,
+            model=accounting_model,
+            operation=charge_plan.operation,
+            request_dimensions=_captured_rate_card_dimensions(
+                charge_plan=charge_plan,
+                model=accounting_model,
+                service_tier=None,
+                billable_input_tokens=input_tokens,
+                cache_write_tokens=0,
+                cache_write_ttl=None,
+            ),
+            meter_quantities={"input_tokens": Decimal(input_tokens)},
+        )
+        cost = execution_charge.total
+        pricing_version = charge_plan.rate_card.source_version
+        rate_card_id = charge_plan.rate_card.rate_card_id
+        pricing_basis = {
+            "pricing_source": "provider_rate_card",
+            "rate_card_id": rate_card_id,
+            "rate_card_source": charge_plan.rate_card.source,
+            "rate_card_digest": charge_plan.rate_card.digest,
+            "billable_units": input_tokens,
+            "operation": "embedding",
+        }
+    elif pricing is not None:
+        pricing_basis = {
+            **pricing,
+            "rate": str(rate),
+            "billable_units": input_tokens,
+            "operation": "embedding",
+        }
+        execution_charge = ExecutionCharge(
+            source="rate_card",
+            source_reference=pricing_version,
+            lines=(
+                BillableLineItem(
+                    meter="input_tokens",
+                    quantity=Decimal(input_tokens),
+                    unit="token",
+                    unit_size=Decimal(1),
+                    unit_price=rate,
+                    amount=cost,
+                    dimensions={
+                        "model": get_canonical_model_id(accounting_model) or accounting_model,
+                        "operation": "embedding",
+                    },
+                ),
+            ),
+            total=cost,
+        )
+    else:
+        pricing_basis = {"pricing_source": "missing", "operation": "embedding"}
 
-    await record_llm_usage_event(
+    # A request-total charge (a provider receipt, or a ceiling with no card
+    # behind it) allocates nothing across meters.
+    component_input_cost = cost if _charge_allocates_across_meters(execution_charge, rate_card_id) else Decimal(0)
+    recorded = await record_llm_usage_event(
         tenant_id=tenant_id,
         context=context,
-        model=model,
+        model=accounting_model,
         input_tokens=input_tokens,
         output_tokens=0,
         cached_tokens=0,
         cache_write_tokens=0,
-        input_cost_usd=cost,
+        input_cost_usd=component_input_cost,
         total_cost_usd=cost,
-        pricing_version=pricing["pricing_version"] if pricing is not None else None,
-        pricing_basis={
-            **pricing,
-            "billable_units": input_tokens,
-            "operation": "embedding",
-        }
-        if pricing is not None
-        else {"pricing_source": "missing", "operation": "embedding"},
+        pricing_version=pricing_version,
+        pricing_basis=pricing_basis,
         usage_event_key=usage_event_key,
         duration_ms=duration_ms,
         success=True,
-        metadata={"operation": "embedding", "pricing_source": "litellm.model_cost"},
+        metadata=event_metadata,
         provider_budget_attempt=provider_budget_attempt,
+        budget_reservations=budget_reservations,
+        provider_dispatch_attempt=provider_dispatch_attempt,
+        execution_charge=execution_charge,
+        installation_id=charge_plan.installation_id if charge_plan is not None else None,
+        billing_scope_id=charge_plan.billing_scope_id if charge_plan is not None else None,
+        credential_version_id=charge_plan.credential_version_id if charge_plan is not None else None,
+        rate_card_id=rate_card_id,
+        billing_provider=charge_plan.provider if charge_plan is not None else None,
+        requested_model_name=requested_model,
+        resolved_model_name=resolved_model,
+        served_model_name=accounting_model,
     )
+    if tenant_id and not recorded:
+        if budget_reservations is not None:
+            budget_reservations.accounting_failed = True
+        raise LLMUsageAccountingError("Embedding usage could not be durably recorded")
 
 
 async def record_provider_attempt_failure(
@@ -3480,26 +5151,58 @@ async def record_provider_attempt_failure(
     model: str,
     operation: str,
     usage_event_key: str,
-    provider_budget_attempt: _ProviderBudgetAttempt | None,
+    provider_budget_attempt: _ProviderBudgetAttempt | None = None,
+    budget_reservations: _BudgetReservationBundle | None = None,
+    provider_dispatch_attempt: ProviderDispatchAttempt | None = None,
+    provider_started: bool = True,
+    provider_request_id: str | None = None,
     duration_ms: int,
     error_type: str,
+    billing_provider: str | None = None,
+    requested_model_name: str | None = None,
+    resolved_model_name: str | None = None,
+    served_model_name: str | None = None,
 ) -> bool:
     """Durably retain an attempted provider call as uncertain spend."""
 
-    return await record_llm_usage_event(
+    if provider_budget_attempt is not None:
+        return await record_llm_usage_event(
+            tenant_id=tenant_id,
+            context=context,
+            model=model,
+            input_tokens=0,
+            output_tokens=0,
+            cached_tokens=0,
+            cache_write_tokens=0,
+            usage_event_key=usage_event_key,
+            duration_ms=duration_ms,
+            success=False,
+            error_type=error_type,
+            metadata={"operation": operation},
+            provider_budget_attempt=provider_budget_attempt,
+            billing_provider=billing_provider,
+            requested_model_name=requested_model_name,
+            resolved_model_name=resolved_model_name,
+            served_model_name=served_model_name,
+        )
+    return await _record_failed_provider_attempt(
         tenant_id=tenant_id,
         context=context,
         model=model,
-        input_tokens=0,
-        output_tokens=0,
-        cached_tokens=0,
-        cache_write_tokens=0,
         usage_event_key=usage_event_key,
         duration_ms=duration_ms,
-        success=False,
         error_type=error_type,
-        metadata={"operation": operation},
-        provider_budget_attempt=provider_budget_attempt,
+        operation=operation,
+        stream=False,
+        reasoning_effort=None,
+        provider_started=provider_started,
+        provider_request_id=provider_request_id,
+        budget_reservations=budget_reservations,
+        provider_dispatch_attempt=provider_dispatch_attempt,
+        billing_provider=billing_provider,
+        requested_model_name=requested_model_name,
+        resolved_model_name=resolved_model_name,
+        served_model_name=served_model_name,
     )
 
 
@@ -4104,9 +5807,8 @@ _TOOLS_TO_RESPONSES_CACHE: dict[int, tuple[list[dict], list[dict]]] = {}
 _TOOLS_TO_RESPONSES_CACHE_MAX = 32
 
 
-def _extract_cache_tokens(usage: Any) -> tuple[int, int]:
-    """Extract ``(cache_read_tokens, cache_creation_tokens)`` from a provider
-    usage payload, handling both Anthropic and OpenAI naming conventions.
+def _extract_cache_tokens(usage: Any) -> _CacheTokenUsage:
+    """Extract aggregate cache usage plus exact Anthropic/Bedrock TTL writes.
 
     Anthropic (via the chat-completions bridge — the common Anthropic path)
     surfaces cache counters in two places on litellm's ``Usage`` object:
@@ -4127,32 +5829,98 @@ def _extract_cache_tokens(usage: Any) -> tuple[int, int]:
     ``input_tokens_details.cached_tokens`` and reports no creation counter
     (caching is automatic, not explicit).
 
-    Missing fields return ``(0, 0)``; present malformed fields raise because
-    cache counters feed billable token math.
+    Anthropic exposes ``cache_creation.ephemeral_5m_input_tokens`` and
+    ``ephemeral_1h_input_tokens``. Bedrock Converse exposes the equivalent
+    ``cacheDetails=[{ttl, inputTokens}]`` array. When either TTL breakdown is
+    present, it must reconcile exactly to the aggregate write count.
+
+    Missing fields return zero values; present malformed fields raise because
+    cache counters feed billable token math. Iteration retains the historical
+    ``(cache_read_tokens, cache_creation_tokens)`` interface for non-pricing
+    callers.
     """
     if usage is None:
-        return 0, 0
+        return _CacheTokenUsage(0, 0)
 
+    cache_read_field = usage_field(usage, "cache_read_input_tokens")
+    if cache_read_field is None:
+        cache_read_field = usage_field(usage, "cacheReadInputTokens")
+    cache_create_field = usage_field(usage, "cache_creation_input_tokens")
+    if cache_create_field is None:
+        cache_create_field = usage_field(usage, "cacheWriteInputTokens")
     cache_read = (
-        usage_int(usage, "cache_read_input_tokens")
-        if usage_field(usage, "cache_read_input_tokens") is not None
-        else None
+        usage_int(usage, "cache_read_input_tokens", "cacheReadInputTokens") if cache_read_field is not None else None
     )
     cache_create = (
-        usage_int(usage, "cache_creation_input_tokens")
-        if usage_field(usage, "cache_creation_input_tokens") is not None
+        usage_int(usage, "cache_creation_input_tokens", "cacheWriteInputTokens")
+        if cache_create_field is not None
         else None
     )
 
-    if cache_read is None or cache_create is None:
-        details = usage_details(usage, "prompt_tokens_details", "input_tokens_details")
-        if details is not None:
-            if cache_read is None:
-                cache_read = usage_int(details, "cached_tokens")
-            if cache_create is None:
-                cache_create = usage_int(details, "cache_creation_tokens")
+    details = usage_details(usage, "prompt_tokens_details", "input_tokens_details")
+    if details is not None:
+        if cache_read is None:
+            cache_read = usage_int(details, "cached_tokens")
+        if cache_create is None:
+            cache_create = usage_int(details, "cache_creation_tokens", "cache_write_tokens")
 
-    return cache_read or 0, cache_create or 0
+    ttl_breakdown: tuple[int, int] | None = None
+
+    def accept_ttl_breakdown(five_minutes: int, one_hour: int) -> None:
+        nonlocal ttl_breakdown
+        candidate = (five_minutes, one_hour)
+        if ttl_breakdown is not None and ttl_breakdown != candidate:
+            raise ValueError("Provider cache-write TTL breakdowns disagree")
+        ttl_breakdown = candidate
+
+    for container in (usage, details):
+        if container is None:
+            continue
+        cache_creation = usage_field(container, "cache_creation")
+        if cache_creation is None:
+            cache_creation = usage_field(container, "cache_creation_token_details")
+        if cache_creation is not None:
+            if not (
+                isinstance(cache_creation, dict)
+                or hasattr(cache_creation, "__dict__")
+                or hasattr(cache_creation, "model_dump")
+            ):
+                raise ValueError("cache_creation must be an object")
+            accept_ttl_breakdown(
+                usage_int(cache_creation, "ephemeral_5m_input_tokens"),
+                usage_int(cache_creation, "ephemeral_1h_input_tokens"),
+            )
+        cache_details = usage_field(container, "cache_details")
+        if cache_details is None:
+            cache_details = usage_field(container, "cacheDetails")
+        if cache_details is not None:
+            if not isinstance(cache_details, (list, tuple)):
+                raise ValueError("cacheDetails must be a list")
+            by_ttl = {"5m": 0, "1h": 0}
+            for detail in cache_details:
+                ttl = usage_field(detail, "ttl")
+                tokens = usage_int(detail, "input_tokens", "inputTokens")
+                if ttl not in by_ttl:
+                    if tokens:
+                        raise ValueError(f"Unsupported cacheDetails ttl {ttl!r}")
+                    continue
+                by_ttl[ttl] += tokens
+            accept_ttl_breakdown(by_ttl["5m"], by_ttl["1h"])
+
+    cache_read_tokens = cache_read or 0
+    if ttl_breakdown is None:
+        return _CacheTokenUsage(cache_read_tokens, cache_create or 0)
+    five_minutes, one_hour = ttl_breakdown
+    detailed_total = five_minutes + one_hour
+    if cache_create is not None and cache_create != detailed_total:
+        raise ValueError("Cache-write TTL breakdown does not equal cache_creation_input_tokens")
+    return _CacheTokenUsage(
+        cache_read_tokens,
+        detailed_total,
+        cache_write_5m_tokens=five_minutes,
+        cache_write_1h_tokens=one_hour,
+        ttl_breakdown_present=True,
+    )
 
 
 def _extract_reasoning_tokens(usage: Any) -> int:
@@ -4295,7 +6063,7 @@ class LiteLLMService:
             ]
             try:
                 enable_cache = getattr(_litellm_any, "enable_cache", None)
-                if callable(enable_cache):
+                if callable(enable_cache) and getattr(_litellm_any, "cache", None) is None:
                     if REDIS_URL:
                         parsed = urlparse(REDIS_URL)
                         enable_cache(
@@ -4467,19 +6235,28 @@ class LiteLLMService:
                 output_tokens=provider_usage["output_tokens"],
                 cache_read_tokens=provider_usage["cache_read_tokens"],
                 cache_creation_tokens=provider_usage["cache_creation_tokens"],
+                cache_write_5m_tokens=provider_usage.get("cache_write_5m_tokens", 0),
+                cache_write_1h_tokens=provider_usage.get("cache_write_1h_tokens", 0),
+                cache_write_ttl_breakdown_present=provider_usage.get("cache_write_ttl_breakdown_present", False),
                 reasoning_tokens=provider_usage["reasoning_tokens"],
+                provider_reported=True,
             )
         if last_chunk_usage:
-            cache_read_tokens, cache_creation_tokens = _extract_cache_tokens(last_chunk_usage)
+            cache_usage = _extract_cache_tokens(last_chunk_usage)
+            cache_read_tokens, cache_creation_tokens = cache_usage
             return _StreamUsageTokens(
                 input_tokens=getattr(last_chunk_usage, "prompt_tokens", 0),
                 output_tokens=getattr(last_chunk_usage, "completion_tokens", 0),
                 cache_read_tokens=cache_read_tokens,
                 cache_creation_tokens=cache_creation_tokens,
+                cache_write_5m_tokens=cache_usage.cache_write_5m_tokens,
+                cache_write_1h_tokens=cache_usage.cache_write_1h_tokens,
+                cache_write_ttl_breakdown_present=cache_usage.ttl_breakdown_present,
                 reasoning_tokens=_extract_reasoning_tokens(last_chunk_usage),
+                provider_reported=True,
             )
         if not self.enable_token_counting or not messages:
-            return _StreamUsageTokens(0, 0, 0, 0, 0)
+            return _StreamUsageTokens(0, 0, 0, 0, 0, 0, False, 0, False)
 
         output_text = _join_completion_text(collected_content, collected_reasoning, tool_call_slots)
         try:
@@ -4497,8 +6274,8 @@ class LiteLLMService:
             )
             if completed:
                 raise StreamTokenCountingError(model) from e
-            return _StreamUsageTokens(0, 0, 0, 0, 0)
-        return _StreamUsageTokens(input_tokens, output_tokens, 0, 0, 0)
+            return _StreamUsageTokens(0, 0, 0, 0, 0, 0, False, 0, False)
+        return _StreamUsageTokens(input_tokens, output_tokens, 0, 0, 0, 0, False, 0, False)
 
     async def _record_stream_usage_accounting(
         self,
@@ -4525,7 +6302,11 @@ class LiteLLMService:
         usage_event_key: str | None = None,
         budget_reservations: _BudgetReservationBundle | None = None,
         provider_budget_attempt: _ProviderBudgetAttempt | None = None,
+        provider_dispatch_attempt: ProviderDispatchAttempt | None = None,
+        charge_plan: ProviderChargePlan | None = None,
+        requested_model: str | None = None,
         parent_span_id: int | None = None,
+        provider_charge_final: bool = False,
     ) -> _StreamAccountingResult:
         usage_cost_span = _start_diagnostic_span(
             response_metadata,
@@ -4535,15 +6316,15 @@ class LiteLLMService:
             input_data={"model": model, "operation": llmobs_operation},
             parent_span_id=parent_span_id,
         )
-        input_cost: float | None = None
-        output_cost: float | None = None
-        usage_input_cost = 0.0
-        cached_cost = 0.0
-        cache_write_cost = 0.0
-        total_cost: float | None = None
+        input_cost: CostAmount | None = None
+        output_cost: CostAmount | None = None
+        usage_input_cost: CostAmount = 0.0
+        cached_cost: CostAmount = 0.0
+        cache_write_cost: CostAmount = 0.0
+        total_cost: CostAmount | None = None
         pricing_version = get_pricing_version()
         pricing_basis: dict[str, Any] = {}
-        cost_accounting_failed = False
+        execution_charge: ExecutionCharge | None = None
         usage_committed = False
         try:
             tokens = await self._extract_stream_usage_tokens(
@@ -4558,96 +6339,198 @@ class LiteLLMService:
                 tenant_id=tenant_id,
             )
             total_tokens = tokens.input_tokens + tokens.output_tokens
-
-            if self.enable_cost_tracking and total_tokens > 0 and model:
-                non_cached_input = max(
-                    0,
-                    tokens.input_tokens - tokens.cache_read_tokens - tokens.cache_creation_tokens,
-                )
-                breakdown, cost_accounting_failed = _cost_breakdown_with_requested_floor(
-                    model_name=observed_model,
-                    requested_model_name=model,
-                    input_tokens=non_cached_input,
-                    output_tokens=tokens.output_tokens,
-                    cached_tokens=tokens.cache_read_tokens,
-                    cache_write_tokens=tokens.cache_creation_tokens,
-                    service_tier=actual_service_tier,
-                    cache_write_ttl=_cache_write_ttl_for_pricing(observed_model, tokens.cache_creation_tokens),
-                )
-                if cost_accounting_failed:
-                    logger.warning(
-                        f"Streaming cost accounting fell back for provider model '{observed_model}' "
-                        f"requested as '{model}'",
-                        event="llm.cost_computation.pricing_missing",
-                        data={"model": observed_model, "requested_model": model, "tenant_id": tenant_id},
-                    )
-                    if breakdown is None:
-                        raise ModelPricingMissingError(observed_model)
-                if breakdown is not None:
-                    input_cost = (
-                        breakdown["input_cost_usd"] + breakdown["cached_cost_usd"] + breakdown["cache_write_cost_usd"]
-                    )
-                    usage_input_cost = breakdown["input_cost_usd"]
-                    output_cost = breakdown["output_cost_usd"]
-                    cached_cost = breakdown["cached_cost_usd"]
-                    cache_write_cost = breakdown["cache_write_cost_usd"]
-                    total_cost = breakdown["total_cost_usd"]
-                    pricing_version = breakdown["pricing_version"]
-                    pricing_basis = _pricing_basis_with_service_tier_audit(
-                        breakdown["pricing_basis"],
-                        requested_service_tier=requested_service_tier,
-                        actual_service_tier=actual_service_tier,
-                        provider_reported_service_tier=provider_reported_service_tier,
-                    )
-                    pricing_basis = _annotate_openrouter_pricing_basis(
-                        pricing_basis,
-                        requested_model_name=model,
-                        observed_model_name=observed_model,
-                        usage=last_chunk_usage,
-                    )
-
             metadata_usage = response_metadata.get("_usage")
             provider_usage = (
                 metadata_usage.get("provider_usage")
                 if isinstance(metadata_usage, dict) and metadata_usage.get("provider_usage") is not None
                 else last_chunk_usage
             )
-
-            await _record_llm_usage_event(
-                tenant_id=tenant_id,
-                context=context,
-                model=model,
-                input_tokens=int(tokens.input_tokens or 0),
-                output_tokens=int(tokens.output_tokens or 0),
-                cached_tokens=int(tokens.cache_read_tokens or 0),
-                cache_write_tokens=int(tokens.cache_creation_tokens or 0),
-                reasoning_tokens=int(tokens.reasoning_tokens or 0),
-                input_cost_usd=float(usage_input_cost),
-                output_cost_usd=float(output_cost or 0.0),
-                cached_cost_usd=float(cached_cost),
-                cache_write_cost_usd=float(cache_write_cost),
-                total_cost_usd=float(total_cost or 0.0),
-                pricing_version=pricing_version,
-                pricing_basis=pricing_basis,
-                usage_event_key=usage_event_key,
-                duration_ms=int((time.perf_counter() - stream_start) * 1000),
-                success=completed,
-                error_type=stream_error_type,
-                metadata={
-                    "operation": llmobs_operation,
-                    "stream": True,
-                    "reasoning_effort": reasoning_effort,
-                    **_provider_usage_metadata(provider_usage),
-                },
-                budget_reservations=budget_reservations,
-                provider_budget_attempt=provider_budget_attempt,
+            captured_receipt = response_metadata.get("_provider_cost_receipt")
+            exact_receipt = (
+                captured_receipt
+                if isinstance(captured_receipt, ProviderCostReceipt)
+                else _provider_cost_receipt_or_none(requested_model_name=model, usage=provider_usage)
             )
+            billable_final = completed or provider_charge_final
+            if not billable_final and requires_exact_provider_cost_receipt(model):
+                # xAI's streaming receipt is a running subtotal until terminal
+                # completion. No exact-receipt provider subtotal is safe to
+                # persist as final spend after cancellation or interruption.
+                exact_receipt = None
+
+            accounting_model = observed_model
+            non_cached_input = max(
+                0,
+                tokens.input_tokens - tokens.cache_read_tokens - tokens.cache_creation_tokens,
+            )
+            observed_tokens = bool(tokens.input_tokens or tokens.output_tokens)
+            breakdown = None
+            if self.enable_cost_tracking and model and (billable_final or observed_tokens):
+                actual_service_tier = _service_tier_for_exact_accounting(
+                    model=model,
+                    charge_plan=charge_plan,
+                    requested_service_tier=requested_service_tier,
+                    provider_reported_service_tier=provider_reported_service_tier,
+                )
+                ceiling_arguments = {
+                    "requested_model_name": model,
+                    "charge_plan": charge_plan,
+                    "budget_reservations": budget_reservations,
+                    "input_tokens": non_cached_input,
+                    "output_tokens": tokens.output_tokens,
+                    "cached_tokens": tokens.cache_read_tokens,
+                    "cache_write_tokens": tokens.cache_creation_tokens,
+                    "service_tier": actual_service_tier,
+                    "cache_write_5m_tokens": tokens.cache_write_5m_tokens,
+                    "cache_write_1h_tokens": tokens.cache_write_1h_tokens,
+                    "cache_write_ttl_breakdown_present": tokens.cache_write_ttl_breakdown_present,
+                }
+            if self.enable_cost_tracking and model and billable_final:
+                if (
+                    config_settings.AGENTFLOW_CONTROL_DATABASE_URL
+                    and charge_plan is not None
+                    and charge_plan.rate_card is not None
+                    and not tokens.provider_reported
+                ):
+                    raise ProviderBillableUsageMissingError(model)
+                try:
+                    accounting_model = _rate_card_accounting_model_name(observed_model, charge_plan=charge_plan)
+                    breakdown, _ = _cost_breakdown_for_exact_model(
+                        model_name=accounting_model,
+                        requested_model_name=model,
+                        input_tokens=non_cached_input,
+                        output_tokens=tokens.output_tokens,
+                        cached_tokens=tokens.cache_read_tokens,
+                        cache_write_tokens=tokens.cache_creation_tokens,
+                        service_tier=actual_service_tier,
+                        cache_write_5m_tokens=tokens.cache_write_5m_tokens,
+                        cache_write_1h_tokens=tokens.cache_write_1h_tokens,
+                        cache_write_ttl_breakdown_present=tokens.cache_write_ttl_breakdown_present,
+                        usage=(
+                            provider_usage
+                            if billable_final or not requires_exact_provider_cost_receipt(model)
+                            else None
+                        ),
+                        receipt=exact_receipt,
+                        charge_plan=charge_plan,
+                    )
+                    if breakdown is None:
+                        raise ModelPricingMissingError(accounting_model)
+                except ModelPricingMissingError as pricing_exc:
+                    accounting_model = observed_model
+                    exact_receipt = None
+                    breakdown = _apply_estimated_ceiling(
+                        _estimated_ceiling_breakdown(**ceiling_arguments),
+                        exc=pricing_exc,
+                        model=model,
+                        tenant_id=tenant_id,
+                        operation=llmobs_operation,
+                    )
+            elif self.enable_cost_tracking and model and observed_tokens:
+                # The stream ended early, but the provider produced these
+                # tokens and will bill for them. Writing zero here is the
+                # under-report; a flagged ceiling is the honest degraded mode.
+                exact_receipt = None
+                breakdown = _estimated_ceiling_breakdown(**ceiling_arguments)
+                if breakdown is not None:
+                    logger.warning(
+                        f"Stream for '{model}' ended without a final charge; recording an estimated ceiling "
+                        f"of {canonical_decimal(breakdown['total_cost_usd'])} USD for the observed tokens",
+                        event="llm.cost_computation.estimated_ceiling_recorded",
+                        data={
+                            "model": model,
+                            "tenant_id": tenant_id,
+                            "operation": llmobs_operation,
+                            "ceiling_basis": breakdown["pricing_basis"].get("ceiling_basis"),
+                            "ceiling_usd": canonical_decimal(breakdown["total_cost_usd"]),
+                        },
+                    )
+            if breakdown is not None:
+                input_cost = _sum_costs(
+                    breakdown["input_cost_usd"],
+                    breakdown["cached_cost_usd"],
+                    breakdown["cache_write_cost_usd"],
+                )
+                usage_input_cost = breakdown["input_cost_usd"]
+                output_cost = breakdown["output_cost_usd"]
+                cached_cost = breakdown["cached_cost_usd"]
+                cache_write_cost = breakdown["cache_write_cost_usd"]
+                total_cost = breakdown["total_cost_usd"]
+                pricing_version = breakdown["pricing_version"]
+                pricing_basis = _pricing_basis_with_service_tier_audit(
+                    breakdown["pricing_basis"],
+                    requested_service_tier=requested_service_tier,
+                    actual_service_tier=actual_service_tier,
+                    provider_reported_service_tier=provider_reported_service_tier,
+                )
+                pricing_basis = _annotate_openrouter_pricing_basis(
+                    pricing_basis,
+                    requested_model_name=model,
+                    observed_model_name=accounting_model,
+                    usage=provider_usage,
+                    receipt=exact_receipt,
+                )
+                execution_charge = breakdown["execution_charge"]
+            # Spend is settled by evidence, not by how the stream ended: a
+            # ceiling on a broken stream owns its hold exactly like an exact
+            # charge on a clean one.
+            charge_recorded = execution_charge is not None
+
+            if not completed or self.enable_cost_tracking:
+                await _record_llm_usage_event(
+                    tenant_id=tenant_id,
+                    context=context,
+                    model=accounting_model,
+                    input_tokens=int(tokens.input_tokens or 0),
+                    output_tokens=int(tokens.output_tokens or 0),
+                    cached_tokens=int(tokens.cache_read_tokens or 0),
+                    cache_write_tokens=int(tokens.cache_creation_tokens or 0),
+                    reasoning_tokens=int(tokens.reasoning_tokens or 0),
+                    input_cost_usd=usage_input_cost,
+                    output_cost_usd=output_cost or 0.0,
+                    cached_cost_usd=cached_cost,
+                    cache_write_cost_usd=cache_write_cost,
+                    total_cost_usd=total_cost or 0.0,
+                    pricing_version=pricing_version,
+                    pricing_basis=pricing_basis,
+                    usage_event_key=usage_event_key,
+                    duration_ms=int((time.perf_counter() - stream_start) * 1000),
+                    success=completed,
+                    error_type=stream_error_type,
+                    metadata={
+                        "operation": llmobs_operation,
+                        "stream": True,
+                        "reasoning_effort": reasoning_effort,
+                        **_provider_usage_metadata(provider_usage),
+                    },
+                    budget_reservations=budget_reservations if charge_recorded else None,
+                    provider_budget_attempt=provider_budget_attempt if charge_recorded else None,
+                    provider_dispatch_attempt=provider_dispatch_attempt if charge_recorded else None,
+                    execution_charge=execution_charge,
+                    installation_id=(
+                        charge_plan.installation_id if charge_recorded and charge_plan is not None else None
+                    ),
+                    billing_scope_id=charge_plan.billing_scope_id
+                    if charge_recorded and charge_plan is not None
+                    else None,
+                    credential_version_id=(
+                        charge_plan.credential_version_id if charge_recorded and charge_plan is not None else None
+                    ),
+                    rate_card_id=_charge_rate_card_id(execution_charge, charge_plan),
+                    billing_provider=charge_plan.provider if charge_plan is not None else None,
+                    requested_model_name=requested_model or model,
+                    resolved_model_name=model,
+                    served_model_name=accounting_model,
+                )
             usage_committed = True
 
             if completed and context is not None and hasattr(context, "add_llm_metrics"):
                 self._record_context_metrics(
                     context,
                     model=model,
+                    requested_model=requested_model or model,
+                    resolved_model=model,
+                    served_model=accounting_model,
                     input_tokens=tokens.input_tokens,
                     output_tokens=tokens.output_tokens,
                     total_tokens=total_tokens,
@@ -4656,11 +6539,12 @@ class LiteLLMService:
                     label="streaming",
                     cache_read_tokens=tokens.cache_read_tokens,
                     cache_creation_tokens=tokens.cache_creation_tokens,
-                    input_cost_usd=float(usage_input_cost),
-                    output_cost_usd=float(output_cost or 0.0),
-                    cached_cost_usd=float(cached_cost),
-                    cache_write_cost_usd=float(cache_write_cost),
-                    total_cost_usd=float(total_cost or 0.0),
+                    input_cost_usd=_decimal_cost(usage_input_cost),
+                    output_cost_usd=_decimal_cost(output_cost or 0),
+                    cached_cost_usd=_decimal_cost(cached_cost),
+                    cache_write_cost_usd=_decimal_cost(cache_write_cost),
+                    total_cost_usd=_decimal_cost(total_cost or 0),
+                    pricing_basis=pricing_basis,
                 )
 
             stream_histograms: dict[str, float] = {
@@ -4670,47 +6554,33 @@ class LiteLLMService:
                 "llm.cache_creation_tokens": tokens.cache_creation_tokens,
             }
             if total_cost is not None:
-                stream_histograms["llm.cost"] = total_cost
+                stream_histograms["llm.cost"] = float(total_cost)
             if first_token_time is not None:
                 stream_histograms["llm.ttft_seconds"] = first_token_time - stream_start
             if tokens.input_tokens > 0:
                 stream_histograms["llm.cache_hit_ratio"] = tokens.cache_read_tokens / tokens.input_tokens
-            stream_counters = {"llm.cost_accounting.failed": 1} if cost_accounting_failed else None
+            stream_counters = (
+                {"llm.cost_accounting.estimated_ceiling": 1}
+                if execution_charge is not None and execution_charge.source == "estimated_ceiling"
+                else None
+            )
             _emit_llm_histograms_async(model=model, histograms=stream_histograms, counters=stream_counters)
 
             if _supports_anthropic_prompt_cache(model):
                 _emit_anthropic_cache_metric(model, tokens.cache_read_tokens, tokens.cache_creation_tokens)
         except BaseException as accounting_exc:
-            if provider_budget_attempt is not None and not usage_committed:
-                try:
-                    await _record_llm_usage_event(
-                        tenant_id=tenant_id,
-                        context=context,
-                        model=model,
-                        input_tokens=0,
-                        output_tokens=0,
-                        cached_tokens=0,
-                        cache_write_tokens=0,
-                        usage_event_key=usage_event_key,
-                        duration_ms=int((time.perf_counter() - stream_start) * 1000),
-                        success=False,
-                        error_type=type(accounting_exc).__name__,
-                        metadata={
-                            "operation": llmobs_operation,
-                            "stream": True,
-                            "accounting_failed": True,
-                        },
-                        budget_reservations=budget_reservations,
-                        provider_budget_attempt=provider_budget_attempt,
-                    )
-                except Exception as recovery_exc:  # noqa: BLE001 - preserve the accounting failure.
-                    logger.error(
-                        "Failed to preserve uncertain provider spend after stream accounting failure",
-                        event="llm.stream_accounting.budget_recovery_failed",
-                        data={"model": model, "operation": llmobs_operation},
-                        exc_info=recovery_exc,
-                    )
-            elif budget_reservations is not None and budget_reservations.has_reservations and not usage_committed:
+            if isinstance(accounting_exc, ProviderCostReceiptMissingError) and budget_reservations is not None:
+                # The provider completed the request, but did not return the
+                # authoritative charge. Keep the reservation lease as the
+                # spend backstop instead of releasing capacity as though the
+                # provider call had failed.
+                budget_reservations.accounting_failed = True
+            if (
+                not isinstance(accounting_exc, ProviderCostReceiptMissingError)
+                and budget_reservations is not None
+                and budget_reservations.has_reservations
+                and not usage_committed
+            ):
                 try:
                     await _release_budget_reservation_bundle(
                         budget_reservations,
@@ -4739,8 +6609,7 @@ class LiteLLMService:
                     round(tokens.cache_read_tokens / tokens.input_tokens, 6) if tokens.input_tokens > 0 else 0.0
                 ),
                 "reasoning_tokens": int(tokens.reasoning_tokens or 0),
-                "total_cost": float(total_cost or 0.0),
-                "cost_accounting_failed": cost_accounting_failed,
+                "charge_source": execution_charge.source if execution_charge is not None else None,
             },
         )
         return _StreamAccountingResult(
@@ -4882,7 +6751,7 @@ class LiteLLMService:
                 },
             )
 
-    async def _wrap_stream_with_metrics(
+    async def _wrap_stream_with_metrics(  # pyright: ignore[reportGeneralTypeIssues]
         self,
         stream_generator,
         messages,
@@ -4906,6 +6775,9 @@ class LiteLLMService:
         usage_event_key: str | None = None,
         budget_reservations: _BudgetReservationBundle | None = None,
         provider_budget_attempt: _ProviderBudgetAttempt | None = None,
+        provider_dispatch_attempt: ProviderDispatchAttempt | None = None,
+        charge_plan: ProviderChargePlan | None = None,
+        requested_model: str | None = None,
     ):
         """Wrap streaming response to calculate metrics after completion.
 
@@ -4935,6 +6807,7 @@ class LiteLLMService:
         observed_model = model
         observed_service_tier = service_tier
         provider_reported_service_tier = None
+        provider_charge_final = False
         enabled_tool_names = expected_tool_names or set()
         public_text_gate = _PublicTextProtocolGate(
             enabled_tool_names=enabled_tool_names,
@@ -4986,6 +6859,35 @@ class LiteLLMService:
             nonlocal adapter_processing_seconds
             adapter_processing_seconds += max(0.0, time.perf_counter() - started_at)
 
+        def _capture_billing_evidence(chunk: Any) -> None:
+            nonlocal last_chunk_usage, observed_model, observed_service_tier
+            nonlocal provider_reported_service_tier, provider_charge_final
+            usage = usage_field(chunk, "usage")
+            if usage:
+                last_chunk_usage = usage
+            receipt = _provider_cost_receipt_or_none(
+                requested_model_name=model,
+                result=chunk,
+                usage=usage,
+            )
+            if receipt is not None:
+                response_metadata["_provider_cost_receipt"] = receipt
+                if _stream_chunk_has_terminal_provider_evidence(chunk, usage):
+                    provider_charge_final = True
+            generation_id = _openrouter_generation_id(chunk)
+            if generation_id is not None:
+                response_metadata["_provider_generation_id"] = generation_id
+            request_id = openrouter_request_id(chunk)
+            if request_id is not None:
+                response_metadata["_provider_request_id"] = request_id
+            observed_chunk_model = usage_field(chunk, "model")
+            if isinstance(observed_chunk_model, str) and observed_chunk_model:
+                observed_model = observed_chunk_model
+            observed_chunk_service_tier = _provider_reported_service_tier(chunk)
+            if observed_chunk_service_tier is not None:
+                observed_service_tier = observed_chunk_service_tier
+                provider_reported_service_tier = observed_chunk_service_tier
+
         # ``asyncio.wait_for`` around ``create_response`` only bounds stream
         # *opening*. Once the provider starts streaming, a wedged connection
         # that never sends another chunk would hang the turn for the full
@@ -5007,17 +6909,28 @@ class LiteLLMService:
         # held to ``LLM_STREAM_IDLE_TIMEOUT``.
         stream_iter = stream_generator.__aiter__()
         seen_first_chunk = False
+        preserve_terminal_billing = provider_dispatch_attempt is not None
         try:
             while True:
                 chunk_timeout = LLM_STREAM_IDLE_TIMEOUT if seen_first_chunk else LLM_STREAM_FIRST_CHUNK_TIMEOUT
                 try:
-                    chunk = await _await_stream_chunk(
-                        stream_iter,
-                        model=model,
-                        timeout=chunk_timeout,
-                        stage="inter_chunk" if seen_first_chunk else "first_chunk",
-                        responses_event_heartbeat=responses_event_heartbeat,
-                    )
+                    if preserve_terminal_billing:
+                        chunk, downstream_cancelled = await _await_stream_chunk_without_cancelling_provider(
+                            stream_iter,
+                            model=model,
+                            timeout=chunk_timeout,
+                            stage="inter_chunk" if seen_first_chunk else "first_chunk",
+                            responses_event_heartbeat=responses_event_heartbeat,
+                        )
+                    else:
+                        chunk = await _await_stream_chunk(
+                            stream_iter,
+                            model=model,
+                            timeout=chunk_timeout,
+                            stage="inter_chunk" if seen_first_chunk else "first_chunk",
+                            responses_event_heartbeat=responses_event_heartbeat,
+                        )
+                        downstream_cancelled = False
                 except StopAsyncIteration:
                     break
                 provider_chunk_count += 1
@@ -5046,6 +6959,11 @@ class LiteLLMService:
                 seen_first_chunk = True
                 last_stream_chunk_for_protocol_gate = chunk
 
+                _capture_billing_evidence(chunk)
+
+                if downstream_cancelled:
+                    raise asyncio.CancelledError
+
                 # Check cancellation on each chunk for responsive cancellation
                 if (
                     context is not None
@@ -5064,15 +6982,6 @@ class LiteLLMService:
                     last_visible_content_at = datetime.now(timezone.utc)
 
                 usage = usage_field(chunk, "usage")
-                if usage:
-                    last_chunk_usage = usage
-                observed_chunk_model = usage_field(chunk, "model")
-                if isinstance(observed_chunk_model, str) and observed_chunk_model:
-                    observed_model = observed_chunk_model
-                observed_chunk_service_tier = _provider_reported_service_tier(chunk)
-                if observed_chunk_service_tier is not None:
-                    observed_service_tier = observed_chunk_service_tier
-                    provider_reported_service_tier = observed_chunk_service_tier
 
                 suppress_withheld_content_chunk = False
                 if chunk and hasattr(chunk, "choices") and chunk.choices:
@@ -5268,7 +7177,61 @@ class LiteLLMService:
             logger.error(f"Streaming failed for model '{model}': {_redact_provider_diagnostic(stream_error)}")
             raise
         finally:
+            if preserve_terminal_billing and not provider_charge_final:
+
+                async def _drain_terminal_billing() -> None:
+                    nonlocal provider_chunk_count, last_provider_chunk_perf, provider_charge_final
+                    while not provider_charge_final:
+                        try:
+                            chunk = await _await_stream_chunk(
+                                stream_iter,
+                                model=model,
+                                timeout=LLM_STREAM_IDLE_TIMEOUT,
+                                stage="terminal_receipt",
+                                responses_event_heartbeat=responses_event_heartbeat,
+                            )
+                        except StopAsyncIteration:
+                            if not requires_exact_provider_cost_receipt(model):
+                                provider_charge_final = True
+                            break
+                        provider_chunk_count += 1
+                        last_provider_chunk_perf = time.perf_counter()
+                        _capture_billing_evidence(chunk)
+
+                try:
+                    await await_cancellation_safe(_drain_terminal_billing())
+                except asyncio.CancelledError:
+                    raise
+                except Exception as drain_error:  # noqa: BLE001 - accounting owns the rest of this finally.
+                    # A stalled or broken terminal drain is exactly when the
+                    # provider is most likely to have been paid already.
+                    # Aborting the finally here would skip closing the
+                    # iterator AND skip accounting entirely, so the turn would
+                    # end with the money spent and nothing recorded.
+                    logger.error(
+                        f"Terminal billing drain failed for model '{model}'; "
+                        f"accounting continues with the evidence collected so far: "
+                        f"{_redact_provider_diagnostic(drain_error)}",
+                        event="llm.stream.terminal_billing_drain_failed",
+                        data={
+                            "model": model,
+                            "operation": llmobs_operation,
+                            "error_type": type(drain_error).__name__,
+                            "provider_chunk_count": provider_chunk_count,
+                        },
+                    )
             await _close_async_resource(stream_iter)
+            if (
+                not provider_charge_final
+                and isinstance(response_metadata.get("_provider_cost_receipt"), ProviderCostReceipt)
+                and response_metadata.get("_responses_terminal") is not None
+            ):
+                # Responses adapters keep the provider's terminal receipt on
+                # the metadata side channel while yielding normalized chunks.
+                # A consumer can close immediately after that final chunk, or
+                # protocol validation can fail after the provider completed;
+                # either way the provider's terminal receipt remains billable.
+                provider_charge_final = True
             if first_chunk_wait_span is not None:
                 _finish_diagnostic_span(
                     first_chunk_wait_span,
@@ -5356,30 +7319,36 @@ class LiteLLMService:
             )
 
             try:
-                accounting = await self._record_stream_usage_accounting(
-                    response_metadata=response_metadata,
-                    last_chunk_usage=last_chunk_usage,
-                    messages=messages,
-                    collected_content=collected_content,
-                    collected_reasoning=collected_reasoning,
-                    tool_call_slots=tool_call_slots,
-                    model=model,
-                    observed_model=observed_model,
-                    context=context,
-                    reasoning_effort=reasoning_effort,
-                    requested_service_tier=service_tier,
-                    actual_service_tier=observed_service_tier,
-                    provider_reported_service_tier=provider_reported_service_tier,
-                    llmobs_operation=llmobs_operation,
-                    tenant_id=tenant_id,
-                    completed=completed,
-                    stream_error_type=stream_error_type,
-                    stream_start=stream_start,
-                    first_token_time=first_token_time,
-                    usage_event_key=usage_event_key,
-                    budget_reservations=budget_reservations,
-                    provider_budget_attempt=provider_budget_attempt,
-                    parent_span_id=stream_processing_span.get("span_id") if stream_processing_span else None,
+                accounting = await await_cancellation_safe(
+                    self._record_stream_usage_accounting(
+                        response_metadata=response_metadata,
+                        last_chunk_usage=last_chunk_usage,
+                        messages=messages,
+                        collected_content=collected_content,
+                        collected_reasoning=collected_reasoning,
+                        tool_call_slots=tool_call_slots,
+                        model=model,
+                        observed_model=observed_model,
+                        requested_model=requested_model,
+                        context=context,
+                        reasoning_effort=reasoning_effort,
+                        requested_service_tier=service_tier,
+                        actual_service_tier=observed_service_tier,
+                        provider_reported_service_tier=provider_reported_service_tier,
+                        llmobs_operation=llmobs_operation,
+                        tenant_id=tenant_id,
+                        completed=completed,
+                        provider_charge_final=provider_charge_final,
+                        stream_error_type=stream_error_type,
+                        stream_start=stream_start,
+                        first_token_time=first_token_time,
+                        usage_event_key=usage_event_key,
+                        budget_reservations=budget_reservations,
+                        provider_budget_attempt=provider_budget_attempt,
+                        provider_dispatch_attempt=provider_dispatch_attempt,
+                        charge_plan=charge_plan,
+                        parent_span_id=stream_processing_span.get("span_id") if stream_processing_span else None,
+                    )
                 )
             except (Exception, asyncio.CancelledError) as accounting_error:
                 _finish_diagnostic_span(
@@ -5496,6 +7465,7 @@ class LiteLLMService:
 
         if tenant_id is None:
             tenant_id = get_tenant_id()
+        require_provider_execution_accounting(enabled=self.enable_cost_tracking, tenant_id=tenant_id)
         if max_tokens is None:
             max_tokens = DEFAULT_AGENT_MAX_TOKENS
         if response_metadata is None:
@@ -5556,8 +7526,6 @@ class LiteLLMService:
                 f"model '{target_model}'"
             )
         effective_service_tier = service_tier_for_model(service_tier, target_model)
-        if not _model_pricing_checked and self.enable_cost_tracking:
-            _require_model_pricing(target_model, service_tier=effective_service_tier)
         _set_diagnostic_fields(
             response_metadata,
             _PREPARE_MODEL_STREAM_DIAGNOSTIC,
@@ -5643,8 +7611,13 @@ class LiteLLMService:
         # The strip passes then drop internal cache/runtime sidecars so no
         # provider ever receives them.
         _validate_anthropic_ordered_system_messages(normalized_messages, target_model)
-        cache_tagged_messages = _apply_anthropic_prompt_cache(normalized_messages, target_model)
-        cache_tagged_messages = _apply_anthropic_history_cache(cache_tagged_messages, target_model)
+        # One TTL resolution per dispatch, before any marker is built. Env and
+        # catalog state can both move under a request, and a TTL that changed
+        # between two parts would put a marker on the wire that settlement never
+        # priced. The resolved pair travels to the charge plan below.
+        cache_ttls = resolve_anthropic_cache_ttls(target_model)
+        cache_tagged_messages = _apply_anthropic_prompt_cache(normalized_messages, target_model, ttls=cache_ttls)
+        cache_tagged_messages = _apply_anthropic_history_cache(cache_tagged_messages, target_model, ttls=cache_ttls)
         cache_tagged_messages = _strip_system_cache_breakpoint_offset(cache_tagged_messages)
         cache_tagged_messages = _strip_runtime_context_marker(cache_tagged_messages)
 
@@ -5664,7 +7637,7 @@ class LiteLLMService:
         # lists. The helper never mutates the shared Tool._tool_definition
         # references.
         if tools:
-            litellm_params["tools"] = _apply_anthropic_tool_cache(tools, target_model)
+            litellm_params["tools"] = _apply_anthropic_tool_cache(tools, target_model, ttls=cache_ttls)
             litellm_params["tool_choice"] = tool_choice if tool_choice else "auto"
 
         if response_format:
@@ -5815,19 +7788,16 @@ class LiteLLMService:
             "credential_capacity_reservation",
             "Credential/capacity reservation",
         ) as governance_span:
-            governance_result = await _resolve_litellm_credentials_with_governance(
+            credential_params = await _resolve_cached_litellm_credentials(
                 tenant_id,
-                context=context,
                 target_model=target_model,
                 response_metadata=response_metadata,
             )
-            credential_params = governance_result.credentials
-            budget_reservations = governance_result.budget_reservations
             if governance_span is not None:
                 governance_span["result"] = {
                     "credential_param_count": len(getattr(credential_params, "params", {}) or {}),
-                    "capacity_reserved": bool(tenant_id),
                 }
+        budget_reservations = _BudgetReservationBundle()
         litellm_params.update(credential_params.params)
         required_litellm_params = (
             frozenset({"response_format"})
@@ -5839,12 +7809,37 @@ class LiteLLMService:
             model_name=target_model,
             required_params=required_litellm_params,
         )
+        provider_credential_version_reference = credential_params.credential_version_id
+        if provider_credential_version_reference is not None:
+            response_metadata["_provider_credential_version_id"] = provider_credential_version_reference
+        provider_request_rate_dimensions = (
+            _provider_request_rate_dimensions(
+                model=target_model,
+                params=litellm_params,
+                service_tier=effective_service_tier,
+            )
+            if self.enable_cost_tracking
+            else {}
+        )
+        provider_charge_plan = (
+            await capture_provider_charge_plan(
+                model=target_model,
+                operation="chat_completion",
+                credentials=credential_params,
+                effective_at=datetime.now(timezone.utc),
+                request_dimensions=provider_request_rate_dimensions,
+                requested_cache_write_ttl=cache_ttls.most_expensive,
+            )
+            if self.enable_cost_tracking
+            else None
+        )
         # The snapshot blobs store the *pre-transformation* arrays this function
-        # was handed; ``litellm_params`` is the wire payload, after role
-        # normalization, Anthropic cache tagging, and marker stripping. They are
-        # different bytes, so this is the only record of what actually went to
-        # the provider — keep it whole.
-        snapshot_provider_request = dict(litellm_params)
+        # was handed; the wire payload below is what actually went to the
+        # provider, after role normalization, Anthropic cache tagging, and
+        # marker stripping. They are different bytes, so this is the only
+        # record of the real request -- keep it whole, minus the credential
+        # fields ``_provider_request_snapshot`` strips.
+        snapshot_provider_request = _provider_request_snapshot(litellm_params)
 
         # Configure LiteLLM to drop unsupported parameters instead of failing
         litellm_params["drop_params"] = True
@@ -5971,6 +7966,11 @@ class LiteLLMService:
             _llm_span_cm = start_span("llm.completion", resource=target_model, tags=_llm_span_tags)
             _llm_span = _llm_span_cm.__enter__()
             try:
+                budget_reservations = await check_and_reserve_tenant_capacity(
+                    tenant_id,
+                    context=context,
+                    response_metadata=response_metadata,
+                )
                 with annotation_context(prompt=_cc_llmobs_prompt):
                     _cc_llmobs_span_handle = start_llm_span(
                         name="llm",
@@ -5997,6 +7997,15 @@ class LiteLLMService:
                             else f"{usage_event_key}:retry:{provider_attempt_number}"
                         )
                         provider_budget_attempt: _ProviderBudgetAttempt | None = None
+                        attempt_budget_reservations = (
+                            budget_reservations
+                            if provider_attempt_number == 1
+                            else await reserve_tenant_budget_capacity(tenant_id, context)
+                        )
+                        attempt_params = dict(litellm_params)
+                        provider_request_id = attach_provider_request_correlation(attempt_params, target_model)
+                        provider_started = False
+                        provider_dispatch_attempt: ProviderDispatchAttempt | None = None
                         # One open attempt. The slot lives entirely inside this
                         # ``async with``: on success the returned stream owns
                         # it; on a transient failure ``_llm_stream_slot``'s
@@ -6032,32 +8041,45 @@ class LiteLLMService:
                                         pricing_version=get_pricing_version(),
                                     )
                                     await _mark_provider_budget_attempt_started(provider_budget_attempt)
+                                    provider_dispatch_attempt = await arm_provider_dispatch_accounting(
+                                        tenant_id=tenant_id,
+                                        model=target_model,
+                                        usage_event_key=provider_event_key,
+                                        budget_reservations=attempt_budget_reservations,
+                                        operation="chat_completion",
+                                        provider_request_id=provider_request_id,
+                                        charge_plan=provider_charge_plan,
+                                        request_params=attempt_params,
+                                        requested_model_name=model,
+                                        resolved_model_name=target_model,
+                                    )
+                                    provider_started = True
                                     result = await litellm.acompletion(
-                                        **litellm_params,
+                                        **attempt_params,
                                         num_retries=0,
                                         **chat_client_kwargs,
                                     )
                                     result = await _prime_async_stream(result)
                                     _record_provider_open_timing(open_span, wire_timing)
                                 except (asyncio.CancelledError, Exception) as exc:
-                                    if provider_budget_attempt is not None:
-                                        await _record_llm_usage_event(
+                                    provider_failure_recorded = True
+                                    await await_cancellation_safe(
+                                        _record_failed_provider_attempt(
                                             tenant_id=tenant_id,
                                             context=context,
                                             model=target_model,
-                                            input_tokens=0,
-                                            output_tokens=0,
-                                            cached_tokens=0,
-                                            cache_write_tokens=0,
                                             usage_event_key=provider_event_key,
                                             duration_ms=int((time.perf_counter() - request_start) * 1000),
-                                            success=False,
                                             error_type=type(exc).__name__,
-                                            metadata={"operation": "chat_completion", "stream": True},
-                                            budget_reservations=budget_reservations,
-                                            provider_budget_attempt=provider_budget_attempt,
+                                            operation="chat_completion",
+                                            stream=True,
+                                            reasoning_effort=attempt_params.get("reasoning_effort"),
+                                            provider_started=provider_started,
+                                            provider_request_id=provider_request_id,
+                                            budget_reservations=attempt_budget_reservations,
+                                            provider_dispatch_attempt=provider_dispatch_attempt,
                                         )
-                                        provider_failure_recorded = True
+                                    )
                                     raise
 
                             request_duration = time.perf_counter() - request_start
@@ -6088,39 +8110,38 @@ class LiteLLMService:
                                 service_tier=effective_service_tier,
                                 expected_tool_names=expected_tool_names,
                                 usage_event_key=provider_event_key,
-                                budget_reservations=budget_reservations,
+                                budget_reservations=attempt_budget_reservations,
                                 provider_budget_attempt=provider_budget_attempt,
+                                provider_dispatch_attempt=provider_dispatch_attempt,
+                                charge_plan=provider_charge_plan,
+                                requested_model=model,
                             )
 
                             async def _cleanup_unstarted_chat_stream() -> None:
                                 nonlocal provider_failure_recorded
                                 try:
-                                    if provider_budget_attempt is not None:
-                                        await _record_llm_usage_event(
+                                    provider_failure_recorded = True
+                                    if provider_dispatch_attempt is not None:
+                                        async for _chunk in metrics_stream:
+                                            pass
+                                        return
+                                    await await_cancellation_safe(
+                                        _record_failed_provider_attempt(
                                             tenant_id=tenant_id,
                                             context=context,
                                             model=target_model,
-                                            input_tokens=0,
-                                            output_tokens=0,
-                                            cached_tokens=0,
-                                            cache_write_tokens=0,
                                             usage_event_key=provider_event_key,
                                             duration_ms=int((time.perf_counter() - request_start) * 1000),
-                                            success=False,
                                             error_type="StreamNotConsumed",
-                                            metadata={"operation": "chat_completion", "stream": True},
-                                            budget_reservations=budget_reservations,
-                                            provider_budget_attempt=provider_budget_attempt,
-                                        )
-                                        provider_failure_recorded = True
-                                    else:
-                                        await _release_stream_open_budget_reservation(
-                                            budget_reservations,
-                                            tenant_id=tenant_id,
-                                            user_id=_resolve_usage_user_id(context),
-                                            model=target_model,
                                             operation="chat_completion",
+                                            stream=True,
+                                            reasoning_effort=attempt_params.get("reasoning_effort"),
+                                            provider_started=True,
+                                            provider_request_id=provider_request_id,
+                                            budget_reservations=attempt_budget_reservations,
+                                            provider_dispatch_attempt=provider_dispatch_attempt,
                                         )
+                                    )
                                 finally:
                                     with contextlib.suppress(Exception):
                                         _llm_span_cm.__exit__(None, None, None)
@@ -6138,6 +8159,12 @@ class LiteLLMService:
                         response_metadata=response_metadata,
                     )
             except LLMUsageAccountingError as e:
+                await _release_budget_after_accounting_error(
+                    budget_reservations,
+                    error=e,
+                    model=target_model,
+                    operation="chat_completion:accounting_error",
+                )
                 redacted_exc_info = _redacted_provider_exc_info(e)
                 if _cc_llmobs_span_handle is not None:
                     finish_llm_span(_cc_llmobs_span_handle, exc_info=redacted_exc_info)
@@ -6175,7 +8202,17 @@ class LiteLLMService:
         else:
             with _redacted_provider_span("llm.completion", resource=target_model, tags=_llm_span_tags) as _llm_span:
                 provider_budget_attempt: _ProviderBudgetAttempt | None = None
+                usage_committed = False
+                provider_started = False
+                provider_request_id: str | None = None
+                provider_dispatch_attempt: ProviderDispatchAttempt | None = None
+                result: Any | None = None
                 try:
+                    budget_reservations = await check_and_reserve_tenant_capacity(
+                        tenant_id,
+                        context=context,
+                        response_metadata=response_metadata,
+                    )
                     with annotation_context(prompt=_cc_llmobs_prompt):
                         _cc_llmobs_span_handle = start_llm_span(
                             name="llm",
@@ -6208,8 +8245,23 @@ class LiteLLMService:
                                 pricing_version=get_pricing_version(),
                             )
                             await _mark_provider_budget_attempt_started(provider_budget_attempt)
+                            attempt_params = dict(litellm_params)
+                            provider_request_id = attach_provider_request_correlation(attempt_params, target_model)
+                            provider_dispatch_attempt = await arm_provider_dispatch_accounting(
+                                tenant_id=tenant_id,
+                                model=target_model,
+                                usage_event_key=usage_event_key,
+                                budget_reservations=budget_reservations,
+                                operation="chat_completion",
+                                provider_request_id=provider_request_id,
+                                charge_plan=provider_charge_plan,
+                                request_params=attempt_params,
+                                requested_model_name=model,
+                                resolved_model_name=target_model,
+                            )
+                            provider_started = True
                             result = await litellm.acompletion(
-                                **litellm_params,
+                                **attempt_params,
                                 num_retries=0,
                                 **chat_client_kwargs,
                             )
@@ -6265,107 +8317,150 @@ class LiteLLMService:
                     input_tokens = usage_int(usage, "prompt_tokens", "input_tokens") if usage else 0
                     output_tokens = usage_int(usage, "completion_tokens", "output_tokens") if usage else 0
                     total_tokens = input_tokens + output_tokens
-                    cache_read_tokens, cache_creation_tokens = _extract_cache_tokens(usage)
+                    cache_usage = _extract_cache_tokens(usage)
+                    cache_read_tokens, cache_creation_tokens = cache_usage
                     reasoning_tokens = _extract_reasoning_tokens(usage)
                     provider_reported_service_tier = _provider_reported_service_tier(result)
-                    actual_service_tier = provider_reported_service_tier or effective_service_tier
 
-                    cost = 0.0
-                    input_cost_val: float | None = None
-                    output_cost_val: float | None = None
-                    usage_input_cost = 0.0
-                    cached_cost = 0.0
-                    cache_write_cost = 0.0
+                    cost: CostAmount = 0.0
+                    input_cost_val: CostAmount | None = None
+                    output_cost_val: CostAmount | None = None
+                    usage_input_cost: CostAmount = 0.0
+                    cached_cost: CostAmount = 0.0
+                    cache_write_cost: CostAmount = 0.0
                     pricing_version = get_pricing_version()
                     pricing_basis: dict[str, Any] = {}
                     cost_accounting_failed = False
-                    if self.enable_cost_tracking and result and total_tokens > 0:
+                    execution_charge: ExecutionCharge | None = None
+                    exact_receipt = _provider_cost_receipt_or_default(
+                        requested_model_name=target_model,
+                        result=result,
+                        usage=usage,
+                    )
+                    _require_rate_card_provider_usage(
+                        model=target_model,
+                        usage=usage,
+                        charge_plan=provider_charge_plan,
+                        receipt=exact_receipt,
+                    )
+                    actual_service_tier = _service_tier_for_exact_accounting(
+                        model=target_model,
+                        charge_plan=provider_charge_plan,
+                        requested_service_tier=effective_service_tier,
+                        provider_reported_service_tier=provider_reported_service_tier,
+                    )
+                    cost_model = _response_model_name(result, target_model)
+                    if self.enable_cost_tracking and result:
                         non_cached_input = max(0, input_tokens - cache_read_tokens - cache_creation_tokens)
-                        cost_model = _response_model_name(result, target_model)
-                        breakdown, cost_accounting_failed = _cost_breakdown_with_requested_floor(
-                            model_name=cost_model,
-                            requested_model_name=target_model,
+                        breakdown, cost_model, exact_receipt = _priced_execution_breakdown(
+                            requested_model=target_model,
+                            charge_plan=provider_charge_plan,
+                            budget_reservations=budget_reservations,
+                            tenant_id=tenant_id,
+                            operation="chat_completion",
+                            result=result,
+                            usage=usage,
                             input_tokens=non_cached_input,
                             output_tokens=output_tokens,
                             cached_tokens=cache_read_tokens,
                             cache_write_tokens=cache_creation_tokens,
                             service_tier=actual_service_tier,
-                            cache_write_ttl=_cache_write_ttl_for_pricing(cost_model, cache_creation_tokens),
+                            cache_write_5m_tokens=cache_usage.cache_write_5m_tokens,
+                            cache_write_1h_tokens=cache_usage.cache_write_1h_tokens,
+                            cache_write_ttl_breakdown_present=cache_usage.ttl_breakdown_present,
                         )
-                        if cost_accounting_failed:
-                            logger.warning(
-                                f"Non-stream cost accounting fell back for provider model '{cost_model}' "
-                                f"requested as '{target_model}'",
-                                event="llm.cost_computation.pricing_missing",
-                                data={"model": cost_model, "requested_model": target_model, "tenant_id": tenant_id},
-                            )
-                            if breakdown is None:
-                                raise ModelPricingMissingError(cost_model)
-                        if breakdown is not None:
-                            # Roll cached-read and cache-write into input_cost so the
-                            # `input_cost + output_cost == total_cost` invariant
-                            # downstream dashboards rely on stays intact. All three
-                            # are input-side charges, just priced differently.
-                            input_cost_val = (
-                                breakdown["input_cost_usd"]
-                                + breakdown["cached_cost_usd"]
-                                + breakdown["cache_write_cost_usd"]
-                            )
-                            usage_input_cost = breakdown["input_cost_usd"]
-                            output_cost_val = breakdown["output_cost_usd"]
-                            cached_cost = breakdown["cached_cost_usd"]
-                            cache_write_cost = breakdown["cache_write_cost_usd"]
-                            cost = breakdown["total_cost_usd"]
-                            pricing_version = breakdown["pricing_version"]
-                            pricing_basis = _pricing_basis_with_service_tier_audit(
-                                breakdown["pricing_basis"],
-                                requested_service_tier=effective_service_tier,
-                                actual_service_tier=actual_service_tier,
-                                provider_reported_service_tier=provider_reported_service_tier,
-                            )
-                            pricing_basis = _annotate_openrouter_pricing_basis(
-                                pricing_basis,
-                                requested_model_name=target_model,
-                                observed_model_name=cost_model,
-                                result=result,
-                                usage=usage,
-                            )
-                        elif cost_accounting_failed:
-                            raise ModelPricingMissingError(cost_model)
+                        # Roll cached-read and cache-write into input_cost so the
+                        # `input_cost + output_cost == total_cost` invariant
+                        # downstream dashboards rely on stays intact. All three
+                        # are input-side charges, just priced differently.
+                        input_cost_val = _sum_costs(
+                            breakdown["input_cost_usd"],
+                            breakdown["cached_cost_usd"],
+                            breakdown["cache_write_cost_usd"],
+                        )
+                        usage_input_cost = breakdown["input_cost_usd"]
+                        output_cost_val = breakdown["output_cost_usd"]
+                        cached_cost = breakdown["cached_cost_usd"]
+                        cache_write_cost = breakdown["cache_write_cost_usd"]
+                        cost = breakdown["total_cost_usd"]
+                        pricing_version = breakdown["pricing_version"]
+                        pricing_basis = _pricing_basis_with_service_tier_audit(
+                            breakdown["pricing_basis"],
+                            requested_service_tier=effective_service_tier,
+                            actual_service_tier=actual_service_tier,
+                            provider_reported_service_tier=provider_reported_service_tier,
+                        )
+                        pricing_basis = _annotate_openrouter_pricing_basis(
+                            pricing_basis,
+                            requested_model_name=target_model,
+                            observed_model_name=cost_model,
+                            result=result,
+                            usage=usage,
+                            receipt=exact_receipt,
+                        )
+                        execution_charge = breakdown["execution_charge"]
 
-                    await _record_llm_usage_event(
-                        tenant_id=tenant_id,
-                        context=context,
-                        model=target_model,
-                        input_tokens=int(input_tokens or 0),
-                        output_tokens=int(output_tokens or 0),
-                        cached_tokens=int(cache_read_tokens or 0),
-                        cache_write_tokens=int(cache_creation_tokens or 0),
-                        reasoning_tokens=int(reasoning_tokens or 0),
-                        input_cost_usd=float(usage_input_cost),
-                        output_cost_usd=float(output_cost_val or 0.0),
-                        cached_cost_usd=float(cached_cost),
-                        cache_write_cost_usd=float(cache_write_cost),
-                        total_cost_usd=float(cost or 0.0),
-                        pricing_version=pricing_version,
-                        pricing_basis=pricing_basis,
-                        usage_event_key=usage_event_key,
-                        duration_ms=int(request_duration * 1000),
-                        success=True,
-                        metadata={
-                            "operation": "chat_completion",
-                            "stream": False,
-                            "reasoning_effort": litellm_params.get("reasoning_effort"),
-                            **_provider_usage_metadata(usage),
-                        },
-                        budget_reservations=budget_reservations,
-                        provider_budget_attempt=provider_budget_attempt,
-                    )
+                    if self.enable_cost_tracking and not usage_committed:
+                        usage_committed = True
+                        await await_cancellation_safe(
+                            _record_llm_usage_event(
+                                tenant_id=tenant_id,
+                                context=context,
+                                model=cost_model,
+                                input_tokens=int(input_tokens or 0),
+                                output_tokens=int(output_tokens or 0),
+                                cached_tokens=int(cache_read_tokens or 0),
+                                cache_write_tokens=int(cache_creation_tokens or 0),
+                                reasoning_tokens=int(reasoning_tokens or 0),
+                                input_cost_usd=usage_input_cost,
+                                output_cost_usd=output_cost_val or 0.0,
+                                cached_cost_usd=cached_cost,
+                                cache_write_cost_usd=cache_write_cost,
+                                total_cost_usd=cost or 0.0,
+                                pricing_version=pricing_version,
+                                pricing_basis=pricing_basis,
+                                usage_event_key=usage_event_key,
+                                duration_ms=int(request_duration * 1000),
+                                success=True,
+                                metadata={
+                                    "operation": "chat_completion",
+                                    "stream": False,
+                                    "reasoning_effort": litellm_params.get("reasoning_effort"),
+                                    **_provider_usage_metadata(usage),
+                                },
+                                budget_reservations=budget_reservations,
+                                provider_budget_attempt=provider_budget_attempt,
+                                provider_dispatch_attempt=provider_dispatch_attempt,
+                                execution_charge=execution_charge,
+                                installation_id=(
+                                    provider_charge_plan.installation_id if provider_charge_plan is not None else None
+                                ),
+                                billing_scope_id=(
+                                    provider_charge_plan.billing_scope_id if provider_charge_plan is not None else None
+                                ),
+                                credential_version_id=(
+                                    provider_charge_plan.credential_version_id
+                                    if provider_charge_plan is not None
+                                    else None
+                                ),
+                                rate_card_id=_charge_rate_card_id(execution_charge, provider_charge_plan),
+                                billing_provider=(
+                                    provider_charge_plan.provider if provider_charge_plan is not None else None
+                                ),
+                                requested_model_name=model,
+                                resolved_model_name=target_model,
+                                served_model_name=cost_model,
+                            )
+                        )
+                        _LAST_EXECUTION_COST_USD.set(_decimal_cost(cost))
 
                     if context and hasattr(context, "add_llm_metrics"):
                         self._record_context_metrics(
                             context,
                             model=target_model,
+                            requested_model=model,
+                            resolved_model=target_model,
+                            served_model=cost_model,
                             input_tokens=input_tokens,
                             output_tokens=output_tokens,
                             total_tokens=total_tokens,
@@ -6374,11 +8469,12 @@ class LiteLLMService:
                             label="non-stream",
                             cache_read_tokens=cache_read_tokens,
                             cache_creation_tokens=cache_creation_tokens,
-                            input_cost_usd=float(usage_input_cost),
-                            output_cost_usd=float(output_cost_val or 0.0),
-                            cached_cost_usd=float(cached_cost),
-                            cache_write_cost_usd=float(cache_write_cost),
-                            total_cost_usd=float(cost),
+                            input_cost_usd=_decimal_cost(usage_input_cost),
+                            output_cost_usd=_decimal_cost(output_cost_val or 0),
+                            cached_cost_usd=_decimal_cost(cached_cost),
+                            cache_write_cost_usd=_decimal_cost(cache_write_cost),
+                            total_cost_usd=_decimal_cost(cost),
+                            pricing_basis=pricing_basis,
                         )
 
                     # Annotate and close the LLMObs span unconditionally — this must
@@ -6437,7 +8533,7 @@ class LiteLLMService:
                     _llm_span.set_tag("llm.total_cost", cost)
                     nonstream_histograms["llm.input_tokens"] = input_tokens
                     nonstream_histograms["llm.output_tokens"] = output_tokens
-                    nonstream_histograms["llm.cost"] = cost
+                    nonstream_histograms["llm.cost"] = float(cost)
                     if input_tokens > 0:
                         nonstream_histograms["llm.cache_hit_ratio"] = cache_read_tokens / input_tokens
                     nonstream_counters = {"llm.cost_accounting.failed": 1} if cost_accounting_failed else None
@@ -6462,34 +8558,61 @@ class LiteLLMService:
                     return result
 
                 except LLMUsageAccountingError as e:
+                    await _release_budget_after_accounting_error(
+                        budget_reservations,
+                        error=e,
+                        model=target_model,
+                        operation="chat_completion:accounting_error",
+                    )
                     redacted_exc_info = _redacted_provider_exc_info(e)
                     if _cc_llmobs_span_handle is not None:
                         finish_llm_span(_cc_llmobs_span_handle, exc_info=redacted_exc_info)
                     raise
                 except (asyncio.CancelledError, Exception) as e:
+                    if isinstance(e, ProviderCostReceiptMissingError):
+                        budget_reservations.accounting_failed = True
                     redacted_exc_info = _redacted_provider_exc_info(e)
                     if _cc_llmobs_span_handle is not None:
                         finish_llm_span(_cc_llmobs_span_handle, exc_info=redacted_exc_info)
-                    await _record_llm_usage_event(
-                        tenant_id=tenant_id,
-                        context=context,
-                        model=target_model,
-                        input_tokens=0,
-                        output_tokens=0,
-                        cached_tokens=0,
-                        cache_write_tokens=0,
-                        usage_event_key=usage_event_key,
-                        duration_ms=int((time.perf_counter() - request_start) * 1000),
-                        success=False,
-                        error_type=type(e).__name__,
-                        metadata={
-                            "operation": "chat_completion",
-                            "stream": False,
-                            "reasoning_effort": litellm_params.get("reasoning_effort"),
-                        },
-                        budget_reservations=budget_reservations,
-                        provider_budget_attempt=provider_budget_attempt,
-                    )
+                    if not usage_committed and result is not None and provider_charge_plan is not None:
+                        await await_cancellation_safe(
+                            record_raw_chat_completion_usage(
+                                tenant_id=tenant_id,
+                                context=context,
+                                model=target_model,
+                                response=result,
+                                duration_ms=int((time.perf_counter() - request_start) * 1000),
+                                usage_event_key=usage_event_key,
+                                provider_budget_attempt=provider_budget_attempt,
+                                budget_reservations=budget_reservations,
+                                provider_dispatch_attempt=provider_dispatch_attempt,
+                                charge_plan=provider_charge_plan,
+                                success=False,
+                                error_type=type(e).__name__,
+                                requested_model_name=model,
+                                resolved_model_name=target_model,
+                                requested_service_tier=effective_service_tier,
+                            )
+                        )
+                        usage_committed = True
+                    if not usage_committed:
+                        await await_cancellation_safe(
+                            _record_failed_provider_attempt(
+                                tenant_id=tenant_id,
+                                context=context,
+                                model=target_model,
+                                usage_event_key=usage_event_key,
+                                duration_ms=int((time.perf_counter() - request_start) * 1000),
+                                error_type=type(e).__name__,
+                                operation="chat_completion",
+                                stream=False,
+                                reasoning_effort=litellm_params.get("reasoning_effort"),
+                                provider_started=provider_started,
+                                provider_request_id=provider_request_id,
+                                budget_reservations=budget_reservations,
+                                provider_dispatch_attempt=provider_dispatch_attempt,
+                            )
+                        )
                     logger.error(
                         f"LiteLLM {operation_type} failed with model '{target_model}': {_redact_provider_diagnostic(e)}"
                     )
@@ -6500,40 +8623,49 @@ class LiteLLMService:
         context: Any,
         *,
         model: str,
+        requested_model: str | None = None,
+        resolved_model: str | None = None,
+        served_model: str | None = None,
         input_tokens: int,
         output_tokens: int,
         total_tokens: int,
-        cost: float,
+        cost: CostAmount,
         reasoning_effort: str | None,
         label: str,
         cache_read_tokens: int,
         cache_creation_tokens: int,
-        input_cost_usd: float = 0.0,
-        output_cost_usd: float = 0.0,
-        cached_cost_usd: float = 0.0,
-        cache_write_cost_usd: float = 0.0,
-        total_cost_usd: float | None = None,
+        input_cost_usd: CostAmount = Decimal(0),
+        output_cost_usd: CostAmount = Decimal(0),
+        cached_cost_usd: CostAmount = Decimal(0),
+        cache_write_cost_usd: CostAmount = Decimal(0),
+        total_cost_usd: CostAmount | None = None,
+        pricing_basis: Mapping[str, Any] | None = None,
     ) -> None:
         context_window = get_model_context_window(model) if self.enable_token_counting else None
         context_usage_pct = (total_tokens / context_window * 100.0) if context_window and total_tokens else None
-        context.add_llm_metrics(input_tokens, output_tokens, cost, model, context_window, context_usage_pct)
+        exact_cost = _decimal_cost(cost)
+        context.add_llm_metrics(input_tokens, output_tokens, exact_cost, model, context_window, context_usage_pct)
         self._record_primary_metrics(
             context,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             total_tokens=total_tokens,
             model=model,
+            requested_model=requested_model,
+            resolved_model=resolved_model,
+            served_model=served_model,
             context_window_size=context_window,
             context_usage_percentage=context_usage_pct,
             reasoning_effort=reasoning_effort,
             label=label,
             cache_read_tokens=cache_read_tokens,
             cache_creation_tokens=cache_creation_tokens,
-            input_cost_usd=input_cost_usd,
-            output_cost_usd=output_cost_usd,
-            cached_cost_usd=cached_cost_usd,
-            cache_write_cost_usd=cache_write_cost_usd,
-            total_cost_usd=total_cost_usd if total_cost_usd is not None else cost,
+            input_cost_usd=_decimal_cost(input_cost_usd),
+            output_cost_usd=_decimal_cost(output_cost_usd),
+            cached_cost_usd=_decimal_cost(cached_cost_usd),
+            cache_write_cost_usd=_decimal_cost(cache_write_cost_usd),
+            total_cost_usd=_decimal_cost(total_cost_usd) if total_cost_usd is not None else exact_cost,
+            pricing_basis=pricing_basis,
         )
 
     def _record_primary_metrics(
@@ -6544,17 +8676,21 @@ class LiteLLMService:
         output_tokens: int,
         total_tokens: int,
         model: str,
+        requested_model: str | None = None,
+        resolved_model: str | None = None,
+        served_model: str | None = None,
         context_window_size: int | None,
         context_usage_percentage: float | None,
         reasoning_effort: str | None,
         label: str,
         cache_read_tokens: int = 0,
         cache_creation_tokens: int = 0,
-        input_cost_usd: float = 0.0,
-        output_cost_usd: float = 0.0,
-        cached_cost_usd: float = 0.0,
-        cache_write_cost_usd: float = 0.0,
-        total_cost_usd: float = 0.0,
+        input_cost_usd: Decimal = Decimal(0),
+        output_cost_usd: Decimal = Decimal(0),
+        cached_cost_usd: Decimal = Decimal(0),
+        cache_write_cost_usd: Decimal = Decimal(0),
+        total_cost_usd: Decimal = Decimal(0),
+        pricing_basis: Mapping[str, Any] | None = None,
     ) -> None:
         """Record primary token/context metrics on *context* for frontend and persistence.
 
@@ -6572,19 +8708,28 @@ class LiteLLMService:
         context.add_custom_metric("primary_input_tokens", input_tokens)
         context.add_custom_metric("primary_output_tokens", output_tokens)
         context.add_custom_metric("primary_total_tokens", total_tokens)
-        context.add_custom_metric("primary_model", model)
-        provider = get_model_provider(get_canonical_model_id(model) or model, default=None)
+        effective_served_model = served_model or model
+        context.add_custom_metric("primary_model", effective_served_model)
+        context.add_custom_metric("primary_requested_model", requested_model or model)
+        context.add_custom_metric("primary_resolved_model", resolved_model or model)
+        context.add_custom_metric("primary_served_model", effective_served_model)
+        provider = get_model_provider(
+            get_canonical_model_id(effective_served_model) or effective_served_model,
+            default=None,
+        )
         if provider:
             context.add_custom_metric("primary_provider", provider)
         context.add_custom_metric("primary_context_window_size", context_window_size or 0)
         context.add_custom_metric("primary_context_usage_percentage", context_usage_percentage or 0.0)
         context.add_custom_metric("primary_cache_read_tokens", cache_read_tokens)
         context.add_custom_metric("primary_cache_creation_tokens", cache_creation_tokens)
-        context.add_custom_metric("primary_input_cost_usd", input_cost_usd)
-        context.add_custom_metric("primary_output_cost_usd", output_cost_usd)
-        context.add_custom_metric("primary_cached_cost_usd", cached_cost_usd)
-        context.add_custom_metric("primary_cache_write_cost_usd", cache_write_cost_usd)
-        context.add_custom_metric("primary_total_cost_usd", total_cost_usd)
+        context.add_custom_metric("primary_input_cost_usd", format(input_cost_usd, "f"))
+        context.add_custom_metric("primary_output_cost_usd", format(output_cost_usd, "f"))
+        context.add_custom_metric("primary_cached_cost_usd", format(cached_cost_usd, "f"))
+        context.add_custom_metric("primary_cache_write_cost_usd", format(cache_write_cost_usd, "f"))
+        context.add_custom_metric("primary_total_cost_usd", format(total_cost_usd, "f"))
+        if pricing_basis:
+            context.add_custom_metric("primary_pricing_basis", dict(pricing_basis))
         if reasoning_effort is not None:
             context.add_custom_metric("primary_reasoning_effort", reasoning_effort)
 
@@ -6978,6 +9123,12 @@ class LiteLLMService:
         model: str,
     ) -> None:
         response_metadata["response_id"] = usage_field(response, "id")
+        generation_id = _openrouter_generation_id(response)
+        if generation_id is not None:
+            response_metadata["_provider_generation_id"] = generation_id
+        request_id = openrouter_request_id(response)
+        if request_id is not None:
+            response_metadata["_provider_request_id"] = request_id
         service_tier = _response_service_tier(response, None)
         if service_tier is not None:
             response_metadata["service_tier"] = service_tier
@@ -7014,8 +9165,16 @@ class LiteLLMService:
         # _extract_cache_tokens for the normalised reader.
         usage = usage_field(response, "usage")
         if usage:
+            receipt = _provider_cost_receipt_or_none(
+                requested_model_name=model,
+                result=response,
+                usage=usage,
+            )
+            if receipt is not None:
+                response_metadata["_provider_cost_receipt"] = receipt
             provider_usage = _json_safe_provider_usage(usage)
-            cache_read, cache_create = _extract_cache_tokens(usage)
+            cache_usage = _extract_cache_tokens(usage)
+            cache_read, cache_create = cache_usage
             input_tokens = usage_int(usage, "input_tokens", "prompt_tokens")
             output_tokens = usage_int(usage, "output_tokens", "completion_tokens")
             response_metadata["_usage"] = {  # type: ignore[misc]
@@ -7023,6 +9182,9 @@ class LiteLLMService:
                 "output_tokens": output_tokens,
                 "cache_read_tokens": cache_read,
                 "cache_creation_tokens": cache_create,
+                "cache_write_5m_tokens": cache_usage.cache_write_5m_tokens,
+                "cache_write_1h_tokens": cache_usage.cache_write_1h_tokens,
+                "cache_write_ttl_breakdown_present": cache_usage.ttl_breakdown_present,
                 "reasoning_tokens": _extract_reasoning_tokens(usage),
                 "service_tier": service_tier,
             }
@@ -7349,6 +9511,7 @@ class LiteLLMService:
         service_tier: str | None = None,
         store: bool | None = None,
         execution_role: str | None = None,
+        usage_event_key: str | None = None,
         allow_model_policy_fallback: bool = True,
         require_vision_model: bool = False,
         request_timeout: int | float | None = None,
@@ -7383,6 +9546,7 @@ class LiteLLMService:
 
         if tenant_id is None:
             tenant_id = get_tenant_id()
+        require_provider_execution_accounting(enabled=self.enable_cost_tracking, tenant_id=tenant_id)
         if max_tokens is None:
             max_tokens = DEFAULT_AGENT_MAX_TOKENS
 
@@ -7438,8 +9602,6 @@ class LiteLLMService:
             # BYO tenant policy can remap to a different model with different
             # pricing, and the downstream `compute_cost` uses the resolved name.
             effective_service_tier = service_tier_for_model(service_tier, target_model)
-            if self.enable_cost_tracking:
-                _require_model_pricing(target_model, service_tier=effective_service_tier)
             _set_diagnostic_fields(
                 response_metadata,
                 _PREPARE_MODEL_STREAM_DIAGNOSTIC,
@@ -7495,6 +9657,7 @@ class LiteLLMService:
                 tenant_id=tenant_id,
                 service_tier=service_tier,
                 execution_role=execution_role,
+                usage_event_key=usage_event_key,
                 allow_model_policy_fallback=False,
                 require_vision_model=False,
                 request_timeout=effective_request_timeout,
@@ -7507,7 +9670,7 @@ class LiteLLMService:
         # create_chat_completion, which owns its own key). Resolve the usage-event
         # idempotency key once here so the usage event and the request snapshot
         # share it across the stream / non-stream / error paths below.
-        usage_event_key = f"llm_usage_{uuid.uuid4().hex}"
+        usage_event_key = usage_event_key or f"llm_usage_{uuid.uuid4().hex}"
 
         previous_response_id = response_metadata.get("previous_response_id")
 
@@ -7585,9 +9748,13 @@ class LiteLLMService:
             # into the Messages API request. No-op for non-Anthropic providers
             # and no-op when ``previous_response_id`` chains state server-side
             # instead (OpenAI/xAI).
+            # One TTL resolution per dispatch, before any marker is built --
+            # see the chat path. Resolved unconditionally so the charge plan
+            # records it even when ``use_previous`` skips the markers.
+            cache_ttls = resolve_anthropic_cache_ttls(target_model)
             if not use_previous:
-                api_input = _apply_anthropic_prompt_cache(api_input, target_model)
-                api_input = _apply_anthropic_history_cache(api_input, target_model)
+                api_input = _apply_anthropic_prompt_cache(api_input, target_model, ttls=cache_ttls)
+                api_input = _apply_anthropic_history_cache(api_input, target_model, ttls=cache_ttls)
             # Strip internal cache/runtime sidecars on every path (the Anthropic
             # split already drops the cache offset; this covers non-Anthropic and
             # ``use_previous`` paths too) so no provider receives internal keys.
@@ -7656,6 +9823,7 @@ class LiteLLMService:
                 params["tools"] = _apply_anthropic_tool_cache(
                     self._tools_to_responses_format(tools),
                     target_model,
+                    ttls=cache_ttls,
                 )
                 if tool_choice:
                     params["tool_choice"] = tool_choice
@@ -7745,29 +9913,53 @@ class LiteLLMService:
             "credential_capacity_reservation",
             "Credential/capacity reservation",
         ) as governance_span:
-            governance_result = await _resolve_litellm_credentials_with_governance(
+            credential_params = await _resolve_cached_litellm_credentials(
                 tenant_id,
-                context=context,
                 target_model=target_model,
                 response_metadata=response_metadata,
             )
-            credential_params = governance_result.credentials
-            budget_reservations = governance_result.budget_reservations
             if governance_span is not None:
                 governance_span["result"] = {
                     "credential_param_count": len(getattr(credential_params, "params", {}) or {}),
-                    "capacity_reserved": bool(tenant_id),
                 }
+        budget_reservations = _BudgetReservationBundle()
         params.update(credential_params.params)
         params = _preflight_litellm_params(
             params,
             model_name=target_model,
             candidate_params=_OPTIONAL_CHAT_PARAMS_TO_PREFLIGHT - {"response_format"},
         )
-        # As on the chat path: ``input`` and ``tools`` here are the Responses-API
-        # wire forms, not the arrays the snapshot blobs hold, so the record is
-        # kept whole.
-        snapshot_provider_request = dict(params)
+        provider_credential_version_reference = credential_params.credential_version_id
+        if provider_credential_version_reference is not None:
+            response_metadata["_provider_credential_version_id"] = provider_credential_version_reference
+        provider_request_rate_dimensions = (
+            _provider_request_rate_dimensions(
+                model=target_model,
+                params=params,
+                service_tier=effective_service_tier,
+            )
+            if self.enable_cost_tracking
+            else {}
+        )
+        provider_charge_plan = (
+            await capture_provider_charge_plan(
+                model=target_model,
+                operation="chat_completion",
+                credentials=credential_params,
+                effective_at=datetime.now(timezone.utc),
+                request_dimensions=provider_request_rate_dimensions,
+                requested_cache_write_ttl=cache_ttls.most_expensive,
+            )
+            if self.enable_cost_tracking
+            else None
+        )
+        # The snapshot blobs store the *pre-transformation* arrays this function
+        # was handed; the wire payload below is what actually went to the
+        # provider, after the Responses-API input and tool
+        # transformations. They are different bytes, so this is the only
+        # record of the real request -- keep it whole, minus the credential
+        # fields ``_provider_request_snapshot`` strips.
+        snapshot_provider_request = _provider_request_snapshot(params)
 
         params["drop_params"] = True
 
@@ -7852,7 +10044,17 @@ class LiteLLMService:
         if not stream:
             with _redacted_provider_span("llm.response", resource=target_model, tags=llmobs_tags) as _resp_span:
                 provider_budget_attempt: _ProviderBudgetAttempt | None = None
+                usage_committed = False
+                provider_started = False
+                provider_request_id: str | None = None
+                provider_dispatch_attempt: ProviderDispatchAttempt | None = None
+                result: Any | None = None
                 try:
+                    budget_reservations = await check_and_reserve_tenant_capacity(
+                        tenant_id,
+                        context=context,
+                        response_metadata=response_metadata,
+                    )
                     with annotation_context(prompt=llmobs_prompt):
                         llmobs_span_handle = start_llm_span(
                             name="llm",
@@ -7897,8 +10099,23 @@ class LiteLLMService:
                                 pricing_version=get_pricing_version(),
                             )
                             await _mark_provider_budget_attempt_started(provider_budget_attempt)
+                            request_params = dict(params)
+                            provider_request_id = attach_provider_request_correlation(request_params, target_model)
+                            provider_dispatch_attempt = await arm_provider_dispatch_accounting(
+                                tenant_id=tenant_id,
+                                model=target_model,
+                                usage_event_key=usage_event_key,
+                                budget_reservations=budget_reservations,
+                                operation="responses_api",
+                                provider_request_id=provider_request_id,
+                                charge_plan=provider_charge_plan,
+                                request_params=request_params,
+                                requested_model_name=model,
+                                resolved_model_name=target_model,
+                            )
+                            provider_started = True
                             result = await _litellm_any.aresponses(
-                                **params,
+                                **request_params,
                                 num_retries=0,
                                 client=responses_http_client,
                             )
@@ -7914,108 +10131,152 @@ class LiteLLMService:
                     if response_id:
                         response_metadata["response_id"] = response_id
                     provider_reported_service_tier = _provider_reported_service_tier(result)
-                    actual_service_tier = provider_reported_service_tier or effective_service_tier
-                    if actual_service_tier is not None:
-                        response_metadata["service_tier"] = actual_service_tier
                     self._extract_reasoning_from_output(usage_field(result, "output") or [], response_metadata)
 
                     usage = usage_field(result, "usage")
                     input_tokens = usage_int(usage, "input_tokens", "prompt_tokens") if usage else 0
                     output_tokens = usage_int(usage, "output_tokens", "completion_tokens") if usage else 0
-                    cache_read_tokens, cache_creation_tokens = _extract_cache_tokens(usage)
+                    cache_usage = _extract_cache_tokens(usage)
+                    cache_read_tokens, cache_creation_tokens = cache_usage
                     reasoning_tokens = _extract_reasoning_tokens(usage)
                     total_tokens = input_tokens + output_tokens
 
-                    total_cost: float | None = None
-                    input_cost: float | None = None
-                    output_cost: float | None = None
-                    usage_input_cost = 0.0
-                    cached_cost = 0.0
-                    cache_write_cost = 0.0
+                    total_cost: CostAmount | None = None
+                    input_cost: CostAmount | None = None
+                    output_cost: CostAmount | None = None
+                    usage_input_cost: CostAmount = 0.0
+                    cached_cost: CostAmount = 0.0
+                    cache_write_cost: CostAmount = 0.0
                     pricing_version = get_pricing_version()
                     pricing_basis: dict[str, Any] = {}
                     cost_accounting_failed = False
-                    if self.enable_cost_tracking and total_tokens > 0:
+                    execution_charge: ExecutionCharge | None = None
+                    exact_receipt = _provider_cost_receipt_or_default(
+                        requested_model_name=target_model,
+                        result=result,
+                        usage=usage,
+                    )
+                    _require_rate_card_provider_usage(
+                        model=target_model,
+                        usage=usage,
+                        charge_plan=provider_charge_plan,
+                        receipt=exact_receipt,
+                    )
+                    actual_service_tier = _service_tier_for_exact_accounting(
+                        model=target_model,
+                        charge_plan=provider_charge_plan,
+                        requested_service_tier=effective_service_tier,
+                        provider_reported_service_tier=provider_reported_service_tier,
+                    )
+                    if actual_service_tier is not None:
+                        response_metadata["service_tier"] = actual_service_tier
+                    cost_model = _response_model_name(result, target_model)
+                    if self.enable_cost_tracking:
                         non_cached_input = max(0, input_tokens - cache_read_tokens - cache_creation_tokens)
-                        cost_model = _response_model_name(result, target_model)
-                        breakdown, cost_accounting_failed = _cost_breakdown_with_requested_floor(
-                            model_name=cost_model,
-                            requested_model_name=target_model,
+                        breakdown, cost_model, exact_receipt = _priced_execution_breakdown(
+                            requested_model=target_model,
+                            charge_plan=provider_charge_plan,
+                            budget_reservations=budget_reservations,
+                            tenant_id=tenant_id,
+                            operation="responses_api",
+                            result=result,
+                            usage=usage,
                             input_tokens=non_cached_input,
                             output_tokens=output_tokens,
                             cached_tokens=cache_read_tokens,
                             cache_write_tokens=cache_creation_tokens,
                             service_tier=actual_service_tier,
-                            cache_write_ttl=_cache_write_ttl_for_pricing(cost_model, cache_creation_tokens),
+                            cache_write_5m_tokens=cache_usage.cache_write_5m_tokens,
+                            cache_write_1h_tokens=cache_usage.cache_write_1h_tokens,
+                            cache_write_ttl_breakdown_present=cache_usage.ttl_breakdown_present,
                         )
-                        if cost_accounting_failed:
-                            logger.warning(
-                                f"Responses cost accounting fell back for provider model '{cost_model}' "
-                                f"requested as '{target_model}'",
-                                event="llm.cost_computation.pricing_missing",
-                                data={"model": cost_model, "requested_model": target_model, "tenant_id": tenant_id},
-                            )
-                        if breakdown is not None:
-                            input_cost = (
-                                breakdown["input_cost_usd"]
-                                + breakdown["cached_cost_usd"]
-                                + breakdown["cache_write_cost_usd"]
-                            )
-                            output_cost = breakdown["output_cost_usd"]
-                            usage_input_cost = breakdown["input_cost_usd"]
-                            cached_cost = breakdown["cached_cost_usd"]
-                            cache_write_cost = breakdown["cache_write_cost_usd"]
-                            total_cost = breakdown["total_cost_usd"]
-                            pricing_version = breakdown["pricing_version"]
-                            pricing_basis = _pricing_basis_with_service_tier_audit(
-                                breakdown["pricing_basis"],
-                                requested_service_tier=effective_service_tier,
-                                actual_service_tier=actual_service_tier,
-                                provider_reported_service_tier=provider_reported_service_tier,
-                            )
-                            pricing_basis = _annotate_openrouter_pricing_basis(
-                                pricing_basis,
-                                requested_model_name=target_model,
-                                observed_model_name=cost_model,
-                                result=result,
-                                usage=usage,
-                            )
-                        elif cost_accounting_failed:
-                            raise ModelPricingMissingError(cost_model)
+                        input_cost = _sum_costs(
+                            breakdown["input_cost_usd"],
+                            breakdown["cached_cost_usd"],
+                            breakdown["cache_write_cost_usd"],
+                        )
+                        output_cost = breakdown["output_cost_usd"]
+                        usage_input_cost = breakdown["input_cost_usd"]
+                        cached_cost = breakdown["cached_cost_usd"]
+                        cache_write_cost = breakdown["cache_write_cost_usd"]
+                        total_cost = breakdown["total_cost_usd"]
+                        pricing_version = breakdown["pricing_version"]
+                        pricing_basis = _pricing_basis_with_service_tier_audit(
+                            breakdown["pricing_basis"],
+                            requested_service_tier=effective_service_tier,
+                            actual_service_tier=actual_service_tier,
+                            provider_reported_service_tier=provider_reported_service_tier,
+                        )
+                        pricing_basis = _annotate_openrouter_pricing_basis(
+                            pricing_basis,
+                            requested_model_name=target_model,
+                            observed_model_name=cost_model,
+                            result=result,
+                            usage=usage,
+                            receipt=exact_receipt,
+                        )
+                        execution_charge = breakdown["execution_charge"]
 
-                    await _record_llm_usage_event(
-                        tenant_id=tenant_id,
-                        context=context,
-                        model=target_model,
-                        input_tokens=int(input_tokens or 0),
-                        output_tokens=int(output_tokens or 0),
-                        cached_tokens=int(cache_read_tokens or 0),
-                        cache_write_tokens=int(cache_creation_tokens or 0),
-                        reasoning_tokens=int(reasoning_tokens or 0),
-                        input_cost_usd=float(usage_input_cost),
-                        output_cost_usd=float(output_cost or 0.0),
-                        cached_cost_usd=float(cached_cost),
-                        cache_write_cost_usd=float(cache_write_cost),
-                        total_cost_usd=float(total_cost or 0.0),
-                        pricing_version=pricing_version,
-                        pricing_basis=pricing_basis,
-                        usage_event_key=usage_event_key,
-                        duration_ms=int(request_duration * 1000),
-                        success=True,
-                        metadata={
-                            "operation": "responses_api",
-                            "stream": False,
-                            "reasoning_effort": sent_reasoning_effort,
-                            **_provider_usage_metadata(usage),
-                        },
-                        budget_reservations=budget_reservations,
-                        provider_budget_attempt=provider_budget_attempt,
-                    )
+                    if self.enable_cost_tracking and not usage_committed:
+                        usage_committed = True
+                        await await_cancellation_safe(
+                            _record_llm_usage_event(
+                                tenant_id=tenant_id,
+                                context=context,
+                                model=cost_model,
+                                input_tokens=int(input_tokens or 0),
+                                output_tokens=int(output_tokens or 0),
+                                cached_tokens=int(cache_read_tokens or 0),
+                                cache_write_tokens=int(cache_creation_tokens or 0),
+                                reasoning_tokens=int(reasoning_tokens or 0),
+                                input_cost_usd=usage_input_cost,
+                                output_cost_usd=output_cost or 0.0,
+                                cached_cost_usd=cached_cost,
+                                cache_write_cost_usd=cache_write_cost,
+                                total_cost_usd=total_cost or 0.0,
+                                pricing_version=pricing_version,
+                                pricing_basis=pricing_basis,
+                                usage_event_key=usage_event_key,
+                                duration_ms=int(request_duration * 1000),
+                                success=True,
+                                metadata={
+                                    "operation": "responses_api",
+                                    "stream": False,
+                                    "reasoning_effort": sent_reasoning_effort,
+                                    **_provider_usage_metadata(usage),
+                                },
+                                budget_reservations=budget_reservations,
+                                provider_budget_attempt=provider_budget_attempt,
+                                provider_dispatch_attempt=provider_dispatch_attempt,
+                                execution_charge=execution_charge,
+                                installation_id=(
+                                    provider_charge_plan.installation_id if provider_charge_plan is not None else None
+                                ),
+                                billing_scope_id=(
+                                    provider_charge_plan.billing_scope_id if provider_charge_plan is not None else None
+                                ),
+                                credential_version_id=(
+                                    provider_charge_plan.credential_version_id
+                                    if provider_charge_plan is not None
+                                    else None
+                                ),
+                                rate_card_id=_charge_rate_card_id(execution_charge, provider_charge_plan),
+                                billing_provider=(
+                                    provider_charge_plan.provider if provider_charge_plan is not None else None
+                                ),
+                                requested_model_name=model,
+                                resolved_model_name=target_model,
+                                served_model_name=cost_model,
+                            )
+                        )
 
                     if context is not None and hasattr(context, "add_llm_metrics"):
                         self._record_context_metrics(
                             context,
                             model=target_model,
+                            requested_model=model,
+                            resolved_model=target_model,
+                            served_model=cost_model,
                             input_tokens=input_tokens,
                             output_tokens=output_tokens,
                             total_tokens=total_tokens,
@@ -8024,11 +10285,12 @@ class LiteLLMService:
                             label="non-stream-responses",
                             cache_read_tokens=cache_read_tokens,
                             cache_creation_tokens=cache_creation_tokens,
-                            input_cost_usd=float(usage_input_cost),
-                            output_cost_usd=float(output_cost or 0.0),
-                            cached_cost_usd=float(cached_cost),
-                            cache_write_cost_usd=float(cache_write_cost),
-                            total_cost_usd=float(total_cost or 0.0),
+                            input_cost_usd=_decimal_cost(usage_input_cost),
+                            output_cost_usd=_decimal_cost(output_cost or 0),
+                            cached_cost_usd=_decimal_cost(cached_cost),
+                            cache_write_cost_usd=_decimal_cost(cache_write_cost),
+                            total_cost_usd=_decimal_cost(total_cost or 0),
+                            pricing_basis=pricing_basis,
                         )
 
                     _resp_span.set_tag("llm.completion_seconds", request_duration)
@@ -8045,7 +10307,7 @@ class LiteLLMService:
                         "llm.cache_creation_tokens": cache_creation_tokens,
                     }
                     if total_cost is not None:
-                        histograms["llm.cost"] = total_cost
+                        histograms["llm.cost"] = float(total_cost)
                     if input_tokens > 0:
                         histograms["llm.cache_hit_ratio"] = cache_read_tokens / input_tokens
                     counters = {"llm.calls": 1}
@@ -8085,68 +10347,109 @@ class LiteLLMService:
 
                     return result
                 except LLMUsageAccountingError as e:
+                    await _release_budget_after_accounting_error(
+                        budget_reservations,
+                        error=e,
+                        model=target_model,
+                        operation="responses_api:accounting_error",
+                    )
                     redacted_exc_info = _redacted_provider_exc_info(e)
                     if llmobs_span_handle is not None:
                         finish_llm_span(llmobs_span_handle, exc_info=redacted_exc_info)
                     raise
                 except (asyncio.CancelledError, Exception) as e:
+                    if isinstance(e, ProviderCostReceiptMissingError):
+                        budget_reservations.accounting_failed = True
                     redacted_exc_info = _redacted_provider_exc_info(e)
                     if llmobs_span_handle is not None:
                         finish_llm_span(llmobs_span_handle, exc_info=redacted_exc_info)
-                    if use_previous and self._is_missing_previous_response_error(e, previous_response_id):
-                        await _record_llm_usage_event(
-                            tenant_id=tenant_id,
-                            context=context,
-                            model=target_model,
-                            input_tokens=0,
-                            output_tokens=0,
-                            cached_tokens=0,
-                            cache_write_tokens=0,
-                            usage_event_key=usage_event_key,
-                            duration_ms=int((time.perf_counter() - request_start) * 1000),
-                            success=False,
-                            error_type=type(e).__name__,
-                            metadata={
-                                "operation": "responses_api",
-                                "stream": False,
-                                "reasoning_effort": sent_reasoning_effort,
-                                "invalid_previous_response_id": True,
-                            },
-                            budget_reservations=budget_reservations,
-                            provider_budget_attempt=provider_budget_attempt,
+                    if not usage_committed and result is not None and provider_charge_plan is not None:
+                        await await_cancellation_safe(
+                            record_raw_chat_completion_usage(
+                                tenant_id=tenant_id,
+                                context=context,
+                                model=target_model,
+                                response=result,
+                                duration_ms=int((time.perf_counter() - request_start) * 1000),
+                                usage_event_key=usage_event_key,
+                                provider_budget_attempt=provider_budget_attempt,
+                                budget_reservations=budget_reservations,
+                                provider_dispatch_attempt=provider_dispatch_attempt,
+                                charge_plan=provider_charge_plan,
+                                success=False,
+                                error_type=type(e).__name__,
+                                operation="responses_api",
+                                requested_model_name=model,
+                                resolved_model_name=target_model,
+                                requested_service_tier=effective_service_tier,
+                            )
                         )
+                        usage_committed = True
+                    if use_previous and self._is_missing_previous_response_error(e, previous_response_id):
+                        if not usage_committed:
+                            usage_committed = True
+                            await await_cancellation_safe(
+                                _record_llm_usage_event(
+                                    tenant_id=tenant_id,
+                                    context=context,
+                                    model=target_model,
+                                    input_tokens=0,
+                                    output_tokens=0,
+                                    cached_tokens=0,
+                                    cache_write_tokens=0,
+                                    usage_event_key=usage_event_key,
+                                    duration_ms=int((time.perf_counter() - request_start) * 1000),
+                                    success=False,
+                                    error_type=type(e).__name__,
+                                    metadata={
+                                        "operation": "responses_api",
+                                        "stream": False,
+                                        "reasoning_effort": sent_reasoning_effort,
+                                        "invalid_previous_response_id": True,
+                                    },
+                                    budget_reservations=budget_reservations,
+                                    provider_budget_attempt=provider_budget_attempt,
+                                    provider_dispatch_attempt=provider_dispatch_attempt,
+                                )
+                            )
                         raise InvalidPreviousResponseIdError(
                             model=target_model,
                             previous_response_id=previous_response_id,
                             cause=e,
                         ) from e
-                    await _record_llm_usage_event(
-                        tenant_id=tenant_id,
-                        context=context,
-                        model=target_model,
-                        input_tokens=0,
-                        output_tokens=0,
-                        cached_tokens=0,
-                        cache_write_tokens=0,
-                        usage_event_key=usage_event_key,
-                        duration_ms=int((time.perf_counter() - request_start) * 1000),
-                        success=False,
-                        error_type=type(e).__name__,
-                        metadata={
-                            "operation": "responses_api",
-                            "stream": False,
-                            "reasoning_effort": sent_reasoning_effort,
-                        },
-                        budget_reservations=budget_reservations,
-                        provider_budget_attempt=provider_budget_attempt,
-                    )
+                    if not usage_committed:
+                        usage_committed = True
+                        await await_cancellation_safe(
+                            _record_failed_provider_attempt(
+                                tenant_id=tenant_id,
+                                context=context,
+                                model=target_model,
+                                usage_event_key=usage_event_key,
+                                duration_ms=int((time.perf_counter() - request_start) * 1000),
+                                error_type=type(e).__name__,
+                                operation="responses_api",
+                                stream=False,
+                                reasoning_effort=sent_reasoning_effort,
+                                provider_started=provider_started,
+                                provider_request_id=provider_request_id,
+                                budget_reservations=budget_reservations,
+                                provider_dispatch_attempt=provider_dispatch_attempt,
+                            )
+                        )
                     redacted_error = _redact_provider_diagnostic(e)
                     logger.error(f"Responses API non-stream request failed for '{target_model}': {redacted_error}")
                     raise
 
         provider_attempt_number = 0
         provider_failure_recorded = False
+        provider_dispatch_attempt_for_failure: ProviderDispatchAttempt | None = None
+        provider_request_id_for_failure: str | None = None
         try:
+            budget_reservations = await check_and_reserve_tenant_capacity(
+                tenant_id,
+                context=context,
+                response_metadata=response_metadata,
+            )
             _resp_span_cm = start_span(
                 "llm.response",
                 resource=target_model,
@@ -8182,6 +10485,7 @@ class LiteLLMService:
 
                 async def _open_responses_stream() -> Any:
                     nonlocal provider_attempt_number, provider_failure_recorded
+                    nonlocal provider_dispatch_attempt_for_failure, provider_request_id_for_failure
                     provider_attempt_number += 1
                     provider_event_key = (
                         usage_event_key
@@ -8189,6 +10493,14 @@ class LiteLLMService:
                         else f"{usage_event_key}:retry:{provider_attempt_number}"
                     )
                     provider_budget_attempt: _ProviderBudgetAttempt | None = None
+                    attempt_budget_reservations = (
+                        budget_reservations
+                        if provider_attempt_number == 1
+                        else await reserve_tenant_budget_capacity(tenant_id, context)
+                    )
+                    provider_started = False
+                    provider_request_id: str | None = None
+                    provider_dispatch_attempt: ProviderDispatchAttempt | None = None
                     # One open attempt; slot scoped to this ``async with``.
                     # ``num_retries=0`` disables litellm's internal retry so
                     # this is the single retry owner (jittered, no stacking);
@@ -8227,32 +10539,51 @@ class LiteLLMService:
                                     pricing_version=get_pricing_version(),
                                 )
                                 await _mark_provider_budget_attempt_started(provider_budget_attempt)
+                                request_params = dict(params)
+                                provider_request_id = attach_provider_request_correlation(request_params, target_model)
+                                provider_request_id_for_failure = provider_request_id
+                                provider_dispatch_attempt = await arm_provider_dispatch_accounting(
+                                    tenant_id=tenant_id,
+                                    model=target_model,
+                                    usage_event_key=provider_event_key,
+                                    budget_reservations=attempt_budget_reservations,
+                                    operation="responses_api",
+                                    provider_request_id=provider_request_id,
+                                    charge_plan=provider_charge_plan,
+                                    request_params=request_params,
+                                    requested_model_name=model,
+                                    resolved_model_name=target_model,
+                                )
+                                provider_dispatch_attempt_for_failure = provider_dispatch_attempt
+                                provider_started = True
                                 raw_stream = await _litellm_any.aresponses(
-                                    **params,
+                                    **request_params,
                                     num_retries=0,
                                     client=responses_http_client,
                                 )
                                 raw_stream = await _prime_async_stream(raw_stream)
                                 _record_provider_open_timing(open_span, wire_timing)
                             except (asyncio.CancelledError, Exception) as exc:
-                                if provider_budget_attempt is not None:
-                                    await _record_llm_usage_event(
+                                if use_previous and self._is_missing_previous_response_error(exc, previous_response_id):
+                                    raise
+                                provider_failure_recorded = True
+                                await await_cancellation_safe(
+                                    _record_failed_provider_attempt(
                                         tenant_id=tenant_id,
                                         context=context,
                                         model=target_model,
-                                        input_tokens=0,
-                                        output_tokens=0,
-                                        cached_tokens=0,
-                                        cache_write_tokens=0,
                                         usage_event_key=provider_event_key,
                                         duration_ms=int((time.perf_counter() - request_start) * 1000),
-                                        success=False,
                                         error_type=type(exc).__name__,
-                                        metadata={"operation": "responses_api", "stream": True},
-                                        budget_reservations=budget_reservations,
-                                        provider_budget_attempt=provider_budget_attempt,
+                                        operation="responses_api",
+                                        stream=True,
+                                        reasoning_effort=sent_reasoning_effort,
+                                        provider_started=provider_started,
+                                        provider_request_id=provider_request_id,
+                                        budget_reservations=attempt_budget_reservations,
+                                        provider_dispatch_attempt=provider_dispatch_attempt,
                                     )
-                                    provider_failure_recorded = True
+                                )
                                 raise
 
                         request_duration = time.perf_counter() - request_start
@@ -8297,39 +10628,38 @@ class LiteLLMService:
                             service_tier=effective_service_tier,
                             responses_event_heartbeat=responses_event_heartbeat,
                             usage_event_key=provider_event_key,
-                            budget_reservations=budget_reservations,
+                            budget_reservations=attempt_budget_reservations,
                             provider_budget_attempt=provider_budget_attempt,
+                            provider_dispatch_attempt=provider_dispatch_attempt,
+                            charge_plan=provider_charge_plan,
+                            requested_model=model,
                         )
 
                         async def _cleanup_unstarted_responses_stream() -> None:
                             nonlocal provider_failure_recorded
                             try:
-                                if provider_budget_attempt is not None:
-                                    await _record_llm_usage_event(
+                                provider_failure_recorded = True
+                                if provider_dispatch_attempt is not None:
+                                    async for _chunk in metrics_stream:
+                                        pass
+                                    return
+                                await await_cancellation_safe(
+                                    _record_failed_provider_attempt(
                                         tenant_id=tenant_id,
                                         context=context,
                                         model=target_model,
-                                        input_tokens=0,
-                                        output_tokens=0,
-                                        cached_tokens=0,
-                                        cache_write_tokens=0,
                                         usage_event_key=provider_event_key,
                                         duration_ms=int((time.perf_counter() - request_start) * 1000),
-                                        success=False,
                                         error_type="StreamNotConsumed",
-                                        metadata={"operation": "responses_api", "stream": True},
-                                        budget_reservations=budget_reservations,
-                                        provider_budget_attempt=provider_budget_attempt,
-                                    )
-                                    provider_failure_recorded = True
-                                else:
-                                    await _release_stream_open_budget_reservation(
-                                        budget_reservations,
-                                        tenant_id=tenant_id,
-                                        user_id=_resolve_usage_user_id(context),
-                                        model=target_model,
                                         operation="responses_api",
+                                        stream=True,
+                                        reasoning_effort=sent_reasoning_effort,
+                                        provider_started=True,
+                                        provider_request_id=provider_request_id,
+                                        budget_reservations=attempt_budget_reservations,
+                                        provider_dispatch_attempt=provider_dispatch_attempt,
                                     )
+                                )
                             finally:
                                 with contextlib.suppress(Exception):
                                     _resp_span_cm.__exit__(None, None, None)
@@ -8347,11 +10677,19 @@ class LiteLLMService:
                     response_metadata=response_metadata,
                 )
         except LLMUsageAccountingError as e:
+            await _release_budget_after_accounting_error(
+                budget_reservations,
+                error=e,
+                model=target_model,
+                operation="responses_api:accounting_error",
+            )
             redacted_exc_info = _redacted_provider_exc_info(e)
             if llmobs_span_handle is not None:
                 finish_llm_span(llmobs_span_handle, exc_info=redacted_exc_info)
             raise
         except (asyncio.CancelledError, Exception) as e:
+            if isinstance(e, ProviderCostReceiptMissingError):
+                budget_reservations.accounting_failed = True
             redacted_exc_info = _redacted_provider_exc_info(e)
             if _resp_span_cm is not None:
                 with contextlib.suppress(Exception):
@@ -8360,25 +10698,29 @@ class LiteLLMService:
                 finish_llm_span(llmobs_span_handle, exc_info=redacted_exc_info)
             if use_previous and self._is_missing_previous_response_error(e, previous_response_id):
                 if not provider_failure_recorded:
-                    await _record_llm_usage_event(
-                        tenant_id=tenant_id,
-                        context=context,
-                        model=target_model,
-                        input_tokens=0,
-                        output_tokens=0,
-                        cached_tokens=0,
-                        cache_write_tokens=0,
-                        usage_event_key=usage_event_key,
-                        duration_ms=int((time.perf_counter() - request_start) * 1000),
-                        success=False,
-                        error_type=type(e).__name__,
-                        metadata={
-                            "operation": "responses_api",
-                            "stream": True,
-                            "reasoning_effort": sent_reasoning_effort,
-                            "invalid_previous_response_id": True,
-                        },
-                        budget_reservations=budget_reservations,
+                    provider_failure_recorded = True
+                    await await_cancellation_safe(
+                        _record_llm_usage_event(
+                            tenant_id=tenant_id,
+                            context=context,
+                            model=target_model,
+                            input_tokens=0,
+                            output_tokens=0,
+                            cached_tokens=0,
+                            cache_write_tokens=0,
+                            usage_event_key=usage_event_key,
+                            duration_ms=int((time.perf_counter() - request_start) * 1000),
+                            success=False,
+                            error_type=type(e).__name__,
+                            metadata={
+                                "operation": "responses_api",
+                                "stream": True,
+                                "reasoning_effort": sent_reasoning_effort,
+                                "invalid_previous_response_id": True,
+                            },
+                            budget_reservations=budget_reservations,
+                            provider_dispatch_attempt=provider_dispatch_attempt_for_failure,
+                        )
                     )
                 logger.warning(
                     f"Responses API previous_response_id {previous_response_id!r} was not found for {target_model!r}"
@@ -8389,24 +10731,23 @@ class LiteLLMService:
                     cause=e,
                 ) from e
             if not provider_failure_recorded:
-                await _record_llm_usage_event(
-                    tenant_id=tenant_id,
-                    context=context,
-                    model=target_model,
-                    input_tokens=0,
-                    output_tokens=0,
-                    cached_tokens=0,
-                    cache_write_tokens=0,
-                    usage_event_key=usage_event_key,
-                    duration_ms=int((time.perf_counter() - request_start) * 1000),
-                    success=False,
-                    error_type=type(e).__name__,
-                    metadata={
-                        "operation": "responses_api",
-                        "stream": True,
-                        "reasoning_effort": sent_reasoning_effort,
-                    },
-                    budget_reservations=budget_reservations,
+                provider_failure_recorded = True
+                await await_cancellation_safe(
+                    _record_failed_provider_attempt(
+                        tenant_id=tenant_id,
+                        context=context,
+                        model=target_model,
+                        usage_event_key=usage_event_key,
+                        duration_ms=int((time.perf_counter() - request_start) * 1000),
+                        error_type=type(e).__name__,
+                        operation="responses_api",
+                        stream=True,
+                        reasoning_effort=sent_reasoning_effort,
+                        provider_started=provider_dispatch_attempt_for_failure is not None,
+                        provider_request_id=provider_request_id_for_failure,
+                        budget_reservations=budget_reservations,
+                        provider_dispatch_attempt=provider_dispatch_attempt_for_failure,
+                    )
                 )
             logger.error(f"Responses API request failed for '{target_model}': {_redact_provider_diagnostic(e)}")
             raise
@@ -8467,37 +10808,42 @@ class LiteLLMService:
                 try:
                     if cancellation_token and cancellation_token.is_set():
                         raise OperationCancelled("batch")
-                    result: Any = await self.create_chat_completion(
-                        messages=messages,
-                        model=model,
-                        temperature=temperature,
-                        stream=stream,
-                        tools=tools,
-                        tool_choice=tool_choice,
-                        response_format=response_format,
-                        max_tokens=max_tokens,
-                        top_p=top_p,
-                        frequency_penalty=frequency_penalty,
-                        presence_penalty=presence_penalty,
-                        verbosity=verbosity,
-                        stop=stop,
-                        seed=seed,
-                        reasoning_effort=reasoning_effort,
-                        tenant_id=tenant_id,
-                        usage_event_key=usage_event_key,
-                        context=context,
-                    )
+                    cost_token = _LAST_EXECUTION_COST_USD.set(None)
+                    try:
+                        result: Any = await self.create_chat_completion(
+                            messages=messages,
+                            model=model,
+                            temperature=temperature,
+                            stream=stream,
+                            tools=tools,
+                            tool_choice=tool_choice,
+                            response_format=response_format,
+                            max_tokens=max_tokens,
+                            top_p=top_p,
+                            frequency_penalty=frequency_penalty,
+                            presence_penalty=presence_penalty,
+                            verbosity=verbosity,
+                            stop=stop,
+                            seed=seed,
+                            reasoning_effort=reasoning_effort,
+                            tenant_id=tenant_id,
+                            usage_event_key=usage_event_key,
+                            context=context,
+                        )
+                        exact_execution_cost = _LAST_EXECUTION_COST_USD.get()
+                    finally:
+                        _LAST_EXECUTION_COST_USD.reset(cost_token)
 
                     # Extract content and usage
                     content: str | None = None
                     usage: dict | None = None
-                    cost: float | None = None
+                    cost: CostAmount | None = None
                     effective_model = (
                         result.get("model", model) if isinstance(result, dict) else getattr(result, "model", model)
                     ) or model
 
                     try:
-                        if hasattr(result, "choices") and result.choices:
+                        if not isinstance(result, dict) and hasattr(result, "choices") and result.choices:
                             choice0 = result.choices[0]
                             if hasattr(choice0, "message") and hasattr(choice0.message, "content"):
                                 content = choice0.message.content
@@ -8518,38 +10864,12 @@ class LiteLLMService:
                                 "total_tokens": getattr(usage_obj, "total_tokens", None),
                             }
 
-                            # Calculate cost. ``create_chat_completion`` ran
-                            # ``_require_model_pricing`` against the resolved
-                            # model before the provider call, so the resolved
-                            # model is guaranteed priced here — the only way
-                            # this lookup misses is provider-returned-name
-                            # drift (e.g. ``gpt-4o-2024-08-06`` for a
-                            # ``gpt-4o`` request). Degrade to ``cost = None``
-                            # rather than discarding the successful provider
-                            # response (which has already had its spend
-                            # recorded inside ``create_chat_completion``).
                             if self.enable_cost_tracking:
-                                prompt_tokens_val = usage["prompt_tokens"] or 0
-                                completion_tokens_val = usage["completion_tokens"] or 0
-                                cache_read, cache_creation = _extract_cache_tokens(usage_obj)
-                                non_cached_input = max(0, prompt_tokens_val - cache_read - cache_creation)
-                                try:
-                                    cost = compute_cost(
-                                        model_name=effective_model,
-                                        input_tokens=non_cached_input,
-                                        output_tokens=completion_tokens_val,
-                                        cached_tokens=cache_read,
-                                        cache_write_tokens=cache_creation,
-                                        cache_write_ttl=_cache_write_ttl_for_pricing(effective_model, cache_creation),
-                                    )["total_cost_usd"]
-                                except KeyError:
-                                    if get_model_provider(effective_model, default="") != BEDROCK_PROVIDER_ID:
-                                        logger.warning(
-                                            "Batch completion priced provider response under "
-                                            f"unrecognized model name {effective_model!r} (requested {model!r}); "
-                                            "returning result with cost=None"
-                                        )
-                                    cost = None
+                                if exact_execution_cost is None:
+                                    raise LLMUsageAccountingError(
+                                        "Successful batch item omitted its exact execution charge"
+                                    )
+                                cost = exact_execution_cost
                         elif isinstance(result, dict) and result.get("usage"):
                             usage = result.get("usage")
                     except (ConnectionError, TimeoutError, ValueError, RuntimeError):

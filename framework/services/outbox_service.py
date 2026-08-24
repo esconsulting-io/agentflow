@@ -57,6 +57,10 @@ class OutboxPostCommit:
     description: str
 
 
+class TerminalOutboxError(RuntimeError):
+    """A durable intent is permanently invalid and must remain parked for operators."""
+
+
 OutboxHandler = Callable[..., Awaitable[OutboxPostCommit | None]]
 
 # Registry populated at import time. Single-process — each worker / request
@@ -72,6 +76,7 @@ _BACKOFF_CAP_SECONDS = 3600
 # Cap on last_error length so a pathological stack trace can't bloat the
 # row past sensible JSONB limits.
 _LAST_ERROR_MAX_CHARS = 1000
+_LLM_USAGE_CLAIM_LEASE_SECONDS = 60
 
 
 def register_outbox_handler(name: str, handler: OutboxHandler) -> None:
@@ -121,6 +126,102 @@ async def _invoke_handler(
     return await handler(payload)
 
 
+async def _apply_llm_usage_with_lease(
+    session: Any,
+    *,
+    row_id: Any,
+    prev_attempts: int,
+    handler: OutboxHandler,
+    payload: dict[str, Any],
+    source: str,
+) -> bool:
+    """Run provider reconciliation outside the row-lock transaction."""
+    claim_token = f"llm-usage-claim:{uuid.uuid4()}"
+    await session.execute(
+        sa.text(
+            """
+            UPDATE persistence_outbox
+            SET next_retry_at = NOW() + make_interval(secs => :lease_seconds),
+                last_error = :claim_token
+            WHERE id = :id
+            """
+        ),
+        {
+            "id": row_id,
+            "lease_seconds": _LLM_USAGE_CLAIM_LEASE_SECONDS,
+            "claim_token": claim_token,
+        },
+    )
+    await session.commit()
+
+    try:
+        post_commit = await _invoke_handler(handler, payload, session=None)
+    except TerminalOutboxError as exc:
+        attempts = prev_attempts + 1
+        await session.execute(
+            sa.text(
+                """
+                UPDATE persistence_outbox
+                SET attempts = :attempts,
+                    last_error = :error,
+                    next_retry_at = 'infinity'::timestamptz
+                WHERE id = :id AND last_error = :claim_token
+                """
+            ),
+            {
+                "attempts": attempts,
+                "error": f"terminal: {exc}"[:_LAST_ERROR_MAX_CHARS],
+                "id": row_id,
+                "claim_token": claim_token,
+            },
+        )
+        await session.commit()
+        logger.error(
+            "Outbox LLM-usage apply reached a terminal failure; row parked for operator action",
+            event="outbox.llm_usage.terminal_failure",
+            data={"source": source, "row_id": row_id, "attempts": attempts, "error": str(exc)},
+        )
+        return False
+    except Exception as exc:  # noqa: BLE001 - durable row owns retry policy.
+        attempts = prev_attempts + 1
+        backoff = min(2**attempts, _BACKOFF_CAP_SECONDS)
+        await session.execute(
+            sa.text(
+                """
+                UPDATE persistence_outbox
+                SET attempts = :attempts,
+                    last_error = :error,
+                    next_retry_at = NOW() + make_interval(secs => :backoff)
+                WHERE id = :id AND last_error = :claim_token
+                """
+            ),
+            {
+                "attempts": attempts,
+                "error": str(exc)[:_LAST_ERROR_MAX_CHARS],
+                "backoff": backoff,
+                "id": row_id,
+                "claim_token": claim_token,
+            },
+        )
+        await session.commit()
+        logger.warning(
+            "Outbox LLM-usage apply failed; worker will retry",
+            event="outbox.llm_usage.handler_failed",
+            data={"source": source, "row_id": row_id, "attempts": attempts, "error": str(exc)},
+        )
+        return False
+
+    deleted = await session.execute(
+        sa.text("DELETE FROM persistence_outbox WHERE id = :id AND last_error = :claim_token RETURNING id"),
+        {"id": row_id, "claim_token": claim_token},
+    )
+    owns_claim = deleted.scalar_one_or_none() is not None
+    await session.commit()
+    if owns_claim:
+        _schedule_post_commit(post_commit)
+    return owns_claim
+
+
 def _schedule_post_commit(action: OutboxPostCommit | None) -> None:
     if action is None:
         return
@@ -146,11 +247,12 @@ async def enqueue_outbox(
     returns the write is guaranteed to survive a process crash.
 
     Happy-path latency: by default the caller also kicks off an inline
-    apply via ``fire_and_forget``. The inline apply keeps a row-level
-    lock (``FOR UPDATE SKIP LOCKED``) while running the handler, then
-    deletes the row in the same transaction. A process death rolls back
-    the claim transaction, so the durable row is visible to the worker on
-    its next tick.
+    apply via ``fire_and_forget``. Most handlers keep a row-level lock
+    (``FOR UPDATE SKIP LOCKED``) while running, then delete the row in the
+    same transaction. LLM usage reconciliation instead commits a bounded
+    lease before provider I/O so a slow billing receipt cannot hold a
+    database lock; its idempotent accounting insert makes lease recovery
+    safe after process failure.
 
     Set ``apply_inline=False`` for tests or paths that want to defer
     application to the worker (useful for failure-injection tests).
@@ -235,15 +337,29 @@ async def enqueue_outbox_in_session(session: Any, handler_name: str, payload: di
     )
     existing_row = existing.mappings().one_or_none()
     if existing_row is None:
-        # The conflicting row was drained (applied and deleted) between our
-        # INSERT ... ON CONFLICT DO NOTHING and this lookup. The original write
-        # is already durably applied, so there is nothing left to enqueue. Return
-        # a non-colliding token: the caller's inline apply then no-ops against a
-        # row id that cannot exist, mirroring the already-deleted path in
-        # ``_apply_with_claim``.
+        durable_event = await session.execute(
+            sa.text(
+                "SELECT usage_event_digest FROM llm_usage_events "
+                "WHERE tenant_name = :usage_tenant_name AND usage_event_key = :usage_event_key"
+            ),
+            {
+                "usage_tenant_name": usage_params["usage_tenant_name"],
+                "usage_event_key": usage_params["usage_event_key"],
+            },
+        )
+        durable_event_row = durable_event.mappings().one_or_none()
+        if durable_event_row is None:
+            raise RuntimeError(
+                "record_llm_usage enqueue is indeterminate after an outbox conflict: "
+                f"durable usage event is missing for usage_event_key={usage_params['usage_event_key']!r}"
+            )
+        if durable_event_row["usage_event_digest"] != usage_event.usage_event_digest:
+            raise ValueError(
+                f"Conflicting record_llm_usage payload for durable usage_event_key={usage_params['usage_event_key']!r}"
+            )
         logger.info(
-            "record_llm_usage conflict row already drained; treating enqueue as already applied",
-            event="outbox.record_llm_usage.conflict_already_drained",
+            "record_llm_usage conflict row drained with identical durable event",
+            event="outbox.record_llm_usage.identical_durable_event",
             data={
                 "usage_event_key": usage_params["usage_event_key"],
                 "usage_tenant_name": usage_params["usage_tenant_name"],
@@ -332,9 +448,38 @@ async def _apply_with_claim(outbox_id: str, handler_name: str, payload: dict[str
             row_id = row["id"]
             prev_attempts = int(row["attempts"])
 
+            if handler_name == _LLM_USAGE_HANDLER:
+                await _apply_llm_usage_with_lease(
+                    session,
+                    row_id=row_id,
+                    prev_attempts=prev_attempts,
+                    handler=handler,
+                    payload=payload,
+                    source="inline",
+                )
+                return
+
             try:
                 async with _handler_transaction_scope(session):
                     post_commit = await _invoke_handler(handler, payload, session=session)
+            except TerminalOutboxError as exc:
+                attempts = await _park_terminal_and_commit(
+                    session,
+                    row_id=row_id,
+                    prev_attempts=prev_attempts,
+                    error=str(exc),
+                )
+                logger.error(
+                    "Outbox inline-apply reached a terminal failure; row parked for operator action",
+                    event="outbox.inline_apply.terminal_failure",
+                    data={
+                        "handler_name": handler_name,
+                        "row_id": row_id,
+                        "attempts": attempts,
+                        "error": str(exc),
+                    },
+                )
+                return
             except Exception as exc:  # noqa: BLE001 — handler failures must not escape fire_and_forget
                 attempts = await _park_and_commit(
                     session,
@@ -388,8 +533,10 @@ async def drain_outbox(limit: int = 50) -> int:
 
     Each row is claimed, applied, and deleted/parked in its own transaction so
     a failure on row N can't roll back the DELETEs for rows 1..N-1. Session-
-    aware handlers run their side effects inside the row transaction; legacy
-    handlers still run without a session argument.
+    aware handlers run their side effects inside the row transaction, except
+    LLM usage reconciliation: it commits a bounded claim lease, performs
+    provider I/O without an outbox transaction, and conditionally releases the
+    claimed row. Legacy handlers still run without a session argument.
 
     ``FOR UPDATE SKIP LOCKED`` lets multiple workers drain concurrently
     without double-processing; rows in flight on one worker are invisible
@@ -455,9 +602,33 @@ async def drain_outbox(limit: int = 50) -> int:
                 logger.warning(f"Outbox payload for {handler_name!r} row {row['id']} is malformed; parked: {exc}")
                 continue
 
+            if handler_name == _LLM_USAGE_HANDLER:
+                if await _apply_llm_usage_with_lease(
+                    session,
+                    row_id=row["id"],
+                    prev_attempts=int(row["attempts"]),
+                    handler=handler,
+                    payload=payload,
+                    source="worker",
+                ):
+                    processed += 1
+                continue
+
             try:
                 async with session.begin_nested():
                     post_commit = await _invoke_handler(handler, payload, session=session)
+            except TerminalOutboxError as exc:
+                attempts = await _park_terminal_and_commit(
+                    session,
+                    row_id=row["id"],
+                    prev_attempts=int(row["attempts"]),
+                    error=str(exc),
+                )
+                logger.error(
+                    f"Outbox handler {handler_name!r} reached terminal failure on attempt {attempts}; "
+                    f"parked for operator action: {exc}"
+                )
+                continue
             except Exception as exc:  # noqa: BLE001 — handler failures MUST NOT raise to the worker loop
                 attempts = await _park_and_commit(
                     session,
@@ -483,16 +654,22 @@ async def drain_outbox(limit: int = 50) -> int:
 
 
 async def get_outbox_queue_depth() -> dict[str, Any]:
-    """Return claimable persistence-outbox depth for the current tenant database."""
+    """Return claimable and terminal persistence-outbox depth."""
     db = await get_database()
     async with db.async_session_factory() as session:
         result = await session.execute(
             sa.text(
                 """
-                SELECT COUNT(*) AS pending,
-                       MIN(next_retry_at) AS oldest_pending_at
+                SELECT COUNT(*) FILTER (WHERE next_retry_at <= NOW()) AS pending,
+                       MIN(next_retry_at) FILTER (WHERE next_retry_at <= NOW()) AS oldest_pending_at,
+                       COUNT(*) FILTER (
+                           WHERE next_retry_at = 'infinity'::timestamptz
+                       ) AS terminal,
+                       COUNT(*) FILTER (
+                           WHERE handler = 'provider_dispatch_attempt'
+                             AND payload->>'phase' = 'dispatchable'
+                       ) AS dispatched_provider_attempts
                 FROM persistence_outbox
-                WHERE next_retry_at <= NOW()
                 """
             )
         )
@@ -500,6 +677,10 @@ async def get_outbox_queue_depth() -> dict[str, Any]:
         return {
             "pending": int(row["pending"] or 0),
             "oldest_pending_at": row["oldest_pending_at"],
+            "terminal": int(row["terminal"] or 0),
+            # Requests the provider may already have billed whose outcome has
+            # not come back yet. A non-transient count is unsettled spend.
+            "dispatched_provider_attempts": int(row["dispatched_provider_attempts"] or 0),
         }
 
 
@@ -543,6 +724,34 @@ async def _park_and_commit(
         attempts=attempts,
         error=error,
         backoff_seconds=backoff,
+    )
+    await session.commit()
+    return attempts
+
+
+async def _park_terminal_and_commit(
+    session: Any,
+    *,
+    row_id: Any,
+    prev_attempts: int,
+    error: str,
+) -> int:
+    attempts = prev_attempts + 1
+    await session.execute(
+        sa.text(
+            """
+            UPDATE persistence_outbox
+            SET attempts = :attempts,
+                last_error = :error,
+                next_retry_at = 'infinity'::timestamptz
+            WHERE id = :id
+            """
+        ),
+        {
+            "attempts": attempts,
+            "error": f"terminal: {error}"[:_LAST_ERROR_MAX_CHARS],
+            "id": row_id,
+        },
     )
     await session.commit()
     return attempts

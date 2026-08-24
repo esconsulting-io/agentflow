@@ -25,6 +25,7 @@ from tests.integration.api.canonical_usage_columns import (
     CANONICAL_USAGE_COLUMNS_SQL,
     CANONICAL_USAGE_VALUES_SQL,
     canonical_usage_params,
+    truncate_exact_usage_events,
 )
 
 pytestmark = [
@@ -59,8 +60,7 @@ async def _cleanup_usage_metric_sources():
         await session.execute(sa.text("DELETE FROM conversation_parts"))
         await session.execute(sa.text("DELETE FROM execution_metrics"))
         await session.execute(sa.text("DELETE FROM conversations"))
-        await session.execute(sa.text("DELETE FROM llm_usage_events"))
-        await session.execute(sa.text("DELETE FROM tenant_month_spend"))
+        await truncate_exact_usage_events(session)
         await session.execute(sa.text("DELETE FROM agents WHERE id LIKE 'usage_metrics_agent_%'"))
         await session.commit()
     yield
@@ -68,8 +68,7 @@ async def _cleanup_usage_metric_sources():
         await session.execute(sa.text("DELETE FROM conversation_parts"))
         await session.execute(sa.text("DELETE FROM execution_metrics"))
         await session.execute(sa.text("DELETE FROM conversations"))
-        await session.execute(sa.text("DELETE FROM llm_usage_events"))
-        await session.execute(sa.text("DELETE FROM tenant_month_spend"))
+        await truncate_exact_usage_events(session)
         await session.execute(sa.text("DELETE FROM agents WHERE id LIKE 'usage_metrics_agent_%'"))
         await session.commit()
 
@@ -120,14 +119,6 @@ async def _insert_agent(*, agent_id: str, agent_name: str) -> None:
     async with db.async_session_factory() as session:
         await session.execute(sql, {"agent_id": agent_id, "agent_name": agent_name})
         await session.commit()
-
-
-async def _agent_id_by_name(agent_name: str) -> str:
-    db = await get_database()
-    sql = sa.text("SELECT id FROM agents WHERE name = :agent_name")
-    async with db.async_session_factory() as session:
-        result = await session.execute(sql, {"agent_name": agent_name})
-        return str(result.scalar_one())
 
 
 async def _insert_conversation(
@@ -257,7 +248,12 @@ async def _insert_event(
                 "duration_ms": duration_ms,
                 "success": success,
                 "metadata": json.dumps(metadata or {}),
-                **canonical_usage_params(tenant_name=TENANT, created_at=created_at),
+                **canonical_usage_params(
+                    tenant_name=TENANT,
+                    created_at=created_at,
+                    total_cost_usd=total_cost_usd,
+                    charge_source="provider_receipt",
+                ),
             },
         )
         await session.commit()
@@ -928,7 +924,8 @@ async def test_usage_metrics_by_agent_merges_name_rows_and_excludes_embeddings(a
     body = resp.json()
     assert body["totals"]["requests"] == 3
     assert body["totals"]["embedding_requests"] == 1
-    assert body["totals"]["embedding_cost_usd"] == pytest.approx(0.25)
+    assert body["totals"]["embedding_cost_usd"] == 0.25
+    assert body["totals"]["embedding_cost_usd_exact"] == "0.25"
     assert len(body["by_agent"]) == 1
     agent = body["by_agent"][0]
     assert agent["agent_id"] == main_agent_id
@@ -952,7 +949,10 @@ async def test_usage_metrics_by_agent_buckets_main_agent_and_system_attribution(
     from config.settings import MAIN_AGENT_NAME
     from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
 
-    main_agent_id = await _agent_id_by_name(MAIN_AGENT_NAME)
+    db = await get_database()
+    main_agent = await db.get_agent_by_name(MAIN_AGENT_NAME)
+    assert main_agent is not None
+    main_agent_id = str(main_agent.id)
 
     # A real MainAgent turn row plus a name-only row from a scheduled refresh.
     await _insert_event(agent_id=main_agent_id, agent_name=MAIN_AGENT_NAME, input_tokens=100, output_tokens=200)

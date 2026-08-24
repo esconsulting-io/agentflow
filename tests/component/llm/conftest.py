@@ -14,5 +14,6 @@ def isolate_canonical_budget_gate():
     with (
         patch("framework.llm.litellm_service._prepare_provider_budget_attempt", new=AsyncMock(return_value=None)),
         patch("framework.llm.litellm_service._mark_provider_budget_attempt_started", new=AsyncMock()),
+        patch("framework.llm.litellm_service.arm_provider_dispatch_accounting", new=AsyncMock(return_value=None)),
     ):
         yield

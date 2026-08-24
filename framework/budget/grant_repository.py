@@ -18,12 +18,14 @@ import uuid
 import sqlalchemy as sa
 
 from config.settings import AGENTFLOW_BUDGET_STATEMENT_TIMEOUT_MS
+from framework.billing.llm_usage_outbox import CURRENT_ACCOUNTING_CONTRACT_VERSION
 from framework.budget.context import BudgetContext
 from framework.budget.grants import (
     BudgetCounterEventFold,
     BudgetCounterFunding,
     BudgetGrantInvariantError,
     CapacityGrantIntent,
+    exact_actual_usd,
     fold_counter_events,
     issue_capacity_grant,
 )
@@ -112,6 +114,13 @@ def _money(value: object) -> Decimal:
         return exact_usd(Decimal(str(value or 0)))
     except (ArithmeticError, ValueError) as exc:
         raise BudgetGrantInvariantError("Budget accounting produced invalid money") from exc
+
+
+def _actual_money(value: object) -> Decimal:
+    try:
+        return exact_actual_usd(Decimal(str(value if value is not None else 0)))
+    except (ArithmeticError, ValueError) as exc:
+        raise BudgetGrantInvariantError("Budget accounting produced an invalid actual cost") from exc
 
 
 async def _set_statement_timeout(session: Any) -> None:
@@ -311,13 +320,18 @@ async def provision_budget_counters_in_session(
                     counter_key text, subject_key text, counter_kind text,
                     dimension_set_key text, monthly_cap_usd numeric, policy_fingerprint text
                 )
-            ), legacy_usage AS MATERIALIZED (
+            ), seeded_usage AS MATERIALIZED (
                 SELECT row.counter_key,
-                       COALESCE(sum(event.total_cost_usd), 0) AS committed_cost_usd,
+                       COALESCE(
+                           sum(event.total_cost_usd) FILTER (
+                               WHERE event.accounting_contract_version = :accounting_contract_version
+                           ),
+                           0
+                       ) AS committed_cost_usd,
                        count(event.id)::bigint AS request_count
                 FROM rows row
                 LEFT JOIN llm_usage_events event
-                  ON event.budget_period_start = :period_start
+                 ON event.budget_period_start = :period_start
                  AND event.budget_subject_key = row.subject_key
                  AND event.budget_operation_id IS NULL
                  AND NOT EXISTS (
@@ -345,11 +359,11 @@ async def provision_budget_counters_in_session(
             )
             SELECT :period_start, counter_key, subject_key, counter_kind,
                    dimension_set_key, monthly_cap_usd, policy_fingerprint,
-                   legacy.committed_cost_usd, legacy.request_count,
-                   legacy.committed_cost_usd > monthly_cap_usd,
+                   usage.committed_cost_usd, usage.request_count,
+                   usage.committed_cost_usd > monthly_cap_usd,
                    authority.recovery_generation
             FROM rows
-            JOIN legacy_usage legacy USING (counter_key)
+            JOIN seeded_usage usage USING (counter_key)
             CROSS JOIN budget_redis_state authority
             WHERE authority.singleton_id = 1
             ON CONFLICT (period_start, counter_key) DO UPDATE SET
@@ -371,7 +385,11 @@ async def provision_budget_counters_in_session(
                OR budget_monthly_balances.monthly_cap_usd <> EXCLUDED.monthly_cap_usd
             """
         ),
-        {"rows": json.dumps(counters, separators=(",", ":")), "period_start": period_start},
+        {
+            "rows": json.dumps(counters, separators=(",", ":")),
+            "period_start": period_start,
+            "accounting_contract_version": CURRENT_ACCOUNTING_CONTRACT_VERSION,
+        },
     )
     rows = (
         (
@@ -674,7 +692,7 @@ async def issue_capacity_grants_in_session(
                 counter_generation=int(row["counter_generation"]),
                 event_kind=str(row["event_kind"]),
                 reserved_cost_usd=_money(row["reserved_cost_usd"]),
-                actual_cost_usd=(_money(row["actual_cost_usd"]) if row["actual_cost_usd"] is not None else None),
+                actual_cost_usd=(_actual_money(row["actual_cost_usd"]) if row["actual_cost_usd"] is not None else None),
                 redis_capacity_returned=bool(row["redis_capacity_returned"]),
             )
         )
@@ -695,7 +713,7 @@ async def issue_capacity_grants_in_session(
                 next_grant_sequence=int(row["next_grant_sequence"]),
                 settlement_watermark=int(row["settlement_watermark"]),
                 monthly_cap_usd=_money(row["monthly_cap_usd"]),
-                committed_actual_usd=_money(row["committed_cost_usd"]),
+                committed_actual_usd=_actual_money(row["committed_cost_usd"]),
                 unsettled_reserved_usd=_money(row["unsettled_reserved_usd"]),
                 outstanding_granted_usd=_money(row["outstanding_granted_usd"]),
                 retained_recovery_usd=_money(row["retained_recovery_usd"]),

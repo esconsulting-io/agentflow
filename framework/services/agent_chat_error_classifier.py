@@ -24,6 +24,19 @@ ERROR_CLASSIFICATION_KEYS = (
 )
 STRUCTURED_ERROR_INFO_KEYS = ("tool_name", "inputs", "details")
 PROMPT_CONFIG_UNAVAILABLE_MESSAGE = "Prompt configuration is temporarily unavailable. Retry shortly."
+# Every pricing-family failure a user can reach before or after dispatch. Each
+# one is a model-policy problem with an action the user can actually take, so
+# none of them may fall through to a bare ``internal_error``.
+_MODEL_PRICING_USER_MESSAGES = {
+    "ModelPricingMissingError": (
+        "This model has no active price list, so AgentFlow cannot bill the request and did not send it. "
+        "Choose another model, or ask an admin to publish its rate card."
+    ),
+    "ProviderCostReceiptMissingError": (
+        "The provider did not return an exact cost for this request, so AgentFlow stopped rather than "
+        "record unpriced spend. Retry, or choose another model if it keeps happening."
+    ),
+}
 PROMPT_CONFIG_RETRY_AFTER_SECONDS = 1
 
 # Error types whose root cause is "the request no longer fits the model's
@@ -228,7 +241,9 @@ def _category_from_error(
         return "user_budget"
     if error_type in {"LLMRateLimitExceeded", "llm_rate_limit_exceeded"}:
         return "agent_rate_limit"
-    if error_type in {"TenantModelPolicyError", "tenant_model_policy_violation", "ModelPricingMissingError"}:
+    if error_type in {"TenantModelPolicyError", "tenant_model_policy_violation"} or error_type in (
+        _MODEL_PRICING_USER_MESSAGES
+    ):
         return "model_policy"
     if error_type == "PromptConfigReadTimeout":
         return "required_context"
@@ -351,6 +366,8 @@ def classify_agent_chat_error(
             retry_after_seconds = PROMPT_CONFIG_RETRY_AFTER_SECONDS
     elif effective_error_type in _APPROVAL_USER_MESSAGES:
         result["user_message"] = _APPROVAL_USER_MESSAGES[effective_error_type]
+    elif effective_error_type in _MODEL_PRICING_USER_MESSAGES:
+        result["user_message"] = _MODEL_PRICING_USER_MESSAGES[effective_error_type]
     if clean_provider:
         result["provider"] = clean_provider
     if clean_model:

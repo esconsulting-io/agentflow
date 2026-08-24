@@ -76,14 +76,14 @@ def test_event_fold_moves_capacity_between_buckets_without_minting_it() -> None:
             counter_generation=2,
             event_kind="settled",
             reserved_cost_usd=Decimal("6"),
-            actual_cost_usd=Decimal("4"),
+            actual_cost_usd=Decimal("4.0000000042"),
             redis_capacity_returned=True,
         ),
     )
     folded = fold_counter_events(funding, events)
-    assert folded.funding.committed_actual_usd == Decimal("4.00000000")
+    assert folded.funding.committed_actual_usd == Decimal("4.0000000042")
     assert folded.funding.unsettled_reserved_usd == Decimal("0.00000000")
-    assert folded.funding.outstanding_granted_usd == Decimal("6.00000000")
+    assert folded.funding.outstanding_granted_usd == Decimal("5.99999999")
     assert folded.funding.accounted_usd == Decimal("10.00000000")
     assert folded.settled_request_count == 1
 

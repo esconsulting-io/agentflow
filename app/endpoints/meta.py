@@ -10,6 +10,7 @@ follow the versioning scheme.
 from __future__ import annotations
 
 import asyncio
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
 
@@ -30,17 +31,20 @@ from framework.llm.model_registry import (
     get_model_provider,
     get_model_spec,
     public_rate_table,
+    serialize_rate_table,
     sort_model_ids_for_display,
     supports_vision,
 )
-from framework.llm.provider_model_access import resolve_provider_model_access
+from framework.llm.provider_model_access import ProviderModelAccess, resolve_provider_model_access
 from framework.logging.enhanced_logger import get_logger
 from framework.models.prompt_chips import DEFAULT_PROMPT_CHIPS, effective_prompt_chips, prompt_chip_source
 from framework.services.tenant_config_service import get_agent_display_name_overrides
 from framework.services.tenant_llm_service import (
+    ResolvedModelPricing,
     TenantLLMService,
     get_available_chat_model_ids,
     get_tenant_llm_service,
+    resolve_model_dispatch_availability,
 )
 from framework.skills import count_skills_by_agent_ids
 
@@ -162,18 +166,31 @@ def _model_info_dict(
     model_str: str,
     *,
     assigned_helpers: list[str] | None = None,
+    pricing: ResolvedModelPricing | None = None,
+    credential_mode: Literal["platform", "byo"] = "platform",
+    provider_access: ProviderModelAccess | None = None,
 ) -> dict | None:
     spec = get_model_spec(model_str)
     provider = get_model_provider(model_str, default="unknown")
     if not spec or "/" not in model_str:
         return None
 
+    availability = resolve_model_dispatch_availability(
+        model_str,
+        pricing=pricing,
+        credential_mode=credential_mode,
+        provider_access=provider_access,
+    )
     model_name = spec.name
     model_info: dict = {
         "id": model_str,
         "name": model_name,
         "provider": provider,
         "description": spec.description or f"{model_name} model",
+        # Raw probe verdict alongside the folded availability: null means the
+        # probe reached no verdict (fail-open), never that access was denied.
+        "providerAccessible": provider_access.accessible if provider_access is not None else None,
+        "providerAccessReason": provider_access.reason if provider_access is not None else None,
         "capabilities": {
             "contextWindow": spec.context_window,
             "supportsVision": supports_vision(model_str),
@@ -187,16 +204,27 @@ def _model_info_dict(
         "supportedReasoningEfforts": spec.supported_reasoning_efforts,
         "defaultReasoningEffort": get_default_reasoning_effort(model_str),
         "supportedTextVerbosity": list(spec.supported_text_verbosity) if spec.supported_text_verbosity else None,
-        "available": True,
+        # Availability comes from the same predicate the dispatch gate enforces,
+        # so an unpriceable model stays listed with a reason instead of silently
+        # disappearing from the picker.
+        "available": availability.available,
+        "availabilityReason": availability.reason,
+        "pricingMode": availability.pricing_mode,
         "byoAllowed": True,
         "assignedHelpers": assigned_helpers or [],
     }
     if spec.cost_per_1k_tokens is not None:
         model_info["costPer1kTokens"] = public_rate_table(spec.cost_per_1k_tokens)
+        model_info["costPer1kTokensExact"] = serialize_rate_table(spec.cost_per_1k_tokens)
     if spec.max_tokens is not None:
         model_info["maxTokens"] = spec.max_tokens
     model_info["releasedAt"] = spec.released_at
     return model_info
+
+
+# The picker must not wait on a cold provider probe. The fetch is shielded, so
+# a caller that gives up still warms the 30s cache for the next request.
+_PROVIDER_ACCESS_PICKER_DEADLINE_SECONDS = 0.75
 
 
 def catalog_model_payloads() -> list[dict]:
@@ -219,18 +247,35 @@ async def tenant_model_payloads(principal: AuthenticatedPrincipal) -> list[dict]
     tenant_service = get_tenant_llm_service()
     tenant_policy, helper_models = await tenant_service.get_model_policy_with_helpers(principal.tenant_name)
     policy = merge_runtime_effective_model_policy(tenant_policy, principal)
-    model_ids = get_available_chat_model_ids(policy)
+    model_ids = sort_model_ids_for_display(get_available_chat_model_ids(policy))
+    pricing_by_model = await tenant_service.resolve_model_pricing_details(
+        principal.tenant_name,
+        model_ids,
+        credential_mode=policy.mode,
+    )
     helpers_by_model: dict[str, list[str]] = {}
     for helper in AgentFlowLLMHelper:
         resolved = TenantLLMService.helper_model_for_policy(policy, helper_models, helper)
         if resolved is not None:
             helpers_by_model.setdefault(resolved.model, []).append(helper.value)
 
+    # One probe per provider, bounded so a slow provider cannot hold up the
+    # picker: whatever has not answered is unknown, and unknown changes nothing.
+    access_by_model = await resolve_provider_model_access(
+        tenant_id=principal.tenant_name,
+        model_ids=list(model_ids),
+        credential_mode=policy.mode,
+        deadline_s=_PROVIDER_ACCESS_PICKER_DEADLINE_SECONDS,
+    )
+
     available_models: list[dict] = []
     for model_str in sort_model_ids_for_display(model_ids):
         model_info = _model_info_dict(
             model_str,
             assigned_helpers=helpers_by_model.get(model_str, []),
+            pricing=pricing_by_model.get(model_str),
+            credential_mode=policy.mode,
+            provider_access=access_by_model.get(model_str),
         )
         if model_info is not None:
             available_models.append(model_info)
@@ -242,44 +287,22 @@ async def tenant_model_payloads(principal: AuthenticatedPrincipal) -> list[dict]
     summary="List Available Models",
 )
 async def list_available_models(
-    scope: str = Query(
+    scope: Literal["tenant", "catalog"] = Query(
         "tenant",
         description=(
             "tenant: models enabled for the current tenant (default). "
             "catalog: full AgentFlow chat catalog, including open-source models."
         ),
     ),
-    verify_access: bool = Query(
-        False,
-        description=(
-            "When true, probe configured provider credentials and annotate each model with "
-            "providerAccessible / providerAccessReason."
-        ),
-    ),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> list[dict]:
-    normalized_scope = scope.strip().lower()
-    if normalized_scope not in {"tenant", "catalog"}:
-        normalized_scope = "tenant"
-
-    if normalized_scope == "catalog":
+    # Provider access is probed once inside ``tenant_model_payloads`` (bounded
+    # deadline, folded into the dispatch-availability verdict) and every payload
+    # carries the raw verdict -- there is no opt-in second probe.
+    if scope == "catalog":
         available_models = catalog_model_payloads()
     else:
         available_models = await tenant_model_payloads(current_user)
 
-    if verify_access and available_models:
-        access_by_model = await resolve_provider_model_access(
-            tenant_id=current_user.tenant_name,
-            model_ids=[model["id"] for model in available_models],
-        )
-        for model in available_models:
-            access = access_by_model.get(model["id"])
-            if access is None:
-                model["providerAccessible"] = None
-                model["providerAccessReason"] = None
-            else:
-                model["providerAccessible"] = access.accessible
-                model["providerAccessReason"] = access.reason
-
-    logger.info(f"Returning {len(available_models)} available models (scope={normalized_scope})")
+    logger.info(f"Returning {len(available_models)} available models (scope={scope})")
     return available_models

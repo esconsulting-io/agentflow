@@ -162,6 +162,7 @@ async def test_wrap_stream_with_metrics_fallback_token_counter_uses_to_thread():
         return 123
 
     service = LiteLLMService()
+    service.enable_cost_tracking = False
 
     async def empty_stream():
         if False:
@@ -510,6 +511,7 @@ async def test_wrap_stream_serializes_streamed_tool_call_once():
         captured_output.append(output_data)
 
     service = LiteLLMService()
+    service.enable_cost_tracking = False
     llmobs_handle = start_llm_span(name="llm", model_name="openai/gpt-5.4")
 
     with (
@@ -600,6 +602,7 @@ async def test_wrap_stream_assigns_unidentified_tool_delta_to_single_open_slot()
         captured_output.append(output_data)
 
     service = LiteLLMService()
+    service.enable_cost_tracking = False
     llmobs_handle = start_llm_span(name="llm", model_name="openai/gpt-5.4")
 
     with (
@@ -659,6 +662,7 @@ async def test_wrap_stream_preserves_numeric_tool_call_order_for_llmobs():
         captured_output.append(output_data)
 
     service = LiteLLMService()
+    service.enable_cost_tracking = False
     llmobs_handle = start_llm_span(name="llm", model_name="openai/gpt-5.4")
 
     with (

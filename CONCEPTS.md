@@ -87,3 +87,13 @@ Tenant-local, access-neutral metadata describing tools exposed by an approved MC
 ## MCP user tool projection
 
 The exact MCP tools observed through one user's current OAuth grant. For OAuth MCP servers, this projection determines which catalog tools may enter that user's conversation and execute. Static-header and no-auth MCP tools remain tenant-visible, and non-MCP tools are unaffected by this projection.
+## AgentFlow installation
+
+One independently operated AgentFlow deployment, identified by an immutable
+`AGENTFLOW_INSTALLATION_ID`. Replicas share that identity; an environment clone does not.
+
+## Installation-control database
+
+The installation-global PostgreSQL authority for the provider catalog and AgentFlow execution
+spend. It is separate from database-per-tenant application state and must be backed up,
+restored, and cloned together with the installation identity it owns.

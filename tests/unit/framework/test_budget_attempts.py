@@ -30,7 +30,7 @@ from framework.budget.identity import (
 from framework.budget.policy import BudgetPolicyDocument
 from framework.budget.policy_store import ActiveBudgetPolicy, BudgetPolicyNotProvisionedError
 from framework.budget.resolution import BudgetAttemptDimensions
-from framework.llm.model_registry import get_model_spec
+from framework.llm.model_registry import canonical_rate_string, get_model_spec
 
 
 @pytest.mark.parametrize(
@@ -75,7 +75,7 @@ def test_maximum_attempt_cost_covers_worst_case_billing_for_unpublished_cache_wr
     # The 2x-input substitute really applied: the route publishes no cache-write
     # rate, so this is the conservative ceiling, not a published price.
     input_rate = get_model_spec("openai/gpt-5.4-mini").cost_per_1k_tokens["input"]
-    assert billed["pricing_basis"]["cache_write_rate_per_1k"] == pytest.approx(2 * input_rate, abs=1e-12)
+    assert billed["pricing_basis"]["cache_write_rate_per_1k"] == canonical_rate_string(2 * input_rate)
     assert bound >= Decimal(str(billed["total_cost_usd"]))
 
 

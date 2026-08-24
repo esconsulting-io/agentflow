@@ -21,6 +21,7 @@ import json
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.endpoints.decimal_response import DecimalCompatibilityResponse, ExactDecimal, LegacyDecimal
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config import settings as config_settings
@@ -208,15 +209,17 @@ async def _resolve_scoped_budget_principal(
     )
 
 
-class BudgetResponse(BaseModel):
+class BudgetResponse(DecimalCompatibilityResponse):
     """Resolved tenant budget cap used by runtime enforcement."""
 
-    tenant_cap_usd: float = Field(..., description="The monthly cap enforced across the tenant's LLM calls.")
+    tenant_cap_usd: LegacyDecimal = Field(..., description="The monthly cap enforced across the tenant's LLM calls.")
+    tenant_cap_usd_exact: ExactDecimal
     period_resets_at: str = Field(..., description="ISO-8601 UTC timestamp when the monthly window rolls over.")
-    reservation_usd: float | None = Field(
+    reservation_usd: LegacyDecimal | None = Field(
         None,
         description="Deprecated; each concrete provider attempt now reserves its finite maximum cost.",
     )
+    reservation_usd_exact: ExactDecimal | None = None
     admission_strategy: str = "maximum_billable_attempt"
     user_budget_enabled: bool
     policy_id: str
@@ -235,7 +238,7 @@ class BudgetSubjectResponse(BaseModel):
     display_name: str | None = None
 
 
-class PrimaryBudgetResponse(BaseModel):
+class PrimaryBudgetResponse(DecimalCompatibilityResponse):
     """Cap state, reported as the parts that make it up.
 
     Authorized spend is what enforcement compares against the cap, and it is
@@ -245,17 +248,25 @@ class PrimaryBudgetResponse(BaseModel):
     """
 
     subject: BudgetSubjectResponse
-    effective_cap_usd: float
-    recorded_monthly_cost_usd: float
-    authorized_monthly_cost_usd: float
+    effective_cap_usd: LegacyDecimal
+    effective_cap_usd_exact: ExactDecimal
+    recorded_monthly_cost_usd: LegacyDecimal
+    recorded_monthly_cost_usd_exact: ExactDecimal
+    authorized_monthly_cost_usd: LegacyDecimal
+    authorized_monthly_cost_usd_exact: ExactDecimal
     # The components of authorized spend, in the order they are committed:
     # settled cost, cost reserved for calls still in flight, capacity lent to
     # the fast admission path, and capacity held back pending recovery.
-    committed_cost_usd: float
-    unsettled_reserved_usd: float
-    outstanding_granted_usd: float
-    retained_recovery_usd: float
-    remaining_usd: float
+    committed_cost_usd: LegacyDecimal
+    committed_cost_usd_exact: ExactDecimal
+    unsettled_reserved_usd: LegacyDecimal
+    unsettled_reserved_usd_exact: ExactDecimal
+    outstanding_granted_usd: LegacyDecimal
+    outstanding_granted_usd_exact: ExactDecimal
+    retained_recovery_usd: LegacyDecimal
+    retained_recovery_usd_exact: ExactDecimal
+    remaining_usd: LegacyDecimal
+    remaining_usd_exact: ExactDecimal
     percent_used: float
     over_limit: bool
     source: dict[str, object]
@@ -292,11 +303,13 @@ class BudgetPolicyTemplateUpdateRequest(BaseModel):
     document: BudgetPolicyDocument
 
 
-class BudgetUsageRollupResponse(BaseModel):
+class BudgetUsageRollupResponse(DecimalCompatibilityResponse):
     rollup_schema: str
     dimensions: dict[str, str]
-    cost_usd: float
-    embedding_cost_usd: float
+    cost_usd: LegacyDecimal
+    cost_usd_exact: ExactDecimal
+    embedding_cost_usd: LegacyDecimal
+    embedding_cost_usd_exact: ExactDecimal
     input_tokens: int
     output_tokens: int
     cached_tokens: int
@@ -305,13 +318,15 @@ class BudgetUsageRollupResponse(BaseModel):
     requests: int
 
 
-class BudgetLineageRollupResponse(BaseModel):
+class BudgetLineageRollupResponse(DecimalCompatibilityResponse):
     provider: str
     subject_type: str
     subject_id: str
     display_name: str | None = None
-    direct_cost_usd: float
-    descendant_cost_usd: float
+    direct_cost_usd: LegacyDecimal
+    direct_cost_usd_exact: ExactDecimal
+    descendant_cost_usd: LegacyDecimal
+    descendant_cost_usd_exact: ExactDecimal
     direct_requests: int
     descendant_requests: int
 
@@ -325,10 +340,12 @@ class BudgetUsageSummaryResponse(BaseModel):
     lineage: list[BudgetLineageRollupResponse]
 
 
-class UserBudgetResponse(BaseModel):
+class UserBudgetResponse(DecimalCompatibilityResponse):
     user_id: str
-    user_cap_usd: float = Field(..., description="The monthly cap applied to this user's LLM calls.")
-    tenant_cap_usd: float = Field(..., description="The monthly cap shared by all users in the tenant.")
+    user_cap_usd: LegacyDecimal = Field(..., description="The monthly cap applied to this user's LLM calls.")
+    user_cap_usd_exact: ExactDecimal
+    tenant_cap_usd: LegacyDecimal = Field(..., description="The monthly cap shared by all users in the tenant.")
+    tenant_cap_usd_exact: ExactDecimal
     period_resets_at: str = Field(..., description="ISO-8601 UTC timestamp when the monthly window rolls over.")
 
 
@@ -452,7 +469,7 @@ async def _current_budget_payload(current_user: AuthenticatedPrincipal) -> Budge
     enabled_guardrails = _enabled_guardrails(current_user)
     reset_iso = next_month_reset_utc().isoformat().replace("+00:00", "Z")
     return BudgetResponse(
-        tenant_cap_usd=float(cap),
+        tenant_cap_usd=cap,
         period_resets_at=reset_iso,
         reservation_usd=None,
         user_budget_enabled=active.document.user_budget_enabled and "user" in enabled_guardrails,
@@ -477,14 +494,14 @@ async def _current_budget_payload(current_user: AuthenticatedPrincipal) -> Budge
                 subject_id=budget_context.primary_subject.subject_id,
                 display_name=budget_context.primary_subject.display_name,
             ),
-            effective_cap_usd=float(cap),
-            recorded_monthly_cost_usd=float(committed),
-            authorized_monthly_cost_usd=float(authorized),
-            committed_cost_usd=float(committed),
-            unsettled_reserved_usd=float(primary_status.unsettled_reserved_usd if primary_status else Decimal("0")),
-            outstanding_granted_usd=float(primary_status.outstanding_granted_usd if primary_status else Decimal("0")),
-            retained_recovery_usd=float(primary_status.retained_recovery_usd if primary_status else Decimal("0")),
-            remaining_usd=float(remaining),
+            effective_cap_usd=cap,
+            recorded_monthly_cost_usd=committed,
+            authorized_monthly_cost_usd=authorized,
+            committed_cost_usd=committed,
+            unsettled_reserved_usd=primary_status.unsettled_reserved_usd if primary_status else Decimal("0"),
+            outstanding_granted_usd=primary_status.outstanding_granted_usd if primary_status else Decimal("0"),
+            retained_recovery_usd=primary_status.retained_recovery_usd if primary_status else Decimal("0"),
+            remaining_usd=remaining,
             percent_used=float(authorized / cap * 100) if cap > 0 else 100.0,
             over_limit=over_limit,
             source=effective.source,
@@ -721,8 +738,8 @@ async def get_budget_usage(
             BudgetUsageRollupResponse(
                 rollup_schema=row.rollup_schema,
                 dimensions=dict(row.dimensions),
-                cost_usd=float(row.total_cost_usd),
-                embedding_cost_usd=float(row.embedding_cost_usd),
+                cost_usd=row.total_cost_usd,
+                embedding_cost_usd=row.embedding_cost_usd,
                 input_tokens=row.input_tokens,
                 output_tokens=row.output_tokens,
                 cached_tokens=row.cached_tokens,
@@ -738,8 +755,8 @@ async def get_budget_usage(
                 subject_type=row.subject_type,
                 subject_id=row.subject_id,
                 display_name=display_names.get((row.provider, row.subject_type, row.subject_id)),
-                direct_cost_usd=float(row.direct_cost_usd),
-                descendant_cost_usd=float(row.descendant_cost_usd),
+                direct_cost_usd=row.direct_cost_usd,
+                descendant_cost_usd=row.descendant_cost_usd,
                 direct_requests=row.direct_requests,
                 descendant_requests=row.descendant_requests,
             )

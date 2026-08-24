@@ -24,6 +24,7 @@ from app.endpoints.conversation_title_generation import (
     log_title_generation_error as _log_title_generation_error,
     title_service,
 )
+from app.endpoints.decimal_response import canonical_decimal
 from app.endpoints.principal_guards import (
     MACHINE_CONVERSATIONS_ALL_SCOPE,
     MACHINE_CONVERSATIONS_DEBUG_SCOPE,
@@ -2393,7 +2394,7 @@ async def get_conversation_info_view(
     return ConversationInfoResponse(
         conversation_id=info.conversation_id,
         owner_user_id=info.owner_user_id,
-        total_cost_usd=f"{info.total_cost_usd:.8f}",
+        total_cost_usd=canonical_decimal(info.total_cost_usd),
         message_count=info.message_count,
         tool_call_count=info.tool_call_count,
         artifact_count=info.artifact_count,

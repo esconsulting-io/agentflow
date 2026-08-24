@@ -18,6 +18,7 @@ MACHINE_GOAL_CONTINUATIONS_REQUEST_SCOPE = "agentflow:goals:continuations:reques
 MACHINE_RECOMMENDATIONS_GENERATE_SCOPE = "agentflow:recommendations:generate"
 MACHINE_SCHEDULED_JOBS_SCOPE = "agentflow:scheduled-jobs"
 MACHINE_TENANT_ADMIN_SCOPE = "agentflow:admin"
+MODEL_CATALOG_MANAGE_SCOPE = "agentflow:model-catalog:manage"
 BRANDING_WRITE_SCOPE = "agentflow:branding:write"
 AGENT_IDENTITY_WRITE_SCOPE = "agentflow:agent-identity:write"
 
@@ -175,6 +176,21 @@ async def require_tenant_admin_principal(current_principal: AuthenticatedPrincip
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
 
     if _user_has_tenant_admin_scope(current_principal) or is_dev_bypass_principal(current_principal):
+        return
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+
+
+async def require_model_catalog_manager_principal(
+    current_principal: AuthenticatedPrincipal,
+    *,
+    detail: str,
+) -> None:
+    """Require installation-level authority to mutate the shared model catalog."""
+    if is_dev_bypass_principal(current_principal):
+        return
+    if getattr(current_principal, "principal_type", None) not in {"user", "machine"}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+    if principal_has_scope(current_principal, MODEL_CATALOG_MANAGE_SCOPE):
         return
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
 

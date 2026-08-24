@@ -190,12 +190,42 @@ async def test_provider_attempt_journals_before_call_without_hot_balance_updates
             ttl_seconds=600,
         )
         async with sessions() as session:
+            exact_actual = Decimal("3.9999999942")
             assert await settle_budget_operation_in_session(
                 session,
                 plan=plan,
-                actual_cost_usd=Decimal("4"),
+                actual_cost_usd=exact_actual,
                 redis_capacity_returned=True,
             )
+            exact_rows = (
+                await session.execute(
+                    sa.text(
+                        """
+                        SELECT operation.actual_cost_usd AS operation_actual,
+                               allocation.actual_cost_usd AS allocation_actual,
+                               event.actual_cost_usd AS event_actual
+                        FROM budget_operations operation
+                        JOIN budget_operation_counters allocation
+                          ON allocation.period_start = operation.period_start
+                         AND allocation.operation_id = operation.operation_id
+                        JOIN budget_counter_events event
+                          ON event.period_start = allocation.period_start
+                         AND event.operation_id = allocation.operation_id
+                         AND event.counter_key = allocation.counter_key
+                         AND event.event_kind = 'settled'
+                        WHERE operation.period_start = :period_start
+                          AND operation.operation_id = :operation_id
+                        """
+                    ),
+                    {
+                        "period_start": plan.period.period_start,
+                        "operation_id": plan.operation_id,
+                    },
+                )
+            ).one()
+            assert Decimal(exact_rows.operation_actual) == exact_actual
+            assert Decimal(exact_rows.allocation_actual) == exact_actual
+            assert Decimal(exact_rows.event_actual) == exact_actual
             version_after_attempt = await session.scalar(
                 sa.text(
                     """
@@ -251,7 +281,7 @@ async def test_provider_attempt_journals_before_call_without_hot_balance_updates
                     {"period_start": period.period_start, "counter_key": spec.counter_key},
                 )
             ).one()
-            assert Decimal(row.committed_cost_usd) == Decimal("4.00000000")
+            assert Decimal(row.committed_cost_usd) == exact_actual
             assert Decimal(row.unsettled_reserved_usd) == Decimal("0E-8")
             assert Decimal(row.outstanding_granted_usd) == Decimal("6.00000000")
             assert Decimal(row.retained_recovery_usd) == Decimal("0E-8")
@@ -333,7 +363,7 @@ async def test_provider_attempt_journals_before_call_without_hot_balance_updates
                 )
             ).one()
             assert rejected_state == "proven_no_spend"
-            assert Decimal(rejected_balance.committed_cost_usd) == Decimal("4.00000000")
+            assert Decimal(rejected_balance.committed_cost_usd) == exact_actual
             assert Decimal(rejected_balance.unsettled_reserved_usd) == Decimal("0E-8")
             assert Decimal(rejected_balance.outstanding_granted_usd) == Decimal("6.00000000")
             await session.commit()

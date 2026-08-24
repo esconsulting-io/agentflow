@@ -9,6 +9,7 @@ consumed by the conversation-timeline endpoint.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import re
 from typing import Any
 
 from framework.context_usage import public_context_usage_from_metrics
@@ -234,6 +235,17 @@ _ASSISTANT_NUMERIC_METADATA_KEYS = (
     "primary_context_window_size",
     "primary_context_usage_percentage",
 )
+_ASSISTANT_COST_METADATA_KEYS = frozenset(
+    {
+        "primary_total_cost_usd",
+        "primary_input_cost_usd",
+        "primary_output_cost_usd",
+        "primary_cached_cost_usd",
+        "primary_cache_write_cost_usd",
+    }
+)
+_CANONICAL_COST_PATTERN = re.compile(r"^(?:0|[1-9]\d*)(?:\.\d+)?$")
+_EXACT_COST_SOURCES = frozenset({"published_rate", "provider_reported_total"})
 
 
 def _metric_number(metrics: dict[str, Any], key: str) -> int | float | None:
@@ -243,7 +255,16 @@ def _metric_number(metrics: dict[str, Any], key: str) -> int | float | None:
     return value
 
 
-def _is_invalid_metric_number(value: Any) -> bool:
+def _metric_cost(metrics: dict[str, Any], key: str) -> str | None:
+    value = metrics.get(key)
+    if isinstance(value, str) and _CANONICAL_COST_PATTERN.fullmatch(value):
+        return value
+    return None
+
+
+def _is_invalid_metric_number(key: str, value: Any) -> bool:
+    if key in _ASSISTANT_COST_METADATA_KEYS:
+        return _metric_cost({key: value}, key) is None and value is not None
     return value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)))
 
 
@@ -251,7 +272,7 @@ def _warn_invalid_metric_numbers(metrics: dict[str, Any], *, call_id: str | None
     invalid_metrics = [
         {"metric_key": key, "metric_type": type(metrics[key]).__name__}
         for key in _ASSISTANT_NUMERIC_METADATA_KEYS
-        if key in metrics and _is_invalid_metric_number(metrics[key])
+        if key in metrics and _is_invalid_metric_number(key, metrics[key])
     ]
     if not invalid_metrics:
         return
@@ -273,6 +294,20 @@ def _metric_string(metrics: dict[str, Any], key: str) -> str | None:
     if not stripped:
         return None
     return stripped
+
+
+def _metric_pricing_basis(metrics: dict[str, Any], *, call_id: str | None) -> dict[str, Any] | None:
+    value = metrics.get("primary_pricing_basis")
+    if value is None:
+        return None
+    if isinstance(value, dict):
+        return dict(value)
+    logger.warning(
+        "Timeline assistant metadata rejected invalid pricing basis",
+        event="timeline.assistant_metadata_pricing_basis_invalid",
+        data={"call_id": call_id, "metric_type": type(value).__name__},
+    )
+    return None
 
 
 def _provider_for_assistant_metadata(metrics: dict[str, Any], model: Any, call_id: str | None) -> str | None:
@@ -338,9 +373,9 @@ def build_assistant_metadata(
 
     _warn_invalid_metric_numbers(cm, call_id=call_id)
 
-    total_cost = _metric_number(cm, "primary_total_cost_usd")
-    if total_cost is None:
-        total_cost = getattr(metric, "total_cost", None)
+    pricing_basis = _metric_pricing_basis(cm, call_id=call_id)
+    has_exact_cost = pricing_basis is not None and pricing_basis.get("cost_source") in _EXACT_COST_SOURCES
+    total_cost = _metric_cost(cm, "primary_total_cost_usd") if has_exact_cost else None
     result = {
         "provider": _provider_for_assistant_metadata(cm, model, call_id),
         "model": model,
@@ -349,22 +384,31 @@ def build_assistant_metadata(
         "output_tokens": _metric_number(cm, "primary_output_tokens"),
         "cached_tokens": _metric_number(cm, "primary_cache_read_tokens"),
         "cache_write_tokens": _metric_number(cm, "primary_cache_creation_tokens"),
-        "cost": getattr(metric, "total_cost", None),
+        "cost": total_cost,
         "total_cost_usd": total_cost,
-        "input_cost_usd": _metric_number(cm, "primary_input_cost_usd"),
-        "output_cost_usd": _metric_number(cm, "primary_output_cost_usd"),
-        "cached_cost_usd": _metric_number(cm, "primary_cached_cost_usd"),
-        "cache_write_cost_usd": _metric_number(cm, "primary_cache_write_cost_usd"),
+        "input_cost_usd": _metric_cost(cm, "primary_input_cost_usd") if has_exact_cost else None,
+        "output_cost_usd": _metric_cost(cm, "primary_output_cost_usd") if has_exact_cost else None,
+        "cached_cost_usd": _metric_cost(cm, "primary_cached_cost_usd") if has_exact_cost else None,
+        "cache_write_cost_usd": _metric_cost(cm, "primary_cache_write_cost_usd") if has_exact_cost else None,
         "duration": getattr(metric, "duration_ms", None),
         "context_window_size": _metric_number(cm, "primary_context_window_size"),
         "context_usage_percentage": _metric_number(cm, "primary_context_usage_percentage"),
     }
+    for metric_key, metadata_key in (
+        ("primary_requested_model", "requested_model"),
+        ("primary_resolved_model", "resolved_model"),
+    ):
+        identity = _metric_string(cm, metric_key)
+        if identity is not None:
+            result[metadata_key] = identity
     context_usage = public_context_usage_from_metrics(cm)
     if context_usage is not None:
         result["context_usage"] = context_usage
     reasoning = cm.get("primary_reasoning_effort")
     if reasoning is not None:
         result["reasoning_effort"] = reasoning
+    if has_exact_cost:
+        result["pricing_basis"] = pricing_basis
     return result
 
 

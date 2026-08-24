@@ -2,8 +2,8 @@
 
 The INSERT ... ON CONFLICT DO NOTHING lookup can race the outbox drain: the
 conflicting row may be applied and deleted between the conflict and the
-follow-up SELECT. The enqueue must treat that as already-applied and return
-cleanly instead of raising ``NoResultFound``.
+follow-up SELECT. The durable usage-event digest is the only authority for
+deciding whether the losing enqueue is an identical retry or a conflict.
 """
 
 from __future__ import annotations
@@ -47,10 +47,11 @@ class _FakeResult:
 
 
 class _DrainedConflictSession:
-    """INSERT reports a conflict (no id), then the SELECT finds no row."""
+    """INSERT conflicts, the outbox row is gone, and durable state is configurable."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, durable_digest: str | None = None) -> None:
         self.statements: list[str] = []
+        self.durable_digest = durable_digest
 
     async def execute(self, stmt: object, params: dict[str, Any] | None = None) -> _FakeResult:
         sql = str(stmt)
@@ -59,6 +60,9 @@ class _DrainedConflictSession:
             return _FakeResult(scalar=None)
         if "SELECT id, payload = CAST" in sql:
             return _FakeResult(mapping=None)
+        if "SELECT usage_event_digest FROM llm_usage_events" in sql:
+            mapping = {"usage_event_digest": self.durable_digest} if self.durable_digest is not None else None
+            return _FakeResult(mapping=mapping)
         raise AssertionError(f"unexpected statement: {sql}")
 
 
@@ -98,12 +102,29 @@ async def test_enqueue_rejects_padded_typed_usage_fields(field: str, value: str,
 
 
 @pytest.mark.asyncio
-async def test_enqueue_conflict_row_drained_returns_cleanly() -> None:
-    session = _DrainedConflictSession()
+async def test_enqueue_conflict_row_drained_accepts_matching_durable_event() -> None:
+    payload = _usage_payload()
+    digest = outbox_service.LlmUsageOutboxPayload.decode(payload).usage_event_digest
+    session = _DrainedConflictSession(durable_digest=digest)
 
-    returned = await outbox_service.enqueue_outbox_in_session(
-        session, outbox_service._LLM_USAGE_HANDLER, _usage_payload()
-    )
+    returned = await outbox_service.enqueue_outbox_in_session(session, outbox_service._LLM_USAGE_HANDLER, payload)
 
     assert isinstance(returned, str) and returned
     assert any("SELECT id, payload = CAST" in stmt for stmt in session.statements)
+    assert any("SELECT usage_event_digest FROM llm_usage_events" in stmt for stmt in session.statements)
+
+
+@pytest.mark.asyncio
+async def test_enqueue_conflict_row_drained_rejects_different_durable_event() -> None:
+    session = _DrainedConflictSession(durable_digest="0" * 64)
+
+    with pytest.raises(ValueError, match="Conflicting record_llm_usage payload"):
+        await outbox_service.enqueue_outbox_in_session(session, outbox_service._LLM_USAGE_HANDLER, _usage_payload())
+
+
+@pytest.mark.asyncio
+async def test_enqueue_conflict_row_drained_without_durable_event_is_indeterminate() -> None:
+    session = _DrainedConflictSession()
+
+    with pytest.raises(RuntimeError, match="indeterminate.*durable usage event is missing"):
+        await outbox_service.enqueue_outbox_in_session(session, outbox_service._LLM_USAGE_HANDLER, _usage_payload())

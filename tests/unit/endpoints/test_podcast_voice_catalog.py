@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from fastapi import HTTPException, Response
@@ -7,6 +8,7 @@ import pytest
 
 from app.endpoints import _podcast_voice_catalog as voice_catalog
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.services import xai_tts_service
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tools.internal import podcast_episode as podcast_tool
 
@@ -51,7 +53,7 @@ def test_voice_catalog_matches_tool_source_of_truth():
 @pytest.mark.asyncio
 async def test_preview_rejects_unknown_voice(monkeypatch: pytest.MonkeyPatch):
     synthesize = AsyncMock()
-    monkeypatch.setattr(podcast_tool, "_synthesize_segment", synthesize)
+    monkeypatch.setattr(xai_tts_service, "synthesize_xai_tts_segment", synthesize)
 
     with pytest.raises(HTTPException) as exc_info:
         await voice_catalog.preview_podcast_voice(voice_id="abcd1234", current_user=_test_user())
@@ -64,8 +66,13 @@ async def test_preview_rejects_unknown_voice(monkeypatch: pytest.MonkeyPatch):
 @pytest.mark.asyncio
 async def test_preview_returns_audio_and_caches(monkeypatch: pytest.MonkeyPatch):
     synthesize = AsyncMock(return_value=b"preview-mp3")
-    monkeypatch.setattr(podcast_tool, "_resolve_xai_api_key", AsyncMock(return_value="xai-key"))
-    monkeypatch.setattr(podcast_tool, "_synthesize_segment", synthesize)
+    execution_plan = SimpleNamespace(api_key="xai-key")
+    monkeypatch.setattr(
+        xai_tts_service,
+        "resolve_xai_tts_execution_plan",
+        AsyncMock(return_value=execution_plan),
+    )
+    monkeypatch.setattr(xai_tts_service, "synthesize_xai_tts_segment", synthesize)
 
     first = await voice_catalog.preview_podcast_voice(voice_id="ara", current_user=_test_user())
     assert isinstance(first, Response)
@@ -79,16 +86,21 @@ async def test_preview_returns_audio_and_caches(monkeypatch: pytest.MonkeyPatch)
     assert synthesize.await_args.kwargs["voice_id"] == "ara"
     assert synthesize.await_args.kwargs["text"] == "Hi, I'm Ara. This is how I'll sound on your podcast."
     assert synthesize.await_args.kwargs["language"] == podcast_tool._DEFAULT_LANGUAGE
+    assert synthesize.await_args.kwargs["execution_plan"] is execution_plan
 
 
 @pytest.mark.asyncio
 async def test_preview_maps_xai_tool_error_to_status(monkeypatch: pytest.MonkeyPatch):
     from framework.exceptions import ToolError
 
-    monkeypatch.setattr(podcast_tool, "_resolve_xai_api_key", AsyncMock(return_value="xai-key"))
     monkeypatch.setattr(
-        podcast_tool,
-        "_synthesize_segment",
+        xai_tts_service,
+        "resolve_xai_tts_execution_plan",
+        AsyncMock(return_value=SimpleNamespace(api_key="xai-key")),
+    )
+    monkeypatch.setattr(
+        xai_tts_service,
+        "synthesize_xai_tts_segment",
         AsyncMock(side_effect=ToolError("xAI TTS request failed with status 500.", tool_name="create_podcast_episode")),
     )
 

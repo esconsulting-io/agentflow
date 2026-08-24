@@ -13,6 +13,7 @@ import sqlalchemy as sa
 
 from framework.budget.context import BudgetContext
 from framework.budget.escrow import RedisCounterReservation, prepare_redis_counter_set
+from framework.budget.grants import exact_actual_usd
 from framework.budget.identity import (
     BudgetCounterSpec,
     BudgetPeriod,
@@ -23,7 +24,6 @@ from framework.budget.identity import (
     require_sha256_digest,
     validate_counter_set,
 )
-from framework.budget.policy import exact_usd
 
 
 class BudgetAdmissionDenied(RuntimeError):
@@ -1823,7 +1823,7 @@ async def settle_budget_operation_in_session(
 ) -> bool:
     """Append actual allocations and settle one provider attempt exactly once."""
 
-    actual = exact_usd(actual_cost_usd)
+    actual = exact_actual_usd(actual_cost_usd)
     result = (
         (
             await session.execute(

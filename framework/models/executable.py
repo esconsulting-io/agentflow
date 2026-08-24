@@ -11,6 +11,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Callable, Coroutine
 import contextlib
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+from decimal import Decimal
 from enum import Enum
 import os
 import sys
@@ -19,6 +20,7 @@ from typing import TYPE_CHECKING, Any, TypedDict, cast
 import uuid
 
 from config.settings import DEFAULT_EXECUTABLE_TIMEOUT
+from framework.billing.execution_charges import canonical_decimal
 from framework.budget.context import BudgetContext
 from framework.cancellation import OperationCancelled, deregister_call, register_call
 from framework.context.tool_context import get_tenant_id, get_user_id
@@ -245,7 +247,7 @@ class ExecutionContext:
         total_tokens: int
         input_tokens: int
         output_tokens: int
-        total_cost: float
+        total_cost: Decimal
         llm_calls: int
         models_used: set[str]
         context_window_size: int | None
@@ -256,7 +258,7 @@ class ExecutionContext:
             "total_tokens": 0,
             "input_tokens": 0,
             "output_tokens": 0,
-            "total_cost": 0.0,
+            "total_cost": Decimal(0),
             "llm_calls": 0,
             "models_used": set(),
             "context_window_size": None,
@@ -305,7 +307,7 @@ class ExecutionContext:
         self,
         input_tokens: int,
         output_tokens: int,
-        cost: float,
+        cost: Decimal | int | float,
         model: str,
         context_window_size: int | None = None,
         context_usage_percentage: float | None = None,
@@ -314,7 +316,7 @@ class ExecutionContext:
         self.metrics_collector["input_tokens"] += input_tokens
         self.metrics_collector["output_tokens"] += output_tokens
         self.metrics_collector["total_tokens"] += input_tokens + output_tokens
-        self.metrics_collector["total_cost"] += cost
+        self.metrics_collector["total_cost"] += cost if isinstance(cost, Decimal) else Decimal(str(cost))
         self.metrics_collector["llm_calls"] += 1
         self.metrics_collector["models_used"].add(model)
         if context_window_size is not None:
@@ -353,7 +355,7 @@ class ExecutionMetrics:
     total_tokens: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
-    total_cost: float = 0.0
+    total_cost: Decimal = field(default_factory=lambda: Decimal(0))
     llm_calls: int = 0
     models_used: list[str] | None = None
     context_window_size: int | None = None
@@ -362,6 +364,8 @@ class ExecutionMetrics:
     timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
     def __post_init__(self):
+        if not isinstance(self.total_cost, Decimal):
+            self.total_cost = Decimal(str(self.total_cost))
         if self.models_used is None:
             self.models_used = []
         if self.custom_metrics is None:
@@ -380,7 +384,13 @@ class ExecutionMetrics:
             "total_tokens": self.total_tokens,
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
-            "total_cost": self.total_cost,
+            # The SPA reads total_cost as a number (ExecutionMetricFromDB, and
+            # useUnifiedStream assigns it straight to metadata.cost, which every
+            # reader takes through `typeof value === 'number'`). Keep the legacy
+            # field numeric and carry the exact value in the `*_exact` companion,
+            # the same split app/endpoints/decimal_response.py makes.
+            "total_cost": float(self.total_cost),
+            "total_cost_exact": canonical_decimal(self.total_cost),
             "llm_calls": self.llm_calls,
             "models_used": self.models_used,
             "context_window_size": self.context_window_size,

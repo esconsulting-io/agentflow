@@ -763,14 +763,17 @@ async def health_check():
 async def readiness_check():
     """200 only when the replica can actually serve chat traffic.
 
-    A replica is ready when BOTH hold:
+    A replica is ready when all configured runtime dependencies are usable:
 
     1. The application has finished its lazy bootstrap
        (``app.state.application.is_initialized()``). This gate keeps the
        ALB from routing the first chat request to a replica whose
        lifespan has only just started, so users don't pay the full
        agent-graph bootstrap on the request hot path.
-    2. The database is reachable (``health_check_database``).
+    2. The tenant database is reachable and fully migrated.
+    3. When a global model-catalog database is configured, the accounting
+       authority is reachable and the catalog service has a validated active
+       snapshot. A local LKG cannot make paid execution ready by itself.
 
     ``/health`` stays the cheap liveness probe and is intentionally
     unchanged.
@@ -803,6 +806,34 @@ async def readiness_check():
     migrations_ok = await check_migrations_current()
     if not migrations_ok:
         return JSONResponse(content={"ready": False, "reason": "pending migrations"}, status_code=503)
+
+    from framework.llm.model_catalog import get_model_catalog_service
+    from framework.llm.model_catalog_store import (
+        ModelCatalogStoreError,
+        database_catalog_persistence_configured,
+        load_model_catalog_head,
+    )
+
+    if database_catalog_persistence_configured():
+        from framework.control_database import health_check_control_database
+
+        if not await health_check_control_database():
+            return JSONResponse(content={"ready": False, "reason": "control database unavailable"}, status_code=503)
+        catalog_status = get_model_catalog_service().status()
+        try:
+            catalog_head = await load_model_catalog_head()
+        except ModelCatalogStoreError:
+            return JSONResponse(content={"ready": False, "reason": "model catalog unavailable"}, status_code=503)
+        if (
+            catalog_status.get("catalog_ready") is not True
+            or catalog_status.get("snapshot_active") is not True
+            or catalog_status.get("snapshot_stale") is not False
+            or not isinstance(catalog_status.get("snapshot_id"), str)
+            or catalog_head is None
+            or catalog_status.get("snapshot_id") != catalog_head.snapshot_id
+            or catalog_status.get("database_revision") != catalog_head.revision
+        ):
+            return JSONResponse(content={"ready": False, "reason": "model catalog unavailable"}, status_code=503)
 
     from framework.tools.sandbox.probe import customer_sandbox_required
 

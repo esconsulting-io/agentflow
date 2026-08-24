@@ -20,7 +20,6 @@ import pytest
 from config.settings import DEFAULT_REFLECTION_LLM_MODEL
 from framework.llm.model_registry import (
     ModelSpec,
-    clear_spec_overrides,
     set_catalog_model_specs,
 )
 from framework.services import tenant_llm_service as tenant_llm_service_module
@@ -66,10 +65,7 @@ def controlled_models():
         },
         snapshot_id="test:reflection-resolution",
     )
-    try:
-        yield
-    finally:
-        clear_spec_overrides()
+    yield
 
 
 def _policy(*, enabled: set[str], default_reflection_model: str | None = None) -> TenantModelPolicy:

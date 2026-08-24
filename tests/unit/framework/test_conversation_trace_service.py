@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
@@ -41,6 +42,7 @@ async def test_conversation_trace_joins_usage_snapshot_phases_and_child_parts(mo
                 parent_call_id="call_1",
                 root_call_id="call_1",
                 tool_name="open_provider_stream",
+                output_data={"result": {"total_cost": 0.01, "input_tokens": 10}},
                 input_data={"stage": "build"},
                 status="completed",
                 started_at=created_at,
@@ -95,6 +97,7 @@ async def test_conversation_trace_joins_usage_snapshot_phases_and_child_parts(mo
     assert call["request_snapshot"]["tools"][0]["function"]["name"] == "search"
     assert call["usage"]["usage_event_key"] == "usage_1"
     assert call["phase_timings"][0]["tool_name"] == "open_provider_stream"
+    assert call["phase_timings"][0]["output_data"] == {"result": {"input_tokens": 10}}
     assert call["child_parts"][0]["id"] == "tool_1"
 
 
@@ -115,6 +118,66 @@ async def test_conversation_trace_omits_snapshot_from_other_conversation(monkeyp
     trace = await conversation_trace_service.get_conversation_trace("conv_1")
 
     assert trace["calls"][0]["request_snapshot"] is None
+
+
+async def test_conversation_trace_masks_legacy_money_and_preserves_exact_decimal_charges(monkeypatch):
+    async def _usage_events(_conversation_id):
+        common = {
+            "conversation_id": "conv_1",
+            "input_cost_usd": Decimal("0.0000000000000000001"),
+            "output_cost_usd": Decimal("0.0000000000000000002"),
+            "cached_cost_usd": Decimal("0"),
+            "cache_write_cost_usd": Decimal("0"),
+            "total_cost_usd": Decimal("0.0000000000000000003"),
+            "pricing_version": "provider-rate-card-v1",
+            "pricing_basis": {"cost_source": "published_rate"},
+            "metadata": {"operation": "chat_completion", "provider_usage": {"cost": "0.0000000003"}},
+        }
+        return [
+            {
+                **common,
+                "id": 1,
+                "usage_event_key": "usage_exact",
+                "call_id": "call_exact",
+                "accounting_contract_version": 1,
+            },
+            {
+                **common,
+                "id": 2,
+                "usage_event_key": "usage_legacy",
+                "call_id": "call_legacy",
+                "accounting_contract_version": 0,
+            },
+        ]
+
+    async def _parts(_conversation_id, part_types=None):
+        return []
+
+    async def _snapshots(_usage_event_keys):
+        return {}
+
+    monkeypatch.setattr(conversation_trace_service, "_load_usage_events", _usage_events)
+    monkeypatch.setattr(conversation_trace_service.ConversationService, "get_conversation_parts", _parts)
+    monkeypatch.setattr(conversation_trace_service, "get_request_snapshots_by_usage_event_keys", _snapshots)
+    monkeypatch.setattr(conversation_trace_service, "get_request_snapshots", _snapshots)
+
+    trace = await conversation_trace_service.get_conversation_trace("conv_1")
+
+    exact_usage = trace["calls"][0]["usage"]
+    assert exact_usage["total_cost_usd"] == "0.0000000000000000003"
+    assert exact_usage["input_cost_usd"] == "0.0000000000000000001"
+    assert exact_usage["metadata"]["provider_usage"] == {"cost": "0.0000000003"}
+    assert exact_usage["pricing_basis"] == {"cost_source": "published_rate"}
+
+    legacy_usage = trace["calls"][1]["usage"]
+    assert legacy_usage["total_cost_usd"] is None
+    assert legacy_usage["input_cost_usd"] is None
+    assert legacy_usage["output_cost_usd"] is None
+    assert legacy_usage["cached_cost_usd"] is None
+    assert legacy_usage["cache_write_cost_usd"] is None
+    assert legacy_usage["pricing_version"] is None
+    assert legacy_usage["pricing_basis"] == {}
+    assert legacy_usage["metadata"] == {"operation": "chat_completion"}
 
 
 async def test_conversation_trace_joins_each_snapshot_by_usage_event_key(monkeypatch):

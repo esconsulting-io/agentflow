@@ -366,6 +366,44 @@ def _clear_tenant_litellm_credential_cache():
 
 
 @pytest.fixture(scope="function", autouse=True)
+def _model_catalog_gate_open_for_tests():
+    """Open the catalog readiness gate around every test, explicitly.
+
+    ``framework.llm.model_registry._CATALOG_READY`` fails closed in production:
+    a process that never ran the ASGI lifespan serves no catalog list. Tests
+    exercise the code registry directly, so they opt in here rather than the
+    production module carrying a permissive default. A test that means to
+    exercise the closed gate calls ``set_model_catalog_ready(False)`` itself,
+    and this restores the shared state afterwards so the choice cannot leak
+    into whichever test runs next in the same worker.
+    """
+    from framework.llm.model_registry import set_model_catalog_ready
+
+    set_model_catalog_ready(True)
+    yield
+    set_model_catalog_ready(True)
+
+
+@pytest.fixture(scope="function", autouse=True)
+def _clear_model_catalog_spec_overrides():
+    """Remove the catalog spec overlay around every test.
+
+    ``set_spec_overrides`` / ``set_catalog_model_specs`` write process-global
+    state (``_SPEC_OVERRIDES``, ``_CATALOG_REGISTRY``, ``_OVERRIDE_SNAPSHOT_ID``,
+    ``_CATALOG_READY``), so a test that overlays a rate or a context window would
+    otherwise serve it to the next test that reads the code registry — and rate
+    overlays in particular make a *billing* assertion fail only for some
+    collection orders. Fifteen test files were each clearing this by hand;
+    clearing it here is what makes those hand-rolled teardowns unnecessary.
+    """
+    from framework.llm.model_registry import clear_spec_overrides
+
+    clear_spec_overrides()
+    yield
+    clear_spec_overrides()
+
+
+@pytest.fixture(scope="function", autouse=True)
 def _clear_agent_artifact_name_cache():
     """Drop the per-(tenant, agent) artifact-name cache around every test.
 

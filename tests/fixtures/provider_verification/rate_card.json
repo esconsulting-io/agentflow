@@ -1,0 +1,79 @@
+{
+  "schema_version": "provider-pricing-rate-card/v1",
+  "rate_source": {
+    "id": "synthetic-rate-card-fixture-2026-08-21",
+    "source": "synthetic rate-card fixture; not provider pricing evidence",
+    "captured_at": "2026-08-21T12:00:00Z"
+  },
+  "models": {
+    "anthropic/example-model": {
+      "provider": "anthropic",
+      "cost_per_1k_tokens": {
+        "input": 0.001,
+        "output": 0.002,
+        "cached": 0.0001,
+        "cache_write": 0.001
+      },
+      "long_context_token_threshold": 1000,
+      "long_context_cost_per_1k_tokens": {
+        "input": 0.002,
+        "output": 0.004,
+        "cached": 0.0002,
+        "cache_write": 0.002
+      },
+      "service_tier_cost_per_1k_tokens": {
+        "priority": {
+          "input": 0.003,
+          "output": 0.006,
+          "cached": 0.0003,
+          "cache_write": 0.003
+        }
+      }
+    },
+    "bedrock/example-model": {
+      "provider": "bedrock",
+      "cost_per_1k_tokens": {
+        "input": 0.001,
+        "output": 0.002,
+        "cached": 0.0001,
+        "cache_write": 0.001
+      }
+    },
+    "google/example-model": {
+      "provider": "google",
+      "cost_per_1k_tokens": {
+        "input": 0.001,
+        "output": 0.002,
+        "cached": 0.0001,
+        "cache_write": 0.001
+      }
+    },
+    "openai/example-model": {
+      "provider": "openai",
+      "cost_per_1k_tokens": {
+        "input": 0.001,
+        "output": 0.002,
+        "cached": 0.0001,
+        "cache_write": 0.001
+      }
+    },
+    "openrouter/example/model": {
+      "provider": "openrouter",
+      "cost_per_1k_tokens": {
+        "input": 0.00100000000000000015432098625,
+        "output": 0.002,
+        "cached": 0.0001,
+        "cache_write": 0.001
+      }
+    },
+    "xai/example-model": {
+      "provider": "xai",
+      "cost_per_1k_tokens": {
+        "input": 0.001,
+        "output": 0.002,
+        "cached": 0.0001,
+        "cache_write": 0.001
+      }
+    }
+  }
+}

@@ -109,6 +109,34 @@ def test_classifies_agentflow_budget_rate_limit_model_policy_and_history_budget(
     assert classify_agent_chat_error(error_type="HistoryBudgetExceeded")["error_category"] == "request_too_large"
 
 
+def test_every_pricing_error_a_user_can_hit_is_model_policy_with_an_action() -> None:
+    """Enumerated from the runtime's own classes, so an unmapped pricing error fails here."""
+    from framework.llm import litellm_service
+
+    pricing_error_types = sorted(
+        {
+            value.__name__
+            for value in vars(litellm_service).values()
+            if isinstance(value, type)
+            and issubclass(value, litellm_service.ModelPricingMissingError)
+            and value.__module__ == litellm_service.__name__
+        }
+    )
+    assert pricing_error_types == ["ModelPricingMissingError", "ProviderCostReceiptMissingError"]
+
+    for error_type in pricing_error_types:
+        classification = classify_agent_chat_error(
+            exc=getattr(litellm_service, error_type)("openai/gpt-5.4-mini"),
+        )
+        assert classification["error_category"] == "model_policy", error_type
+        assert classification["error_source"] == "agentflow", error_type
+        assert classification["retryable"] is False, error_type
+        assert classification["model"] == "openai/gpt-5.4-mini", error_type
+        user_message = classification["user_message"]
+        assert "model" in user_message.lower(), error_type
+        assert user_message.endswith("."), error_type
+
+
 def test_approval_terminal_errors_are_non_retryable_tool_approval_errors() -> None:
     result = classify_agent_chat_error(error_type="APPROVAL_TIMEOUT")
 

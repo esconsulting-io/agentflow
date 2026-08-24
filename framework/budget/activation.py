@@ -22,12 +22,7 @@ from framework.budget.identity import (
     canonical_budget_subject_key,
     canonical_reporting_lineage_key,
 )
-from framework.budget.policy import exact_usd
-from framework.budget.rollups import (
-    SettledUsageEvent,
-    apply_usage_rollups_in_session,
-    project_next_usage_rollup_batch_in_session,
-)
+from framework.budget.rollups import project_next_usage_rollup_batch_in_session
 
 MAX_ACTIVATION_BATCH_SIZE = 1000
 _ACTIVATION_LOCK_KEY = 0x4146425544474554  # "AFBUDGET"
@@ -113,6 +108,8 @@ async def _state_for_update(session: Any) -> dict[str, Any]:
 
 
 async def _backfill_legacy_usage_batch(session: Any, *, limit: int) -> int:
+    """Attach budget identity to legacy rows without projecting their money."""
+
     policy = (
         (
             await session.execute(
@@ -136,10 +133,7 @@ async def _backfill_legacy_usage_batch(session: Any, *, limit: int) -> int:
             await session.execute(
                 sa.text(
                     """
-                SELECT id, tenant_name, user_id, created_at, usage_event_key,
-                       provider, model_name, agent_id, service_tier,
-                       total_cost_usd, input_tokens, output_tokens, cached_tokens,
-                       cache_write_tokens, reasoning_tokens
+                SELECT id, tenant_name, user_id, created_at, usage_event_key, model_name
                 FROM llm_usage_events
                 WHERE budget_subject_key IS NULL
                 ORDER BY created_at, id
@@ -157,7 +151,6 @@ async def _backfill_legacy_usage_batch(session: Any, *, limit: int) -> int:
         return 0
 
     updates: list[dict[str, object]] = []
-    rollup_events: list[SettledUsageEvent] = []
     subjects: dict[str, dict[str, str]] = {}
     lineage_rows: dict[str, list[object]] = {}
     for row in source_rows:
@@ -187,27 +180,6 @@ async def _backfill_legacy_usage_batch(session: Any, *, limit: int) -> int:
                 "context": context_document,
                 "model_name": str(row["model_name"]),
             }
-        )
-        rollup_events.append(
-            SettledUsageEvent(
-                event_id=row["id"],
-                usage_event_key=usage_event_key,
-                created_at=row["created_at"],
-                subject_key=subject_key,
-                attribution_subject_key=subject_key,
-                budget_context_snapshot=context_document,
-                provider=str(row["provider"]),
-                served_model_name=str(row["model_name"]),
-                operation_name="legacy",
-                service_tier=(str(row["service_tier"]) if row["service_tier"] else None),
-                agent_id=(str(row["agent_id"]) if row["agent_id"] else None),
-                total_cost_usd=exact_usd(row["total_cost_usd"]),
-                input_tokens=int(row["input_tokens"]),
-                output_tokens=int(row["output_tokens"]),
-                cached_tokens=int(row["cached_tokens"]),
-                cache_write_tokens=int(row["cache_write_tokens"]),
-                reasoning_tokens=int(row["reasoning_tokens"]),
-            )
         )
 
     await session.execute(
@@ -284,7 +256,6 @@ async def _backfill_legacy_usage_batch(session: Any, *, limit: int) -> int:
         ),
         {"rows": json.dumps(updates, separators=(",", ":"), sort_keys=True)},
     )
-    await apply_usage_rollups_in_session(session, events=tuple(rollup_events))
     ids = [str(row["id"]) for row in source_rows]
     await session.execute(
         sa.text(

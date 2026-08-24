@@ -38,6 +38,21 @@ def test_runtime_scope_partitioning_activation_requires_confirmed_drain(monkeypa
     assert config_settings._runtime_scope_partitioning_activation() == (True, True)
 
 
+def test_platform_standard_list_pricing_providers_require_explicit_exact_direct_provider_ids(monkeypatch):
+    from config import settings as config_settings
+
+    monkeypatch.delenv("AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS", raising=False)
+    assert config_settings._platform_standard_list_pricing_providers() == frozenset()
+
+    monkeypatch.setenv("AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS", "anthropic,openai,xai")
+    assert config_settings._platform_standard_list_pricing_providers() == frozenset({"anthropic", "openai", "xai"})
+
+    for invalid in ("openai, openai", "OpenAI", "openrouter", "openai,openai", ",openai"):
+        monkeypatch.setenv("AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS", invalid)
+        with pytest.raises(ValueError, match="AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS"):
+            config_settings._platform_standard_list_pricing_providers()
+
+
 def test_bounded_positive_int_env_rejects_cleanup_limits_above_hard_cap(monkeypatch):
     from config import settings as config_settings
 

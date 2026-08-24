@@ -45,6 +45,7 @@ from framework.budget.policy_store import ensure_budget_policy_in_session
 from framework.budget.reconciliation import fold_budget_counter_events_in_session
 from framework.budget.resolution import BudgetAttemptDimensions, resolve_budget_counters
 from framework.database.base import asyncpg_pgbouncer_connect_args, with_pgbouncer_dialect_args
+from tests.integration.api.canonical_usage_columns import truncate_exact_usage_events
 
 pytestmark = [pytest.mark.performance, pytest.mark.slow, pytest.mark.asyncio]
 
@@ -515,14 +516,7 @@ async def test_hottest_subject_complete_lifecycle_scale_gate() -> None:
             await provider_client.aclose()
         await redis.aclose()
         async with sessions() as session:
-            await session.execute(
-                sa.text(
-                    "DELETE FROM llm_usage_events WHERE budget_period_start = :period "
-                    "AND budget_operation_id IN (SELECT operation_id FROM budget_operations "
-                    "WHERE period_start = :period AND subject_key = :subject_key)"
-                ),
-                {"period": period.period_start, "subject_key": subject_key},
-            )
+            await truncate_exact_usage_events(session)
             await session.execute(
                 sa.text(
                     "DELETE FROM budget_counter_events WHERE period_start = :period "

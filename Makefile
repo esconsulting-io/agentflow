@@ -2,7 +2,7 @@
 # AgentFlow Makefile - uv-native developer and Docker workflows
 # =============================================================================
 
-.PHONY: help sync lock check-lock start dev dev-db prod-full stop restart restart-dev logs logs-follow status build build-no-cache clean shell shell-root test test-quick test-ci test-ci-local test-skip-policy test-graphql-contracts test-verbose test-budget-lab test-budget-integration test-budget-release coverage format lint type-check security db-setup db-migrate db-migrate-all db-migrate-docker db-migrate-main-docker db-check db-reset db-shell db-shell-local db-current db-history db-heads db-autogenerate-check db-upgrade db-downgrade db-new-migration db-seed sync-code sync-code-docker redis-shell s3-create-bucket monitor health doctor debug security-scan update prune backup-volumes
+.PHONY: help sync lock check-lock start dev dev-db prod-full stop restart restart-dev logs logs-follow status build build-no-cache clean shell shell-root test test-quick test-ci test-ci-local test-skip-policy test-graphql-contracts test-verbose test-budget-lab test-budget-integration test-budget-release coverage format lint type-check security db-setup db-migrate db-migrate-all db-migrate-model-catalog db-migrate-docker db-migrate-main-docker db-check db-reset db-shell db-shell-local db-current db-history db-heads db-autogenerate-check db-upgrade db-downgrade db-new-migration db-seed sync-code sync-code-docker redis-shell s3-create-bucket monitor health doctor debug security-scan update prune backup-volumes
 
 # Default target
 .DEFAULT_GOAL := help
@@ -174,6 +174,10 @@ db-migrate: ## Run database migrations (main database)
 db-migrate-all: ## Run tenant-aware migrations for configured tenant databases
 	@echo -e "$(BLUE)Running tenant-aware migrations...$(NC)"
 	@$(PYTHON_BIN) scripts/migrate_tenants.py
+
+db-migrate-model-catalog: ## Run the dedicated global model-catalog migration
+	@echo -e "$(BLUE)Running global model-catalog migration...$(NC)"
+	@$(PYTHON_BIN) scripts/migrate_model_catalog.py
 
 db-migrate-docker: ## Run database migrations inside Docker (all databases)
 	@echo -e "$(BLUE)Running database migrations in Docker...$(NC)"

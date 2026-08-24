@@ -1,3 +1,4 @@
+from decimal import Decimal
 from types import SimpleNamespace
 import uuid
 
@@ -9,6 +10,7 @@ from starlette.requests import Request
 
 from app.middleware import auth0_middleware
 import config.settings as config_settings
+from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
 from framework.budget.providers import tenant_budget_context
 from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
 from framework.plugins import AuthPrincipal, ScopeRef, TenantMapping, plugin_registry
@@ -1684,6 +1686,21 @@ async def test_signed_user_exchange_actor_reaches_per_user_budget_reservation(mo
         SecurityScopes(scopes=["agentflow:conversations"]),
     )
     await litellm_service.check_and_reserve_tenant_capacity("tenant-good")
+    execution_charge = ExecutionCharge(
+        source="provider_receipt",
+        source_reference="auth0-attribution-test-receipt",
+        lines=(
+            BillableLineItem(
+                meter="provider_total",
+                quantity=Decimal("1"),
+                unit="request",
+                unit_size=Decimal("1"),
+                unit_price=Decimal("0.01"),
+                amount=Decimal("0.01"),
+            ),
+        ),
+        total=Decimal("0.01"),
+    )
     recorded = await litellm_service.record_llm_usage_event(
         tenant_id="tenant-good",
         context=None,
@@ -1694,6 +1711,10 @@ async def test_signed_user_exchange_actor_reaches_per_user_budget_reservation(mo
         cache_write_tokens=0,
         total_cost_usd=0.01,
         success=True,
+        execution_charge=execution_charge,
+        installation_id="auth0-attribution-test-installation",
+        billing_scope_id="auth0-attribution-test-scope",
+        credential_version_id="auth0-attribution-test-credential",
     )
 
     assert recorded is True

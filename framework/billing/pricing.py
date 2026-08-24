@@ -48,32 +48,42 @@ batch discounts rather than a single rate table.
 """
 
 from collections.abc import Mapping
+from decimal import ROUND_UP, Decimal
+from fractions import Fraction
 from typing import Literal, TypedDict
 
+from framework.billing.execution_charges import BillableLineItem, ExecutionCharge, as_estimated_ceiling
 from framework.llm.model_registry import (
+    RateTable,
+    ServiceTierRateTables,
+    canonical_rate_string,
     get_active_catalog_snapshot_id,
     get_canonical_model_id,
     get_code_model_spec,
     get_model_spec,
     is_catalog_model,
+    serialize_rate_table,
 )
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
-PRICING_VERSION = "2026-08-22-2"
+PRICING_VERSION = "2026-08-23-1"
 
 _OPENAI_DISCOUNTED_SERVICE_TIERS = frozenset({"flex", "batch"})
 _OPENAI_KNOWN_SERVICE_TIERS = frozenset({"default", "auto", "standard", "flex", "batch", "priority"})
-_PROVIDER_BATCH_DISCOUNT_MULTIPLIERS: dict[str, float] = {
-    "anthropic": 0.5,
-    "google": 0.5,
-    "openai": 0.5,
+_PROVIDER_BATCH_DISCOUNT_MULTIPLIERS: dict[str, Decimal] = {
+    "anthropic": Decimal("0.5"),
+    "google": Decimal("0.5"),
+    "openai": Decimal("0.5"),
 }
 _OPENAI_LONG_CONTEXT_SERVICE_TIERS: dict[str, frozenset[str]] = {
+    "openai/gpt-5.6-sol": frozenset({"default", "auto", "standard", "batch"}),
+    "openai/gpt-5.6-terra": frozenset({"default", "auto", "standard", "batch"}),
+    "openai/gpt-5.6-luna": frozenset({"default", "auto", "standard", "batch"}),
     "openai/gpt-5.5": frozenset({"default", "auto", "standard", "flex", "batch"}),
     "openai/gpt-5.4": frozenset({"default", "auto", "standard", "flex", "batch"}),
-    "openai/gpt-5.5-pro": frozenset({"default", "auto", "standard"}),
+    "openai/gpt-5.5-pro": frozenset({"default", "auto", "standard", "batch"}),
 }
 _ANTHROPIC_CACHE_WRITE_PROVIDERS = frozenset({"anthropic", "bedrock"})
 CacheBucket = Literal["cached", "cache_write"]
@@ -81,26 +91,38 @@ CacheBucket = Literal["cached", "cache_write"]
 # owner: it is both the exact price of a 1h write on a model that publishes
 # cache creation, and -- being the priciest published cache write anywhere --
 # the conservative ceiling for an unpublished cache-write bucket.
-_ANTHROPIC_1H_CACHE_WRITE_INPUT_MULTIPLIER = 2.0
+_ANTHROPIC_1H_CACHE_WRITE_INPUT_MULTIPLIER = Decimal(2)
 # Ceiling of each cache bucket expressed as a multiple of the model's input rate.
 # A cached read is a discount on an input token, so a full input token is its
 # strict upper bound. Billing an unpublished bucket at its ceiling can only
 # overstate spend, never understate it.
-_CONSERVATIVE_CACHE_RATE_MULTIPLIERS: Mapping[CacheBucket, float] = {
-    "cached": 1.0,
+_CONSERVATIVE_CACHE_RATE_MULTIPLIERS: Mapping[CacheBucket, Decimal] = {
+    "cached": Decimal(1),
     "cache_write": _ANTHROPIC_1H_CACHE_WRITE_INPUT_MULTIPLIER,
 }
 
 
+def conservative_cache_rate(bucket: CacheBucket, *, input_rate: Decimal) -> Decimal:
+    """Return the ceiling price of one unpublished cache bucket.
+
+    One owner for the ceiling, shared by the two places an unpublished bucket
+    can surface: :func:`compute_cost`, which prices against the model registry,
+    and provider rate-card settlement, where the captured card simply has no
+    entry for a bucket the provider does not publish. Both must reach the same
+    number and both must flag the result as an estimate rather than a price.
+    """
+    return input_rate * _CONSERVATIVE_CACHE_RATE_MULTIPLIERS[bucket]
+
+
 def _catalog_service_tier_rates(
     *,
-    selected_rates: dict[str, float | None],
-    standard_rates: dict[str, float | None],
+    selected_rates: RateTable,
+    standard_rates: RateTable,
     rate_tier: str,
     service_tier: str,
-    service_tier_rates: dict[str, dict[str, float | None]] | None,
-    long_context_service_tier_rates: dict[str, dict[str, float | None]] | None,
-) -> tuple[dict[str, float | None], str] | None:
+    service_tier_rates: ServiceTierRateTables | None,
+    long_context_service_tier_rates: ServiceTierRateTables | None,
+) -> tuple[RateTable, str] | None:
     """Return explicit catalog service-tier rates, or a safe derived long-context discount."""
     if rate_tier == "long_context":
         long_rates = long_context_service_tier_rates or {}
@@ -131,7 +153,7 @@ def _catalog_service_tier_rates(
 
 def _has_catalog_long_context_service_tier(
     service_tier: str,
-    long_context_service_tier_rates: dict[str, dict[str, float | None]] | None,
+    long_context_service_tier_rates: ServiceTierRateTables | None,
 ) -> bool:
     return service_tier in (long_context_service_tier_rates or {})
 
@@ -158,42 +180,155 @@ def has_model_pricing(model_name: str) -> bool:
 class CostBreakdown(TypedDict):
     """Typed return for :func:`compute_cost` so callers don't have to cast.
 
-    All cost fields are ``float`` USD. ``pricing_version`` stamps which
+    All cost fields are ``Decimal`` USD so published-rate arithmetic and exact
+    provider receipts use the same lossless path. ``execution_charge`` is the
+    authoritative factual charge; the fixed numeric component fields remain
+    compatibility projections for existing reporting. ``pricing_version`` stamps which
     rate snapshot produced the numbers. ``pricing_basis.pricing_source``
     records whether this model's rates came from the catalog overlay
-    (``"catalog"``) or the code registry (``"code"``).
+    (``"catalog"``) or the code registry (``"code"``). ``cost_source`` is
+    the normalized accounting label used by downstream reporting: calculated
+    rows use ``"published_rate"`` and provider receipts
+    use ``"provider_reported_total"``.
 
     A cache bucket billed at a conservative substitute rate because the model
     published none is reported by the ``billing.cache_rate_estimated`` warning,
-    which carries the model, bucket, token count, and both rates. It is not a
-    field here: no consumer ever read one.
+    which carries the model, bucket, token count, and both rates, and by
+    ``execution_charge.source == "estimated_ceiling"`` — the charge itself
+    carries the fact that part of it is a bound rather than a published price.
     """
 
-    input_cost_usd: float
-    output_cost_usd: float
-    cached_cost_usd: float
-    cache_write_cost_usd: float
-    total_cost_usd: float
+    input_cost_usd: Decimal
+    output_cost_usd: Decimal
+    cached_cost_usd: Decimal
+    cache_write_cost_usd: Decimal
+    total_cost_usd: Decimal
     pricing_version: str
     pricing_basis: dict[str, object]
+    execution_charge: ExecutionCharge
 
 
-def _scale_rates(rates: dict[str, float | None], multiplier: float) -> dict[str, float | None]:
-    return {key: value * multiplier if value is not None else None for key, value in rates.items()}
+_LEGACY_COST_COMPONENT_FIELDS = (
+    "input_cost_usd",
+    "output_cost_usd",
+    "cached_cost_usd",
+    "cache_write_cost_usd",
+)
+
+
+def apply_provider_reported_total_cost(
+    breakdown: CostBreakdown,
+    *,
+    total_cost_usd: int | Decimal,
+    source: str,
+    reference: str | None = None,
+) -> CostBreakdown:
+    """Replace computed spend with a provider-reported exact request charge.
+
+    Provider totals can include request, media, tool, routing, or other fees
+    that token-rate arithmetic cannot represent. Record that fact as one
+    ``provider_request_total`` line. Legacy token component fields are zero
+    because the provider did not report that allocation; they are never
+    estimated or redistributed.
+    """
+    if (
+        isinstance(total_cost_usd, bool)
+        or not isinstance(total_cost_usd, (int, Decimal))
+        or not Decimal(str(total_cost_usd)).is_finite()
+        or total_cost_usd < 0
+    ):
+        raise ValueError("Provider-reported cost must be a finite non-negative USD amount")
+    if type(source) is not str or not source or source != source.strip():
+        raise ValueError("Provider-reported cost source must be a non-empty, unpadded string")
+    if reference is not None and (type(reference) is not str or not reference or reference != reference.strip()):
+        raise ValueError("Provider-reported receipt reference must be a non-empty, unpadded string")
+    provider_total = Decimal(total_cost_usd)
+    for field in _LEGACY_COST_COMPONENT_FIELDS:
+        breakdown[field] = Decimal(0)
+    breakdown["total_cost_usd"] = provider_total
+    receipt_dimensions = {
+        key: str(value)
+        for key in ("model_name", "provider", "service_tier")
+        if (value := breakdown["pricing_basis"].get(key)) is not None
+    }
+    breakdown["execution_charge"] = ExecutionCharge(
+        source="provider_receipt",
+        source_reference=reference or source,
+        currency="USD",
+        lines=(
+            BillableLineItem(
+                meter="provider_request_total",
+                quantity=Decimal(1),
+                unit="request",
+                unit_size=Decimal(1),
+                unit_price=provider_total,
+                amount=provider_total,
+                dimensions=receipt_dimensions,
+            ),
+        ),
+        total=provider_total,
+    )
+    breakdown["pricing_basis"] = {
+        **breakdown["pricing_basis"],
+        "request_cost_status": "complete",
+        "cost_source": "provider_reported_total",
+        "provider_reported_cost_source": source,
+    }
+    if reference is not None:
+        breakdown["pricing_basis"]["provider_reported_receipt_reference"] = reference
+    return breakdown
+
+
+def _scale_rates(rates: RateTable, multiplier: Decimal) -> RateTable:
+    """Scale every published rate, leaving unpublished buckets unpublished.
+
+    A discount on a rate the provider never published is not a rate; it stays
+    ``None`` so the cache-ceiling path still flags it as an estimate.
+    """
+    return {key: None if value is None else value * multiplier for key, value in rates.items()}
+
+
+# Derived service-tier rates are the one place a rate is computed by division
+# rather than read from a published table, so a ratio like 2/3 has no exact
+# decimal form. Rounding up at this scale keeps the derivation conservative --
+# it can only overstate the discounted rate, never understate the charge -- and
+# gives every downstream amount a terminating decimal to multiply.
+_DERIVED_RATE_DECIMAL_PLACES = 12
+_DERIVED_RATE_QUANTUM = Decimal(1).scaleb(-_DERIVED_RATE_DECIMAL_PLACES)
+
+
+def _exact_ratio_rate(*, selected: Decimal, short_service: Decimal, standard: Decimal) -> Decimal:
+    """Return ``selected * short_service / standard`` as a terminating decimal."""
+    if standard == 0:
+        # No discount shape to read off a zero standard rate; the selected rate
+        # is already the published number for this bucket.
+        return selected
+    ratio = Fraction(selected) * Fraction(short_service) / Fraction(standard)
+    denominator = ratio.denominator
+    for factor in (2, 5):
+        while denominator % factor == 0:
+            denominator //= factor
+    if denominator == 1:
+        return Decimal(ratio.numerator) / Decimal(ratio.denominator)
+    return (Decimal(ratio.numerator) / Decimal(ratio.denominator)).quantize(_DERIVED_RATE_QUANTUM, rounding=ROUND_UP)
 
 
 def _derive_long_context_service_rates(
     *,
-    selected_rates: dict[str, float | None],
-    standard_rates: dict[str, float | None],
-    short_service_rates: dict[str, float | None],
-) -> dict[str, float | None]:
-    derived: dict[str, float | None] = {}
+    selected_rates: RateTable,
+    standard_rates: RateTable,
+    short_service_rates: RateTable,
+) -> RateTable:
+    derived: RateTable = {}
     for key, selected_value in selected_rates.items():
         standard_value = standard_rates.get(key)
         short_service_value = short_service_rates.get(key)
         if standard_value is not None and short_service_value is not None and selected_value is not None:
-            derived[key] = selected_value * (short_service_value / standard_value)
+            derived[key] = _exact_ratio_rate(
+                selected=selected_value,
+                short_service=short_service_value,
+                standard=standard_value,
+            )
         else:
             derived[key] = selected_value
     return derived
@@ -203,13 +338,13 @@ def _service_tier_rates(
     *,
     spec_provider: str,
     canonical_model_name: str,
-    standard_rates: dict[str, float | None],
-    selected_rates: dict[str, float | None],
+    standard_rates: RateTable,
+    selected_rates: RateTable,
     rate_tier: str,
     service_tier: str | None,
-    service_tier_rates: dict[str, dict[str, float | None]] | None,
-    long_context_service_tier_rates: dict[str, dict[str, float | None]] | None,
-) -> tuple[dict[str, float | None], str]:
+    service_tier_rates: ServiceTierRateTables | None,
+    long_context_service_tier_rates: ServiceTierRateTables | None,
+) -> tuple[RateTable, str]:
     """Return rates adjusted for provider service-tier pricing.
 
     ``selected_rates`` has already accounted for token-count tiers such as
@@ -255,7 +390,7 @@ def _service_tier_rates(
     )
 
 
-def _require_rate(rates: dict[str, float | None], bucket: str, *, model_name: str) -> float:
+def _require_rate(rates: RateTable, bucket: str, *, model_name: str) -> Decimal:
     """Return a published rate or fail closed.
 
     Used for ``input`` and ``output`` only: a model missing either is simply
@@ -268,14 +403,14 @@ def _require_rate(rates: dict[str, float | None], bucket: str, *, model_name: st
 
 
 def _cache_rate(
-    rates: dict[str, float | None],
+    rates: RateTable,
     bucket: CacheBucket,
     *,
     model_name: str,
     token_count: int,
-    input_rate: float,
-) -> float:
-    """Return the published cache rate, or its conservative ceiling when unpublished.
+    input_rate: Decimal,
+) -> tuple[Decimal, bool]:
+    """Return the cache rate and whether it is a conservative ceiling.
 
     Failing the call would land after the tokens were already spent, so an
     unpublished cache bucket bills at ``_CONSERVATIVE_CACHE_RATE_MULTIPLIERS``
@@ -284,15 +419,20 @@ def _cache_rate(
     both rates, so the substitution is auditable. The catalog retains
     code-published cache rates across refreshes, so reaching this path means a
     genuinely unpriced cache bucket.
+
+    The second element is what keeps the estimate from disappearing into the
+    number: it flags the resulting :class:`ExecutionCharge` as
+    ``estimated_ceiling`` rather than letting a bound be settled as a published
+    ``rate_card`` price.
     """
     rate = rates.get(bucket)
     if rate is not None:
-        return rate
+        return rate, False
     if token_count <= 0:
         # No tokens in this bucket, so the unpublished rate never applies. Zero is
-        # the cost of zero tokens, not a substitute rate — a published 0.0 returns
+        # the cost of zero tokens, not a substitute rate — a published 0 returns
         # above and stays distinguishable from an unpublished bucket.
-        return 0.0
+        return Decimal(0), False
     multiplier = _CONSERVATIVE_CACHE_RATE_MULTIPLIERS[bucket]
     substitute_rate = input_rate * multiplier
     logger.warning(
@@ -303,12 +443,12 @@ def _cache_rate(
             "model": model_name,
             "bucket": bucket,
             "tokens": token_count,
-            "substitute_rate_per_1k": substitute_rate,
-            "input_rate_per_1k": input_rate,
-            "input_rate_multiplier": multiplier,
+            "substitute_rate_per_1k": canonical_rate_string(substitute_rate),
+            "input_rate_per_1k": canonical_rate_string(input_rate),
+            "input_rate_multiplier": canonical_rate_string(multiplier),
         },
     )
-    return substitute_rate
+    return substitute_rate, True
 
 
 def compute_cost(
@@ -343,8 +483,11 @@ def compute_cost(
             ``billing.cache_rate_estimated``.
 
     Returns:
-        :class:`CostBreakdown` with typed ``float`` cost fields,
-        ``pricing_version``, and ``pricing_basis``.
+        :class:`CostBreakdown` with exact ``Decimal`` cost fields,
+        ``pricing_version``, ``pricing_basis``, and the authoritative
+        ``execution_charge``. That charge's source is ``estimated_ceiling``
+        whenever any cache bucket priced at its conservative ceiling instead of
+        a published rate, and ``rate_card`` otherwise.
 
     Raises:
         KeyError: If the model has no spec, no base pricing, or no published
@@ -381,18 +524,19 @@ def compute_cost(
         long_context_service_tier_rates=spec.long_context_service_tier_cost_per_1k_tokens,
     )
 
+    token_rate_unit = Decimal(1000)
     input_rate = _require_rate(rates, "input", model_name=canonical_model_name)
     output_rate = _require_rate(rates, "output", model_name=canonical_model_name)
-    cached_rate = _cache_rate(
+    cached_rate, cached_estimated = _cache_rate(
         rates,
         "cached",
         model_name=canonical_model_name,
         token_count=cached_tokens,
         input_rate=input_rate,
     )
-    input_cost = (input_tokens / 1000) * input_rate
-    output_cost = (output_tokens / 1000) * output_rate
-    cached_cost = (cached_tokens / 1000) * cached_rate
+    input_cost = Decimal(input_tokens) * input_rate / token_rate_unit
+    output_cost = Decimal(output_tokens) * output_rate / token_rate_unit
+    cached_cost = Decimal(cached_tokens) * cached_rate / token_rate_unit
     # A published ``cache_write`` rate is the only signal that the model supports
     # cache creation at all, so it is what makes the 1-hour TTL an exact published
     # price (2x input) rather than a derivation. Without it the bucket falls to the
@@ -404,16 +548,18 @@ def compute_cost(
         and rates.get("cache_write") is not None
     ):
         effective_cache_write_rate = input_rate * _ANTHROPIC_1H_CACHE_WRITE_INPUT_MULTIPLIER
+        cache_write_estimated = False
     else:
-        effective_cache_write_rate = _cache_rate(
+        effective_cache_write_rate, cache_write_estimated = _cache_rate(
             rates,
             "cache_write",
             model_name=canonical_model_name,
             token_count=cache_write_tokens,
             input_rate=input_rate,
         )
-    cache_write_cost = (cache_write_tokens / 1000) * effective_cache_write_rate
+    cache_write_cost = Decimal(cache_write_tokens) * effective_cache_write_rate / token_rate_unit
     total_cost = input_cost + output_cost + cached_cost + cache_write_cost
+    priced_at_ceiling = cached_estimated or cache_write_estimated
 
     # Per-model basis: a spec object differing from the code-owned spec can only
     # be a catalog override, so it bills the active snapshot's rates and carries
@@ -440,6 +586,81 @@ def compute_cost(
         pricing_source = "code"
         pricing_version = PRICING_VERSION
 
+    pricing_basis: dict[str, object] = {
+        "model_name": canonical_model_name,
+        "provider": spec.provider,
+        "rate_tier": rate_tier,
+        "service_tier": service_tier or "default",
+        "service_tier_pricing": service_tier_pricing,
+        "cache_write_ttl": cache_write_ttl or "5m",
+        # The rate that actually billed this call's cache-write tokens.
+        # ``None`` means no cache-write tokens were billed — not "the model
+        # publishes no rate", which is a property of the rate table rather
+        # than of this call, and is visible in ``rate_card_per_1k_usd``.
+        "cache_write_rate_per_1k": (canonical_rate_string(effective_cache_write_rate) if cache_write_tokens else None),
+        "rate_card_per_1k_usd": serialize_rate_table(rates),
+        "billable_input_tokens": billable_input_tokens,
+        "long_context_token_threshold": spec.long_context_token_threshold,
+        "pricing_version": pricing_version,
+        "pricing_source": pricing_source,
+        "cost_source": "estimated_ceiling" if priced_at_ceiling else "published_rate",
+    }
+    common_dimensions = {
+        "model": canonical_model_name,
+        "provider": spec.provider,
+        "rate_tier": rate_tier,
+        "service_tier": service_tier or "default",
+    }
+    execution_charge = ExecutionCharge(
+        source="rate_card",
+        source_reference=pricing_version,
+        currency="USD",
+        lines=(
+            BillableLineItem(
+                meter="input_tokens",
+                quantity=Decimal(input_tokens),
+                unit="token",
+                unit_size=token_rate_unit,
+                unit_price=input_rate,
+                amount=input_cost,
+                dimensions=common_dimensions,
+            ),
+            BillableLineItem(
+                meter="output_tokens",
+                quantity=Decimal(output_tokens),
+                unit="token",
+                unit_size=token_rate_unit,
+                unit_price=output_rate,
+                amount=output_cost,
+                dimensions=common_dimensions,
+            ),
+            BillableLineItem(
+                meter="cached_input_tokens",
+                quantity=Decimal(cached_tokens),
+                unit="token",
+                unit_size=token_rate_unit,
+                unit_price=cached_rate,
+                amount=cached_cost,
+                dimensions=common_dimensions,
+            ),
+            BillableLineItem(
+                meter="cache_write_input_tokens",
+                quantity=Decimal(cache_write_tokens),
+                unit="token",
+                unit_size=token_rate_unit,
+                unit_price=effective_cache_write_rate,
+                amount=cache_write_cost,
+                dimensions={**common_dimensions, "cache_write_ttl": cache_write_ttl or "5m"},
+            ),
+        ),
+        total=total_cost,
+    )
+    # A charge that priced any bucket at its conservative ceiling is a bound, not
+    # a published price. Re-flagging it keeps that fact on the charge, its digest,
+    # and the persisted row, so settlement can never present it as rate_card.
+    if priced_at_ceiling:
+        execution_charge = as_estimated_ceiling(execution_charge)
+
     return {
         "input_cost_usd": input_cost,
         "output_cost_usd": output_cost,
@@ -447,21 +668,6 @@ def compute_cost(
         "cache_write_cost_usd": cache_write_cost,
         "total_cost_usd": total_cost,
         "pricing_version": pricing_version,
-        "pricing_basis": {
-            "model_name": canonical_model_name,
-            "provider": spec.provider,
-            "rate_tier": rate_tier,
-            "service_tier": service_tier or "default",
-            "service_tier_pricing": service_tier_pricing,
-            "cache_write_ttl": cache_write_ttl or "5m",
-            # The rate that actually billed this call's cache-write tokens.
-            # ``None`` means no cache-write tokens were billed — not "the model
-            # publishes no rate", which is a property of the rate table rather
-            # than of this call.
-            "cache_write_rate_per_1k": effective_cache_write_rate if cache_write_tokens else None,
-            "billable_input_tokens": billable_input_tokens,
-            "long_context_token_threshold": spec.long_context_token_threshold,
-            "pricing_version": pricing_version,
-            "pricing_source": pricing_source,
-        },
+        "pricing_basis": pricing_basis,
+        "execution_charge": execution_charge,
     }

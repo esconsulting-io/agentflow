@@ -50,3 +50,22 @@ def test_litellm_unit_pricing_ignores_boolean_and_string_rates(monkeypatch) -> N
 
     assert embedding_input_pricing("boolean-embedding") is None
     assert rerank_input_pricing("boolean-rerank") is None
+
+
+def test_projected_litellm_rates_keep_agentflow_snapshot_provenance(monkeypatch) -> None:
+    monkeypatch.setitem(
+        litellm.model_cost,
+        "provider/projected-embedding",
+        {
+            "input_cost_per_token": 0.000002,
+            "agentflow_cost_source": "published_rate",
+            "agentflow_pricing_version": "catalog:snapshot-123",
+        },
+    )
+
+    pricing = embedding_input_pricing("provider/projected-embedding")
+
+    assert pricing is not None
+    assert pricing["pricing_source"] == "litellm.model_cost"
+    assert pricing["cost_source"] == "published_rate"
+    assert pricing["pricing_version"] == "catalog:snapshot-123"

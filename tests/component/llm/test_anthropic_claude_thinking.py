@@ -53,16 +53,28 @@ ANTHROPIC_ADAPTIVE_MODELS = [
     "anthropic/claude-sonnet-4-6",
     "anthropic/claude-opus-4-7",
     "anthropic/claude-opus-4-8",
+    "anthropic/claude-sonnet-5",
+    "anthropic/claude-opus-5",
+    "anthropic/claude-fable-5",
+    "anthropic/claude-mythos-5",
 ]
 
 # Opus 4.7+ accepts effort="xhigh" and rejects sampling params API-wide.
 ANTHROPIC_ADAPTIVE_XHIGH_MODELS = [
     "anthropic/claude-opus-4-7",
     "anthropic/claude-opus-4-8",
+    "anthropic/claude-opus-5",
+    "anthropic/claude-fable-5",
+    "anthropic/claude-mythos-5",
 ]
 ANTHROPIC_NO_SAMPLING_MODELS = [
     *ANTHROPIC_ADAPTIVE_XHIGH_MODELS,
+    "anthropic/claude-sonnet-5",
     "openrouter/anthropic/claude-opus-4.8",
+]
+ANTHROPIC_OPTIONAL_THINKING_NO_SAMPLING_MODELS = [
+    "anthropic/claude-opus-4-7",
+    "anthropic/claude-opus-4-8",
 ]
 ANTHROPIC_ADAPTIVE_4_6_MODELS = [
     "anthropic/claude-opus-4-6",
@@ -227,7 +239,7 @@ async def test_adaptive_none_effort_disables_thinking_and_keeps_temperature(serv
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("model", ANTHROPIC_ADAPTIVE_XHIGH_MODELS)
+@pytest.mark.parametrize("model", ANTHROPIC_OPTIONAL_THINKING_NO_SAMPLING_MODELS)
 async def test_opus_4_7_plus_never_sends_sampling_params(service, model):
     # Opus 4.7+ removed sampling parameters from the API entirely — even with
     # thinking off ("none"), temperature/top_p must be omitted.

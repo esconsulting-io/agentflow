@@ -92,6 +92,7 @@ from framework.llm._prompt_cache import (
     _apply_anthropic_prompt_cache,
     _strip_system_cache_breakpoint_offset,
     _validate_anthropic_ordered_system_messages,
+    resolve_anthropic_cache_ttls,
 )
 from framework.llm.litellm_service import _strip_internal_message_keys, _strip_runtime_context_marker
 from framework.models.enums import (
@@ -389,8 +390,8 @@ def _wire_body(messages: list[dict[str, Any]]) -> dict[str, Any]:
         normalized.append(wire)
 
     _validate_anthropic_ordered_system_messages(normalized, _TARGET_MODEL)
-    tagged = _apply_anthropic_prompt_cache(normalized, _TARGET_MODEL)
-    tagged = _apply_anthropic_history_cache(tagged, _TARGET_MODEL)
+    tagged = _apply_anthropic_prompt_cache(normalized, _TARGET_MODEL, ttls=resolve_anthropic_cache_ttls(_TARGET_MODEL))
+    tagged = _apply_anthropic_history_cache(tagged, _TARGET_MODEL, ttls=resolve_anthropic_cache_ttls(_TARGET_MODEL))
     tagged = _strip_system_cache_breakpoint_offset(tagged)
     tagged = _strip_runtime_context_marker(tagged)
 

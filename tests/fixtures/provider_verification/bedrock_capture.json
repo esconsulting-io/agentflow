@@ -1,0 +1,23 @@
+{
+  "schema_version": "provider-pricing-capture/v1",
+  "captured_at": "2026-08-21T12:00:00Z",
+  "provider": "bedrock",
+  "model": "bedrock/example-model",
+  "route": {
+    "provider": "bedrock",
+    "url": "https://bedrock-runtime.us-east-1.amazonaws.com/model/example-model/converse"
+  },
+  "response_headers": {
+    "x-amzn-requestid": "req-bedrock-fixture"
+  },
+  "response": {
+    "id": "resp-bedrock-fixture",
+    "model": "example-model",
+    "usage": {
+      "inputTokens": 800,
+      "outputTokens": 500,
+      "cacheReadInputTokens": 200,
+      "cacheWriteInputTokens": 0
+    }
+  }
+}

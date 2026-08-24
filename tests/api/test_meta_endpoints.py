@@ -23,11 +23,11 @@ from framework.database.connection import set_current_tenant
 from framework.llm.helper_models import default_agentflow_helper_models
 from framework.llm.model_registry import (
     ModelSpec,
-    clear_spec_overrides,
     get_supported_model_ids,
     set_catalog_model_specs,
 )
 from framework.services.tenant_llm_service import (
+    ResolvedModelPricing,
     ResolvedTenantModel,
     TenantLLMService,
     TenantModelPolicy,
@@ -73,6 +73,9 @@ class _StubTenantLLMService:
             fallback = sorted(self.policy.allowed_models)[0]
             return ResolvedTenantModel(model=fallback, policy=self.policy, was_remapped=True)
         return ResolvedTenantModel(model=model, policy=self.policy)
+
+    async def resolve_model_pricing_details(self, tenant_id, model_ids, *, credential_mode):  # noqa: ARG002
+        return {model_id: ResolvedModelPricing(priceable=True) for model_id in model_ids}
 
 
 class _AgentLike:
@@ -248,6 +251,62 @@ async def test_models_mounted_under_api_v1(client_with_stub_registry):
 
 
 @pytest.mark.asyncio
+async def test_models_annotates_provider_access_without_removing_models(
+    client_with_stub_registry,
+    monkeypatch,
+):
+    from framework.llm.provider_model_access import ProviderModelAccess
+
+    monkeypatch.setattr(
+        _StubTenantLLMService,
+        "policy",
+        TenantModelPolicy(
+            "platform",
+            frozenset(),
+            frozenset(),
+            enabled_models=frozenset(
+                {
+                    "openai/gpt-5.4-mini",
+                    "openrouter/poolside/laguna-s-2.1",
+                    "xai/grok-4.3",
+                }
+            ),
+        ),
+    )
+    resolve_access = AsyncMock(
+        return_value={
+            "openai/gpt-5.4-mini": ProviderModelAccess(accessible=True),
+            "xai/grok-4.3": ProviderModelAccess(accessible=False, reason="credential rejected"),
+        }
+    )
+    monkeypatch.setattr("app.endpoints.meta.resolve_provider_model_access", resolve_access)
+
+    async with client_with_stub_registry as client:
+        response = await client.get("/api/v1/models")
+
+    assert response.status_code == 200
+    models = {model["id"]: model for model in response.json()}
+    assert set(models) == {
+        "openai/gpt-5.4-mini",
+        "openrouter/poolside/laguna-s-2.1",
+        "xai/grok-4.3",
+    }
+    assert models["openai/gpt-5.4-mini"]["providerAccessible"] is True
+    assert models["openrouter/poolside/laguna-s-2.1"]["providerAccessible"] is None
+    assert models["xai/grok-4.3"]["providerAccessible"] is False
+    assert models["xai/grok-4.3"]["providerAccessReason"] == "credential rejected"
+    resolve_access.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_models_rejects_unknown_scope(client_with_stub_registry):
+    async with client_with_stub_registry as client:
+        response = await client.get("/api/v1/models", params={"scope": "catalogue"})
+
+    assert response.status_code == 422
+
+
+@pytest.mark.asyncio
 async def test_models_reflects_external_availability_write_without_policy_cache_delay(
     client_with_stub_registry,
     monkeypatch,
@@ -371,27 +430,24 @@ async def test_models_keeps_new_catalog_models_off_until_tenant_enables_them(
         },
         snapshot_id="catalog:test",
     )
-    try:
+    monkeypatch.setattr(
+        _StubTenantLLMService,
+        "policy",
+        TenantModelPolicy("platform", frozenset(), frozenset()),
+    )
+    async with client_with_stub_registry as client:
+        disabled_response = await client.get("/api/v1/models")
         monkeypatch.setattr(
             _StubTenantLLMService,
             "policy",
-            TenantModelPolicy("platform", frozenset(), frozenset()),
+            TenantModelPolicy(
+                "platform",
+                frozenset(),
+                frozenset(),
+                enabled_models=frozenset({model_id}),
+            ),
         )
-        async with client_with_stub_registry as client:
-            disabled_response = await client.get("/api/v1/models")
-            monkeypatch.setattr(
-                _StubTenantLLMService,
-                "policy",
-                TenantModelPolicy(
-                    "platform",
-                    frozenset(),
-                    frozenset(),
-                    enabled_models=frozenset({model_id}),
-                ),
-            )
-            enabled_response = await client.get("/api/v1/models")
-    finally:
-        clear_spec_overrides()
+        enabled_response = await client.get("/api/v1/models")
 
     assert disabled_response.status_code == 200
     assert not any(item["id"] == model_id for item in disabled_response.json())
@@ -459,6 +515,8 @@ async def test_models_exposes_default_openrouter_model(client_with_stub_registry
     assert response.status_code == 200
     models = response.json()
     assert any(item["id"] == "openrouter/meta-llama/llama-3.3-70b-instruct" for item in models)
+    laguna = next(item for item in models if item["id"] == "openrouter/poolside/laguna-s-2.1")
+    assert laguna["provider"] == "openrouter"
     assert not any(item["id"] == "openai/chat-latest" for item in models)
     for model in models:
         supported_efforts = model["supportedReasoningEfforts"]
@@ -505,11 +563,8 @@ async def test_models_catalog_scope_excludes_litellm_sunset_models(client_with_s
         available_model_ids=set(get_supported_model_ids()) - {model_id},
         snapshot_id="catalog:test",
     )
-    try:
-        async with client_with_stub_registry as client:
-            response = await client.get("/api/v1/models", params={"scope": "catalog"})
-    finally:
-        clear_spec_overrides()
+    async with client_with_stub_registry as client:
+        response = await client.get("/api/v1/models", params={"scope": "catalog"})
 
     assert response.status_code == 200
     assert not any(model["id"] == model_id for model in response.json())

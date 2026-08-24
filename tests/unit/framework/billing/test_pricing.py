@@ -4,6 +4,7 @@ Pure-function tests against the canonical model registry — no mocks, no DB.
 """
 
 from dataclasses import replace
+from decimal import Decimal
 
 import pytest
 
@@ -48,11 +49,11 @@ def test_one_million_input_plus_one_million_output_sonnet_known_math():
         input_tokens=1_000_000,
         output_tokens=1_000_000,
     )
-    assert result["input_cost_usd"] == pytest.approx(3.0, abs=1e-10)
-    assert result["output_cost_usd"] == pytest.approx(15.0, abs=1e-10)
-    assert result["cached_cost_usd"] == pytest.approx(0.0, abs=1e-10)
-    assert result["cache_write_cost_usd"] == pytest.approx(0.0, abs=1e-10)
-    assert result["total_cost_usd"] == pytest.approx(18.0, abs=1e-10)
+    assert result["input_cost_usd"] == Decimal("3.0")
+    assert result["output_cost_usd"] == Decimal("15.0")
+    assert result["cached_cost_usd"] == Decimal("0")
+    assert result["cache_write_cost_usd"] == Decimal("0")
+    assert result["total_cost_usd"] == Decimal("18.0")
 
 
 def test_cached_tokens_use_cached_rate_not_input_rate():
@@ -67,9 +68,9 @@ def test_cached_tokens_use_cached_rate_not_input_rate():
         output_tokens=0,
         cached_tokens=1_000_000,
     )
-    assert result["cached_cost_usd"] == pytest.approx(0.5, abs=1e-10)
-    assert result["input_cost_usd"] == pytest.approx(0.0, abs=1e-10)
-    assert result["total_cost_usd"] == pytest.approx(0.5, abs=1e-10)
+    assert result["cached_cost_usd"] == Decimal("0.5")
+    assert result["input_cost_usd"] == Decimal("0")
+    assert result["total_cost_usd"] == Decimal("0.5")
 
 
 def test_anthropic_one_hour_cache_write_uses_two_x_input_rate():
@@ -80,10 +81,10 @@ def test_anthropic_one_hour_cache_write_uses_two_x_input_rate():
         cache_write_tokens=1_000_000,
         cache_write_ttl="1h",
     )
-    assert result["cache_write_cost_usd"] == pytest.approx(6.0, abs=1e-10)
-    assert result["total_cost_usd"] == pytest.approx(6.0, abs=1e-10)
+    assert result["cache_write_cost_usd"] == Decimal("6.0")
+    assert result["total_cost_usd"] == Decimal("6.0")
     assert result["pricing_basis"]["cache_write_ttl"] == "1h"
-    assert result["pricing_basis"]["cache_write_rate_per_1k"] == pytest.approx(0.006, abs=1e-10)
+    assert result["pricing_basis"]["cache_write_rate_per_1k"] == "0.006"
 
 
 def test_anthropic_one_hour_cache_write_flags_unpublished_bucket_as_estimated(monkeypatch, estimated_rate_buckets):
@@ -106,9 +107,10 @@ def test_anthropic_one_hour_cache_write_flags_unpublished_bucket_as_estimated(mo
         cache_write_ttl="1h",
     )
 
-    assert result["cache_write_cost_usd"] == pytest.approx(6.0, abs=1e-10)
-    assert result["pricing_basis"]["cache_write_rate_per_1k"] == pytest.approx(0.006, abs=1e-10)
+    assert result["cache_write_cost_usd"] == Decimal("6")
+    assert result["pricing_basis"]["cache_write_rate_per_1k"] == "0.006"
     assert estimated_rate_buckets == ["cache_write"]
+    assert result["execution_charge"].source == "estimated_ceiling"
 
 
 def test_anthropic_one_hour_cache_write_on_published_bucket_is_not_estimated(estimated_rate_buckets):
@@ -121,8 +123,11 @@ def test_anthropic_one_hour_cache_write_on_published_bucket_is_not_estimated(est
         cache_write_ttl="1h",
     )
 
-    assert result["pricing_basis"]["cache_write_rate_per_1k"] == pytest.approx(0.006, abs=1e-10)
+    assert result["pricing_basis"]["cache_write_rate_per_1k"] == "0.006"
     assert estimated_rate_buckets == []
+    # Identical number, but this one is a published price, so it settles as one.
+    assert result["execution_charge"].source == "rate_card"
+    assert result["pricing_basis"]["cost_source"] == "published_rate"
 
 
 def test_cache_write_rate_per_1k_reports_only_what_was_billed():
@@ -144,9 +149,9 @@ def test_cache_write_rate_per_1k_reports_only_what_was_billed():
         cache_write_tokens=1_000,
     )
 
-    assert unbilled["cache_write_cost_usd"] == pytest.approx(0.0, abs=1e-10)
+    assert unbilled["cache_write_cost_usd"] == Decimal(0)
     assert unbilled["pricing_basis"]["cache_write_rate_per_1k"] is None
-    assert billed["pricing_basis"]["cache_write_rate_per_1k"] == pytest.approx(0.00375, abs=1e-10)
+    assert billed["pricing_basis"]["cache_write_rate_per_1k"] == "0.00375"
 
 
 def test_published_zero_cached_rate_is_not_an_unpublished_bucket(monkeypatch):
@@ -174,10 +179,10 @@ def test_gpt_55_standard_pricing_known_math():
         output_tokens=1_000,
         cached_tokens=1_000,
     )
-    assert result["input_cost_usd"] == pytest.approx(0.005, abs=1e-10)
-    assert result["output_cost_usd"] == pytest.approx(0.03, abs=1e-10)
-    assert result["cached_cost_usd"] == pytest.approx(0.0005, abs=1e-10)
-    assert result["total_cost_usd"] == pytest.approx(0.0355, abs=1e-10)
+    assert result["input_cost_usd"] == Decimal("0.005")
+    assert result["output_cost_usd"] == Decimal("0.03")
+    assert result["cached_cost_usd"] == Decimal("0.0005")
+    assert result["total_cost_usd"] == Decimal("0.0355")
 
 
 def test_gpt_55_long_context_pricing_threshold():
@@ -187,9 +192,9 @@ def test_gpt_55_long_context_pricing_threshold():
         input_tokens=273_000,
         output_tokens=1_000,
     )
-    assert result["input_cost_usd"] == pytest.approx(2.73, abs=1e-10)
-    assert result["output_cost_usd"] == pytest.approx(0.045, abs=1e-10)
-    assert result["total_cost_usd"] == pytest.approx(2.775, abs=1e-10)
+    assert result["input_cost_usd"] == Decimal("2.73")
+    assert result["output_cost_usd"] == Decimal("0.045")
+    assert result["total_cost_usd"] == Decimal("2.775")
     assert result["pricing_basis"]["rate_tier"] == "long_context"
 
 
@@ -200,9 +205,9 @@ def test_gpt_55_pro_pricing_known_math():
         input_tokens=1_000,
         output_tokens=1_000,
     )
-    assert result["input_cost_usd"] == pytest.approx(0.03, abs=1e-10)
-    assert result["output_cost_usd"] == pytest.approx(0.18, abs=1e-10)
-    assert result["total_cost_usd"] == pytest.approx(0.21, abs=1e-10)
+    assert result["input_cost_usd"] == Decimal("0.03")
+    assert result["output_cost_usd"] == Decimal("0.18")
+    assert result["total_cost_usd"] == Decimal("0.21")
 
 
 def test_unpublished_cached_reads_bill_at_the_full_input_rate(estimated_rate_buckets):
@@ -220,9 +225,12 @@ def test_unpublished_cached_reads_bill_at_the_full_input_rate(estimated_rate_buc
     )
 
     # $30/1M input, no cached rate -> 100k cached reads bill at the input rate.
-    assert result["cached_cost_usd"] == pytest.approx(3.0, abs=1e-10)
-    assert result["total_cost_usd"] == pytest.approx(3.0, abs=1e-10)
+    assert result["cached_cost_usd"] == Decimal("3")
+    assert result["total_cost_usd"] == Decimal("3")
     assert estimated_rate_buckets == ["cached"]
+    # A bound is not a price: the charge says so, and so does the basis.
+    assert result["execution_charge"].source == "estimated_ceiling"
+    assert result["pricing_basis"]["cost_source"] == "estimated_ceiling"
 
 
 def test_unpublished_cache_writes_bill_at_twice_the_input_rate(estimated_rate_buckets):
@@ -236,10 +244,14 @@ def test_unpublished_cache_writes_bill_at_twice_the_input_rate(estimated_rate_bu
 
     # $2.50/1M input (standard tier) -> 100k unpublished cache-write tokens bill at $0.50.
     assert result["pricing_basis"]["rate_tier"] == "standard"
-    assert result["cache_write_cost_usd"] == pytest.approx(0.5, abs=1e-10)
-    assert result["total_cost_usd"] == pytest.approx(0.5, abs=1e-10)
+    assert result["cache_write_cost_usd"] == Decimal("0.5")
+    assert result["total_cost_usd"] == Decimal("0.5")
     assert estimated_rate_buckets == ["cache_write"]
-    assert result["pricing_basis"]["cache_write_rate_per_1k"] == pytest.approx(0.005, abs=1e-10)
+    assert result["pricing_basis"]["cache_write_rate_per_1k"] == "0.005"
+    assert result["execution_charge"].source == "estimated_ceiling"
+    # The rate table keeps the unpublished bucket visible as ``None``; the
+    # billed rate above is the ceiling, not something the table now claims.
+    assert result["pricing_basis"]["rate_card_per_1k_usd"]["cache_write"] is None
 
 
 def test_unsupported_gemini_cache_writes_bill_at_the_conservative_ceiling(estimated_rate_buckets):
@@ -258,7 +270,8 @@ def test_unsupported_gemini_cache_writes_bill_at_the_conservative_ceiling(estima
     )
 
     assert estimated_rate_buckets == ["cache_write"]
-    assert result["cache_write_cost_usd"] == pytest.approx(2 * input_rate, abs=1e-10)
+    assert result["cache_write_cost_usd"] == 2 * input_rate
+    assert result["execution_charge"].source == "estimated_ceiling"
 
 
 def test_unpublished_cache_rate_estimate_is_logged_with_event_fields(monkeypatch):
@@ -277,9 +290,9 @@ def test_unpublished_cache_rate_estimate_is_logged_with_event_fields(monkeypatch
         "model": "openai/gpt-5.4",
         "bucket": "cache_write",
         "tokens": 1_000,
-        "substitute_rate_per_1k": pytest.approx(0.005, abs=1e-10),
-        "input_rate_per_1k": pytest.approx(0.0025, abs=1e-10),
-        "input_rate_multiplier": 2.0,
+        "substitute_rate_per_1k": "0.005",
+        "input_rate_per_1k": "0.0025",
+        "input_rate_multiplier": "2",
     }
 
 
@@ -292,8 +305,12 @@ def test_zero_cache_tokens_never_estimate_a_rate(estimated_rate_buckets):
         cache_write_tokens=0,
     )
 
-    assert result["cache_write_cost_usd"] == 0.0
+    assert result["cache_write_cost_usd"] == Decimal(0)
     assert estimated_rate_buckets == []
+    # Nothing was estimated, so the charge stays an exact rate-card charge even
+    # though the model's cache-write bucket is unpublished.
+    assert result["execution_charge"].source == "rate_card"
+    assert result["pricing_basis"]["cost_source"] == "published_rate"
 
 
 @pytest.mark.parametrize("bucket", ["input", "output"])
@@ -308,17 +325,37 @@ def test_missing_base_rates_still_fail_closed(bucket: str, monkeypatch):
         compute_cost(model_name="openai/gpt-5.4", input_tokens=1_000, output_tokens=1_000)
 
 
-def test_gpt_55_pro_long_context_pricing_threshold():
-    """GPT-5.5 Pro switches to the published long-context tier above 272k billable input tokens."""
+def test_gpt_55_pro_uses_published_long_context_surcharge():
     result = compute_cost(
         model_name="openai/gpt-5.5-pro",
         input_tokens=273_000,
         output_tokens=1_000,
     )
-    assert result["input_cost_usd"] == pytest.approx(16.38, abs=1e-10)
-    assert result["output_cost_usd"] == pytest.approx(0.27, abs=1e-10)
-    assert result["total_cost_usd"] == pytest.approx(16.65, abs=1e-10)
+    assert result["input_cost_usd"] == Decimal("16.38")
+    assert result["output_cost_usd"] == Decimal("0.27")
+    assert result["total_cost_usd"] == Decimal("16.65")
     assert result["pricing_basis"]["rate_tier"] == "long_context"
+
+
+def test_unpublished_cached_reads_hit_the_ceiling_on_the_long_context_tier(estimated_rate_buckets):
+    """The ceiling follows the tier: no long-context cached rate, so full long-context input.
+
+    GPT-5.5 Pro publishes no cache-read discount at either tier. The estimate
+    must be taken against the rates that actually priced the call -- $60/M
+    long-context input here, not the $30/M standard rate -- or the substitute
+    would understate the spend on exactly the calls that cost the most.
+    """
+    result = compute_cost(
+        model_name="openai/gpt-5.5-pro",
+        input_tokens=200_001,
+        output_tokens=0,
+        cached_tokens=72_000,
+    )
+
+    assert result["pricing_basis"]["rate_tier"] == "long_context"
+    assert result["cached_cost_usd"] == Decimal("4.32")
+    assert estimated_rate_buckets == ["cached"]
+    assert result["execution_charge"].source == "estimated_ceiling"
 
 
 def test_chat_latest_is_not_priced():
@@ -338,9 +375,9 @@ def test_gpt_54_long_context_pricing_threshold():
         input_tokens=273_000,
         output_tokens=1_000,
     )
-    assert result["input_cost_usd"] == pytest.approx(1.365, abs=1e-10)
-    assert result["output_cost_usd"] == pytest.approx(0.0225, abs=1e-10)
-    assert result["total_cost_usd"] == pytest.approx(1.3875, abs=1e-10)
+    assert result["input_cost_usd"] == Decimal("1.365")
+    assert result["output_cost_usd"] == Decimal("0.0225")
+    assert result["total_cost_usd"] == Decimal("1.3875")
 
 
 def test_gemini_35_flash_pricing_known_math():
@@ -350,10 +387,10 @@ def test_gemini_35_flash_pricing_known_math():
         output_tokens=1_000_000,
         cached_tokens=1_000_000,
     )
-    assert result["input_cost_usd"] == pytest.approx(1.5, abs=1e-10)
-    assert result["output_cost_usd"] == pytest.approx(9.0, abs=1e-10)
-    assert result["cached_cost_usd"] == pytest.approx(0.15, abs=1e-10)
-    assert result["total_cost_usd"] == pytest.approx(10.65, abs=1e-10)
+    assert result["input_cost_usd"] == Decimal("1.5")
+    assert result["output_cost_usd"] == Decimal("9.0")
+    assert result["cached_cost_usd"] == Decimal("0.15")
+    assert result["total_cost_usd"] == Decimal("10.65")
 
 
 def test_gemini_25_flash_cached_rate_uses_current_google_pricing():
@@ -364,8 +401,8 @@ def test_gemini_25_flash_cached_rate_uses_current_google_pricing():
         output_tokens=0,
         cached_tokens=1_000_000,
     )
-    assert result["cached_cost_usd"] == pytest.approx(0.03, abs=1e-10)
-    assert result["total_cost_usd"] == pytest.approx(0.03, abs=1e-10)
+    assert result["cached_cost_usd"] == Decimal("0.03")
+    assert result["total_cost_usd"] == Decimal("0.03")
 
 
 def test_gemini_25_pro_long_context_pricing_threshold():
@@ -375,9 +412,9 @@ def test_gemini_25_pro_long_context_pricing_threshold():
         input_tokens=201_000,
         output_tokens=1_000,
     )
-    assert result["input_cost_usd"] == pytest.approx(0.5025, abs=1e-10)
-    assert result["output_cost_usd"] == pytest.approx(0.015, abs=1e-10)
-    assert result["total_cost_usd"] == pytest.approx(0.5175, abs=1e-10)
+    assert result["input_cost_usd"] == Decimal("0.5025")
+    assert result["output_cost_usd"] == Decimal("0.015")
+    assert result["total_cost_usd"] == Decimal("0.5175")
 
 
 def test_cache_write_tokens_billed_at_anthropic_premium():
@@ -392,10 +429,10 @@ def test_cache_write_tokens_billed_at_anthropic_premium():
         output_tokens=0,
         cache_write_tokens=1_000_000,
     )
-    assert result["cache_write_cost_usd"] == pytest.approx(3.75, abs=1e-10)
-    assert result["input_cost_usd"] == pytest.approx(0.0, abs=1e-10)
-    assert result["cached_cost_usd"] == pytest.approx(0.0, abs=1e-10)
-    assert result["total_cost_usd"] == pytest.approx(3.75, abs=1e-10)
+    assert result["cache_write_cost_usd"] == Decimal("3.75")
+    assert result["input_cost_usd"] == Decimal("0")
+    assert result["cached_cost_usd"] == Decimal("0")
+    assert result["total_cost_usd"] == Decimal("3.75")
 
 
 def test_zero_tokens_returns_all_zero_no_division_error():
@@ -448,9 +485,9 @@ def test_openai_release_snapshot_alias_uses_canonical_pricing_basis(model_name: 
         cached_tokens=1000,
     )
 
-    assert result["input_cost_usd"] == pytest.approx(0.00075, abs=1e-10)
-    assert result["output_cost_usd"] == pytest.approx(0.0045, abs=1e-10)
-    assert result["cached_cost_usd"] == pytest.approx(0.000075, abs=1e-10)
+    assert result["input_cost_usd"] == Decimal("0.00075")
+    assert result["output_cost_usd"] == Decimal("0.0045")
+    assert result["cached_cost_usd"] == Decimal("0.000075")
     assert result["pricing_basis"]["model_name"] == "openai/gpt-5.4-mini"
 
 
@@ -523,10 +560,10 @@ def test_pricing_basis_records_default_service_tier_for_auditability():
         cached_tokens=1_000_000,
         service_tier="default",
     )
-    assert result["input_cost_usd"] == pytest.approx(0.75, abs=1e-10)
-    assert result["output_cost_usd"] == pytest.approx(4.5, abs=1e-10)
-    assert result["cached_cost_usd"] == pytest.approx(0.075, abs=1e-10)
-    assert result["total_cost_usd"] == pytest.approx(5.325, abs=1e-10)
+    assert result["input_cost_usd"] == Decimal("0.75")
+    assert result["output_cost_usd"] == Decimal("4.5")
+    assert result["cached_cost_usd"] == Decimal("0.075")
+    assert result["total_cost_usd"] == Decimal("5.325")
     assert result["pricing_basis"]["service_tier"] == "default"
     assert result["pricing_basis"]["service_tier_pricing"] == "standard"
     assert result["pricing_basis"]["rate_tier"] == "standard"
@@ -576,7 +613,6 @@ def test_openai_flex_requires_catalog_pricing():
     ("model_name", "service_tier"),
     [
         ("openai/gpt-5.5-pro", "flex"),
-        ("openai/gpt-5.5-pro", "batch"),
         ("openai/gpt-5.5", "priority"),
         ("openai/gpt-5.4", "priority"),
     ],
@@ -601,10 +637,25 @@ def test_openai_batch_rows_use_discounted_pricing_when_passed_to_pricer():
         output_tokens=1_000_000,
         service_tier="batch",
     )
-    assert result["input_cost_usd"] == pytest.approx(0.375, abs=1e-10)
-    assert result["output_cost_usd"] == pytest.approx(2.25, abs=1e-10)
-    assert result["total_cost_usd"] == pytest.approx(2.625, abs=1e-10)
+    assert result["input_cost_usd"] == Decimal("0.375")
+    assert result["output_cost_usd"] == Decimal("2.25")
+    assert result["total_cost_usd"] == Decimal("2.625")
     assert result["pricing_basis"]["service_tier"] == "batch"
+    assert result["pricing_basis"]["service_tier_pricing"] == "provider_batch_discount"
+
+
+def test_gpt_55_pro_batch_uses_discounted_published_long_context_rates():
+    result = compute_cost(
+        model_name="openai/gpt-5.5-pro",
+        input_tokens=273_000,
+        output_tokens=1_000,
+        service_tier="batch",
+    )
+
+    assert result["input_cost_usd"] == Decimal("8.19")
+    assert result["output_cost_usd"] == Decimal("0.135")
+    assert result["total_cost_usd"] == Decimal("8.325")
+    assert result["pricing_basis"]["rate_tier"] == "long_context"
     assert result["pricing_basis"]["service_tier_pricing"] == "provider_batch_discount"
 
 
@@ -616,9 +667,9 @@ def test_anthropic_batch_rows_use_discounted_pricing_when_passed_to_pricer():
         service_tier="batch",
     )
 
-    assert result["input_cost_usd"] == pytest.approx(0.0015, abs=1e-10)
-    assert result["output_cost_usd"] == pytest.approx(0.0075, abs=1e-10)
-    assert result["total_cost_usd"] == pytest.approx(0.009, abs=1e-10)
+    assert result["input_cost_usd"] == Decimal("0.0015")
+    assert result["output_cost_usd"] == Decimal("0.0075")
+    assert result["total_cost_usd"] == Decimal("0.009")
     assert result["pricing_basis"]["service_tier"] == "batch"
     assert result["pricing_basis"]["service_tier_pricing"] == "provider_batch_discount"
 
@@ -636,9 +687,9 @@ def test_gemini_batch_rows_use_discounted_pricing_when_passed_to_pricer():
         service_tier="batch",
     )
 
-    assert batch["input_cost_usd"] == pytest.approx(standard["input_cost_usd"] * 0.5, abs=1e-10)
-    assert batch["output_cost_usd"] == pytest.approx(standard["output_cost_usd"] * 0.5, abs=1e-10)
-    assert batch["total_cost_usd"] == pytest.approx(standard["total_cost_usd"] * 0.5, abs=1e-10)
+    assert batch["input_cost_usd"] == standard["input_cost_usd"] * Decimal("0.5")
+    assert batch["output_cost_usd"] == standard["output_cost_usd"] * Decimal("0.5")
+    assert batch["total_cost_usd"] == standard["total_cost_usd"] * Decimal("0.5")
     assert batch["pricing_basis"]["service_tier"] == "batch"
     assert batch["pricing_basis"]["service_tier_pricing"] == "provider_batch_discount"
 
@@ -658,4 +709,40 @@ def test_total_equals_sum_of_components():
         + result["cached_cost_usd"]
         + result["cache_write_cost_usd"]
     )
-    assert result["total_cost_usd"] == pytest.approx(components_sum, abs=1e-12)
+    assert result["total_cost_usd"] == components_sum
+
+
+def test_compute_cost_returns_factual_rate_card_lines() -> None:
+    """Fails when token-rate spend is not represented by exact, auditable billable lines."""
+    result = compute_cost(
+        model_name="anthropic/claude-sonnet-4-5-20250929",
+        input_tokens=1_000,
+        output_tokens=2_000,
+        cached_tokens=3_000,
+        cache_write_tokens=4_000,
+        cache_write_ttl="1h",
+    )
+
+    charge = result["execution_charge"]
+    assert charge.source == "rate_card"
+    assert charge.source_reference == result["pricing_version"]
+    assert charge.currency == "USD"
+    assert charge.total == result["total_cost_usd"]
+    actual_lines = [
+        (line.meter, line.quantity, line.unit, line.unit_size, line.unit_price, line.amount) for line in charge.lines
+    ]
+    assert actual_lines == [
+        ("input_tokens", Decimal("1000"), "token", Decimal("1000"), Decimal("0.003"), Decimal("0.003")),
+        ("output_tokens", Decimal("2000"), "token", Decimal("1000"), Decimal("0.015"), Decimal("0.030")),
+        ("cached_input_tokens", Decimal("3000"), "token", Decimal("1000"), Decimal("0.0003"), Decimal("0.0009")),
+        (
+            "cache_write_input_tokens",
+            Decimal("4000"),
+            "token",
+            Decimal("1000"),
+            Decimal("0.006"),
+            Decimal("0.024"),
+        ),
+    ]
+    assert all(dict(line.dimensions)["model"] == "anthropic/claude-sonnet-4-5-20250929" for line in charge.lines)
+    assert dict(charge.lines[-1].dimensions)["cache_write_ttl"] == "1h"

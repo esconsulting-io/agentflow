@@ -198,7 +198,7 @@ async def test_concurrent_settlements_share_one_postgres_batch(monkeypatch) -> N
 
     outcomes = await asyncio.gather(
         *(
-            batcher.write(attempt, usage_event=usage_event, actual_cost_usd=1)
+            batcher.write(attempt, usage_event=usage_event)
             for attempt, usage_event in zip(attempts_to_settle, usage_events, strict=True)
         )
     )
@@ -207,6 +207,29 @@ async def test_concurrent_settlements_share_one_postgres_batch(monkeypatch) -> N
     settle_many.assert_awaited_once()
     assert settle_many.await_args.args[0] is sessions[0]
     assert settle_many.await_args.kwargs["items"] == tuple(
-        (attempt.plan, usage_event, 1) for attempt, usage_event in zip(attempts_to_settle, usage_events, strict=True)
+        (attempt.plan, usage_event) for attempt, usage_event in zip(attempts_to_settle, usage_events, strict=True)
     )
     sessions[0].commit.assert_awaited_once()
+
+
+async def test_settlement_has_no_separate_cost_input_that_can_disagree_with_usage(monkeypatch) -> None:
+    @asynccontextmanager
+    async def session_factory():
+        yield _Session()
+
+    settle_many = AsyncMock()
+    monkeypatch.setattr(attempts, "settle_budget_operations_with_usage_in_session", settle_many)
+    batcher = attempts.BudgetSettlementBatcher(
+        session_factory=session_factory,
+        flush_delay_seconds=0,
+    )
+    usage_event = SimpleNamespace(usage_event_key="event-1", total_cost_usd=2)
+
+    with pytest.raises(TypeError, match="unexpected keyword argument 'actual_cost_usd'"):
+        await batcher.write(
+            SimpleNamespace(plan=_plan()),
+            usage_event=usage_event,
+            actual_cost_usd=1,  # type: ignore[call-arg]
+        )
+
+    settle_many.assert_not_awaited()

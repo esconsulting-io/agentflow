@@ -81,32 +81,58 @@ async def record_audit_event(
     """Persist one semantic admin/config mutation event."""
     db = await get_database()
     async with db.async_session_factory() as session:
-        await session.execute(
-            sa.text(
-                """
-                INSERT INTO admin_audit_events (
-                    id, tenant_name, actor_user_id, actor_principal_type,
-                    action, resource_type, resource_id, "before", "after"
-                ) VALUES (
-                    CAST(:id AS uuid), :tenant_name, :actor_user_id, :actor_principal_type,
-                    :action, :resource_type, :resource_id,
-                    CAST(:before AS jsonb), CAST(:after AS jsonb)
-                )
-                """
-            ),
-            {
-                "id": str(uuid.uuid4()),
-                "tenant_name": tenant_name,
-                "actor_user_id": actor_user_id,
-                "actor_principal_type": actor_principal_type,
-                "action": action,
-                "resource_type": resource_type,
-                "resource_id": resource_id,
-                "before": _json_param(before),
-                "after": _json_param(after),
-            },
+        await record_audit_event_in_session(
+            session,
+            tenant_name=tenant_name,
+            actor_user_id=actor_user_id,
+            actor_principal_type=actor_principal_type,
+            action=action,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            before=before,
+            after=after,
         )
         await session.commit()
+
+
+async def record_audit_event_in_session(
+    session: Any,
+    *,
+    tenant_name: str,
+    actor_user_id: str,
+    actor_principal_type: str,
+    action: str,
+    resource_type: str,
+    resource_id: str,
+    before: dict[str, Any] | None,
+    after: dict[str, Any] | None,
+) -> None:
+    """Write an audit event in the caller's mutation transaction."""
+    await session.execute(
+        sa.text(
+            """
+            INSERT INTO admin_audit_events (
+                id, tenant_name, actor_user_id, actor_principal_type,
+                action, resource_type, resource_id, "before", "after"
+            ) VALUES (
+                CAST(:id AS uuid), :tenant_name, :actor_user_id, :actor_principal_type,
+                :action, :resource_type, :resource_id,
+                CAST(:before AS jsonb), CAST(:after AS jsonb)
+            )
+            """
+        ),
+        {
+            "id": str(uuid.uuid4()),
+            "tenant_name": tenant_name,
+            "actor_user_id": actor_user_id,
+            "actor_principal_type": actor_principal_type,
+            "action": action,
+            "resource_type": resource_type,
+            "resource_id": resource_id,
+            "before": _json_param(before),
+            "after": _json_param(after),
+        },
+    )
 
 
 async def list_audit_events(
@@ -152,4 +178,10 @@ async def count_audit_events(
         return int(result.scalar() or 0)
 
 
-__all__ = ["AdminAuditEvent", "count_audit_events", "list_audit_events", "record_audit_event"]
+__all__ = [
+    "AdminAuditEvent",
+    "count_audit_events",
+    "list_audit_events",
+    "record_audit_event",
+    "record_audit_event_in_session",
+]

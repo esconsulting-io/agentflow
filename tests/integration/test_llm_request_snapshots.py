@@ -46,6 +46,7 @@ from tests.integration.api.canonical_usage_columns import (
     CANONICAL_USAGE_COLUMNS_SQL,
     CANONICAL_USAGE_VALUES_SQL,
     canonical_usage_params,
+    truncate_exact_usage_events,
 )
 from tools.basic.calculator import calculator
 
@@ -72,6 +73,7 @@ async def _cleanup_tables(processing_tenant):
         async with db.async_session_factory() as session:
             for stmt in statements:
                 await session.execute(sa.text(stmt))
+            await truncate_exact_usage_events(session)
             await session.commit()
         if _phase == "before":
             yield

@@ -69,6 +69,7 @@ class _Database:
 
 def _bedrock_config() -> SimpleNamespace:
     return SimpleNamespace(
+        uuid="0d4d80de-bbe5-4276-8ff3-56e9de19096e",
         provider="bedrock",
         encrypted_api_key="encrypted-bedrock-credentials",
         model_preferences={
@@ -76,6 +77,7 @@ def _bedrock_config() -> SimpleNamespace:
             BEDROCK_REGION_KEY: "us-west-2",
         },
         allowed_models=[],
+        pricing_authorization="standard_list",
         updated_by_user_id=None,
     )
 
@@ -254,9 +256,10 @@ async def test_model_policy_snapshot_rejects_invalid_persisted_key_mode() -> Non
 
 
 @pytest.mark.asyncio
-async def test_platform_availability_write_persists_only_non_chat_restrictions() -> None:
+async def test_platform_availability_write_removes_omitted_unavailable_model() -> None:
     service = TenantLLMService()
     selected_model = "anthropic/claude-haiku-4-5-20251001"
+    unavailable_model = "openrouter/provider/retired-model"
     non_chat_restriction = "openai/text-embedding-3-large"
     session = MagicMock()
     session.execute = AsyncMock()
@@ -274,7 +277,7 @@ async def test_platform_availability_write_persists_only_non_chat_restrictions()
         return_value=_TenantModelPolicyState(
             mode="platform",
             disabled_providers=frozenset(),
-            enabled_models=frozenset(get_default_enabled_model_ids()),
+            enabled_models=frozenset({*get_default_enabled_model_ids(), unavailable_model}),
             disabled_models=frozenset({non_chat_restriction}),
         )
     )
@@ -290,6 +293,116 @@ async def test_platform_availability_write_persists_only_non_chat_restrictions()
     persisted = session.execute.await_args.args[1]
     assert json.loads(persisted["enabled_models"]) == [selected_model]
     assert json.loads(persisted["disabled_models"]) == [non_chat_restriction]
+
+
+@pytest.mark.asyncio
+async def test_platform_availability_write_rejects_new_model_unpriced_for_platform_scope() -> None:
+    service = TenantLLMService()
+    retained_model = "openai/gpt-5.4"
+    newly_enabled_model = "anthropic/claude-haiku-4-5-20251001"
+    session = MagicMock()
+    session.execute = AsyncMock()
+    session.commit = AsyncMock()
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=False)
+    database = SimpleNamespace(async_session_factory=MagicMock(return_value=session))
+
+    @contextlib.asynccontextmanager
+    async def database_for_tenant(_tenant_id: str):
+        yield database
+
+    service._database_for_tenant = database_for_tenant  # type: ignore[method-assign]
+    service._lock_model_policy_state_in_session = AsyncMock(
+        return_value=_TenantModelPolicyState(
+            mode="platform",
+            disabled_providers=frozenset(),
+            enabled_models=frozenset({retained_model}),
+            disabled_models=frozenset(),
+        )
+    )
+    service.resolve_model_pricing_availability = AsyncMock(return_value={newly_enabled_model: False})
+
+    with pytest.raises(ValueError, match=f"Unavailable enabled model id: {newly_enabled_model!r}"):
+        await service.set_model_availability(
+            "tenant-a",
+            disabled_providers=[],
+            enabled_models=[retained_model, newly_enabled_model],
+            updated_by="auth0|user",
+        )
+
+    service.resolve_model_pricing_availability.assert_awaited_once_with(
+        "tenant-a",
+        [newly_enabled_model],
+        credential_mode="platform",
+    )
+    session.execute.assert_not_awaited()
+    session.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_byo_availability_write_uses_byo_pricing_and_allows_removing_retained_unavailable_model() -> None:
+    service = TenantLLMService()
+    retained_model = "openai/gpt-5.4"
+    retained_unavailable_model = "openrouter/provider/retired-model"
+    newly_enabled_model = "anthropic/claude-haiku-4-5-20251001"
+    session = MagicMock()
+    session.execute = AsyncMock()
+    session.commit = AsyncMock()
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=False)
+    database = SimpleNamespace(async_session_factory=MagicMock(return_value=session))
+
+    @contextlib.asynccontextmanager
+    async def database_for_tenant(_tenant_id: str):
+        yield database
+
+    async def scoped_availability(
+        _tenant_id: str,
+        model_ids: list[str],
+        *,
+        credential_mode: str,
+    ) -> dict[str, bool]:
+        return dict.fromkeys(model_ids, credential_mode == "platform")
+
+    service._database_for_tenant = database_for_tenant  # type: ignore[method-assign]
+    service._lock_model_policy_state_in_session = AsyncMock(
+        return_value=_TenantModelPolicyState(
+            mode="byo",
+            disabled_providers=frozenset(),
+            enabled_models=frozenset({retained_model, retained_unavailable_model}),
+            disabled_models=frozenset(),
+        )
+    )
+    service.resolve_model_pricing_availability = AsyncMock(side_effect=scoped_availability)
+    service._validate_byo_policy_ready_in_session = AsyncMock()
+
+    with pytest.raises(ValueError, match=f"Unavailable enabled model id: {newly_enabled_model!r}"):
+        await service.set_model_availability(
+            "tenant-a",
+            disabled_providers=[],
+            enabled_models=[retained_model, retained_unavailable_model, newly_enabled_model],
+            updated_by="auth0|user",
+        )
+
+    service.resolve_model_pricing_availability.assert_awaited_once_with(
+        "tenant-a",
+        [newly_enabled_model],
+        credential_mode="byo",
+    )
+    session.execute.assert_not_awaited()
+    session.commit.assert_not_awaited()
+
+    await service.set_model_availability(
+        "tenant-a",
+        disabled_providers=[],
+        enabled_models=[retained_model],
+        updated_by="auth0|user",
+    )
+
+    service.resolve_model_pricing_availability.assert_awaited_once()
+    persisted = session.execute.await_args.args[1]
+    assert json.loads(persisted["enabled_models"]) == [retained_model]
+    session.commit.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -394,6 +507,7 @@ async def test_bedrock_model_discovery_runs_after_read_session_closes() -> None:
     )
     service._bedrock_discovery.discover_cached = AsyncMock(side_effect=discover)
     service._apply_byo_mode_if_policy_ready_in_session = AsyncMock()
+    service._validate_new_byo_model_pricing_for_scope = AsyncMock()
 
     updated = await service.update_model_preferences(
         tenant_id="tenant-a",
@@ -407,6 +521,12 @@ async def test_bedrock_model_discovery_runs_after_read_session_closes() -> None:
     assert write_session.committed is True
     assert write_session.closed is True
     assert database.sessions_opened == 2
+    service._validate_new_byo_model_pricing_for_scope.assert_awaited_once()
+    validation_args = service._validate_new_byo_model_pricing_for_scope.await_args.kwargs
+    assert validation_args["provider"] == "bedrock"
+    assert validation_args["model_ids"] == [_BEDROCK_MODEL_ID]
+    assert validation_args["retained_model_ids"] == set()
+    assert validation_args["billing_scope_id"]
 
 
 @pytest.mark.asyncio

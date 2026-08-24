@@ -11,7 +11,7 @@ from framework.llm.litellm_service import (
     _tool_catalog_diagnostics,
     _validate_tool_support,
 )
-from framework.llm.model_registry import ModelSpec, clear_spec_overrides, set_catalog_model_specs
+from framework.llm.model_registry import ModelSpec, set_catalog_model_specs
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -60,10 +60,12 @@ async def test_tool_schema_validation_precedes_capacity_reservation(method_name:
         require_tools_values.append(_kwargs["require_tools"])
         return SimpleNamespace(model=model)
 
-    governance = AsyncMock(side_effect=AssertionError("capacity must not be reserved"))
+    credentials = AsyncMock(side_effect=AssertionError("credentials must not be resolved"))
+    capacity = AsyncMock(side_effect=AssertionError("capacity must not be reserved"))
     with (
         patch("framework.llm.litellm_service.resolve_tenant_model", side_effect=_identity_model),
-        patch("framework.llm.litellm_service._resolve_litellm_credentials_with_governance", governance),
+        patch("framework.llm.litellm_service._resolve_cached_litellm_credentials", credentials),
+        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", capacity),
         pytest.raises(TypeError, match="not JSON serializable"),
     ):
         await getattr(service, method_name)(
@@ -75,31 +77,29 @@ async def test_tool_schema_validation_precedes_capacity_reservation(method_name:
             tenant_id="tenant-a",
         )
 
-    governance.assert_not_awaited()
+    credentials.assert_not_awaited()
+    capacity.assert_not_awaited()
     assert require_tools_values == [True]
 
 
 def test_runtime_rejects_tool_catalog_for_non_tool_model() -> None:
     model_id = "openrouter/example/no-tools"
-    try:
-        set_catalog_model_specs(
-            overrides={},
-            discovered={
-                model_id: ModelSpec(
-                    provider="openrouter",
-                    name="No tools",
-                    context_window=128000,
-                    cost_per_1k_tokens={"input": 0.001, "output": 0.001},
-                    supported_sampling_params=frozenset(),
-                    released_at="2026-07-13",
-                    catalog_source="openrouter",
-                )
-            },
-            snapshot_id="catalog:no-tools",
-        )
+    set_catalog_model_specs(
+        overrides={},
+        discovered={
+            model_id: ModelSpec(
+                provider="openrouter",
+                name="No tools",
+                context_window=128000,
+                cost_per_1k_tokens={"input": 0.001, "output": 0.001},
+                supported_sampling_params=frozenset(),
+                released_at="2026-07-13",
+                catalog_source="openrouter",
+            )
+        },
+        snapshot_id="catalog:no-tools",
+    )
 
-        with pytest.raises(ValueError, match="does not support tool calling"):
-            _validate_tool_support(model_id, [{"type": "function", "name": "search"}])
-        _validate_tool_support(model_id, None)
-    finally:
-        clear_spec_overrides()
+    with pytest.raises(ValueError, match="does not support tool calling"):
+        _validate_tool_support(model_id, [{"type": "function", "name": "search"}])
+    _validate_tool_support(model_id, None)

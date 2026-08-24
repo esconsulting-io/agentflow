@@ -16,6 +16,7 @@ from litellm.exceptions import RateLimitError
 import pytest
 
 from framework.context.tool_context import clear_context, current_tenant_id
+from framework.llm.litellm_service import _BudgetReservationBundle
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.mock_only]
 
@@ -40,6 +41,25 @@ def _patch_resolve_tenant_model():
         yield
 
 
+@pytest.fixture(autouse=True)
+def _patch_provider_dispatch_attempt():
+    with (
+        patch(
+            "framework.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
+            new=AsyncMock(return_value=SimpleNamespace(params={})),
+        ),
+        patch(
+            "framework.knowledge.embedders.litellm_embedder.capture_provider_charge_plan",
+            new=AsyncMock(return_value=SimpleNamespace(rate_card=object())),
+        ),
+        patch(
+            "framework.knowledge.embedders.litellm_embedder.arm_provider_dispatch_accounting",
+            new=AsyncMock(return_value=None),
+        ),
+    ):
+        yield
+
+
 def _rate_limit_error() -> RateLimitError:
     return RateLimitError(
         message="rate limit exceeded",
@@ -60,16 +80,11 @@ async def test_embed_documents_surfaces_typed_litellm_rate_limit_error(admitted_
     with (
         patch(
             "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
-            new_callable=AsyncMock,
+            new=AsyncMock(return_value=_BudgetReservationBundle()),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.resolve_tenant_api_key",
-            new_callable=AsyncMock,
-            return_value=None,
-        ),
-        patch(
-            "framework.knowledge.embedders.litellm_embedder.record_llm_usage_event",
-            new_callable=AsyncMock,
+            "framework.knowledge.embedders.litellm_embedder.record_provider_attempt_failure",
+            new=AsyncMock(return_value=True),
         ),
         patch("litellm.aembedding", new_callable=AsyncMock, side_effect=_rate_limit_error()),
         pytest.raises(RateLimitError) as exc_info,
@@ -90,16 +105,11 @@ async def test_embed_query_surfaces_typed_litellm_rate_limit_error(admitted_budg
     with (
         patch(
             "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
-            new_callable=AsyncMock,
+            new=AsyncMock(return_value=_BudgetReservationBundle()),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.resolve_tenant_api_key",
-            new_callable=AsyncMock,
-            return_value=None,
-        ),
-        patch(
-            "framework.knowledge.embedders.litellm_embedder.record_llm_usage_event",
-            new_callable=AsyncMock,
+            "framework.knowledge.embedders.litellm_embedder.record_provider_attempt_failure",
+            new=AsyncMock(return_value=True),
         ),
         patch("litellm.aembedding", new_callable=AsyncMock, side_effect=_rate_limit_error()),
         pytest.raises(RateLimitError) as exc_info,
@@ -119,16 +129,11 @@ async def test_embed_queries_surfaces_typed_litellm_rate_limit_error(admitted_bu
     with (
         patch(
             "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
-            new_callable=AsyncMock,
+            new=AsyncMock(return_value=_BudgetReservationBundle()),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.resolve_tenant_api_key",
-            new_callable=AsyncMock,
-            return_value=None,
-        ),
-        patch(
-            "framework.knowledge.embedders.litellm_embedder.record_llm_usage_event",
-            new_callable=AsyncMock,
+            "framework.knowledge.embedders.litellm_embedder.record_provider_attempt_failure",
+            new=AsyncMock(return_value=True),
         ),
         patch("litellm.aembedding", new_callable=AsyncMock, side_effect=_rate_limit_error()),
         pytest.raises(RateLimitError) as exc_info,

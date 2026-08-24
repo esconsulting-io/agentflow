@@ -15,6 +15,14 @@ logger = get_logger()
 
 VALID_PROVIDERS = {"openai", "anthropic", "google", "xai", "bedrock", "openrouter"}
 
+_PLATFORM_PROVIDER_API_KEY_ENV_NAMES = {
+    "openai": "OPENAI_API_KEY",
+    "anthropic": "ANTHROPIC_API_KEY",
+    "google": "GEMINI_API_KEY",
+    "xai": "XAI_API_KEY",
+    "openrouter": "OPENROUTER_API_KEY",
+}
+
 _NEGATIVE_CACHE_TTL = 60  # seconds — avoid hammering AWS on known-missing secrets
 _POSITIVE_CACHE_TTL = int(os.getenv("SECRETS_CACHE_TTL_SEC", "3600"))
 """Positive cache TTL for platform API keys. Defaults to 1 hour so that
@@ -203,3 +211,20 @@ class SecretsManagerService:
         self._cache.clear()
         self._negative_cache.clear()
         logger.info("Secrets cache invalidated")
+
+
+async def resolve_platform_provider_api_key(
+    provider: str,
+    *,
+    secrets_manager: SecretsManagerService,
+) -> str | None:
+    """Resolve one installation platform key from AWS first, then its local env fallback."""
+    try:
+        api_key = await secrets_manager.get_api_key(provider)
+    except ValueError:
+        api_key = None
+    if api_key and api_key.strip():
+        return api_key.strip()
+    environment_name = _PLATFORM_PROVIDER_API_KEY_ENV_NAMES.get(provider)
+    environment_value = os.getenv(environment_name, "").strip() if environment_name else ""
+    return environment_value or None

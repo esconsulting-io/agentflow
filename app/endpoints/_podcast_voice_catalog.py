@@ -11,6 +11,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
+from framework.services import xai_tts_service
 from tools.internal import podcast_episode as podcast_tool
 
 logger = get_logger()
@@ -63,14 +64,15 @@ async def preview_podcast_voice(*, voice_id: str, current_user: AuthenticatedPri
         return Response(content=cached, media_type=podcast_tool._MP3_CONTENT_TYPE)
 
     try:
-        api_key = await podcast_tool._resolve_xai_api_key(current_user.tenant_name)
+        execution_plan = await xai_tts_service.resolve_xai_tts_execution_plan(current_user.tenant_name)
         async with httpx.AsyncClient(timeout=podcast_tool._TTS_HTTP_TIMEOUT) as client:
-            audio = await podcast_tool._synthesize_segment(
+            audio = await xai_tts_service.synthesize_xai_tts_segment(
                 client,
-                api_key=api_key,
+                api_key=execution_plan.api_key,
                 text=f"Hi, I'm {voice.label}. This is how I'll sound on your podcast.",
                 voice_id=voice.id,
                 language=language,
+                execution_plan=execution_plan,
             )
     except ToolError as exc:
         message = _tool_error_message(exc)

@@ -14,7 +14,6 @@ import sqlalchemy as sa
 from framework.budget.context import BudgetContext
 from framework.budget.identity import canonical_dimension_set_key, canonical_reporting_lineage_key
 from framework.budget.partitions import ensure_budget_period_partitions_in_session
-from framework.budget.policy import exact_usd
 
 MAX_ROLLUP_BATCH_SIZE = 1000
 
@@ -87,7 +86,7 @@ async def load_settled_usage_events_in_session(
     after: UsageRollupCursor | None = None,
     limit: int = MAX_ROLLUP_BATCH_SIZE,
 ) -> tuple[SettledUsageEvent, ...]:
-    """Read one bounded keyset page of canonical settled usage events."""
+    """Read one bounded keyset page of exact-charge settled usage events."""
 
     if limit <= 0 or limit > MAX_ROLLUP_BATCH_SIZE:
         raise ValueError(f"rollup batch limit must be between 1 and {MAX_ROLLUP_BATCH_SIZE}")
@@ -105,6 +104,7 @@ async def load_settled_usage_events_in_session(
                            cached_tokens, cache_write_tokens, reasoning_tokens
                     FROM llm_usage_events
                     WHERE usage_event_key IS NOT NULL
+                      AND accounting_contract_version = 1
                       AND budget_subject_key IS NOT NULL
                       AND attribution_subject_key IS NOT NULL
                       AND budget_context_snapshot IS NOT NULL
@@ -136,7 +136,7 @@ async def load_settled_usage_events_in_session(
             operation_name=str(row["operation_name"] or "unknown"),
             service_tier=(str(row["service_tier"]) if row["service_tier"] else None),
             agent_id=(str(row["agent_id"]) if row["agent_id"] else None),
-            total_cost_usd=exact_usd(row["total_cost_usd"]),
+            total_cost_usd=Decimal(row["total_cost_usd"]),
             input_tokens=int(row["input_tokens"]),
             output_tokens=int(row["output_tokens"]),
             cached_tokens=int(row["cached_tokens"]),

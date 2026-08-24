@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -109,12 +110,16 @@ class MonthSpendByPrincipal:
     """One month's spend for one principal, split by whether it has landed.
 
     ``user_id`` is ``''`` for ledger rows with no attributed principal.
+
+    Costs stay ``Decimal``: the ledger and the counter are both unconstrained
+    NUMERIC, so narrowing to ``float`` here would round exactly the spend the
+    exact-cost pipeline exists to preserve.
     """
 
     user_id: str
     principal_type: str
-    recorded_cost_usd: float
-    pending_cost_usd: float
+    recorded_cost_usd: Decimal
+    pending_cost_usd: Decimal
 
 
 def _bind_parameters(tenant_name: str, month_start: datetime) -> dict[str, object]:
@@ -138,12 +143,12 @@ async def recorded_and_pending_month_spend(
     tenant_name: str,
     month_start: datetime,
     user_id: str | None,
-) -> tuple[float, float]:
+) -> tuple[Decimal, Decimal]:
     """Return ``(tenant_spend_usd, user_spend_usd)`` for the month.
 
     Aggregated in PostgreSQL rather than in Python: this runs in front of every
     LLM call, so it returns one row regardless of how many principals the tenant
-    has active. A ``user_id`` of ``None`` yields ``0.0`` for the user half,
+    has active. A ``user_id`` of ``None`` yields zero for the user half,
     which is the same answer the caller wants when there is no principal to
     reserve against.
     """
@@ -153,7 +158,7 @@ async def recorded_and_pending_month_spend(
             {**_bind_parameters(tenant_name, month_start), "user_id": user_id},
         )
     ).one()
-    return float(row.tenant_spend_usd), float(row.user_spend_usd)
+    return Decimal(str(row.tenant_spend_usd or 0)), Decimal(str(row.user_spend_usd or 0))
 
 
 async def month_spend_by_principal(
@@ -172,8 +177,8 @@ async def month_spend_by_principal(
         MonthSpendByPrincipal(
             user_id=row["user_id"],
             principal_type=row["principal_type"],
-            recorded_cost_usd=float(row["recorded_cost_usd"]),
-            pending_cost_usd=float(row["pending_cost_usd"]),
+            recorded_cost_usd=Decimal(str(row["recorded_cost_usd"] or 0)),
+            pending_cost_usd=Decimal(str(row["pending_cost_usd"] or 0)),
         )
         for row in rows
     ]

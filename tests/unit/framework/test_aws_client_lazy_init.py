@@ -2,10 +2,67 @@ import asyncio
 import hashlib
 import threading
 import time
+from unittest.mock import AsyncMock
 
 import pytest
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider", "environment_name"),
+    [
+        ("openai", "OPENAI_API_KEY"),
+        ("anthropic", "ANTHROPIC_API_KEY"),
+        ("google", "GEMINI_API_KEY"),
+        ("xai", "XAI_API_KEY"),
+        ("openrouter", "OPENROUTER_API_KEY"),
+    ],
+)
+async def test_platform_provider_key_resolution_prefers_secrets_manager(
+    monkeypatch,
+    provider,
+    environment_name,
+):
+    from framework.services import secrets_manager as module
+
+    monkeypatch.setenv(environment_name, "environment-key")
+    manager = AsyncMock()
+    manager.get_api_key.return_value = "secret-key"
+
+    resolved = await module.resolve_platform_provider_api_key(provider, secrets_manager=manager)
+
+    assert resolved == "secret-key"
+    manager.get_api_key.assert_awaited_once_with(provider)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider", "environment_name"),
+    [
+        ("openai", "OPENAI_API_KEY"),
+        ("anthropic", "ANTHROPIC_API_KEY"),
+        ("google", "GEMINI_API_KEY"),
+        ("xai", "XAI_API_KEY"),
+        ("openrouter", "OPENROUTER_API_KEY"),
+    ],
+)
+async def test_platform_provider_key_resolution_falls_back_to_environment(
+    monkeypatch,
+    provider,
+    environment_name,
+):
+    from framework.services import secrets_manager as module
+
+    monkeypatch.setenv(environment_name, "environment-key")
+    manager = AsyncMock()
+    manager.get_api_key.return_value = None
+
+    resolved = await module.resolve_platform_provider_api_key(provider, secrets_manager=manager)
+
+    assert resolved == "environment-key"
+    manager.get_api_key.assert_awaited_once_with(provider)
 
 
 class _FakeSecretsClient:

@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 import re
 from unittest.mock import AsyncMock
 
@@ -578,7 +579,10 @@ def test_public_event_metadata_includes_primary_llm_metrics():
             total_cost=0.037,
             custom_metrics={
                 "primary_provider": "openai",
-                "primary_model": "openai/gpt-5.4-mini",
+                "primary_model": "openai/gpt-5.4-mini-2026-08-01",
+                "primary_requested_model": "openai/gpt-5.4-mini",
+                "primary_resolved_model": "openai/gpt-5.4-mini-2026-07-15",
+                "primary_served_model": "openai/gpt-5.4-mini-2026-08-01",
                 "primary_input_tokens": 1200,
                 "primary_output_tokens": 345,
                 "primary_total_tokens": 1545,
@@ -608,7 +612,10 @@ def test_public_event_metadata_includes_primary_llm_metrics():
     custom_metrics = public_event["content"]["custom_metrics"]
 
     assert metadata["primary_provider"] == "openai"
-    assert metadata["primary_model"] == "openai/gpt-5.4-mini"
+    assert metadata["primary_model"] == "openai/gpt-5.4-mini-2026-08-01"
+    assert metadata["primary_requested_model"] == "openai/gpt-5.4-mini"
+    assert metadata["primary_resolved_model"] == "openai/gpt-5.4-mini-2026-07-15"
+    assert metadata["primary_served_model"] == "openai/gpt-5.4-mini-2026-08-01"
     assert metadata["primary_input_tokens"] == 1200
     assert metadata["primary_output_tokens"] == 345
     assert metadata["primary_total_tokens"] == 1545
@@ -629,6 +636,27 @@ def test_public_event_metadata_includes_primary_llm_metrics():
     assert "primary_context_usage_summary" in custom_metrics
     assert "primary_context_usage_detail" not in custom_metrics
     assert "primary_context_usage_detail" not in metadata
+
+
+def test_end_event_total_cost_stays_numeric_with_an_exact_companion():
+    """The SPA reads total_cost as a number; exactness rides in total_cost_exact.
+
+    ``useUnifiedStream`` copies ``props.total_cost`` straight into
+    ``metadata.cost``, and every reader of that takes it through a
+    ``typeof value === 'number'`` guard. Serializing the Decimal as a string
+    makes the cost silently vanish from the UI instead of failing loudly, so the
+    legacy field stays numeric and the exact decimal gets the ``*_exact``
+    companion that ``app/endpoints/decimal_response.py`` established.
+    """
+    content = Event.end(
+        call_id="root_call",
+        result="done",
+        metrics=ExecutionMetrics(total_cost=Decimal("0.001820000000000000123456789")),
+    ).content
+
+    assert isinstance(content["total_cost"], float)
+    assert content["total_cost"] == 0.001820000000000000123456789
+    assert content["total_cost_exact"] == "0.001820000000000000123456789"
 
 
 def test_public_event_metadata_omits_missing_primary_llm_metrics():
@@ -671,6 +699,7 @@ def test_public_event_metadata_rejects_invalid_primary_llm_metrics(monkeypatch):
                 "primary_provider": "openai",
                 "primary_model": "openai/gpt-5.4-mini",
                 "primary_total_tokens": True,
+                "primary_total_cost_usd": "3E-10",
                 "primary_context_usage_percentage": False,
             },
         ),
@@ -682,6 +711,7 @@ def test_public_event_metadata_rejects_invalid_primary_llm_metrics(monkeypatch):
     assert metadata["primary_provider"] == "openai"
     assert metadata["primary_model"] == "openai/gpt-5.4-mini"
     assert "primary_total_tokens" not in metadata
+    assert "primary_total_cost_usd" not in metadata
     assert "primary_context_usage_percentage" not in metadata
     assert any(
         message == "SSE public metadata rejected invalid primary custom metric"
@@ -690,6 +720,15 @@ def test_public_event_metadata_rejects_invalid_primary_llm_metrics(monkeypatch):
         == {
             "metric_key": "primary_total_tokens",
             "metric_type": "bool",
+        }
+        for message, kwargs in warnings
+    )
+    assert any(
+        message == "SSE public metadata rejected invalid primary custom metric"
+        and kwargs["data"]
+        == {
+            "metric_key": "primary_total_cost_usd",
+            "metric_type": "str",
         }
         for message, kwargs in warnings
     )

@@ -1,6 +1,8 @@
 # pyright: reportArgumentType=false
+import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 import contextlib
+from datetime import datetime
 import json
 import logging
 import time
@@ -35,37 +37,31 @@ from config.settings import (
     DEFAULT_RECOMMENDER_MAX_TOKENS,
     DEFAULT_RECOMMENDER_SYSTEM_PROMPT,
 )
-from framework.billing.pricing import get_pricing_version, has_model_pricing
-from framework.budget.attempts import maximum_unit_priced_attempt_cost_usd
-from framework.budget.context import BudgetContext
+from framework.billing.provider_billing_identity import byo_billing_scope_id
+from framework.billing.provider_receipts import requires_exact_provider_cost_receipt
 from framework.llm.helper_models import AgentFlowLLMHelper
-from framework.llm.http_client import install_shared_http_client
-from framework.llm.litellm_service import (
-    ModelPricingMissingError,
-    check_llm_rate_limit,
-    mark_provider_budget_attempt_started,
-    prepare_chat_provider_budget_attempt,
-    prepare_provider_budget_attempt_with_reservation,
-    record_provider_attempt_failure,
-    record_raw_chat_completion_usage,
-    record_raw_embedding_usage,
-)
+from framework.llm.model_catalog import get_model_catalog_provenance
 from framework.llm.model_registry import (
     get_agentflow_model_catalog_ids,
+    get_model_access_catalog_ids,
     get_model_category,
     get_model_provider,
     get_model_spec,
     is_catalog_model,
     is_model_currently_available,
     public_rate_table,
+    serialize_rate_table,
     sort_model_ids_for_display,
     supports_tools,
     supports_top_p,
     supports_vision,
 )
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
+from framework.llm.provider_model_access import (
+    ProviderCredentialValidationError,
+    validate_candidate_provider_credentials,
+)
 from framework.llm.response_formats import strict_json_schema
-from framework.llm.usage_helpers import embedding_input_pricing
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventMetadata, ExecutionContext
@@ -80,7 +76,6 @@ from framework.services.bedrock_llm import (
     BEDROCK_PROVIDER_ID,
     BEDROCK_REGION_KEY,
     BedrockCredentialPayload,
-    bedrock_litellm_params,
     validate_bedrock_auth_mode,
     validate_bedrock_region,
     validate_bedrock_secret_value,
@@ -91,14 +86,13 @@ from framework.services.tenant_external_api_key_service import (
 )
 from framework.services.tenant_llm_service import (
     SUPPORTED_EMBEDDING_MODEL_IDS,
+    ResolvedModelPricing,
     TenantModelPolicyError,
-    bedrock_discovered_model_ids_from_preferences,
-    get_available_chat_model_ids,
     get_supported_byo_model_ids,
     get_supported_provider_ids,
     get_tenant_llm_service,
     is_supported_provider_id,
-    openrouter_litellm_params,
+    resolve_model_dispatch_availability,
     resolve_reflection_model_from_policy,
 )
 from framework.utils.kwargs_utils import build_call_id
@@ -863,6 +857,10 @@ class SaveLLMConfigRequest(BaseModel):
     aws_session_token: str | None = Field(None, description="Optional AWS session token for Bedrock")
     model_preferences: dict | None = Field(None, description="Model preferences for LLM providers")
     allowed_models: list[str] | None = Field(None, description="Provider models allowed for this BYO key")
+    pricing_authorization: Literal["standard_list", "scope_bound"] | None = Field(
+        None,
+        description="Published provider list pricing or an imported account-specific rate card",
+    )
 
 
 class LLMConfigResponse(BaseModel):
@@ -875,6 +873,8 @@ class LLMConfigResponse(BaseModel):
     model_preferences: dict | None
     allowed_models: list[str]
     key_last_four: str | None = None
+    billing_scope_id: str
+    pricing_authorization: Literal["unconfigured", "standard_list", "scope_bound"]
     auth_mode: str | None = None
     aws_region: str | None = None
     is_active: bool
@@ -958,12 +958,27 @@ class LLMModelOption(BaseModel):
     catalog_source: str | None = None
     supports_vision: bool
     supports_tools: bool
+    pricing_mode: Literal["rate_card", "provider_receipt", "unavailable"]
+    rate_card_id: str | None = None
+    rate_card_source: str | None = None
+    rate_card_source_version: str | None = None
+    rate_card_effective_from: datetime | None = None
+    rate_card_entries: list[dict[str, object]] | None = None
+    # ``None`` for a bucket means the provider or route publishes no rate for
+    # that operation. Both projections keep the key so a client can tell that
+    # apart from a payload that simply omitted it.
     cost_per_1k_tokens: dict[str, float | None] | None = None
+    cost_per_1k_tokens_exact: dict[str, str | None] | None = None
     long_context_token_threshold: int | None = None
     long_context_cost_per_1k_tokens: dict[str, float | None] | None = None
+    long_context_cost_per_1k_tokens_exact: dict[str, str | None] | None = None
     context_window: int | None = None
     max_tokens: int | None = None
     supported_reasoning_efforts: list[str] | None = None
+    available: bool
+    availability_reason: str | None = None
+    provider_accessible: bool | None = None
+    provider_access_reason: str | None = None
 
 
 class LLMModelOptionsResponse(BaseModel):
@@ -1027,8 +1042,11 @@ def _api_key_provider_options() -> list[APIKeyProviderOption]:
     ]
 
 
-def _configuration_response(config: Any) -> LLMConfigResponse:
+def _configuration_response(config: Any, *, tenant_id: str) -> LLMConfigResponse:
     provider = str(config.provider).strip().lower()
+    pricing_authorization = getattr(config, "pricing_authorization", None)
+    if pricing_authorization not in {"unconfigured", "standard_list", "scope_bound"}:
+        raise ValueError("Stored LLM configuration has an invalid pricing authorization.")
     model_preferences = getattr(config, "model_preferences", None)
     auth_mode: str | None = None
     aws_region: str | None = None
@@ -1037,26 +1055,23 @@ def _configuration_response(config: Any) -> LLMConfigResponse:
         region_value = model_preferences.get(BEDROCK_REGION_KEY)
         auth_mode = auth_value if isinstance(auth_value, str) else None
         aws_region = region_value if isinstance(region_value, str) else None
-    if provider == BEDROCK_PROVIDER_ID:
-        visible_allowed_models = [
-            model_id
-            for model_id in config.allowed_models
-            if model_id in bedrock_discovered_model_ids_from_preferences(model_preferences)
-        ]
-    else:
-        visible_allowed_models = [
-            model_id
-            for model_id in config.allowed_models
-            if is_model_currently_available(model_id) or is_catalog_model(model_id)
-        ]
     return LLMConfigResponse(
         uuid=config.uuid,
         provider=provider,
         provider_type=_provider_type(provider),
         has_custom_key=config.key_source == "tenant" and bool(config.encrypted_api_key),
         model_preferences=model_preferences,
-        allowed_models=visible_allowed_models,
+        # Persisted selections remain visible even after a provider removes a
+        # model. The client renders them as unavailable and preserves them on
+        # subsequent saves; invocation validation still uses the live catalog.
+        allowed_models=list(config.allowed_models),
         key_last_four=getattr(config, "key_last_four", None),
+        billing_scope_id=byo_billing_scope_id(
+            tenant_id=tenant_id,
+            configuration_id=str(config.uuid),
+            provider=provider,
+        ),
+        pricing_authorization=pricing_authorization,
         auth_mode=auth_mode,
         aws_region=aws_region,
         is_active=config.is_active,
@@ -1071,8 +1086,35 @@ async def _configuration_list_response(tenant_id: str) -> LLMConfigListResponse:
     # rows left in ``llm_configurations`` never surface here.
     llm_configs = [config for config in configs if is_supported_provider_id(config.provider)]
     catalog_model_ids = set(get_agentflow_model_catalog_ids())
-    enabled_model_ids = set(policy.enabled_models) & catalog_model_ids
-    available_chat_model_ids = get_available_chat_model_ids(policy)
+    persisted_enabled_model_ids = set(policy.enabled_models)
+    persisted_enabled_chat_model_ids = {
+        model_id for model_id in persisted_enabled_model_ids if get_model_category(model_id) == "chat"
+    }
+    candidate_options = [
+        _model_option_from_id(model_id)
+        for model_id in sort_model_ids_for_display(persisted_enabled_model_ids & catalog_model_ids)
+    ]
+    credential_mode: Literal["platform", "byo"] = policy.mode
+    pricing_by_model = await tenant_service.resolve_model_pricing_details(
+        tenant_id,
+        [option.id for option in candidate_options],
+        credential_mode=credential_mode,
+    )
+    invocable_chat_model_ids = {
+        option.id
+        for candidate in candidate_options
+        if (
+            option := _annotate_scope_pricing(
+                candidate,
+                pricing=pricing_by_model.get(candidate.id),
+                credential_mode=credential_mode,
+            )
+        ).category
+        == "chat"
+        and option.available
+        and option.pricing_mode != "unavailable"
+        and policy.is_model_enabled(option.id)
+    }
     visible_helper_models = {
         helper: model if model is None or model in catalog_model_ids else None
         for helper, model in helper_models.items()
@@ -1093,15 +1135,15 @@ async def _configuration_list_response(tenant_id: str) -> LLMConfigListResponse:
         resolved_reflection_model = None
     if resolved_reflection_model not in catalog_model_ids:
         resolved_reflection_model = None
-    configuration_responses = [_configuration_response(config) for config in llm_configs]
+    configuration_responses = [_configuration_response(config, tenant_id=tenant_id) for config in llm_configs]
     return LLMConfigListResponse(
         mode=policy.mode,
         configurations=configuration_responses,
         allowed_models=sort_model_ids_for_display(
             model_id for config in configuration_responses for model_id in config.allowed_models
         ),
-        enabled_models=sort_model_ids_for_display(enabled_model_ids),
-        available_chat_models=sort_model_ids_for_display(available_chat_model_ids),
+        enabled_models=sort_model_ids_for_display(persisted_enabled_chat_model_ids),
+        available_chat_models=sort_model_ids_for_display(invocable_chat_model_ids),
         enabled_embedding_models=sort_model_ids_for_display(policy.enabled_embedding_models),
         helper_models=visible_helper_models,
         default_reflection_model=visible_default_reflection_model,
@@ -1111,29 +1153,86 @@ async def _configuration_list_response(tenant_id: str) -> LLMConfigListResponse:
     )
 
 
-def _model_option_from_id(model_id: str) -> LLMModelOption:
+def _model_option_from_id(
+    model_id: str,
+    *,
+    pricing: ResolvedModelPricing | None = None,
+    credential_mode: Literal["platform", "byo"] = "platform",
+) -> LLMModelOption:
     provider = get_model_provider(model_id, default="unknown")
     spec = get_model_spec(model_id)
     name = spec.name if spec else model_id.split("/", 1)[-1]
+    availability = resolve_model_dispatch_availability(
+        model_id,
+        pricing=pricing,
+        credential_mode=credential_mode,
+    )
     return LLMModelOption(
         id=model_id,
         provider=provider,
         name=name,
         category=get_model_category(model_id),
-        catalog_source=spec.catalog_source if spec else None,
+        catalog_source=get_model_catalog_provenance(model_id) or (spec.catalog_source if spec else None),
         supports_vision=supports_vision(model_id),
         supports_tools=supports_tools(model_id),
+        pricing_mode=availability.pricing_mode,
         cost_per_1k_tokens=public_rate_table(spec.cost_per_1k_tokens) if spec else None,
+        cost_per_1k_tokens_exact=(
+            serialize_rate_table(spec.cost_per_1k_tokens) if spec and spec.cost_per_1k_tokens else None
+        ),
         long_context_token_threshold=spec.long_context_token_threshold if spec else None,
         long_context_cost_per_1k_tokens=public_rate_table(spec.long_context_cost_per_1k_tokens) if spec else None,
+        long_context_cost_per_1k_tokens_exact=(
+            serialize_rate_table(spec.long_context_cost_per_1k_tokens)
+            if spec and spec.long_context_cost_per_1k_tokens
+            else None
+        ),
         context_window=spec.context_window if spec else None,
         max_tokens=spec.max_tokens if spec else None,
         supported_reasoning_efforts=spec.supported_reasoning_efforts if spec else None,
+        available=availability.available,
+        availability_reason=availability.reason,
     )
 
 
-def _is_priced_chat_model(model_id: str) -> bool:
-    return get_model_category(model_id) == "chat" and has_model_pricing(model_id)
+def _annotate_scope_pricing(
+    option: LLMModelOption,
+    *,
+    pricing: ResolvedModelPricing | None,
+    credential_mode: Literal["platform", "byo"],
+) -> LLMModelOption:
+    """Re-decide availability against the exact rate card the dispatch gate will use."""
+    availability = resolve_model_dispatch_availability(
+        option.id,
+        pricing=pricing,
+        credential_mode=credential_mode,
+    )
+    updates: dict[str, object] = {
+        "available": availability.available,
+        "availability_reason": availability.reason,
+        "pricing_mode": availability.pricing_mode,
+    }
+    if requires_exact_provider_cost_receipt(option.id):
+        return option.model_copy(update=updates)
+    if pricing is not None and pricing.priceable:
+        updates.update(
+            rate_card_id=pricing.rate_card_id,
+            rate_card_source=pricing.rate_card_source,
+            rate_card_source_version=pricing.rate_card_source_version,
+            rate_card_effective_from=pricing.rate_card_effective_from,
+            rate_card_entries=[entry.canonical_payload() for entry in pricing.rate_card_entries] or None,
+        )
+        if pricing.rate_card_id is not None:
+            # The credential scope's immutable card is the pricing authority.
+            # Never pair its identity with catalog-global flattened prices.
+            updates.update(
+                cost_per_1k_tokens=None,
+                cost_per_1k_tokens_exact=None,
+                long_context_token_threshold=None,
+                long_context_cost_per_1k_tokens=None,
+                long_context_cost_per_1k_tokens_exact=None,
+            )
+    return option.model_copy(update=updates)
 
 
 async def _model_options_for_tenant(
@@ -1150,7 +1249,7 @@ async def _model_options_for_tenant(
     else:
         discovered_model_ids = await service.get_tenant_bedrock_discovered_model_ids(tenant_id)
     credential_candidates = set(supported_model_ids)
-    credential_candidates.update(model_id for model_id in discovered_model_ids if _is_priced_chat_model(model_id))
+    credential_candidates.update(discovered_model_ids)
     supported_order = {model_id: index for index, model_id in enumerate(supported_model_ids)}
 
     def display_order(value: str) -> tuple[int, str]:
@@ -1166,16 +1265,45 @@ async def _model_options_for_tenant(
             model_id in SUPPORTED_EMBEDDING_MODEL_IDS
             or is_model_currently_available(model_id)
             or is_catalog_model(model_id)
-            or (model_id in discovered_model_ids and _is_priced_chat_model(model_id))
+            or model_id in discovered_model_ids
         )
         and (get_model_category(model_id) != "embedding" or model_id in SUPPORTED_EMBEDDING_MODEL_IDS)
-        and (get_model_category(model_id) != "chat" or (_is_priced_chat_model(model_id) and supports_tools(model_id)))
+        and (get_model_category(model_id) != "chat" or supports_tools(model_id))
     }
-    agentflow_catalog_models = [_model_option_from_id(model_id) for model_id in get_agentflow_model_catalog_ids()]
+    agentflow_catalog_models = [_model_option_from_id(model_id) for model_id in get_model_access_catalog_ids()]
     byo_credential_models = [
         _model_option_from_id(model_id) for model_id in sorted(credential_model_ids, key=display_order)
     ]
-    return agentflow_catalog_models, byo_credential_models
+    platform_pricing_by_model, byo_pricing_by_model = await asyncio.gather(
+        service.resolve_model_pricing_details(
+            tenant_id,
+            [option.id for option in agentflow_catalog_models],
+            credential_mode="platform",
+        ),
+        service.resolve_model_pricing_details(
+            tenant_id,
+            [option.id for option in byo_credential_models],
+            credential_mode="byo",
+        ),
+    )
+    return (
+        [
+            _annotate_scope_pricing(
+                option,
+                pricing=platform_pricing_by_model.get(option.id),
+                credential_mode="platform",
+            )
+            for option in agentflow_catalog_models
+        ],
+        [
+            _annotate_scope_pricing(
+                option,
+                pricing=byo_pricing_by_model.get(option.id),
+                credential_mode="byo",
+            )
+            for option in byo_credential_models
+        ],
+    )
 
 
 async def _byo_model_options_for_bedrock_payload(
@@ -1183,13 +1311,18 @@ async def _byo_model_options_for_bedrock_payload(
 ) -> list[LLMModelOption]:
     service = get_tenant_llm_service()
     discovered = await service.discover_bedrock_models_from_payload(payload)
-    credential_model_ids = {
-        model.id for model in discovered if _is_priced_chat_model(model.id) and supports_tools(model.id)
-    }
+    credential_model_ids = {model.id for model in discovered if supports_tools(model.id)}
     return [_model_option_from_id(model_id) for model_id in sorted(credential_model_ids)]
 
 
 def _sanitize_provider_error(error: Exception) -> str:
+    if isinstance(error, ProviderCredentialValidationError):
+        if error.code == "model_not_accessible" and error.model_id:
+            return f"This API key does not include access to {error.model_id}."
+        if error.code == "credential_rejected":
+            return "The provider rejected this API key."
+        if error.code == "provider_timeout":
+            return "The provider key test timed out."
     provider_error = str(error).strip()
     if not provider_error:
         return "API key validation failed"
@@ -1208,6 +1341,9 @@ def _model_test_plan(
     additional_supported_model_ids: set[str] | frozenset[str] | None = None,
 ) -> tuple[list[str], str | None]:
     _require_supported_llm_provider(provider)
+    supported = set(get_supported_byo_model_ids(provider))
+    if provider == BEDROCK_PROVIDER_ID:
+        supported &= set(additional_supported_model_ids or ())
     test_models = {
         "openai": "openai/gpt-5.4-nano",
         "anthropic": "anthropic/claude-haiku-4-5-20251001",
@@ -1217,11 +1353,9 @@ def _model_test_plan(
     }
     if models is None:
         if provider == BEDROCK_PROVIDER_ID:
-            candidates = sorted(
-                model for model in additional_supported_model_ids or [] if _is_priced_chat_model(model)
-            )[:1]
+            candidates = sorted(supported)[:1]
             if not candidates:
-                return [], "No priced Bedrock chat models were returned by discovery."
+                return [], "No supported Bedrock chat models were returned by discovery."
         else:
             default_model = test_models.get(provider)
             candidates = [default_model] if default_model else []
@@ -1230,9 +1364,6 @@ def _model_test_plan(
             return [], "Provide at least one model to test, or omit models to use the provider default."
         candidates = models
 
-    supported = set(get_supported_byo_model_ids(provider))
-    if provider == BEDROCK_PROVIDER_ID:
-        supported &= set(additional_supported_model_ids or ())
     validated: list[str] = []
     for raw_model in candidates:
         model = raw_model
@@ -1242,8 +1373,6 @@ def _model_test_plan(
             return [], "Model id cannot include leading or trailing whitespace."
         if model not in supported or get_model_provider(model, default="") != provider:
             return [], f"Model {model!r} is not supported for provider {provider!r}."
-        if get_model_category(model) == "chat" and not has_model_pricing(model):
-            return [], f"Model {model!r} does not have configured pricing."
         if model in validated:
             return [], f"Duplicate model id: {model!r}."
         validated.append(model)
@@ -1311,123 +1440,6 @@ def _reject_bedrock_fields_for_non_bedrock(request: SaveLLMConfigRequest | TestA
         )
     ):
         raise ValueError("Bedrock auth fields are only valid for provider 'bedrock'.")
-
-
-async def _test_litellm_api_key_model(
-    *,
-    tenant_id: str | None,
-    model: str,
-    params: dict[str, Any],
-    budget_context: BudgetContext,
-) -> None:
-    """Probe a candidate provider credential against ``model``.
-
-    Runs a minimal billable provider call (``max_tokens=5`` chat, or a one-item
-    embedding). The call bypasses ``LiteLLMService`` because the credential is
-    not yet saved as tenant config, so it records the resulting usage directly,
-    attributed to the ``System`` bucket — this is platform/admin connectivity
-    work, not an agent run. A failed/raising call records nothing."""
-    context = LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME, budget_context=budget_context)
-    await check_llm_rate_limit(tenant_id, context=context)
-    started = time.perf_counter()
-    usage_event_key = f"llm_usage_{uuid.uuid4().hex}"
-    if get_model_category(model) == "embedding":
-        pricing = embedding_input_pricing(model)
-        if pricing is None:
-            raise ModelPricingMissingError(model)
-        provider_budget_attempt = None
-        if pricing["rate"] > 0:
-            provider_budget_attempt = await prepare_provider_budget_attempt_with_reservation(
-                tenant_id=tenant_id,
-                context=context,
-                event_key=usage_event_key,
-                requested_model=model,
-                resolved_model=model,
-                reservation_usd=maximum_unit_priced_attempt_cost_usd(
-                    billable_units_upper_bound=len(b"test") + 64,
-                    cost_per_unit_usd=pricing["rate"],
-                ),
-                operation="embedding_probe",
-                service_tier=None,
-                pricing_version=pricing["pricing_version"],
-            )
-        await mark_provider_budget_attempt_started(provider_budget_attempt)
-        try:
-            response = await litellm.aembedding(
-                model=model,
-                input=["test"],
-                timeout=10,
-                num_retries=0,
-                **params,
-            )
-        except Exception as exc:
-            await record_provider_attempt_failure(
-                tenant_id=tenant_id,
-                context=context,
-                model=model,
-                operation="embedding_probe",
-                usage_event_key=usage_event_key,
-                provider_budget_attempt=provider_budget_attempt,
-                duration_ms=int((time.perf_counter() - started) * 1000),
-                error_type=type(exc).__name__,
-            )
-            raise
-        await record_raw_embedding_usage(
-            tenant_id=tenant_id,
-            context=context,
-            model=model,
-            response=response,
-            duration_ms=int((time.perf_counter() - started) * 1000),
-            usage_event_key=usage_event_key,
-            provider_budget_attempt=provider_budget_attempt,
-        )
-        return
-    messages = [{"role": "user", "content": "test"}]
-    provider_budget_attempt = await prepare_chat_provider_budget_attempt(
-        tenant_id=tenant_id,
-        context=context,
-        event_key=usage_event_key,
-        requested_model=model,
-        resolved_model=model,
-        messages=messages,
-        tools=None,
-        max_output_tokens=5,
-        operation="chat_probe",
-        service_tier=None,
-        pricing_version=get_pricing_version(),
-    )
-    await mark_provider_budget_attempt_started(provider_budget_attempt)
-    try:
-        response = await litellm.acompletion(
-            model=model,
-            messages=messages,
-            max_tokens=5,
-            timeout=10,
-            drop_params=True,
-            num_retries=0,
-            **params,
-        )
-    except Exception as exc:
-        await record_provider_attempt_failure(
-            tenant_id=tenant_id,
-            context=context,
-            model=model,
-            operation="chat_probe",
-            usage_event_key=usage_event_key,
-            provider_budget_attempt=provider_budget_attempt,
-            duration_ms=int((time.perf_counter() - started) * 1000),
-            error_type=type(exc).__name__,
-        )
-        raise
-    await record_raw_chat_completion_usage(
-        tenant_id=tenant_id,
-        context=context,
-        model=model,
-        response=response,
-        duration_ms=int((time.perf_counter() - started) * 1000),
-        usage_event_key=usage_event_key,
-        provider_budget_attempt=provider_budget_attempt,
-    )
 
 
 async def _resolve_request_model(
@@ -1503,6 +1515,7 @@ async def save_llm_configuration(
                 user_id=current_user.user_id,
                 model_preferences=request.model_preferences,
                 allowed_models=request.allowed_models,
+                pricing_authorization=request.pricing_authorization,
             )
         elif request_provider == BEDROCK_PROVIDER_ID and existing:
             config = await tenant_service.update_model_preferences(
@@ -1521,6 +1534,7 @@ async def save_llm_configuration(
                 user_id=current_user.user_id,
                 model_preferences=request.model_preferences,
                 allowed_models=request.allowed_models,
+                pricing_authorization=request.pricing_authorization,
             )
         elif existing:
             # Update model preferences only (no API key change)
@@ -1538,7 +1552,7 @@ async def save_llm_configuration(
                 detail="Cannot create configuration without API key. Provide api_key to create new configuration.",
             )
 
-        return _configuration_response(config)
+        return _configuration_response(config, tenant_id=current_user.tenant_name)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 
@@ -1668,7 +1682,7 @@ async def get_llm_model_options(
 
 @router.post("/config/model-options/discover", response_model=LLMModelOptionsResponse)
 async def discover_llm_model_options(
-    request: TestAPIKeyRequest,
+    request: SaveLLMConfigRequest,
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ):
     """Discover provider model ids from unsaved credentials."""
@@ -1692,18 +1706,7 @@ async def discover_llm_model_options(
 async def test_api_key(
     request: TestAPIKeyRequest, current_user: AuthenticatedPrincipal = Depends(get_current_principal)
 ):
-    """
-    Test if an API key is valid for a specific provider.
-
-    Uses LiteLLM to make a minimal API call to verify the key works before storing it.
-
-    Args:
-        request: Provider and API key to test
-        current_user: Authenticated user
-
-    Returns:
-        {"valid": bool, "error": str | None}
-    """
+    """Validate candidate credentials through provider-owned, non-billable APIs."""
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
 
     provider = request.provider.strip().lower()
@@ -1713,16 +1716,12 @@ async def test_api_key(
         _reject_bedrock_fields_for_non_bedrock(request, provider)
         if provider == BEDROCK_PROVIDER_ID:
             payload = _bedrock_payload_from_request(request)
-            credential_params = bedrock_litellm_params(payload)
             discovered_models = await get_tenant_llm_service().discover_bedrock_models_from_payload(payload)
             additional_supported_model_ids = {model.id for model in discovered_models}
         else:
             api_key = (request.api_key or "").strip()
             if not api_key:
                 return {"valid": False, "error": "API key cannot be empty."}
-            credential_params = (
-                openrouter_litellm_params(api_key) if provider == OPENROUTER_PROVIDER_ID else {"api_key": api_key}
-            )
     except ValueError:
         return {"valid": False, "error": "Provider credentials are invalid."}
     test_models, model_error = _model_test_plan(
@@ -1734,29 +1733,23 @@ async def test_api_key(
         return {"valid": False, "error": model_error}
     if not test_models:
         return {"valid": False, "error": f"Provider '{provider}' not supported"}
-    if current_user.runtime_budget_context is None:
-        raise HTTPException(status_code=503, detail="Budget context is unavailable for provider validation.")
-
     try:
-        # Heal a stale shared httpx — probing not-yet-saved credentials calls
-        # ``litellm`` directly rather than ``LiteLLMService.create_chat_completion``
-        # (which has its own heal), so we install/refresh the shared client here
-        # too. ``_test_litellm_api_key_model`` records the probe's usage to the
-        # ``System`` bucket since it skips the service's own recording path.
-        install_shared_http_client(litellm)
-        tested_models: list[str] = []
-        for test_model in test_models:
-            await _test_litellm_api_key_model(
-                tenant_id=current_user.tenant_name,
-                model=test_model,
-                params=credential_params,
-                budget_context=current_user.runtime_budget_context,
+        if provider != BEDROCK_PROVIDER_ID:
+            await validate_candidate_provider_credentials(
+                provider=provider,
+                api_key=api_key,
+                model_ids=test_models,
             )
-            tested_models.append(test_model)
-        return {"valid": True, "error": None, "tested_models": tested_models}
-    except (ConnectionError, TimeoutError, ValueError, litellm.exceptions.OpenAIError) as e:
+        return {"valid": True, "error": None, "tested_models": test_models}
+    except ProviderCredentialValidationError as e:
         logger.debug(f"API key test failed for {provider}: {type(e).__name__}")
-        return {"valid": False, "error": _sanitize_provider_error(e)}
+        return {
+            "valid": False,
+            "error": _sanitize_provider_error(e),
+            "error_code": e.code,
+            "provider": provider,
+            "model": e.model_id,
+        }
 
 
 @router.delete("/config/{config_uuid}", response_model=SuccessResponse)

@@ -91,9 +91,13 @@ async def fold_budget_counter_events_in_session(
                                WHEN event_kind IN ('settled', 'released')
                                     AND redis_epoch = active_redis_epoch
                                     AND counter_generation = active_counter_generation
-                                    AND redis_capacity_returned
+                                   AND redis_capacity_returned
                                    THEN CASE WHEN event_kind = 'settled'
-                                       THEN GREATEST(reserved_cost_usd - actual_cost_usd, 0)
+                                       THEN GREATEST(
+                                           reserved_cost_usd
+                                           - ceil(actual_cost_usd * 100000000) / 100000000,
+                                           0
+                                       )
                                        ELSE reserved_cost_usd END
                                ELSE 0
                            END) AS outstanding_delta,
@@ -107,9 +111,13 @@ async def fold_budget_counter_events_in_session(
                                         redis_epoch = active_redis_epoch
                                         AND counter_generation = active_counter_generation
                                         AND redis_capacity_returned
-                                    )
+                                   )
                                    THEN CASE WHEN event_kind = 'settled'
-                                       THEN GREATEST(reserved_cost_usd - actual_cost_usd, 0)
+                                       THEN GREATEST(
+                                           reserved_cost_usd
+                                           - ceil(actual_cost_usd * 100000000) / 100000000,
+                                           0
+                                       )
                                        ELSE reserved_cost_usd END
                                ELSE 0
                            END) AS retained_delta,

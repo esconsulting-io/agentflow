@@ -45,7 +45,7 @@ ASYNC_JOB_OPERATIONS = {
     "goal_timer",
     "agent_lab_recommendation",
 }
-ASYNC_JOB_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
+ASYNC_JOB_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled", "submission_unknown"})
 ASYNC_JOB_RUNNING_STATUSES = frozenset({"queued", "processing"})
 SELF_MANAGED_JOB_MARKER = "request_task"
 FAIL_ON_STALE_RECOVERY_POLICY = "fail"
@@ -1199,9 +1199,11 @@ async def mark_provider_batch_submitted(
                     lease_expires_at = NULL,
                     heartbeat_at = NULL,
                     metadata = jsonb_set(
-                        COALESCE(metadata, '{}'::jsonb),
+                        COALESCE(metadata, '{}'::jsonb) - 'provider_batch_submission',
                         '{provider_batch}',
-                        CAST(:provider_metadata AS jsonb),
+                        CAST(:provider_metadata AS jsonb) || jsonb_build_object(
+                            'submission', metadata->'provider_batch_submission'
+                        ),
                         true
                     )
                 WHERE id = :job_id
@@ -1213,6 +1215,63 @@ async def mark_provider_batch_submitted(
         )
         await session.commit()
         return _owned_mutation_applied(result, ownership, "provider_handoff")
+
+
+async def checkpoint_provider_batch_submission_intent(
+    ownership: BatchJobOwnership,
+    *,
+    provider: str,
+    model: str,
+    item_count: int,
+    request_digest: str,
+    execution_charge_plan: dict[str, Any] | None = None,
+) -> bool:
+    """Persist provider identity and exact charge plan before the external call."""
+
+    if not provider or provider != provider.strip():
+        raise ValueError("Provider batch submission provider is required")
+    if not model or model != model.strip():
+        raise ValueError("Provider batch submission model is required")
+    if type(item_count) is not int or item_count <= 0:
+        raise ValueError("Provider batch submission item_count must be positive")
+    if len(request_digest) != 64 or any(character not in "0123456789abcdef" for character in request_digest):
+        raise ValueError("Provider batch submission request_digest must be a lowercase SHA-256 digest")
+    if execution_charge_plan is not None and not isinstance(execution_charge_plan, dict):
+        raise TypeError("Provider batch execution_charge_plan must be an object")
+    payload = json.dumps(
+        {
+            "schema_version": 2,
+            "provider": provider,
+            "model": model,
+            "correlation_id": ownership.job_id,
+            "item_count": item_count,
+            "request_digest": request_digest,
+            "started_at": datetime.now(timezone.utc).isoformat(),
+            **({"agentflow_execution_charge_plan": execution_charge_plan} if execution_charge_plan is not None else {}),
+        },
+        separators=(",", ":"),
+    )
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa.text(
+                """
+                UPDATE batch_jobs
+                SET metadata = jsonb_set(
+                        COALESCE(metadata, '{}'::jsonb),
+                        '{provider_batch_submission}',
+                        CAST(:submission_payload AS jsonb),
+                        true
+                    )
+                WHERE id = :job_id
+                  AND status = 'processing'
+                  AND claim_token = :claim_token
+                """
+            ),
+            {**_ownership_params(ownership), "submission_payload": payload},
+        )
+        await session.commit()
+        return _owned_mutation_applied(result, ownership, "provider_submission_checkpoint")
 
 
 async def checkpoint_provider_batch_budget_attempts(
@@ -2168,7 +2227,7 @@ async def delete_job(job_id: str) -> bool:
     db = await get_database()
     async with db.async_session_factory() as session:
         result = await session.execute(
-            sa.text("DELETE FROM batch_jobs WHERE id = :job_id"),
+            sa.text("DELETE FROM batch_jobs WHERE id = :job_id AND status <> 'submission_unknown'"),
             {"job_id": job_id},
         )
         await session.commit()
@@ -2225,12 +2284,10 @@ async def recover_stale_batch_jobs(
         provider_result = await session.execute(
             sa.text(
                 """
-                WITH stale_jobs AS (
-                    UPDATE batch_jobs
-                    SET status = 'failed',
+                UPDATE batch_jobs
+                    SET status = 'submission_unknown',
                         error = :provider_unknown_error,
-                        processed_items = total_items,
-                        completed_at = :now,
+                        completed_at = NULL,
                         claim_token = NULL,
                         claim_started_at = NULL,
                         lease_expires_at = NULL,
@@ -2239,19 +2296,8 @@ async def recover_stale_batch_jobs(
                     WHERE status = 'processing'
                       AND id = ANY(CAST(:job_ids AS VARCHAR(255)[]))
                       AND metadata->'config'->>'execution_mode' = 'provider_batch'
+                      AND jsonb_typeof(metadata->'provider_batch_submission') = 'object'
                     RETURNING id
-                ), failed_items AS (
-                UPDATE batch_job_items
-                SET status = 'failed',
-                    error = :provider_unknown_error,
-                    processed_at = :now
-                WHERE job_id IN (SELECT id FROM stale_jobs)
-                  AND status IN ('pending', 'processing')
-                RETURNING job_id
-                )
-                SELECT
-                    (SELECT COUNT(*) FROM stale_jobs) AS failed_count,
-                    (SELECT COUNT(*) FROM failed_items) AS failed_item_count
                 """
             ),
             {
@@ -2260,7 +2306,7 @@ async def recover_stale_batch_jobs(
                 "provider_unknown_error": provider_unknown_error,
             },
         )
-        ambiguous_provider_jobs = int(provider_result.one().failed_count)
+        ambiguous_provider_jobs = len(provider_result.fetchall())
         managed_result = await session.execute(
             sa.text(
                 """
@@ -2322,7 +2368,10 @@ async def recover_stale_batch_jobs(
                   AND id = ANY(CAST(:job_ids AS VARCHAR(255)[]))
                   AND COALESCE(metadata->'config'->>'managed_by', '') <> :managed_by
                   AND COALESCE(metadata->'config'->>'stale_recovery_policy', '') <> :fail_recovery_policy
-                  AND COALESCE(metadata->'config'->>'execution_mode', '') <> 'provider_batch'
+                  AND NOT (
+                      COALESCE(metadata->'config'->>'execution_mode', '') = 'provider_batch'
+                      AND COALESCE(jsonb_typeof(metadata->'provider_batch_submission'), '') = 'object'
+                  )
                 """
             ),
             {
@@ -2814,6 +2863,7 @@ __all__ = [
     "mark_completed",
     "mark_failed",
     "mark_provider_batch_submitted",
+    "checkpoint_provider_batch_submission_intent",
     "checkpoint_provider_batch_budget_attempts",
     "mark_cancelled",
     "complete_provider_batch_poll",

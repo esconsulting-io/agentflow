@@ -2,7 +2,7 @@
 
 import asyncio
 from contextvars import Token
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -11,6 +11,35 @@ from framework.database.connection import set_current_tenant as real_set_current
 from framework.slack import http_dispatcher
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+@pytest.mark.asyncio
+async def test_model_catalog_replica_sync_retries_and_converges(monkeypatch):
+    from framework.llm import model_catalog
+
+    service = Mock()
+    service.load_persisted_snapshot_from_database = AsyncMock(
+        side_effect=[RuntimeError("temporary database failure"), True]
+    )
+    sleep_calls = 0
+
+    async def fake_sleep(_seconds: float) -> None:
+        nonlocal sleep_calls
+        sleep_calls += 1
+        if sleep_calls > 2:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(lifespan_module.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(model_catalog, "get_model_catalog_service", lambda: service)
+    warning = Mock()
+    monkeypatch.setattr(lifespan_module.logger, "warning", warning)
+
+    with pytest.raises(asyncio.CancelledError):
+        await lifespan_module._run_model_catalog_replica_sync()
+
+    assert service.load_persisted_snapshot_from_database.await_count == 2
+    warning.assert_called_once()
+    assert warning.call_args.kwargs["event"] == "model_catalog.replica_sync_failed"
 
 
 @pytest.mark.asyncio

@@ -29,6 +29,7 @@ from framework.llm._prompt_cache import (
     _mark_content_parts_for_cache,
     _strip_system_cache_breakpoint_offset,
     _supports_anthropic_prompt_cache,
+    resolve_anthropic_cache_ttls,
 )
 from framework.llm.litellm_service import LiteLLMService, _strip_runtime_context_marker
 from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY, ExecutionType
@@ -117,7 +118,7 @@ def test_supports_anthropic_prompt_cache_surfaces_registry_errors(monkeypatch):
 
 
 def test_mark_content_parts_wraps_bare_string():
-    marked = _mark_content_parts_for_cache("You are a helpful assistant.")
+    marked = _mark_content_parts_for_cache("You are a helpful assistant.", ttl="5m")
     assert marked == [
         {
             "type": "text",
@@ -128,8 +129,8 @@ def test_mark_content_parts_wraps_bare_string():
 
 
 def test_mark_content_parts_leaves_whitespace_only_string_unchanged():
-    assert _mark_content_parts_for_cache("   ") == "   "
-    assert _mark_content_parts_for_cache("") == ""
+    assert _mark_content_parts_for_cache("   ", ttl="5m") == "   "
+    assert _mark_content_parts_for_cache("", ttl="5m") == ""
 
 
 def test_mark_content_parts_tags_last_text_part_in_list():
@@ -137,7 +138,7 @@ def test_mark_content_parts_tags_last_text_part_in_list():
         {"type": "text", "text": "first"},
         {"type": "text", "text": "second"},
     ]
-    marked = _mark_content_parts_for_cache(parts)
+    marked = _mark_content_parts_for_cache(parts, ttl="5m")
     assert marked[0] == {"type": "text", "text": "first"}
     assert marked[1] == {
         "type": "text",
@@ -148,24 +149,34 @@ def test_mark_content_parts_tags_last_text_part_in_list():
 
 def test_mark_content_parts_tags_input_text_for_responses_shape():
     parts = [{"type": "input_text", "text": "developer prompt"}]
-    marked = _mark_content_parts_for_cache(parts)
+    marked = _mark_content_parts_for_cache(parts, ttl="5m")
     assert marked[0]["cache_control"] == {"type": "ephemeral"}
 
 
 def test_mark_content_parts_leaves_non_text_single_part_unchanged():
     # An image-only or tool-result single part returns the original list ref.
     parts = [{"type": "image_url", "image_url": "data:image/png;base64,AAA"}]
-    marked = _mark_content_parts_for_cache(parts)
+    marked = _mark_content_parts_for_cache(parts, ttl="5m")
     assert marked is parts
 
 
 def test_apply_prompt_cache_is_noop_for_openai():
     messages = [{"role": "system", "content": "prompt"}]
-    assert _apply_anthropic_prompt_cache(messages, "openai/gpt-5.4") is messages
+    assert (
+        _apply_anthropic_prompt_cache(messages, "openai/gpt-5.4", ttls=resolve_anthropic_cache_ttls("openai/gpt-5.4"))
+        is messages
+    )
 
 
 def test_apply_prompt_cache_is_noop_for_empty_message_list():
-    assert _apply_anthropic_prompt_cache([], "anthropic/claude-sonnet-4-5-20250929") == []
+    assert (
+        _apply_anthropic_prompt_cache(
+            [],
+            "anthropic/claude-sonnet-4-5-20250929",
+            ttls=resolve_anthropic_cache_ttls("anthropic/claude-sonnet-4-5-20250929"),
+        )
+        == []
+    )
 
 
 def test_apply_prompt_cache_tags_system_message_for_bedrock_claude():
@@ -173,14 +184,22 @@ def test_apply_prompt_cache_tags_system_message_for_bedrock_claude():
         {"role": "system", "content": "You are a helpful assistant."},
         {"role": "user", "content": "Hello"},
     ]
-    result = _apply_anthropic_prompt_cache(messages, "bedrock/anthropic.claude-sonnet-4-20250514-v1:0")
+    result = _apply_anthropic_prompt_cache(
+        messages,
+        "bedrock/anthropic.claude-sonnet-4-20250514-v1:0",
+        ttls=resolve_anthropic_cache_ttls("bedrock/anthropic.claude-sonnet-4-20250514-v1:0"),
+    )
     assert result is not messages
     assert result[0]["content"][0]["cache_control"] == {"type": "ephemeral"}
 
 
 def test_apply_prompt_cache_is_noop_for_uncacheable_bedrock_claude():
     messages = [{"role": "system", "content": "prompt"}]
-    result = _apply_anthropic_prompt_cache(messages, "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0")
+    result = _apply_anthropic_prompt_cache(
+        messages,
+        "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0",
+        ttls=resolve_anthropic_cache_ttls("bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0"),
+    )
     assert result is messages
 
 
@@ -191,7 +210,11 @@ def test_apply_prompt_cache_wraps_single_segment_string_for_anthropic():
         {"role": "system", "content": "You are a helpful assistant."},
         {"role": "user", "content": "Hello"},
     ]
-    result = _apply_anthropic_prompt_cache(messages, "anthropic/claude-sonnet-4-5-20250929")
+    result = _apply_anthropic_prompt_cache(
+        messages,
+        "anthropic/claude-sonnet-4-5-20250929",
+        ttls=resolve_anthropic_cache_ttls("anthropic/claude-sonnet-4-5-20250929"),
+    )
     # Returns a new list so callers can compare by identity.
     assert result is not messages
     assert result[0] is not messages[0]
@@ -209,7 +232,11 @@ def test_apply_prompt_cache_tags_developer_role_for_responses_api():
         {"role": "developer", "content": "large system prompt"},
         {"role": "user", "content": [{"type": "input_text", "text": "Hi"}]},
     ]
-    result = _apply_anthropic_prompt_cache(items, "anthropic/claude-sonnet-4-5-20250929")
+    result = _apply_anthropic_prompt_cache(
+        items,
+        "anthropic/claude-sonnet-4-5-20250929",
+        ttls=resolve_anthropic_cache_ttls("anthropic/claude-sonnet-4-5-20250929"),
+    )
     assert result[0]["content"][0]["cache_control"] == {"type": "ephemeral"}
 
 
@@ -219,7 +246,11 @@ def test_apply_prompt_cache_only_tags_first_system_message():
         {"role": "user", "content": "q"},
         {"role": "system", "content": "second"},
     ]
-    result = _apply_anthropic_prompt_cache(messages, "anthropic/claude-sonnet-4-5-20250929")
+    result = _apply_anthropic_prompt_cache(
+        messages,
+        "anthropic/claude-sonnet-4-5-20250929",
+        ttls=resolve_anthropic_cache_ttls("anthropic/claude-sonnet-4-5-20250929"),
+    )
     assert result[0]["content"][0]["cache_control"] == {"type": "ephemeral"}
     # The later system message is not re-tagged.
     assert result[2]["content"] == "second"
@@ -230,7 +261,11 @@ def test_apply_prompt_cache_skips_when_no_system_message():
         {"role": "user", "content": "hi"},
         {"role": "assistant", "content": "hello"},
     ]
-    result = _apply_anthropic_prompt_cache(messages, "anthropic/claude-sonnet-4-5-20250929")
+    result = _apply_anthropic_prompt_cache(
+        messages,
+        "anthropic/claude-sonnet-4-5-20250929",
+        ttls=resolve_anthropic_cache_ttls("anthropic/claude-sonnet-4-5-20250929"),
+    )
     # Messages untouched; result carries the same references.
     assert len(result) == 2
     assert result[0] is messages[0]
@@ -249,6 +284,7 @@ def test_apply_prompt_cache_splits_string_at_sidecar_offset():
     result = _apply_anthropic_prompt_cache(
         [_system_message_with_sidecar(), {"role": "user", "content": "ask"}],
         "anthropic/claude-sonnet-4-5-20250929",
+        ttls=resolve_anthropic_cache_ttls("anthropic/claude-sonnet-4-5-20250929"),
     )
     parts = result[0]["content"]
     assert parts[0] == {
@@ -267,6 +303,7 @@ def test_apply_prompt_cache_splits_string_at_multiple_sidecar_offsets():
     result = _apply_anthropic_prompt_cache(
         [_system_message_with_tenant_sidecar(), {"role": "user", "content": "ask"}],
         "anthropic/claude-sonnet-4-5-20250929",
+        ttls=resolve_anthropic_cache_ttls("anthropic/claude-sonnet-4-5-20250929"),
     )
     parts = result[0]["content"]
     assert parts == [
@@ -296,6 +333,7 @@ def test_split_prefix_caches_across_users_with_breakpoint_before_identity():
             {"role": "user", "content": "hi"},
         ],
         "anthropic/claude-sonnet-4-5-20250929",
+        ttls=resolve_anthropic_cache_ttls("anthropic/claude-sonnet-4-5-20250929"),
     )
     result_bo = _apply_anthropic_prompt_cache(
         [
@@ -303,6 +341,7 @@ def test_split_prefix_caches_across_users_with_breakpoint_before_identity():
             {"role": "user", "content": "hi"},
         ],
         "anthropic/claude-sonnet-4-5-20250929",
+        ttls=resolve_anthropic_cache_ttls("anthropic/claude-sonnet-4-5-20250929"),
     )
 
     ada_parts = result_ada[0]["content"]
@@ -322,6 +361,7 @@ def test_tenant_prefix_caches_across_users_with_breakpoint_after_catalog():
             {"role": "user", "content": "hi"},
         ],
         "anthropic/claude-sonnet-4-5-20250929",
+        ttls=resolve_anthropic_cache_ttls("anthropic/claude-sonnet-4-5-20250929"),
     )
     result_bo = _apply_anthropic_prompt_cache(
         [
@@ -329,6 +369,7 @@ def test_tenant_prefix_caches_across_users_with_breakpoint_after_catalog():
             {"role": "user", "content": "hi"},
         ],
         "anthropic/claude-sonnet-4-5-20250929",
+        ttls=resolve_anthropic_cache_ttls("anthropic/claude-sonnet-4-5-20250929"),
     )
 
     ada_parts = result_ada[0]["content"]
@@ -344,18 +385,27 @@ def test_split_prefix_uses_exactly_one_system_breakpoint():
     tagged = _apply_anthropic_prompt_cache(
         [_system_message_with_sidecar(), {"role": "user", "content": "hi"}],
         "anthropic/claude-sonnet-4-5-20250929",
+        ttls=resolve_anthropic_cache_ttls("anthropic/claude-sonnet-4-5-20250929"),
     )
     assert _count_cache_markers(tagged[0]["content"]) == 1
 
     tools = [{"type": "function", "function": {"name": "a"}}, {"type": "function", "function": {"name": "b"}}]
-    cached_tools = _apply_anthropic_tool_cache(tools, "anthropic/claude-sonnet-4-5-20250929")
+    cached_tools = _apply_anthropic_tool_cache(
+        tools,
+        "anthropic/claude-sonnet-4-5-20250929",
+        ttls=resolve_anthropic_cache_ttls("anthropic/claude-sonnet-4-5-20250929"),
+    )
     assert sum(1 for t in cached_tools if "cache_control" in t) == 1
 
 
 def test_sidecar_stripped_for_anthropic_chat_dispatch():
     # Anthropic: the split drops the sidecar, and the strip pass is a no-op.
     messages = [_system_message_with_sidecar(), {"role": "user", "content": "hi"}]
-    tagged = _apply_anthropic_prompt_cache(messages, "anthropic/claude-sonnet-4-5-20250929")
+    tagged = _apply_anthropic_prompt_cache(
+        messages,
+        "anthropic/claude-sonnet-4-5-20250929",
+        ttls=resolve_anthropic_cache_ttls("anthropic/claude-sonnet-4-5-20250929"),
+    )
     dispatched = _strip_system_cache_breakpoint_offset(tagged)
     assert not _has_sidecar(dispatched)
 
@@ -364,7 +414,9 @@ def test_sidecar_stripped_for_non_anthropic_chat_dispatch():
     # Non-Anthropic: the cache helper is a no-op (content stays a string with the
     # sidecar), so the strip pass is what removes the key before dispatch.
     messages = [_system_message_with_sidecar(), {"role": "user", "content": "hi"}]
-    tagged = _apply_anthropic_prompt_cache(messages, "openai/gpt-5.4")
+    tagged = _apply_anthropic_prompt_cache(
+        messages, "openai/gpt-5.4", ttls=resolve_anthropic_cache_ttls("openai/gpt-5.4")
+    )
     assert tagged is messages  # no-op for non-Anthropic
     dispatched = _strip_system_cache_breakpoint_offset(tagged)
     assert not _has_sidecar(dispatched)
@@ -410,8 +462,8 @@ def test_responses_path_carries_runtime_context_marker_onto_developer_item():
     assert suffix["role"] == "developer"
     assert suffix[ACTIVE_TURN_RUNTIME_CONTEXT_KEY] is True
 
-    tagged = _apply_anthropic_prompt_cache(api_input, model)
-    tagged = _apply_anthropic_history_cache(tagged, model)
+    tagged = _apply_anthropic_prompt_cache(api_input, model, ttls=resolve_anthropic_cache_ttls(model))
+    tagged = _apply_anthropic_history_cache(tagged, model, ttls=resolve_anthropic_cache_ttls(model))
     dispatched = _strip_runtime_context_marker(_strip_system_cache_breakpoint_offset(tagged))
     assert ACTIVE_TURN_RUNTIME_CONTEXT_KEY not in dispatched[-1]
 
@@ -424,7 +476,7 @@ def test_responses_path_anthropic_breaks_at_agent_static_developer_part():
         [_system_message_with_sidecar(), {"role": "user", "content": "hi"}],
         model=model,
     )
-    tagged = _apply_anthropic_prompt_cache(api_input, model)
+    tagged = _apply_anthropic_prompt_cache(api_input, model, ttls=resolve_anthropic_cache_ttls(model))
     dispatched = _strip_system_cache_breakpoint_offset(tagged)
     developer = next(item for item in dispatched if item.get("role") == "developer")
     parts = developer["content"]

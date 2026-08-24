@@ -118,7 +118,12 @@ async def test_regenerate_podcast_episode_audio_updates_transcript_voices(monkey
         "update_artifact_content_state_with_context",
         _update_content_state,
     )
-    monkeypatch.setattr(podcast_actions.podcast_tool, "_resolve_xai_api_key", AsyncMock(return_value="xai-key"))
+    execution_plan = object()
+    monkeypatch.setattr(
+        podcast_actions.podcast_tool,
+        "_resolve_xai_tts_execution_plan",
+        AsyncMock(return_value=execution_plan),
+    )
     monkeypatch.setattr(podcast_actions.podcast_tool, "_synthesize_segments", synthesize_segments)
     monkeypatch.setattr(podcast_actions.podcast_tool, "_stitch_mp3_segments", lambda _chunks: (b"mp3", 18.5))
     monkeypatch.setattr(podcast_actions, "ingest_bytes", ingest_bytes)
@@ -145,7 +150,12 @@ async def test_regenerate_podcast_episode_audio_updates_transcript_voices(monkey
     synthesize_segments.assert_awaited_once()
     synthesized_content = synthesize_segments.await_args.args[0]
     assert synthesized_content["script"][0]["voice_id"] == "eve"
-    assert synthesize_segments.await_args.kwargs["api_key"] == "xai-key"
+    assert synthesize_segments.await_args.kwargs["execution_plan"] is execution_plan
+    assert synthesize_segments.await_args.kwargs["tenant_id"] == "tenant-a"
+    assert synthesize_segments.await_args.kwargs["usage_context"].conversation_id == "conv_123"
+    assert synthesize_segments.await_args.kwargs["usage_event_key_prefix"].startswith(
+        "xai_tts:art_podcast_1:regeneration:"
+    )
     ingest_bytes.assert_awaited_once()
 
 

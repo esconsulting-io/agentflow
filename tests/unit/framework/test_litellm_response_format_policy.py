@@ -23,6 +23,7 @@ def _service() -> LiteLLMService:
     service = LiteLLMService.__new__(LiteLLMService)
     service.default_model = "openai/gpt-5.4-mini"
     service.request_timeout = 60
+    service.enable_cost_tracking = False
     return service
 
 

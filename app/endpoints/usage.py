@@ -34,6 +34,7 @@ import base64
 from collections.abc import Mapping
 import csv
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 import hashlib
 import io
 import json
@@ -45,6 +46,12 @@ from pydantic import BaseModel, Field
 import sqlalchemy as sa
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.endpoints.decimal_response import (
+    DecimalCompatibilityResponse,
+    ExactDecimal,
+    LegacyDecimal,
+    canonical_decimal,
+)
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import LLM_BUDGET_PER_USER
@@ -69,6 +76,7 @@ router = APIRouter(prefix="/admin/usage", tags=["admin-usage"])
 RangeLiteral = Literal["7d", "30d", "90d", "all"]
 DiagnosticPrincipalKind = Literal["human", "service", "system", "mixed"]
 
+
 # Day-count lookup for the finite ranges. ``all`` is handled separately since
 # it has no lower bound and no fixed number of day-bucket rows.
 _RANGE_DAYS: dict[RangeLiteral, int] = {
@@ -80,6 +88,8 @@ _USAGE_METRICS_QUERY_CONCURRENCY = 4
 _UsageMetricQueryMode = Literal["one", "all"]
 _UsageMetricQuerySpec = tuple[str, sa.TextClause, dict[str, object], _UsageMetricQueryMode]
 
+# Legacy rows remain useful for operational counts, but only the exact-charge
+# contract is allowed to contribute customer-facing money.
 _USAGE_ROWS_CTE = """
 WITH usage_rows AS (
     SELECT
@@ -97,7 +107,10 @@ WITH usage_rows AS (
         cached_tokens,
         cache_write_tokens,
         reasoning_tokens,
-        total_cost_usd,
+        CASE
+            WHEN accounting_contract_version = 1 THEN total_cost_usd
+            ELSE 0::numeric
+        END AS total_cost_usd,
         duration_ms,
         success,
         COALESCE(metadata ->> 'operation', '') = 'embedding' AS is_embedding
@@ -202,8 +215,9 @@ def _user_budget_lookup_id(user_id: str | None) -> str | None:
     return user_id
 
 
-class UsageTotals(BaseModel):
-    cost_usd: float = 0.0
+class UsageTotals(DecimalCompatibilityResponse):
+    cost_usd: LegacyDecimal = Decimal(0)
+    cost_usd_exact: ExactDecimal = Decimal(0)
     input_tokens: int = 0
     output_tokens: int = 0
     cached_tokens: int = 0
@@ -215,28 +229,34 @@ class UsageTotals(BaseModel):
     requests: int = 0
     failed_requests: int = 0
     embedding_requests: int = 0
-    embedding_cost_usd: float = 0.0
+    embedding_cost_usd: LegacyDecimal = Decimal(0)
+    embedding_cost_usd_exact: ExactDecimal = Decimal(0)
 
 
-class UsageBudget(BaseModel):
-    tenant_cap_usd: float
-    recorded_monthly_cost_usd: float = 0.0
-    remaining_usd: float
+class UsageBudget(DecimalCompatibilityResponse):
+    tenant_cap_usd: LegacyDecimal
+    tenant_cap_usd_exact: ExactDecimal
+    recorded_monthly_cost_usd: LegacyDecimal = Decimal(0)
+    recorded_monthly_cost_usd_exact: ExactDecimal = Decimal(0)
+    remaining_usd: LegacyDecimal
+    remaining_usd_exact: ExactDecimal
     percent_used: float
 
 
-class UsageByDay(BaseModel):
+class UsageByDay(DecimalCompatibilityResponse):
     date: str = Field(..., description="YYYY-MM-DD in UTC")
-    cost_usd: float = 0.0
+    cost_usd: LegacyDecimal = Decimal(0)
+    cost_usd_exact: ExactDecimal = Decimal(0)
     input_tokens: int = 0
     output_tokens: int = 0
     requests: int = 0
 
 
-class UsageByModel(BaseModel):
+class UsageByModel(DecimalCompatibilityResponse):
     provider: str
     model: str
-    cost_usd: float = 0.0
+    cost_usd: LegacyDecimal = Decimal(0)
+    cost_usd_exact: ExactDecimal = Decimal(0)
     input_tokens: int = 0
     output_tokens: int = 0
     cached_tokens: int = 0
@@ -250,23 +270,29 @@ class UsageByDayModel(UsageByModel):
     date: str = Field(..., description="YYYY-MM-DD in UTC")
 
 
-class UsageByUser(BaseModel):
+class UsageByUser(DecimalCompatibilityResponse):
     user_id: str | None
     principal_type: str
-    cost_usd: float = 0.0
+    cost_usd: LegacyDecimal = Decimal(0)
+    cost_usd_exact: ExactDecimal = Decimal(0)
     requests: int = 0
     budget_editable: bool = False
-    user_cap_usd: float | None = None
-    tenant_cap_usd: float | None = None
-    recorded_monthly_cost_usd: float = 0.0
-    user_cap_remaining_usd: float | None = None
+    user_cap_usd: LegacyDecimal | None = None
+    user_cap_usd_exact: ExactDecimal | None = None
+    tenant_cap_usd: LegacyDecimal | None = None
+    tenant_cap_usd_exact: ExactDecimal | None = None
+    recorded_monthly_cost_usd: LegacyDecimal = Decimal(0)
+    recorded_monthly_cost_usd_exact: ExactDecimal = Decimal(0)
+    user_cap_remaining_usd: LegacyDecimal | None = None
+    user_cap_remaining_usd_exact: ExactDecimal | None = None
     user_cap_percent_used: float | None = None
 
 
-class UsageByAgent(BaseModel):
+class UsageByAgent(DecimalCompatibilityResponse):
     agent_id: str | None
     agent_name: str | None
-    cost_usd: float = 0.0
+    cost_usd: LegacyDecimal = Decimal(0)
+    cost_usd_exact: ExactDecimal = Decimal(0)
     requests: int = 0
 
 
@@ -282,14 +308,19 @@ class UsageSummaryResponse(BaseModel):
     by_agent: list[UsageByAgent]
 
 
-class UsageEnforcementDiagnosticRow(BaseModel):
+class UsageEnforcementDiagnosticRow(DecimalCompatibilityResponse):
     principal_id: str | None
     principal_kind: DiagnosticPrincipalKind
-    recorded_spend_usd: float = 0.0
-    pending_spend_usd: float = 0.0
-    reserved_spend_usd: float = 0.0
-    enforcement_spend_usd: float = 0.0
-    cap_usd: float | None = None
+    recorded_spend_usd: LegacyDecimal = Decimal(0)
+    recorded_spend_usd_exact: ExactDecimal = Decimal(0)
+    pending_spend_usd: LegacyDecimal = Decimal(0)
+    pending_spend_usd_exact: ExactDecimal = Decimal(0)
+    reserved_spend_usd: LegacyDecimal = Decimal(0)
+    reserved_spend_usd_exact: ExactDecimal = Decimal(0)
+    enforcement_spend_usd: LegacyDecimal = Decimal(0)
+    enforcement_spend_usd_exact: ExactDecimal = Decimal(0)
+    cap_usd: LegacyDecimal | None = None
+    cap_usd_exact: ExactDecimal | None = None
     can_update: bool
 
 
@@ -308,7 +339,7 @@ class UsageUserBreakdownResponse(BaseModel):
     by_model: list[UsageByModel]
 
 
-class UsageMetricsTotals(BaseModel):
+class UsageMetricsTotals(DecimalCompatibilityResponse):
     requests: int = 0
     failed_requests: int = 0
     success_rate: float | None = None
@@ -320,7 +351,8 @@ class UsageMetricsTotals(BaseModel):
     cache_hit_rate: float | None = None
     total_tokens: int = 0
     embedding_requests: int = 0
-    embedding_cost_usd: float = 0.0
+    embedding_cost_usd: LegacyDecimal = Decimal(0)
+    embedding_cost_usd_exact: ExactDecimal = Decimal(0)
     active_users: int = 0
     conversations: int = 0
     tool_calls: int = 0
@@ -504,7 +536,7 @@ class UsageLatencyStagesResponse(BaseModel):
     stages: list[UsageLatencyStageMetric]
 
 
-class UsageEvent(BaseModel):
+class UsageEvent(DecimalCompatibilityResponse):
     id: str
     created_at: str
     usage_event_key: str | None = None
@@ -522,12 +554,17 @@ class UsageEvent(BaseModel):
     cached_tokens: int = 0
     cache_write_tokens: int = 0
     reasoning_tokens: int = 0
-    input_cost_usd: float = 0.0
-    output_cost_usd: float = 0.0
-    cached_cost_usd: float = 0.0
-    cache_write_cost_usd: float = 0.0
-    total_cost_usd: float = 0.0
-    pricing_version: str
+    input_cost_usd: LegacyDecimal | None = None
+    input_cost_usd_exact: ExactDecimal | None = None
+    output_cost_usd: LegacyDecimal | None = None
+    output_cost_usd_exact: ExactDecimal | None = None
+    cached_cost_usd: LegacyDecimal | None = None
+    cached_cost_usd_exact: ExactDecimal | None = None
+    cache_write_cost_usd: LegacyDecimal | None = None
+    cache_write_cost_usd_exact: ExactDecimal | None = None
+    total_cost_usd: LegacyDecimal | None = None
+    total_cost_usd_exact: ExactDecimal | None = None
+    pricing_version: str | None = None
     pricing_basis: dict[str, object] = Field(default_factory=dict)
     duration_ms: int | None = None
     success: bool
@@ -748,10 +785,10 @@ def _diagnostic_row(
     *,
     principal_id: str | None,
     principal_kind: DiagnosticPrincipalKind,
-    recorded: float,
-    pending: float,
-    reservation: float,
-    cap: float | None = None,
+    recorded: Decimal,
+    pending: Decimal,
+    reservation: Decimal,
+    cap: Decimal | None = None,
     can_update: bool = False,
 ) -> UsageEnforcementDiagnosticRow:
     return UsageEnforcementDiagnosticRow(
@@ -852,6 +889,10 @@ def _optional_float(value: Any) -> float | None:
     if value is None:
         return None
     return float(value)
+
+
+def _money(value: Any) -> Decimal:
+    return value if isinstance(value, Decimal) else Decimal(str(value or 0))
 
 
 def _iso_z(value: object) -> str | None:
@@ -1038,17 +1079,19 @@ async def _query_usage_events(
             cached_tokens,
             cache_write_tokens,
             reasoning_tokens,
-            input_cost_usd,
-            output_cost_usd,
-            cached_cost_usd,
-            cache_write_cost_usd,
-            total_cost_usd,
-            pricing_version,
-            pricing_basis,
+            CASE WHEN accounting_contract_version = 1 THEN input_cost_usd END AS input_cost_usd,
+            CASE WHEN accounting_contract_version = 1 THEN output_cost_usd END AS output_cost_usd,
+            CASE WHEN accounting_contract_version = 1 THEN cached_cost_usd END AS cached_cost_usd,
+            CASE
+                WHEN accounting_contract_version = 1 THEN cache_write_cost_usd
+            END AS cache_write_cost_usd,
+            CASE WHEN accounting_contract_version = 1 THEN total_cost_usd END AS total_cost_usd,
+            CASE WHEN accounting_contract_version = 1 THEN pricing_version END AS pricing_version,
+            CASE WHEN accounting_contract_version = 1 THEN pricing_basis ELSE '{{}}'::jsonb END AS pricing_basis,
             duration_ms,
             success,
             error_type,
-            metadata
+            CASE WHEN accounting_contract_version = 1 THEN metadata ELSE metadata - 'provider_usage' END AS metadata
         FROM llm_usage_events
         WHERE {where_sql}
         ORDER BY created_at DESC, id DESC
@@ -1162,7 +1205,7 @@ async def get_usage_user_breakdown(
         by_model_rows = (await session.execute(by_model_sql, params)).mappings().all()
 
     totals = UsageTotals(
-        cost_usd=float(totals_row["cost_usd"]),
+        cost_usd=_money(totals_row["cost_usd"]),
         input_tokens=int(totals_row["input_tokens"]),
         output_tokens=int(totals_row["output_tokens"]),
         **_cache_usage_row_fields(totals_row),
@@ -1171,13 +1214,13 @@ async def get_usage_user_breakdown(
         requests=int(totals_row["requests"]),
         failed_requests=int(totals_row["failed_requests"]),
         embedding_requests=int(totals_row["embedding_requests"]),
-        embedding_cost_usd=float(totals_row["embedding_cost_usd"]),
+        embedding_cost_usd=_money(totals_row["embedding_cost_usd"]),
     )
     by_model = [
         UsageByModel(
             provider=row["provider"],
             model=row["model"],
-            cost_usd=float(row["cost_usd"]),
+            cost_usd=_money(row["cost_usd"]),
             input_tokens=int(row["input_tokens"]),
             output_tokens=int(row["output_tokens"]),
             **_cache_usage_row_fields(row),
@@ -1328,17 +1371,17 @@ async def get_usage_enforcement_reconciliation(
     ]
     user_ids = [user_id for user_id, _, _, _ in resolved_rows if user_id is not None]
     tenant_reservation, user_reservations = await get_live_budget_reservation_balances(tenant, user_ids)
-    tenant_cap = await get_tenant_monthly_cap()
+    tenant_cap = _money(await get_tenant_monthly_cap())
     user_budget_overrides = await list_user_monthly_budgets(user_ids) if user_ids else {}
-    aggregated_rows: list[tuple[str | None, str, float, float]] = []
-    aggregated_by_user: dict[str, tuple[set[str], float, float]] = {}
+    aggregated_rows: list[tuple[str | None, str, Decimal, Decimal]] = []
+    aggregated_by_user: dict[str, tuple[set[str], Decimal, Decimal]] = {}
     for user_id, principal_type, recorded, pending in resolved_rows:
         if user_id is None:
             aggregated_rows.append((None, principal_type, recorded, pending))
             continue
         principal_types, recorded_total, pending_total = aggregated_by_user.get(
             user_id,
-            (set(), 0.0, 0.0),
+            (set(), Decimal(0), Decimal(0)),
         )
         principal_types.add(principal_type)
         aggregated_by_user[user_id] = (
@@ -1353,16 +1396,16 @@ async def get_usage_enforcement_reconciliation(
     resolved_by_user = set(aggregated_by_user)
     for user_id, reservation in user_reservations.items():
         if user_id not in resolved_by_user and reservation > 0:
-            aggregated_rows.append((user_id, "human", 0.0, 0.0))
+            aggregated_rows.append((user_id, "human", Decimal(0), Decimal(0)))
     users = [
         _diagnostic_row(
             principal_id=user_id,
             principal_kind=_diagnostic_principal_kind(principal_type),
             recorded=recorded,
             pending=pending,
-            reservation=user_reservations.get(user_id, 0.0) if user_id is not None else 0.0,
+            reservation=user_reservations.get(user_id, Decimal(0)) if user_id is not None else Decimal(0),
             cap=(
-                float(
+                _money(
                     user_budget_overrides[user_id]
                     if user_budget_overrides.get(user_id) is not None
                     else LLM_BUDGET_PER_USER
@@ -1381,8 +1424,8 @@ async def get_usage_enforcement_reconciliation(
             row.principal_id or "",
         )
     )
-    tenant_recorded = sum(row.recorded_spend_usd for row in users)
-    tenant_pending = sum(row.pending_spend_usd for row in users)
+    tenant_recorded = sum((row.recorded_spend_usd for row in users), Decimal(0))
+    tenant_pending = sum((row.pending_spend_usd for row in users), Decimal(0))
     return UsageEnforcementDiagnosticsResponse(
         tenant_name=tenant,
         period_start=month_since.isoformat().replace("+00:00", "Z"),
@@ -1548,9 +1591,9 @@ async def get_usage_summary(
         monthly_user_spend_rows = (await session.execute(monthly_user_spend_sql, month_params)).mappings().all()
 
     embedding_requests = int(totals_row["embedding_requests"])
-    embedding_cost_usd = float(totals_row["embedding_cost_usd"])
+    embedding_cost_usd = _money(totals_row["embedding_cost_usd"])
     totals = UsageTotals(
-        cost_usd=float(totals_row["cost_usd"]),
+        cost_usd=_money(totals_row["cost_usd"]),
         input_tokens=int(totals_row["input_tokens"]),
         output_tokens=int(totals_row["output_tokens"]),
         **_cache_usage_row_fields(totals_row),
@@ -1572,7 +1615,7 @@ async def get_usage_summary(
         day = row["day"]
         by_day_index[day] = UsageByDay(
             date=day,
-            cost_usd=float(row["cost_usd"]),
+            cost_usd=_money(row["cost_usd"]),
             input_tokens=int(row["input_tokens"]),
             output_tokens=int(row["output_tokens"]),
             requests=int(row["requests"]),
@@ -1584,7 +1627,7 @@ async def get_usage_summary(
             date=row["day"],
             provider=row["provider"],
             model=row["model"],
-            cost_usd=float(row["cost_usd"]),
+            cost_usd=_money(row["cost_usd"]),
             input_tokens=int(row["input_tokens"]),
             output_tokens=int(row["output_tokens"]),
             **_cache_usage_row_fields(row),
@@ -1597,7 +1640,7 @@ async def get_usage_summary(
         UsageByModel(
             provider=row["provider"],
             model=row["model"],
-            cost_usd=float(row["cost_usd"]),
+            cost_usd=_money(row["cost_usd"]),
             input_tokens=int(row["input_tokens"]),
             output_tokens=int(row["output_tokens"]),
             **_cache_usage_row_fields(row),
@@ -1618,23 +1661,23 @@ async def get_usage_summary(
         lookup_id for user_id in user_ids if (lookup_id := _user_budget_lookup_id(user_id)) is not None
     )
     user_budget_overrides = await list_user_monthly_budgets(user_budget_ids) if user_budget_ids else {}
-    durable_user_spends = {user_id: float(row["cost_usd"]) for user_id, row in monthly_user_spend_by_id.items()}
-    cap = await get_tenant_monthly_cap()
+    durable_user_spends = {user_id: _money(row["cost_usd"]) for user_id, row in monthly_user_spend_by_id.items()}
+    cap = _money(await get_tenant_monthly_cap())
     by_user = []
 
     def append_user_row(
         *,
         user_id: str | None,
         principal_type: str,
-        range_cost_usd: float,
+        range_cost_usd: Decimal,
         range_requests: int,
     ) -> None:
         budget_lookup_id = _user_budget_lookup_id(user_id)
         user_override = user_budget_overrides.get(budget_lookup_id) if budget_lookup_id else None
-        user_cap = user_override if user_override is not None else LLM_BUDGET_PER_USER
+        user_cap = _money(user_override if user_override is not None else LLM_BUDGET_PER_USER)
         has_user_cap = budget_lookup_id is not None
-        durable_user_spend = durable_user_spends.get(user_id, 0.0) if user_id else 0.0
-        recorded_monthly_spend = durable_user_spend if user_id else 0.0
+        durable_user_spend = durable_user_spends.get(user_id, Decimal(0)) if user_id else Decimal(0)
+        recorded_monthly_spend = durable_user_spend if user_id else Decimal(0)
         by_user.append(
             UsageByUser(
                 user_id=user_id,
@@ -1645,8 +1688,10 @@ async def get_usage_summary(
                 user_cap_usd=user_cap if has_user_cap else None,
                 tenant_cap_usd=cap,
                 recorded_monthly_cost_usd=durable_user_spend,
-                user_cap_remaining_usd=max(user_cap - recorded_monthly_spend, 0.0) if has_user_cap else None,
-                user_cap_percent_used=(recorded_monthly_spend / user_cap * 100.0)
+                user_cap_remaining_usd=max(_money(user_cap) - recorded_monthly_spend, Decimal(0))
+                if has_user_cap
+                else None,
+                user_cap_percent_used=float(recorded_monthly_spend / user_cap * Decimal(100))
                 if has_user_cap and user_cap > 0
                 else (0.0 if has_user_cap else None),
             )
@@ -1660,13 +1705,13 @@ async def get_usage_summary(
         append_user_row(
             user_id=user_id,
             principal_type=row["principal_type"],
-            range_cost_usd=float(row["cost_usd"]),
+            range_cost_usd=_money(row["cost_usd"]),
             range_requests=int(row["requests"]),
         )
     monthly_only_user_ids = [user_id for user_id in user_ids if user_id not in emitted_user_ids]
     monthly_only_user_ids.sort(
         key=lambda user_id: (
-            -durable_user_spends.get(user_id, 0.0),
+            -durable_user_spends.get(user_id, Decimal(0)),
             user_id,
         )
     )
@@ -1675,28 +1720,28 @@ async def get_usage_summary(
         append_user_row(
             user_id=user_id,
             principal_type=monthly_user_row["principal_type"],
-            range_cost_usd=0.0,
+            range_cost_usd=Decimal(0),
             range_requests=0,
         )
     by_agent = [
         UsageByAgent(
             agent_id=row["agent_id"],
             agent_name=row["agent_name"],
-            cost_usd=float(row["cost_usd"]),
+            cost_usd=_money(row["cost_usd"]),
             requests=int(row["requests"]),
         )
         for row in by_agent_rows
     ]
 
-    durable_spend = float(monthly_spend_row["cost_usd"])
+    durable_spend = _money(monthly_spend_row["cost_usd"])
     # Use the resolved tenant cap (admin override or default). Reading
     # LLM_BUDGET_PER_TENANT directly would ignore admin edits made via
     # /admin/budget.
     budget = UsageBudget(
         tenant_cap_usd=cap,
         recorded_monthly_cost_usd=durable_spend,
-        remaining_usd=max(cap - durable_spend, 0.0),
-        percent_used=(durable_spend / cap * 100.0) if cap > 0 else 0.0,
+        remaining_usd=max(cap - durable_spend, Decimal(0)),
+        percent_used=float(durable_spend / cap * Decimal(100)) if cap > 0 else 0.0,
     )
 
     logger.info(
@@ -1706,7 +1751,7 @@ async def get_usage_summary(
             "tenant": tenant,
             "range": range_,
             "requests": totals.requests,
-            "cost_usd": totals.cost_usd,
+            "cost_usd": canonical_decimal(totals.cost_usd),
             "models": len(by_model),
         },
     )
@@ -2400,7 +2445,7 @@ async def get_usage_metrics(
     cache_write_tokens = int(usage_totals_row["cache_write_tokens"])
     total_tokens = input_tokens + output_tokens
     embedding_requests = int(usage_totals_row["embedding_requests"])
-    embedding_cost_usd = float(usage_totals_row["embedding_cost_usd"])
+    embedding_cost_usd = _money(usage_totals_row["embedding_cost_usd"])
     active_users = int(active_users_row["active_users"])
     tool_calls = int(tool_totals_row["tool_calls"])
     failed_tool_calls = int(tool_totals_row["failed_tool_calls"])

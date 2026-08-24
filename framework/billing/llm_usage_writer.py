@@ -2,19 +2,25 @@
 
 from __future__ import annotations
 
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal
 from typing import Any
 
 import sqlalchemy as sa
 
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
+from framework.logging.enhanced_logger import get_logger
+from framework.services.outbox_service import TerminalOutboxError
+
+logger = get_logger()
 
 
-class LlmUsageEventConflict(RuntimeError):
-    """A usage idempotency key was reused for a different provider attempt."""
+class LlmUsageEventConflict(TerminalOutboxError):
+    """A usage idempotency key was reused for a different provider attempt.
 
-
-_COST_QUANTUM = Decimal("0.00000001")
+    Terminal, not retryable: the key already names a durable, immutable row,
+    so no amount of retrying can land the divergent payload. The charge was
+    recorded exactly once — the divergence itself is the operator signal.
+    """
 
 
 async def insert_llm_usage_event_in_session(
@@ -28,6 +34,7 @@ async def insert_llm_usage_event_in_session(
     json_columns = {
         "metadata",
         "pricing_basis",
+        "billable_line_items",
         "budget_reporting_lineage",
         "budget_context_snapshot",
     }
@@ -50,7 +57,9 @@ async def insert_llm_usage_event_in_session(
             await session.execute(
                 sa.text(
                     """
-                SELECT budget_period_start, budget_operation_id, total_cost_usd
+                SELECT budget_period_start, budget_operation_id, total_cost_usd,
+                       usage_event_digest, charge_digest, installation_id, billing_scope_id,
+                       credential_version_id, rate_card_id, accounting_contract_version
                 FROM llm_usage_events
                 WHERE tenant_name = :tenant_name AND usage_event_key = :usage_event_key
                 """
@@ -66,16 +75,33 @@ async def insert_llm_usage_event_in_session(
     )
     expected_period = params.get("budget_period_start")
     expected_operation = params.get("budget_operation_id")
-    expected_cost = Decimal(str(usage_event.total_cost_usd)).quantize(
-        _COST_QUANTUM,
-        rounding=ROUND_HALF_UP,
-    )
+    expected_cost = Decimal(str(usage_event.total_cost_usd))
+    expected_charge_digest = usage_event.execution_charge.digest if usage_event.execution_charge is not None else None
+    identity_fields = ("installation_id", "billing_scope_id", "credential_version_id", "rate_card_id")
     if (
         existing is None
         or existing["budget_period_start"] != expected_period
         or str(existing["budget_operation_id"]) != str(expected_operation)
         or Decimal(existing["total_cost_usd"]) != expected_cost
+        or existing["usage_event_digest"] != usage_event.usage_event_digest
+        or existing["charge_digest"] != expected_charge_digest
+        or existing["accounting_contract_version"] != usage_event.accounting_contract_version
+        or any(existing[field_name] != params.get(field_name) for field_name in identity_fields)
     ):
+        logger.error(
+            f"Usage event key {usage_event.usage_event_key!r} is bound to a divergent durable charge",
+            event="llm_usage.event_digest_divergence",
+            data={
+                "tenant_name": usage_event.tenant_name,
+                "usage_event_key": usage_event.usage_event_key,
+                "queued_usage_event_digest": usage_event.usage_event_digest,
+                "durable_usage_event_digest": None if existing is None else existing["usage_event_digest"],
+                "queued_charge_digest": expected_charge_digest,
+                "durable_charge_digest": None if existing is None else existing["charge_digest"],
+                "queued_total_cost_usd": str(expected_cost),
+                "durable_total_cost_usd": None if existing is None else str(existing["total_cost_usd"]),
+            },
+        )
         raise LlmUsageEventConflict(
             f"usage_event_key {usage_event.usage_event_key!r} is already bound to another outcome"
         )

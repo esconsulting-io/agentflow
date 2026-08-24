@@ -8,7 +8,7 @@ ensures every hash is unique and the Redis round-trip is wasted).
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -37,6 +37,7 @@ def _fresh_service(monkeypatch, *, redis_url: str | None = None):
     enable_cache_mock = MagicMock()
     mock_litellm = MagicMock()
     mock_litellm.enable_cache = enable_cache_mock
+    mock_litellm.cache = None
     with patch.object(litellm_service, "_litellm_any", mock_litellm):
         litellm_service.LiteLLMService(default_model="openai/gpt-5.4")
     return enable_cache_mock
@@ -94,7 +95,39 @@ def test_cache_disabled_when_env_flag_false(monkeypatch):
     enable_cache_mock = MagicMock()
     mock_litellm = MagicMock()
     mock_litellm.enable_cache = enable_cache_mock
+    mock_litellm.cache = None
     with patch.object(litellm_service, "_litellm_any", mock_litellm):
         litellm_service.LiteLLMService(default_model="openai/gpt-5.4")
 
     enable_cache_mock.assert_not_called()
+
+
+def test_cache_is_initialized_once_per_process(monkeypatch):
+    monkeypatch.setenv("LITELLM_SEMANTIC_CACHE", "true")
+    from framework.llm import litellm_service
+
+    enable_cache = MagicMock()
+    mock_litellm = MagicMock(cache=None, enable_cache=enable_cache)
+
+    def install_cache(**_kwargs):
+        mock_litellm.cache = MagicMock()
+
+    enable_cache.side_effect = install_cache
+    with patch.object(litellm_service, "_litellm_any", mock_litellm):
+        litellm_service.LiteLLMService(default_model="openai/gpt-5.4")
+        litellm_service.LiteLLMService(default_model="openai/gpt-5.4-mini")
+
+    enable_cache.assert_called_once()
+
+
+async def test_request_cache_shutdown_disconnects_and_disables(monkeypatch):
+    from framework.llm import litellm_service
+
+    cache = MagicMock()
+    cache.disconnect = AsyncMock()
+    mock_litellm = MagicMock(cache=cache)
+    with patch.object(litellm_service, "_litellm_any", mock_litellm):
+        await litellm_service.close_litellm_request_cache()
+
+    cache.disconnect.assert_awaited_once_with()
+    mock_litellm.disable_cache.assert_called_once_with()

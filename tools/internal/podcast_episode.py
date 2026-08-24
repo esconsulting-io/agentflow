@@ -7,10 +7,10 @@ from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 import io
 import math
-import os
 import re
 import shutil
 from typing import Annotated, Any
+import uuid
 import warnings
 
 import httpx
@@ -35,10 +35,19 @@ from framework.llm.model_registry import SupportedModelId, normalize_supported_m
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import LLMParams
+from framework.observability.usage_context import LLMUsageContext
 from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService
 from framework.services.service_registry import ServiceRegistry
-from framework.services.tenant_llm_service import TenantModelPolicyError, resolve_tenant_api_key, resolve_tenant_model
+from framework.services.tenant_llm_service import (
+    TenantModelPolicyError,
+    resolve_tenant_model,
+)
+from framework.services.xai_tts_service import (
+    XAITTSExecutionPlan as _XAITTSExecutionPlan,
+    resolve_xai_tts_execution_plan as _resolve_xai_tts_execution_plan,
+    synthesize_xai_tts_segment as _synthesize_segment,
+)
 from framework.utils.serialization import safe_json_loads
 
 logger = get_logger()
@@ -81,7 +90,6 @@ _tts_semaphore = asyncio.Semaphore(_MAX_TTS_CONCURRENCY)
 _TTS_TOTAL_TIMEOUT_SECONDS = 420.0
 _TTS_HTTP_TIMEOUT = httpx.Timeout(90.0, connect=10.0)
 _MAX_PODCAST_BYTES = 25 * 1024 * 1024
-_XAI_TTS_URL = "https://api.x.ai/v1/tts"
 _MP3_CONTENT_TYPE = "audio/mpeg"
 _CUSTOM_VOICE_ID_PATTERN = re.compile(r"^[a-z0-9]{8}$")
 _LANGUAGE_CODE_PATTERN = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$")
@@ -90,6 +98,8 @@ XAITTSVoiceId = Annotated[
     str,
     Field(json_schema_extra={"enum": list(_XAI_TTS_VOICE_IDS), "x-enum-labels": _XAI_TTS_VOICE_LABELS}),
 ]
+
+
 PodcastDurationMinutes = Annotated[
     float,
     Field(ge=2.0, le=10.0, description="Target podcast duration in minutes."),
@@ -433,47 +443,15 @@ async def _generate_script(
     )
 
 
-async def _resolve_xai_api_key(tenant_id: str | None) -> str:
-    try:
-        api_key = await resolve_tenant_api_key(tenant_id, _DEFAULT_SCRIPT_MODEL)
-    except RuntimeError as exc:
-        raise ToolError(str(exc), tool_name=_TOOL_NAME) from exc
-    api_key = api_key or os.getenv("XAI_API_KEY")
-    if not api_key:
-        raise ToolError("xAI API key is required to generate podcast audio.", tool_name=_TOOL_NAME)
-    return api_key
-
-
-async def _synthesize_segment(
-    client: httpx.AsyncClient,
+async def _synthesize_segments(
+    content: dict[str, Any],
     *,
-    api_key: str,
-    text: str,
-    voice_id: str,
+    execution_plan: _XAITTSExecutionPlan,
     language: str,
-) -> bytes:
-    response = await client.post(
-        _XAI_TTS_URL,
-        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-        json={
-            "text": text,
-            "voice_id": voice_id,
-            "language": language,
-            "output_format": {"codec": "mp3", "sample_rate": 24000, "bit_rate": 128000},
-        },
-    )
-    if response.status_code != 200:
-        raise ToolError(
-            f"xAI TTS request failed with status {response.status_code}.",
-            tool_name=_TOOL_NAME,
-            is_retryable=response.status_code in {429, 500, 503},
-        )
-    if not response.content:
-        raise ToolError("xAI TTS returned empty audio.", tool_name=_TOOL_NAME)
-    return response.content
-
-
-async def _synthesize_segments(content: dict[str, Any], *, api_key: str, language: str) -> list[bytes]:
+    tenant_id: str,
+    usage_context: LLMUsageContext,
+    usage_event_key_prefix: str,
+) -> list[bytes]:
     segments = content["script"]
     if not isinstance(segments, list) or len(segments) > _MAX_SCRIPT_SEGMENTS:
         raise ToolError(
@@ -483,17 +461,24 @@ async def _synthesize_segments(content: dict[str, Any], *, api_key: str, languag
 
     async with httpx.AsyncClient(timeout=_TTS_HTTP_TIMEOUT) as client:
 
-        async def _run_segment(segment: dict[str, Any]) -> bytes:
+        async def _run_segment(index: int, segment: dict[str, Any]) -> bytes:
             async with _tts_semaphore:
+                # xAI TTS does not return a durable request id. The UUID identifies this
+                # actual paid dispatch so a later retry cannot collide with it.
+                usage_event_key = f"{usage_event_key_prefix}:segment:{index}:{uuid.uuid4().hex}"
                 return await _synthesize_segment(
                     client,
-                    api_key=api_key,
+                    api_key=execution_plan.api_key,
                     text=segment["text"],
                     voice_id=segment["voice_id"],
                     language=language,
+                    tenant_id=tenant_id,
+                    usage_context=usage_context,
+                    usage_event_key=usage_event_key,
+                    execution_plan=execution_plan,
                 )
 
-        tasks = [asyncio.create_task(_run_segment(segment)) for segment in segments]
+        tasks = [asyncio.create_task(_run_segment(index, segment)) for index, segment in enumerate(segments)]
         try:
             done, pending = await asyncio.wait(
                 tasks,
@@ -704,8 +689,22 @@ async def create_podcast_episode(
             progress_updates=_PODCAST_EPISODE_PROGRESS_UPDATES,
             owner_label=_TOOL_NAME,
         )
-        api_key = await _resolve_xai_api_key(tenant)
-        chunks = await _synthesize_segments(content, api_key=api_key, language=language_code)
+        execution_plan = await _resolve_xai_tts_execution_plan(tenant)
+        usage_context = LLMUsageContext(
+            agent_id=runtime.identity.agent_id,
+            conversation_id=conversation_id,
+            call_id=runtime.execution.call_id,
+            parent_call_id=runtime.execution.parent_call_id,
+            root_call_id=runtime.execution.root_call_id,
+        )
+        chunks = await _synthesize_segments(
+            content,
+            execution_plan=execution_plan,
+            language=language_code,
+            tenant_id=tenant,
+            usage_context=usage_context,
+            usage_event_key_prefix=f"xai_tts:{artifact_id}:{runtime.execution.call_id}",
+        )
 
         yield await advance_artifact_progress(
             artifact_id,

@@ -68,6 +68,7 @@ from tests.integration.api.canonical_usage_columns import (
     CANONICAL_USAGE_COLUMNS_SQL,
     CANONICAL_USAGE_VALUES_SQL,
     canonical_usage_params,
+    truncate_exact_usage_events,
 )
 
 pytestmark = [
@@ -172,8 +173,7 @@ async def _clear_budget_state() -> None:
 async def _clear_usage_rows() -> None:
     db = await get_database()
     async with db.async_session_factory() as session:
-        await session.execute(sa.text("DELETE FROM llm_usage_events"))
-        await session.execute(sa.text("DELETE FROM tenant_month_spend"))
+        await truncate_exact_usage_events(session)
         await session.execute(sa.text("DELETE FROM persistence_outbox"))
         await session.commit()
 
@@ -212,7 +212,11 @@ async def _insert_usage_event(
                 "tenant_name": tenant,
                 "user_id": user_id,
                 "total_cost_usd": total_cost_usd,
-                **canonical_usage_params(tenant_name=tenant, created_at=None),
+                **canonical_usage_params(
+                    tenant_name=tenant,
+                    created_at=None,
+                    total_cost_usd=total_cost_usd,
+                ),
             },
         )
         await session.commit()
@@ -294,6 +298,62 @@ async def test_budget_usage_returns_rollup_contract_and_live_primary_status(auth
     assert body["primary_budget"]["effective_cap_usd"] == pytest.approx(LLM_BUDGET_PER_TENANT)
     assert isinstance(body["rollups"], list)
     assert isinstance(body["lineage"], list)
+
+
+async def test_budget_response_preserves_exact_spend_alongside_legacy_numbers(authed_client):
+    exact_cost = Decimal("0.1234567891234567890123456789")
+    context = tenant_budget_context(TENANT)
+    period_start = BudgetPeriod.from_instant(datetime.now(timezone.utc)).period_start
+    counter_key: str | None = None
+    try:
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            active = await get_active_budget_policy_in_session(session, policy_id="default")
+            specs = resolve_budget_counters(
+                budget_context=context,
+                policy=active.document.model_copy(update={"user_budget_enabled": False}),
+                reservation_usd=Decimal("1"),
+                attempt_dimensions=BudgetAttemptDimensions(),
+            )
+            counter_key = specs[0].counter_key
+            await provision_budget_counters_in_session(
+                session,
+                period_start=period_start,
+                budget_context=context,
+                counter_specs=specs,
+                policy_id=active.policy_id,
+                policy_version=active.version,
+                policy_digest=active.digest,
+            )
+            await session.execute(
+                sa.text(
+                    "UPDATE budget_monthly_balances SET committed_cost_usd = :exact_cost "
+                    "WHERE period_start = :period_start AND counter_key = :counter_key"
+                ),
+                {"exact_cost": exact_cost, "period_start": period_start, "counter_key": counter_key},
+            )
+            await session.commit()
+
+        async with authed_client as client:
+            response = await client.get("/api/v1/admin/budget")
+
+        assert response.status_code == 200, response.text
+        primary = response.json()["primary_budget"]
+        assert isinstance(primary["committed_cost_usd"], float)
+        assert primary["committed_cost_usd_exact"] == str(exact_cost)
+        assert f'"committed_cost_usd_exact":"{exact_cost}"' in response.text
+    finally:
+        if counter_key is not None:
+            db = await get_database()
+            async with db.async_session_factory() as session:
+                await session.execute(
+                    sa.text(
+                        "DELETE FROM budget_monthly_balances "
+                        "WHERE period_start = :period_start AND counter_key = :counter_key"
+                    ),
+                    {"period_start": period_start, "counter_key": counter_key},
+                )
+                await session.commit()
 
 
 async def test_put_sets_value_and_get_reflects(authed_client):

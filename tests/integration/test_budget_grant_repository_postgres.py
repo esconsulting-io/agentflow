@@ -40,8 +40,156 @@ from framework.budget.identity import (
     canonical_reporting_lineage_key,
 )
 from framework.budget.recovery import run_budget_redis_recovery
+from tests.integration.api.canonical_usage_columns import (
+    CANONICAL_USAGE_COLUMNS_SQL,
+    CANONICAL_USAGE_VALUES_SQL,
+    canonical_usage_params,
+)
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+
+
+async def test_counter_provisioning_seeds_only_exact_execution_spend() -> None:
+    database_url = os.getenv("BUDGET_TEST_DATABASE_URL")
+    if not database_url:
+        pytest.skip("BUDGET_TEST_DATABASE_URL is required for the real PostgreSQL budget test")
+    if database_url.startswith("postgresql://"):
+        database_url = database_url.replace("postgresql://", "postgresql+asyncpg://", 1)
+    engine = create_async_engine(database_url)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    tenant_name = f"exact-seed-{uuid.uuid4().hex}"
+    context = BudgetContext(
+        provider="default",
+        primarySubject=BudgetSubject(provider="default", subjectType="tenant", subjectId=tenant_name),
+    )
+    subject_key = canonical_budget_subject_key(context)
+    now = datetime.now(timezone.utc)
+    period_start = BudgetPeriod.from_instant(now).period_start
+    spec = BudgetCounterSpec(
+        subject_key=subject_key,
+        counter_kind="primary",
+        dimension_set_key=canonical_dimension_set_key({}),
+        monthly_cap_usd=Decimal("10"),
+        reservation_usd=Decimal("1"),
+    )
+    insert_sql = sa.text(
+        f"""
+        INSERT INTO llm_usage_events (
+            created_at, tenant_name, user_id, principal_type, provider, model_name,
+            input_tokens, output_tokens, input_cost_usd, output_cost_usd,
+            total_cost_usd, pricing_version, success, usage_event_key,
+            {CANONICAL_USAGE_COLUMNS_SQL}
+        ) VALUES (
+            :created_at, :tenant_name, :user_id, 'human', 'openai', :model_name,
+            1, 1, :total_cost_usd, 0,
+            :total_cost_usd, :pricing_version, true, :usage_event_key,
+            {CANONICAL_USAGE_VALUES_SQL}
+        )
+        """
+    )
+    exact_cost = Decimal("2.500000001")
+    legacy_cost = Decimal("99.99")
+    try:
+        async with sessions() as session:
+            exact_params = canonical_usage_params(
+                tenant_name=tenant_name,
+                created_at=now,
+                total_cost_usd=exact_cost,
+            )
+            await session.execute(
+                insert_sql,
+                {
+                    "created_at": now,
+                    "tenant_name": tenant_name,
+                    "user_id": f"user-{tenant_name}",
+                    "model_name": "gpt-exact",
+                    "total_cost_usd": exact_cost,
+                    "pricing_version": "exact-v1",
+                    "usage_event_key": f"exact-{tenant_name}",
+                    **exact_params,
+                },
+            )
+            constraint_definition = await session.scalar(
+                sa.text(
+                    """
+                    SELECT pg_get_constraintdef(oid)
+                    FROM pg_constraint
+                    WHERE conrelid = 'llm_usage_events'::regclass
+                      AND conname = 'llm_usage_events_execution_charge_envelope_check'
+                    """
+                )
+            )
+            assert constraint_definition is not None
+            await session.execute(
+                sa.text("ALTER TABLE llm_usage_events DROP CONSTRAINT llm_usage_events_execution_charge_envelope_check")
+            )
+            legacy_params = {
+                **canonical_usage_params(
+                    tenant_name=tenant_name,
+                    created_at=now,
+                    total_cost_usd=legacy_cost,
+                ),
+                "accounting_contract_version": 0,
+                "usage_event_digest": None,
+                "billable_line_items": None,
+                "charge_source": None,
+                "charge_currency": None,
+                "charge_digest": None,
+                "charge_source_reference": None,
+                "installation_id": None,
+                "billing_scope_id": None,
+                "credential_version_id": None,
+                "rate_card_id": None,
+            }
+            await session.execute(
+                insert_sql,
+                {
+                    "created_at": now,
+                    "tenant_name": tenant_name,
+                    "user_id": f"user-{tenant_name}",
+                    "model_name": "legacy-estimate",
+                    "total_cost_usd": legacy_cost,
+                    "pricing_version": "legacy-estimate",
+                    "usage_event_key": f"legacy-{tenant_name}",
+                    **legacy_params,
+                },
+            )
+            await session.execute(
+                sa.text(
+                    "ALTER TABLE llm_usage_events ADD CONSTRAINT "
+                    "llm_usage_events_execution_charge_envelope_check "
+                    f"{constraint_definition}"
+                )
+            )
+            await session.execute(sa.text("UPDATE budget_redis_state SET state = 'active' WHERE singleton_id = 1"))
+
+            await provision_budget_counters_in_session(
+                session,
+                period_start=period_start,
+                budget_context=context,
+                counter_specs=(spec,),
+                policy_id="exact-spend-test",
+                policy_version=1,
+                policy_digest="e" * 64,
+            )
+            balance = (
+                await session.execute(
+                    sa.text(
+                        """
+                        SELECT committed_cost_usd, request_count, over_limit
+                        FROM budget_monthly_balances
+                        WHERE period_start = :period_start AND counter_key = :counter_key
+                        """
+                    ),
+                    {"period_start": period_start, "counter_key": spec.counter_key},
+                )
+            ).one()
+            assert Decimal(balance.committed_cost_usd) == exact_cost
+            assert balance.request_count == 2
+            assert balance.over_limit is False
+            await session.rollback()
+    finally:
+        await engine.dispose()
 
 
 async def test_redis_recovery_retains_grants_in_bounded_retry_safe_batches() -> None:

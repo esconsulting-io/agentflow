@@ -11,11 +11,12 @@ misses the cache and re-embeds.
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -39,8 +40,12 @@ def _mock_metrics_client():
         yield client
 
 
-async def _noop_resolve_tenant_api_key(_tenant_id, _model):
-    return None
+async def _resolve_test_credentials(_tenant_id, _model):
+    return ResolvedLiteLLMCredentials(
+        billing_scope_id="billing-scope-test",
+        credential_version_id="credential-version-test",
+        billing_scope_kind="platform",
+    )
 
 
 async def test_query_cache_key_includes_model(admitted_budget_context, _mock_budget, _mock_metrics_client):
@@ -56,8 +61,12 @@ async def test_query_cache_key_includes_model(admitted_budget_context, _mock_bud
             side_effect=_fake_aembedding,
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.resolve_tenant_api_key",
-            side_effect=_noop_resolve_tenant_api_key,
+            "framework.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
+            side_effect=_resolve_test_credentials,
+        ),
+        patch(
+            "framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",
+            new=AsyncMock(return_value=True),
         ),
     ):
         await embedder.embed_query("hello")
@@ -94,8 +103,12 @@ async def test_model_rotation_misses_cache(admitted_budget_context, _mock_budget
             side_effect=_fake_aembedding,
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.resolve_tenant_api_key",
-            side_effect=_noop_resolve_tenant_api_key,
+            "framework.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
+            side_effect=_resolve_test_credentials,
+        ),
+        patch(
+            "framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",
+            new=AsyncMock(return_value=True),
         ),
     ):
         result = await embedder.embed_query("hello")

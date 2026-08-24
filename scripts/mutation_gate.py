@@ -71,6 +71,12 @@ class Mutation:
     new: str
     impact: str
     tests: tuple[str, ...]
+    # Some contracts are only observable against a real database -- a SQL sum
+    # cannot be checked by asserting on the query text. Those entries are
+    # skipped, loudly, when DATABASE_URL is unset, so a machine without a
+    # database still runs the rest of the catalog instead of aborting on a
+    # baseline it was never able to satisfy.
+    requires_database: bool = False
 
 
 MUTATIONS: tuple[Mutation, ...] = (
@@ -93,8 +99,8 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M3-prompt-cache-off",
         "framework/llm/_prompt_cache.py",
-        '"cache_control": _cache_control_marker(default_ttl, env_var=ttl_env_var),',
-        '"cache_control": None,',
+        '"text": content,\n                "cache_control": _cache_control_marker(ttl),',
+        '"text": content,\n                "cache_control": None,',
         "Anthropic prompt caching disabled: full prefill on every call.",
         ("tests/component/llm/test_anthropic_cache_ttl.py",),
     ),
@@ -338,6 +344,62 @@ MUTATIONS: tuple[Mutation, ...] = (
             "test_scenario_11_no_rendered_byte_comes_from_a_wall_clock",
         ),
     ),
+    # M25-M28 are the money paths. Their failure mode is not a slow request or
+    # a lost cache -- it is a wrong number on an invoice, in a direction the
+    # tenant either overpays or AgentFlow eats. Each mutation below is a bug
+    # that would ship silently: no exception, no log, just a different total.
+    Mutation(
+        "M25-ceiling-fallback-removed",
+        "framework/llm/litellm_service.py",
+        '    to record and its original error stands.\n    """\n'
+        "    if charge_plan is not None and charge_plan.rate_card is not None:",
+        '    to record and its original error stands.\n    """\n'
+        "    return None\n"
+        "    if charge_plan is not None and charge_plan.rate_card is not None:",
+        "A provider that was paid but returned no usable receipt has its charge dropped entirely "
+        "instead of bounded, so real spend never reaches the ledger.",
+        (
+            "tests/component/llm/test_litellm_service_core.py::"
+            "test_non_stream_exact_provider_missing_receipt_records_a_ceiling_and_returns",
+        ),
+    ),
+    Mutation(
+        "M26-month-spend-drops-pending",
+        "framework/billing/monthly_spend.py",
+        "        SELECT * FROM recorded\n        UNION ALL\n        SELECT * FROM pending",
+        "        SELECT * FROM recorded",
+        "Month-to-date spend counts only charges that have already landed, so everything still in the "
+        "outbox is invisible to budget admission and a tenant spends past its cap.",
+        # The pending half is a SQL sum: it is only observable against a real
+        # database, and asserting on the query text would pin the syntax rather
+        # than the number. Requires a DATABASE_URL whose schema is current.
+        (
+            "tests/integration/test_outbox_llm_usage.py::TestRecordLlmUsageHandler::"
+            "test_recorded_monthly_spend_counts_every_contract_version_once",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M27-charge-digest-not-fenced",
+        "framework/billing/llm_usage_writer.py",
+        '        or existing["charge_digest"] != expected_charge_digest\n',
+        "",
+        "A usage_event_key already bound to one priced charge silently accepts a retry carrying a "
+        "different charge, so a replay can rewrite what the tenant was billed for.",
+        ("tests/unit/framework/billing/test_llm_usage_writer.py",),
+    ),
+    Mutation(
+        "M28-month-spend-counter-narrow",
+        "migrations/versions/0211_exact_provider_cost_precision.py",
+        '    ("tenant_month_spend", "total_cost_usd", 20, 8),\n',
+        "",
+        "The month-spend counter stays NUMERIC(20, 8) while the ledger it copies goes unconstrained, so "
+        "PostgreSQL rounds every exact provider receipt on the way into the counter and the two disagree.",
+        (
+            "tests/unit/framework/test_exact_provider_cost_precision_migration.py::"
+            "test_the_month_spend_counter_is_widened_with_the_ledger_it_copies",
+        ),
+    ),
 )
 
 
@@ -390,6 +452,11 @@ def main() -> None:
     args = parser.parse_args()
 
     selected = [m for m in MUTATIONS if not args.id or m.id in set(args.id)]
+    if not os.environ.get("DATABASE_URL"):
+        deferred = [m for m in selected if m.requires_database]
+        selected = [m for m in selected if not m.requires_database]
+        for mutation in deferred:
+            print(f"{mutation.id}: SKIPPED — needs DATABASE_URL (a real-database contract)")
 
     if args.list:
         for mutation in selected:

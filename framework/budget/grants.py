@@ -19,6 +19,15 @@ class BudgetGrantInvariantError(RuntimeError):
     """Durable grant accounting cannot be advanced without violating conservation."""
 
 
+def exact_actual_usd(value: Decimal | int) -> Decimal:
+    """Validate a provider actual without applying the enforcement quantum."""
+
+    amount = value if isinstance(value, Decimal) else Decimal(str(value))
+    if not amount.is_finite() or amount < 0:
+        raise ValueError("Actual provider cost must be finite and non-negative")
+    return amount
+
+
 @dataclass(frozen=True, slots=True)
 class BudgetCounterFunding:
     """Authoritative balance state locked only on the bounded refill path."""
@@ -47,9 +56,9 @@ class BudgetCounterFunding:
                 raise ValueError(f"{field_name} must be positive")
         if self.settlement_watermark < 0:
             raise ValueError("settlement_watermark must be non-negative")
+        object.__setattr__(self, "committed_actual_usd", exact_actual_usd(self.committed_actual_usd))
         for field_name in (
             "monthly_cap_usd",
-            "committed_actual_usd",
             "unsettled_reserved_usd",
             "outstanding_granted_usd",
             "retained_recovery_usd",
@@ -95,7 +104,7 @@ class BudgetCounterEventFold:
             raise ValueError("Unsupported budget counter event kind")
         object.__setattr__(self, "reserved_cost_usd", exact_usd(self.reserved_cost_usd))
         if self.actual_cost_usd is not None:
-            object.__setattr__(self, "actual_cost_usd", exact_usd(self.actual_cost_usd))
+            object.__setattr__(self, "actual_cost_usd", exact_actual_usd(self.actual_cost_usd))
         if self.event_kind == "settled" and self.actual_cost_usd is None:
             raise ValueError("settled events require actual_cost_usd")
 
@@ -133,7 +142,7 @@ def fold_counter_events(
             unsettled -= reserved
             actual = event.actual_cost_usd or _ZERO
             committed += actual
-            unused = max(reserved - actual, _ZERO)
+            unused = max(reserved - exact_usd(actual), _ZERO)
             if same_fence and event.redis_capacity_returned:
                 outstanding += unused
             else:
@@ -233,5 +242,6 @@ __all__ = [
     "CapacityGrantIntent",
     "FoldedBudgetCounter",
     "fold_counter_events",
+    "exact_actual_usd",
     "issue_capacity_grant",
 ]

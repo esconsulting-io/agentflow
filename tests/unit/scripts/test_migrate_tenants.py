@@ -3,8 +3,10 @@ from __future__ import annotations
 from contextlib import contextmanager
 import importlib.util
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
+import yaml
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 SCRIPT_PATH = PROJECT_ROOT / "scripts" / "migrate_tenants.py"
@@ -192,7 +194,52 @@ def test_discover_tenants_from_postgres_respects_explicit_exclusions() -> None:
     assert tenants == ["syncly"]
 
 
+def test_discover_tenants_from_postgres_excludes_control_database() -> None:
+    connector = _FakeAdminConnector(
+        existing=True,
+        rows=[
+            ("agentflow_control",),
+            ("tenant_a",),
+        ],
+    )
+
+    tenants = migrate_tenants.discover_tenants_from_postgres(
+        env={
+            **_aurora_env(),
+            "AGENTFLOW_CONTROL_DATABASE_URL": "postgresql://agentflow:secret@postgres/agentflow_control",
+        },
+        connector=connector,
+    )
+
+    assert tenants == ["tenant_a"]
+
+
+@pytest.mark.parametrize(
+    ("env_var", "configured_tenants"),
+    [
+        ("TENANT", "agentflow_control"),
+        ("TENANT_NAMES", "tenant_a agentflow_control"),
+        ("TENANT_DATABASES", "agentflow_control,tenant_a"),
+    ],
+)
+def test_resolve_tenants_rejects_control_database_in_explicit_configuration(
+    env_var: str,
+    configured_tenants: str,
+) -> None:
+    with pytest.raises(
+        ValueError,
+        match="Control database 'agentflow_control' cannot be configured as a tenant database",
+    ):
+        migrate_tenants.resolve_tenants(
+            env={
+                env_var: configured_tenants,
+                "AGENTFLOW_CONTROL_DATABASE_URL": "postgresql://agentflow:secret@postgres/agentflow_control",
+            }
+        )
+
+
 def test_main_returns_zero_when_all_tenant_migrations_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(migrate_tenants, "run_model_catalog_migration", lambda: True)
     monkeypatch.setattr(migrate_tenants, "resolve_tenants", lambda: ["tenant-a", "tenant-b"])
     monkeypatch.setattr(
         migrate_tenants,
@@ -204,6 +251,7 @@ def test_main_returns_zero_when_all_tenant_migrations_pass(monkeypatch: pytest.M
 
 
 def test_main_returns_non_zero_when_any_tenant_migration_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(migrate_tenants, "run_model_catalog_migration", lambda: True)
     monkeypatch.setattr(migrate_tenants, "resolve_tenants", lambda: ["tenant-a", "tenant-b"])
     monkeypatch.setattr(
         migrate_tenants,
@@ -212,6 +260,98 @@ def test_main_returns_non_zero_when_any_tenant_migration_fails(monkeypatch: pyte
     )
 
     assert migrate_tenants.main() == 1
+
+
+def test_rollout_runs_configured_catalog_migration_before_tenant_migrations(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+
+    def migrate_catalog() -> bool:
+        calls.append("catalog")
+        return True
+
+    def migrate_tenant_set(tenants: list[str]) -> tuple[list[str], list[str]]:
+        calls.append(f"tenants:{','.join(tenants)}")
+        return list(tenants), []
+
+    monkeypatch.setattr(migrate_tenants, "run_model_catalog_migration", migrate_catalog)
+    monkeypatch.setattr(migrate_tenants, "resolve_tenants", lambda: ["tenant-a"])
+    monkeypatch.setattr(migrate_tenants, "run_all_tenant_migrations", migrate_tenant_set)
+
+    assert migrate_tenants.main() == 0
+    assert calls == ["catalog", "tenants:tenant-a"]
+
+
+def test_catalog_migration_failure_aborts_rollout_before_tenant_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(migrate_tenants, "run_model_catalog_migration", lambda: False)
+    monkeypatch.setattr(
+        migrate_tenants,
+        "resolve_tenants",
+        lambda: (_ for _ in ()).throw(AssertionError("tenant discovery must not run")),
+    )
+
+    assert migrate_tenants.main() == 1
+
+
+def test_catalog_migration_runner_uses_the_dedicated_script_when_configured() -> None:
+    captured: dict[str, object] = {}
+
+    def run(command, **kwargs):
+        captured["command"] = command
+        captured.update(kwargs)
+        return migrate_tenants.subprocess.CompletedProcess(command, 0)
+
+    database_url = "postgresql://catalog-user:secret@catalog.internal/model_catalog"
+    installation_id = str(uuid4())
+
+    assert (
+        migrate_tenants.run_model_catalog_migration(
+            env={
+                "AGENTFLOW_CONTROL_DATABASE_URL": database_url,
+                "AGENTFLOW_INSTALLATION_ID": installation_id,
+            },
+            runner=run,
+        )
+        is True
+    )
+    assert captured["command"] == [migrate_tenants.sys.executable, "scripts/migrate_model_catalog.py"]
+    assert captured["cwd"] == str(PROJECT_ROOT)
+    assert captured["env"] == {
+        "AGENTFLOW_CONTROL_DATABASE_URL": database_url,
+        "AGENTFLOW_INSTALLATION_ID": installation_id,
+    }
+    assert captured["check"] is False
+    assert captured["text"] is True
+
+
+def test_catalog_migration_runner_skips_when_global_store_is_not_configured() -> None:
+    def run(*_args, **_kwargs):
+        raise AssertionError("catalog migration subprocess must not run without a configured store")
+
+    assert migrate_tenants.run_model_catalog_migration(env={}, runner=run) is True
+
+
+def test_catalog_migration_runner_rejects_missing_installation_id() -> None:
+    def run(*_args, **_kwargs):
+        raise AssertionError("migration subprocess must not run without an installation identity")
+
+    assert (
+        migrate_tenants.run_model_catalog_migration(
+            env={"AGENTFLOW_CONTROL_DATABASE_URL": "postgresql://agentflow:secret@postgres/agentflow_control"},
+            runner=run,
+        )
+        is False
+    )
+
+
+def test_compose_rollout_forwards_control_database_identity_to_the_migration_task() -> None:
+    compose = yaml.safe_load((PROJECT_ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+    migration_service = compose["services"]["db-migrate"]
+    runtime_services = [compose["services"]["agentflow"], compose["services"]["agentflow-dev"]]
+
+    assert migration_service["command"] == ["python", "scripts/migrate_tenants.py"]
+    for service in [migration_service, *runtime_services]:
+        assert "AGENTFLOW_CONTROL_DATABASE_URL=${AGENTFLOW_CONTROL_DATABASE_URL:-}" in service["environment"]
+        assert "AGENTFLOW_INSTALLATION_ID=${AGENTFLOW_INSTALLATION_ID:-}" in service["environment"]
 
 
 def _aurora_env() -> dict[str, str]:

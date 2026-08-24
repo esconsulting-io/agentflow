@@ -1,0 +1,23 @@
+{
+  "schema_version": "provider-pricing-capture/v1",
+  "captured_at": "2026-08-21T12:00:00Z",
+  "provider": "anthropic",
+  "model": "anthropic/example-model",
+  "route": {
+    "provider": "anthropic",
+    "url": "https://api.anthropic.com/v1/messages"
+  },
+  "response_headers": {
+    "request-id": "req-anthropic-fixture"
+  },
+  "response": {
+    "id": "msg-anthropic-fixture",
+    "model": "example-model",
+    "usage": {
+      "input_tokens": 800,
+      "output_tokens": 500,
+      "cache_read_input_tokens": 200,
+      "cache_creation_input_tokens": 0
+    }
+  }
+}

@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 from dataclasses import dataclass
 import os
-from typing import Any
+import time
+from typing import Any, Literal
 
 import httpx
 
 from framework.llm.model_registry import get_model_provider
 from framework.services.tenant_llm_service import (
     OPENROUTER_PROVIDER_ID,
+    ResolvedLiteLLMCredentials,
+    provider_entitlement_reason,
     resolve_tenant_litellm_credentials,
 )
 
@@ -22,6 +26,27 @@ _PROVIDER_LIST_URLS: dict[str, str] = {
     "google": "https://generativelanguage.googleapis.com/v1beta/models",
     OPENROUTER_PROVIDER_ID: "https://openrouter.ai/api/v1/models",
 }
+_OPENROUTER_KEY_URL = "https://openrouter.ai/api/v1/key"
+
+# Provider entitlement changes should reach a warm process quickly without
+# making every dropdown request fan out to provider APIs. Unknown results get a
+# much shorter TTL so a transient auth/network failure cannot suppress probing.
+_PROVIDER_MODEL_ACCESS_SUCCESS_TTL_SECONDS = 30.0
+_PROVIDER_MODEL_ACCESS_FAILURE_TTL_SECONDS = 1.0
+_PROVIDER_MODEL_ACCESS_CACHE_MAX_ENTRIES = 512
+
+ProviderCredentialMode = Literal["active", "platform", "byo"]
+_ProviderProbeKey = tuple[str, str, str, ProviderCredentialMode]
+
+
+@dataclass(frozen=True)
+class _ProviderModelAccessCacheEntry:
+    provider_model_ids: frozenset[str] | None
+    expires_at: float
+
+
+_provider_model_access_cache: OrderedDict[_ProviderProbeKey, _ProviderModelAccessCacheEntry] = OrderedDict()
+_provider_model_access_inflight: dict[_ProviderProbeKey, asyncio.Task[set[str] | None]] = {}
 
 
 @dataclass(frozen=True)
@@ -30,6 +55,21 @@ class ProviderModelAccess:
 
     accessible: bool | None
     reason: str | None = None
+
+
+class ProviderCredentialValidationError(ValueError):
+    """Candidate provider credentials could not be verified without inference."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "provider_error",
+        model_id: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.model_id = model_id
 
 
 def _provider_name_for_model(model_id: str) -> str:
@@ -91,14 +131,7 @@ def _candidate_provider_model_ids(model_id: str) -> set[str]:
 def _model_is_listed(model_id: str, provider_model_ids: set[str]) -> bool:
     if not provider_model_ids:
         return False
-    candidates = _candidate_provider_model_ids(model_id)
-    if candidates & provider_model_ids:
-        return True
-    return any(
-        provider_model.endswith(f"/{candidate}") or provider_model == candidate
-        for candidate in candidates
-        for provider_model in provider_model_ids
-    )
+    return bool(_candidate_provider_model_ids(model_id) & provider_model_ids)
 
 
 _PROVIDER_ENV_KEYS: dict[str, str] = {
@@ -118,21 +151,34 @@ def _provider_env_api_key(provider: str) -> str | None:
     return value or None
 
 
-async def _fetch_provider_model_ids(
+def _provider_model_list_payload_is_authoritative(provider: str, payload: Any) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    list_field = "models" if provider == "google" else "data"
+    return isinstance(payload.get(list_field), list)
+
+
+async def _request_provider_model_ids(
     *,
     tenant_id: str,
     provider: str,
+    credential_mode: ProviderCredentialMode = "active",
+    credentials: ResolvedLiteLLMCredentials | None = None,
     timeout_s: float = 10.0,
-) -> set[str] | None:
+) -> set[str]:
     list_url = _PROVIDER_LIST_URLS.get(provider)
     if list_url is None:
-        return None
+        raise ProviderCredentialValidationError(f"Provider {provider!r} does not expose model discovery")
 
-    probe_model = next(iter(_candidate_provider_model_ids(f"{provider}/probe")), provider)
-    try:
-        credentials = await resolve_tenant_litellm_credentials(tenant_id, probe_model)
-    except (RuntimeError, ValueError):
-        return None
+    if credentials is None:
+        try:
+            credentials = await resolve_tenant_litellm_credentials(
+                tenant_id,
+                f"{provider}/probe",
+                credential_mode=credential_mode,
+            )
+        except (RuntimeError, ValueError) as exc:
+            raise ProviderCredentialValidationError("Provider credentials are unavailable") from exc
 
     params = credentials.params
     headers: dict[str, str] = {"Accept": "application/json"}
@@ -142,29 +188,198 @@ async def _fetch_provider_model_ids(
     if not isinstance(api_key, str) or not api_key.strip():
         api_key = _provider_env_api_key(provider)
     if not isinstance(api_key, str) or not api_key.strip():
-        return None
+        raise ProviderCredentialValidationError("Provider API key is unavailable")
 
     if provider == "google":
         headers["x-goog-api-key"] = api_key.strip()
+    elif provider == "anthropic":
+        headers["x-api-key"] = api_key.strip()
+        headers["anthropic-version"] = "2023-06-01"
+        headers.pop("Authorization", None)
     else:
         headers["Authorization"] = f"Bearer {api_key.strip()}"
 
     if provider == OPENROUTER_PROVIDER_ID:
-        referer = params.get("http_referer") or params.get("HTTP-Referer")
-        title = params.get("x_title") or params.get("X-Title")
+        extra_headers = params.get("extra_headers")
+        referer = extra_headers.get("HTTP-Referer") if isinstance(extra_headers, dict) else None
+        title = extra_headers.get("X-OpenRouter-Title") if isinstance(extra_headers, dict) else None
         if isinstance(referer, str) and referer.strip():
             headers["HTTP-Referer"] = referer.strip()
         if isinstance(title, str) and title.strip():
-            headers["X-Title"] = title.strip()
+            headers["X-OpenRouter-Title"] = title.strip()
 
     try:
         async with httpx.AsyncClient(timeout=timeout_s) as client:
+            if provider == OPENROUTER_PROVIDER_ID:
+                key_response = await client.get(_OPENROUTER_KEY_URL, headers=headers)
+                if key_response.status_code != 200:
+                    raise ProviderCredentialValidationError(
+                        f"Provider credential validation failed with HTTP {key_response.status_code}",
+                        code=("credential_rejected" if key_response.status_code in {401, 403} else "provider_error"),
+                    )
             response = await client.get(request_url, headers=headers)
             if response.status_code != 200:
-                return None
-            return _normalize_provider_model_ids(provider, response.json())
-    except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
+                raise ProviderCredentialValidationError(
+                    f"Provider credential validation failed with HTTP {response.status_code}",
+                    code=("credential_rejected" if response.status_code in {401, 403} else "provider_error"),
+                )
+            payload = response.json()
+            if not _provider_model_list_payload_is_authoritative(provider, payload):
+                raise ProviderCredentialValidationError("Provider model discovery returned an invalid response")
+            return _normalize_provider_model_ids(provider, payload)
+    except ProviderCredentialValidationError:
+        raise
+    except httpx.TimeoutException as exc:
+        raise ProviderCredentialValidationError(
+            "Provider credential validation timed out",
+            code="provider_timeout",
+        ) from exc
+    except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise ProviderCredentialValidationError("Provider credential validation failed") from exc
+
+
+async def _fetch_provider_model_ids(
+    *,
+    tenant_id: str,
+    provider: str,
+    credential_mode: ProviderCredentialMode = "active",
+    credentials: ResolvedLiteLLMCredentials | None = None,
+    timeout_s: float = 10.0,
+) -> set[str] | None:
+    try:
+        return await _request_provider_model_ids(
+            tenant_id=tenant_id,
+            provider=provider,
+            credential_mode=credential_mode,
+            credentials=credentials,
+            timeout_s=timeout_s,
+        )
+    except ProviderCredentialValidationError:
         return None
+
+
+async def validate_candidate_provider_credentials(
+    *,
+    provider: str,
+    api_key: str,
+    model_ids: list[str],
+) -> None:
+    """Validate candidate credentials through provider-owned, non-billable APIs."""
+    listed_models = await _request_provider_model_ids(
+        tenant_id="candidate",
+        provider=provider,
+        credentials=ResolvedLiteLLMCredentials(params={"api_key": api_key}),
+    )
+    unavailable = next((model_id for model_id in model_ids if not _model_is_listed(model_id, listed_models)), None)
+    if unavailable is not None:
+        raise ProviderCredentialValidationError(
+            f"Provider credentials for {provider!r} do not include {unavailable.split('/', 1)[-1]!r}",
+            code="model_not_accessible",
+            model_id=unavailable,
+        )
+
+
+def _read_provider_model_access_cache(key: _ProviderProbeKey) -> tuple[bool, set[str] | None]:
+    entry = _provider_model_access_cache.get(key)
+    if entry is None:
+        return False, None
+    if time.monotonic() >= entry.expires_at:
+        del _provider_model_access_cache[key]
+        return False, None
+    _provider_model_access_cache.move_to_end(key)
+    if entry.provider_model_ids is None:
+        return True, None
+    return True, set(entry.provider_model_ids)
+
+
+def _store_provider_model_access_cache(key: _ProviderProbeKey, provider_model_ids: set[str] | None) -> None:
+    ttl_seconds = (
+        _PROVIDER_MODEL_ACCESS_SUCCESS_TTL_SECONDS
+        if provider_model_ids is not None
+        else _PROVIDER_MODEL_ACCESS_FAILURE_TTL_SECONDS
+    )
+    _provider_model_access_cache[key] = _ProviderModelAccessCacheEntry(
+        provider_model_ids=frozenset(provider_model_ids) if provider_model_ids is not None else None,
+        expires_at=time.monotonic() + ttl_seconds,
+    )
+    _provider_model_access_cache.move_to_end(key)
+    while len(_provider_model_access_cache) > _PROVIDER_MODEL_ACCESS_CACHE_MAX_ENTRIES:
+        _provider_model_access_cache.popitem(last=False)
+
+
+async def _fetch_and_cache_provider_model_ids(
+    *,
+    key: _ProviderProbeKey,
+    tenant_id: str,
+    provider: str,
+    credentials: ResolvedLiteLLMCredentials,
+) -> set[str] | None:
+    try:
+        provider_model_ids = await _fetch_provider_model_ids(
+            tenant_id=tenant_id,
+            provider=provider,
+            credentials=credentials,
+        )
+    except Exception:  # noqa: BLE001 - provider probing must remain advisory
+        provider_model_ids = None
+    _store_provider_model_access_cache(key, provider_model_ids)
+    return provider_model_ids
+
+
+def _provider_model_access_probe_completed(
+    key: _ProviderProbeKey,
+    task: asyncio.Task[set[str] | None],
+) -> None:
+    if _provider_model_access_inflight.get(key) is task:
+        del _provider_model_access_inflight[key]
+    if task.cancelled():
+        return
+    task.exception()
+
+
+async def _cached_provider_model_ids(
+    *,
+    tenant_id: str,
+    provider: str,
+    credential_mode: ProviderCredentialMode,
+) -> set[str] | None:
+    if provider not in _PROVIDER_LIST_URLS:
+        return None
+
+    try:
+        credentials = await resolve_tenant_litellm_credentials(
+            tenant_id,
+            f"{provider}/probe",
+            credential_mode=credential_mode,
+        )
+    except (RuntimeError, ValueError):
+        return None
+
+    credential_version_id = credentials.credential_version_id
+    if not isinstance(credential_version_id, str) or not credential_version_id.strip():
+        return None
+
+    key = (tenant_id, provider, credential_version_id.strip(), credential_mode)
+    cache_hit, provider_model_ids = _read_provider_model_access_cache(key)
+    if cache_hit:
+        return provider_model_ids
+
+    task = _provider_model_access_inflight.get(key)
+    if task is None:
+        task = asyncio.create_task(
+            _fetch_and_cache_provider_model_ids(
+                key=key,
+                tenant_id=tenant_id,
+                provider=provider,
+                credentials=credentials,
+            )
+        )
+        _provider_model_access_inflight[key] = task
+        task.add_done_callback(
+            lambda completed, probe_key=key: _provider_model_access_probe_completed(probe_key, completed)
+        )
+
+    return await asyncio.shield(task)
 
 
 def _provider_list_probe_result(result: set[str] | None | BaseException) -> set[str] | None:
@@ -173,26 +388,88 @@ def _provider_list_probe_result(result: set[str] | None | BaseException) -> set[
     return result
 
 
+async def _cached_only_provider_model_ids(
+    *,
+    tenant_id: str,
+    provider: str,
+    credential_mode: ProviderCredentialMode,
+) -> set[str] | None:
+    """Read one provider's model list from cache without ever probing.
+
+    The dispatch path cannot afford a provider round trip, and an unknown
+    answer costs nothing there: the gate fails open, so a cold cache simply
+    leaves dispatch exactly as it was before the probe existed.
+    """
+    if provider not in _PROVIDER_LIST_URLS:
+        return None
+    # Resolving credentials just to build the cache key would itself be a
+    # database read on a cold credential cache -- a cost paid on the dispatch
+    # path for a lookup that is about to miss anyway. Nothing has been probed
+    # for this tenant and provider unless a key already exists, so check that
+    # first: it is a bounded in-memory scan and it short-circuits the common
+    # case to zero I/O.
+    if not any(key[0] == tenant_id and key[1] == provider for key in _provider_model_access_cache):
+        return None
+    try:
+        credentials = await resolve_tenant_litellm_credentials(
+            tenant_id,
+            f"{provider}/probe",
+            credential_mode=credential_mode,
+        )
+    except (RuntimeError, ValueError):
+        return None
+    credential_version_id = credentials.credential_version_id
+    if not isinstance(credential_version_id, str) or not credential_version_id.strip():
+        return None
+    _, provider_model_ids = _read_provider_model_access_cache(
+        (tenant_id, provider, credential_version_id.strip(), credential_mode)
+    )
+    return provider_model_ids
+
+
 async def resolve_provider_model_access(
     *,
     tenant_id: str,
     model_ids: list[str],
+    credential_mode: ProviderCredentialMode = "active",
+    cached_only: bool = False,
+    deadline_s: float | None = None,
 ) -> dict[str, ProviderModelAccess]:
     """Return provider access annotations for ``model_ids``.
 
     ``accessible`` is ``True`` when the provider model list includes the model,
     ``False`` when the list was fetched and the model is missing, and ``None``
     when access could not be verified (unsupported provider or missing key).
+
+    ``cached_only`` never issues a provider request, so the caller pays no
+    network latency and simply gets ``None`` for anything not already probed.
+    ``deadline_s`` bounds how long a probing caller waits; the in-flight fetch
+    is shielded, so a caller that gives up still warms the cache for the next
+    one. Both degrade to ``None`` -- unknown -- and never to ``False``.
     """
     if not model_ids:
         return {}
 
     providers = {_provider_name_for_model(model_id) for model_id in model_ids}
     sorted_providers = sorted(providers)
-    provider_lists = await asyncio.gather(
-        *[_fetch_provider_model_ids(tenant_id=tenant_id, provider=provider) for provider in sorted_providers],
+    probe = _cached_only_provider_model_ids if cached_only else _cached_provider_model_ids
+    gathered = asyncio.gather(
+        *[
+            probe(
+                tenant_id=tenant_id,
+                provider=provider,
+                credential_mode=credential_mode,
+            )
+            for provider in sorted_providers
+        ],
         return_exceptions=True,
     )
+    try:
+        provider_lists: list[Any] = (
+            await gathered if deadline_s is None else await asyncio.wait_for(gathered, timeout=deadline_s)
+        )
+    except (TimeoutError, asyncio.TimeoutError):
+        provider_lists = [None] * len(sorted_providers)
     listed_by_provider = dict(
         zip(
             sorted_providers,
@@ -211,10 +488,9 @@ async def resolve_provider_model_access(
         if _model_is_listed(model_id, provider_list):
             access[model_id] = ProviderModelAccess(accessible=True)
             continue
-        bare = model_id.split("/", 1)[-1]
         access[model_id] = ProviderModelAccess(
             accessible=False,
-            reason=f"Provider credentials for '{provider}' do not include '{bare}'",
+            reason=provider_entitlement_reason(model_id),
         )
     return access
 

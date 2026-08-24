@@ -31,6 +31,7 @@ from framework.tenant_discovery import (
     ensure_tenant_database as ensure_tenant_database,
     normalize_tenant_name as normalize_tenant_name,
     parse_tenant_list as parse_tenant_list,
+    reject_control_database_tenants as reject_control_database_tenants,
     resolve_business_tenants as resolve_business_tenants,
     resolve_tenants as resolve_tenants,
 )
@@ -42,6 +43,38 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(level
 logger = logging.getLogger(__name__)
 
 
+def run_model_catalog_migration(
+    env: Mapping[str, str] | None = None,
+    runner: Callable[..., subprocess.CompletedProcess[str]] | None = None,
+) -> bool:
+    """Apply the configured global catalog lineage once per rollout."""
+    child_env = dict(os.environ if env is None else env)
+    if not child_env.get("AGENTFLOW_CONTROL_DATABASE_URL", "").strip():
+        logger.info("AGENTFLOW_CONTROL_DATABASE_URL is not configured; skipping installation-control migration")
+        return True
+    if not child_env.get("AGENTFLOW_INSTALLATION_ID", "").strip():
+        logger.error("AGENTFLOW_INSTALLATION_ID is required when AGENTFLOW_CONTROL_DATABASE_URL is configured")
+        return False
+    if child_env.get("SKIP_MIGRATIONS", "").lower() == "true":
+        logger.info("SKIP_MIGRATIONS=true, skipping global model-catalog migration")
+        return True
+
+    logger.info("Running global model-catalog migration")
+    run = runner or subprocess.run
+    result = run(
+        [sys.executable, "scripts/migrate_model_catalog.py"],
+        cwd=str(PROJECT_ROOT),
+        env=child_env,
+        check=False,
+        text=True,
+    )
+    if result.returncode == 0:
+        logger.info("Global model-catalog migration succeeded")
+        return True
+    logger.error("Global model-catalog migration failed (exit_code=%s)", result.returncode)
+    return False
+
+
 def run_tenant_migration(
     tenant: str,
     env: Mapping[str, str] | None = None,
@@ -50,6 +83,7 @@ def run_tenant_migration(
     """Run db_migrate.py for a single tenant, creating the database if missing."""
     tenant = normalize_tenant_name(tenant)
     child_env = dict(env or os.environ)
+    reject_control_database_tenants([tenant], child_env)
     child_env["TENANT"] = tenant
     child_env["DATABASE_URL"] = build_tenant_database_url(tenant, env=child_env)
 
@@ -103,6 +137,9 @@ def main() -> int:
     logger.info("=" * 60)
     logger.info("AgentFlow Tenant Migration Orchestrator")
     logger.info("=" * 60)
+
+    if not run_model_catalog_migration():
+        return 1
 
     try:
         tenants = resolve_tenants()

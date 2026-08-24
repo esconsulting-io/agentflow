@@ -17,7 +17,6 @@ from framework.llm.model_registry import (
     get_model_spec,
     sort_model_ids_for_display,
 )
-from framework.llm.usage_helpers import embedding_input_pricing
 from framework.security.fingerprints import credential_fingerprint
 
 _BEDROCK_MODEL_DISCOVERY_CACHE_TTL = 300
@@ -251,15 +250,8 @@ def sort_bedrock_discovered_models(models: list[BedrockDiscoveredModel]) -> list
 
 def _is_supported_bedrock_model(model_id: str) -> bool:
     spec = get_model_spec(model_id)
-    if get_model_category(model_id) == "embedding":
-        return (
-            embedding_input_pricing(model_id) is not None
-            and get_model_provider(model_id, default="") == BEDROCK_PROVIDER_ID
-        )
-    return (
-        spec is not None
-        and spec.cost_per_1k_tokens is not None
-        and get_model_provider(model_id, default="") == BEDROCK_PROVIDER_ID
+    return get_model_provider(model_id, default="") == BEDROCK_PROVIDER_ID and (
+        get_model_category(model_id) == "embedding" or spec is not None
     )
 
 

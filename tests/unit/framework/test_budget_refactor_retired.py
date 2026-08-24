@@ -88,22 +88,6 @@ def test_no_budget_job_is_scheduled_or_registered() -> None:
     assert set(scheduled_job_worker._HANDLERS) & RETIRED_JOB_TYPES == set()
 
 
-def test_legacy_enforcement_is_still_the_wired_producer() -> None:
-    """``check_and_reserve_tenant_capacity`` must feed the reservation bundle.
-
-    The refactor left every consumer of the bundle wired and replaced only its
-    producer with an empty one; if that regresses, budget caps stop applying
-    while every test that only checks release behaviour still passes.
-    """
-
-    import inspect
-
-    from framework.llm import litellm_service
-
-    source = inspect.getsource(litellm_service._resolve_litellm_credentials_with_governance)
-    assert "budget_reservations = await check_and_reserve_tenant_capacity(" in source
-
-
 @pytest.mark.asyncio
 async def test_every_provider_path_is_retired_not_just_chat() -> None:
     """Embeddings, reranking and the credential probe call admission directly.

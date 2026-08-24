@@ -196,6 +196,10 @@ def install_shared_http_client(litellm_module: Any) -> Any | None:
     don't keep handing out instances pointed at the dead httpx.
     """
     global _shared_client, _installed_litellm_module
+    if hasattr(litellm_module, "AmazonConverseConfig"):
+        from framework.billing.bedrock_exact_usage_adapter import install_bedrock_exact_usage_adapter
+
+        install_bedrock_exact_usage_adapter()
     # Real ``httpx.AsyncClient`` exposes ``is_closed`` (False while live,
     # True after ``aclose()``). Default to False so anything without the
     # attribute (test fakes, exotic shims) is treated as live and the

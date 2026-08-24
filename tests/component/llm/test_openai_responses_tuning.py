@@ -31,6 +31,7 @@ from framework.llm.service_tier import (
     service_tier_for_model,
 )
 from framework.models.executable import ExecutionContext
+from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 
 pytestmark = pytest.mark.unit
 
@@ -178,7 +179,7 @@ def _patched_response_call(captured_params: dict) -> Iterator[None]:
         patch("framework.observability.metrics.MetricsClient.get"),
         patch(
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
-            new=AsyncMock(return_value=SimpleNamespace(params={})),
+            new=AsyncMock(return_value=ResolvedLiteLLMCredentials()),
         ),
         patch(
             "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
@@ -213,7 +214,7 @@ def _patched_chat_completion(captured_kwargs: dict) -> Iterator[None]:
         patch("framework.observability.metrics.MetricsClient.get"),
         patch(
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
-            new=AsyncMock(return_value=SimpleNamespace(params={})),
+            new=AsyncMock(return_value=ResolvedLiteLLMCredentials()),
         ),
         patch(
             "framework.llm.litellm_service.check_and_reserve_tenant_capacity",

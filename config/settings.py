@@ -6,7 +6,8 @@ Constants are defined BEFORE imports to avoid circular dependencies.
 from dataclasses import dataclass
 import math
 import os
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
+from uuid import UUID
 
 from dotenv import load_dotenv
 from pydantic import Field, field_validator
@@ -49,6 +50,49 @@ def _unit_fraction_env(name: str, default: str) -> float:
     if not 0.0 <= value <= 1.0:
         raise ValueError(f"{name} must be a float in [0.0, 1.0]")
     return value
+
+
+def _installation_id_env(control_database_url: str) -> str:
+    """Require one canonical, non-nil UUID for a configured installation store."""
+    installation_id = os.getenv("AGENTFLOW_INSTALLATION_ID", "").strip()
+    if not control_database_url:
+        return installation_id
+    if not installation_id:
+        raise RuntimeError("AGENTFLOW_INSTALLATION_ID is required when AGENTFLOW_CONTROL_DATABASE_URL is configured")
+    try:
+        parsed = UUID(installation_id)
+    except ValueError as exc:
+        raise ValueError("AGENTFLOW_INSTALLATION_ID must be a canonical UUID") from exc
+    if parsed.int == 0 or str(parsed) != installation_id:
+        raise ValueError("AGENTFLOW_INSTALLATION_ID must be a canonical non-nil UUID")
+    return installation_id
+
+
+_STANDARD_LIST_DIRECT_PROVIDER_IDS = frozenset({"anthropic", "bedrock", "google", "openai", "xai"})
+
+
+def _platform_standard_list_pricing_providers() -> frozenset[str]:
+    """Read the exact direct-provider allowlist authorized to use public list rates."""
+    name = "AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS"
+    raw = os.getenv(name)
+    if raw is None or raw == "":
+        return frozenset()
+    providers = raw.split(",")
+    if any(not provider or provider != provider.strip() or provider != provider.lower() for provider in providers):
+        raise ValueError(f"{name} must be a comma-separated list of exact lowercase provider IDs")
+    if len(set(providers)) != len(providers):
+        raise ValueError(f"{name} cannot contain duplicate provider IDs")
+    unsupported = sorted(set(providers) - _STANDARD_LIST_DIRECT_PROVIDER_IDS)
+    if unsupported:
+        raise ValueError(
+            f"{name} supports only direct providers {sorted(_STANDARD_LIST_DIRECT_PROVIDER_IDS)}; got {unsupported}"
+        )
+    return frozenset(providers)
+
+
+def platform_provider_pricing_authorization(provider: str) -> Literal["standard_list", "scope_bound"]:
+    """Return the operator-authorized pricing policy for one platform provider account."""
+    return "standard_list" if provider in AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS else "scope_bound"
 
 
 def _positive_finite_float_env(name: str, default: str) -> float:
@@ -327,11 +371,18 @@ MODEL_CATALOG_AUTO_REFRESH = os.getenv("MODEL_CATALOG_AUTO_REFRESH", "true").str
     "on",
 }
 MODEL_CATALOG_REFRESH_INTERVAL_SECONDS = _positive_int_env("MODEL_CATALOG_REFRESH_INTERVAL_SECONDS", "21600")
-# Tenant-agnostic runtime state. The model catalog writes the last good
-# snapshot here with an atomic replace and loads it during lifespan startup
-# before serving traffic. Production deployments that need cold-start
-# continuity across container replacement should point this at a persistent
-# runtime volume.
+MODEL_CATALOG_REPLICA_SYNC_INTERVAL_SECONDS = _positive_int_env("MODEL_CATALOG_REPLICA_SYNC_INTERVAL_SECONDS", "30")
+# LiteLLM is a compatibility adapter for provider-rate-card facts, not the
+# accounting authority. Keep this enabled so unsupported LiteLLM model IDs can
+# still be priced by code paths that consume ``litellm.model_cost``.
+MODEL_CATALOG_LITELLM_PROJECTION_ENABLED = os.getenv(
+    "MODEL_CATALOG_LITELLM_PROJECTION_ENABLED", "true"
+).strip().lower() in {"1", "true", "yes", "on"}
+# Tenant-agnostic installation state. The database is shared by replicas of one
+# AgentFlow installation and must never be used as a tenant database.
+AGENTFLOW_CONTROL_DATABASE_URL = os.getenv("AGENTFLOW_CONTROL_DATABASE_URL", "").strip()
+AGENTFLOW_INSTALLATION_ID = _installation_id_env(AGENTFLOW_CONTROL_DATABASE_URL)
+AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS = _platform_standard_list_pricing_providers()
 AGENTFLOW_RUNTIME_DIR = os.getenv("AGENTFLOW_RUNTIME_DIR", "/tmp/agentflow").strip() or "/tmp/agentflow"
 MODEL_CATALOG_SNAPSHOT_PATH = os.getenv(
     "MODEL_CATALOG_SNAPSHOT_PATH", os.path.join(AGENTFLOW_RUNTIME_DIR, "model_catalog_snapshot.json")
@@ -906,7 +957,12 @@ __all__ = [
     "AGENTFLOW_BASE_CONTENT_PATHS",
     "AGENTFLOW_EXTENSION_MODULES",
     "AGENTFLOW_RUNTIME_DIR",
+    "AGENTFLOW_CONTROL_DATABASE_URL",
+    "AGENTFLOW_INSTALLATION_ID",
+    "AGENTFLOW_PLATFORM_STANDARD_LIST_PRICING_PROVIDERS",
     "MODEL_CATALOG_SNAPSHOT_PATH",
+    "MODEL_CATALOG_LITELLM_PROJECTION_ENABLED",
+    "MODEL_CATALOG_REPLICA_SYNC_INTERVAL_SECONDS",
     "AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED",
     "AGENTFLOW_ADMIN_AUTH_PROVIDER",
     "AGENTFLOW_RUNTIME_AUTH_PROVIDER",
@@ -930,6 +986,7 @@ __all__ = [
     "LOCAL_DEVELOPMENT_ENVIRONMENTS",
     # Settings instance
     "local_development_features_enabled",
+    "platform_provider_pricing_authorization",
     "production_like_environment",
     "settings",
 ]

@@ -3922,10 +3922,11 @@ def test_get_conversation_llm_format_returns_messages_and_raw_parts():
 def test_get_conversation_info_returns_admin_summary():
     app = _build_test_app(_test_admin_user)
     client = TestClient(app)
+    exact_cost = Decimal("0.1234567891234567890123456789")
     info = ConversationInfo(
         conversation_id="conv_info",
         owner_user_id=canonical_test_user_id("auth0|owner"),
-        total_cost_usd=Decimal("12.34567890"),
+        total_cost_usd=exact_cost,
         message_count=14,
         tool_call_count=9,
         artifact_count=3,
@@ -3942,12 +3943,13 @@ def test_get_conversation_info_returns_admin_summary():
     assert response.json() == {
         "conversation_id": "conv_info",
         "owner_user_id": canonical_test_user_id("auth0|owner"),
-        "total_cost_usd": "12.34567890",
+        "total_cost_usd": str(exact_cost),
         "message_count": 14,
         "tool_call_count": 9,
         "artifact_count": 3,
         "duration_seconds": 1122,
     }
+    assert f'"total_cost_usd":"{exact_cost}"' in response.text
     access_mock.assert_awaited_once_with("conv_info", _test_admin_user().user_id)
     info_mock.assert_awaited_once_with("conv_info")
 

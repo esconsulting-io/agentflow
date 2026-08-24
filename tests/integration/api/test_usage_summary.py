@@ -26,6 +26,7 @@ from __future__ import annotations
 import contextlib
 import csv
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 import io
 import json
 import os
@@ -46,7 +47,6 @@ from framework.llm.litellm_service import (
     _budget_key,
     _user_budget_key,
 )
-from framework.llm.model_registry import clear_spec_overrides
 from framework.services.outbox_handlers import HANDLER_RECORD_LLM_USAGE, _record_llm_usage
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.api.canonical_usage_columns import (
@@ -54,6 +54,7 @@ from tests.integration.api.canonical_usage_columns import (
     CANONICAL_USAGE_VALUES_SQL,
     canonical_usage_params,
     canonical_usage_payload_fields,
+    truncate_exact_usage_events,
 )
 from tests.utils.known_usage_costs import (
     KNOWN_EXPECTED_QUERY_COSTS,
@@ -115,6 +116,7 @@ SUMMARY_USER_INTERNAL_FIELDS = (
     "live_monthly_spend_usd",
     "monthly_spend_source",
 )
+_EXECUTION_CHARGE_CONSTRAINT = "llm_usage_events_execution_charge_envelope_check"
 
 
 @pytest.fixture(autouse=True)
@@ -128,6 +130,130 @@ def _use_real_budget_redis(clean_test_environment, monkeypatch):
 def _assert_absent(payload: dict[str, object], fields: tuple[str, ...]) -> None:
     for field in fields:
         assert field not in payload
+
+
+def _json_with_exact_money(response):
+    payload = response.json()
+
+    def _decode(value: object) -> None:
+        if isinstance(value, dict):
+            for key, child in list(value.items()):
+                if key.endswith("_usd_exact") and child is not None:
+                    legacy_key = key.removesuffix("_exact")
+                    assert isinstance(value[legacy_key], (int, float)), f"{legacy_key} must remain a JSON number"
+                    assert isinstance(child, str), f"{key} must be an exact decimal string"
+                    value[legacy_key] = Decimal(child)
+                _decode(child)
+        elif isinstance(value, list):
+            for child in value:
+                _decode(child)
+
+    _decode(payload)
+    return payload
+
+
+@pytest.mark.asyncio
+async def test_usage_summary_preserves_exact_cost_alongside_legacy_number(authed_client):
+    exact_cost = Decimal("0.1234567891234567890123456789")
+    await _insert_event(total_cost_usd=exact_cost)
+
+    async with authed_client as client:
+        response = await client.get("/api/v1/admin/usage/summary?range=7d")
+
+    assert response.status_code == 200, response.text
+    totals = response.json()["totals"]
+    assert isinstance(totals["cost_usd"], float)
+    assert totals["cost_usd_exact"] == str(exact_cost)
+    assert f'"cost_usd_exact":"{exact_cost}"' in response.text
+
+
+@pytest.mark.asyncio
+async def test_customer_spend_ignores_legacy_money_but_preserves_operational_usage(authed_client):
+    user_id = canonical_test_user_id("auth0|alice")
+    await _insert_event(
+        user_id=user_id,
+        provider="openai",
+        model_name="gpt-exact",
+        input_tokens=10,
+        output_tokens=5,
+        total_cost_usd=Decimal("1.25"),
+    )
+    await _insert_event(
+        user_id=user_id,
+        provider="legacy",
+        model_name="legacy-embedding",
+        input_tokens=30,
+        output_tokens=7,
+        total_cost_usd=Decimal("99.99"),
+        metadata={"operation": "embedding"},
+        accounting_contract_version=None,
+    )
+    await _insert_pending_usage_outbox(
+        user_id=user_id,
+        total_cost_usd=Decimal("77.77"),
+        accounting_contract_version=0,
+    )
+
+    async with authed_client as client:
+        summary_response = await client.get("/api/v1/admin/usage/summary?range=7d")
+        user_response = await client.get(
+            "/api/v1/admin/usage/user-breakdown",
+            params={"range": "7d", "user_id": user_id},
+        )
+        events_response = await client.get("/api/v1/admin/usage/events?range=7d&limit=10")
+        metrics_response = await client.get("/api/v1/admin/usage/metrics?range=7d")
+        enforcement_response = await client.get("/api/v1/admin/usage/enforcement-reconciliation")
+
+    assert summary_response.status_code == 200, summary_response.text
+    summary = _json_with_exact_money(summary_response)
+    assert summary["totals"]["cost_usd"] == Decimal("1.25")
+    assert summary["totals"]["requests"] == 2
+    assert summary["totals"]["input_tokens"] == 40
+    assert summary["totals"]["output_tokens"] == 12
+    assert summary["totals"]["embedding_requests"] == 1
+    assert summary["totals"]["embedding_cost_usd"] == Decimal("0")
+    assert summary["budget"]["recorded_monthly_cost_usd"] == Decimal("1.25")
+    assert summary["by_user"][0]["cost_usd"] == Decimal("1.25")
+    assert summary["by_user"][0]["recorded_monthly_cost_usd"] == Decimal("1.25")
+    by_model = {row["model"]: row for row in summary["by_model"]}
+    assert by_model["gpt-exact"]["cost_usd"] == Decimal("1.25")
+    assert by_model["legacy-embedding"]["cost_usd"] == Decimal("0")
+    assert by_model["legacy-embedding"]["requests"] == 1
+
+    assert user_response.status_code == 200, user_response.text
+    user = _json_with_exact_money(user_response)
+    assert user["totals"]["cost_usd"] == Decimal("1.25")
+    assert user["totals"]["requests"] == 2
+    assert user["totals"]["input_tokens"] == 40
+
+    assert events_response.status_code == 200, events_response.text
+    legacy_event = next(
+        event
+        for event in _json_with_exact_money(events_response)["events"]
+        if event["model_name"] == "legacy-embedding"
+    )
+    assert legacy_event["input_cost_usd"] is None
+    assert legacy_event["output_cost_usd"] is None
+    assert legacy_event["total_cost_usd"] is None
+    assert legacy_event["input_tokens"] == 30
+
+    assert metrics_response.status_code == 200, metrics_response.text
+    metrics = _json_with_exact_money(metrics_response)
+    assert metrics["totals"]["requests"] == 2
+    assert metrics["totals"]["embedding_requests"] == 1
+    assert metrics["totals"]["embedding_cost_usd"] == Decimal("0")
+
+    # Enforcement is the one surface that must NOT drop legacy money. The
+    # customer-facing reads above refuse to bill a cost no exact charge backs;
+    # the budget cap has to assume every one of those dollars was really spent,
+    # because reading a pre-cutover row as zero would release the cap for a
+    # whole month after the contract version is raised. So the same two rows
+    # that show as 1.25 to the customer count for 1.25 + 99.99 here, and the
+    # queued legacy write counts as pending rather than as nothing.
+    assert enforcement_response.status_code == 200, enforcement_response.text
+    enforcement = _json_with_exact_money(enforcement_response)
+    assert enforcement["tenant"]["recorded_spend_usd"] == Decimal("101.24")
+    assert enforcement["tenant"]["pending_spend_usd"] == Decimal("77.77")
 
 
 def _freeze_usage_summary_clock(monkeypatch: pytest.MonkeyPatch, frozen_now: datetime) -> datetime:
@@ -163,8 +289,7 @@ async def _cleanup_usage_sources():
     """
     db = await get_database()
     async with db.async_session_factory() as session:
-        await session.execute(sa.text("DELETE FROM llm_usage_events"))
-        await session.execute(sa.text("DELETE FROM tenant_month_spend"))
+        await truncate_exact_usage_events(session)
         await session.execute(sa.text("DELETE FROM persistence_outbox"))
         await session.execute(sa.text("DELETE FROM execution_metrics"))
         await session.execute(sa.text("DELETE FROM conversations WHERE id LIKE 'usage_conv_%'"))
@@ -173,8 +298,7 @@ async def _cleanup_usage_sources():
         await session.commit()
     yield
     async with db.async_session_factory() as session:
-        await session.execute(sa.text("DELETE FROM llm_usage_events"))
-        await session.execute(sa.text("DELETE FROM tenant_month_spend"))
+        await truncate_exact_usage_events(session)
         await session.execute(sa.text("DELETE FROM persistence_outbox"))
         await session.execute(sa.text("DELETE FROM execution_metrics"))
         await session.execute(sa.text("DELETE FROM conversations WHERE id LIKE 'usage_conv_%'"))
@@ -209,12 +333,8 @@ async def _clear_budget_state() -> None:
 @pytest.fixture
 def known_price_model():
     """Install a deterministic test-only price sheet for summary math tests."""
-    clear_spec_overrides()
     install_known_price_model()
-    try:
-        yield KNOWN_PRICE_MODEL
-    finally:
-        clear_spec_overrides()
+    yield KNOWN_PRICE_MODEL
 
 
 @pytest.fixture
@@ -272,13 +392,14 @@ async def _insert_event(
     cached_tokens: int = 0,
     cache_write_tokens: int = 0,
     reasoning_tokens: int = 0,
-    total_cost_usd: float = 0.5,
-    input_cost_usd: float = 0.1,
-    output_cost_usd: float = 0.4,
+    total_cost_usd: Decimal | int | float = Decimal("0.5"),
+    input_cost_usd: Decimal | int | float | None = None,
+    output_cost_usd: Decimal | int | float | None = None,
     success: bool = True,
     created_at: datetime | None = None,
     conversation_id: str | None = None,
     metadata: dict[str, object] | None = None,
+    accounting_contract_version: int | None = 1,
 ) -> None:
     """Insert a single row into ``llm_usage_events`` with sensible defaults.
 
@@ -286,6 +407,12 @@ async def _insert_event(
     can backdate rows. Writes through the current tenant DB session so
     the insert lands in the same database the endpoint will query.
     """
+    exact_total = Decimal(str(total_cost_usd))
+    exact_input = exact_total if input_cost_usd is None else Decimal(str(input_cost_usd))
+    exact_output = Decimal("0") if output_cost_usd is None else Decimal(str(output_cost_usd))
+    if exact_input + exact_output != exact_total:
+        raise ValueError("rate-card fixture component costs must sum to total_cost_usd")
+
     db = await get_database()
     sql = sa.text(
         """
@@ -310,7 +437,46 @@ async def _insert_event(
         )
         """
     )
+    charge_params = canonical_usage_params(
+        tenant_name=tenant,
+        created_at=created_at,
+        total_cost_usd=exact_total,
+    )
+    constraint_definition: str | None = None
+    if accounting_contract_version != 1:
+        charge_params.update(
+            {
+                "accounting_contract_version": accounting_contract_version,
+                "usage_event_digest": None,
+                "billable_line_items": None,
+                "charge_source": None,
+                "charge_currency": None,
+                "charge_digest": None,
+                "charge_source_reference": None,
+                "installation_id": None,
+                "billing_scope_id": None,
+                "credential_version_id": None,
+                "rate_card_id": None,
+            }
+        )
+
     async with db.async_session_factory() as session:
+        if accounting_contract_version != 1:
+            constraint_definition = await session.scalar(
+                sa.text(
+                    """
+                    SELECT pg_get_constraintdef(oid)
+                    FROM pg_constraint
+                    WHERE conrelid = 'llm_usage_events'::regclass
+                      AND conname = :constraint_name
+                    """
+                ),
+                {"constraint_name": _EXECUTION_CHARGE_CONSTRAINT},
+            )
+            assert constraint_definition is not None
+            await session.execute(
+                sa.text(f"ALTER TABLE llm_usage_events DROP CONSTRAINT {_EXECUTION_CHARGE_CONSTRAINT}")
+            )
         await session.execute(
             sql,
             {
@@ -328,15 +494,22 @@ async def _insert_event(
                 "cached_tokens": cached_tokens,
                 "cache_write_tokens": cache_write_tokens,
                 "reasoning_tokens": reasoning_tokens,
-                "input_cost_usd": input_cost_usd,
-                "output_cost_usd": output_cost_usd,
-                "total_cost_usd": total_cost_usd,
+                "input_cost_usd": exact_input,
+                "output_cost_usd": exact_output,
+                "total_cost_usd": exact_total,
                 "pricing_version": "2026-04-23",
                 "success": success,
                 "metadata": json.dumps(metadata or {}),
-                **canonical_usage_params(tenant_name=tenant, created_at=created_at),
+                **charge_params,
             },
         )
+        if constraint_definition is not None:
+            await session.execute(
+                sa.text(
+                    f"ALTER TABLE llm_usage_events ADD CONSTRAINT "
+                    f"{_EXECUTION_CHARGE_CONSTRAINT} {constraint_definition}"
+                )
+            )
         await session.commit()
 
 
@@ -379,7 +552,11 @@ async def _record_known_priced_query(
             "metadata": {"query_id": query_id},
             # A usage row without a budget subject is rejected once the canonical
             # schema is active, which a migrated database is from the start.
-            **canonical_usage_payload_fields(tenant_name=TENANT, created_at=created_at),
+            **canonical_usage_payload_fields(
+                tenant_name=TENANT,
+                created_at=created_at,
+                total_cost_usd=breakdown["total_cost_usd"],
+            ),
         }
     )
     return breakdown
@@ -481,10 +658,12 @@ async def _insert_execution_metric(
 async def _insert_pending_usage_outbox(
     *,
     user_id: str | None = "auth0|alice",
-    total_cost_usd: float = 0.75,
+    total_cost_usd: Decimal | int | float = Decimal("0.75"),
     usage_event_key: str | None = None,
+    accounting_contract_version: int = 1,
 ) -> None:
     db = await get_database()
+    exact_total_cost_usd = Decimal(str(total_cost_usd))
     payload = {
         "usage_event_key": usage_event_key or f"usage_pending_{uuid.uuid4().hex[:12]}",
         "created_at": datetime.now(timezone.utc).isoformat(),
@@ -500,13 +679,14 @@ async def _insert_pending_usage_outbox(
         "cached_tokens": 0,
         "cache_write_tokens": 0,
         "reasoning_tokens": 0,
-        "input_cost_usd": 0.1,
-        "output_cost_usd": total_cost_usd - 0.1,
-        "total_cost_usd": total_cost_usd,
+        "input_cost_usd": "0.1",
+        "output_cost_usd": str(exact_total_cost_usd - Decimal("0.1")),
+        "total_cost_usd": str(exact_total_cost_usd),
         "pricing_version": "2026-04-23",
         "pricing_basis": {},
         "success": True,
         "metadata": {},
+        "accounting_contract_version": accounting_contract_version,
     }
     async with db.async_session_factory() as session:
         await session.execute(
@@ -548,7 +728,7 @@ async def _insert_pending_usage_outbox(
                 "user_id": payload["user_id"],
                 "principal_type": payload["principal_type"],
                 "created_at": datetime.fromisoformat(payload["created_at"]),
-                "total_cost_usd": payload["total_cost_usd"],
+                "total_cost_usd": exact_total_cost_usd,
                 # A queued usage write carries the same subject the row will,
                 # otherwise the outbox is fenced the same way the table is.
                 **{
@@ -576,7 +756,7 @@ async def test_empty_state_returns_zero_totals_and_full_day_range(authed_client)
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
     assert r.status_code == 200
-    body = r.json()
+    body = _json_with_exact_money(r)
     assert body["range"] == "7d"
 
     totals = body["totals"]
@@ -612,7 +792,7 @@ async def test_all_range_has_empty_by_day_when_no_events(authed_client):
         r = await client.get("/api/v1/admin/usage/summary?range=all")
 
     assert r.status_code == 200
-    assert r.json()["by_day"] == []
+    assert _json_with_exact_money(r)["by_day"] == []
 
 
 @pytest.mark.asyncio
@@ -624,7 +804,7 @@ async def test_usage_user_breakdown_returns_empty_state_for_user_without_events(
         )
 
     assert r.status_code == 200
-    body = r.json()
+    body = _json_with_exact_money(r)
     assert body["range"] == "7d"
     assert body["user_id"] == canonical_test_user_id("auth0|missing")
     assert body["totals"]["cost_usd"] == pytest.approx(0.0)
@@ -693,7 +873,7 @@ async def test_aggregation_across_days_models_users_agents(authed_client):
     async with authed_client as client:
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
-    body = r.json()
+    body = _json_with_exact_money(r)
     assert r.status_code == 200
     totals = body["totals"]
     # 6 Opus events × $1 + 4 Sonnet events × $0.5 = $8.
@@ -754,17 +934,18 @@ async def test_known_priced_queries_flow_to_usage_summary(authed_client, known_p
 
     # Test rates are $0.01/1K input tokens and $0.02/1K output tokens:
     # q1 = $0.010 + $0.010, q2 = $0.020 + $0.020, q3 = $0.005 + $0.060.
-    assert expected_costs == pytest.approx(KNOWN_EXPECTED_QUERY_COSTS, abs=1e-12)
+    assert expected_costs == [Decimal(str(value)) for value in KNOWN_EXPECTED_QUERY_COSTS]
 
     async with authed_client as client:
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
     assert r.status_code == 200, r.text
-    body = r.json()
+    body = _json_with_exact_money(r)
     assert body["range"] == "7d"
 
     totals = body["totals"]
-    assert totals["cost_usd"] == pytest.approx(KNOWN_TOTAL_COST_USD, abs=1e-12)
+    expected_total_cost = Decimal(str(KNOWN_TOTAL_COST_USD))
+    assert totals["cost_usd"] == expected_total_cost
     assert totals["input_tokens"] == KNOWN_TOTAL_INPUT_TOKENS
     assert totals["output_tokens"] == KNOWN_TOTAL_OUTPUT_TOKENS
     assert totals["total_tokens"] == KNOWN_TOTAL_TOKENS
@@ -774,43 +955,40 @@ async def test_known_priced_queries_flow_to_usage_summary(authed_client, known_p
     model_row = body["by_model"][0]
     assert model_row["provider"] == "openai"
     assert model_row["model"] == known_price_model
-    assert model_row["cost_usd"] == pytest.approx(KNOWN_TOTAL_COST_USD, abs=1e-12)
+    assert model_row["cost_usd"] == expected_total_cost
     assert model_row["input_tokens"] == KNOWN_TOTAL_INPUT_TOKENS
     assert model_row["output_tokens"] == KNOWN_TOTAL_OUTPUT_TOKENS
     assert model_row["requests"] == 3
 
     today = occurred_at.strftime("%Y-%m-%d")
     by_day = {row["date"]: row for row in body["by_day"]}
-    assert by_day[today]["cost_usd"] == pytest.approx(KNOWN_TOTAL_COST_USD, abs=1e-12)
+    assert by_day[today]["cost_usd"] == expected_total_cost
     assert by_day[today]["input_tokens"] == KNOWN_TOTAL_INPUT_TOKENS
     assert by_day[today]["output_tokens"] == KNOWN_TOTAL_OUTPUT_TOKENS
     assert by_day[today]["requests"] == 3
 
     by_day_model = {(row["date"], row["model"]): row for row in body["by_day_model"]}
-    assert by_day_model[(today, known_price_model)]["cost_usd"] == pytest.approx(KNOWN_TOTAL_COST_USD, abs=1e-12)
+    assert by_day_model[(today, known_price_model)]["cost_usd"] == expected_total_cost
     assert by_day_model[(today, known_price_model)]["input_tokens"] == KNOWN_TOTAL_INPUT_TOKENS
     assert by_day_model[(today, known_price_model)]["output_tokens"] == KNOWN_TOTAL_OUTPUT_TOKENS
 
     by_user = {row["user_id"]: row for row in body["by_user"]}
-    assert by_user[canonical_test_user_id("auth0|alice")]["cost_usd"] == pytest.approx(0.06, abs=1e-12)
+    assert by_user[canonical_test_user_id("auth0|alice")]["cost_usd"] == Decimal("0.06")
     assert by_user[canonical_test_user_id("auth0|alice")]["requests"] == 2
-    assert by_user[canonical_test_user_id("auth0|bob")]["cost_usd"] == pytest.approx(0.065, abs=1e-12)
+    assert by_user[canonical_test_user_id("auth0|bob")]["cost_usd"] == Decimal("0.065")
     assert by_user[canonical_test_user_id("auth0|bob")]["requests"] == 1
 
     by_agent = {row["agent_name"]: row for row in body["by_agent"]}
-    assert by_agent["MainAgent"]["cost_usd"] == pytest.approx(0.085, abs=1e-12)
+    assert by_agent["MainAgent"]["cost_usd"] == Decimal("0.085")
     assert by_agent["MainAgent"]["requests"] == 2
-    assert by_agent["ResearchAgent"]["cost_usd"] == pytest.approx(0.04, abs=1e-12)
+    assert by_agent["ResearchAgent"]["cost_usd"] == Decimal("0.04")
     assert by_agent["ResearchAgent"]["requests"] == 1
 
     budget = body["budget"]
-    assert budget["recorded_monthly_cost_usd"] == pytest.approx(KNOWN_TOTAL_COST_USD, abs=1e-12)
-    assert budget["remaining_usd"] == pytest.approx(
-        max(budget["tenant_cap_usd"] - KNOWN_TOTAL_COST_USD, 0.0),
-        abs=1e-12,
-    )
+    assert budget["recorded_monthly_cost_usd"] == expected_total_cost
+    assert budget["remaining_usd"] == max(budget["tenant_cap_usd"] - expected_total_cost, Decimal(0))
     assert budget["percent_used"] == pytest.approx(
-        (KNOWN_TOTAL_COST_USD / budget["tenant_cap_usd"] * 100.0) if budget["tenant_cap_usd"] > 0 else 0.0,
+        float(expected_total_cost / budget["tenant_cap_usd"] * Decimal(100)) if budget["tenant_cap_usd"] > 0 else 0.0,
         abs=1e-12,
     )
 
@@ -828,12 +1006,12 @@ async def test_summary_by_day_model_excludes_embedding_rows(authed_client):
     async with authed_client as client:
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
-    body = r.json()
+    body = _json_with_exact_money(r)
     assert r.status_code == 200
-    assert body["totals"]["cost_usd"] == pytest.approx(1.2)
+    assert body["totals"]["cost_usd"] == Decimal("1.2")
     assert body["totals"]["embedding_requests"] == 1
-    assert body["totals"]["embedding_cost_usd"] == pytest.approx(0.2)
-    assert [(row["model"], row["cost_usd"]) for row in body["by_day_model"]] == [("gpt-5.5", pytest.approx(1.0))]
+    assert body["totals"]["embedding_cost_usd"] == Decimal("0.2")
+    assert [(row["model"], row["cost_usd"]) for row in body["by_day_model"]] == [("gpt-5.5", Decimal("1"))]
 
 
 @pytest.mark.asyncio
@@ -858,7 +1036,7 @@ async def test_usage_summary_by_agent_prefers_explicit_usage_row_agent(authed_cl
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
     assert r.status_code == 200, r.text
-    by_agent = {row["agent_id"]: row for row in r.json()["by_agent"]}
+    by_agent = {row["agent_id"]: row for row in _json_with_exact_money(r)["by_agent"]}
     assert main_agent_id in by_agent
     assert snowflake_agent_id not in by_agent
     assert by_agent[main_agent_id]["agent_name"] == "MainAgent"
@@ -887,7 +1065,7 @@ async def test_usage_summary_by_agent_uses_conversation_agent_only_without_row_a
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
     assert r.status_code == 200, r.text
-    by_agent = {row["agent_id"]: row for row in r.json()["by_agent"]}
+    by_agent = {row["agent_id"]: row for row in _json_with_exact_money(r)["by_agent"]}
     assert list(by_agent) == [conversation_agent_id]
     assert by_agent[conversation_agent_id]["agent_name"] == "Usage Summary SnowflakeAgent"
     assert by_agent[conversation_agent_id]["requests"] == 1
@@ -926,7 +1104,7 @@ async def test_by_agent_merges_name_only_rows_with_matching_agent_case_insensiti
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
     assert r.status_code == 200, r.text
-    by_agent = r.json()["by_agent"]
+    by_agent = _json_with_exact_money(r)["by_agent"]
     assert [(a["agent_id"], a["agent_name"], a["requests"]) for a in by_agent] == [
         ("usage_agent_main", "Usage Test MainAgent", 3),
         (None, "Usage Test OrphanAgent", 1),
@@ -967,7 +1145,7 @@ async def test_by_agent_name_only_row_inside_parent_conversation_keeps_named_age
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
     assert r.status_code == 200, r.text
-    by_agent = {row["agent_id"]: row for row in r.json()["by_agent"]}
+    by_agent = {row["agent_id"]: row for row in _json_with_exact_money(r)["by_agent"]}
     assert "usage_agent_sub" in by_agent
     assert "usage_agent_main" not in by_agent
     assert by_agent["usage_agent_sub"]["agent_name"] == "Usage Test SubAgent"
@@ -995,7 +1173,7 @@ async def test_embedding_rows_excluded_from_by_agent_but_counted_in_totals(authe
     async with authed_client as client:
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
-    body = r.json()
+    body = _json_with_exact_money(r)
     assert r.status_code == 200
     assert body["totals"]["cost_usd"] == pytest.approx(1.5)
     assert body["totals"]["requests"] == 2
@@ -1022,10 +1200,10 @@ async def test_range_filter_excludes_events_older_than_window(authed_client):
         r_all = await client.get("/api/v1/admin/usage/summary?range=all")
 
     assert r_7d.status_code == 200 and r_all.status_code == 200
-    assert r_7d.json()["totals"]["requests"] == 1
-    assert r_7d.json()["totals"]["cost_usd"] == pytest.approx(1.0)
-    assert r_all.json()["totals"]["requests"] == 2
-    assert r_all.json()["totals"]["cost_usd"] == pytest.approx(100.0)
+    assert _json_with_exact_money(r_7d)["totals"]["requests"] == 1
+    assert _json_with_exact_money(r_7d)["totals"]["cost_usd"] == pytest.approx(1.0)
+    assert _json_with_exact_money(r_all)["totals"]["requests"] == 2
+    assert _json_with_exact_money(r_all)["totals"]["cost_usd"] == pytest.approx(100.0)
 
 
 @pytest.mark.asyncio
@@ -1042,7 +1220,7 @@ async def test_tenant_isolation_excludes_other_tenants_events(authed_client):
     async with authed_client as client:
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
-    body = r.json()
+    body = _json_with_exact_money(r)
     assert r.status_code == 200
     assert body["totals"]["requests"] == 1
     assert body["totals"]["cost_usd"] == pytest.approx(1.0)
@@ -1057,8 +1235,8 @@ async def test_budget_summary_ignores_live_counter_diagnostics(authed_client):
     async with authed_client as client:
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
-    body = r.json()
-    budget = r.json()["budget"]
+    body = _json_with_exact_money(r)
+    budget = _json_with_exact_money(r)["budget"]
     assert r.status_code == 200
     assert budget["tenant_cap_usd"] == 100.0
     assert budget["recorded_monthly_cost_usd"] == pytest.approx(0.0)
@@ -1091,36 +1269,36 @@ async def test_enforcement_reconciliation_explains_pending_outbox_and_reservatio
             diagnostics = await client.get("/api/v1/admin/usage/enforcement-reconciliation")
 
         assert summary.status_code == 200, summary.text
-        assert summary.json()["budget"]["recorded_monthly_cost_usd"] == pytest.approx(1.25)
+        assert _json_with_exact_money(summary)["budget"]["recorded_monthly_cost_usd"] == pytest.approx(1.25)
         tenant_enforcement_spend, alice_enforcement_spend = await litellm_service._recorded_monthly_usage_spends(
             TENANT,
             "auth0|alice",
         )
-        assert tenant_enforcement_spend == pytest.approx(2.6)
-        assert alice_enforcement_spend == pytest.approx(2.0)
+        assert tenant_enforcement_spend == Decimal("2.6")
+        assert alice_enforcement_spend == Decimal("2")
         assert diagnostics.status_code == 200, diagnostics.text
-        body = diagnostics.json()
+        body = _json_with_exact_money(diagnostics)
         assert body["tenant_name"] == TENANT
-        assert body["tenant"]["recorded_spend_usd"] == pytest.approx(1.25)
-        assert body["tenant"]["pending_spend_usd"] == pytest.approx(1.35)
-        assert body["tenant"]["reserved_spend_usd"] == pytest.approx(0.5)
-        assert body["tenant"]["enforcement_spend_usd"] == pytest.approx(3.1)
+        assert body["tenant"]["recorded_spend_usd"] == Decimal("1.25")
+        assert body["tenant"]["pending_spend_usd"] == Decimal("1.35")
+        assert body["tenant"]["reserved_spend_usd"] == Decimal("0.5")
+        assert body["tenant"]["enforcement_spend_usd"] == Decimal("3.1")
         user_rows = body["principals"]
         alice = {row["principal_id"]: row for row in user_rows if row["principal_id"]}["auth0|alice"]
-        assert alice["recorded_spend_usd"] == pytest.approx(1.25)
-        assert alice["pending_spend_usd"] == pytest.approx(0.75)
-        assert alice["reserved_spend_usd"] == pytest.approx(0.25)
-        assert alice["enforcement_spend_usd"] == pytest.approx(2.25)
+        assert alice["recorded_spend_usd"] == Decimal("1.25")
+        assert alice["pending_spend_usd"] == Decimal("0.75")
+        assert alice["reserved_spend_usd"] == Decimal("0.25")
+        assert alice["enforcement_spend_usd"] == Decimal("2.25")
         malformed = sorted(
             (row for row in user_rows if row["principal_id"] is None),
             key=lambda row: row["pending_spend_usd"],
             reverse=True,
         )
         assert len(malformed) == 2
-        assert [row["pending_spend_usd"] for row in malformed] == pytest.approx([0.4, 0.2])
-        assert all(row["recorded_spend_usd"] == pytest.approx(0.0) for row in malformed)
-        assert all(row["reserved_spend_usd"] == pytest.approx(0.0) for row in malformed)
-        assert [row["enforcement_spend_usd"] for row in malformed] == pytest.approx([0.4, 0.2])
+        assert [row["pending_spend_usd"] for row in malformed] == [Decimal("0.4"), Decimal("0.2")]
+        assert all(row["recorded_spend_usd"] == Decimal(0) for row in malformed)
+        assert all(row["reserved_spend_usd"] == Decimal(0) for row in malformed)
+        assert [row["enforcement_spend_usd"] for row in malformed] == [Decimal("0.4"), Decimal("0.2")]
         assert all(row["can_update"] is False for row in malformed)
         assert all("update_denial_reason" not in row for row in malformed)
     finally:
@@ -1145,7 +1323,7 @@ async def test_enforcement_reconciliation_counts_mixed_principal_reservation_onc
             response = await client.get("/api/v1/admin/usage/enforcement-reconciliation")
 
         assert response.status_code == 200, response.text
-        body = response.json()
+        body = _json_with_exact_money(response)
         mixed_rows = [row for row in body["principals"] if row["principal_id"] == user_id]
         assert len(mixed_rows) == 1
         mixed = mixed_rows[0]
@@ -1171,20 +1349,20 @@ async def test_budget_and_user_cap_math_use_recorded_spend_not_live_counter(auth
     async with authed_client as client:
         r = await client.get("/api/v1/admin/usage/summary?range=30d")
 
-    body = r.json()
+    body = _json_with_exact_money(r)
     assert r.status_code == 200
     budget = body["budget"]
     assert body["totals"]["cost_usd"] >= budget["recorded_monthly_cost_usd"]
     _assert_absent(body["totals"], SUMMARY_TOTALS_INTERNAL_FIELDS)
-    assert budget["recorded_monthly_cost_usd"] == pytest.approx(36.45)
-    assert budget["remaining_usd"] == pytest.approx(63.55)
+    assert budget["recorded_monthly_cost_usd"] == Decimal("36.45")
+    assert budget["remaining_usd"] == Decimal("63.55")
     assert budget["percent_used"] == pytest.approx(36.45)
     _assert_absent(budget, SUMMARY_BUDGET_INTERNAL_FIELDS)
 
     alice = next(row for row in body["by_user"] if row["user_id"] == canonical_test_user_id("auth0|alice"))
     assert alice["cost_usd"] >= alice["recorded_monthly_cost_usd"]
-    assert alice["recorded_monthly_cost_usd"] == pytest.approx(36.45)
-    assert alice["user_cap_remaining_usd"] == pytest.approx(63.55)
+    assert alice["recorded_monthly_cost_usd"] == Decimal("36.45")
+    assert alice["user_cap_remaining_usd"] == Decimal("63.55")
     assert alice["user_cap_percent_used"] == pytest.approx(36.45)
     _assert_absent(alice, SUMMARY_USER_INTERNAL_FIELDS)
 
@@ -1198,7 +1376,7 @@ async def test_budget_scoped_to_caller_tenant_not_cross_tenant(authed_client):
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
     assert r.status_code == 200
-    assert r.json()["budget"]["recorded_monthly_cost_usd"] == 0.0
+    assert _json_with_exact_money(r)["budget"]["recorded_monthly_cost_usd"] == 0.0
 
 
 @pytest.mark.asyncio
@@ -1217,7 +1395,7 @@ async def test_budget_reflects_per_tenant_override_not_env_default(authed_client
         async with authed_client as client:
             r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
-        budget = r.json()["budget"]
+        budget = _json_with_exact_money(r)["budget"]
         assert r.status_code == 200
         assert budget["tenant_cap_usd"] == 250.0  # per-tenant override, not env default 100.0
         assert budget["recorded_monthly_cost_usd"] == pytest.approx(50.0)
@@ -1245,7 +1423,7 @@ async def test_by_user_uses_recorded_monthly_spend_not_reservation_state(authed_
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
     assert r.status_code == 200
-    alice = r.json()["by_user"][0]
+    alice = _json_with_exact_money(r)["by_user"][0]
     assert alice["user_id"] == canonical_test_user_id("auth0|alice")
     assert alice["user_cap_usd"] == pytest.approx(12.5)
     assert alice["tenant_cap_usd"] == pytest.approx(LLM_BUDGET_PER_TENANT)
@@ -1275,13 +1453,13 @@ async def test_by_user_includes_current_month_spend_for_users_outside_selected_r
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
     assert r.status_code == 200
-    by_user = {row["user_id"]: row for row in r.json()["by_user"]}
+    by_user = {row["user_id"]: row for row in _json_with_exact_money(r)["by_user"]}
     assert by_user[canonical_test_user_id("auth0|bob")]["cost_usd"] == pytest.approx(1.0)
     assert by_user[canonical_test_user_id("auth0|bob")]["recorded_monthly_cost_usd"] == pytest.approx(1.0)
     assert by_user[canonical_test_user_id("auth0|alice")]["cost_usd"] == pytest.approx(0.0)
     assert by_user[canonical_test_user_id("auth0|alice")]["requests"] == 0
     assert by_user[canonical_test_user_id("auth0|alice")]["recorded_monthly_cost_usd"] == pytest.approx(4.0)
-    assert r.json()["budget"]["recorded_monthly_cost_usd"] == pytest.approx(5.0)
+    assert _json_with_exact_money(r)["budget"]["recorded_monthly_cost_usd"] == pytest.approx(5.0)
 
 
 @pytest.mark.asyncio
@@ -1294,7 +1472,7 @@ async def test_by_user_preserves_exact_recorded_user_ids(authed_client):
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
     assert r.status_code == 200
-    by_user = {row["user_id"]: row for row in r.json()["by_user"]}
+    by_user = {row["user_id"]: row for row in _json_with_exact_money(r)["by_user"]}
     assert by_user[canonical_test_user_id("auth0|alice")]["cost_usd"] == pytest.approx(1.0)
     assert by_user[canonical_test_user_id("auth0|alice")]["recorded_monthly_cost_usd"] == pytest.approx(1.0)
     assert by_user[canonical_test_user_id("auth0|alice")]["budget_editable"] is True
@@ -1320,7 +1498,7 @@ async def test_by_user_reports_user_and_tenant_caps_separately(authed_client):
             r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
         assert r.status_code == 200
-        alice = r.json()["by_user"][0]
+        alice = _json_with_exact_money(r)["by_user"][0]
         assert alice["user_cap_usd"] == pytest.approx(12.5)
         assert alice["tenant_cap_usd"] == pytest.approx(10.0)
         assert alice["user_cap_remaining_usd"] == pytest.approx(11.25)
@@ -1341,7 +1519,7 @@ async def test_by_user_zero_default_budget_returns_zero_remaining_and_percent(au
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
     assert r.status_code == 200
-    alice = r.json()["by_user"][0]
+    alice = _json_with_exact_money(r)["by_user"][0]
     assert alice["user_cap_usd"] == pytest.approx(0.0)
     assert alice["user_cap_remaining_usd"] == pytest.approx(0.0)
     assert alice["user_cap_percent_used"] == pytest.approx(0.0)
@@ -1356,7 +1534,7 @@ async def test_by_user_blank_user_id_does_not_load_budget_override(authed_client
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
     assert r.status_code == 200
-    row = r.json()["by_user"][0]
+    row = _json_with_exact_money(r)["by_user"][0]
     assert row["user_id"] is None
     assert row["user_cap_usd"] is None
     assert row["user_cap_remaining_usd"] is None
@@ -1374,7 +1552,7 @@ async def test_failed_requests_counted_but_cost_still_rolls_into_total(authed_cl
     async with authed_client as client:
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
-    totals = r.json()["totals"]
+    totals = _json_with_exact_money(r)["totals"]
     assert r.status_code == 200
     assert totals["requests"] == 3
     assert totals["failed_requests"] == 2
@@ -1396,7 +1574,7 @@ async def test_total_tokens_does_not_double_count_cached_or_reasoning(authed_cli
     async with authed_client as client:
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
-    totals = r.json()["totals"]
+    totals = _json_with_exact_money(r)["totals"]
     assert r.status_code == 200
     assert totals["input_tokens"] == 1000
     assert totals["output_tokens"] == 500
@@ -1435,7 +1613,7 @@ async def test_execution_metrics_do_not_feed_cost_summary_when_usage_events_are_
     async with authed_client as client:
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
-    body = r.json()
+    body = _json_with_exact_money(r)
     assert r.status_code == 200
     assert body["totals"]["cost_usd"] == pytest.approx(0.0)
     assert body["totals"]["input_tokens"] == 0
@@ -1461,11 +1639,11 @@ async def test_execution_metrics_do_not_stack_on_usage_events(authed_client, mon
         r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
     assert r.status_code == 200
-    totals = r.json()["totals"]
+    totals = _json_with_exact_money(r)["totals"]
     assert totals["requests"] == 1
     assert totals["cost_usd"] == pytest.approx(3.0)
     _assert_absent(totals, SUMMARY_TOTALS_INTERNAL_FIELDS)
-    budget = r.json()["budget"]
+    budget = _json_with_exact_money(r)["budget"]
     assert budget["recorded_monthly_cost_usd"] == pytest.approx(3.0)
     _assert_absent(budget, SUMMARY_BUDGET_INTERNAL_FIELDS)
 
@@ -1481,7 +1659,7 @@ async def test_usage_events_endpoint_returns_paginated_durable_events(authed_cli
 
     async with authed_client as client:
         r = await client.get("/api/v1/admin/usage/events?range=7d&limit=1&offset=0")
-        body = r.json()
+        body = _json_with_exact_money(r)
         assert r.status_code == 200
         assert body["total"] is None
         assert body["offset"] == 0
@@ -1505,6 +1683,37 @@ async def test_usage_events_endpoint_returns_paginated_durable_events(authed_cli
     assert second.status_code == 200
     assert second_body["events"][0]["id"] != body["events"][0]["id"]
     assert second_body["events"][0]["model_name"] != "newer-than-first-page"
+
+
+@pytest.mark.asyncio
+async def test_usage_event_exports_never_present_legacy_estimates_as_exact_spend(authed_client):
+    await _insert_event(
+        model_name="legacy-estimate",
+        total_cost_usd=Decimal("99.125"),
+        metadata={"operation": "chat_completion", "provider_usage": {"cost": "99.125"}},
+        accounting_contract_version=0,
+    )
+
+    async with authed_client as client:
+        response = await client.get("/api/v1/admin/usage/events?range=7d")
+        csv_response = await client.get("/api/v1/admin/usage/events.csv?range=7d")
+
+    assert response.status_code == 200
+    legacy = next(event for event in response.json()["events"] if event["model_name"] == "legacy-estimate")
+    assert legacy["total_cost_usd"] is None
+    assert legacy["total_cost_usd_exact"] is None
+    assert legacy["input_cost_usd"] is None
+    assert legacy["pricing_version"] is None
+    assert legacy["pricing_basis"] == {}
+    assert legacy["metadata"] == {"operation": "chat_completion"}
+
+    csv_legacy = next(
+        row for row in csv.DictReader(io.StringIO(csv_response.text)) if row["model_name"] == "legacy-estimate"
+    )
+    assert csv_legacy["total_cost_usd"] == ""
+    assert csv_legacy["pricing_version"] == ""
+    assert json.loads(csv_legacy["pricing_basis"]) == {}
+    assert json.loads(csv_legacy["metadata"]) == {"operation": "chat_completion"}
 
 
 @pytest.mark.asyncio
@@ -1571,7 +1780,7 @@ async def test_usage_user_breakdown_aggregates_selected_user_by_model(authed_cli
             params={"range": "7d", "user_id": canonical_test_user_id("auth0|alice")},
         )
 
-    body = r.json()
+    body = _json_with_exact_money(r)
     assert r.status_code == 200
     assert body["user_id"] == canonical_test_user_id("auth0|alice")
     assert body["totals"]["cost_usd"] == pytest.approx(3.25)

@@ -36,6 +36,7 @@ from framework.llm._prompt_cache import (
     _prior_turn_cache_enabled,
     _prior_turn_cache_min_turns,
     _validate_anthropic_ordered_system_messages,
+    resolve_anthropic_cache_ttls,
 )
 from framework.llm.model_registry import get_model_spec
 from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY
@@ -87,8 +88,8 @@ def _block_distance(messages: list[dict[str, Any]], lo_idx: int, hi_idx: int) ->
 
 
 def _chain(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    out = _apply_anthropic_prompt_cache(messages, MODEL)
-    return _apply_anthropic_history_cache(out, MODEL)
+    out = _apply_anthropic_prompt_cache(messages, MODEL, ttls=resolve_anthropic_cache_ttls(MODEL))
+    return _apply_anthropic_history_cache(out, MODEL, ttls=resolve_anthropic_cache_ttls(MODEL))
 
 
 # ---------------------------------------------------------------------------
@@ -238,7 +239,10 @@ def test_noop_for_non_anthropic(_enable_prior_turn):
     messages: list[dict[str, Any]] = [{"role": "system", "content": "sys"}, {"role": "user", "content": "u1"}]
     messages += [{"role": "assistant", "content": f"a{i}"} for i in range(1, 25)]
     messages += [{"role": "user", "content": "active"}]
-    assert _apply_anthropic_history_cache(messages, "openai/gpt-5.4") is messages
+    assert (
+        _apply_anthropic_history_cache(messages, "openai/gpt-5.4", ttls=resolve_anthropic_cache_ttls("openai/gpt-5.4"))
+        is messages
+    )
 
 
 def test_noop_when_flag_off(monkeypatch):
@@ -249,7 +253,7 @@ def test_noop_when_flag_off(monkeypatch):
         {"role": "assistant", "content": "a1"},
         {"role": "user", "content": "u2"},
     ]
-    assert _apply_anthropic_history_cache(messages, MODEL) is messages
+    assert _apply_anthropic_history_cache(messages, MODEL, ttls=resolve_anthropic_cache_ttls(MODEL)) is messages
 
 
 def test_noop_below_min_turns(monkeypatch):
@@ -264,7 +268,7 @@ def test_noop_below_min_turns(monkeypatch):
         {"role": "assistant", "content": "a1"},
         {"role": "user", "content": "u2"},  # only 2 user turns
     ]
-    assert _apply_anthropic_history_cache(messages, MODEL) is messages
+    assert _apply_anthropic_history_cache(messages, MODEL, ttls=resolve_anthropic_cache_ttls(MODEL)) is messages
 
 
 def test_first_turn_tool_loop_bypasses_min_turn_gate(monkeypatch):
@@ -464,7 +468,7 @@ def test_tool_loop_with_already_marked_tool_result_reuses_anchor(monkeypatch):
         },
     ]
 
-    result = _apply_anthropic_history_cache(messages, MODEL)
+    result = _apply_anthropic_history_cache(messages, MODEL, ttls=resolve_anthropic_cache_ttls(MODEL))
 
     assert result is messages
     assert _marked_indices(result) == [0, 3]
@@ -487,7 +491,7 @@ def test_tool_loop_with_already_marked_tool_result_can_place_intermediate(monkey
         },
     ]
 
-    result = _apply_anthropic_history_cache(messages, MODEL)
+    result = _apply_anthropic_history_cache(messages, MODEL, ttls=resolve_anthropic_cache_ttls(MODEL))
 
     marked = _marked_indices(result)
     assert len(marked) == 3
@@ -524,9 +528,9 @@ def test_tool_use_part_id_takes_precedence_over_call_id(monkeypatch):
 
 def test_noop_for_short_conversation(_enable_prior_turn):
     """< 3 messages → no prior turn to cache."""
-    assert _apply_anthropic_history_cache([], MODEL) == []
+    assert _apply_anthropic_history_cache([], MODEL, ttls=resolve_anthropic_cache_ttls(MODEL)) == []
     two = [{"role": "system", "content": "s"}, {"role": "user", "content": "hi"}]
-    assert _apply_anthropic_history_cache(two, MODEL) is two
+    assert _apply_anthropic_history_cache(two, MODEL, ttls=resolve_anthropic_cache_ttls(MODEL)) is two
 
 
 def test_noop_when_all_messages_are_user(_enable_prior_turn):
@@ -535,7 +539,7 @@ def test_noop_when_all_messages_are_user(_enable_prior_turn):
         {"role": "user", "content": "u2"},
         {"role": "user", "content": "u3"},
     ]
-    assert _apply_anthropic_history_cache(messages, MODEL) is messages
+    assert _apply_anthropic_history_cache(messages, MODEL, ttls=resolve_anthropic_cache_ttls(MODEL)) is messages
 
 
 def test_applies_at_default_min_turn_threshold(monkeypatch):
@@ -554,7 +558,7 @@ def test_applies_at_default_min_turn_threshold(monkeypatch):
         {"role": "assistant", "content": "a3"},
         {"role": "user", "content": "u4"},  # 4 user turns
     ]
-    result = _apply_anthropic_history_cache(messages, MODEL)
+    result = _apply_anthropic_history_cache(messages, MODEL, ttls=resolve_anthropic_cache_ttls(MODEL))
     assert result is not messages
     assert result[6]["content"][0]["text"] == "a3"
     assert result[6]["content"][0]["cache_control"] == {"type": "ephemeral"}
@@ -589,7 +593,11 @@ def test_prior_turn_marks_for_bedrock_claude(_enable_prior_turn):
         {"role": "assistant", "content": "a1"},
         {"role": "user", "content": "u2"},
     ]
-    result = _apply_anthropic_history_cache(messages, "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0")
+    result = _apply_anthropic_history_cache(
+        messages,
+        "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+        ttls=resolve_anthropic_cache_ttls("bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"),
+    )
     assert result is not messages
     assert result[2]["content"][0]["cache_control"] == {"type": "ephemeral"}
 
@@ -606,7 +614,7 @@ def test_prior_turn_walks_past_tool_calls_only_message(_enable_prior_turn):
         {"role": "assistant", "tool_calls": [{"id": "t2"}]},  # no text → skipped
         {"role": "user", "content": "next question"},  # active turn
     ]
-    result = _apply_anthropic_history_cache(messages, MODEL)
+    result = _apply_anthropic_history_cache(messages, MODEL, ttls=resolve_anthropic_cache_ttls(MODEL))
     assert result[4] is messages[4]  # tool_calls-only assistant untouched
     assert result[3]["content"][0]["text"] == "result"
     assert result[3]["content"][0]["cache_control"] == {"type": "ephemeral"}
@@ -623,7 +631,7 @@ def test_prior_turn_skips_already_marked_system_no_op(_enable_prior_turn):
         {"role": "assistant", "tool_calls": [{"id": "t1"}]},  # no markable content
         {"role": "user", "content": "next question"},
     ]
-    assert _apply_anthropic_history_cache(messages, MODEL) is messages
+    assert _apply_anthropic_history_cache(messages, MODEL, ttls=resolve_anthropic_cache_ttls(MODEL)) is messages
 
 
 def test_does_not_mutate_caller(_enable_prior_turn):
@@ -649,7 +657,7 @@ def test_both_breakpoints_on_long_history(_enable_prior_turn):
     messages += [{"role": "user", "content": "active"}]  # idx 26
 
     result = _chain(messages)
-    assert result is not _apply_anthropic_prompt_cache(messages, MODEL)
+    assert result is not _apply_anthropic_prompt_cache(messages, MODEL, ttls=resolve_anthropic_cache_ttls(MODEL))
     marked = _marked_indices(result)
     assert len(marked) == 3  # system + intermediate + prior-turn
     assert len(marked) <= 4  # tools is the 4th breakpoint; never exceed Anthropic's limit
@@ -818,7 +826,7 @@ def test_treats_sidecar_split_system_as_front_breakpoint(_enable_prior_turn):
     messages += [{"role": "user", "content": "active"}]  # idx 25
 
     # Run the history pass directly on the already-(split-)marked input.
-    result = _apply_anthropic_history_cache(messages, MODEL)
+    result = _apply_anthropic_history_cache(messages, MODEL, ttls=resolve_anthropic_cache_ttls(MODEL))
 
     marked = _marked_indices(result)
     assert len(marked) == 3  # split-system front + intermediate + prior-turn
@@ -846,7 +854,7 @@ def test_two_system_breakpoints_trade_away_intermediate_history_anchor(_enable_p
     messages += [{"role": "assistant", "content": f"a{i}"} for i in range(1, 25)]
     messages += [{"role": "user", "content": "active"}]
 
-    result = _apply_anthropic_history_cache(messages, MODEL)
+    result = _apply_anthropic_history_cache(messages, MODEL, ttls=resolve_anthropic_cache_ttls(MODEL))
 
     marked = _marked_indices(result)
     assert marked == [0, 24]
@@ -857,6 +865,7 @@ def test_two_system_breakpoints_trade_away_intermediate_history_anchor(_enable_p
     cached_tools = _apply_anthropic_tool_cache(
         [{"type": "function", "function": {"name": "search"}}],
         MODEL,
+        ttls=resolve_anthropic_cache_ttls(MODEL),
     )
     assert sum(1 for tool in cached_tools if "cache_control" in tool) == 1
     assert _total_cache_marker_count(result) + 1 <= 4
@@ -874,7 +883,7 @@ def test_pending_two_offset_system_sidecar_trades_away_intermediate_history_anch
     messages += [{"role": "assistant", "content": f"a{i}"} for i in range(1, 25)]
     messages += [{"role": "user", "content": "active"}]
 
-    result = _apply_anthropic_history_cache(messages, MODEL)
+    result = _apply_anthropic_history_cache(messages, MODEL, ttls=resolve_anthropic_cache_ttls(MODEL))
 
     marked = _marked_indices(result)
     assert marked == [24]

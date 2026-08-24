@@ -27,11 +27,16 @@ import sqlalchemy as sa
 
 from framework.database.connection import get_database, set_current_tenant
 from framework.services.child_message_wake_jobs import child_message_wake_job_id
-from framework.services.outbox_handlers import HANDLER_TRIGGER_CHILD_MESSAGE_WAKE
+from framework.services.outbox_handlers import (
+    HANDLER_RECORD_LLM_USAGE,
+    HANDLER_TRIGGER_CHILD_MESSAGE_WAKE,
+)
 from framework.services.outbox_service import (
+    TerminalOutboxError,
     _handlers,
     drain_outbox,
     enqueue_outbox,
+    get_outbox_queue_depth,
     register_outbox_handler,
 )
 from tests.fixtures.principals import canonical_test_user_id
@@ -90,7 +95,8 @@ async def _get_row(outbox_id: str) -> dict | None:
     async with db.async_session_factory() as session:
         result = await session.execute(
             sa.text(
-                "SELECT id, handler, payload, attempts, last_error FROM persistence_outbox WHERE id = CAST(:id AS uuid)"
+                "SELECT id, handler, payload, attempts, last_error, next_retry_at "
+                "FROM persistence_outbox WHERE id = CAST(:id AS uuid)"
             ),
             {"id": outbox_id},
         )
@@ -167,6 +173,81 @@ class TestInlineApplyFailure:
 
 
 class TestDrainOutbox:
+    @pytest.mark.asyncio
+    async def test_slow_llm_reconciliation_does_not_block_unrelated_rows(self):
+        reconciliation_started = asyncio.Event()
+        allow_reconciliation_to_finish = asyncio.Event()
+        sessions_seen: list[object | None] = []
+        unrelated_applied = asyncio.Event()
+
+        async def _slow_llm_handler(_payload: dict, *, session=None) -> None:
+            sessions_seen.append(session)
+            reconciliation_started.set()
+            await allow_reconciliation_to_finish.wait()
+
+        async def _unrelated_handler(_payload: dict) -> None:
+            unrelated_applied.set()
+
+        _handlers[HANDLER_RECORD_LLM_USAGE] = _slow_llm_handler
+        register_outbox_handler("test_unrelated_during_reconciliation", _unrelated_handler)
+
+        llm_payload = {
+            "usage_event_key": "usage_slow_reconciliation",
+            "created_at": "2026-08-21T12:00:00+00:00",
+            "tenant_name": os.getenv("TENANT", "syncly"),
+            "provider": "openrouter",
+            "model_name": "openrouter/poolside/laguna-s-2.1",
+            "pricing_version": "lease-concurrency-test",
+            "success": True,
+        }
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            await session.execute(
+                sa.text("INSERT INTO persistence_outbox (handler, payload) VALUES (:handler, CAST(:payload AS jsonb))"),
+                {"handler": HANDLER_RECORD_LLM_USAGE, "payload": json.dumps(llm_payload)},
+            )
+            await session.commit()
+        await enqueue_outbox(
+            "test_unrelated_during_reconciliation",
+            {"kind": "unrelated"},
+            apply_inline=False,
+        )
+
+        slow_drain = asyncio.create_task(drain_outbox(limit=1))
+        await asyncio.wait_for(reconciliation_started.wait(), timeout=2)
+
+        assert sessions_seen == [None]
+        assert await drain_outbox(limit=1) == 1
+        assert unrelated_applied.is_set()
+        assert not slow_drain.done()
+
+        allow_reconciliation_to_finish.set()
+        assert await asyncio.wait_for(slow_drain, timeout=2) == 1
+        assert await _count_outbox_rows() == 0
+
+    @pytest.mark.asyncio
+    async def test_terminal_handler_failure_is_parked_once_for_operator_visibility(self):
+        calls = 0
+
+        async def _terminal_handler(_payload: dict) -> None:
+            nonlocal calls
+            calls += 1
+            raise TerminalOutboxError("exact rate-card snapshot is corrupt")
+
+        register_outbox_handler("test_terminal", _terminal_handler)
+        outbox_id = await enqueue_outbox("test_terminal", {"request": "broken"}, apply_inline=False)
+
+        assert await drain_outbox(limit=10) == 0
+        row = await _get_row(outbox_id)
+        assert row is not None
+        assert row["attempts"] == 1
+        assert row["last_error"] == "terminal: exact rate-card snapshot is corrupt"
+        assert row["next_retry_at"].year == 9999
+        assert (await get_outbox_queue_depth())["terminal"] == 1
+
+        assert await drain_outbox(limit=10) == 0
+        assert calls == 1
+
     @pytest.mark.asyncio
     async def test_drain_applies_pending_rows(self):
         applied: list[dict] = []

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import base64
+from collections.abc import Awaitable, Collection
 from dataclasses import dataclass, field
+import hashlib
 import json
 import os
 import re
@@ -10,9 +13,18 @@ from typing import Any, Literal, TypeAlias
 
 import httpx
 import litellm
+from litellm.exceptions import (
+    AuthenticationError,
+    BadRequestError,
+    NotFoundError,
+    PermissionDeniedError,
+    RateLimitError,
+    UnprocessableEntityError,
+)
 
 from config.settings import DEFAULT_AGENT_MAX_TOKENS, DEFAULT_TOOL_LLM_MODEL
 from framework.batch.models import CompletionRequest
+from framework.llm.model_registry import get_canonical_model_id
 from framework.llm.task_executor import _build_message_builder
 from framework.llm.utils import extract_provider
 from framework.logging.enhanced_logger import get_logger
@@ -24,8 +36,9 @@ logger = get_logger()
 
 PROVIDER_BATCH_EXECUTION_MODE = "provider_batch"
 LITELLM_BATCH_PROVIDERS = frozenset({"openai", "azure", "vertex_ai"})
+SUBMITTABLE_LITELLM_BATCH_PROVIDERS = frozenset({"openai", "azure"})
 NATIVE_BATCH_PROVIDERS = frozenset({"anthropic", "xai", "google"})
-SUPPORTED_PROVIDER_BATCH_PROVIDERS = LITELLM_BATCH_PROVIDERS | NATIVE_BATCH_PROVIDERS
+SUPPORTED_PROVIDER_BATCH_PROVIDERS = SUBMITTABLE_LITELLM_BATCH_PROVIDERS | NATIVE_BATCH_PROVIDERS
 TENANT_API_KEY_PROVIDERS = frozenset({"openai", "anthropic", "xai", "google"})
 _LITELLM_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled", "expired"})
 _XAI_COMPLETED_STATUSES = frozenset({"completed", "succeeded"})
@@ -33,10 +46,24 @@ _XAI_FAILED_STATUSES = frozenset({"failed", "expired"})
 _CUSTOM_ID_RE = re.compile(r"^item_(\d+)$")
 _HTTP_TIMEOUT = httpx.Timeout(120.0, connect=20.0)
 _ANTHROPIC_VERSION = "2023-06-01"
+ANTHROPIC_JOB_CUSTOM_ID_SCHEMA = "agentflow_job_v1"
+_AUTHORITATIVE_NO_ACCEPTANCE_HTTP_STATUSES = frozenset({400, 401, 403, 404, 413, 415, 422, 429})
+_LITELLM_NO_ACCEPTANCE_ERRORS = (
+    AuthenticationError,
+    BadRequestError,
+    NotFoundError,
+    PermissionDeniedError,
+    RateLimitError,
+    UnprocessableEntityError,
+)
 
 
 class ProviderBatchError(RuntimeError):
     """Raised when a provider Batch API request cannot be executed safely."""
+
+
+class ProviderBatchNotAcceptedError(ProviderBatchError):
+    """Raised only when the provider authoritatively rejected the submission."""
 
 
 @dataclass(frozen=True)
@@ -61,6 +88,7 @@ class ProviderBatchPending:
 class ProviderBatchCompleted:
     provider_metadata: dict[str, Any]
     item_results: list[dict[str, Any]]
+    billable_results_complete: bool = False
     status: Literal["completed"] = field(default="completed", init=False)
 
 
@@ -69,6 +97,7 @@ class ProviderBatchFailed:
     provider_metadata: dict[str, Any]
     item_results: list[dict[str, Any]]
     error: str
+    billable_results_complete: bool = False
     status: Literal["failed"] = field(default="failed", init=False)
 
 
@@ -76,6 +105,8 @@ class ProviderBatchFailed:
 class ProviderBatchCancelled:
     provider_metadata: dict[str, Any]
     error: str
+    item_results: list[dict[str, Any]] = field(default_factory=list)
+    billable_results_complete: bool = False
     status: Literal["cancelled"] = field(default="cancelled", init=False)
 
 
@@ -97,6 +128,36 @@ def provider_for_model(model: str) -> str:
 
 def provider_model_name(model: str) -> str:
     return model.split("/", 1)[1] if "/" in model else model
+
+
+def canonical_provider_batch_model_id(
+    provider_model: object,
+    *,
+    provider: str,
+    allowed_models: Collection[str],
+) -> str:
+    """Resolve served model evidence within the expected provider's captured card."""
+    if type(provider_model) is not str or not provider_model or provider_model != provider_model.strip():
+        raise ProviderBatchError(f"Provider batch returned invalid served model evidence for provider {provider!r}")
+
+    candidates: set[str] = set()
+    if provider_model in allowed_models:
+        candidates.add(provider_model)
+    canonical_model = get_canonical_model_id(provider_model)
+    if canonical_model is not None and canonical_model in allowed_models:
+        candidates.add(canonical_model)
+    if "/" not in provider_model:
+        candidates.update(model for model in allowed_models if provider_model_name(model) == provider_model)
+
+    if len(candidates) == 1:
+        return candidates.pop()
+    if len(candidates) > 1:
+        raise ProviderBatchError(
+            f"Provider batch returned ambiguous served model {provider_model!r} for provider {provider!r}"
+        )
+    raise ProviderBatchError(
+        f"Provider batch returned unknown served model {provider_model!r} for provider {provider!r}"
+    )
 
 
 def request_model(request: CompletionRequest) -> str:
@@ -237,6 +298,11 @@ async def poll_provider_batch(
     tenant_id: str | None,
 ) -> ProviderBatchPollResult:
     provider = str(provider_metadata.get("provider") or provider_for_model(request_model(request))).lower()
+    provider_metadata = dict(provider_metadata)
+    provider_metadata["provider_batch_id"] = _validated_provider_batch_id(
+        provider,
+        _required_str(provider_metadata, "provider_batch_id"),
+    )
     if provider in LITELLM_BATCH_PROVIDERS:
         return await _poll_litellm_batch(request=request, provider_metadata=provider_metadata, tenant_id=tenant_id)
     if provider == "anthropic":
@@ -251,7 +317,7 @@ async def poll_provider_batch(
 async def cancel_provider_batch(*, provider_metadata: dict[str, Any], tenant_id: str | None) -> None:
     provider = str(provider_metadata.get("provider") or "").lower()
     model = str(provider_metadata.get("model") or "")
-    batch_id = _required_str(provider_metadata, "provider_batch_id")
+    batch_id = _validated_provider_batch_id(provider, _required_str(provider_metadata, "provider_batch_id"))
     if provider in LITELLM_BATCH_PROVIDERS:
         kwargs = await _litellm_auth_kwargs(provider=provider, model=model, tenant_id=tenant_id)
         await litellm.acancel_batch(batch_id=batch_id, custom_llm_provider=provider, model=model, **kwargs)
@@ -298,24 +364,28 @@ async def _submit_litellm_batch(
     model = request_model(request)
     jsonl = _openai_compatible_jsonl(request, work_items, response_format).encode("utf-8")
     kwargs = await _litellm_auth_kwargs(provider=provider, model=model, tenant_id=tenant_id)
-    file_obj = await litellm.acreate_file(
-        file=("batch_requests.jsonl", jsonl, "application/jsonl"),
-        purpose="batch",
-        custom_llm_provider=provider,
-        model=model,
-        **kwargs,
+    file_obj = await _litellm_submission_request(
+        litellm.acreate_file(
+            file=("batch_requests.jsonl", jsonl, "application/jsonl"),
+            purpose="batch",
+            custom_llm_provider=provider,
+            model=model,
+            **kwargs,
+        )
     )
     input_file_id = _object_value(file_obj, "id")
     if not input_file_id:
         raise ProviderBatchError(f"{provider} file upload did not return a file id")
-    batch = await litellm.acreate_batch(
-        completion_window="24h",
-        endpoint="/v1/chat/completions",
-        input_file_id=input_file_id,
-        custom_llm_provider=provider,
-        metadata={"agentflow_job_id": job_id},
-        model=model,
-        **kwargs,
+    batch = await _litellm_submission_request(
+        litellm.acreate_batch(
+            completion_window="24h",
+            endpoint="/v1/chat/completions",
+            input_file_id=input_file_id,
+            custom_llm_provider=provider,
+            metadata={"agentflow_job_id": job_id},
+            model=model,
+            **kwargs,
+        )
     )
     provider_batch_id = _object_value(batch, "id")
     provider_status = _object_value(batch, "status")
@@ -342,6 +412,8 @@ async def _poll_litellm_batch(
     kwargs = await _litellm_auth_kwargs(provider=provider, model=model, tenant_id=tenant_id)
     batch = await litellm.aretrieve_batch(batch_id=batch_id, custom_llm_provider=provider, model=model, **kwargs)
     provider_status = str(_object_value(batch, "status") or "unknown")
+    raw_batch_metadata = _object_value(batch, "metadata")
+    batch_metadata = raw_batch_metadata if isinstance(raw_batch_metadata, dict) else {}
     output_file_id = _object_value(batch, "output_file_id")
     error_file_id = _object_value(batch, "error_file_id")
     metadata = {
@@ -350,14 +422,11 @@ async def _poll_litellm_batch(
         "error_file_id": error_file_id,
         "request_counts": _object_value(batch, "request_counts"),
         "usage": _object_value(batch, "usage"),
+        "provider_correlation_id": batch_metadata.get("agentflow_job_id"),
     }
     if provider_status not in _LITELLM_TERMINAL_STATUSES:
         return ProviderBatchPending(provider_metadata=metadata)
-    if provider_status == "cancelled":
-        return ProviderBatchCancelled(provider_metadata=metadata, error="Provider batch was cancelled")
-    if provider_status != "completed":
-        return ProviderBatchFailed(provider_metadata=metadata, item_results=[], error="Provider batch failed")
-    if not output_file_id and not error_file_id:
+    if provider_status == "completed" and not output_file_id and not error_file_id:
         raise ProviderBatchError(f"{provider} completed batch {batch_id} without output_file_id or error_file_id")
 
     results: list[dict[str, Any]] = []
@@ -378,7 +447,25 @@ async def _poll_litellm_batch(
             **kwargs,
         )
         results.extend(_parse_openai_compatible_jsonl(_decode_content(content), response_format))
-    return _result_from_item_results(provider_metadata=metadata, item_results=results)
+    if provider_status == "cancelled":
+        return ProviderBatchCancelled(
+            provider_metadata=metadata,
+            error="Provider batch was cancelled",
+            item_results=results,
+            billable_results_complete=bool(output_file_id or error_file_id),
+        )
+    if provider_status != "completed":
+        return ProviderBatchFailed(
+            provider_metadata=metadata,
+            item_results=results,
+            error="Provider batch failed",
+            billable_results_complete=bool(output_file_id or error_file_id),
+        )
+    return _result_from_item_results(
+        provider_metadata=metadata,
+        item_results=results,
+        billable_results_complete=True,
+    )
 
 
 async def _submit_anthropic_batch(
@@ -392,7 +479,10 @@ async def _submit_anthropic_batch(
     api_key = await _require_api_key(provider="anthropic", model=model, tenant_id=tenant_id)
     body = {
         "requests": [
-            {"custom_id": item.custom_id, "params": _anthropic_message_params(request, item.messages)}
+            {
+                "custom_id": _anthropic_job_custom_id(job_id, item.index),
+                "params": _anthropic_message_params(request, item.messages),
+            }
             for item in work_items
         ]
     }
@@ -402,7 +492,7 @@ async def _submit_anthropic_batch(
             headers=_anthropic_headers(api_key),
             json=body,
         )
-        response.raise_for_status()
+        _raise_for_submission_status(response)
         payload = response.json()
     provider_batch_id = str(payload.get("id") or "")
     if not provider_batch_id:
@@ -413,6 +503,7 @@ async def _submit_anthropic_batch(
         "provider_batch_id": provider_batch_id,
         "provider_status": payload.get("processing_status") or "in_progress",
         "provider_job_name": job_id,
+        "custom_id_schema": ANTHROPIC_JOB_CUSTOM_ID_SCHEMA,
     }
 
 
@@ -441,8 +532,21 @@ async def _poll_anthropic_batch(
             headers=_anthropic_headers(api_key),
         )
         results_response.raise_for_status()
-    results = _parse_anthropic_jsonl(results_response.text, _resolved_response_format(request))
-    return _result_from_item_results(provider_metadata=metadata, item_results=results)
+    identity_bound = provider_metadata.get("custom_id_schema") == ANTHROPIC_JOB_CUSTOM_ID_SCHEMA
+    expected_job_id = _required_str(provider_metadata, "provider_job_name") if identity_bound else None
+    results = _parse_anthropic_jsonl(
+        results_response.text,
+        _resolved_response_format(request),
+        expected_job_id=expected_job_id,
+    )
+    if expected_job_id is not None:
+        _validate_anthropic_result_identity(results, provider_metadata.get("item_count"))
+        metadata["provider_correlation_id"] = expected_job_id
+    return _result_from_item_results(
+        provider_metadata=metadata,
+        item_results=results,
+        billable_results_complete=True,
+    )
 
 
 async def _submit_xai_batch(
@@ -462,7 +566,7 @@ async def _submit_xai_batch(
             headers={"Authorization": f"Bearer {api_key}"},
             files={"file": ("batch_requests.jsonl", jsonl, "application/jsonl")},
         )
-        upload.raise_for_status()
+        _raise_for_submission_status(upload)
         file_payload = upload.json()
         input_file_id = str(file_payload.get("id") or file_payload.get("file_id") or "")
         if not input_file_id:
@@ -472,7 +576,7 @@ async def _submit_xai_batch(
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
             json={"name": f"agentflow_{job_id}", "input_file_id": input_file_id},
         )
-        created.raise_for_status()
+        _raise_for_submission_status(created)
         payload = created.json()
     provider_batch_id = str(payload.get("batch_id") or payload.get("id") or "")
     if not provider_batch_id:
@@ -518,20 +622,32 @@ async def _poll_xai_batch(
             "provider_status": provider_status,
             "request_counts": state,
             "cost_breakdown": payload.get("cost_breakdown"),
+            "provider_correlation_id": payload.get("name"),
         }
+        if provider_status != "processing":
+            results_text = await _fetch_xai_results(client, batch_id, api_key)
+            results = _parse_xai_results(results_text, _resolved_response_format(request))
         if provider_status == "cancelled":
-            return ProviderBatchCancelled(provider_metadata=metadata, error="xAI batch cancelled")
+            return ProviderBatchCancelled(
+                provider_metadata=metadata,
+                error="xAI batch cancelled",
+                item_results=results,
+                billable_results_complete=True,
+            )
         if provider_status in {"failed", "expired"}:
             return ProviderBatchFailed(
                 provider_metadata=metadata,
-                item_results=[],
+                item_results=results,
                 error=f"xAI batch {provider_status}",
+                billable_results_complete=True,
             )
         if provider_status != "completed":
             return ProviderBatchPending(provider_metadata=metadata)
-        results_text = await _fetch_xai_results(client, batch_id, api_key)
-    results = _parse_xai_results(results_text, _resolved_response_format(request))
-    return _result_from_item_results(provider_metadata=metadata, item_results=results)
+    return _result_from_item_results(
+        provider_metadata=metadata,
+        item_results=results,
+        billable_results_complete=True,
+    )
 
 
 async def _submit_gemini_batch(
@@ -553,7 +669,7 @@ async def _submit_gemini_batch(
             headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
             json={"batch": {"display_name": f"agentflow_{job_id}", "input_config": {"file_name": input_file_id}}},
         )
-        created.raise_for_status()
+        _raise_for_submission_status(created)
         payload = created.json()
     provider_batch_id = str(payload.get("name") or payload.get("batch", {}).get("name") or "")
     if not provider_batch_id:
@@ -585,7 +701,11 @@ async def _poll_gemini_batch(
         payload = response.json()
         metadata_payload = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
         provider_status = str(metadata_payload.get("state") or payload.get("state") or "unknown")
-        metadata = {"provider_status": provider_status}
+        metadata = {
+            "provider_status": provider_status,
+            "request_counts": payload.get("batchStats") or metadata_payload.get("batchStats"),
+            "provider_correlation_id": payload.get("displayName") or metadata_payload.get("displayName"),
+        }
         if provider_status not in {
             "JOB_STATE_SUCCEEDED",
             "JOB_STATE_FAILED",
@@ -593,12 +713,10 @@ async def _poll_gemini_batch(
             "JOB_STATE_EXPIRED",
         }:
             return ProviderBatchPending(provider_metadata=metadata)
-        if provider_status == "JOB_STATE_CANCELLED":
-            return ProviderBatchCancelled(provider_metadata=metadata, error="Provider batch was cancelled")
-        if provider_status != "JOB_STATE_SUCCEEDED":
-            return ProviderBatchFailed(provider_metadata=metadata, item_results=[], error="Provider batch failed")
         response_payload = payload.get("response") if isinstance(payload.get("response"), dict) else {}
         responses_file = response_payload.get("responsesFile") or response_payload.get("responses_file")
+        has_inline_responses = "inlinedResponses" in response_payload or "inlined_responses" in response_payload
+        billable_results_complete = bool(responses_file or has_inline_responses)
         metadata["output_file_id"] = responses_file
         if responses_file:
             file_response = await client.get(
@@ -609,7 +727,25 @@ async def _poll_gemini_batch(
             results = _parse_gemini_jsonl(file_response.text, _resolved_response_format(request))
         else:
             results = _parse_gemini_inline(response_payload, _resolved_response_format(request))
-    return _result_from_item_results(provider_metadata=metadata, item_results=results)
+        if provider_status == "JOB_STATE_CANCELLED":
+            return ProviderBatchCancelled(
+                provider_metadata=metadata,
+                error="Provider batch was cancelled",
+                item_results=results,
+                billable_results_complete=billable_results_complete,
+            )
+        if provider_status != "JOB_STATE_SUCCEEDED":
+            return ProviderBatchFailed(
+                provider_metadata=metadata,
+                item_results=results,
+                error="Provider batch failed",
+                billable_results_complete=billable_results_complete,
+            )
+    return _result_from_item_results(
+        provider_metadata=metadata,
+        item_results=results,
+        billable_results_complete=billable_results_complete,
+    )
 
 
 def _openai_compatible_jsonl(
@@ -718,7 +854,7 @@ async def _upload_gemini_file(client: httpx.AsyncClient, api_key: str, job_id: s
         },
         json={"file": {"display_name": f"agentflow_{job_id}"}},
     )
-    start.raise_for_status()
+    _raise_for_submission_status(start)
     upload_url = start.headers.get("x-goog-upload-url")
     if not upload_url:
         raise ProviderBatchError("Gemini file upload did not return x-goog-upload-url")
@@ -732,7 +868,7 @@ async def _upload_gemini_file(client: httpx.AsyncClient, api_key: str, job_id: s
         },
         content=content,
     )
-    upload.raise_for_status()
+    _raise_for_submission_status(upload)
     payload = upload.json()
     file_payload = payload.get("file") if isinstance(payload.get("file"), dict) else payload
     input_file_id = str(file_payload.get("name") or "")
@@ -789,13 +925,23 @@ def _parse_openai_compatible_jsonl(content: str, response_format: dict[str, Any]
     return results
 
 
-def _parse_anthropic_jsonl(content: str, response_format: dict[str, Any] | None) -> list[dict[str, Any]]:
+def _parse_anthropic_jsonl(
+    content: str,
+    response_format: dict[str, Any] | None,
+    *,
+    expected_job_id: str | None = None,
+) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     for line in content.splitlines():
         if not line.strip():
             continue
         row = json.loads(line)
-        index = _custom_id_to_index(str(row.get("custom_id") or ""))
+        custom_id = str(row.get("custom_id") or "")
+        index = (
+            _anthropic_job_custom_id_to_index(custom_id, expected_job_id)
+            if expected_job_id is not None
+            else _custom_id_to_index(custom_id)
+        )
         result = row.get("result") if isinstance(row.get("result"), dict) else {}
         result_type = result.get("type")
         if result_type != "succeeded":
@@ -1000,13 +1146,19 @@ def _result_from_item_results(
     *,
     provider_metadata: dict[str, Any],
     item_results: list[dict[str, Any]],
+    billable_results_complete: bool = False,
 ) -> ProviderBatchCompleted | ProviderBatchFailed:
     if item_results and any(result.get("success") for result in item_results):
-        return ProviderBatchCompleted(provider_metadata=provider_metadata, item_results=item_results)
+        return ProviderBatchCompleted(
+            provider_metadata=provider_metadata,
+            item_results=item_results,
+            billable_results_complete=billable_results_complete,
+        )
     return ProviderBatchFailed(
         provider_metadata=provider_metadata,
         item_results=item_results,
         error="Provider batch failed",
+        billable_results_complete=billable_results_complete,
     )
 
 
@@ -1015,6 +1167,56 @@ def _custom_id_to_index(custom_id: str) -> int:
     if not match:
         raise ProviderBatchError(f"Provider batch result has invalid custom id {custom_id!r}")
     return int(match.group(1))
+
+
+def _anthropic_job_custom_id(job_id: str, index: int) -> str:
+    token = base64.urlsafe_b64encode(hashlib.sha256(job_id.encode("utf-8")).digest()).decode("ascii").rstrip("=")
+    custom_id = f"af_{token}_{index}"
+    if len(custom_id) > 64:
+        raise ProviderBatchError("Anthropic batch custom id exceeds the provider limit")
+    return custom_id
+
+
+def _anthropic_job_custom_id_to_index(custom_id: str, expected_job_id: str) -> int:
+    expected_token = (
+        base64.urlsafe_b64encode(hashlib.sha256(expected_job_id.encode("utf-8")).digest()).decode("ascii").rstrip("=")
+    )
+    prefix = f"af_{expected_token}_"
+    if not custom_id.startswith(prefix):
+        raise ProviderBatchError(f"Anthropic batch result identity does not match AgentFlow job {expected_job_id!r}")
+    raw_index = custom_id[len(prefix) :]
+    if not raw_index.isascii() or not raw_index.isdigit():
+        raise ProviderBatchError(f"Provider batch result has invalid custom id {custom_id!r}")
+    return int(raw_index)
+
+
+def _validate_anthropic_result_identity(item_results: list[dict[str, Any]], expected_count: Any) -> None:
+    if type(expected_count) is not int or expected_count <= 0:
+        raise ProviderBatchError("Anthropic batch recovery requires a positive checkpoint item count")
+    indexes: list[int] = []
+    for result in item_results:
+        index = result.get("index")
+        if type(index) is not int:
+            raise ProviderBatchError("Anthropic batch result has no valid item identity")
+        indexes.append(index)
+    if sorted(indexes) != list(range(expected_count)):
+        raise ProviderBatchError("Anthropic batch results do not match the checkpointed item identities")
+
+
+async def _litellm_submission_request(request: Awaitable[Any]) -> Any:
+    try:
+        return await request
+    except _LITELLM_NO_ACCEPTANCE_ERRORS as exc:
+        raise ProviderBatchNotAcceptedError(str(exc)) from exc
+
+
+def _raise_for_submission_status(response: httpx.Response) -> None:
+    try:
+        response.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code in _AUTHORITATIVE_NO_ACCEPTANCE_HTTP_STATUSES:
+            raise ProviderBatchNotAcceptedError(str(exc)) from exc
+        raise
 
 
 def _decode_content(content: Any) -> str:
@@ -1048,6 +1250,14 @@ def _required_str(payload: dict[str, Any], key: str) -> str:
     if isinstance(value, str) and value.strip():
         return value.strip()
     raise ProviderBatchError(f"Provider batch metadata is missing {key!r}")
+
+
+def _validated_provider_batch_id(provider: str, batch_id: str) -> str:
+    opaque_id = r"[A-Za-z0-9][A-Za-z0-9._:-]{0,255}"
+    pattern = rf"(?:operations|batches)/{opaque_id}" if provider == "google" else opaque_id
+    if re.fullmatch(pattern, batch_id) is None:
+        raise ProviderBatchError(f"{provider or 'provider'} batch id has an invalid resource format")
+    return batch_id
 
 
 def _stringify_error(error: Any) -> str:
@@ -1099,6 +1309,7 @@ __all__ = [
     "ProviderBatchCancelled",
     "ProviderBatchCompleted",
     "ProviderBatchError",
+    "ProviderBatchNotAcceptedError",
     "ProviderBatchFailed",
     "ProviderBatchPending",
     "ProviderBatchPollResult",

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
+from datetime import datetime, timezone
 import time
 from typing import Any
 
 import litellm
 
-from framework.billing.pricing import get_pricing_version
 from framework.budget.providers import tenant_budget_context
 from framework.guardrails.constants import (
     GUARDRAIL_POLICY_NATIVE_MAX_TOKENS,
@@ -21,9 +22,13 @@ from framework.guardrails.parsing import (
 )
 from framework.llm.http_client import install_shared_http_client
 from framework.llm.litellm_service import (
-    check_llm_rate_limit,
-    mark_provider_budget_attempt_started,
-    prepare_chat_provider_budget_attempt,
+    _provider_request_rate_dimensions,
+    _release_budget_reservation_bundle,
+    arm_provider_dispatch_accounting,
+    attach_provider_request_correlation,
+    capture_provider_charge_plan,
+    check_and_reserve_tenant_capacity,
+    provider_credential_reference,
     record_provider_attempt_failure,
     record_raw_chat_completion_usage,
 )
@@ -32,6 +37,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
 from framework.security.redaction import redact_text
 from framework.services.tenant_llm_service import get_tenant_llm_service
+from framework.utils.async_tasks import await_cancellation_safe
 
 logger = get_logger()
 
@@ -78,23 +84,43 @@ async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, p
             temperature = 0.0
             max_tokens = GUARDRAIL_POLICY_NATIVE_MAX_TOKENS
 
-        await check_llm_rate_limit(tenant, context=usage_context)
-        usage_event_key = f"guardrail_probe_{guardrail_id}_{time.time_ns()}"
-        provider_budget_attempt = await prepare_chat_provider_budget_attempt(
-            tenant_id=tenant,
-            context=usage_context,
-            event_key=usage_event_key,
-            requested_model=model,
-            resolved_model=model,
-            messages=messages,
-            tools=None,
-            max_output_tokens=max_tokens,
-            operation="guardrail_probe",
-            service_tier=None,
-            pricing_version=get_pricing_version(),
+        provider_kwargs = dict(params)
+        if response_format is not None:
+            provider_kwargs["response_format"] = response_format
+        charge_plan = await capture_provider_charge_plan(
+            model=model,
+            operation="chat_completion",
+            credentials=credentials,
+            effective_at=datetime.now(timezone.utc),
+            request_dimensions=_provider_request_rate_dimensions(
+                model=model,
+                params=provider_kwargs,
+                service_tier=None,
+            ),
         )
-        await mark_provider_budget_attempt_started(provider_budget_attempt)
+        budget_reservations = await check_and_reserve_tenant_capacity(tenant, context=usage_context)
+        usage_event_key = f"guardrail_probe_{guardrail_id}_{time.time_ns()}"
+        provider_request_id = attach_provider_request_correlation(provider_kwargs, model)
+        provider_dispatch_attempt = None
+        provider_started = False
         try:
+            provider_dispatch_attempt = await arm_provider_dispatch_accounting(
+                tenant_id=tenant,
+                model=model,
+                usage_event_key=usage_event_key,
+                budget_reservations=budget_reservations,
+                operation="chat_completion",
+                provider_request_id=provider_request_id,
+                charge_plan=charge_plan,
+                request_params={
+                    "model": model,
+                    "messages": messages,
+                    "temperature": temperature,
+                    "max_tokens": max_tokens,
+                    **provider_kwargs,
+                },
+            )
+            provider_started = True
             response: Any = await litellm.acompletion(
                 model=model,
                 messages=messages,
@@ -103,30 +129,49 @@ async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, p
                 timeout=15,
                 drop_params=True,
                 num_retries=0,
-                **({"response_format": response_format} if response_format is not None else {}),
-                **params,
+                **provider_kwargs,
             )
-        except Exception as exc:
-            await record_provider_attempt_failure(
+        except (asyncio.CancelledError, Exception) as exc:
+            accounting = record_provider_attempt_failure(
                 tenant_id=tenant,
                 context=usage_context,
                 model=model,
                 operation="guardrail_probe",
                 usage_event_key=usage_event_key,
-                provider_budget_attempt=provider_budget_attempt,
+                budget_reservations=budget_reservations,
+                provider_dispatch_attempt=provider_dispatch_attempt,
+                provider_started=provider_started,
+                provider_request_id=provider_request_id,
                 duration_ms=int((time.perf_counter() - started) * 1000),
                 error_type=type(exc).__name__,
             )
+            if isinstance(exc, asyncio.CancelledError):
+                await await_cancellation_safe(accounting)
+            else:
+                await accounting
             raise
-        await record_raw_chat_completion_usage(
-            tenant_id=tenant,
-            context=usage_context,
-            model=model,
-            response=response,
-            duration_ms=int((time.perf_counter() - started) * 1000),
-            usage_event_key=usage_event_key,
-            provider_budget_attempt=provider_budget_attempt,
-        )
+        else:
+            await await_cancellation_safe(
+                record_raw_chat_completion_usage(
+                    tenant_id=tenant,
+                    context=usage_context,
+                    model=model,
+                    response=response,
+                    duration_ms=int((time.perf_counter() - started) * 1000),
+                    usage_event_key=usage_event_key,
+                    budget_reservations=budget_reservations,
+                    provider_dispatch_attempt=provider_dispatch_attempt,
+                    credential_version_reference=provider_credential_reference(provider_kwargs),
+                    charge_plan=charge_plan,
+                )
+            )
+        finally:
+            await _release_budget_reservation_bundle(
+                budget_reservations,
+                model=model,
+                operation="guardrail_probe",
+                raise_on_exhaustion=False,
+            )
         if not getattr(response, "choices", None):
             raise ValueError(f"Guardrail model {model!r} returned an empty probe response")
         content = response.choices[0].message.content

@@ -39,6 +39,15 @@ def register_runtime_catalog_modules() -> None:
     import_internal_tool_modules()
     import_tool_modules("tools")
 
+    # The model catalog gate fails closed so a server that never ran the ASGI
+    # lifespan cannot serve an unloaded catalog. This entrypoint validates
+    # guardrail/helper models against the code registry only, which is fully
+    # populated at import time -- so it opts in explicitly, the same way the
+    # lifespan does after loading.
+    from framework.llm.model_registry import set_model_catalog_ready
+
+    set_model_catalog_ready(True)
+
 
 async def _sync_system_catalog(database_url: str):
     from framework.database.connection import get_database, tenant_context

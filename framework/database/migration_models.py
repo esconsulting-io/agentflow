@@ -166,7 +166,7 @@ class Conversation(Base):
     append_seq = Column(BigInteger, nullable=False, server_default="0")
     structural_version = Column(BigInteger, nullable=False, server_default="0")
     next_conversation_part_seq = Column(BigInteger, nullable=False, server_default="0")
-    total_cost_usd = Column(sa.Numeric(20, 8), nullable=False, server_default=sa.text("0"))
+    total_cost_usd = Column(sa.Numeric(), nullable=False, server_default=sa.text("0"))
 
     # Relationships
     agent = orm_relationship("Agent", back_populates="conversations")
@@ -2332,6 +2332,7 @@ class LLMConfigurationModel(Base):
     allowed_models = Column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
     key_last_four = Column(String(16), nullable=True)
     key_fingerprint = Column(String(64), nullable=True)
+    pricing_authorization = Column(String(32), nullable=False, server_default="unconfigured")
     is_active = Column(Boolean, nullable=False, server_default=sa.text("true"), index=True)
     created_by_user_id = Column(String(255), nullable=False)  # Auth0 user ID string
     updated_by_user_id = Column(String(255), nullable=False)  # Auth0 user ID string
@@ -2341,6 +2342,10 @@ class LLMConfigurationModel(Base):
 
     # Indexes
     __table_args__ = (
+        CheckConstraint(
+            "pricing_authorization IN ('unconfigured', 'standard_list', 'scope_bound')",
+            name="ck_llm_configurations_pricing_authorization",
+        ),
         Index("ix_llm_configs_provider", "provider"),
         Index("ix_llm_configs_deleted", "deleted_at"),
     )
@@ -3150,7 +3155,7 @@ class BudgetMonthlyBalance(Base):
     counter_generation = Column(BigInteger, nullable=False, server_default=sa.text("1"))
     redis_recovery_generation = Column(BigInteger, nullable=False, server_default=sa.text("0"))
     published_redis_epoch = Column(BigInteger, nullable=False, server_default=sa.text("0"))
-    committed_cost_usd = Column(sa.Numeric(20, 8), nullable=False, server_default=sa.text("0"))
+    committed_cost_usd = Column(sa.Numeric(), nullable=False, server_default=sa.text("0"))
     unsettled_reserved_usd = Column(sa.Numeric(20, 8), nullable=False, server_default=sa.text("0"))
     outstanding_granted_usd = Column(sa.Numeric(20, 8), nullable=False, server_default=sa.text("0"))
     retained_recovery_usd = Column(sa.Numeric(20, 8), nullable=False, server_default=sa.text("0"))
@@ -3278,7 +3283,7 @@ class BudgetOperation(Base):
     reservation_token = Column(postgresql.UUID(as_uuid=True), nullable=False)
     attempt_snapshot = Column(JSONB, nullable=True)
     reserved_cost_usd = Column(sa.Numeric(20, 8), nullable=False)
-    actual_cost_usd = Column(sa.Numeric(20, 8), nullable=True)
+    actual_cost_usd = Column(sa.Numeric(), nullable=True)
     actual_over_reserve = Column(Boolean, nullable=False, server_default=sa.false())
     outcome_certainty = Column(Text, nullable=False, server_default=sa.text("'not_invoked'"))
     expires_at = Column(DateTime(timezone=True), nullable=False)
@@ -3315,7 +3320,7 @@ class BudgetOperationCounter(Base):
     grant_sequence_watermark = Column(BigInteger, nullable=False)
     reservation_digest = Column(Text, nullable=False)
     reserved_cost_usd = Column(sa.Numeric(20, 8), nullable=False)
-    actual_cost_usd = Column(sa.Numeric(20, 8), nullable=True)
+    actual_cost_usd = Column(sa.Numeric(), nullable=True)
 
     __table_args__ = (
         sa.ForeignKeyConstraint(
@@ -3352,7 +3357,7 @@ class BudgetCounterEvent(Base):
     counter_generation = Column(BigInteger, nullable=False)
     event_kind = Column(Text, nullable=False)
     reserved_cost_usd = Column(sa.Numeric(20, 8), nullable=False)
-    actual_cost_usd = Column(sa.Numeric(20, 8), nullable=True)
+    actual_cost_usd = Column(sa.Numeric(), nullable=True)
     redis_capacity_returned = Column(Boolean, nullable=False, server_default=sa.false())
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
@@ -3389,8 +3394,8 @@ class UsageDailyRollup(Base):
     subject_key = Column(Text, ForeignKey("budget_subjects.subject_key"), primary_key=True)
     attribution_subject_key = Column(Text, ForeignKey("budget_subjects.subject_key"), primary_key=True)
     dimension_set_key = Column(Text, ForeignKey("budget_dimension_sets.dimension_set_key"), primary_key=True)
-    total_cost_usd = Column(sa.Numeric(20, 8), nullable=False, server_default=sa.text("0"))
-    embedding_cost_usd = Column(sa.Numeric(20, 8), nullable=False, server_default=sa.text("0"))
+    total_cost_usd = Column(sa.Numeric(), nullable=False, server_default=sa.text("0"))
+    embedding_cost_usd = Column(sa.Numeric(), nullable=False, server_default=sa.text("0"))
     input_tokens = Column(BigInteger, nullable=False, server_default=sa.text("0"))
     output_tokens = Column(BigInteger, nullable=False, server_default=sa.text("0"))
     cached_tokens = Column(BigInteger, nullable=False, server_default=sa.text("0"))
@@ -3459,11 +3464,11 @@ class LLMUsageEvent(Base):
     cached_tokens = Column(Integer, nullable=False, server_default=sa.text("0"))
     cache_write_tokens = Column(Integer, nullable=False, server_default=sa.text("0"))
     reasoning_tokens = Column(Integer, nullable=False, server_default=sa.text("0"))
-    input_cost_usd = Column(sa.Numeric(14, 8), nullable=False, server_default=sa.text("0"))
-    output_cost_usd = Column(sa.Numeric(14, 8), nullable=False, server_default=sa.text("0"))
-    cached_cost_usd = Column(sa.Numeric(14, 8), nullable=False, server_default=sa.text("0"))
-    cache_write_cost_usd = Column(sa.Numeric(14, 8), nullable=False, server_default=sa.text("0"))
-    total_cost_usd = Column(sa.Numeric(14, 8), nullable=False, server_default=sa.text("0"))
+    input_cost_usd = Column(sa.Numeric(), nullable=False, server_default=sa.text("0"))
+    output_cost_usd = Column(sa.Numeric(), nullable=False, server_default=sa.text("0"))
+    cached_cost_usd = Column(sa.Numeric(), nullable=False, server_default=sa.text("0"))
+    cache_write_cost_usd = Column(sa.Numeric(), nullable=False, server_default=sa.text("0"))
+    total_cost_usd = Column(sa.Numeric(), nullable=False, server_default=sa.text("0"))
     pricing_version = Column(Text, nullable=False)
     duration_ms = Column(Integer, nullable=True)
     success = Column(Boolean, nullable=False, server_default=sa.text("false"))
@@ -3491,6 +3496,17 @@ class LLMUsageEvent(Base):
     served_model_name = Column(Text, nullable=True)
     operation_name = Column(Text, nullable=True)
     service_tier = Column(Text, nullable=True)
+    accounting_contract_version = Column(sa.SmallInteger, nullable=True)
+    usage_event_digest = Column(Text, nullable=True)
+    billable_line_items = Column(JSONB, nullable=True)
+    charge_source = Column(Text, nullable=True)
+    charge_currency = Column(Text, nullable=True)
+    charge_digest = Column(Text, nullable=True)
+    charge_source_reference = Column(Text, nullable=True)
+    installation_id = Column(Text, nullable=True)
+    billing_scope_id = Column(Text, nullable=True)
+    credential_version_id = Column(Text, nullable=True)
+    rate_card_id = Column(Text, nullable=True)
 
     __table_args__ = (
         ForeignKeyConstraint(
@@ -3505,6 +3521,72 @@ class LLMUsageEvent(Base):
         CheckConstraint(
             "conversation_id IS NULL OR (conversation_id <> '' AND conversation_id = btrim(conversation_id))",
             name="check_llm_usage_events_conversation_id",
+        ),
+        CheckConstraint(
+            """
+            COALESCE((
+                accounting_contract_version = 1
+                AND usage_event_digest ~ '^[0-9a-f]{64}$'
+                AND (
+                    (
+                        success IS FALSE
+                        AND billable_line_items IS NULL
+                        AND charge_source IS NULL
+                        AND charge_currency IS NULL
+                        AND charge_digest IS NULL
+                        AND charge_source_reference IS NULL
+                        AND installation_id IS NULL
+                        AND billing_scope_id IS NULL
+                    AND credential_version_id IS NULL
+                    AND rate_card_id IS NULL
+                    AND input_cost_usd = 0
+                    AND output_cost_usd = 0
+                    AND cached_cost_usd = 0
+                    AND cache_write_cost_usd = 0
+                    AND total_cost_usd = 0
+                )
+                    OR (
+                        jsonb_typeof(billable_line_items) = 'array'
+                        AND jsonb_array_length(billable_line_items) > 0
+                        AND charge_source IN ('rate_card', 'provider_receipt', 'estimated_ceiling')
+                        AND charge_currency = 'USD'
+                        AND charge_digest ~ '^[0-9a-f]{64}$'
+                        AND charge_source_reference IS NOT NULL
+                        AND charge_source_reference <> ''
+                        AND charge_source_reference = btrim(charge_source_reference)
+                        AND installation_id IS NOT NULL
+                        AND installation_id <> ''
+                        AND installation_id = btrim(installation_id)
+                        AND billing_scope_id IS NOT NULL
+                        AND billing_scope_id <> ''
+                        AND billing_scope_id = btrim(billing_scope_id)
+                        AND credential_version_id IS NOT NULL
+                        AND credential_version_id <> ''
+                        AND credential_version_id = btrim(credential_version_id)
+                        AND (
+                        (
+                            charge_source IN ('rate_card', 'estimated_ceiling')
+                            AND input_cost_usd + output_cost_usd + cached_cost_usd + cache_write_cost_usd
+                                = total_cost_usd
+                            AND rate_card_id IS NOT NULL
+                                AND rate_card_id <> ''
+                                AND rate_card_id = btrim(rate_card_id)
+                                AND rate_card_id = charge_source_reference
+                            )
+                        OR (
+                            charge_source IN ('provider_receipt', 'estimated_ceiling')
+                            AND input_cost_usd = 0
+                            AND output_cost_usd = 0
+                            AND cached_cost_usd = 0
+                            AND cache_write_cost_usd = 0
+                            AND rate_card_id IS NULL
+                        )
+                        )
+                    )
+                )
+            ), FALSE)
+            """,
+            name="llm_usage_events_execution_charge_envelope_check",
         ),
         Index(
             "llm_usage_events_user_created_idx",
@@ -3617,7 +3699,7 @@ class PersistenceOutbox(Base):
     usage_user_id = Column(Text, nullable=True)
     usage_principal_type = Column(Text, nullable=True)
     usage_created_at = Column(DateTime(timezone=True), nullable=True)
-    usage_total_cost_usd = Column(sa.Numeric(14, 8), nullable=True)
+    usage_total_cost_usd = Column(sa.Numeric(), nullable=True)
     usage_budget_period_start = Column(sa.Date, nullable=True)
     usage_budget_subject_key = Column(Text, nullable=True)
     usage_attribution_subject_key = Column(Text, nullable=True)

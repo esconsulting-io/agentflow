@@ -54,15 +54,23 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 
+from framework.billing.budget_reservation_release import (
+    budget_reservation_release_payload,
+    release_budget_reservations,
+)
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.billing.llm_usage_writer import insert_llm_usage_event_in_session
+from framework.billing.provider_dispatch_attempt import (
+    HANDLER_PROVIDER_DISPATCH_ATTEMPT,
+    release_stale_provider_dispatch_attempt,
+)
 from framework.database._sqlstate import PG_FOREIGN_KEY_VIOLATION, PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.connection import get_current_tenant, get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.services.access_control_service import conversation_exists
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
 from framework.services.execution_service import ExecutionService
-from framework.services.outbox_service import OutboxPostCommit, register_outbox_handler
+from framework.services.outbox_service import OutboxPostCommit, enqueue_outbox_in_session, register_outbox_handler
 from framework.services.run_callback_delivery import RUN_CALLBACK_HANDLER, deliver_run_callback
 from framework.utils.datetime_utils import as_utc_aware, as_utc_naive
 from framework.utils.validation import require_non_empty_str
@@ -126,6 +134,7 @@ HANDLER_COMPLETE_EXECUTION_PART = "complete_execution_part"
 HANDLER_RECORD_AGENT_TEXT_SEGMENT = "record_text_segment"
 HANDLER_RECORD_AGENT_REASONING_SEGMENT = "record_reasoning_segment"
 HANDLER_RECORD_LLM_USAGE = "record_llm_usage"
+HANDLER_RELEASE_LLM_BUDGET_RESERVATIONS = "release_llm_budget_reservations"
 HANDLER_RECORD_LLM_REQUEST_SNAPSHOT = "record_llm_request_snapshot"
 HANDLER_ARTIFACT_ACTION_FOLLOW_UP = "artifact_action_follow_up"
 HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION = "goal_progress_after_artifact_action"
@@ -290,6 +299,11 @@ async def _record_agent_reasoning_segment(payload: dict[str, Any], *, session: A
             raise
 
 
+async def _insert_llm_usage_event_exactly(session: Any, usage_event: LlmUsageOutboxPayload) -> None:
+    """Delegate exact idempotency to the one canonical usage-event writer."""
+    await insert_llm_usage_event_in_session(session, usage_event)
+
+
 async def _record_llm_usage(payload: dict[str, Any], *, session: Any | None = None) -> None:
     """Insert one row into ``llm_usage_events`` for the current tenant.
 
@@ -308,12 +322,22 @@ async def _record_llm_usage(payload: dict[str, Any], *, session: Any | None = No
       matching ``persistence_outbox.payload`` in ``outbox_service.py``.
     """
     usage_event = LlmUsageOutboxPayload.decode(payload)
+    release_payload = budget_reservation_release_payload(usage_event)
+
     if session is not None:
-        await insert_llm_usage_event_in_session(session, usage_event)
+        await _insert_llm_usage_event_exactly(session, usage_event)
+        if release_payload is not None:
+            await enqueue_outbox_in_session(session, HANDLER_RELEASE_LLM_BUDGET_RESERVATIONS, release_payload)
     else:
         db = await get_database()
         async with db.async_session_factory() as db_session:
-            await insert_llm_usage_event_in_session(db_session, usage_event)
+            await _insert_llm_usage_event_exactly(db_session, usage_event)
+            if release_payload is not None:
+                await enqueue_outbox_in_session(
+                    db_session,
+                    HANDLER_RELEASE_LLM_BUDGET_RESERVATIONS,
+                    release_payload,
+                )
             await db_session.commit()
 
     params = usage_event.sql_bind_projection()
@@ -329,6 +353,11 @@ async def _record_llm_usage(payload: dict[str, Any], *, session: Any | None = No
             "success": params["success"],
         },
     )
+
+
+async def _release_llm_budget_reservations(payload: dict[str, Any], *, session: Any | None = None) -> None:
+    del session
+    await release_budget_reservations(payload)
 
 
 _LLM_REQUEST_SNAPSHOT_REQUIRED_FIELDS: tuple[str, ...] = (
@@ -617,6 +646,8 @@ def register_default_outbox_handlers() -> None:
     register_outbox_handler(HANDLER_RECORD_AGENT_TEXT_SEGMENT, _record_agent_text_segment)
     register_outbox_handler(HANDLER_RECORD_AGENT_REASONING_SEGMENT, _record_agent_reasoning_segment)
     register_outbox_handler(HANDLER_RECORD_LLM_USAGE, _record_llm_usage)
+    register_outbox_handler(HANDLER_PROVIDER_DISPATCH_ATTEMPT, release_stale_provider_dispatch_attempt)
+    register_outbox_handler(HANDLER_RELEASE_LLM_BUDGET_RESERVATIONS, _release_llm_budget_reservations)
     register_outbox_handler(HANDLER_RECORD_LLM_REQUEST_SNAPSHOT, _record_llm_request_snapshot)
     register_outbox_handler(HANDLER_ARTIFACT_ACTION_FOLLOW_UP, _artifact_action_follow_up)
     register_outbox_handler(HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION, _goal_progress_after_artifact_action)
@@ -645,6 +676,7 @@ __all__ = [
     "HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP",
     "HANDLER_TRIGGER_CHILD_MESSAGE_WAKE",
     "HANDLER_RECORD_LLM_USAGE",
+    "HANDLER_RELEASE_LLM_BUDGET_RESERVATIONS",
     "HANDLER_RECORD_LLM_REQUEST_SNAPSHOT",
     "HANDLER_RECORD_AGENT_REASONING_SEGMENT",
     "HANDLER_RECORD_AGENT_TEXT_SEGMENT",

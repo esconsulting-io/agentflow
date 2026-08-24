@@ -4,6 +4,7 @@ Centralized registry of model specifications including context lengths and reaso
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any, Literal, Mapping, Self, TypeAlias, get_args
 
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, model_validator
@@ -25,6 +26,56 @@ SAMPLING_PARAMS_WITHOUT_TOP_P: frozenset[SamplingParameter] = frozenset(
 )
 NO_SAMPLING_PARAMS: frozenset[SamplingParameter] = frozenset()
 
+# A published rate table. ``None`` for a bucket means the provider or route
+# publishes no rate for that operation — a fact, not a missing value, and the
+# one signal billing needs to price the bucket at its conservative ceiling and
+# flag the row as an estimate instead of inventing an exact price.
+RateTable: TypeAlias = dict[str, Decimal | None]
+ServiceTierRateTables: TypeAlias = dict[str, RateTable]
+
+
+def exact_rate(value: Decimal | str | int | float) -> Decimal:
+    """Return one finite, non-negative published rate without float arithmetic."""
+    if isinstance(value, bool):
+        raise ValueError("Published rates must be finite non-negative decimals")
+    try:
+        rate = value if isinstance(value, Decimal) else Decimal(str(value))
+    except (InvalidOperation, ValueError) as exc:
+        raise ValueError("Published rates must be finite non-negative decimals") from exc
+    if not rate.is_finite() or rate < 0:
+        raise ValueError("Published rates must be finite non-negative decimals")
+    return rate
+
+
+def canonical_rate_string(value: Decimal | str | int | float) -> str:
+    """Serialize a rate as a plain canonical decimal string (never exponent notation)."""
+    rendered = format(exact_rate(value), "f")
+    if "." in rendered:
+        rendered = rendered.rstrip("0").rstrip(".")
+    return rendered or "0"
+
+
+def normalize_rate_table(value: Mapping[str, Decimal | str | int | float | None]) -> RateTable:
+    """Normalize every published rate, keeping unpublished buckets as ``None``."""
+    return {bucket: None if rate is None else exact_rate(rate) for bucket, rate in value.items()}
+
+
+def serialize_rate_table(value: Mapping[str, Decimal | str | int | float | None]) -> dict[str, str | None]:
+    """Serialize a rate table for the wire, preserving unpublished buckets as ``null``.
+
+    Every bucket the table declares is emitted, including the unpublished ones.
+    Dropping those keys would collapse "this route publishes no rate for that
+    operation" into "the payload did not mention it", which a client cannot tell
+    apart from an older response shape.
+    """
+    return {bucket: None if rate is None else canonical_rate_string(rate) for bucket, rate in value.items()}
+
+
+def normalize_service_tier_rate_tables(
+    value: Mapping[str, Mapping[str, Decimal | str | int | float | None]],
+) -> ServiceTierRateTables:
+    return {tier: normalize_rate_table(rates) for tier, rates in value.items()}
+
 
 @dataclass
 class ModelSpec:
@@ -33,7 +84,7 @@ class ModelSpec:
     """
 
     name: str
-    context_window: int
+    context_window: int | None
     provider: str
     description: str = ""
     supported_reasoning_efforts: list[str] | None = None
@@ -44,18 +95,19 @@ class ModelSpec:
     #   cached         — cached-read input tokens (discounted)
     #   cache_write    — published cache-creation input-token rate. ``None``
     #                    means the provider or route publishes no write rate;
-    #                    billing fails closed if such tokens are reported.
-    cost_per_1k_tokens: dict[str, float | None] | None = None
+    #                    billing prices such tokens at their conservative
+    #                    ceiling and flags the row as an estimate.
+    cost_per_1k_tokens: RateTable | None = None
     # Optional alternate rate table for providers with prompt-length pricing tiers.
     # When present, billing switches to these rates if billable input tokens exceed
     # long_context_token_threshold.
     long_context_token_threshold: int | None = None
-    long_context_cost_per_1k_tokens: dict[str, float | None] | None = None
+    long_context_cost_per_1k_tokens: RateTable | None = None
     # Optional provider service-tier rate tables keyed by tier name (for
     # example, "flex", "batch", "priority"). These are numeric pricing facts
     # supplied by the model catalog when upstream publishes them.
-    service_tier_cost_per_1k_tokens: dict[str, dict[str, float | None]] | None = None
-    long_context_service_tier_cost_per_1k_tokens: dict[str, dict[str, float | None]] | None = None
+    service_tier_cost_per_1k_tokens: ServiceTierRateTables | None = None
+    long_context_service_tier_cost_per_1k_tokens: ServiceTierRateTables | None = None
     # Optional max output token limit (UI hint; model/runtime may enforce differently)
     max_tokens: int | None = None
     # Temperature configuration (set min=max to enforce a fixed temperature)
@@ -64,9 +116,9 @@ class ModelSpec:
     max_temperature: float = 2.0
     # Vision/image input support
     supports_vision: bool = False
-    # Native function/tool calling support. Agent execution requires this;
-    # discovered models default closed until their provider catalog declares it.
-    supports_tools: bool = False
+    # Native function/tool calling support. ``None`` means the provider has
+    # not published capability metadata; it is distinct from explicit false.
+    supports_tools: bool | None = False
     supports_json_schema_response_format: bool = False
     # Provider-native text verbosity options, when the API exposes them.
     supported_text_verbosity: tuple[str, ...] | None = None
@@ -76,6 +128,9 @@ class ModelSpec:
     # blocks; unsupported models reject them). Direct Anthropic models all
     # honour ``cache_control``; this flag is not consulted for them.
     supports_prompt_caching: bool = False
+    # Exact provider-published TTLs. Bedrock models must declare these per
+    # model; an empty set means AgentFlow must not emit a TTL-specific marker.
+    supported_prompt_cache_ttls: frozenset[str] = field(default_factory=frozenset)
     # How the provider realizes reasoning_effort as a thinking channel.
     # "budget": LiteLLM maps the effort to Anthropic extended-thinking
     # budget_tokens, so the chat path must fit the budget under max_tokens
@@ -98,11 +153,29 @@ class ModelSpec:
     catalog_discovered_at: str | None = None
 
     def __post_init__(self) -> None:
+        if self.cost_per_1k_tokens is not None:
+            self.cost_per_1k_tokens = normalize_rate_table(self.cost_per_1k_tokens)
+        if self.long_context_cost_per_1k_tokens is not None:
+            self.long_context_cost_per_1k_tokens = normalize_rate_table(self.long_context_cost_per_1k_tokens)
+        if self.service_tier_cost_per_1k_tokens is not None:
+            self.service_tier_cost_per_1k_tokens = normalize_service_tier_rate_tables(
+                self.service_tier_cost_per_1k_tokens
+            )
+        if self.long_context_service_tier_cost_per_1k_tokens is not None:
+            self.long_context_service_tier_cost_per_1k_tokens = normalize_service_tier_rate_tables(
+                self.long_context_service_tier_cost_per_1k_tokens
+            )
         supported = frozenset(self.supported_sampling_params)
         invalid = supported - set(SAMPLING_PARAMETER_NAMES)
         if invalid:
             raise ValueError(f"Unsupported sampling parameter names: {sorted(invalid)}")
         self.supported_sampling_params = supported
+        cache_ttls = frozenset(self.supported_prompt_cache_ttls)
+        if invalid_cache_ttls := cache_ttls - {"5m", "1h"}:
+            raise ValueError(f"Unsupported prompt-cache TTLs: {sorted(invalid_cache_ttls)}")
+        if cache_ttls and not self.supports_prompt_caching:
+            raise ValueError("Prompt-cache TTLs require supports_prompt_caching=True")
+        self.supported_prompt_cache_ttls = cache_ttls
 
     @property
     def supports_top_p(self) -> bool:
@@ -214,6 +287,97 @@ _PROVIDER_ALIASES = {"gemini": "google"}
 # Canonical model registry — one entry per model, keyed by provider-prefixed ID.
 # Bare-name aliases (e.g. "gpt-5") are derived automatically below.
 _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
+    # === OpenAI GPT-5.6 Series ===
+    "openai/gpt-5.6-sol": ModelSpec(
+        "GPT-5.6 Sol",
+        1050000,
+        "openai",
+        "OpenAI's frontier GPT-5.6 model for complex professional work",
+        ["none", "low", "medium", "high", "xhigh", "max"],
+        cost_per_1k_tokens={
+            "input": Decimal("0.004"),
+            "output": Decimal("0.02"),
+            "cached": Decimal("0.0004"),
+            "cache_write": None,
+        },
+        long_context_token_threshold=272000,
+        long_context_cost_per_1k_tokens={
+            "input": Decimal("0.008"),
+            "output": Decimal("0.03"),
+            "cached": Decimal("0.0008"),
+            "cache_write": None,
+        },
+        max_tokens=128000,
+        default_temperature=1.0,
+        min_temperature=1.0,
+        max_temperature=1.0,
+        supports_vision=True,
+        supports_tools=True,
+        supports_json_schema_response_format=True,
+        supported_text_verbosity=TEXT_VERBOSITY_VALUES,
+        supported_sampling_params=SAMPLING_PARAMS_WITHOUT_TOP_P,
+        released_at="2026-07-09",
+    ),
+    "openai/gpt-5.6-terra": ModelSpec(
+        "GPT-5.6 Terra",
+        1050000,
+        "openai",
+        "Balanced GPT-5.6 model for everyday production workloads",
+        ["none", "low", "medium", "high", "xhigh", "max"],
+        cost_per_1k_tokens={
+            "input": Decimal("0.002"),
+            "output": Decimal("0.012"),
+            "cached": Decimal("0.0002"),
+            "cache_write": None,
+        },
+        long_context_token_threshold=272000,
+        long_context_cost_per_1k_tokens={
+            "input": Decimal("0.004"),
+            "output": Decimal("0.018"),
+            "cached": Decimal("0.0004"),
+            "cache_write": None,
+        },
+        max_tokens=128000,
+        default_temperature=1.0,
+        min_temperature=1.0,
+        max_temperature=1.0,
+        supports_vision=True,
+        supports_tools=True,
+        supports_json_schema_response_format=True,
+        supported_text_verbosity=TEXT_VERBOSITY_VALUES,
+        supported_sampling_params=SAMPLING_PARAMS_WITHOUT_TOP_P,
+        released_at="2026-07-09",
+    ),
+    "openai/gpt-5.6-luna": ModelSpec(
+        "GPT-5.6 Luna",
+        1050000,
+        "openai",
+        "Cost-efficient GPT-5.6 model for high-volume workloads",
+        ["none", "low", "medium", "high", "xhigh", "max"],
+        cost_per_1k_tokens={
+            "input": Decimal("0.0002"),
+            "output": Decimal("0.0012"),
+            "cached": Decimal("0.00002"),
+            "cache_write": None,
+        },
+        long_context_token_threshold=272000,
+        long_context_cost_per_1k_tokens={
+            "input": Decimal("0.0004"),
+            "output": Decimal("0.0018"),
+            "cached": Decimal("0.00004"),
+            "cache_write": None,
+        },
+        max_tokens=128000,
+        default_temperature=1.0,
+        min_temperature=1.0,
+        max_temperature=1.0,
+        supports_vision=True,
+        supports_tools=True,
+        supports_json_schema_response_format=True,
+        supported_text_verbosity=TEXT_VERBOSITY_VALUES,
+        supported_sampling_params=SAMPLING_PARAMS_WITHOUT_TOP_P,
+        released_at="2026-07-09",
+    ),
     # === OpenAI GPT-5.5 / GPT-5.4 Series ===
     "openai/gpt-5.5": ModelSpec(
         "GPT-5.5 Thinking",
@@ -221,9 +385,19 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         "openai",
         "OpenAI's best model for agents, coding, and long-context professional work",
         ["none", "low", "medium", "high", "xhigh"],
-        cost_per_1k_tokens={"input": 0.005, "output": 0.03, "cached": 0.0005, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.005"),
+            "output": Decimal("0.03"),
+            "cached": Decimal("0.0005"),
+            "cache_write": None,
+        },
         long_context_token_threshold=272000,
-        long_context_cost_per_1k_tokens={"input": 0.01, "output": 0.045, "cached": 0.001, "cache_write": None},
+        long_context_cost_per_1k_tokens={
+            "input": Decimal("0.01"),
+            "output": Decimal("0.045"),
+            "cached": Decimal("0.001"),
+            "cache_write": None,
+        },
         max_tokens=128000,
         default_temperature=1.0,
         min_temperature=1.0,
@@ -241,9 +415,14 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         "openai",
         "Higher-accuracy GPT-5.5 variant for the hardest professional and research workflows",
         ["medium", "high", "xhigh"],
-        cost_per_1k_tokens={"input": 0.03, "output": 0.18, "cached": None, "cache_write": None},
+        cost_per_1k_tokens={"input": Decimal("0.03"), "output": Decimal("0.18"), "cached": None, "cache_write": None},
         long_context_token_threshold=272000,
-        long_context_cost_per_1k_tokens={"input": 0.06, "output": 0.27, "cached": None, "cache_write": None},
+        long_context_cost_per_1k_tokens={
+            "input": Decimal("0.06"),
+            "output": Decimal("0.27"),
+            "cached": None,
+            "cache_write": None,
+        },
         max_tokens=128000,
         default_temperature=1.0,
         min_temperature=1.0,
@@ -261,9 +440,19 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         "openai",
         "Frontier model for agentic, coding, and professional workflows",
         ["none", "low", "medium", "high", "xhigh"],
-        cost_per_1k_tokens={"input": 0.0025, "output": 0.015, "cached": 0.00025, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.0025"),
+            "output": Decimal("0.015"),
+            "cached": Decimal("0.00025"),
+            "cache_write": None,
+        },
         long_context_token_threshold=272000,
-        long_context_cost_per_1k_tokens={"input": 0.005, "output": 0.0225, "cached": 0.0005, "cache_write": None},
+        long_context_cost_per_1k_tokens={
+            "input": Decimal("0.005"),
+            "output": Decimal("0.0225"),
+            "cached": Decimal("0.0005"),
+            "cache_write": None,
+        },
         max_tokens=128000,
         default_temperature=1.0,
         min_temperature=1.0,
@@ -281,7 +470,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         "openai",
         "Strongest mini model for coding, computer use, and subagents",
         ["none", "low", "medium", "high", "xhigh"],
-        cost_per_1k_tokens={"input": 0.00075, "output": 0.0045, "cached": 0.000075, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.00075"),
+            "output": Decimal("0.0045"),
+            "cached": Decimal("0.000075"),
+            "cache_write": None,
+        },
         max_tokens=128000,
         default_temperature=1.0,
         min_temperature=1.0,
@@ -299,7 +493,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         "openai",
         "Cheapest GPT-5.4-class model for high-volume tasks",
         ["none", "low", "medium", "high", "xhigh"],
-        cost_per_1k_tokens={"input": 0.0002, "output": 0.00125, "cached": 0.00002, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.0002"),
+            "output": Decimal("0.00125"),
+            "cached": Decimal("0.00002"),
+            "cache_write": None,
+        },
         max_tokens=128000,
         default_temperature=1.0,
         min_temperature=1.0,
@@ -332,7 +531,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         "anthropic",
         "Claude 4 Sonnet model",
         ["none", "low", "medium", "high", "xhigh", "max"],
-        cost_per_1k_tokens={"input": 0.003, "output": 0.015, "cached": 0.0003, "cache_write": 0.00375},
+        cost_per_1k_tokens={
+            "input": Decimal("0.003"),
+            "output": Decimal("0.015"),
+            "cached": Decimal("0.0003"),
+            "cache_write": Decimal("0.00375"),
+        },
         max_tokens=64000,
         default_temperature=0.7,
         max_temperature=1.0,
@@ -349,7 +553,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         "anthropic",
         "Claude 4 flagship model",
         ["none", "low", "medium", "high", "xhigh", "max"],
-        cost_per_1k_tokens={"input": 0.015, "output": 0.075, "cached": 0.0015, "cache_write": 0.01875},
+        cost_per_1k_tokens={
+            "input": Decimal("0.015"),
+            "output": Decimal("0.075"),
+            "cached": Decimal("0.0015"),
+            "cache_write": Decimal("0.01875"),
+        },
         max_tokens=32000,
         default_temperature=0.7,
         max_temperature=1.0,
@@ -366,7 +575,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         "anthropic",
         "Claude 4.1 enhanced model",
         ["none", "low", "medium", "high", "xhigh", "max"],
-        cost_per_1k_tokens={"input": 0.015, "output": 0.075, "cached": 0.0015, "cache_write": 0.01875},
+        cost_per_1k_tokens={
+            "input": Decimal("0.015"),
+            "output": Decimal("0.075"),
+            "cached": Decimal("0.0015"),
+            "cache_write": Decimal("0.01875"),
+        },
         max_tokens=32000,
         default_temperature=0.7,
         max_temperature=1.0,
@@ -383,7 +597,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         "anthropic",
         "Claude 4.5 flagship model",
         ["none", "low", "medium", "high", "xhigh", "max"],
-        cost_per_1k_tokens={"input": 0.005, "output": 0.025, "cached": 0.0005, "cache_write": 0.00625},
+        cost_per_1k_tokens={
+            "input": Decimal("0.005"),
+            "output": Decimal("0.025"),
+            "cached": Decimal("0.0005"),
+            "cache_write": Decimal("0.00625"),
+        },
         max_tokens=64000,
         default_temperature=0.7,
         max_temperature=1.0,
@@ -400,7 +619,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         "anthropic",
         "Anthropic's most intelligent model for agents and coding",
         ["none", "low", "medium", "high", "max"],
-        cost_per_1k_tokens={"input": 0.005, "output": 0.025, "cached": 0.0005, "cache_write": 0.00625},
+        cost_per_1k_tokens={
+            "input": Decimal("0.005"),
+            "output": Decimal("0.025"),
+            "cached": Decimal("0.0005"),
+            "cache_write": Decimal("0.00625"),
+        },
         max_tokens=128000,
         default_temperature=0.7,
         max_temperature=1.0,
@@ -417,7 +641,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         "anthropic",
         "Anthropic's latest Sonnet model for agents, coding, and long-context reasoning",
         ["none", "low", "medium", "high", "max"],
-        cost_per_1k_tokens={"input": 0.003, "output": 0.015, "cached": 0.0003, "cache_write": 0.00375},
+        cost_per_1k_tokens={
+            "input": Decimal("0.003"),
+            "output": Decimal("0.015"),
+            "cached": Decimal("0.0003"),
+            "cache_write": Decimal("0.00375"),
+        },
         max_tokens=64000,
         default_temperature=0.7,
         max_temperature=1.0,
@@ -434,7 +663,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         "anthropic",
         "Claude Opus model for complex reasoning, vision tasks, memory, and agentic coding",
         ["none", "low", "medium", "high", "xhigh", "max"],
-        cost_per_1k_tokens={"input": 0.005, "output": 0.025, "cached": 0.0005, "cache_write": 0.00625},
+        cost_per_1k_tokens={
+            "input": Decimal("0.005"),
+            "output": Decimal("0.025"),
+            "cached": Decimal("0.0005"),
+            "cache_write": Decimal("0.00625"),
+        },
         max_tokens=128000,
         default_temperature=0.7,
         max_temperature=1.0,
@@ -451,7 +685,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         "anthropic",
         "Anthropic's newest Opus model for long-running agents, coding, and professional workflows",
         ["none", "low", "medium", "high", "xhigh", "max"],
-        cost_per_1k_tokens={"input": 0.005, "output": 0.025, "cached": 0.0005, "cache_write": 0.00625},
+        cost_per_1k_tokens={
+            "input": Decimal("0.005"),
+            "output": Decimal("0.025"),
+            "cached": Decimal("0.0005"),
+            "cache_write": Decimal("0.00625"),
+        },
         max_tokens=128000,
         default_temperature=0.7,
         max_temperature=1.0,
@@ -468,7 +707,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         "anthropic",
         "Claude 4.5 balanced model",
         ["none", "low", "medium", "high", "xhigh", "max"],
-        cost_per_1k_tokens={"input": 0.003, "output": 0.015, "cached": 0.0003, "cache_write": 0.00375},
+        cost_per_1k_tokens={
+            "input": Decimal("0.003"),
+            "output": Decimal("0.015"),
+            "cached": Decimal("0.0003"),
+            "cache_write": Decimal("0.00375"),
+        },
         max_tokens=64000,
         default_temperature=0.7,
         max_temperature=1.0,
@@ -485,7 +729,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         "anthropic",
         "Claude 4.5 fast and efficient model",
         ["none", "low", "medium", "high", "xhigh", "max"],
-        cost_per_1k_tokens={"input": 0.001, "output": 0.005, "cached": 0.0001, "cache_write": 0.00125},
+        cost_per_1k_tokens={
+            "input": Decimal("0.001"),
+            "output": Decimal("0.005"),
+            "cached": Decimal("0.0001"),
+            "cache_write": Decimal("0.00125"),
+        },
         max_tokens=64000,
         default_temperature=0.7,
         max_temperature=1.0,
@@ -495,6 +744,98 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_json_schema_response_format=True,
         supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2025-10-15",
+    ),
+    "anthropic/claude-sonnet-5": ModelSpec(
+        "Claude Sonnet 5",
+        1000000,
+        "anthropic",
+        "Anthropic's latest Sonnet model for fast, capable agentic work",
+        ["low", "medium", "high", "max"],
+        cost_per_1k_tokens={
+            "input": Decimal("0.002"),
+            "output": Decimal("0.01"),
+            "cached": Decimal("0.0002"),
+            "cache_write": Decimal("0.0025"),
+        },
+        max_tokens=128000,
+        default_temperature=1.0,
+        min_temperature=1.0,
+        max_temperature=1.0,
+        supports_vision=True,
+        thinking_mechanism="adaptive",
+        supports_tools=True,
+        supports_json_schema_response_format=True,
+        supported_sampling_params=NO_SAMPLING_PARAMS,
+        released_at="2026-06-30",
+    ),
+    "anthropic/claude-opus-5": ModelSpec(
+        "Claude Opus 5",
+        1000000,
+        "anthropic",
+        "Anthropic's flagship model for complex agentic and enterprise work",
+        ["low", "medium", "high", "xhigh", "max"],
+        cost_per_1k_tokens={
+            "input": Decimal("0.005"),
+            "output": Decimal("0.025"),
+            "cached": Decimal("0.0005"),
+            "cache_write": Decimal("0.00625"),
+        },
+        max_tokens=128000,
+        default_temperature=1.0,
+        min_temperature=1.0,
+        max_temperature=1.0,
+        supports_vision=True,
+        thinking_mechanism="adaptive",
+        supports_tools=True,
+        supports_json_schema_response_format=True,
+        supported_sampling_params=NO_SAMPLING_PARAMS,
+        released_at="2026-07-24",
+    ),
+    "anthropic/claude-fable-5": ModelSpec(
+        "Claude Fable 5",
+        1000000,
+        "anthropic",
+        "Anthropic's most capable generally available model for long-running agents",
+        ["low", "medium", "high", "xhigh", "max"],
+        cost_per_1k_tokens={
+            "input": Decimal("0.01"),
+            "output": Decimal("0.05"),
+            "cached": Decimal("0.001"),
+            "cache_write": Decimal("0.0125"),
+        },
+        max_tokens=128000,
+        default_temperature=1.0,
+        min_temperature=1.0,
+        max_temperature=1.0,
+        supports_vision=True,
+        thinking_mechanism="adaptive",
+        supports_tools=True,
+        supports_json_schema_response_format=True,
+        supported_sampling_params=NO_SAMPLING_PARAMS,
+        released_at="2026-06-09",
+    ),
+    "anthropic/claude-mythos-5": ModelSpec(
+        "Claude Mythos 5",
+        1000000,
+        "anthropic",
+        "Limited-availability Anthropic model for approved Project Glasswing customers",
+        ["low", "medium", "high", "xhigh", "max"],
+        cost_per_1k_tokens={
+            "input": Decimal("0.01"),
+            "output": Decimal("0.05"),
+            "cached": Decimal("0.001"),
+            "cache_write": Decimal("0.0125"),
+        },
+        max_tokens=128000,
+        default_temperature=1.0,
+        min_temperature=1.0,
+        max_temperature=1.0,
+        supports_vision=True,
+        thinking_mechanism="adaptive",
+        supports_tools=True,
+        supports_json_schema_response_format=True,
+        supported_sampling_params=NO_SAMPLING_PARAMS,
+        released_at="2026-06-09",
     ),
     # === Amazon Bedrock ===
     # Extended-thinking Claude models declare reasoning efforts so the chat
@@ -512,12 +853,18 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         "bedrock",
         "Claude Sonnet 4 served through Amazon Bedrock",
         ["none", "low", "medium", "high", "xhigh", "max"],
-        cost_per_1k_tokens={"input": 0.003, "output": 0.015, "cached": 0.0003, "cache_write": 0.00375},
+        cost_per_1k_tokens={
+            "input": Decimal("0.003"),
+            "output": Decimal("0.015"),
+            "cached": Decimal("0.0003"),
+            "cache_write": Decimal("0.00375"),
+        },
         max_tokens=64000,
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
         supports_prompt_caching=True,
+        supported_prompt_cache_ttls=frozenset({"5m"}),
         thinking_mechanism="budget",
         supports_tools=True,
         supports_json_schema_response_format=True,
@@ -530,12 +877,18 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         "bedrock",
         "Claude 3.7 Sonnet served through Amazon Bedrock",
         ["none", "low", "medium", "high"],
-        cost_per_1k_tokens={"input": 0.003, "output": 0.015, "cached": 0.0003, "cache_write": 0.00375},
+        cost_per_1k_tokens={
+            "input": Decimal("0.003"),
+            "output": Decimal("0.015"),
+            "cached": Decimal("0.0003"),
+            "cache_write": Decimal("0.00375"),
+        },
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
         supports_prompt_caching=True,
+        supported_prompt_cache_ttls=frozenset({"5m"}),
         thinking_mechanism="budget",
         supports_tools=True,
         supports_json_schema_response_format=True,
@@ -550,7 +903,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         200000,
         "bedrock",
         "Claude 3.5 Sonnet v2 served through Amazon Bedrock",
-        cost_per_1k_tokens={"input": 0.003, "output": 0.015, "cached": 0.0003, "cache_write": 0.00375},
+        cost_per_1k_tokens={
+            "input": Decimal("0.003"),
+            "output": Decimal("0.015"),
+            "cached": Decimal("0.0003"),
+            "cache_write": Decimal("0.00375"),
+        },
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
@@ -565,7 +923,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         200000,
         "bedrock",
         "Claude 3.5 Haiku served through Amazon Bedrock",
-        cost_per_1k_tokens={"input": 0.0008, "output": 0.004, "cached": 0.00008, "cache_write": 0.001},
+        cost_per_1k_tokens={
+            "input": Decimal("0.0008"),
+            "output": Decimal("0.004"),
+            "cached": Decimal("0.00008"),
+            "cache_write": Decimal("0.001"),
+        },
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
@@ -573,6 +936,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_tools=True,
         supports_json_schema_response_format=True,
         supports_prompt_caching=True,
+        supported_prompt_cache_ttls=frozenset({"5m"}),
         supported_sampling_params=ALL_SAMPLING_PARAMS,
         released_at="2024-10-22",
     ),
@@ -582,7 +946,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         131072,
         "xai",
         "XAI's advanced model with strong capabilities",
-        cost_per_1k_tokens={"input": 0.003, "output": 0.015, "cached": 0.00075, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.003"),
+            "output": Decimal("0.015"),
+            "cached": Decimal("0.00075"),
+            "cache_write": None,
+        },
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
@@ -598,7 +967,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         "xai",
         "Smaller, more efficient Grok 3",
         ["low", "high"],
-        cost_per_1k_tokens={"input": 0.0003, "output": 0.0005, "cached": 0.000075, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.0003"),
+            "output": Decimal("0.0005"),
+            "cached": Decimal("0.000075"),
+            "cache_write": None,
+        },
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
@@ -613,7 +987,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         256000,
         "xai",
         "XAI's most capable reasoning model",
-        cost_per_1k_tokens={"input": 0.003, "output": 0.015, "cached": 0.00075, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.003"),
+            "output": Decimal("0.015"),
+            "cached": Decimal("0.00075"),
+            "cache_write": None,
+        },
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
@@ -629,7 +1008,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         "xai",
         "xAI's recommended flagship model for agentic tool calling and instruction following",
         ["none", "low", "medium", "high"],
-        cost_per_1k_tokens={"input": 0.00125, "output": 0.0025, "cached": 0.0002, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.00125"),
+            "output": Decimal("0.0025"),
+            "cached": Decimal("0.0002"),
+            "cache_write": None,
+        },
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
@@ -645,7 +1029,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         "xai",
         "High-context Grok 4.20 reasoning model",
         ["low", "medium", "high"],
-        cost_per_1k_tokens={"input": 0.00125, "output": 0.0025, "cached": 0.0002, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.00125"),
+            "output": Decimal("0.0025"),
+            "cached": Decimal("0.0002"),
+            "cache_write": None,
+        },
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
@@ -660,7 +1049,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         "xai",
         "High-context Grok 4.20 reasoning model pinned to the 0309 release",
         ["low", "medium", "high"],
-        cost_per_1k_tokens={"input": 0.00125, "output": 0.0025, "cached": 0.0002, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.00125"),
+            "output": Decimal("0.0025"),
+            "cached": Decimal("0.0002"),
+            "cache_write": None,
+        },
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
@@ -674,7 +1068,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         2000000,
         "xai",
         "High-context Grok 4.20 model optimized for direct non-reasoning responses",
-        cost_per_1k_tokens={"input": 0.00125, "output": 0.0025, "cached": 0.0002, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.00125"),
+            "output": Decimal("0.0025"),
+            "cached": Decimal("0.0002"),
+            "cache_write": None,
+        },
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
@@ -688,7 +1087,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         2000000,
         "xai",
         "High-context Grok 4.20 non-reasoning model pinned to the 0309 release",
-        cost_per_1k_tokens={"input": 0.00125, "output": 0.0025, "cached": 0.0002, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.00125"),
+            "output": Decimal("0.0025"),
+            "cached": Decimal("0.0002"),
+            "cache_write": None,
+        },
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
@@ -703,7 +1107,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         "xai",
         "Beta high-context Grok model that coordinates multiple agents for deeper research",
         ["low", "medium", "high", "xhigh"],
-        cost_per_1k_tokens={"input": 0.00125, "output": 0.0025, "cached": 0.0002, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.00125"),
+            "output": Decimal("0.0025"),
+            "cached": Decimal("0.0002"),
+            "cache_write": None,
+        },
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
@@ -718,7 +1127,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         "xai",
         "Beta high-context Grok multi-agent model pinned to the 0309 release",
         ["low", "medium", "high", "xhigh"],
-        cost_per_1k_tokens={"input": 0.00125, "output": 0.0025, "cached": 0.0002, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.00125"),
+            "output": Decimal("0.0025"),
+            "cached": Decimal("0.0002"),
+            "cache_write": None,
+        },
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
@@ -732,7 +1146,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         2000000,
         "xai",
         "Fast reasoning model with chain-of-thought for complex problems",
-        cost_per_1k_tokens={"input": 0.0002, "output": 0.0005, "cached": 0.00005, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.0002"),
+            "output": Decimal("0.0005"),
+            "cached": Decimal("0.00005"),
+            "cache_write": None,
+        },
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
@@ -747,7 +1166,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         2000000,
         "xai",
         "Fast non-reasoning model optimized for speed and tool-calling",
-        cost_per_1k_tokens={"input": 0.0002, "output": 0.0005, "cached": 0.00005, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.0002"),
+            "output": Decimal("0.0005"),
+            "cached": Decimal("0.00005"),
+            "cache_write": None,
+        },
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
@@ -764,9 +1188,19 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         "google",
         "Google's advanced Gemini 3 model for multimodal reasoning and agentic coding",
         GEMINI_REASONING_EFFORTS,
-        cost_per_1k_tokens={"input": 0.002, "output": 0.012, "cached": 0.0002, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.002"),
+            "output": Decimal("0.012"),
+            "cached": Decimal("0.0002"),
+            "cache_write": None,
+        },
         long_context_token_threshold=200000,
-        long_context_cost_per_1k_tokens={"input": 0.004, "output": 0.018, "cached": 0.0004, "cache_write": None},
+        long_context_cost_per_1k_tokens={
+            "input": Decimal("0.004"),
+            "output": Decimal("0.018"),
+            "cached": Decimal("0.0004"),
+            "cache_write": None,
+        },
         max_tokens=65536,
         default_temperature=0.7,
         supports_vision=True,
@@ -781,7 +1215,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         "google",
         "Fast Gemini 3 with superior search and grounding",
         GEMINI_REASONING_EFFORTS,
-        cost_per_1k_tokens={"input": 0.0005, "output": 0.003, "cached": 0.00005, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.0005"),
+            "output": Decimal("0.003"),
+            "cached": Decimal("0.00005"),
+            "cache_write": None,
+        },
         max_tokens=65535,
         default_temperature=0.7,
         supports_vision=True,
@@ -796,7 +1235,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         "google",
         "Google's most intelligent Flash model for sustained agentic and coding workflows",
         GEMINI_REASONING_EFFORTS,
-        cost_per_1k_tokens={"input": 0.0015, "output": 0.009, "cached": 0.00015, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.0015"),
+            "output": Decimal("0.009"),
+            "cached": Decimal("0.00015"),
+            "cache_write": None,
+        },
         max_tokens=65535,
         default_temperature=0.7,
         supports_vision=True,
@@ -811,7 +1255,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         "google",
         "Cost-efficient Gemini 3.1 model for high-volume agentic tasks",
         GEMINI_REASONING_EFFORTS,
-        cost_per_1k_tokens={"input": 0.00025, "output": 0.0015, "cached": 0.000025, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.00025"),
+            "output": Decimal("0.0015"),
+            "cached": Decimal("0.000025"),
+            "cache_write": None,
+        },
         max_tokens=65536,
         default_temperature=0.7,
         supports_vision=True,
@@ -826,12 +1275,17 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         "google",
         "Google's state-of-the-art multipurpose model",
         GEMINI_REASONING_EFFORTS,
-        cost_per_1k_tokens={"input": 0.00125, "output": 0.01, "cached": 0.000125, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.00125"),
+            "output": Decimal("0.01"),
+            "cached": Decimal("0.000125"),
+            "cache_write": None,
+        },
         long_context_token_threshold=200000,
         long_context_cost_per_1k_tokens={
-            "input": 0.0025,
-            "output": 0.015,
-            "cached": 0.00025,
+            "input": Decimal("0.0025"),
+            "output": Decimal("0.015"),
+            "cached": Decimal("0.00025"),
             "cache_write": None,
         },
         max_tokens=65535,
@@ -848,7 +1302,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         "google",
         "Hybrid reasoning model with 1M context and thinking budgets",
         GEMINI_REASONING_EFFORTS,
-        cost_per_1k_tokens={"input": 0.0003, "output": 0.0025, "cached": 0.00003, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.0003"),
+            "output": Decimal("0.0025"),
+            "cached": Decimal("0.00003"),
+            "cache_write": None,
+        },
         max_tokens=65535,
         default_temperature=0.7,
         supports_vision=True,
@@ -863,7 +1322,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         "google",
         "Most cost-effective Gemini model for scale",
         GEMINI_REASONING_EFFORTS,
-        cost_per_1k_tokens={"input": 0.0001, "output": 0.0004, "cached": 0.00001, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.0001"),
+            "output": Decimal("0.0004"),
+            "cached": Decimal("0.00001"),
+            "cache_write": None,
+        },
         max_tokens=65535,
         default_temperature=0.7,
         supports_vision=True,
@@ -883,7 +1347,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1050000,
         OPENROUTER_PROVIDER_ID,
         "GPT-5.4 routed through OpenRouter",
-        cost_per_1k_tokens={"input": 0.0025, "output": 0.015, "cached": 0.00025, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.0025"),
+            "output": Decimal("0.015"),
+            "cached": Decimal("0.00025"),
+            "cache_write": None,
+        },
         max_tokens=128000,
         default_temperature=1.0,
         min_temperature=1.0,
@@ -899,7 +1368,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         400000,
         OPENROUTER_PROVIDER_ID,
         "GPT-5.4 mini routed through OpenRouter",
-        cost_per_1k_tokens={"input": 0.00075, "output": 0.0045, "cached": 0.000075, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.00075"),
+            "output": Decimal("0.0045"),
+            "cached": Decimal("0.000075"),
+            "cache_write": None,
+        },
         max_tokens=128000,
         default_temperature=1.0,
         min_temperature=1.0,
@@ -915,7 +1389,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         400000,
         OPENROUTER_PROVIDER_ID,
         "GPT-5.4 nano routed through OpenRouter",
-        cost_per_1k_tokens={"input": 0.0002, "output": 0.00125, "cached": 0.00002, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.0002"),
+            "output": Decimal("0.00125"),
+            "cached": Decimal("0.00002"),
+            "cache_write": None,
+        },
         max_tokens=128000,
         default_temperature=1.0,
         min_temperature=1.0,
@@ -931,7 +1410,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1000000,
         OPENROUTER_PROVIDER_ID,
         "Claude Opus 4.8 routed through OpenRouter",
-        cost_per_1k_tokens={"input": 0.005, "output": 0.025, "cached": 0.0005, "cache_write": 0.00625},
+        cost_per_1k_tokens={
+            "input": Decimal("0.005"),
+            "output": Decimal("0.025"),
+            "cached": Decimal("0.0005"),
+            "cache_write": Decimal("0.00625"),
+        },
         max_tokens=128000,
         default_temperature=0.7,
         max_temperature=1.0,
@@ -946,7 +1430,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1000000,
         OPENROUTER_PROVIDER_ID,
         "Claude Sonnet 4.6 routed through OpenRouter",
-        cost_per_1k_tokens={"input": 0.003, "output": 0.015, "cached": 0.0003, "cache_write": 0.00375},
+        cost_per_1k_tokens={
+            "input": Decimal("0.003"),
+            "output": Decimal("0.015"),
+            "cached": Decimal("0.0003"),
+            "cache_write": Decimal("0.00375"),
+        },
         max_tokens=128000,
         default_temperature=0.7,
         max_temperature=1.0,
@@ -961,7 +1450,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         200000,
         OPENROUTER_PROVIDER_ID,
         "Claude Haiku 4.5 routed through OpenRouter",
-        cost_per_1k_tokens={"input": 0.001, "output": 0.005, "cached": 0.0001, "cache_write": 0.00125},
+        cost_per_1k_tokens={
+            "input": Decimal("0.001"),
+            "output": Decimal("0.005"),
+            "cached": Decimal("0.0001"),
+            "cache_write": Decimal("0.00125"),
+        },
         max_tokens=64000,
         default_temperature=0.7,
         max_temperature=1.0,
@@ -976,7 +1470,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1048576,
         OPENROUTER_PROVIDER_ID,
         "Gemini 3.1 Pro Preview routed through OpenRouter",
-        cost_per_1k_tokens={"input": 0.002, "output": 0.012, "cached": 0.0002, "cache_write": 0.000375},
+        cost_per_1k_tokens={
+            "input": Decimal("0.002"),
+            "output": Decimal("0.012"),
+            "cached": Decimal("0.0002"),
+            "cache_write": Decimal("0.000375"),
+        },
         max_tokens=65536,
         default_temperature=0.7,
         supports_vision=True,
@@ -991,10 +1490,10 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         OPENROUTER_PROVIDER_ID,
         "Gemini 3.5 Flash routed through OpenRouter",
         cost_per_1k_tokens={
-            "input": 0.0015,
-            "output": 0.009,
-            "cached": 0.00015,
-            "cache_write": 0.000083333333,
+            "input": Decimal("0.0015"),
+            "output": Decimal("0.009"),
+            "cached": Decimal("0.00015"),
+            "cache_write": Decimal("0.000083333333"),
         },
         max_tokens=65536,
         default_temperature=0.7,
@@ -1009,7 +1508,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1000000,
         OPENROUTER_PROVIDER_ID,
         "Grok 4.3 routed through OpenRouter",
-        cost_per_1k_tokens={"input": 0.00125, "output": 0.0025, "cached": 0.0002, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.00125"),
+            "output": Decimal("0.0025"),
+            "cached": Decimal("0.0002"),
+            "cache_write": None,
+        },
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
@@ -1023,7 +1527,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1048576,
         OPENROUTER_PROVIDER_ID,
         "Poolside's coding model routed through OpenRouter",
-        cost_per_1k_tokens={"input": 0.00009, "output": 0.00018, "cached": 0.000009, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.00009"),
+            "output": Decimal("0.00018"),
+            "cached": Decimal("0.000009"),
+            "cache_write": None,
+        },
         max_tokens=131072,
         default_temperature=0.7,
         supports_tools=True,
@@ -1035,7 +1544,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1048576,
         OPENROUTER_PROVIDER_ID,
         "Thinking Machines' multimodal model routed through OpenRouter",
-        cost_per_1k_tokens={"input": 0.00095, "output": 0.00405, "cached": 0.00016, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.00095"),
+            "output": Decimal("0.00405"),
+            "cached": Decimal("0.00016"),
+            "cache_write": None,
+        },
         default_temperature=0.7,
         supports_vision=True,
         supports_tools=True,
@@ -1047,7 +1561,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1048576,
         OPENROUTER_PROVIDER_ID,
         "MoonshotAI's multimodal model routed through OpenRouter",
-        cost_per_1k_tokens={"input": 0.003, "output": 0.015, "cached": 0.0003, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.003"),
+            "output": Decimal("0.015"),
+            "cached": Decimal("0.0003"),
+            "cache_write": None,
+        },
         default_temperature=0.7,
         supports_vision=True,
         supports_tools=True,
@@ -1060,7 +1579,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1048576,
         OPENROUTER_PROVIDER_ID,
         "Meta's multimodal model routed through OpenRouter",
-        cost_per_1k_tokens={"input": 0.00125, "output": 0.00425, "cached": 0.00015, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.00125"),
+            "output": Decimal("0.00425"),
+            "cached": Decimal("0.00015"),
+            "cache_write": None,
+        },
         default_temperature=0.7,
         supports_vision=True,
         supports_tools=True,
@@ -1073,7 +1597,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         256000,
         OPENROUTER_PROVIDER_ID,
         "Cohere's code model routed through OpenRouter's free tier",
-        cost_per_1k_tokens={"input": 0.0, "output": 0.0, "cached": None, "cache_write": None},
+        cost_per_1k_tokens={"input": Decimal("0.0"), "output": Decimal("0.0"), "cached": None, "cache_write": None},
         max_tokens=64000,
         default_temperature=0.7,
         supports_tools=True,
@@ -1086,9 +1610,9 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         OPENROUTER_PROVIDER_ID,
         "Z.ai's GLM 5.2 model routed through OpenRouter",
         cost_per_1k_tokens={
-            "input": 0.000966,
-            "output": 0.003036,
-            "cached": 0.0001932,
+            "input": Decimal("0.000966"),
+            "output": Decimal("0.003036"),
+            "cached": Decimal("0.0001932"),
             "cache_write": None,
         },
         max_tokens=131072,
@@ -1103,7 +1627,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1048576,
         OPENROUTER_PROVIDER_ID,
         "MiniMax's multimodal model routed through OpenRouter",
-        cost_per_1k_tokens={"input": 0.0003, "output": 0.0012, "cached": 0.00006, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.0003"),
+            "output": Decimal("0.0012"),
+            "cached": Decimal("0.00006"),
+            "cache_write": None,
+        },
         max_tokens=512000,
         default_temperature=0.7,
         supports_vision=True,
@@ -1118,10 +1647,10 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         OPENROUTER_PROVIDER_ID,
         "Qwen's Qwen3.7 Max model routed through OpenRouter",
         cost_per_1k_tokens={
-            "input": 0.001475,
-            "output": 0.004425,
-            "cached": 0.000295,
-            "cache_write": 0.00184375,
+            "input": Decimal("0.001475"),
+            "output": Decimal("0.004425"),
+            "cached": Decimal("0.000295"),
+            "cache_write": Decimal("0.00184375"),
         },
         max_tokens=65536,
         default_temperature=0.7,
@@ -1136,9 +1665,9 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         OPENROUTER_PROVIDER_ID,
         "DeepSeek's V4 Pro model routed through OpenRouter",
         cost_per_1k_tokens={
-            "input": 0.000413772,
-            "output": 0.000827544,
-            "cached": 0.000034481,
+            "input": Decimal("0.000413772"),
+            "output": Decimal("0.000827544"),
+            "cached": Decimal("0.000034481"),
             "cache_write": None,
         },
         max_tokens=384000,
@@ -1154,9 +1683,9 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         OPENROUTER_PROVIDER_ID,
         "DeepSeek's V4 Flash model routed through OpenRouter",
         cost_per_1k_tokens={
-            "input": 0.00005866,
-            "output": 0.00011732,
-            "cached": 0.000011732,
+            "input": Decimal("0.00005866"),
+            "output": Decimal("0.00011732"),
+            "cached": Decimal("0.000011732"),
             "cache_write": None,
         },
         default_temperature=0.7,
@@ -1170,7 +1699,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         256000,
         OPENROUTER_PROVIDER_ID,
         "NVIDIA's Nemotron 3 Nano model routed through OpenRouter's free tier",
-        cost_per_1k_tokens={"input": 0.0, "output": 0.0, "cached": None, "cache_write": None},
+        cost_per_1k_tokens={"input": Decimal("0.0"), "output": Decimal("0.0"), "cached": None, "cache_write": None},
         default_temperature=0.7,
         supports_tools=True,
         supported_sampling_params=ALL_SAMPLING_PARAMS,
@@ -1181,7 +1710,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         262144,
         OPENROUTER_PROVIDER_ID,
         "Mistral Large 3 routed through OpenRouter",
-        cost_per_1k_tokens={"input": 0.0005, "output": 0.0015, "cached": 0.00005, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.0005"),
+            "output": Decimal("0.0015"),
+            "cached": Decimal("0.00005"),
+            "cache_write": None,
+        },
         default_temperature=0.7,
         supports_vision=True,
         supports_tools=True,
@@ -1194,7 +1728,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         256000,
         OPENROUTER_PROVIDER_ID,
         "Mistral's Codestral model routed through OpenRouter",
-        cost_per_1k_tokens={"input": 0.0003, "output": 0.0009, "cached": 0.00003, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.0003"),
+            "output": Decimal("0.0009"),
+            "cached": Decimal("0.00003"),
+            "cache_write": None,
+        },
         default_temperature=0.7,
         supports_tools=True,
         supports_json_schema_response_format=True,
@@ -1206,7 +1745,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         262144,
         OPENROUTER_PROVIDER_ID,
         "Qwen's Qwen3 thinking model routed through OpenRouter",
-        cost_per_1k_tokens={"input": 0.00023, "output": 0.0023, "cached": None, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.00023"),
+            "output": Decimal("0.0023"),
+            "cached": None,
+            "cache_write": None,
+        },
         max_tokens=32768,
         default_temperature=0.7,
         supports_tools=True,
@@ -1218,7 +1762,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         262144,
         OPENROUTER_PROVIDER_ID,
         "Google's Gemma 3 model routed through OpenRouter",
-        cost_per_1k_tokens={"input": 0.00008, "output": 0.00045, "cached": 0.00004, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.00008"),
+            "output": Decimal("0.00045"),
+            "cached": Decimal("0.00004"),
+            "cache_write": None,
+        },
         max_tokens=131072,
         default_temperature=0.7,
         supports_vision=True,
@@ -1232,7 +1781,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         131072,
         OPENROUTER_PROVIDER_ID,
         "Llama 3.3 70B Instruct routed through OpenRouter",
-        cost_per_1k_tokens={"input": 0.0001, "output": 0.00032, "cached": None, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.0001"),
+            "output": Decimal("0.00032"),
+            "cached": None,
+            "cache_write": None,
+        },
         max_tokens=16384,
         default_temperature=0.7,
         max_temperature=1.0,
@@ -1246,7 +1800,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         131072,
         OPENROUTER_PROVIDER_ID,
         "OpenAI gpt-oss-safeguard 20B routed through OpenRouter for policy-native safety classification",
-        cost_per_1k_tokens={"input": 0.000075, "output": 0.0003, "cached": 0.0000375, "cache_write": None},
+        cost_per_1k_tokens={
+            "input": Decimal("0.000075"),
+            "output": Decimal("0.0003"),
+            "cached": Decimal("0.0000375"),
+            "cache_write": None,
+        },
         max_tokens=4096,
         default_temperature=0.1,
         min_temperature=0.0,
@@ -1360,7 +1919,9 @@ for _key, _spec in _CANONICAL_REGISTRY.items():
 _SPEC_OVERRIDES: dict[str, ModelSpec] = {}
 _CATALOG_REGISTRY: dict[str, ModelSpec] = {}
 _CATALOG_AVAILABLE_MODEL_IDS: frozenset[str] | None = None
-_CATALOG_READY = True
+# Fail closed: no user-facing catalog list is served until a live or persisted
+# snapshot is applied. Only the ASGI lifespan and the catalog service flip this.
+_CATALOG_READY = False
 _INITIAL_CATALOG_REFRESH_COMPLETE = True
 _OVERRIDE_SNAPSHOT_ID: str | None = None
 
@@ -1417,11 +1978,33 @@ def set_catalog_model_specs(
 ) -> None:
     """Install one complete catalog view: live availability plus metadata overlays.
 
-    ``available_model_ids`` is the exact live LiteLLM set for production
-    refreshes. Static registry entries only contribute metadata for IDs in that
-    set; discovered IDs contribute their live provider metadata and do not
-    become code-owned defaults.
+    ``available_model_ids`` is the exact live provider set assembled by the
+    catalog sources. Provider APIs own existence; LiteLLM and provider APIs
+    contribute metadata. Static registry entries only contribute metadata for
+    IDs in that live set, while discovered IDs do not become code-owned
+    defaults.
     """
+    available_ids = validate_catalog_model_specs(
+        overrides=overrides,
+        discovered=discovered,
+        available_model_ids=available_model_ids,
+    )
+    global _SPEC_OVERRIDES, _CATALOG_REGISTRY, _CATALOG_AVAILABLE_MODEL_IDS
+    global _CATALOG_READY, _OVERRIDE_SNAPSHOT_ID
+    _SPEC_OVERRIDES = dict(overrides)
+    _CATALOG_REGISTRY = dict(discovered)
+    _CATALOG_AVAILABLE_MODEL_IDS = available_ids
+    _CATALOG_READY = True
+    _OVERRIDE_SNAPSHOT_ID = snapshot_id
+
+
+def validate_catalog_model_specs(
+    *,
+    overrides: Mapping[str, ModelSpec],
+    discovered: Mapping[str, ModelSpec],
+    available_model_ids: Iterable[str] | None = None,
+) -> frozenset[str] | None:
+    """Validate a complete catalog view without mutating the process registry."""
     code_model_ids = set(_code_model_specs())
     unknown_overrides = sorted(set(overrides) - code_model_ids)
     if unknown_overrides:
@@ -1461,13 +2044,7 @@ def set_catalog_model_specs(
             )
     _validate_default_reasoning_effort_contract(overrides, source="Catalog overrides")
     _validate_default_reasoning_effort_contract(discovered, source="Discovered catalog")
-    global _SPEC_OVERRIDES, _CATALOG_REGISTRY, _CATALOG_AVAILABLE_MODEL_IDS
-    global _CATALOG_READY, _OVERRIDE_SNAPSHOT_ID
-    _SPEC_OVERRIDES = dict(overrides)
-    _CATALOG_REGISTRY = dict(discovered)
-    _CATALOG_AVAILABLE_MODEL_IDS = available_ids
-    _CATALOG_READY = True
-    _OVERRIDE_SNAPSHOT_ID = snapshot_id
+    return available_ids
 
 
 def clear_spec_overrides() -> None:
@@ -1477,7 +2054,7 @@ def clear_spec_overrides() -> None:
     _SPEC_OVERRIDES = {}
     _CATALOG_REGISTRY = {}
     _CATALOG_AVAILABLE_MODEL_IDS = None
-    _CATALOG_READY = True
+    _CATALOG_READY = False
     _OVERRIDE_SNAPSHOT_ID = None
 
 
@@ -1514,6 +2091,52 @@ def get_code_model_spec(canonical_id: str) -> ModelSpec:
         KeyError: If ``canonical_id`` is not a canonical registry key.
     """
     return _code_model_specs()[canonical_id]
+
+
+_OPENAI_COMPLETE_BATCH_RATE_MODELS = frozenset({"openai/gpt-5.6-sol", "openai/gpt-5.6-terra", "openai/gpt-5.6-luna"})
+_GOOGLE_STANDARD_CACHE_BATCH_MODELS = frozenset(
+    {
+        "gemini/gemini-3.1-pro-preview",
+        "gemini/gemini-3-flash-preview",
+        "gemini/gemini-2.5-pro",
+        "gemini/gemini-2.5-flash",
+        "gemini/gemini-2.5-flash-lite",
+    }
+)
+
+
+def get_published_batch_rates(model_id: str) -> tuple[RateTable | None, RateTable | None]:
+    """Return only complete batch tables justified by first-party pricing sources."""
+    spec = get_code_model_spec(model_id)
+    standard = spec.cost_per_1k_tokens
+    long_context = spec.long_context_cost_per_1k_tokens
+    if standard is None:
+        return None, None
+
+    if spec.provider == "openai" and model_id not in _OPENAI_COMPLETE_BATCH_RATE_MODELS:
+        return None, None
+    if spec.provider in {"openai", "anthropic"}:
+        # Anthropic explicitly states that cache multipliers stack with Batch's 50% discount.
+        def transform(rates: RateTable) -> RateTable:
+            # A discount on an unpublished bucket is still unpublished.
+            return {bucket: None if rate is None else rate / 2 for bucket, rate in rates.items()}
+
+    elif spec.provider == "google" and model_id in _GOOGLE_STANDARD_CACHE_BATCH_MODELS:
+        # Google's Batch tables discount input/output while cache hits remain at Standard rates.
+        def transform(rates: RateTable) -> RateTable:
+            input_rate = rates["input"]
+            output_rate = rates["output"]
+            return {
+                "input": None if input_rate is None else input_rate / 2,
+                "output": None if output_rate is None else output_rate / 2,
+                "cached": rates["cached"],
+                "cache_write": rates["cache_write"],
+            }
+
+    else:
+        return None, None
+
+    return transform(standard), transform(long_context) if long_context is not None else None
 
 
 def get_model_provider(model: str, *, default: str | None = "openai") -> str | None:
@@ -1597,8 +2220,29 @@ def is_model_currently_available(model_id: str) -> bool:
 
 def is_agentflow_model_catalog_id(model_id: str) -> bool:
     """Return whether a model satisfies AgentFlow's interactive-agent contract."""
+    spec = get_model_spec(model_id)
     return (
-        is_model_currently_available(model_id) and get_model_category(model_id) == "chat" and supports_tools(model_id)
+        is_model_currently_available(model_id)
+        and get_model_category(model_id) == "chat"
+        and spec is not None
+        and spec.supports_tools is True
+    )
+
+
+def get_model_access_catalog_ids() -> list[str]:
+    """Return visible chat models, including models not yet proven invocable."""
+    if not _CATALOG_READY:
+        return []
+    eligible_ids = (
+        model_id
+        for model_id in get_known_model_ids()
+        if is_model_currently_available(model_id) and get_model_category(model_id) == "chat"
+    )
+    replaced_ids = _apply_platform_model_replacements(eligible_ids)
+    return sort_model_ids_for_display(
+        model_id
+        for model_id in replaced_ids
+        if is_model_currently_available(model_id) and get_model_category(model_id) == "chat"
     )
 
 
@@ -1868,7 +2512,7 @@ def supports_vision(model: str) -> bool:
 def supports_tools(model: str) -> bool:
     """Check if a model supports native function/tool calling."""
     spec = get_model_spec(model)
-    return spec.supports_tools if spec else False
+    return spec.supports_tools is True if spec else False
 
 
 def supports_json_schema_response_format(model: str) -> bool:
@@ -1908,19 +2552,26 @@ def get_model_context_window(model: str) -> int | None:
     return spec.context_window if spec else None
 
 
-def public_rate_table(rates: dict[str, float | None] | None) -> dict[str, float | None] | None:
-    """Project a ``ModelSpec`` rate table onto an API payload.
+def public_rate_table(rates: RateTable | None) -> dict[str, float | None] | None:
+    """Project a ``ModelSpec`` rate table onto the legacy numeric API payload.
 
     Every bucket a rate table declares is sent, including the ones whose rate is
     ``None``. Dropping those keys would collapse "this model or route publishes
-    no rate for that operation" — the exact signal billing fails closed on —
-    into "the payload did not mention it", which a client cannot tell apart from
-    an older response shape.
+    no rate for that operation" — the signal billing prices at a flagged ceiling
+    — into "the payload did not mention it", which a client cannot tell apart
+    from an older response shape.
 
     ``None`` in, ``None`` out: a model with no rate table at all is a different
     statement from a table whose buckets are unpublished.
+
+    Rates narrow to ``float`` here because this is the historical numeric field.
+    Clients that need the published rate exactly read the sibling
+    ``*_exact`` string field, which :func:`serialize_rate_table` produces
+    without going through binary floating point.
     """
-    return dict(rates) if rates is not None else None
+    if rates is None:
+        return None
+    return {bucket: None if rate is None else float(rate) for bucket, rate in rates.items()}
 
 
 def get_model_spec(model: str) -> ModelSpec | None:
@@ -2074,6 +2725,7 @@ class LLMGenerationConfig(BaseModel):
             )
         thinking_enabled = self.reasoning_effort not in (None, "none") and spec.thinking_mechanism is not None
         if thinking_enabled and spec.thinking_mechanism == "budget" and self.max_tokens is not None:
+            assert self.reasoning_effort is not None
             budget_tokens = _REASONING_BUDGET_TOKENS[self.reasoning_effort]
             if self.max_tokens <= budget_tokens:
                 raise ValueError(

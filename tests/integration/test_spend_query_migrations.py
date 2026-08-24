@@ -25,6 +25,7 @@ import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError
 
 from app.endpoints.usage import _usage_user_id
+from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.billing.llm_usage_writer import insert_llm_usage_event_in_session
 from framework.billing.monthly_spend import month_spend_by_principal
@@ -38,11 +39,15 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 _ROOT = Path(__file__).resolve().parents[2]
 _REVISION_BEFORE_COUNTER = "0206_repair_retired_prompt_assignments"
-# The module's schema window is [0206..0208]: it proves 0208's counter arrives,
-# leaves, and backfills correctly. Later revisions are deliberately excluded --
-# 0209 is one-way (its downgrade raises after dropping column values), so a
-# head-migrated database could never downgrade back into this window at all.
 _COUNTER_REVISION = "0208_tenant_month_spend_counter"
+# Two disposable databases, because one schema cannot serve both claims.
+#
+# ``0212`` adds the execution-charge envelope columns, so the real ledger
+# writer only binds against a head-migrated database; every test that records
+# spend needs one. The counter's own arrive/leave round trip needs the
+# opposite: a database still standing at ``0208``, because ``0209`` is one-way
+# (its downgrade raises after dropping column values) and a head-migrated
+# database can therefore never descend back into the [0206..0208] window.
 _COUNTER_TRIGGER = "llm_usage_events_tenant_month_spend"
 _IMMUTABILITY_TRIGGER = "llm_usage_events_counter_inputs_immutable"
 
@@ -93,7 +98,11 @@ _LEDGER_SCAN_ORACLE = sa.text(
 )
 
 # The per-principal read the admin enforcement diagnostics ran before it moved
-# onto the counter. Kept verbatim as the parity oracle for that endpoint.
+# onto the counter, kept as the parity oracle for that endpoint. Its zero
+# literals are NUMERIC rather than the original DOUBLE PRECISION: they carry no
+# value, but they set the union's result type, and rounding the oracle to
+# binary floating point would make it less exact than the NUMERIC ledger it is
+# supposed to be checking.
 _USAGE_DIAGNOSTICS_ORACLE = sa.text(
     """
     WITH recorded AS (
@@ -134,10 +143,10 @@ _USAGE_DIAGNOSTICS_ORACLE = sa.text(
         GROUP BY user_id, principal_type
     ),
     combined AS (
-        SELECT user_id, principal_type, cost_usd AS recorded_cost_usd, 0::DOUBLE PRECISION AS pending_cost_usd
+        SELECT user_id, principal_type, cost_usd AS recorded_cost_usd, 0::NUMERIC AS pending_cost_usd
         FROM recorded
         UNION ALL
-        SELECT user_id, principal_type, 0::DOUBLE PRECISION AS recorded_cost_usd, cost_usd AS pending_cost_usd
+        SELECT user_id, principal_type, 0::NUMERIC AS recorded_cost_usd, cost_usd AS pending_cost_usd
         FROM pending
     )
     SELECT
@@ -174,9 +183,8 @@ def _run_alembic(tenant: str, *arguments: str) -> None:
         raise RuntimeError(f"alembic {' '.join(arguments)} failed:\n{completed.stdout}\n{completed.stderr}")
 
 
-@pytest_asyncio.fixture(scope="module", loop_scope="module")
-async def spend_schema_database() -> AsyncIterator[str]:
-    """Provision one throwaway database migrated to the module's 0208 window."""
+async def _disposable_database_at(revision: str) -> AsyncIterator[str]:
+    """Provision, migrate, and drop one throwaway database at ``revision``."""
     if not os.getenv("DATABASE_URL"):
         pytest.fail(_MISSING_DATABASE_PREREQUISITE)
 
@@ -187,7 +195,7 @@ async def spend_schema_database() -> AsyncIterator[str]:
         created = await provisioner.create_database(tenant)
         if not created:
             raise RuntimeError(f"Disposable spend-schema database already exists: {tenant}")
-        await asyncio.to_thread(_run_alembic, tenant, "upgrade", _COUNTER_REVISION)
+        await asyncio.to_thread(_run_alembic, tenant, "upgrade", revision)
         yield tenant
     finally:
         if created:
@@ -199,16 +207,31 @@ async def spend_schema_database() -> AsyncIterator[str]:
                 raise RuntimeError(f"Disposable spend-schema database was not dropped: {tenant}")
 
 
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def spend_schema_database() -> AsyncIterator[str]:
+    """Provision the head-migrated database the real ledger writer binds against."""
+    async for tenant in _disposable_database_at("head"):
+        yield tenant
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def counter_revision_database() -> AsyncIterator[str]:
+    """Provision a database still standing at 0208, below the one-way 0209."""
+    async for tenant in _disposable_database_at(_COUNTER_REVISION):
+        yield tenant
+
+
 @pytest_asyncio.fixture(loop_scope="module", autouse=True)
-async def empty_usage_tables(spend_schema_database: str) -> AsyncIterator[None]:
-    """Start every test from an empty ledger, outbox, and counter."""
-    async with tenant_context(spend_schema_database):
-        database = await get_database()
-        async with database.async_session_factory() as session:
-            await session.execute(sa.text("DELETE FROM llm_usage_events"))
-            await session.execute(sa.text("DELETE FROM persistence_outbox"))
-            await session.execute(sa.text("DELETE FROM tenant_month_spend"))
-            await session.commit()
+async def empty_usage_tables(spend_schema_database: str, counter_revision_database: str) -> AsyncIterator[None]:
+    """Start every test from an empty ledger, outbox, and counter on both databases."""
+    for tenant in (spend_schema_database, counter_revision_database):
+        async with tenant_context(tenant):
+            database = await get_database()
+            async with database.async_session_factory() as session:
+                await session.execute(sa.text("DELETE FROM llm_usage_events"))
+                await session.execute(sa.text("DELETE FROM persistence_outbox"))
+                await session.execute(sa.text("DELETE FROM tenant_month_spend"))
+                await session.commit()
     yield
 
 
@@ -220,7 +243,31 @@ def _usage_event(
     total_cost_usd: float,
     created_at: datetime,
 ) -> LlmUsageOutboxPayload:
-    """Build one durable usage event the way the production writer receives it."""
+    """Build one durable usage event the way the production writer receives it.
+
+    A successful current-contract event carries its execution charge. The
+    charge is a request-total provider receipt: the whole cost sits on one
+    line, no component cost is allocated, and no rate card is claimed -- which
+    is exactly the shape the payload contract requires when ``rate_card_id``
+    is absent. ``total_cost_usd`` stays the counter's only input, so every
+    assertion about the counter reads the same number it always did.
+    """
+    exact_total = Decimal(str(total_cost_usd))
+    charge = ExecutionCharge(
+        source="provider_receipt",
+        source_reference=f"receipt-{usage_event_key}",
+        lines=(
+            BillableLineItem(
+                meter="provider_request_total",
+                quantity=Decimal(1),
+                unit="request",
+                unit_size=Decimal(1),
+                unit_price=exact_total,
+                amount=exact_total,
+            ),
+        ),
+        total=exact_total,
+    )
     return LlmUsageOutboxPayload(
         usage_event_key=usage_event_key,
         created_at=created_at,
@@ -242,13 +289,18 @@ def _usage_event(
         output_cost_usd=0.0,
         cached_cost_usd=0.0,
         cache_write_cost_usd=0.0,
-        total_cost_usd=total_cost_usd,
+        total_cost_usd=exact_total,
         pricing_version="2026-08-23",
         pricing_basis={},
         duration_ms=12,
         success=True,
         error_type=None,
         metadata={},
+        execution_charge=charge,
+        installation_id="installation-primary",
+        billing_scope_id="scope-openai-platform",
+        credential_version_id="credential-v1",
+        rate_card_id=None,
     )
 
 
@@ -262,6 +314,46 @@ async def _record_usage_events(tenant: str, events: list[LlmUsageOutboxPayload])
                 written.append(await insert_llm_usage_event_in_session(session, event))
                 await session.commit()
     return written
+
+
+async def _seed_pre_cutover_usage_row(
+    tenant: str,
+    *,
+    usage_event_key: str,
+    user_id: str,
+    total_cost_usd: str,
+    created_at: datetime,
+) -> None:
+    """Seed one ledger row on a pre-0212 schema with raw SQL.
+
+    The real writer binds the execution-charge columns 0212 adds, so it cannot
+    reach a database standing at 0208. A row from that era carried none of
+    them, which is exactly the shape being reproduced here.
+    """
+    async with tenant_context(tenant):
+        database = await get_database()
+        async with database.async_session_factory() as session:
+            await session.execute(
+                sa.text(
+                    """
+                    INSERT INTO llm_usage_events (
+                        created_at, tenant_name, user_id, principal_type, usage_event_key,
+                        provider, model_name, total_cost_usd, pricing_version, success
+                    ) VALUES (
+                        :created_at, :tenant, :user_id, 'human', :usage_event_key,
+                        'openai', 'openai/gpt-5.4', :total_cost_usd, '2026-08-23', TRUE
+                    )
+                    """
+                ),
+                {
+                    "created_at": created_at,
+                    "tenant": tenant,
+                    "user_id": user_id,
+                    "usage_event_key": usage_event_key,
+                    "total_cost_usd": Decimal(total_cost_usd),
+                },
+            )
+            await session.commit()
 
 
 async def _counter_rows(tenant: str) -> dict[_CounterKey, Decimal]:
@@ -322,18 +414,18 @@ async def _trigger_exists(tenant: str, trigger: str) -> bool:
 
 
 @pytest.mark.asyncio(loop_scope="module")
-async def test_tenant_month_spend_counter_round_trips_with_its_revision(spend_schema_database: str) -> None:
+async def test_tenant_month_spend_counter_round_trips_with_its_revision(counter_revision_database: str) -> None:
     """The counter table, both triggers, and both functions arrive and leave with 0208."""
-    assert await _relation_exists(spend_schema_database, "tenant_month_spend")
-    assert await _trigger_exists(spend_schema_database, _COUNTER_TRIGGER)
-    assert await _trigger_exists(spend_schema_database, _IMMUTABILITY_TRIGGER)
+    assert await _relation_exists(counter_revision_database, "tenant_month_spend")
+    assert await _trigger_exists(counter_revision_database, _COUNTER_TRIGGER)
+    assert await _trigger_exists(counter_revision_database, _IMMUTABILITY_TRIGGER)
 
-    await asyncio.to_thread(_run_alembic, spend_schema_database, "downgrade", _REVISION_BEFORE_COUNTER)
+    await asyncio.to_thread(_run_alembic, counter_revision_database, "downgrade", _REVISION_BEFORE_COUNTER)
     try:
-        assert not await _relation_exists(spend_schema_database, "tenant_month_spend")
-        assert not await _trigger_exists(spend_schema_database, _COUNTER_TRIGGER)
-        assert not await _trigger_exists(spend_schema_database, _IMMUTABILITY_TRIGGER)
-        async with tenant_context(spend_schema_database):
+        assert not await _relation_exists(counter_revision_database, "tenant_month_spend")
+        assert not await _trigger_exists(counter_revision_database, _COUNTER_TRIGGER)
+        assert not await _trigger_exists(counter_revision_database, _IMMUTABILITY_TRIGGER)
+        async with tenant_context(counter_revision_database):
             database = await get_database()
             async with database.async_session_factory() as session:
                 assert await session.scalar(sa.text("SELECT to_regprocedure('apply_tenant_month_spend()')")) is None
@@ -342,11 +434,11 @@ async def test_tenant_month_spend_counter_round_trips_with_its_revision(spend_sc
                     is None
                 )
     finally:
-        await asyncio.to_thread(_run_alembic, spend_schema_database, "upgrade", _COUNTER_REVISION)
+        await asyncio.to_thread(_run_alembic, counter_revision_database, "upgrade", _COUNTER_REVISION)
 
-    assert await _relation_exists(spend_schema_database, "tenant_month_spend")
-    assert await _trigger_exists(spend_schema_database, _COUNTER_TRIGGER)
-    assert await _trigger_exists(spend_schema_database, _IMMUTABILITY_TRIGGER)
+    assert await _relation_exists(counter_revision_database, "tenant_month_spend")
+    assert await _trigger_exists(counter_revision_database, _COUNTER_TRIGGER)
+    assert await _trigger_exists(counter_revision_database, _IMMUTABILITY_TRIGGER)
 
 
 @pytest.mark.asyncio(loop_scope="module")
@@ -406,25 +498,31 @@ async def test_conflict_suppressed_duplicate_insert_bumps_nothing(spend_schema_d
 
 
 @pytest.mark.asyncio(loop_scope="module")
-async def test_budget_activation_style_update_is_still_allowed(spend_schema_database: str) -> None:
-    """The guard must not break the only production UPDATE of the ledger.
+async def test_budget_activation_style_update_is_still_allowed(counter_revision_database: str) -> None:
+    """The counter guard must not break the only production UPDATE of the ledger.
 
     ``framework/budget/activation.py`` rewrites the ``budget_*`` and
     ``attribution_*`` columns of already-landed rows; none of them feed the
     counter, so that write has to keep working.
+
+    It runs on this pre-0212 database because that is the only schema where it
+    ever runs at all. 0212 refuses its own upgrade while any historical row
+    still awaits budget backfill, so activation is drained before the exact
+    charge columns exist; afterwards its envelope check refuses every UPDATE of
+    every row, legacy or exact, and a landed charge is immutable by design.
     """
     now = datetime.now(timezone.utc)
-    event = _usage_event(
-        tenant=spend_schema_database,
+    await _seed_pre_cutover_usage_row(
+        counter_revision_database,
         usage_event_key="activation-target",
         user_id="auth0|alice",
-        total_cost_usd=0.25,
+        total_cost_usd="0.25",
         created_at=now,
     )
-    assert await _record_usage_events(spend_schema_database, [event]) == [True]
-    before = await _counter_rows(spend_schema_database)
+    before = await _counter_rows(counter_revision_database)
+    assert before
 
-    async with tenant_context(spend_schema_database):
+    async with tenant_context(counter_revision_database):
         database = await get_database()
         async with database.async_session_factory() as session:
             await session.execute(
@@ -443,12 +541,12 @@ async def test_budget_activation_style_update_is_still_allowed(spend_schema_data
                     WHERE tenant_name = :tenant
                     """
                 ),
-                {"tenant": spend_schema_database},
+                {"tenant": counter_revision_database},
             )
             await session.commit()
 
     # The counter must be untouched: none of those columns are counter inputs.
-    assert await _counter_rows(spend_schema_database) == before
+    assert await _counter_rows(counter_revision_database) == before
 
 
 @pytest.mark.asyncio(loop_scope="module")
@@ -462,30 +560,36 @@ async def test_budget_activation_style_update_is_still_allowed(spend_schema_data
         ("principal_type", "'service'"),
     ],
 )
-async def test_mutating_a_counter_input_is_refused(spend_schema_database: str, column: str, value: str) -> None:
-    """Every column the counter read at INSERT must be frozen afterwards."""
+async def test_mutating_a_counter_input_is_refused(counter_revision_database: str, column: str, value: str) -> None:
+    """Every column the counter read at INSERT must be frozen afterwards.
+
+    Also on the pre-0212 database, so that 0208's counter guard is the only
+    thing that can refuse the write. On a head schema 0212's envelope check and
+    its exact-charge trigger refuse every ledger UPDATE outright, and this
+    assertion could no longer tell which guard did the work.
+    """
     now = datetime.now(timezone.utc)
-    event = _usage_event(
-        tenant=spend_schema_database,
+    await _seed_pre_cutover_usage_row(
+        counter_revision_database,
         usage_event_key=f"immutable-{column}",
         user_id="auth0|alice",
-        total_cost_usd=0.25,
+        total_cost_usd="0.25",
         created_at=now,
     )
-    assert await _record_usage_events(spend_schema_database, [event]) == [True]
-    before = await _counter_rows(spend_schema_database)
+    before = await _counter_rows(counter_revision_database)
+    assert before
 
-    async with tenant_context(spend_schema_database):
+    async with tenant_context(counter_revision_database):
         database = await get_database()
         async with database.async_session_factory() as session:
             with pytest.raises(DBAPIError, match="counter inputs are immutable|are immutable"):
                 await session.execute(
                     sa.text(f"UPDATE llm_usage_events SET {column} = {value} WHERE tenant_name = :tenant"),
-                    {"tenant": spend_schema_database},
+                    {"tenant": counter_revision_database},
                 )
             await session.rollback()
 
-    assert await _counter_rows(spend_schema_database) == before
+    assert await _counter_rows(counter_revision_database) == before
 
 
 def _backfilled_months(now: datetime) -> set[str]:
@@ -497,7 +601,14 @@ def _backfilled_months(now: datetime) -> set[str]:
 
 @pytest.mark.asyncio(loop_scope="module")
 async def test_backfill_reproduces_the_ledger_for_the_months_it_covers(spend_schema_database: str) -> None:
-    """0208's backfill must equal a grouped SUM over its window, and stop at that window."""
+    """0208's backfill must equal a grouped SUM over its window, and stop at that window.
+
+    The ledger writer binds columns 0212 adds, so this database stands at head
+    and cannot descend below the one-way 0209 to make the counter absent.
+    Emptying the counter reproduces the same starting state the migration
+    actually inherits -- a populated ledger no counter row has ever seen --
+    and ``_counter_backfill_sql`` runs 0208's own backfill statement over it.
+    """
     now = datetime.now(timezone.utc)
     events = [
         _usage_event(
@@ -509,22 +620,22 @@ async def test_backfill_reproduces_the_ledger_for_the_months_it_covers(spend_sch
         )
         for index in range(40)
     ]
+    assert await _record_usage_events(spend_schema_database, events) == [True] * len(events)
 
-    # Drop the counter first so the ledger below is history the migration
-    # inherits rather than rows the trigger already counted.
-    await asyncio.to_thread(_run_alembic, spend_schema_database, "downgrade", _REVISION_BEFORE_COUNTER)
-    try:
-        assert not await _relation_exists(spend_schema_database, "tenant_month_spend")
-        assert await _record_usage_events(spend_schema_database, events) == [True] * len(events)
-        ledger = await _ledger_group_sums(spend_schema_database)
-        backfilled = _backfilled_months(now)
-        expected = {key: value for key, value in ledger.items() if key[1] in backfilled}
-        skipped = {key for key in ledger if key[1] not in backfilled}
-        assert len(expected) > 1
-        # Without older months in the ledger, the scoping below proves nothing.
-        assert skipped
-    finally:
-        await asyncio.to_thread(_run_alembic, spend_schema_database, "upgrade", _COUNTER_REVISION)
+    ledger = await _ledger_group_sums(spend_schema_database)
+    backfilled = _backfilled_months(now)
+    expected = {key: value for key, value in ledger.items() if key[1] in backfilled}
+    skipped = {key for key in ledger if key[1] not in backfilled}
+    assert len(expected) > 1
+    # Without older months in the ledger, the scoping below proves nothing.
+    assert skipped
+
+    async with tenant_context(spend_schema_database):
+        database = await get_database()
+        async with database.async_session_factory() as session:
+            await session.execute(sa.text("DELETE FROM tenant_month_spend"))
+            await session.execute(sa.text(_counter_backfill_sql()))
+            await session.commit()
 
     assert await _counter_rows(spend_schema_database) == expected
 
@@ -720,9 +831,11 @@ async def test_counter_read_matches_the_ledger_scan_it_replaced(spend_schema_dat
                 user_id,
             )
 
+        # Both sides are exact NUMERIC now, so parity is exact equality rather
+        # than a float tolerance: any drift at all is spend the reader lost.
         assert actual == (
-            pytest.approx(float(oracle.tenant_spend_usd)),
-            pytest.approx(float(oracle.user_spend_usd)),
+            oracle.tenant_spend_usd,
+            oracle.user_spend_usd,
         ), f"spend parity broke for user_id={user_id!r}"
 
     # The oracle is only meaningful if the fixture actually produced spend.
@@ -766,8 +879,8 @@ async def test_admin_diagnostics_rows_match_the_ledger_scan_they_replaced(spend_
 
     expected = {
         (_usage_user_id(row["user_id"]), row["principal_type"]): (
-            pytest.approx(float(row["recorded_cost_usd"])),
-            pytest.approx(float(row["pending_cost_usd"])),
+            row["recorded_cost_usd"],
+            row["pending_cost_usd"],
         )
         for row in oracle_rows
     }

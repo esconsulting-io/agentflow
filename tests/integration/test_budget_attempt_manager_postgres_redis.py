@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import os
@@ -12,7 +13,9 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
+from framework.billing.llm_usage_writer import LlmUsageEventConflict
 from framework.budget.attempts import ProviderAttemptBudgetManager
 from framework.budget.context import BudgetContext, BudgetSubject
 from framework.budget.escrow import (
@@ -37,6 +40,7 @@ from framework.budget.rollups import (
     project_next_usage_rollup_batch_in_session,
 )
 from framework.plugins.contracts import ScopeRef
+from tests.integration.api.canonical_usage_columns import truncate_exact_usage_events
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -271,6 +275,7 @@ async def test_provider_attempt_service_prepares_starts_and_settles(monkeypatch)
     )
     now = datetime.now(timezone.utc)
     period = BudgetPeriod.from_instant(now)
+    exact_cost = Decimal("0.2500000042")
     attempts = []
     namespace: BudgetRedisNamespace | None = None
     try:
@@ -326,20 +331,85 @@ async def test_provider_attempt_service_prepares_starts_and_settles(monkeypatch)
             cached_tokens=0,
             cache_write_tokens=0,
             reasoning_tokens=0,
-            input_cost_usd=0.1,
-            output_cost_usd=0.15,
+            # Provider receipts settle only the authoritative total; component
+            # allocations would be invented rather than provider evidence.
+            input_cost_usd=0,
+            output_cost_usd=0,
             cached_cost_usd=0,
             cache_write_cost_usd=0,
-            total_cost_usd=0.25,
+            total_cost_usd=exact_cost,
             pricing_version="test-v1",
             pricing_basis={},
             duration_ms=1,
             success=True,
             error_type=None,
             metadata={},
+            execution_charge=ExecutionCharge(
+                source="provider_receipt",
+                lines=(
+                    BillableLineItem(
+                        meter="provider_request_total",
+                        quantity=Decimal("1"),
+                        unit="request",
+                        unit_size=Decimal("1"),
+                        unit_price=exact_cost,
+                        amount=exact_cost,
+                    ),
+                ),
+                total=exact_cost,
+                source_reference="receipt-1",
+            ),
+            installation_id="installation-test",
+            billing_scope_id="scope-openai-platform",
+            credential_version_id="credential-v1",
+            rate_card_id=None,
         )
         outcome = await manager.settle(attempt, usage_event=usage_event)
         duplicate = await manager.settle(attempt, usage_event=usage_event)
+        conflicting_charge = ExecutionCharge(
+            source="rate_card",
+            lines=(
+                BillableLineItem(
+                    meter="input_tokens",
+                    quantity=Decimal("1"),
+                    unit="token",
+                    unit_size=Decimal("1"),
+                    unit_price=Decimal("0.1"),
+                    amount=Decimal("0.1"),
+                ),
+                BillableLineItem(
+                    meter="output_tokens",
+                    quantity=Decimal("1"),
+                    unit="token",
+                    unit_size=Decimal("1"),
+                    unit_price=Decimal("0.1500000042"),
+                    amount=Decimal("0.1500000042"),
+                ),
+            ),
+            total=exact_cost,
+            source_reference="rate-card-2",
+        )
+        with pytest.raises(LlmUsageEventConflict, match="already bound"):
+            await manager.settle(
+                attempt,
+                usage_event=replace(
+                    usage_event,
+                    execution_charge=conflicting_charge,
+                    input_cost_usd=Decimal("0.1"),
+                    output_cost_usd=Decimal("0.1500000042"),
+                    rate_card_id="rate-card-2",
+                ),
+            )
+        with pytest.raises(LlmUsageEventConflict, match="already bound"):
+            await manager.settle(
+                attempt,
+                usage_event=replace(usage_event, credential_version_id="credential-v2"),
+            )
+        with pytest.raises(LlmUsageEventConflict, match="already bound"):
+            await manager.settle(
+                attempt,
+                usage_event=replace(usage_event, input_tokens=99),
+            )
 
         async with sessions() as session:
             row = (
@@ -348,6 +418,9 @@ async def test_provider_attempt_service_prepares_starts_and_settles(monkeypatch)
                         """
                         SELECT operation.state, operation.outcome_certainty,
                                operation.provider_started_at, operation.actual_cost_usd,
+                               allocation.actual_cost_usd AS allocation_actual_cost_usd,
+                               event.actual_cost_usd AS event_actual_cost_usd,
+                               usage.total_cost_usd AS usage_total_cost_usd,
                                balance.monthly_cap_usd,
                                usage.budget_operation_id, usage.budget_subject_key
                         FROM budget_operations operation
@@ -360,6 +433,11 @@ async def test_provider_attempt_service_prepares_starts_and_settles(monkeypatch)
                         JOIN budget_monthly_balances balance
                           ON balance.period_start = allocation.period_start
                          AND balance.counter_key = allocation.counter_key
+                        JOIN budget_counter_events event
+                          ON event.period_start = operation.period_start
+                         AND event.operation_id = operation.operation_id
+                         AND event.counter_key = allocation.counter_key
+                         AND event.event_kind = 'settled'
                         WHERE operation.period_start = :period
                           AND operation.operation_id = :operation_id
                         """
@@ -370,7 +448,10 @@ async def test_provider_attempt_service_prepares_starts_and_settles(monkeypatch)
         assert row.state == "settled"
         assert row.outcome_certainty == "billable"
         assert row.provider_started_at is not None
-        assert Decimal(row.actual_cost_usd) == Decimal("0.25000000")
+        assert Decimal(row.actual_cost_usd) == exact_cost
+        assert Decimal(row.allocation_actual_cost_usd) == exact_cost
+        assert Decimal(row.event_actual_cost_usd) == exact_cost
+        assert Decimal(row.usage_total_cost_usd) == exact_cost
         assert Decimal(row.monthly_cap_usd) == Decimal("10.00000000")
         assert row.budget_operation_id == attempt.plan.operation_id
         assert row.budget_subject_key == attempt.plan.subject_key
@@ -396,10 +477,49 @@ async def test_provider_attempt_service_prepares_starts_and_settles(monkeypatch)
                     {"subject_key": attempt.plan.subject_key},
                 )
             ).one()
-            assert Decimal(total_rollup.total_cost_usd) == Decimal("0.25000000")
+            assert Decimal(total_rollup.total_cost_usd) == exact_cost
             assert total_rollup.request_count == 1
         assert total_rollup.source_event_count == 1
         await session.commit()
+
+        uncharged_failure_attempt = await manager.prepare(
+            event_key=f"test:{uuid.uuid4()}",
+            budget_context=context,
+            reservation_usd=Decimal("1"),
+            attempt_dimensions=BudgetAttemptDimensions(
+                resolved_model="openai/gpt-5.4-mini",
+                provider="openai",
+                operation="chat_completion",
+            ),
+            pricing_version="test-v1",
+            now=now,
+        )
+        attempts.append(uncharged_failure_attempt)
+        await manager.mark_provider_started(uncharged_failure_attempt)
+        uncharged_failure_usage = replace(
+            usage_event,
+            usage_event_key=uncharged_failure_attempt.plan.event_key,
+            input_cost_usd=Decimal("0"),
+            output_cost_usd=Decimal("0"),
+            total_cost_usd=Decimal("0"),
+            success=False,
+            error_type="ProviderError",
+            execution_charge=None,
+            installation_id=None,
+            billing_scope_id=None,
+            credential_version_id=None,
+            rate_card_id=None,
+        )
+        failure_outcome = await manager.settle(
+            uncharged_failure_attempt,
+            usage_event=uncharged_failure_usage,
+        )
+        failure_duplicate = await manager.settle(
+            uncharged_failure_attempt,
+            usage_event=uncharged_failure_usage,
+        )
+        assert failure_outcome.usage_inserted is True
+        assert failure_duplicate.usage_inserted is False
 
         aborted_attempt = await manager.prepare(
             event_key=f"test:{uuid.uuid4()}",
@@ -445,7 +565,11 @@ async def test_provider_attempt_service_prepares_starts_and_settles(monkeypatch)
         attempts.append(recovery_attempt)
         await manager.mark_provider_started(recovery_attempt)
         recovery_usage = LlmUsageOutboxPayload.decode(
-            {**usage_event.to_payload(), "usage_event_key": recovery_attempt.plan.event_key}
+            {
+                **usage_event.to_payload(),
+                "usage_event_key": recovery_attempt.plan.event_key,
+                "usage_event_digest": None,
+            }
         )
         monkeypatch.setattr(
             manager._escrow,
@@ -503,13 +627,25 @@ async def test_provider_attempt_service_prepares_starts_and_settles(monkeypatch)
         )
         attempts.append(breach_attempt)
         await manager.mark_provider_started(breach_attempt)
-        breach_usage = LlmUsageOutboxPayload.decode(
-            {
-                **usage_event.to_payload(),
-                "usage_event_key": breach_attempt.plan.event_key,
-                "output_cost_usd": 1.9,
-                "total_cost_usd": 2,
-            }
+        breach_usage = replace(
+            usage_event,
+            usage_event_key=breach_attempt.plan.event_key,
+            total_cost_usd=Decimal("2"),
+            execution_charge=ExecutionCharge(
+                source="provider_receipt",
+                lines=(
+                    BillableLineItem(
+                        meter="provider_request_total",
+                        quantity=Decimal("1"),
+                        unit="request",
+                        unit_size=Decimal("1"),
+                        unit_price=Decimal("2"),
+                        amount=Decimal("2"),
+                    ),
+                ),
+                total=Decimal("2"),
+                source_reference="receipt-breach",
+            ),
         )
         breach_outcome = await manager.settle(breach_attempt, usage_event=breach_usage)
         assert breach_outcome.redis_reconciled
@@ -559,10 +695,7 @@ async def test_provider_attempt_service_prepares_starts_and_settles(monkeypatch)
                     sa.text("DELETE FROM budget_counter_events WHERE operation_id = ANY(:operation_ids)"),
                     {"operation_ids": operation_ids},
                 )
-                await session.execute(
-                    sa.text("DELETE FROM llm_usage_events WHERE budget_operation_id = ANY(:operation_ids)"),
-                    {"operation_ids": operation_ids},
-                )
+                await truncate_exact_usage_events(session)
                 await session.execute(
                     sa.text("DELETE FROM budget_operation_counters WHERE operation_id = ANY(:operation_ids)"),
                     {"operation_ids": operation_ids},

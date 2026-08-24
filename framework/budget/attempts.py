@@ -52,7 +52,7 @@ from framework.budget.grant_repository import (
     budget_policy_fingerprint,
     provision_budget_counters_in_session,
 )
-from framework.budget.grants import BudgetGrantInvariantError
+from framework.budget.grants import BudgetGrantInvariantError, exact_actual_usd
 from framework.budget.identity import BudgetCounterSpec, BudgetPeriod, TenantShardIdentity, require_sha256_digest
 from framework.budget.policy import exact_usd
 from framework.budget.policy_store import (
@@ -376,7 +376,6 @@ class BudgetOperationPlanningBatcher:
 class _PendingBudgetSettlement:
     attempt: AdmittedBudgetAttempt
     usage_event: LlmUsageOutboxPayload
-    actual_cost_usd: Decimal
     future: asyncio.Future[BudgetSettlementWriteOutcome]
 
 
@@ -405,7 +404,6 @@ class BudgetSettlementBatcher:
         attempt: AdmittedBudgetAttempt,
         *,
         usage_event: LlmUsageOutboxPayload,
-        actual_cost_usd: Decimal | int,
     ) -> BudgetSettlementWriteOutcome:
         loop = asyncio.get_running_loop()
         future: asyncio.Future[BudgetSettlementWriteOutcome] = loop.create_future()
@@ -413,7 +411,6 @@ class BudgetSettlementBatcher:
             _PendingBudgetSettlement(
                 attempt=attempt,
                 usage_event=usage_event,
-                actual_cost_usd=exact_usd(actual_cost_usd),
                 future=future,
             )
         )
@@ -454,7 +451,7 @@ class BudgetSettlementBatcher:
         async with self._session_factory() as session:
             outcomes = await settle_budget_operations_with_usage_in_session(
                 session,
-                items=tuple((item.attempt.plan, item.usage_event, item.actual_cost_usd) for item in batch),
+                items=tuple((item.attempt.plan, item.usage_event) for item in batch),
             )
             await session.commit()
             return outcomes
@@ -731,15 +728,16 @@ def _usage_event_for_attempt(
             lineage.model_dump(mode="json", by_alias=True) for lineage in context.reporting_lineage
         ],
         budget_context_snapshot=context.model_dump(mode="json", by_alias=True),
-        requested_model_name=attempt.dimensions.requested_model,
-        resolved_model_name=attempt.dimensions.resolved_model,
-        served_model_name=usage_event.model_name,
+        requested_model_name=usage_event.requested_model_name or attempt.dimensions.requested_model,
+        resolved_model_name=usage_event.resolved_model_name or attempt.dimensions.resolved_model,
+        served_model_name=usage_event.served_model_name or usage_event.model_name,
         operation_name=attempt.dimensions.operation,
         service_tier=attempt.dimensions.service_tier,
     )
 
 
 _USAGE_JSON_COLUMNS = {
+    "billable_line_items",
     "metadata",
     "pricing_basis",
     "budget_reporting_lineage",
@@ -759,16 +757,16 @@ def _usage_projection_for_json(usage_event: LlmUsageOutboxPayload) -> dict[str, 
 async def settle_budget_operations_with_usage_in_session(
     session: Any,
     *,
-    items: tuple[tuple[BudgetOperationPlan, LlmUsageOutboxPayload, Decimal | int], ...],
+    items: tuple[tuple[BudgetOperationPlan, LlmUsageOutboxPayload], ...],
 ) -> tuple[BudgetSettlementWriteOutcome, ...]:
     """Insert usage and settle a bounded operation batch in one transaction statement."""
 
     if not items or len(items) > 500:
         raise ValueError("Budget settlement requires 1..500 operations")
-    identities = tuple((plan.period.period_start, plan.operation_id) for plan, _usage, _actual in items)
+    identities = tuple((plan.period.period_start, plan.operation_id) for plan, _usage in items)
     if len(set(identities)) != len(identities):
         raise ValueError("Budget settlement operations must be unique")
-    projections = tuple(_usage_projection_for_json(usage) for _plan, usage, _actual in items)
+    projections = tuple(_usage_projection_for_json(usage) for _plan, usage in items)
     columns: list[str] = []
     for projection in projections:
         for column in projection:
@@ -779,8 +777,8 @@ async def settle_budget_operations_with_usage_in_session(
     if "usage_event_key" not in columns:
         raise ValueError("Budget settlement usage events require an idempotency key")
     requested: list[dict[str, Any]] = []
-    for ordinal, ((plan, usage_event, raw_actual), projection) in enumerate(zip(items, projections, strict=True)):
-        actual = exact_usd(raw_actual)
+    for ordinal, ((plan, usage_event), projection) in enumerate(zip(items, projections, strict=True)):
+        actual = exact_actual_usd(usage_event.total_cost_usd)
         if usage_event.usage_event_key != plan.event_key:
             raise ValueError("Usage event key must equal its budget operation event key")
         requested.append(
@@ -837,6 +835,14 @@ async def settle_budget_operations_with_usage_in_session(
                                    existing.budget_period_start = requested.period_start
                                    AND existing.budget_operation_id = requested.operation_id
                                    AND existing.total_cost_usd = requested.actual_cost_usd
+                                   AND existing.usage_event_digest = requested.usage->>'usage_event_digest'
+                                   AND existing.charge_digest IS NOT DISTINCT FROM requested.usage->>'charge_digest'
+                                   AND existing.installation_id IS NOT DISTINCT FROM requested.usage->>'installation_id'
+                                   AND existing.billing_scope_id IS NOT DISTINCT FROM
+                                       requested.usage->>'billing_scope_id'
+                                   AND existing.credential_version_id IS NOT DISTINCT FROM
+                                       requested.usage->>'credential_version_id'
+                                   AND existing.rate_card_id IS NOT DISTINCT FROM requested.usage->>'rate_card_id'
                                ),
                                FALSE
                            ) AS usage_valid
@@ -975,7 +981,7 @@ async def settle_budget_operations_with_usage_in_session(
     if rows and int(rows[0]["breach_counter_count"]) != int(rows[0]["breached_balance_count"]):
         raise BudgetOperationInvariantError("Pricing-breach hard stop is incomplete")
     outcomes: list[BudgetSettlementWriteOutcome] = []
-    for row, (plan, usage_event, _actual) in zip(rows, items, strict=True):
+    for row, (plan, usage_event) in zip(rows, items, strict=True):
         if not row["usage_valid"]:
             raise LlmUsageEventConflict(
                 f"usage_event_key {usage_event.usage_event_key!r} is already bound to another outcome"
@@ -1377,16 +1383,16 @@ class ProviderAttemptBudgetManager:
         """Commit usage and settlement together, then return unused Redis escrow."""
 
         enriched_usage = _usage_event_for_attempt(attempt, usage_event)
-        actual = exact_usd(str(enriched_usage.total_cost_usd))
+        actual = exact_actual_usd(enriched_usage.total_cost_usd)
         write_outcome = await self._settlement_batcher.write(
             attempt,
             usage_event=enriched_usage,
-            actual_cost_usd=actual,
         )
         usage_inserted = write_outcome.usage_inserted
 
+        budget_actual = exact_usd(actual)
         returns = {
-            counter.spec.counter_key: exact_usd(max(counter.spec.reservation_usd - actual, Decimal("0")))
+            counter.spec.counter_key: exact_usd(max(counter.spec.reservation_usd - budget_actual, Decimal("0")))
             for counter in attempt.plan.counters
         }
         pricing_breach = write_outcome.pricing_breach

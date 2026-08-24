@@ -18,6 +18,26 @@ logger = get_logger()
 _background_tasks: set[asyncio.Task[Any]] = set()
 
 
+async def await_cancellation_safe(coroutine: Coroutine[Any, Any, Any]) -> Any:
+    """Finish a durable coroutine, then preserve cancellation for its caller."""
+    task = asyncio.create_task(coroutine)
+    cancellation_received = False
+    while True:
+        try:
+            result = await asyncio.shield(task)
+            break
+        except asyncio.CancelledError:
+            cancellation_received = True
+            if task.cancelled():
+                raise
+            if task.done():
+                result = task.result()
+                break
+    if cancellation_received:
+        raise asyncio.CancelledError
+    return result
+
+
 def fire_and_forget(
     coro: Coroutine[Any, Any, Any],
     *,

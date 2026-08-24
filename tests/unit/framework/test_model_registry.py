@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from datetime import date
+from decimal import Decimal
+import importlib.util
+from pathlib import Path
 
 from pydantic import BaseModel, ValidationError
 import pytest
@@ -19,6 +22,7 @@ from framework.llm.model_registry import (
     get_default_reasoning_effort,
     get_model_provider,
     get_model_spec,
+    get_published_batch_rates,
     get_supported_model_ids,
     get_supported_model_ids_for_display,
     is_supported_model,
@@ -37,6 +41,30 @@ from framework.llm.response_formats import strict_json_schema
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
+def _rates(**rates: str | None) -> dict[str, Decimal | None]:
+    """Build an expected rate table; ``None`` states an unpublished bucket."""
+    return {name: None if value is None else Decimal(value) for name, value in rates.items()}
+
+
+def test_published_batch_rates_preserve_provider_specific_source_contracts() -> None:
+    openai_short, openai_long = get_published_batch_rates("openai/gpt-5.6-sol")
+    assert openai_short == _rates(input="0.002", output="0.01", cached="0.0002", cache_write=None)
+    assert openai_long == _rates(input="0.004", output="0.015", cached="0.0004", cache_write=None)
+
+    anthropic_short, anthropic_long = get_published_batch_rates("anthropic/claude-sonnet-5")
+    assert anthropic_short == _rates(input="0.001", output="0.005", cached="0.0001", cache_write="0.00125")
+    assert anthropic_long is None
+
+    # Google's Batch tables discount input/output while cache reads stay at the
+    # Standard rate. AgentFlow never creates Gemini cached-content resources, so
+    # there is no cache-creation operation to price at any tier.
+    google_short, google_long = get_published_batch_rates("gemini/gemini-2.5-pro")
+    assert google_short == _rates(input="0.000625", output="0.005", cached="0.000125", cache_write=None)
+    assert google_long == _rates(input="0.00125", output="0.0075", cached="0.00025", cache_write=None)
+
+    assert get_published_batch_rates("gemini/gemini-3.5-flash") == (None, None)
+
+
 def test_default_reasoning_effort_stays_latency_conservative() -> None:
     assert model_registry.DEFAULT_REASONING_EFFORT == "low"
     assert supports_top_p("openai/model-not-in-registry") is False
@@ -44,8 +72,12 @@ def test_default_reasoning_effort_stays_latency_conservative() -> None:
 
 def test_code_owned_models_have_an_explicit_sampling_capability_state() -> None:
     expected_without_sampling = {
+        "anthropic/claude-fable-5",
+        "anthropic/claude-mythos-5",
+        "anthropic/claude-opus-5",
         "anthropic/claude-opus-4-7",
         "anthropic/claude-opus-4-8",
+        "anthropic/claude-sonnet-5",
         "openrouter/anthropic/claude-opus-4.8",
     }
     actual_without_sampling = {
@@ -55,6 +87,9 @@ def test_code_owned_models_have_an_explicit_sampling_capability_state() -> None:
     assert actual_without_sampling == expected_without_sampling
 
     expected_without_top_p = {
+        "openai/gpt-5.6-sol",
+        "openai/gpt-5.6-terra",
+        "openai/gpt-5.6-luna",
         "openai/gpt-5.5",
         "openai/gpt-5.5-pro",
         "openai/gpt-5.4",
@@ -90,19 +125,19 @@ def test_gpt_55_is_registered_with_current_limits_and_pricing() -> None:
     assert spec.name == "GPT-5.5 Thinking"
     assert spec.context_window == 1_050_000
     assert spec.max_tokens == 128_000
-    assert spec.cost_per_1k_tokens == {
-        "input": 0.005,
-        "output": 0.03,
-        "cached": 0.0005,
-        "cache_write": None,
-    }
+    assert spec.cost_per_1k_tokens == _rates(
+        input="0.005",
+        output="0.03",
+        cached="0.0005",
+        cache_write=None,
+    )
     assert spec.long_context_token_threshold == 272_000
-    assert spec.long_context_cost_per_1k_tokens == {
-        "input": 0.01,
-        "output": 0.045,
-        "cached": 0.001,
-        "cache_write": None,
-    }
+    assert spec.long_context_cost_per_1k_tokens == _rates(
+        input="0.01",
+        output="0.045",
+        cached="0.001",
+        cache_write=None,
+    )
     assert spec.supported_text_verbosity == ("low", "medium", "high")
     assert spec.supports_top_p is False
 
@@ -123,22 +158,64 @@ def test_gpt_55_current_api_variants_are_registered_with_exact_ids() -> None:
     with pytest.raises(ValueError, match="Unsupported model"):
         normalize_supported_model_id("openai/chat-latest")
 
+
+def test_current_claude_5_models_are_registered_but_not_silently_tenant_enabled() -> None:
+    expected_rates = {
+        "anthropic/claude-sonnet-5": _rates(input="0.002", output="0.01", cached="0.0002", cache_write="0.0025"),
+        "anthropic/claude-opus-5": _rates(input="0.005", output="0.025", cached="0.0005", cache_write="0.00625"),
+        "anthropic/claude-fable-5": _rates(input="0.01", output="0.05", cached="0.001", cache_write="0.0125"),
+        "anthropic/claude-mythos-5": _rates(input="0.01", output="0.05", cached="0.001", cache_write="0.0125"),
+    }
+
+    for model_id, rates in expected_rates.items():
+        spec = get_model_spec(model_id)
+        assert spec is not None
+        assert spec.cost_per_1k_tokens == rates
+        assert spec.context_window == 1_000_000
+        assert spec.max_tokens == 128_000
+        assert model_id not in model_registry.DEFAULT_ENABLED_MODEL_IDS
+
+
+def test_current_gpt_56_models_use_live_first_party_rates_without_silent_tenant_enablement() -> None:
+    expected_rates = {
+        "openai/gpt-5.6-sol": (
+            _rates(input="0.004", output="0.02", cached="0.0004", cache_write=None),
+            _rates(input="0.008", output="0.03", cached="0.0008", cache_write=None),
+        ),
+        "openai/gpt-5.6-terra": (
+            _rates(input="0.002", output="0.012", cached="0.0002", cache_write=None),
+            _rates(input="0.004", output="0.018", cached="0.0004", cache_write=None),
+        ),
+        "openai/gpt-5.6-luna": (
+            _rates(input="0.0002", output="0.0012", cached="0.00002", cache_write=None),
+            _rates(input="0.0004", output="0.0018", cached="0.00004", cache_write=None),
+        ),
+    }
+
+    for model_id, (standard, long_context) in expected_rates.items():
+        spec = get_model_spec(model_id)
+        assert spec is not None
+        assert spec.cost_per_1k_tokens == standard
+        assert spec.long_context_token_threshold == 272_000
+        assert spec.long_context_cost_per_1k_tokens == long_context
+        assert model_id not in model_registry.DEFAULT_ENABLED_MODEL_IDS
+
     pro = get_model_spec("openai/gpt-5.5-pro")
     assert pro is not None
     assert pro.context_window == 1_050_000
     assert pro.max_tokens == 128_000
-    assert pro.cost_per_1k_tokens == {
-        "input": 0.03,
-        "output": 0.18,
-        "cached": None,
-        "cache_write": None,
-    }
-    assert pro.long_context_cost_per_1k_tokens == {
-        "input": 0.06,
-        "output": 0.27,
-        "cached": None,
-        "cache_write": None,
-    }
+    assert pro.cost_per_1k_tokens == _rates(
+        input="0.03",
+        output="0.18",
+        cached=None,
+        cache_write=None,
+    )
+    assert pro.long_context_cost_per_1k_tokens == _rates(
+        input="0.06",
+        output="0.27",
+        cached=None,
+        cache_write=None,
+    )
     assert pro.supports_top_p is False
 
 
@@ -209,7 +286,29 @@ def test_agentflow_catalog_fails_closed_until_live_catalog_is_ready() -> None:
     try:
         assert get_agentflow_model_catalog_ids() == []
     finally:
-        set_model_catalog_ready(True)
+        clear_spec_overrides()
+
+
+def test_catalog_gate_defaults_closed_in_a_fresh_process() -> None:
+    """Only the ASGI lifespan and the catalog service may open the gate."""
+    module_spec = importlib.util.spec_from_file_location(
+        "model_registry_fresh_default",
+        Path(model_registry.__file__),
+    )
+    assert module_spec is not None and module_spec.loader is not None
+    fresh = importlib.util.module_from_spec(module_spec)
+    module_spec.loader.exec_module(fresh)
+
+    assert fresh._CATALOG_READY is False
+    assert fresh.get_agentflow_model_catalog_ids() == []
+    assert fresh.get_model_access_catalog_ids() == []
+    assert fresh.is_model_currently_available(DEFAULT_AGENT_LLM_MODEL) is False
+    assert fresh.is_catalog_model(DEFAULT_AGENT_LLM_MODEL) is False
+
+    # Clearing the overlay must also close the gate, never re-open it.
+    fresh.set_model_catalog_ready(True)
+    fresh.clear_spec_overrides()
+    assert fresh._CATALOG_READY is False
 
 
 def test_agentflow_catalog_drops_replacement_targets_missing_from_live_catalog(monkeypatch) -> None:
@@ -222,10 +321,7 @@ def test_agentflow_catalog_drops_replacement_targets_missing_from_live_catalog(m
         available_model_ids={source_id},
         snapshot_id="catalog:test",
     )
-    try:
-        assert get_agentflow_model_catalog_ids() == []
-    finally:
-        clear_spec_overrides()
+    assert get_agentflow_model_catalog_ids() == []
 
 
 def test_reasoning_capable_models_support_the_declared_default_effort() -> None:
@@ -266,8 +362,6 @@ def test_discovered_reasoning_model_rejects_missing_default_effort() -> None:
         pytest.fail("expected empty supported_reasoning_efforts to fail validation")
     except ValueError as exc:
         assert "must declare at least one supported reasoning effort" in str(exc)
-    finally:
-        clear_spec_overrides()
 
 
 def test_supported_models_have_iso_release_dates() -> None:
@@ -312,12 +406,12 @@ def test_gpt_54_keeps_current_long_context_pricing() -> None:
 
     assert spec is not None
     assert spec.long_context_token_threshold == 272_000
-    assert spec.long_context_cost_per_1k_tokens == {
-        "input": 0.005,
-        "output": 0.0225,
-        "cached": 0.0005,
-        "cache_write": None,
-    }
+    assert spec.long_context_cost_per_1k_tokens == _rates(
+        input="0.005",
+        output="0.0225",
+        cached="0.0005",
+        cache_write=None,
+    )
 
 
 def test_gemini_models_use_litellm_route_ids_but_google_provider() -> None:
@@ -335,12 +429,12 @@ def test_gemini_models_use_litellm_route_ids_but_google_provider() -> None:
 
     gemini_35 = get_model_spec("gemini/gemini-3.5-flash")
     assert gemini_35 is not None
-    assert gemini_35.cost_per_1k_tokens == {
-        "input": 0.0015,
-        "output": 0.009,
-        "cached": 0.00015,
-        "cache_write": None,
-    }
+    assert gemini_35.cost_per_1k_tokens == _rates(
+        input="0.0015",
+        output="0.009",
+        cached="0.00015",
+        cache_write=None,
+    )
 
 
 def test_current_grok_models_are_registered_with_pricing_and_reasoning() -> None:
@@ -359,12 +453,12 @@ def test_current_grok_models_are_registered_with_pricing_and_reasoning() -> None
     assert grok_43.provider == "xai"
     assert grok_43.context_window == 1_000_000
     assert grok_43.supports_vision is True
-    assert grok_43.cost_per_1k_tokens == {
-        "input": 0.00125,
-        "output": 0.0025,
-        "cached": 0.0002,
-        "cache_write": None,
-    }
+    assert grok_43.cost_per_1k_tokens == _rates(
+        input="0.00125",
+        output="0.0025",
+        cached="0.0002",
+        cache_write=None,
+    )
     assert map_reasoning_effort_for_model("none", "xai/grok-4.3") == "none"
     assert map_reasoning_effort_for_model("high", "xai/grok-4.3") == "high"
 
@@ -389,12 +483,7 @@ def test_current_anthropic_sonnet_is_registered_with_exact_id() -> None:
     assert spec is not None
     assert spec.context_window == 1_000_000
     assert spec.max_tokens == 64_000
-    assert spec.cost_per_1k_tokens == {
-        "input": 0.003,
-        "output": 0.015,
-        "cached": 0.0003,
-        "cache_write": 0.00375,
-    }
+    assert spec.cost_per_1k_tokens == _rates(input="0.003", output="0.015", cached="0.0003", cache_write="0.00375")
     assert spec.released_at == "2026-02-17"
 
 
@@ -440,6 +529,10 @@ def test_display_model_ids_sort_anthropic_newest_first() -> None:
     ]
 
     assert anthropic_models == [
+        "anthropic/claude-opus-5",
+        "anthropic/claude-sonnet-5",
+        "anthropic/claude-fable-5",
+        "anthropic/claude-mythos-5",
         "anthropic/claude-opus-4-8",
         "anthropic/claude-opus-4-7",
         "anthropic/claude-sonnet-4-6",
@@ -665,22 +758,19 @@ def test_supported_model_id_type_alias_validates_and_advertises_enum() -> None:
 
 
 def test_catalog_model_specs_reject_malformed_provider_prefix() -> None:
-    try:
-        with pytest.raises(ValueError, match="provider-qualified ids"):
-            set_catalog_model_specs(
-                overrides={},
-                discovered={
-                    "/model": ModelSpec(
-                        "Bad Model",
-                        1024,
-                        "openrouter",
-                        cost_per_1k_tokens={"input": 0.001, "output": 0.001, "cached": 0.001, "cache_write": 0.001},
-                        supported_sampling_params=frozenset(),
-                        released_at="2026-07-04",
-                        catalog_source="test",
-                    )
-                },
-                snapshot_id="test:bad",
-            )
-    finally:
-        clear_spec_overrides()
+    with pytest.raises(ValueError, match="provider-qualified ids"):
+        set_catalog_model_specs(
+            overrides={},
+            discovered={
+                "/model": ModelSpec(
+                    "Bad Model",
+                    1024,
+                    "openrouter",
+                    cost_per_1k_tokens={"input": 0.001, "output": 0.001, "cached": 0.001, "cache_write": 0.001},
+                    supported_sampling_params=frozenset(),
+                    released_at="2026-07-04",
+                    catalog_source="test",
+                )
+            },
+            snapshot_id="test:bad",
+        )

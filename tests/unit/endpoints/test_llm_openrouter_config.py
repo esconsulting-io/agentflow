@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+from decimal import Decimal
+import json
+
 import pytest
 
-from app.endpoints import llm as llm_endpoint
-from framework.llm.model_registry import clear_spec_overrides, set_catalog_model_specs
+from app.endpoints import llm as llm_endpoint, meta
+from framework.llm.model_registry import ModelSpec, set_catalog_model_specs
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.mock_only]
@@ -32,6 +35,37 @@ def test_llm_model_option_openapi_contract_includes_tool_capability() -> None:
     assert "supports_tools" in schema["required"]
 
 
+def test_model_catalog_apis_add_exact_rates_without_changing_legacy_numbers() -> None:
+    model_id = "openrouter/example/exact-rate"
+    exact_rate = Decimal("0.1234567891234567890123456789")
+    set_catalog_model_specs(
+        overrides={},
+        discovered={
+            model_id: ModelSpec(
+                provider="openrouter",
+                name="Exact Rate",
+                context_window=128000,
+                cost_per_1k_tokens={"input": exact_rate, "output": exact_rate},
+                supports_tools=True,
+                supported_sampling_params=frozenset(),
+                released_at="2026-08-22",
+                catalog_source="openrouter",
+            )
+        },
+        snapshot_id="catalog:exact-rate",
+    )
+    model_option = llm_endpoint._model_option_from_id(model_id).model_dump(mode="json")
+    available_model = meta._model_info_dict(model_id)
+
+    assert isinstance(model_option["cost_per_1k_tokens"]["input"], float)
+    assert model_option["cost_per_1k_tokens_exact"]["input"] == str(exact_rate)
+    assert available_model is not None
+    assert isinstance(available_model["costPer1kTokens"]["input"], float)
+    assert available_model["costPer1kTokensExact"]["input"] == str(exact_rate)
+    assert str(exact_rate) in json.dumps(model_option, separators=(",", ":"))
+    assert str(exact_rate) in json.dumps(available_model, separators=(",", ":"))
+
+
 def test_openrouter_key_probe_defaults_to_current_openrouter_chat_model() -> None:
     set_catalog_model_specs(
         overrides={},
@@ -39,10 +73,7 @@ def test_openrouter_key_probe_defaults_to_current_openrouter_chat_model() -> Non
         available_model_ids={"openrouter/openai/gpt-5.4-nano"},
         snapshot_id="catalog:test",
     )
-    try:
-        assert llm_endpoint._models_to_test(None, "openrouter") == ["openrouter/openai/gpt-5.4-nano"]
-    finally:
-        clear_spec_overrides()
+    assert llm_endpoint._models_to_test(None, "openrouter") == ["openrouter/openai/gpt-5.4-nano"]
 
 
 def test_openrouter_key_probe_rejects_explicit_non_openrouter_model() -> None:

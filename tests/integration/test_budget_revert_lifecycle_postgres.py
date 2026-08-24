@@ -1,13 +1,14 @@
-"""Real PostgreSQL proof that the 0197 -> 0199 rollback restores legacy usage writes.
+"""Real PostgreSQL proof that the retired budget fence stays out of exact usage writes.
 
 The canonical budget runtime is retired. What has to hold afterwards is narrow
 and load bearing: every tenant, whichever activation state 0195 left it in, can
-record usage again through the legacy path, and the migration that gets it there
-does not take the locks that caused the incident.
+record a current exact-charge event, and the migration that gets it there does
+not take the locks that caused the incident.
 """
 
 from __future__ import annotations
 
+from decimal import Decimal
 import os
 import uuid
 
@@ -15,6 +16,13 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from tests.integration.api.canonical_usage_columns import (
+    CANONICAL_USAGE_COLUMNS_SQL,
+    CANONICAL_USAGE_VALUES_SQL,
+    canonical_usage_params,
+    truncate_exact_usage_events,
+)
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -34,35 +42,48 @@ def _database_url() -> str:
     return value.replace("postgresql://", "postgresql+asyncpg://", 1)
 
 
-async def _insert_legacy_usage(session, tenant_name: str) -> uuid.UUID:
+async def _insert_exact_usage(session, tenant_name: str) -> uuid.UUID:
     event_id = uuid.uuid4()
+    total_cost = Decimal("0.25")
     await session.execute(
         sa.text(
-            """
+            f"""
             INSERT INTO llm_usage_events (
                 id, created_at, tenant_name, user_id, principal_type, provider,
-                model_name, input_tokens, output_tokens, total_cost_usd,
-                pricing_version, success, metadata, pricing_basis
+                model_name, input_tokens, output_tokens, input_cost_usd,
+                output_cost_usd, total_cost_usd, pricing_version, success,
+                metadata, pricing_basis, {CANONICAL_USAGE_COLUMNS_SQL}
             ) VALUES (
                 :id, now(), :tenant_name, 'user-1', 'human', 'openai',
-                'gpt-test', 10, 5, 0.25, 'legacy-v1', TRUE, '{}'::jsonb, '{}'::jsonb
+                'openai/gpt-test', 10, 5, :total_cost, 0, :total_cost,
+                'exact-v1', TRUE, '{{}}'::jsonb, '{{}}'::jsonb,
+                {CANONICAL_USAGE_VALUES_SQL}
             )
             """
         ),
-        {"id": event_id, "tenant_name": tenant_name},
+        {
+            "id": event_id,
+            "tenant_name": tenant_name,
+            "total_cost": total_cost,
+            **canonical_usage_params(
+                tenant_name=tenant_name,
+                created_at=None,
+                total_cost_usd=total_cost,
+            ),
+        },
     )
     return event_id
 
 
 @pytest.mark.parametrize("schema_state", ["active", "capture_ready"])
-async def test_legacy_usage_writes_survive_the_rollback_in_every_activation_state(
+async def test_exact_usage_writes_ignore_retired_budget_activation_state(
     schema_state: str,
 ) -> None:
     """0195 marks a database with no usage ``active`` immediately.
 
-    Such a tenant is fenced from creation, so if 0199 left the capture triggers
-    in place the restored legacy writer would be rejected on its first request.
-    ``capture_ready`` covers the tenants that did carry history.
+    Such a tenant was fenced from creation, so if 0199 left the capture triggers
+    in place the current exact writer would be rejected on its first request.
+    ``capture_ready`` covers tenants that carried history before retirement.
     """
 
     engine = create_async_engine(_database_url())
@@ -80,22 +101,19 @@ async def test_legacy_usage_writes_survive_the_rollback_in_every_activation_stat
             )
 
         async with sessions() as session, session.begin():
-            event_id = await _insert_legacy_usage(session, tenant_name)
+            event_id = await _insert_exact_usage(session, tenant_name)
 
         async with sessions() as session:
             recorded = await session.scalar(
                 sa.text("SELECT total_cost_usd FROM llm_usage_events WHERE id = :id"),
                 {"id": event_id},
             )
-        assert recorded is not None, "the restored legacy writer was fenced"
+        assert recorded == Decimal("0.25"), "the exact usage writer was fenced"
     finally:
         try:
             async with sessions() as session, session.begin():
                 if event_id is not None:
-                    await session.execute(
-                        sa.text("DELETE FROM llm_usage_events WHERE id = :id"),
-                        {"id": event_id},
-                    )
+                    await truncate_exact_usage_events(session)
                 if prior_state is not None:
                     await session.execute(
                         sa.text("UPDATE budget_schema_state SET state = :state WHERE singleton_id = 1"),

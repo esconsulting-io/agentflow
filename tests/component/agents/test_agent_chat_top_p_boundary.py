@@ -29,11 +29,14 @@ from framework.agents.message_seq import SEQ_KEY
 from framework.llm.litellm_service import (
     LiteLLMService,
     _BudgetReservationBundle,
-    _GovernedCredentials,
 )
 from framework.models.executable import ExecutionContext
 from framework.services.conversation_service import ConversationService
-from framework.services.tenant_llm_service import ResolvedTenantModel, TenantModelPolicy
+from framework.services.tenant_llm_service import (
+    ResolvedLiteLLMCredentials,
+    ResolvedTenantModel,
+    TenantModelPolicy,
+)
 
 pytestmark = [pytest.mark.component, pytest.mark.regression]
 
@@ -194,17 +197,17 @@ async def test_agent_chat_omits_top_p_for_remapped_effective_model() -> None:
             model=resolved_model.model,
         )
 
-    governed_credentials = _GovernedCredentials(
-        credentials=SimpleNamespace(params={}),
-        budget_reservations=_BudgetReservationBundle(),
-    )
     with (
         patch.object(service, "create_response", wraps=service.create_response) as agent_request,
         patch("framework.llm.litellm_service.litellm") as mock_litellm,
         patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **params: params),
         patch(
-            "framework.llm.litellm_service._resolve_litellm_credentials_with_governance",
-            new=AsyncMock(return_value=governed_credentials),
+            "framework.llm.litellm_service._resolve_cached_litellm_credentials",
+            new=AsyncMock(return_value=ResolvedLiteLLMCredentials()),
+        ),
+        patch(
+            "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+            new=AsyncMock(return_value=_BudgetReservationBundle()),
         ),
         patch("framework.llm.litellm_service._prepare_provider_budget_attempt", new=AsyncMock(return_value=None)),
         patch("framework.llm.litellm_service.record_llm_request_snapshot", new=AsyncMock()),
