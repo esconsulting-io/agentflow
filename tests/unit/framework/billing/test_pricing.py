@@ -3,8 +3,11 @@
 Pure-function tests against the canonical model registry — no mocks, no DB.
 """
 
+from dataclasses import replace
+
 import pytest
 
+import framework.billing.pricing as pricing
 from framework.billing.pricing import PRICING_VERSION, compute_cost
 from framework.llm.model_registry import get_model_spec, get_supported_model_ids
 
@@ -64,6 +67,68 @@ def test_anthropic_one_hour_cache_write_uses_two_x_input_rate():
     assert result["pricing_basis"]["cache_write_rate_per_1k"] == pytest.approx(0.006, abs=1e-10)
 
 
+def test_anthropic_one_hour_cache_write_fails_closed_on_unpublished_bucket(monkeypatch):
+    """An unpublished ``cache_write`` bucket means the model cannot create caches.
+
+    The 1-hour TTL is a multiplier on a supported operation, not evidence that
+    the operation exists — so it fails closed exactly like the 5-minute path.
+    """
+    spec = get_model_spec("anthropic/claude-sonnet-4-5-20250929")
+    assert spec is not None
+    rates = {**spec.cost_per_1k_tokens, "cache_write": None}
+    monkeypatch.setattr(pricing, "get_model_spec", lambda _model_name: replace(spec, cost_per_1k_tokens=rates))
+
+    with pytest.raises(KeyError, match="No published cache-write pricing"):
+        compute_cost(
+            model_name="anthropic/claude-sonnet-4-5-20250929",
+            input_tokens=0,
+            output_tokens=0,
+            cache_write_tokens=1_000_000,
+            cache_write_ttl="1h",
+        )
+
+
+def test_cache_write_rate_per_1k_reports_only_what_was_billed():
+    """The basis field is the rate that priced this call, not a table lookup.
+
+    A call with no cache-write tokens billed no cache-write rate, so reporting
+    the model's published rate there would put an unapplied number in the
+    audit trail next to a zero cost.
+    """
+    unbilled = compute_cost(
+        model_name="anthropic/claude-sonnet-4-5-20250929",
+        input_tokens=1_000,
+        output_tokens=1_000,
+    )
+    billed = compute_cost(
+        model_name="anthropic/claude-sonnet-4-5-20250929",
+        input_tokens=0,
+        output_tokens=0,
+        cache_write_tokens=1_000,
+    )
+
+    assert unbilled["cache_write_cost_usd"] == pytest.approx(0.0, abs=1e-10)
+    assert unbilled["pricing_basis"]["cache_write_rate_per_1k"] is None
+    assert billed["pricing_basis"]["cache_write_rate_per_1k"] == pytest.approx(0.00375, abs=1e-10)
+
+
+def test_published_zero_cached_rate_is_not_an_unpublished_bucket(monkeypatch):
+    """``0.0`` is a rate; ``None`` is the absence of one. They must not merge."""
+    spec = get_model_spec("anthropic/claude-sonnet-4-5-20250929")
+    assert spec is not None
+    rates = {**spec.cost_per_1k_tokens, "cached": 0.0}
+    monkeypatch.setattr(pricing, "get_model_spec", lambda _model_name: replace(spec, cost_per_1k_tokens=rates))
+
+    result = compute_cost(
+        model_name="anthropic/claude-sonnet-4-5-20250929",
+        input_tokens=0,
+        output_tokens=0,
+        cached_tokens=1_000_000,
+    )
+
+    assert result["cached_cost_usd"] == pytest.approx(0.0, abs=1e-10)
+
+
 def test_gpt_55_standard_pricing_known_math():
     """GPT-5.5 standard tier: $5 input / $30 output / $0.50 cached per 1M."""
     result = compute_cost(
@@ -103,16 +168,26 @@ def test_gpt_55_pro_pricing_known_math():
     assert result["total_cost_usd"] == pytest.approx(0.21, abs=1e-10)
 
 
-def test_gpt_55_pro_cached_reads_use_discounted_rate():
-    """GPT-5.5 Pro cache reads are $3/M, not full $30/M input pricing."""
-    result = compute_cost(
-        model_name="openai/gpt-5.5-pro",
-        input_tokens=0,
-        output_tokens=0,
-        cached_tokens=100_000,
-    )
-    assert result["cached_cost_usd"] == pytest.approx(0.3, abs=1e-10)
-    assert result["total_cost_usd"] == pytest.approx(0.3, abs=1e-10)
+def test_gpt_55_pro_cached_reads_require_a_published_rate():
+    """GPT-5.5 Pro's published cache-read rate is absent, so billing fails closed."""
+    with pytest.raises(KeyError, match="No published cached pricing"):
+        compute_cost(
+            model_name="openai/gpt-5.5-pro",
+            input_tokens=0,
+            output_tokens=0,
+            cached_tokens=100_000,
+        )
+
+
+@pytest.mark.parametrize("model_name", ["openai/gpt-5.4", "gemini/gemini-2.5-flash"])
+def test_unpublished_cache_writes_fail_closed_when_provider_reports_usage(model_name: str):
+    with pytest.raises(KeyError, match="No published cache-write pricing"):
+        compute_cost(
+            model_name=model_name,
+            input_tokens=0,
+            output_tokens=0,
+            cache_write_tokens=1,
+        )
 
 
 def test_gpt_55_pro_long_context_pricing_threshold():
@@ -273,20 +348,40 @@ def test_openai_release_snapshot_unknown_date_fails_closed():
 
 @pytest.mark.parametrize("model_name", _MODELS_WITH_RATES)
 def test_every_registered_model_computes_without_keyerror(model_name: str):
-    """Every model in the registry must have a complete rate table.
-
-    Guards against adding a new ModelSpec and forgetting one of the four
-    rate keys (input / output / cached / cache_write).
-    """
+    """Every model with input/output rates computes when optional cache rates are published."""
+    spec = get_model_spec(model_name)
+    assert spec is not None and spec.cost_per_1k_tokens is not None
+    rates = spec.cost_per_1k_tokens
     result = compute_cost(
         model_name=model_name,
         input_tokens=1000,
         output_tokens=1000,
-        cached_tokens=100,
-        cache_write_tokens=50,
+        cached_tokens=100 if rates.get("cached") is not None else 0,
+        cache_write_tokens=50 if rates.get("cache_write") is not None else 0,
     )
     assert result["pricing_version"] == PRICING_VERSION
     assert result["total_cost_usd"] >= 0.0
+
+
+def test_anthropic_cache_write_reporting_routes_have_published_rates():
+    reporting_models = [
+        model_id
+        for model_id in _MODELS_WITH_RATES
+        if (spec := get_model_spec(model_id)) is not None
+        and (
+            spec.provider == "anthropic"
+            or (spec.provider == "bedrock" and spec.supports_prompt_caching)
+            or model_id.startswith("openrouter/anthropic/")
+        )
+    ]
+
+    for model_id in reporting_models:
+        compute_cost(
+            model_name=model_id,
+            input_tokens=0,
+            output_tokens=0,
+            cache_write_tokens=1,
+        )
 
 
 def test_pricing_version_is_stamped_on_every_return():
@@ -319,16 +414,6 @@ def test_pricing_basis_records_default_service_tier_for_auditability():
     assert result["pricing_basis"]["rate_tier"] == "standard"
 
 
-def test_openai_priority_requires_catalog_pricing():
-    with pytest.raises(KeyError, match="No published OpenAI 'priority' pricing"):
-        compute_cost(
-            model_name="openai/gpt-5.4-mini",
-            input_tokens=1_000_000,
-            output_tokens=1_000_000,
-            service_tier="priority",
-        )
-
-
 def test_openai_unknown_service_tier_fails_closed():
     with pytest.raises(KeyError, match="service-tier pricing"):
         compute_cost(
@@ -339,25 +424,18 @@ def test_openai_unknown_service_tier_fails_closed():
         )
 
 
-def test_google_priority_requires_published_priority_pricing():
-    with pytest.raises(KeyError, match="No published Google 'priority' pricing"):
-        compute_cost(
-            model_name="gemini/gemini-2.5-pro",
-            input_tokens=1_000,
-            output_tokens=1_000,
-            service_tier="priority",
-        )
-
-
 @pytest.mark.parametrize(
     ("model_name", "service_tier"),
     [
         ("anthropic/claude-sonnet-4-20250514", "priority"),
         ("xai/grok-3", "batch"),
+        ("openai/gpt-5.4-mini", "priority"),
+        ("gemini/gemini-2.5-pro", "priority"),
+        ("xai/grok-4.3", "priority"),
     ],
 )
 def test_unpublished_non_default_provider_service_tier_fails_closed(model_name: str, service_tier: str):
-    with pytest.raises(KeyError, match="No published"):
+    with pytest.raises(KeyError, match="service-tier pricing"):
         compute_cost(
             model_name=model_name,
             input_tokens=1_000,
@@ -447,20 +525,10 @@ def test_gemini_batch_rows_use_discounted_pricing_when_passed_to_pricer():
     assert batch["pricing_basis"]["service_tier_pricing"] == "provider_batch_discount"
 
 
-def test_xai_priority_requires_published_priority_pricing():
-    with pytest.raises(KeyError, match="No published xAI 'priority' pricing"):
-        compute_cost(
-            model_name="xai/grok-4.3",
-            input_tokens=1000,
-            output_tokens=1000,
-            service_tier="priority",
-        )
-
-
 def test_total_equals_sum_of_components():
     """Arithmetic invariant: total == input + output + cached + cache_write."""
     result = compute_cost(
-        model_name="openai/gpt-5.4",
+        model_name="anthropic/claude-sonnet-4-5-20250929",
         input_tokens=123_456,
         output_tokens=78_910,
         cached_tokens=11_000,

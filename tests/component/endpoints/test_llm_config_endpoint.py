@@ -1047,7 +1047,7 @@ def test_model_options_include_cost_metadata_without_routing_defaults(monkeypatc
                     name="Future Model",
                     context_window=128000,
                     max_tokens=8192,
-                    cost_per_1k_tokens={"input": 0.001, "output": 0.002, "cached": 0.001, "cache_write": 0.001},
+                    cost_per_1k_tokens={"input": 0.001, "output": 0.002, "cached": 0.001, "cache_write": None},
                     supported_sampling_params=frozenset(),
                     released_at="2026-07-04",
                     catalog_source="openrouter",
@@ -1063,6 +1063,17 @@ def test_model_options_include_cost_metadata_without_routing_defaults(monkeypatc
                     released_at="2026-07-04",
                     catalog_source="openrouter",
                     supports_tools=False,
+                ),
+                "openrouter/example/zero-write": ModelSpec(
+                    provider="openrouter",
+                    name="Zero Write",
+                    context_window=128000,
+                    max_tokens=8192,
+                    cost_per_1k_tokens={"input": 0.001, "output": 0.002, "cached": 0.001, "cache_write": 0.0},
+                    supported_sampling_params=frozenset(),
+                    released_at="2026-07-04",
+                    catalog_source="openrouter",
+                    supports_tools=True,
                 ),
             },
             available_model_ids=(
@@ -1086,12 +1097,19 @@ def test_model_options_include_cost_metadata_without_routing_defaults(monkeypatc
     discovered_model = next(
         model for model in body["byo_credential_models"] if model["id"] == "openrouter/example/future-model"
     )
+    zero_write_model = next(
+        model for model in body["byo_credential_models"] if model["id"] == "openrouter/example/zero-write"
+    )
     assert gpt_model["cost_per_1k_tokens"]["input"] > 0
     assert gpt_model["context_window"] > 0
     assert gpt_model["supports_tools"] is True
     assert openrouter_model["provider"] == "openrouter"
     assert openrouter_model["category"] == "chat"
     assert discovered_model["catalog_source"] == "openrouter"
+    # An unpublished bucket is sent as null, so the wire keeps it distinct from
+    # a published zero — the pair billing must not confuse.
+    assert discovered_model["cost_per_1k_tokens"]["cache_write"] is None
+    assert zero_write_model["cost_per_1k_tokens"]["cache_write"] == 0.0
     assert not any(model["id"] == "openrouter/example/future-model" for model in body["agentflow_catalog_models"])
     assert not any(model["id"] == "openrouter/example/no-tools" for model in body["agentflow_catalog_models"])
     assert not any(model["id"] == "anthropic/claude-sonnet-4-20250514" for model in body["agentflow_catalog_models"])

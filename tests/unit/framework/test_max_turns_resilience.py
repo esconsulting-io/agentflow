@@ -102,10 +102,21 @@ def _tool_call_delta(name: str, *, call_id: str = "call_lookup", arguments: str 
     )
 
 
+class _NoopResponseChain:
+    def prepare_metadata(self) -> dict:
+        return {}
+
+    async def record(self, _metadata: dict) -> None:
+        return None
+
+    async def drain_persistence(self) -> None:
+        return None
+
+
 def _run_state(*, max_turns: int, response_format: dict | None = None) -> _RunState:
     return _RunState(
         request_context=RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT),
-        response_chain=None,  # type: ignore[arg-type]  # real-LLM forced-final test lets chat() build its own chain
+        response_chain=_NoopResponseChain(),  # type: ignore[arg-type]
         executor=SimpleNamespace(),
         params=LLMCallOverrides(response_format=response_format),
         system_messages=[],

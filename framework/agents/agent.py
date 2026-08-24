@@ -23,6 +23,7 @@ import litellm.exceptions
 
 from config.settings import (
     DEFAULT_AGENT_LLM_MODEL,
+    DEFAULT_AGENT_MAX_TOKENS,
     DEFAULT_LLM_TIMEOUT,
     TURN_BUDGET_WARNING_REMAINING_TURNS,
 )
@@ -38,11 +39,14 @@ from framework.agents._models import (
 )
 from framework.agents._prompt_mixin import PromptMixin
 from framework.agents.conversation_memory import (
+    ChainedContextCompactionUnsupported,
     ConversationMemoryManager,
     HistoryBudgetExceeded,
     MemoryConfig,
+    OutboundContextBudgetExceeded,
 )
 from framework.agents.history_rebuilder import (
+    REASONING_PROVENANCE_KEY,
     history_contains_interrupted_tool_turn,
     rebuild as _rebuild_conversation_history,
 )
@@ -106,6 +110,7 @@ from framework.llm.response_formats import (
     validate_response,
     validate_response_format,
 )
+from framework.llm.utils import extract_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig, ReflectionResult
 from framework.models.enums import USER_TURN_STARTED_AT_KEY, ExecutionType, MessageRole
@@ -1637,6 +1642,7 @@ class Agent(PromptMixin, Executable):
         chain = response_chain or ResponseChainManager(
             context=context,
             provider=_resolve_provider(effective_model),
+            model=effective_model,
             scope_key=self._scoped_agent_state_key(context),
         )
         response_metadata: dict[str, Any] = chain.prepare_metadata()
@@ -1712,7 +1718,10 @@ class Agent(PromptMixin, Executable):
                 _build_context_usage_snapshot(
                     messages=create_response_kwargs["messages"],
                     tools=create_response_kwargs.get("tools"),
-                    model=target_model,
+                    # The window this payload is measured against belongs to the
+                    # model that will actually run, not the one requested before
+                    # tenant model policy resolved it.
+                    model=effective_model,
                 ),
                 description="context usage snapshot",
             )
@@ -1730,6 +1739,72 @@ class Agent(PromptMixin, Executable):
             if diagnostic_channel is not None:
                 response_metadata[_TRACE_DIAGNOSTIC_CHANNEL_KEY] = diagnostic_channel
 
+        context_guard_recovered = False
+
+        async def _compact_history_for_retry() -> None:
+            nonlocal working_messages
+            recovered_history = await self.memory_manager.reactive_recovery(
+                list(context.conversation_history or messages),
+                model=effective_model,
+                conversation_id=context.conversation_id,
+                parent_call_id=context.call_id if context.parent_call_id else None,
+                root_call_id=context.root_call_id,
+            )
+            context.conversation_history = recovered_history
+            working_messages = _finalize_llm_messages(recovered_history)
+            create_response_kwargs["messages"] = strip_seq_keys(working_messages)
+            _clear_response_metadata_for_reopen()
+
+        async def _ensure_provider_context_budget() -> None:
+            """Fit the exact assembled stateless request before opening it.
+
+            The memory manager sizes history before the final system/runtime
+            messages and tool schemas are assembled. This last boundary check
+            closes that gap while reusing its per-part token memo. Provider-
+            owned chained state is not locally compactable: OpenAI owns native
+            compaction, while xAI's server-side occupancy is not measurable.
+            """
+            nonlocal working_messages, context_guard_recovered
+
+            previous_response_id = response_metadata.get("previous_response_id")
+            if previous_response_id and extract_provider(effective_model) == "openai":
+                # OpenAI's context_management parameter is the authoritative
+                # compaction path for an active Responses chain.
+                return
+            request_messages = working_messages
+
+            output_reserve = llm_config.get("max_tokens")
+            if output_reserve is None:
+                output_reserve = DEFAULT_AGENT_MAX_TOKENS
+            projected_tokens = await self.memory_manager.count_outbound_context_tokens(
+                request_messages,
+                tools=tools,
+                model=effective_model,
+            )
+            model_context_window, policy_limit_tokens = self.memory_manager.config.compaction_limit_for(effective_model)
+            available_tokens = policy_limit_tokens - output_reserve
+            if projected_tokens <= available_tokens:
+                return
+
+            if previous_response_id:
+                raise ChainedContextCompactionUnsupported(
+                    context_tokens=projected_tokens,
+                    output_reserve_tokens=output_reserve,
+                    policy_limit_tokens=policy_limit_tokens,
+                    model=effective_model,
+                )
+            if context_guard_recovered:
+                raise OutboundContextBudgetExceeded(
+                    context_tokens=projected_tokens,
+                    output_reserve_tokens=output_reserve,
+                    policy_limit_tokens=policy_limit_tokens,
+                    context_window_tokens=model_context_window,
+                    model=effective_model,
+                )
+
+            context_guard_recovered = True
+            await _compact_history_for_retry()
+
         async def _open_stream() -> Any:
             nonlocal working_messages
 
@@ -1739,6 +1814,7 @@ class Agent(PromptMixin, Executable):
                 # Diagnostic count of provider stream-open attempts, including terminal failed reopens.
                 open_stream_result["attempts"] += 1
                 try:
+                    await _ensure_provider_context_budget()
                     stream = await asyncio.wait_for(
                         self.llm_service.create_response(**create_response_kwargs),
                         timeout=self._llm_timeout,
@@ -1755,27 +1831,18 @@ class Agent(PromptMixin, Executable):
                     _clear_response_metadata_for_reopen()
                 except litellm.exceptions.ContextWindowExceededError:
                     _schedule_context_usage_snapshot()
-                    if context_window_recovered:
+                    if (
+                        context_window_recovered
+                        or context_guard_recovered
+                        or response_metadata.get("previous_response_id")
+                    ):
                         raise
                     context_window_recovered = True
                     open_stream_result["reactive_context_recovery"] = True
                     # Reactive recovery: trim history aggressively (last
                     # ``HISTORY_KEEP_MESSAGES`` + summary at the front), retry once,
                     # let a second context-window failure bubble out as terminal.
-                    canonical_history_for_recovery = list(context.conversation_history or messages)
-                    recovered_history = await self.memory_manager.reactive_recovery(
-                        canonical_history_for_recovery,
-                        model=target_model,
-                        conversation_id=context.conversation_id,
-                        parent_call_id=context.call_id if context.parent_call_id else None,
-                        root_call_id=context.root_call_id,
-                    )
-                    working_messages = _finalize_llm_messages(recovered_history)
-                    # Retained messages keep their ``_seq`` (same dict objects);
-                    # the synthesized summary has none. Strip it at the LLM boundary.
-                    context.conversation_history = recovered_history
-                    create_response_kwargs["messages"] = strip_seq_keys(working_messages)
-                    _clear_response_metadata_for_reopen()
+                    await _compact_history_for_retry()
                 except Exception:
                     _schedule_context_usage_snapshot()
                     raise
@@ -1950,12 +2017,16 @@ class Agent(PromptMixin, Executable):
                 Event.error(
                     call_id=context.call_id,
                     error_message=(
-                        f"Context too large to recover: most recent message is "
-                        f"{exc.message_tokens} tokens, exceeds the model's per-message "
-                        f"budget of {exc.budget_tokens}. Try a smaller query, add a row "
-                        f"limit, or use a model with a larger context window."
+                        str(exc)
+                        if isinstance(exc, (OutboundContextBudgetExceeded, ChainedContextCompactionUnsupported))
+                        else (
+                            f"Context too large to recover: most recent message is "
+                            f"{exc.message_tokens} tokens, exceeds the model's per-message "
+                            f"budget of {exc.budget_tokens}. Try a smaller query, add a row "
+                            f"limit, or use a model with a larger context window."
+                        )
                     ),
-                    error_type="HistoryBudgetExceeded",
+                    error_type=type(exc).__name__,
                     parent_call_id=context.parent_call_id,
                     root_call_id=context.root_call_id,
                     metadata=context.metadata,
@@ -3103,7 +3174,7 @@ class Agent(PromptMixin, Executable):
         mcp_use_user_credential: bool = False,
         request_context: RuntimeContext | None = None,
         history_preloaded: bool = False,
-        preloaded_last_response: tuple[str, str] | None = None,
+        preloaded_last_response: tuple[str, str, str] | None = None,
         last_response_prechecked: bool = False,
         allow_background_cold_start_summary: bool = False,
         user_turn_started_at: datetime | None = None,
@@ -3241,6 +3312,10 @@ class Agent(PromptMixin, Executable):
                 async for event in self._run_turn_loop(context=context, run_state=run_state):
                     yield event
         finally:
+            # Response IDs persist off the turn's critical path. Drain the final
+            # write before Executable.run may clear a failed root chain, so a
+            # late set cannot resurrect state after that clear.
+            await run_state.response_chain.drain_persistence()
             # The metrics row cannot be written here: the terminal outcome
             # (cancelled, failed, the error that ended the run) is only known
             # to ``Executable.run``, one frame out. Writing here anyway is what
@@ -3412,7 +3487,7 @@ class Agent(PromptMixin, Executable):
         mcp_use_user_credential: bool,
         request_context: RuntimeContext | None,
         history_preloaded: bool,
-        preloaded_last_response: tuple[str, str] | None,
+        preloaded_last_response: tuple[str, str, str] | None,
         last_response_prechecked: bool,
         allow_background_cold_start_summary: bool,
         user_turn_started_at: datetime | None = None,
@@ -3565,20 +3640,24 @@ class Agent(PromptMixin, Executable):
         response_chain = ResponseChainManager(
             context=context,
             provider=chain_provider,
+            model=current_model,
             scope_key=scoped_state_key,
         )
 
         # Seed from endpoint-preloaded row so response_chain.load() can skip its DB lookup.
         if preloaded_last_response is not None and scoped_state_key is None:
-            preloaded_provider, preloaded_response_id = preloaded_last_response
+            preloaded_provider, preloaded_response_id, preloaded_model = preloaded_last_response
             if (
                 isinstance(preloaded_provider, str)
                 and preloaded_provider
                 and isinstance(preloaded_response_id, str)
                 and preloaded_response_id
+                and isinstance(preloaded_model, str)
+                and preloaded_model
             ):
                 context.add_custom_metric("last_response_id", preloaded_response_id)
                 context.add_custom_metric("last_response_provider", preloaded_provider)
+                context.add_custom_metric("last_response_model", preloaded_model)
 
         history_has_interrupted = history_contains_interrupted_tool_turn(context.conversation_history)
         # ``original_user_content`` preserves the raw input (a multimodal
@@ -3601,10 +3680,7 @@ class Agent(PromptMixin, Executable):
         # matching the mid-turn path in ``ToolExecutor.execute``. This is
         # idempotent, so a later mid-turn pass safely skips already-stubbed
         # results.
-        evict_stale_tool_results(
-            context.conversation_history,
-            conversation_id=context.conversation_id,
-        )
+        evict_stale_tool_results(context.conversation_history)
 
         async def _manage_memory(*, trace_parent_call_id: str | None = None):
             if resolved_max_turns <= 0:
@@ -4763,6 +4839,9 @@ class Agent(PromptMixin, Executable):
                     content=turn_result.content,
                     reasoning_content=turn_result.reasoning,
                     thinking_blocks=turn_result.thinking_blocks,
+                    reasoning_provenance=(
+                        self._signed_reasoning_provenance(context) if turn_result.thinking_blocks else None
+                    ),
                     reasoning_items=turn_result.reasoning_items,
                     params=run_state.params,
                     mcp_use_user_credential=run_state.mcp_use_user_credential,
@@ -4827,9 +4906,24 @@ class Agent(PromptMixin, Executable):
         # is performed exactly once per tool turn inside the executor's single
         # ``manage_conversation_history`` pass (see ``ToolExecutor.execute``).
         # The executor reads the same ``context_usage_percentage`` written by
-        # the preceding LLM turn and forces a synchronous summary rebuild when
-        # it crosses the threshold, so the next iteration starts under budget
-        # without a second full prune/summary pass here.
+        # the preceding LLM turn and opts into background-first summarization
+        # when it crosses the threshold. No second synchronous prune/summary
+        # pass runs here.
+
+    @staticmethod
+    def _signed_reasoning_provenance(context: ExecutionContext) -> dict[str, str]:
+        """Name the model whose signature these reasoning blocks carry.
+
+        The model is the whole fence: the provider is derivable from it, and the
+        only transport that can replay Anthropic blocks is chat completions
+        (``RESPONSE_CHAINING_PROVIDERS`` is OpenAI/xAI-only). Rows written before
+        this trimming carry ``provider``/``transport`` too; the dispatch fence
+        reads ``model`` alone, so both shapes replay identically.
+        """
+        effective_model = context.active_model
+        if not isinstance(effective_model, str) or not effective_model.strip():
+            raise RuntimeError("Cannot persist signed reasoning without the effective model")
+        return {"model": effective_model}
 
     async def _run_reflection(
         self,
@@ -6078,6 +6172,7 @@ class Agent(PromptMixin, Executable):
             if extra_metadata is None:
                 extra_metadata = {}
             extra_metadata["thinking_blocks"] = turn_result.thinking_blocks
+            extra_metadata[REASONING_PROVENANCE_KEY] = self._signed_reasoning_provenance(context)
 
         # OpenAI encrypted reasoning items are replayed next to the turn that
         # produced them. A tool-calling turn persists them on its first

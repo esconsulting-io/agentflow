@@ -29,6 +29,7 @@ from framework.llm.model_registry import (
     get_default_reasoning_effort,
     get_model_provider,
     get_model_spec,
+    public_rate_table,
     sort_model_ids_for_display,
     supports_vision,
 )
@@ -191,7 +192,7 @@ def _model_info_dict(
         "assignedHelpers": assigned_helpers or [],
     }
     if spec.cost_per_1k_tokens is not None:
-        model_info["costPer1kTokens"] = spec.cost_per_1k_tokens
+        model_info["costPer1kTokens"] = public_rate_table(spec.cost_per_1k_tokens)
     if spec.max_tokens is not None:
         model_info["maxTokens"] = spec.max_tokens
     model_info["releasedAt"] = spec.released_at

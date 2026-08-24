@@ -2056,7 +2056,8 @@ def _reflection_model_input_cost(model: str) -> float:
     spec = get_model_spec(model)
     if spec is None or not spec.cost_per_1k_tokens:
         return float("inf")
-    return spec.cost_per_1k_tokens.get("input", float("inf"))
+    input_rate = spec.cost_per_1k_tokens.get("input")
+    return input_rate if input_rate is not None else float("inf")
 
 
 def _validate_reflection_model(model: object) -> str | None:

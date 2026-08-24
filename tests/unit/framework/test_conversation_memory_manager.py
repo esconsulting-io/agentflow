@@ -6,8 +6,10 @@ from framework.agents import conversation_memory as conversation_memory_module
 from framework.agents.conversation_memory import (
     HISTORY_GAP_RETRIEVAL_DIRECTIVE,
     ConversationMemoryManager,
+    HistoryBudgetExceeded,
     MemoryCheckpoint,
     MemoryConfig,
+    build_memory_checkpoint_fingerprint,
 )
 from framework.agents.message_seq import SEQ_KEY
 from framework.agents.trace_phases import TracePhaseRecorder
@@ -37,6 +39,36 @@ class _FakeLLMService:
         self.prompts.append(prompt)
         self.reasoning_efforts.append(reasoning_effort)
         summary_text = f"summary-{len(self.prompts)}"
+        return types.SimpleNamespace(
+            choices=[types.SimpleNamespace(message=types.SimpleNamespace(content=summary_text))]
+        )
+
+
+class _LongSummaryLLMService:
+    """Returns chunk summaries big enough that their join overflows the reduce.
+
+    The real summarizer is capped by ``summary_max_tokens`` per chunk, so N
+    chunks produce up to N times that in text — which the single reduce step
+    then has to read in one prompt.
+    """
+
+    def __init__(self, summary_chars: int):
+        self.prompts: list[str] = []
+        self._summary_chars = summary_chars
+
+    async def create_chat_completion(
+        self,
+        *,
+        messages,
+        model,  # noqa: ARG002
+        temperature,  # noqa: ARG002
+        stream,  # noqa: ARG002
+        max_tokens,  # noqa: ARG002
+        reasoning_effort=None,  # noqa: ARG002
+        context=None,  # noqa: ARG002
+    ):
+        self.prompts.append(messages[0]["content"])
+        summary_text = f"s{len(self.prompts)}" + "x" * self._summary_chars
         return types.SimpleNamespace(
             choices=[types.SimpleNamespace(message=types.SimpleNamespace(content=summary_text))]
         )
@@ -160,7 +192,6 @@ async def test_memory_checkpoint_is_persisted_and_reused(monkeypatch):
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
         config=MemoryConfig(
-            max_conversation_messages=4,
             keep_messages=2,
         ),
         llm_service=llm,
@@ -178,6 +209,7 @@ async def test_memory_checkpoint_is_persisted_and_reused(monkeypatch):
     pruned_v1 = await manager.manage_conversation_history(
         history_v1,
         conversation_id=conv_id,
+        summarize_even_if_under_limit=True,
     )
     assert len(llm.prompts) == 1
     _assert_conversation_summary_event(pruned_v1[1])
@@ -190,6 +222,7 @@ async def test_memory_checkpoint_is_persisted_and_reused(monkeypatch):
     pruned_v1_repeat = await manager.manage_conversation_history(
         history_v1,
         conversation_id=conv_id,
+        summarize_even_if_under_limit=True,
     )
     assert len(llm.prompts) == 1
     assert pruned_v1_repeat[1]["content"] == pruned_v1[1]["content"]
@@ -208,6 +241,7 @@ async def test_memory_checkpoint_is_persisted_and_reused(monkeypatch):
     pruned_v2 = await manager.manage_conversation_history(
         history_v2,
         conversation_id=conv_id,
+        summarize_even_if_under_limit=True,
     )
     # No synchronous LLM call — stale checkpoint is reused immediately,
     # and incremental update runs in the background.
@@ -242,7 +276,7 @@ async def test_manage_conversation_history_traces_compaction_subphases(monkeypat
     monkeypatch.setattr(ConversationService, "add_system_event_part", staticmethod(_add_system_event_part))
 
     manager = ConversationMemoryManager(
-        config=MemoryConfig(max_conversation_messages=4, keep_messages=2),
+        config=MemoryConfig(keep_messages=2),
         llm_service=_FakeLLMService(),
     )
     context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_trace")
@@ -258,6 +292,7 @@ async def test_manage_conversation_history_traces_compaction_subphases(monkeypat
             ("user", "u3"),
         ),
         conversation_id="conv_trace",
+        summarize_even_if_under_limit=True,
         trace_recorder=recorder,
         trace_parent_call_id=parent_call_id,
     )
@@ -297,7 +332,6 @@ async def test_force_refresh_summary_rebuilds_checkpoint(monkeypatch):
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
         config=MemoryConfig(
-            max_conversation_messages=4,
             keep_messages=2,
         ),
         llm_service=llm,
@@ -310,10 +344,10 @@ async def test_force_refresh_summary_rebuilds_checkpoint(monkeypatch):
         ("assistant", "a2"),
         ("user", "u3"),
     )
-
     await manager.manage_conversation_history(
         history,
         conversation_id=conv_id,
+        summarize_even_if_under_limit=True,
     )
     assert len(llm.prompts) == 1
 
@@ -347,7 +381,6 @@ async def test_explicit_summary_under_threshold_reuses_checkpoint(monkeypatch):
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
         config=MemoryConfig(
-            max_conversation_messages=50,
             keep_messages=2,
         ),
         llm_service=llm,
@@ -392,9 +425,9 @@ async def test_explicit_summary_waits_for_stale_checkpoint_refresh(monkeypatch):
         "conv_manual_stale": {
             "summary_text": "prior summary",
             "covered_until_seq": 3,
-            "max_conversation_messages": 4,
             "keep_messages": 2,
             "summary_model": "openai/gpt-5.4-mini",
+            "fingerprint": build_memory_checkpoint_fingerprint(keep_messages=2).model_dump(),
             "updated_at": "2026-01-01T00:00:00+00:00",
         }
     }
@@ -416,7 +449,6 @@ async def test_explicit_summary_waits_for_stale_checkpoint_refresh(monkeypatch):
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
         config=MemoryConfig(
-            max_conversation_messages=4,
             keep_messages=2,
         ),
         llm_service=llm,
@@ -465,7 +497,6 @@ async def test_checkpoint_io_is_skipped_without_seqs(monkeypatch):
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
         config=MemoryConfig(
-            max_conversation_messages=4,
             keep_messages=2,
         ),
         llm_service=llm,
@@ -475,7 +506,11 @@ async def test_checkpoint_io_is_skipped_without_seqs(monkeypatch):
     history = [{"role": "system", "content": "system prompt"}]
     for role, content in [("user", "u1"), ("assistant", "a1"), ("user", "u2"), ("assistant", "a2"), ("user", "u3")]:
         history.append({"role": role, "content": content})
-    pruned = await manager.manage_conversation_history(history, conversation_id="conv_no_seq")
+    pruned = await manager.manage_conversation_history(
+        history,
+        conversation_id="conv_no_seq",
+        summarize_even_if_under_limit=True,
+    )
     assert len(llm.prompts) == 1
     _assert_conversation_summary_event(pruned[1])
 
@@ -495,7 +530,6 @@ async def test_summarization_failure_falls_back_to_recent_messages(monkeypatch):
 
     manager = ConversationMemoryManager(
         config=MemoryConfig(
-            max_conversation_messages=4,
             keep_messages=2,
         ),
         llm_service=_FailingLLMService(),
@@ -511,6 +545,7 @@ async def test_summarization_failure_falls_back_to_recent_messages(monkeypatch):
     pruned = await manager.manage_conversation_history(
         history,
         conversation_id="conv_summary_failure",
+        summarize_even_if_under_limit=True,
     )
 
     # On summarization failure the manager inserts a system notice explaining
@@ -544,7 +579,7 @@ async def test_blank_summary_is_a_visible_retrieval_gap_not_silent_history_loss(
         staticmethod(_unexpected_compare_and_set),
     )
     manager = ConversationMemoryManager(
-        config=MemoryConfig(max_conversation_messages=4, keep_messages=2),
+        config=MemoryConfig(keep_messages=2),
         llm_service=_WhitespaceLLMService(),
     )
 
@@ -557,6 +592,7 @@ async def test_blank_summary_is_a_visible_retrieval_gap_not_silent_history_loss(
             ("user", "u3"),
         ),
         conversation_id="conv_blank_summary",
+        summarize_even_if_under_limit=True,
     )
 
     assert len(pruned) == 4
@@ -575,7 +611,6 @@ async def test_no_summarizer_drop_notice_directs_retrieval_before_answering(monk
 
     manager = ConversationMemoryManager(
         config=MemoryConfig(
-            max_conversation_messages=4,
             keep_messages=2,
         ),
         llm_service=None,
@@ -588,7 +623,11 @@ async def test_no_summarizer_drop_notice_directs_retrieval_before_answering(monk
         ("user", "u3"),
     )
 
-    pruned = await manager.manage_conversation_history(history, conversation_id="conv_no_summarizer")
+    pruned = await manager.manage_conversation_history(
+        history,
+        conversation_id="conv_no_summarizer",
+        summarize_even_if_under_limit=True,
+    )
 
     assert len(pruned) == 4
     assert pruned[0] == {"role": "system", "content": "system prompt"}
@@ -613,7 +652,6 @@ async def test_system_event_messages_in_body_get_summarized_with_chronological_f
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
         config=MemoryConfig(
-            max_conversation_messages=4,
             keep_messages=2,
         ),
         llm_service=llm,
@@ -631,7 +669,11 @@ async def test_system_event_messages_in_body_get_summarized_with_chronological_f
     )
     history.insert(1, system_event)
 
-    pruned = await manager.manage_conversation_history(history, conversation_id="conv_summary_event_role")
+    pruned = await manager.manage_conversation_history(
+        history,
+        conversation_id="conv_summary_event_role",
+        summarize_even_if_under_limit=True,
+    )
 
     # Anchored system prompt at index 0, summary at index 1 (replacing the
     # absorbed prefix), recent tail follows.
@@ -662,7 +704,6 @@ async def test_missing_seq_values_still_allow_checkpoint_reuse(monkeypatch):
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
         config=MemoryConfig(
-            max_conversation_messages=4,
             keep_messages=2,
         ),
         llm_service=llm,
@@ -676,6 +717,7 @@ async def test_missing_seq_values_still_allow_checkpoint_reuse(monkeypatch):
     pruned_first = await manager.manage_conversation_history(
         history,
         conversation_id=conv_id,
+        summarize_even_if_under_limit=True,
     )
     assert len(llm.prompts) == 1
     assert conv_id not in checkpoint_store
@@ -683,6 +725,7 @@ async def test_missing_seq_values_still_allow_checkpoint_reuse(monkeypatch):
     pruned_second = await manager.manage_conversation_history(
         history,
         conversation_id=conv_id,
+        summarize_even_if_under_limit=True,
     )
     assert len(llm.prompts) == 2
     assert pruned_second[1]["content"] != pruned_first[1]["content"]
@@ -709,7 +752,6 @@ async def test_system_seq_advances_synthetic_seq_fallback(monkeypatch):
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
         config=MemoryConfig(
-            max_conversation_messages=4,
             keep_messages=2,
         ),
         llm_service=llm,
@@ -730,6 +772,7 @@ async def test_system_seq_advances_synthetic_seq_fallback(monkeypatch):
     await manager.manage_conversation_history(
         history,
         conversation_id=conv_id,
+        summarize_even_if_under_limit=True,
     )
 
     assert len(llm.prompts) == 1
@@ -757,7 +800,6 @@ async def test_system_seq_boundary_persists_when_real(monkeypatch):
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
         config=MemoryConfig(
-            max_conversation_messages=4,
             keep_messages=3,
         ),
         llm_service=llm,
@@ -778,6 +820,7 @@ async def test_system_seq_boundary_persists_when_real(monkeypatch):
     await manager.manage_conversation_history(
         history,
         conversation_id=conv_id,
+        summarize_even_if_under_limit=True,
     )
 
     assert len(llm.prompts) == 1
@@ -805,7 +848,6 @@ async def test_oversized_checkpoint_summary_is_compacted(monkeypatch):
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
         config=MemoryConfig(
-            max_conversation_messages=4,
             keep_messages=2,
         ),
         llm_service=llm,
@@ -814,9 +856,9 @@ async def test_oversized_checkpoint_summary_is_compacted(monkeypatch):
     checkpoint_store[conv_id] = {
         "summary_text": "x" * 13_000,
         "covered_until_seq": 3,
-        "max_conversation_messages": 4,
         "keep_messages": 2,
         "summary_model": "openai/gpt-5.4-mini",
+        "fingerprint": build_memory_checkpoint_fingerprint(keep_messages=2).model_dump(),
         "updated_at": "2026-01-01T00:00:00+00:00",
     }
 
@@ -833,14 +875,18 @@ async def test_oversized_checkpoint_summary_is_compacted(monkeypatch):
         ("assistant", "a2"),
         ("user", "u3"),
     )
+    scheduled: list[bool] = []
     pruned = await manager.manage_conversation_history(
         history,
         conversation_id=conv_id,
+        summarize_even_if_under_limit=True,
+        on_background_summarization_scheduled=lambda: scheduled.append(True),
     )
 
     assert len(llm.prompts) == 0
     assert "x" * 100 in pruned[1]["content"]
     assert checkpoint_store[conv_id]["summary_text"] == "x" * 13_000
+    assert scheduled == [], "a current checkpoint must not claim a background schedule"
 
 
 @pytest.mark.asyncio
@@ -849,9 +895,9 @@ async def test_checkpoint_persist_retries_after_compare_miss(monkeypatch):
         "conv_retry": {
             "summary_text": "initial",
             "covered_until_seq": 2,
-            "max_conversation_messages": 4,
             "keep_messages": 2,
             "summary_model": "openai/gpt-5.4-mini",
+            "fingerprint": build_memory_checkpoint_fingerprint(keep_messages=2).model_dump(),
             "updated_at": "2026-01-01T00:00:00+00:00",
         }
     }
@@ -883,7 +929,6 @@ async def test_checkpoint_persist_retries_after_compare_miss(monkeypatch):
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
         config=MemoryConfig(
-            max_conversation_messages=4,
             keep_messages=2,
         ),
         llm_service=llm,
@@ -906,6 +951,7 @@ async def test_checkpoint_persist_retries_after_compare_miss(monkeypatch):
     await manager.manage_conversation_history(
         history,
         conversation_id="conv_retry",
+        summarize_even_if_under_limit=True,
     )
 
     for task in list(_background_tasks - tasks_before):
@@ -913,6 +959,46 @@ async def test_checkpoint_persist_retries_after_compare_miss(monkeypatch):
 
     assert cas_calls["count"] >= 2
     assert checkpoint_store["conv_retry"]["covered_until_seq"] == 5
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_cas_retry_does_not_accept_incompatible_winner(monkeypatch):
+    manager = ConversationMemoryManager(
+        config=MemoryConfig(keep_messages=2),
+        llm_service=_FakeLLMService(),
+    )
+    previous = manager._build_checkpoint(summary_text="initial", covered_until_seq=4)
+    candidate = manager._build_checkpoint(summary_text="updated", covered_until_seq=5)
+    incompatible = previous.model_copy(update={"covered_until_seq": 5})
+    incompatible.fingerprint = incompatible.fingerprint.model_copy(update={"prompt_version": "old"})
+    checkpoint_store = {"conv_cas_fingerprint": incompatible.model_dump()}
+    cas_calls = 0
+
+    async def _get_checkpoint(_conversation_id: str):
+        return checkpoint_store
+
+    async def _compare_and_set(*, checkpoint: dict, expected_updated_at: str | None, **_kwargs):
+        nonlocal cas_calls
+        cas_calls += 1
+        if cas_calls == 1:
+            return False
+        checkpoint_store.clear()
+        checkpoint_store.update(checkpoint)
+        return True
+
+    monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get_checkpoint))
+    monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_compare_and_set))
+
+    assert (
+        await manager._persist_checkpoint(
+            conversation_id="conv_cas_fingerprint",
+            checkpoint=candidate,
+            previous=previous,
+            compacted_count=1,
+        )
+        is True
+    )
+    assert cas_calls == 2
 
 
 def test_count_messages_covered_by_seq_is_positional_over_real_seqs():
@@ -961,7 +1047,6 @@ async def test_conversation_lock_entries_are_cleaned_after_manage(monkeypatch):
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
         config=MemoryConfig(
-            max_conversation_messages=4,
             keep_messages=2,
         ),
         llm_service=llm,
@@ -980,24 +1065,163 @@ async def test_conversation_lock_entries_are_cleaned_after_manage(monkeypatch):
         conversation_id=conv_id,
     )
 
-    # Locks are retained until the dict exceeds MAX_CONVERSATION_LOCKS.
-    # Verify the lock exists and is released (unlocked) after manage completes.
-    assert conv_id in manager._conversation_locks
-    assert not manager._conversation_locks[conv_id].locked()
+    assert conv_id not in manager._conversation_locks
 
 
-def test_memory_checkpoint_accepts_keep_messages_field():
-    """``MemoryCheckpoint`` deserializes a persisted checkpoint dict."""
-    raw = {
-        "summary_text": "summary",
-        "covered_until_seq": 9,
-        "max_conversation_messages": 50,
-        "keep_messages": 5,
-        "summary_model": "openai/gpt-5.4",
-        "updated_at": "2026-01-01T00:00:00+00:00",
-    }
-    checkpoint = MemoryCheckpoint.model_validate(raw)
-    assert checkpoint.keep_messages == 5
+@pytest.mark.asyncio
+async def test_conversation_lock_is_not_replaced_while_held() -> None:
+    manager = ConversationMemoryManager(config=MemoryConfig(), llm_service=_FakeLLMService())
+    held = manager._get_conversation_lock("active-conversation")
+    await held.acquire()
+    try:
+        retained = [manager._get_conversation_lock(f"other-{index}") for index in range(5_001)]
+        assert retained
+        assert manager._get_conversation_lock("active-conversation") is held
+    finally:
+        held.release()
+
+
+@pytest.mark.asyncio
+async def test_summarizer_chunks_complete_turns_and_reduces_once(monkeypatch):
+    """Summarizer requests fit its own window and never split tool turns."""
+    manager = ConversationMemoryManager(
+        config=MemoryConfig(summary_max_tokens=200),
+        llm_service=_FakeLLMService(),
+    )
+    monkeypatch.setattr(conversation_memory_module, "get_model_context_window", lambda _model: 3_000)
+    monkeypatch.setattr(
+        conversation_memory_module,
+        "_count_message_tokens",
+        lambda messages, _model: sum(len(message.get("content", "")) for message in messages),
+    )
+
+    messages = [
+        {"role": "user", "content": "u" * 550},
+        {
+            "role": "assistant",
+            "content": "a" * 550,
+            "tool_calls": [{"id": "tool-1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}],
+        },
+        {"role": "tool", "tool_call_id": "tool-1", "content": "t" * 550},
+        {"role": "user", "content": "u2" * 275},
+        {"role": "assistant", "content": "a2" * 275},
+        {"role": "user", "content": "u3" * 275},
+        {"role": "assistant", "content": "a3" * 275},
+    ]
+
+    summary = await manager._summarize_messages(messages)
+
+    assert summary == "summary-3"
+    # Two chunk summaries plus one deterministic reduction request.
+    assert len(manager.llm_service.prompts) == 3
+    assert "lookup" in manager.llm_service.prompts[0]
+    assert "lookup" not in manager.llm_service.prompts[1]
+
+
+@pytest.mark.asyncio
+async def test_multi_chunk_reduce_stays_within_the_summarizer_budget(monkeypatch):
+    """The reduce step is budgeted like the map step, not assumed to fit.
+
+    The map step already caps each chunk prompt by binary search, but its
+    outputs were then joined into a single reduce prompt with nothing bounding
+    the join. Enough chunks and that prompt exceeds the summarizer's own
+    window, turning a routine compaction into a failed turn.
+    """
+    manager = ConversationMemoryManager(
+        config=MemoryConfig(summary_max_tokens=200),
+        llm_service=_LongSummaryLLMService(summary_chars=1_200),
+    )
+    monkeypatch.setattr(conversation_memory_module, "get_model_context_window", lambda _model: 3_000)
+    monkeypatch.setattr(
+        conversation_memory_module,
+        "_count_message_tokens",
+        lambda messages, _model: sum(len(message.get("content", "")) for message in messages),
+    )
+
+    messages: list[dict[str, object]] = []
+    for index in range(6):
+        messages.append({"role": "user", "content": f"u{index}" * 300})
+        messages.append({"role": "assistant", "content": f"a{index}" * 300})
+
+    summary = await manager._summarize_messages(messages)
+
+    assert summary.startswith("s")
+    budget = manager._summary_prompt_budget(conversation_memory_module.DEFAULT_AGENT_LLM_MODEL, output_tokens=200)
+    assert [prompt for prompt in manager.llm_service.prompts if len(prompt) > budget] == []
+    # More than the map calls: the reduce folded in budget-sized batches.
+    assert len(manager.llm_service.prompts) > 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["openai/gpt-5.4", "anthropic/claude-sonnet-4-5-20250929"])
+async def test_real_tokenizer_charges_a_nonzero_base_for_an_empty_message_list(model):
+    """``count_outbound_context_tokens`` subtracts a per-message base charge.
+
+    It counts each message alone, then removes ``empty_tokens`` for every
+    message past the first so the chat-template overhead is paid once. That
+    correction is only a correction while the real tokenizer charges something
+    for an empty list — at zero the per-message base is counted N times and the
+    outbound guard over-reports every request. Deliberately runs the real
+    counter: a stubbed one cannot answer this.
+    """
+    assert await conversation_memory_module.count_message_tokens([], model) > 0
+
+
+def test_checkpoint_fingerprint_is_required_for_reuse():
+    manager = ConversationMemoryManager(config=MemoryConfig(keep_messages=2))
+    checkpoint = MemoryCheckpoint(
+        summary_text="summary",
+        covered_until_seq=2,
+        keep_messages=2,
+        summary_model="openai/gpt-5.4-mini",
+    )
+
+    assert manager._is_checkpoint_compatible(checkpoint) is False
+
+
+@pytest.mark.asyncio
+async def test_window_trigger_ignores_message_count(monkeypatch):
+    """The active model window, not message count, controls compaction."""
+    monkeypatch.setattr(conversation_memory_module, "get_model_context_window", lambda _model: 10_000)
+    monkeypatch.setattr(
+        conversation_memory_module,
+        "_count_message_tokens",
+        lambda _messages, _model: 100,
+    )
+    llm = _FakeLLMService()
+    manager = ConversationMemoryManager(
+        config=MemoryConfig(keep_messages=1),
+        llm_service=llm,
+    )
+    history = _history(("user", "u1"), ("assistant", "a1"), ("user", "u2"))
+
+    result = await manager.manage_conversation_history(history, active_model="openai/gpt-5.4")
+
+    assert result is history
+    assert llm.prompts == []
+
+
+@pytest.mark.asyncio
+async def test_irreducible_summary_turn_raises_terminal_sizing_error(monkeypatch):
+    monkeypatch.setattr(conversation_memory_module, "get_model_context_window", lambda _model: 200)
+    monkeypatch.setattr(
+        conversation_memory_module,
+        "_count_message_tokens",
+        lambda messages, _model: sum(len(message.get("content", "")) for message in messages),
+    )
+    manager = ConversationMemoryManager(
+        config=MemoryConfig(keep_messages=1, summary_max_tokens=100),
+        llm_service=_FakeLLMService(),
+    )
+
+    with pytest.raises(HistoryBudgetExceeded):
+        await manager.manage_conversation_history(
+            [
+                {"role": "user", "content": "x" * 500},
+                {"role": "assistant", "content": "answer"},
+            ],
+            active_model="openai/gpt-5.4",
+        )
 
 
 @pytest.mark.asyncio
@@ -1031,7 +1255,7 @@ async def test_force_refresh_passes_prior_summary_when_old_msgs_starts_with_summ
 
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
-        config=MemoryConfig(max_conversation_messages=4, keep_messages=2),
+        config=MemoryConfig(keep_messages=2),
         llm_service=llm,
     )
 
@@ -1070,9 +1294,9 @@ async def test_incremental_delta_strips_leading_summary_from_messages(monkeypatc
         "conv_incremental_summary": {
             "summary_text": "checkpoint summary",
             "covered_until_seq": 0,
-            "max_conversation_messages": 4,
             "keep_messages": 2,
             "summary_model": "openai/gpt-5.4-mini",
+            "fingerprint": build_memory_checkpoint_fingerprint(keep_messages=2).model_dump(),
             "updated_at": "2026-01-01T00:00:00+00:00",
         }
     }
@@ -1106,7 +1330,7 @@ async def test_incremental_delta_strips_leading_summary_from_messages(monkeypatc
 
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
-        config=MemoryConfig(max_conversation_messages=4, keep_messages=2),
+        config=MemoryConfig(keep_messages=2),
         llm_service=llm,
     )
 
@@ -1120,6 +1344,7 @@ async def test_incremental_delta_strips_leading_summary_from_messages(monkeypatc
     await manager.manage_conversation_history(
         history,
         conversation_id="conv_incremental_summary",
+        summarize_even_if_under_limit=True,
         allow_background_checkpoint_refresh=False,
     )
 
@@ -1212,7 +1437,6 @@ async def test_load_checkpoint_scrubs_stored_summary(monkeypatch):
     stored = MemoryCheckpoint(
         summary_text=f"Earlier the assistant emitted {_PROTOCOL_LEAK}",
         covered_until_seq=7,
-        max_conversation_messages=4,
         keep_messages=2,
     ).model_dump()
     original_updated_at = stored["updated_at"]
@@ -1241,7 +1465,7 @@ async def test_load_checkpoint_scrubs_stored_summary(monkeypatch):
         lambda message, **kwargs: warnings.append((message, kwargs)),
     )
 
-    manager = ConversationMemoryManager(config=MemoryConfig(max_conversation_messages=4, keep_messages=2))
+    manager = ConversationMemoryManager(config=MemoryConfig(keep_messages=2))
     checkpoint = await manager._load_checkpoint(conv_id)
 
     assert checkpoint is not None
@@ -1276,7 +1500,6 @@ async def test_load_checkpoint_returns_sanitized_summary_when_repair_cas_misses(
     stored = MemoryCheckpoint(
         summary_text=f"Earlier the assistant emitted {_PROTOCOL_LEAK}",
         covered_until_seq=11,
-        max_conversation_messages=4,
         keep_messages=2,
     ).model_dump()
 
@@ -1289,7 +1512,7 @@ async def test_load_checkpoint_returns_sanitized_summary_when_repair_cas_misses(
     monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get_checkpoint))
     monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_compare_and_set))
 
-    manager = ConversationMemoryManager(config=MemoryConfig(max_conversation_messages=4, keep_messages=2))
+    manager = ConversationMemoryManager(config=MemoryConfig(keep_messages=2))
     checkpoint = await manager._load_checkpoint("conv_scrub_cas_miss")
 
     assert checkpoint is not None
@@ -1305,7 +1528,6 @@ async def test_load_checkpoint_repairs_scoped_stored_summary(monkeypatch):
     stored = MemoryCheckpoint(
         summary_text=f"Scoped summary included {_PROTOCOL_LEAK}",
         covered_until_seq=13,
-        max_conversation_messages=4,
         keep_messages=2,
     ).model_dump()
     checkpoint_store = {(conv_id, scope_key): stored}
@@ -1353,7 +1575,7 @@ async def test_load_checkpoint_repairs_scoped_stored_summary(monkeypatch):
         staticmethod(_unexpected_compare_and_set),
     )
 
-    manager = ConversationMemoryManager(config=MemoryConfig(max_conversation_messages=4, keep_messages=2))
+    manager = ConversationMemoryManager(config=MemoryConfig(keep_messages=2))
     checkpoint = await manager._load_checkpoint(conv_id, checkpoint_scope_key=scope_key)
 
     assert checkpoint is not None
@@ -1405,7 +1627,7 @@ async def test_summary_headed_history_does_not_duplicate_summary(monkeypatch):
     monkeypatch.setattr(ConversationMemoryManager, "_summarize_messages", _fake_summarize)
 
     manager = ConversationMemoryManager(
-        config=MemoryConfig(max_conversation_messages=4, keep_messages=2),
+        config=MemoryConfig(keep_messages=2),
         llm_service=_FakeLLMService(),
     )
     conv_id = "conv_summary_headed"
@@ -1426,6 +1648,7 @@ async def test_summary_headed_history_does_not_duplicate_summary(monkeypatch):
     pruned = await manager.manage_conversation_history(
         history,
         conversation_id=conv_id,
+        summarize_even_if_under_limit=True,
     )
 
     # Exactly one conversation_summary message in the pruned output.
@@ -1451,9 +1674,9 @@ async def test_synthetic_seq_collision_slices_summarizer_input_positionally(monk
         "conv_synth_collision": {
             "summary_text": "covers through seq 2",
             "covered_until_seq": 2,
-            "max_conversation_messages": 4,
             "keep_messages": 2,
             "summary_model": "openai/gpt-5.4-mini",
+            "fingerprint": build_memory_checkpoint_fingerprint(keep_messages=2).model_dump(),
             "updated_at": "2026-01-01T00:00:00+00:00",
         }
     }
@@ -1482,7 +1705,7 @@ async def test_synthetic_seq_collision_slices_summarizer_input_positionally(monk
     monkeypatch.setattr(ConversationMemoryManager, "_summarize_messages", _fake_summarize)
 
     manager = ConversationMemoryManager(
-        config=MemoryConfig(max_conversation_messages=4, keep_messages=2),
+        config=MemoryConfig(keep_messages=2),
         llm_service=_FakeLLMService(),
     )
     # body messages: m1(seq1) m2(seq2) m3(None→synthetic 3) m4(seq3) m5(seq4) m6(seq5)
@@ -1503,6 +1726,7 @@ async def test_synthetic_seq_collision_slices_summarizer_input_positionally(monk
     await manager.manage_conversation_history(
         history,
         conversation_id="conv_synth_collision",
+        summarize_even_if_under_limit=True,
         # Block background path so the incremental synchronous delta is taken.
         allow_background_checkpoint_refresh=False,
     )
@@ -1526,9 +1750,9 @@ async def test_checkpoint_loaded_with_synthetic_boundary_seq(monkeypatch):
         "conv_synth_boundary": {
             "summary_text": "existing summary",
             "covered_until_seq": 2,
-            "max_conversation_messages": 4,
             "keep_messages": 2,
             "summary_model": "openai/gpt-5.4-mini",
+            "fingerprint": build_memory_checkpoint_fingerprint(keep_messages=2).model_dump(),
             "updated_at": "2026-01-01T00:00:00+00:00",
         }
     }
@@ -1544,7 +1768,7 @@ async def test_checkpoint_loaded_with_synthetic_boundary_seq(monkeypatch):
     monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_compare_and_set))
 
     manager = ConversationMemoryManager(
-        config=MemoryConfig(max_conversation_messages=4, keep_messages=2),
+        config=MemoryConfig(keep_messages=2),
         llm_service=_FakeLLMService(),
     )
     # The boundary (last old message) has a synthetic seq.
@@ -1565,6 +1789,7 @@ async def test_checkpoint_loaded_with_synthetic_boundary_seq(monkeypatch):
     pruned = await manager.manage_conversation_history(
         history,
         conversation_id="conv_synth_boundary",
+        summarize_even_if_under_limit=True,
         allow_background_checkpoint_refresh=False,
     )
 
@@ -1585,9 +1810,9 @@ async def test_no_duplicate_background_scheduling_while_pending(monkeypatch):
         "conv_inflight": {
             "summary_text": "stale summary",
             "covered_until_seq": 1,
-            "max_conversation_messages": 4,
             "keep_messages": 2,
             "summary_model": "openai/gpt-5.4-mini",
+            "fingerprint": build_memory_checkpoint_fingerprint(keep_messages=2).model_dump(),
             "updated_at": "2026-01-01T00:00:00+00:00",
         }
     }
@@ -1616,7 +1841,7 @@ async def test_no_duplicate_background_scheduling_while_pending(monkeypatch):
     monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_compare_and_set))
 
     manager = ConversationMemoryManager(
-        config=MemoryConfig(max_conversation_messages=4, keep_messages=2),
+        config=MemoryConfig(keep_messages=2),
         llm_service=_FakeLLMService(),
     )
     history = _history(
@@ -1626,6 +1851,7 @@ async def test_no_duplicate_background_scheduling_while_pending(monkeypatch):
         ("assistant", "a2"),
         ("user", "u3"),
     )
+    scheduled: list[bool] = []
 
     async def _wait_until(predicate, *, timeout=2.0):
         """Yield to the loop until *predicate* holds.
@@ -1643,16 +1869,27 @@ async def test_no_duplicate_background_scheduling_while_pending(monkeypatch):
     # First pass schedules + fires the background refresh. The registry slot is
     # set synchronously when scheduling, so it is populated the moment the call
     # returns; wait for the task to actually reach the gated summarizer.
-    await manager.manage_conversation_history(history, conversation_id="conv_inflight")
+    await manager.manage_conversation_history(
+        history,
+        conversation_id="conv_inflight",
+        summarize_even_if_under_limit=True,
+        on_background_summarization_scheduled=lambda: scheduled.append(True),
+    )
     await _wait_until(lambda: summarize_calls["count"] == 1)
     assert len(manager._inflight_summaries) == 1
     (pending_seq,) = manager._inflight_summaries.values()
     assert pending_seq == 3
 
     # Second pass with the same boundary must dedup — no new summarizer task.
-    await manager.manage_conversation_history(history, conversation_id="conv_inflight")
+    await manager.manage_conversation_history(
+        history,
+        conversation_id="conv_inflight",
+        summarize_even_if_under_limit=True,
+        on_background_summarization_scheduled=lambda: scheduled.append(True),
+    )
     await asyncio.sleep(0)
     assert summarize_calls["count"] == 1
+    assert scheduled == [True], "an in-flight deduplication must not claim a new schedule"
 
     # Release the gated task and drain it deterministically so its ``finally``
     # (which clears the registry slot) has definitely run before asserting.
@@ -1674,9 +1911,9 @@ async def test_stale_checkpoint_gap_notice_emitted_with_synthetic_boundary_seq(m
             # Covers only the first 2 body messages; target coverage is 4, so
             # messages 3 and 4 are dropped from context until the refresh lands.
             "covered_until_seq": 2,
-            "max_conversation_messages": 4,
             "keep_messages": 2,
             "summary_model": "openai/gpt-5.4-mini",
+            "fingerprint": build_memory_checkpoint_fingerprint(keep_messages=2).model_dump(),
             "updated_at": "2026-01-01T00:00:00+00:00",
         }
     }
@@ -1704,7 +1941,7 @@ async def test_stale_checkpoint_gap_notice_emitted_with_synthetic_boundary_seq(m
 
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
-        config=MemoryConfig(max_conversation_messages=4, keep_messages=2),
+        config=MemoryConfig(keep_messages=2),
         llm_service=llm,
     )
 
@@ -1725,7 +1962,11 @@ async def test_stale_checkpoint_gap_notice_emitted_with_synthetic_boundary_seq(m
         [None, 1, 2, 3, 4, None, None],
     )
 
-    pruned = await manager.manage_conversation_history(history, conversation_id="conv_gap_synthetic")
+    pruned = await manager.manage_conversation_history(
+        history,
+        conversation_id="conv_gap_synthetic",
+        summarize_even_if_under_limit=True,
+    )
 
     # No synchronous summarize — stale checkpoint reused immediately.
     assert len(llm.prompts) == 0

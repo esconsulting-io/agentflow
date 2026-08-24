@@ -33,6 +33,7 @@ from framework.guardrails.review import (
 )
 from framework.llm.model_registry import get_model_provider
 from framework.logging.enhanced_logger import get_logger
+from framework.models.enums import CACHED_TOOL_RESULT_KEY
 from framework.services.agent_chat_error_classifier import classification_from_error_info
 from framework.services.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
@@ -108,7 +109,7 @@ def _cap_output_for_timeline(output_data: Any, extra_metadata: dict[str, Any]) -
     stored in extra_metadata.cached_tool_result. Use that instead of the
     full output_data to keep the timeline API response small.
     """
-    cached = extra_metadata.get("cached_tool_result")
+    cached = extra_metadata.get(CACHED_TOOL_RESULT_KEY)
     if not cached or not isinstance(cached, dict):
         return output_data
     summary = cached.get("summary")

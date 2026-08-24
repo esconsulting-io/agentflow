@@ -141,6 +141,96 @@ MUTATIONS: tuple[Mutation, ...] = (
         "HTTP/2 multiplexing silently off for every provider call.",
         ("tests/unit/framework/test_http_client.py",),
     ),
+    Mutation(
+        "M9-false-compaction-progress",
+        "framework/agents/tool_executor.py",
+        "if background_compaction_scheduled:",
+        "if background_compaction_scheduled or proactive_compaction:",
+        "A deduplicated or already-current compaction reports background work that was never scheduled.",
+        ("tests/unit/framework/test_history_compaction_trigger.py",),
+    ),
+    Mutation(
+        "M10-unknown-window-uncapped",
+        "framework/agents/conversation_memory.py",
+        "window = UNKNOWN_MODEL_CONTEXT_WINDOW_TOKENS",
+        "window = 10**9",
+        "An unregistered model bypasses the conservative tail cap and can send an unbounded history to its provider.",
+        ("tests/unit/framework/test_history_token_ceiling.py",),
+    ),
+    Mutation(
+        "M11-history-delete-invalidation",
+        "framework/services/conversation_service.py",
+        "await result_cache.clear_conversation(conversation_id)\n"
+        "        await invalidate_history_caches(conversation_id)",
+        "await result_cache.clear_conversation(conversation_id)",
+        "Deleted conversations retain root and sub-agent history snapshots in Redis and worker-local caches.",
+        (
+            "tests/unit/framework/test_conversation_service.py",
+            "tests/unit/framework/test_history_cache_migration.py",
+        ),
+    ),
+    Mutation(
+        "M12-sub-agent-history-delete-invalidation",
+        "framework/agents/history_rebuilder.py",
+        'await _sub_agent_history_cache.delete_prefix(f"{tenant_id}:{conversation_id}:sub-agent:")',
+        "return",
+        "Deleted conversations retain scoped sub-agent history snapshots in Redis and worker-local caches.",
+        ("tests/unit/framework/test_history_cache_migration.py",),
+    ),
+    Mutation(
+        "M13-cached-summary-eviction",
+        "framework/agents/hydration_retention.py",
+        "if isinstance(message.get(CACHED_TOOL_RESULT_KEY), dict) and message[CACHED_TOOL_RESULT_KEY]:\n"
+        "            continue",
+        "if False:\n            continue",
+        "Cached-tool summaries lose their durable cache reference after the next user turn.",
+        (
+            "tests/unit/framework/test_hydration_retention_build_stub.py",
+            "tests/unit/framework/test_history_cache_migration.py",
+        ),
+    ),
+    Mutation(
+        "M14-artifact-ids-eviction",
+        "framework/agents/hydration_retention.py",
+        'history[idx] = {**message, "content": _build_stub(tool_name, call_id, artifact_ids=artifact_ids)}',
+        'history[idx] = {**message, "content": _build_stub(tool_name, call_id)}',
+        "Eviction stubs silently drop server-validated artifact references from tool results.",
+        ("tests/unit/framework/test_hydration_retention_build_stub.py",),
+    ),
+    Mutation(
+        "M15-history-cache-tenant-fail-open",
+        "framework/agents/history_rebuilder.py",
+        '        return None\n    return f"{tenant_id}:{conversation_id}"',
+        '        return f":{conversation_id}"\n    return f"{tenant_id}:{conversation_id}"',
+        "History snapshots without a tenant use a shared empty namespace and can leak across tenants.",
+        ("tests/unit/framework/test_history_cache_migration.py::test_rebuild_without_tenant_skips_root_history_cache",),
+    ),
+    Mutation(
+        "M16-sub-agent-cache-tenant-fail-open",
+        "framework/agents/history_rebuilder.py",
+        (
+            "        return None\n"
+            '    return f"{tenant_id}:{conversation_id}:sub-agent:{tool_name}:struct:{structural_version}"'
+        ),
+        '        return f":{conversation_id}:sub-agent:{tool_name}:struct:{structural_version}"\n'
+        '    return f"{tenant_id}:{conversation_id}:sub-agent:{tool_name}:struct:{structural_version}"',
+        "Sub-agent snapshots without a tenant use a shared empty namespace and can leak across tenants.",
+        ("tests/unit/framework/test_history_cache_migration.py::test_sub_agent_history_without_tenant_skips_cache",),
+    ),
+    Mutation(
+        "M17-replay-decay-counter",
+        "framework/agents/history_rebuilder.py",
+        "            f'<replay_enrichment_omitted reason=\"stale_history\" '\n"
+        "            f'ttl_user_turns=\"{_history_replay_enrichment_ttl_user_turns()}\">'",
+        "            f'<replay_enrichment_omitted reason=\"stale_history\" '\n"
+        "            f'user_turns_after=\"0\" '\n"
+        "            f'ttl_user_turns=\"{_history_replay_enrichment_ttl_user_turns()}\">'",
+        "A changing age counter makes every already-decayed history prefix look newly changed on rebuild.",
+        (
+            "tests/unit/framework/test_history_cache_migration.py::"
+            "test_warm_delta_ages_old_enrichment_once_with_stable_structural_version",
+        ),
+    ),
 )
 
 

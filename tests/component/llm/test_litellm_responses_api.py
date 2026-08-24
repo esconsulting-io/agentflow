@@ -18,7 +18,7 @@ from framework.llm.litellm_service import (
     LLMProtocolError,
     RedactedProviderDiagnosticError,
 )
-from framework.models.enums import MessageRole
+from framework.models.enums import CACHED_TOOL_RESULT_KEY, MessageRole
 
 
 def previous_response_not_found_error(message: str, *, body: dict | None = None) -> BadRequestError:
@@ -1650,6 +1650,9 @@ class TestCreateResponse:
                         "content": "",
                         "reasoning_content": "I should inspect Salesforce before querying.",
                         "thinking_blocks": [thinking_block],
+                        # Every message carrying signed blocks names the model
+                        # that signed them; the dispatch fence drops the rest.
+                        "reasoning_provenance": {"model": "anthropic/claude-sonnet-4-20250514"},
                         "tool_calls": [
                             {
                                 "id": "call_salesforce_1",
@@ -1686,6 +1689,7 @@ class TestCreateResponse:
             assistant_msgs = [m for m in call_kwargs["messages"] if m.get("role") == "assistant"]
             assert len(assistant_msgs) == 1
             assert assistant_msgs[0]["thinking_blocks"] == [thinking_block]
+            assert "reasoning_content" not in assistant_msgs[0]
 
     @pytest.mark.asyncio
     async def test_openai_calls_aresponses(self):
@@ -1711,10 +1715,40 @@ class TestCreateResponse:
             mock_litellm.budget_duration = "30d"
 
             stream = await service.create_response(
-                messages=[{"role": "user", "content": "hi"}],
+                messages=[
+                    {"role": "user", "content": "lookup"},
+                    {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {"name": "lookup", "arguments": "{}"},
+                            }
+                        ],
+                    },
+                    {
+                        "role": "tool",
+                        "tool_call_id": "call_1",
+                        "content": "result",
+                        CACHED_TOOL_RESULT_KEY: {"cache_id": "cr_summary123"},
+                    },
+                    {"role": "user", "content": "continue"},
+                ],
                 model="openai/gpt-5.4",
                 temperature=0.7,
                 stream=True,
+                tools=[
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "lookup",
+                            "description": "Look up a value",
+                            "parameters": {"type": "object", "properties": {}},
+                        },
+                    }
+                ],
                 response_metadata=meta,
                 request_timeout=240,
             )
@@ -1723,11 +1757,56 @@ class TestCreateResponse:
                 chunks.append(chunk)
 
             mock_litellm.aresponses.assert_called_once()
+            assert CACHED_TOOL_RESULT_KEY not in json.dumps(mock_litellm.aresponses.call_args.kwargs["input"])
             assert mock_litellm.aresponses.call_args.kwargs["timeout"] == 240
+            assert mock_litellm.aresponses.call_args.kwargs["context_management"] == [
+                {"type": "compaction", "compact_threshold": 945_000}
+            ]
             assert any(
                 getattr(c.choices[0].delta, "content", None) == "ok"
                 for c in chunks
                 if hasattr(c, "choices") and c.choices
+            )
+
+    @pytest.mark.asyncio
+    async def test_xai_chained_responses_do_not_claim_openai_native_compaction(self):
+        service = LiteLLMService()
+
+        async def fake_stream():
+            yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="ok")
+            yield SimpleNamespace(type="response.completed", response=SimpleNamespace(id="resp_xai", output=[]))
+
+        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+
+            stream = await service.create_response(
+                messages=[{"role": "user", "content": "hello"}],
+                model="xai/grok-4",
+                temperature=0.7,
+                stream=True,
+            )
+            async for _ in stream:
+                pass
+
+            assert "context_management" not in mock_litellm.aresponses.call_args.kwargs
+
+    @pytest.mark.asyncio
+    async def test_openai_native_compaction_requires_registered_context_window(self):
+        service = LiteLLMService()
+
+        with (
+            patch("framework.llm.litellm_service.get_model_context_window", return_value=None),
+            pytest.raises(LLMProtocolError, match="requires a known context window"),
+        ):
+            await service.create_response(
+                messages=[{"role": "user", "content": "hello"}],
+                model="openai/gpt-5.4",
+                temperature=0.7,
+                stream=True,
             )
 
     @pytest.mark.asyncio
@@ -3115,6 +3194,7 @@ class TestCreateResponse:
         with (
             patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
             patch("framework.llm.litellm_service.get_model_spec", return_value=spec),
+            patch("framework.llm.litellm_service.get_model_context_window", return_value=100_000),
             patch("framework.observability.metrics.safe_increment") as mock_increment,
         ):
             mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
@@ -3875,6 +3955,36 @@ class TestResponsesTerminalMetadata:
                 {},
                 model="openai/gpt-5.4",
             )
+
+    def test_terminal_metadata_counts_applied_compaction_without_persisting_blob(self):
+        service = LiteLLMService.__new__(LiteLLMService)
+        metadata: dict = {}
+
+        with patch("framework.observability.metrics.safe_increment") as increment:
+            service._capture_responses_terminal_metadata(
+                SimpleNamespace(
+                    id="resp_compacted",
+                    output=[
+                        SimpleNamespace(
+                            type="compaction",
+                            id="cmp_1",
+                            encrypted_content="ENCRYPTED_COMPACTION",
+                            created_by="provider-output-only",
+                        )
+                    ],
+                    usage=None,
+                ),
+                metadata,
+                model="openai/gpt-5.4",
+            )
+
+        assert metadata["_responses_terminal"]["compaction_item_count"] == 1
+        assert "compaction_items" not in metadata
+        increment.assert_called_once_with(
+            "context_ledger.events",
+            tags=["decision:compaction", "outcome:applied"],
+            include_tenant=False,
+        )
 
 
 class TestEncryptedReasoningCapture:

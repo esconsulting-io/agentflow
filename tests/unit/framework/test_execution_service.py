@@ -713,6 +713,7 @@ async def test_checkpoint_assistant_message_state_marks_failed_partial(mock_db):
     assert updates["extra_metadata"]["trace_phase_name"] == "text_output"
     assert updates["extra_metadata"]["is_error"] is True
     assert updates["completed_at"] is not None
+    assert mock_db.update_conversation_part.call_args.kwargs["bump_structural_version"] is False
 
 
 # ---------------------------------------------------------------------------

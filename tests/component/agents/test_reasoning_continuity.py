@@ -538,6 +538,7 @@ class TestResponseIdChaining:
 
         assert context.custom_metrics.get("last_response_id") == "resp_abc123"
         assert context.custom_metrics.get("last_response_provider") == "openai"
+        assert context.custom_metrics.get("last_response_model") == "openai/gpt-5.4"
 
     @pytest.mark.asyncio
     async def test_previous_response_id_passed_to_create_response(self, isolated_registry):
@@ -549,6 +550,7 @@ class TestResponseIdChaining:
         context = ExecutionContext(call_id="test_chain")
         context.add_custom_metric("last_response_id", "resp_previous")
         context.add_custom_metric("last_response_provider", "openai")
+        context.add_custom_metric("last_response_model", "openai/gpt-5.4")
 
         async for _ in agent.chat(
             messages=[{"role": "user", "content": "follow up"}],
@@ -596,6 +598,7 @@ class TestResponseIdChaining:
         mock_get_last_response_id.assert_awaited_once_with(
             "conv_recover_chain",
             provider="openai",
+            model="openai/gpt-5.4",
         )
         assert mock_llm._last_previous_response_id == "resp_persisted_latest"
 
@@ -645,6 +648,7 @@ class TestResponseIdChaining:
             "conv_persist_meta",
             "resp_store_meta",
             "openai",
+            "openai/gpt-5.4",
         )
         assert context.custom_metrics.get("last_response_provider") == "openai"
 
@@ -700,6 +704,7 @@ class TestResponseIdChaining:
             "conv_stale_chain",
             "resp_recovered",
             "openai",
+            "openai/gpt-5.4",
         )
         assert context.custom_metrics.get("last_response_id") == "resp_recovered"
         assert context.custom_metrics.get("last_response_provider") == "openai"
@@ -774,6 +779,7 @@ class TestResponseIdChaining:
             "conv_interrupted_tool_turn",
             "resp_fresh_chain",
             "openai",
+            "openai/gpt-5.4",
         )
         assert context.custom_metrics.get("last_response_id") == "resp_fresh_chain"
         assert context.custom_metrics.get("last_response_provider") == "openai"
@@ -844,6 +850,7 @@ class TestResponseIdChaining:
         context = ExecutionContext(call_id="test_xai_chain")
         context.add_custom_metric("last_response_id", "7056b9a8-187f-934e-9316-0ff6ca15a009")
         context.add_custom_metric("last_response_provider", "xai")
+        context.add_custom_metric("last_response_model", "xai/grok-4")
 
         async for _ in agent.chat(
             messages=[{"role": "user", "content": "follow up"}],
@@ -921,6 +928,7 @@ class TestResponseIdChaining:
             "conv_xai_persist_meta",
             "7056b9a8-187f-934e-9316-0ff6ca15a009",
             "xai",
+            "xai/grok-4",
         )
         assert context.custom_metrics.get("last_response_provider") == "xai"
 

@@ -18,6 +18,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from framework.llm.litellm_service import _BudgetReservationBundle, _preflight_litellm_params
+from framework.models.enums import CACHED_TOOL_RESULT_KEY
+from framework.models.executable import ExecutionContext
 
 pytestmark = [
     pytest.mark.core,
@@ -96,7 +98,7 @@ async def test_create_chat_completion_handles_disabled_llmobs_payloads(service):
         usage=SimpleNamespace(
             prompt_tokens=10,
             completion_tokens=5,
-            prompt_tokens_details=SimpleNamespace(cache_creation_tokens=4),
+            prompt_tokens_details=SimpleNamespace(cached_tokens=4),
         ),
     )
     annotation_prompts = []
@@ -143,6 +145,93 @@ async def test_create_chat_completion_handles_disabled_llmobs_payloads(service):
 
     assert annotation_prompts == [{}]
     assert mock_start_llm_span.call_args.kwargs["input_data"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provenance", "expect_blocks", "expected_suppressed"),
+    [
+        ({"model": "anthropic/claude-sonnet-4-20250514"}, True, 0),
+        ({"model": "anthropic/claude-3-7-sonnet-20250219"}, False, 1),
+        # Rows written before the dict was trimmed still carry provider/transport.
+        (
+            {
+                "provider": "anthropic",
+                "model": "anthropic/claude-sonnet-4-20250514",
+                "transport": "chat",
+            },
+            True,
+            0,
+        ),
+        ({"status": "legacy_missing"}, False, 1),
+        # No marker at all: every message carrying signed blocks states its
+        # provenance, live or rebuilt, so an absent marker is untrusted.
+        (None, False, 1),
+    ],
+)
+async def test_chat_boundary_fences_persisted_anthropic_thinking_blocks(
+    service, provenance, expect_blocks, expected_suppressed
+):
+    """Only exact persisted provenance may cross the Anthropic dispatch boundary."""
+    from framework.services.tenant_llm_service import ResolvedTenantModel, TenantModelPolicy
+
+    fake_response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="ok", tool_calls=None))],
+        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+    )
+    context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
+    thinking_blocks = [{"type": "thinking", "thinking": "private", "signature": "sig"}]
+    assistant_message = {
+        "role": "assistant",
+        "content": "",
+        "thinking_blocks": thinking_blocks,
+    }
+    if provenance is not None:
+        assistant_message["reasoning_provenance"] = provenance
+    response_metadata = {}
+
+    with (
+        patch("framework.llm.litellm_service.litellm") as mock_litellm,
+        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
+        patch("framework.llm.litellm_service._llmobs_payloads_enabled", return_value=False),
+        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
+        patch("framework.llm.litellm_service.finish_llm_span"),
+        patch("framework.llm.litellm_service.annotate_llmobs_span"),
+        patch(
+            "framework.llm.litellm_service.annotation_context",
+            side_effect=lambda **_kwargs: contextlib.nullcontext(),
+        ),
+        patch("framework.observability.tracing.start_span"),
+        patch("framework.observability.metrics.MetricsClient.get"),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
+            new=AsyncMock(return_value=SimpleNamespace(params={})),
+        ),
+        patch(
+            "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+            new=AsyncMock(return_value=_BudgetReservationBundle()),
+        ),
+    ):
+        mock_litellm.get_supported_openai_params.return_value = ["temperature", "stream", "max_tokens"]
+        mock_litellm.acompletion = AsyncMock(return_value=fake_response)
+        await service.create_chat_completion(
+            messages=[assistant_message],
+            model="anthropic/claude-sonnet-4-20250514",
+            temperature=0.7,
+            stream=False,
+            context=context,
+            _resolved_model=ResolvedTenantModel(
+                model="anthropic/claude-sonnet-4-20250514",
+                policy=TenantModelPolicy("platform", frozenset(), frozenset()),
+            ),
+            _model_pricing_checked=True,
+            response_metadata=response_metadata,
+        )
+
+    dispatched = mock_litellm.acompletion.call_args.kwargs["messages"][0]
+    assert ("thinking_blocks" in dispatched) is expect_blocks
+    assert "reasoning_provenance" not in dispatched
+    assert response_metadata.get("reasoning_blocks_replay_suppressed", 0) == expected_suppressed
 
 
 async def _assert_semaphore_permits(semaphore: asyncio.Semaphore, expected: int) -> None:
@@ -640,7 +729,12 @@ async def test_anthropic_history_cache_sees_runtime_context_marker_before_dispat
             "content": "",
             "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}],
         },
-        {"role": "tool", "tool_call_id": "call_1", "content": "small result"},
+        {
+            "role": "tool",
+            "tool_call_id": "call_1",
+            "content": "small result",
+            CACHED_TOOL_RESULT_KEY: {"cache_id": "cr_summary123"},
+        },
         {"role": "system", "content": "request-scoped runtime context", ACTIVE_TURN_RUNTIME_CONTEXT_KEY: True},
     ]
     fake_response = SimpleNamespace(
@@ -684,6 +778,7 @@ async def test_anthropic_history_cache_sees_runtime_context_marker_before_dispat
 
     dispatched_messages = mock_litellm.acompletion.call_args.kwargs["messages"]
     assert all(ACTIVE_TURN_RUNTIME_CONTEXT_KEY not in message for message in dispatched_messages)
+    assert all(CACHED_TOOL_RESULT_KEY not in message for message in dispatched_messages)
     assert dispatched_messages[3]["content"][0]["text"] == "small result"
     assert dispatched_messages[3]["content"][0]["cache_control"] == {"type": "ephemeral"}
     assert isinstance(dispatched_messages[4]["content"], str)

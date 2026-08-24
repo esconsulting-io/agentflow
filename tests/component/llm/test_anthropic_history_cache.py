@@ -35,7 +35,9 @@ from framework.llm._prompt_cache import (
     _is_message_user_role,
     _prior_turn_cache_enabled,
     _prior_turn_cache_min_turns,
+    _validate_anthropic_ordered_system_messages,
 )
+from framework.llm.model_registry import get_model_spec
 from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY
 
 pytestmark = pytest.mark.unit
@@ -201,6 +203,22 @@ def test_count_blocks_semantics():
     assert _count_message_content_blocks({"type": "function_call_output", "call_id": "c", "output": "o"}) == 1
 
 
+def test_count_blocks_includes_provider_visible_thinking_blocks():
+    assert (
+        _count_message_content_blocks(
+            {
+                "role": "assistant",
+                "content": "answer",
+                "thinking_blocks": [
+                    {"type": "thinking", "thinking": "step 1", "signature": "sig-1"},
+                    {"type": "thinking", "thinking": "step 2", "signature": "sig-2"},
+                ],
+            }
+        )
+        == 3
+    )
+
+
 def test_content_already_cache_marked():
     assert (
         _content_already_cache_marked([{"type": "text", "text": "x", "cache_control": {"type": "ephemeral"}}]) is True
@@ -290,6 +308,64 @@ def test_tool_loop_ignores_trailing_active_runtime_context_suffixes(monkeypatch)
     assert result[3]["content"][0]["text"] == "large search result"
     assert result[4] is messages[4]
     assert result[5] is messages[5]
+
+
+def test_provider_boundary_preserves_trailing_runtime_context(_enable_prior_turn):
+    messages = [
+        {"role": "system", "content": "stable instructions"},
+        {"role": "user", "content": "research this"},
+        {"role": "system", "content": "<datetime>now</datetime>", ACTIVE_TURN_RUNTIME_CONTEXT_KEY: True},
+    ]
+
+    _validate_anthropic_ordered_system_messages(messages, MODEL)
+
+    assert [message["role"] for message in messages] == ["system", "user", "system"]
+    assert ACTIVE_TURN_RUNTIME_CONTEXT_KEY in messages[-1]
+
+
+def test_provider_boundary_rejects_unmarked_trailing_system_notice(_enable_prior_turn):
+    messages = [
+        {"role": "system", "content": "stable instructions"},
+        {"role": "user", "content": "research this"},
+        {"role": "system", "content": "reflection feedback"},
+    ]
+
+    with pytest.raises(ValueError, match="ordered mid-history system/developer"):
+        _validate_anthropic_ordered_system_messages(messages, MODEL)
+
+
+@pytest.mark.parametrize("role", ["system", "developer"])
+def test_provider_boundary_rejects_ordered_mid_history_system_notice(_enable_prior_turn, role):
+    messages = [
+        {"role": "system", "content": "stable instructions"},
+        {"role": "user", "content": "first"},
+        {"role": role, "content": "Please correct the draft."},
+        {"role": "user", "content": "active"},
+    ]
+
+    with pytest.raises(ValueError, match="ordered mid-history system/developer"):
+        _validate_anthropic_ordered_system_messages(messages, MODEL)
+    assert [message["role"] for message in messages] == ["system", "user", role, "user"]
+
+
+def test_provider_boundary_applies_to_bedrock_claude_without_prompt_caching():
+    """Losing a block's position is an adapter property, not a caching one.
+
+    Bedrock's Converse adapter hoists system messages whether or not AWS has
+    enabled prompt caching for the model, so the ordering guard cannot be gated
+    on ``_supports_anthropic_prompt_cache``.
+    """
+    uncached_bedrock_model = "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0"
+    assert get_model_spec(uncached_bedrock_model).supports_prompt_caching is False
+    messages = [
+        {"role": "system", "content": "stable instructions"},
+        {"role": "user", "content": "first"},
+        {"role": "system", "content": "Please correct the draft."},
+        {"role": "user", "content": "active"},
+    ]
+
+    with pytest.raises(ValueError, match="ordered mid-history system/developer"):
+        _validate_anthropic_ordered_system_messages(messages, uncached_bedrock_model)
 
 
 def test_incomplete_first_turn_tool_request_still_obeys_min_turn_gate(monkeypatch):
@@ -583,6 +659,26 @@ def test_both_breakpoints_on_long_history(_enable_prior_turn):
     assert result[intermediate_idx]["role"] == "assistant"
     distance = _block_distance(result, intermediate_idx, prior_idx)
     assert 18 <= distance <= 20  # inside the lookback window, at the back of it
+
+
+def test_thinking_blocks_keep_intermediate_breakpoint_inside_provider_lookback(_enable_prior_turn):
+    messages: list[dict[str, Any]] = [{"role": "system", "content": "sys"}, {"role": "user", "content": "u1"}]
+    for i in range(1, 21):
+        message: dict[str, Any] = {"role": "assistant", "content": f"a{i}"}
+        if i == 10:
+            message["thinking_blocks"] = [
+                {"type": "thinking", "thinking": "step 1", "signature": "sig-1"},
+                {"type": "thinking", "thinking": "step 2", "signature": "sig-2"},
+                {"type": "thinking", "thinking": "step 3", "signature": "sig-3"},
+            ]
+        messages.append(message)
+    messages.append({"role": "user", "content": "active"})
+
+    result = _chain(messages)
+
+    marked = _marked_indices(result)
+    assert marked == [0, 6, len(messages) - 2]
+    assert 18 <= _block_distance(result, marked[1], marked[2]) <= 20
 
 
 def test_both_breakpoints_on_tool_heavy_history(_enable_prior_turn):

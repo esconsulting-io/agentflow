@@ -8,6 +8,7 @@ import pytest
 from app.endpoints import chat_preparation as prep_mod, detached_stream as det_mod, direct_runs as direct_run_mod
 from framework.agents._models import ChatTurnResult
 from framework.agents.agent import Agent
+from framework.agents.conversation_memory import MemoryConfig
 from framework.agents.message_seq import SEQ_KEY
 from framework.execution.runtime_context import RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
@@ -557,6 +558,7 @@ async def test_chat_endpoint_queues_background_cold_start_summary(monkeypatch):
 
     checkpoint_store = _install_checkpoint_store(monkeypatch)
     scheduled_tasks: list[str] = []
+    monkeypatch.setattr(MemoryConfig, "compaction_limit_for", lambda _self, _model: (400_000, 0))
 
     def _capture_background_summary(coro, *, description: str, on_error=None):  # noqa: ANN001, ARG001
         scheduled_tasks.append(description)

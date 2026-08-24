@@ -57,6 +57,7 @@ from framework.llm.model_registry import (
     get_model_spec,
     is_catalog_model,
     is_model_currently_available,
+    public_rate_table,
     sort_model_ids_for_display,
     supports_tools,
     supports_top_p,
@@ -957,9 +958,9 @@ class LLMModelOption(BaseModel):
     catalog_source: str | None = None
     supports_vision: bool
     supports_tools: bool
-    cost_per_1k_tokens: dict[str, float] | None = None
+    cost_per_1k_tokens: dict[str, float | None] | None = None
     long_context_token_threshold: int | None = None
-    long_context_cost_per_1k_tokens: dict[str, float] | None = None
+    long_context_cost_per_1k_tokens: dict[str, float | None] | None = None
     context_window: int | None = None
     max_tokens: int | None = None
     supported_reasoning_efforts: list[str] | None = None
@@ -1122,9 +1123,9 @@ def _model_option_from_id(model_id: str) -> LLMModelOption:
         catalog_source=spec.catalog_source if spec else None,
         supports_vision=supports_vision(model_id),
         supports_tools=supports_tools(model_id),
-        cost_per_1k_tokens=spec.cost_per_1k_tokens if spec else None,
+        cost_per_1k_tokens=public_rate_table(spec.cost_per_1k_tokens) if spec else None,
         long_context_token_threshold=spec.long_context_token_threshold if spec else None,
-        long_context_cost_per_1k_tokens=spec.long_context_cost_per_1k_tokens if spec else None,
+        long_context_cost_per_1k_tokens=public_rate_table(spec.long_context_cost_per_1k_tokens) if spec else None,
         context_window=spec.context_window if spec else None,
         max_tokens=spec.max_tokens if spec else None,
         supported_reasoning_efforts=spec.supported_reasoning_efforts if spec else None,

@@ -16,15 +16,17 @@ from typing import Any
 from framework.llm.utils import RESPONSE_CHAINING_PROVIDERS, extract_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import ExecutionContext
-from framework.services.conversation_service import ConversationService
+from framework.services.conversation_service import ConversationService, validate_last_response_model
 from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
 
 _LAST_RESPONSE_ID_METRIC = "last_response_id"
 _LAST_RESPONSE_PROVIDER_METRIC = "last_response_provider"
+_LAST_RESPONSE_MODEL_METRIC = "last_response_model"
 _SCOPED_LAST_RESPONSE_ID_METRIC_PREFIX = "scoped_last_response_id"
 _SCOPED_LAST_RESPONSE_PROVIDER_METRIC_PREFIX = "scoped_last_response_provider"
+_SCOPED_LAST_RESPONSE_MODEL_METRIC_PREFIX = "scoped_last_response_model"
 # Chained→full-rebuild fallbacks are degradation events: the next request
 # replays the whole history instead of continuing server-side state.
 _CHAIN_FALLBACK_COUNT_METRIC = "response_chain_fallback_count"
@@ -53,9 +55,12 @@ class ResponseChainManager:
         context: ExecutionContext,
         provider: str | None,
         scope_key: str | None = None,
+        *,
+        model: str,
     ):
         self._context = context
         self._provider = provider
+        self._model = validate_last_response_model(model)
         self._scope_key = scope_key
         self._persist_task: asyncio.Task[Any] | None = None
         # True once we know the persisted row holds no response_id (either
@@ -83,23 +88,26 @@ class ResponseChainManager:
         return data
 
     @cached_property
-    def _response_metric_keys(self) -> tuple[str, str]:
+    def _response_metric_keys(self) -> tuple[str, str, str]:
         if self._is_scoped and self._scope_key:
             return (
                 f"{_SCOPED_LAST_RESPONSE_ID_METRIC_PREFIX}:{self._scope_key}",
                 f"{_SCOPED_LAST_RESPONSE_PROVIDER_METRIC_PREFIX}:{self._scope_key}",
+                f"{_SCOPED_LAST_RESPONSE_MODEL_METRIC_PREFIX}:{self._scope_key}",
             )
-        return _LAST_RESPONSE_ID_METRIC, _LAST_RESPONSE_PROVIDER_METRIC
+        return _LAST_RESPONSE_ID_METRIC, _LAST_RESPONSE_PROVIDER_METRIC, _LAST_RESPONSE_MODEL_METRIC
 
     def _set_response_metrics(self, response_id: str) -> None:
-        id_key, provider_key = self._response_metric_keys
+        id_key, provider_key, model_key = self._response_metric_keys
         self._context.add_custom_metric(id_key, response_id)
         self._context.add_custom_metric(provider_key, self._provider)
+        self._context.add_custom_metric(model_key, self._model)
 
     def _clear_response_metrics(self) -> None:
-        id_key, provider_key = self._response_metric_keys
+        id_key, provider_key, model_key = self._response_metric_keys
         self._context.custom_metrics.pop(id_key, None)
         self._context.custom_metrics.pop(provider_key, None)
+        self._context.custom_metrics.pop(model_key, None)
 
     def _record_chain_fallback(self, reason: str) -> None:
         ctx = self._context
@@ -121,18 +129,21 @@ class ResponseChainManager:
         return value
 
     async def _get_persisted_id(self) -> str | None:
-        if not self._context.conversation_id:
+        provider = self._provider
+        if not self._context.conversation_id or provider is None:
             return None
         scope_key = self._scope_key
         if self._is_scoped and scope_key:
             return await ConversationService.get_scoped_last_response_id(
                 self._context.conversation_id,
                 scope_key,
-                provider=self._provider,
+                provider=provider,
+                model=self._model,
             )
         return await ConversationService.get_last_response_id(
             self._context.conversation_id,
-            provider=self._provider,
+            provider=provider,
+            model=self._model,
         )
 
     async def _set_persisted_id(self, response_id: str) -> None:
@@ -145,12 +156,14 @@ class ResponseChainManager:
                 scope_key,
                 response_id,
                 self._provider,
+                self._model,
             )
             return
         await ConversationService.set_last_response_id(
             self._context.conversation_id,
             response_id,
             self._provider,
+            self._model,
         )
 
     async def _clear_persisted_id(self) -> None:
@@ -186,7 +199,7 @@ class ResponseChainManager:
 
         self._persist_task = fire_and_forget(_persist(), description="response-chain metadata persistence")
 
-    async def _drain_persist_task(self) -> None:
+    async def drain_persistence(self) -> None:
         """Await any in-flight ``record()`` persist before a direct clear.
 
         ``record()`` persists the response id via an unawaited ``fire_and_forget``
@@ -215,9 +228,10 @@ class ResponseChainManager:
                 chained response_id so the next user turn starts clean.
             prechecked: True when the caller already inspected the
                 conversation record and has seeded
-                ``context.custom_metrics["last_response_id"]`` /
-                ``["last_response_provider"]`` from it (or confirmed there
-                is nothing to seed). When set, this method skips the
+                ``context.custom_metrics["last_response_id"]``,
+                ``["last_response_provider"]``, and
+                ``["last_response_model"]`` from it (or confirmed there is
+                nothing to seed). When set, this method skips the
                 ``ConversationService.get_last_response_id`` round-trip,
                 saving one DB query on the critical path — the endpoint
                 layer has already loaded the conversation row for checkpoint
@@ -227,7 +241,7 @@ class ResponseChainManager:
             return
 
         ctx = self._context
-        id_key, provider_key = self._response_metric_keys
+        id_key, provider_key, model_key = self._response_metric_keys
         existing_id = ctx.custom_metrics.get(id_key)
 
         if not self._provider:
@@ -240,7 +254,13 @@ class ResponseChainManager:
             return
 
         existing_provider = ctx.custom_metrics.get(provider_key)
-        has_match = isinstance(existing_id, str) and bool(existing_id) and existing_provider == self._provider
+        existing_model = ctx.custom_metrics.get(model_key)
+        has_match = (
+            isinstance(existing_id, str)
+            and bool(existing_id)
+            and existing_provider == self._provider
+            and existing_model == self._model
+        )
         if has_match and existing_id != existing_id.strip():
             raise ValueError("last_response_id cannot include leading or trailing whitespace")
 
@@ -256,6 +276,16 @@ class ResponseChainManager:
                     data={**self._log_data(), "error": str(e)},
                 )
 
+        if not has_match and isinstance(existing_id, str) and existing_id:
+            # An id seeded for a different provider/model is inert: every read
+            # path demands an exact provider+model match, and ``record()``
+            # overwrites the persisted row at the end of this turn either way.
+            # Dropping it from ``custom_metrics`` is the whole correction — the
+            # prechecked path used to also spend a drain plus a clearing UPDATE
+            # on the critical path, which the DB path never did for the same
+            # state, so the two disagreed about what "no usable id" means.
+            self._clear_response_metrics()
+
         if has_match and history_has_interrupted_turn:
             logger.warning(
                 "Response chain fallback: clearing previous_response_id before starting a new user turn because "
@@ -265,7 +295,7 @@ class ResponseChainManager:
             self._record_chain_fallback("interrupted_turn")
             self._clear_response_metrics()
             try:
-                await self._drain_persist_task()
+                await self.drain_persistence()
                 await self._clear_persisted_id()
             except (ConnectionError, RuntimeError, OSError) as e:
                 logger.warning(
@@ -278,17 +308,18 @@ class ResponseChainManager:
     def prepare_metadata(self) -> dict[str, Any]:
         """Return response_metadata dict to pass into the LLM call.
 
-        Only sets ``previous_response_id`` when the provider and stored ID match.
+        Only sets ``previous_response_id`` when the provider, model, and stored ID match.
         """
         metadata: dict[str, Any] = {}
         if not self._provider:
             return metadata
 
         ctx = self._context
-        id_key, provider_key = self._response_metric_keys
+        id_key, provider_key, model_key = self._response_metric_keys
         last_id = ctx.custom_metrics.get(id_key)
         last_provider = ctx.custom_metrics.get(provider_key)
-        if last_provider == self._provider and isinstance(last_id, str) and last_id:
+        last_model = ctx.custom_metrics.get(model_key)
+        if last_provider == self._provider and last_model == self._model and isinstance(last_id, str) and last_id:
             if last_id != last_id.strip():
                 raise ValueError("last_response_id cannot include leading or trailing whitespace")
             metadata["previous_response_id"] = last_id
@@ -343,7 +374,7 @@ class ResponseChainManager:
         self._clear_response_metrics()
         if self._can_persist:
             try:
-                await self._drain_persist_task()
+                await self.drain_persistence()
                 await self._clear_persisted_id()
             except (ConnectionError, RuntimeError, OSError) as clear_error:
                 logger.warning(
@@ -364,7 +395,7 @@ class ResponseChainManager:
         if not self._can_persist:
             return
         try:
-            await self._drain_persist_task()
+            await self.drain_persistence()
             await self._clear_persisted_id()
         except (ConnectionError, RuntimeError, OSError) as exc:
             logger.warning(

@@ -31,15 +31,15 @@ from framework.budget.policy_store import ActiveBudgetPolicy, BudgetPolicyNotPro
 from framework.budget.resolution import BudgetAttemptDimensions
 
 
-def test_maximum_attempt_cost_is_finite_exact_and_conservative() -> None:
-    amount = maximum_provider_attempt_cost_usd(
-        model_name="openai/gpt-5.4-mini",
-        input_tokens=1000,
-        max_output_tokens=500,
-    )
+@pytest.mark.parametrize(
+    ("model_name", "expected"),
+    [("openai/gpt-5.4-mini", Decimal("0.00300000")), ("anthropic/claude-sonnet-4-6", Decimal("0.01350000"))],
+)
+def test_maximum_attempt_cost_uses_exact_published_upper_bound(model_name: str, expected: Decimal) -> None:
+    amount = maximum_provider_attempt_cost_usd(model_name=model_name, input_tokens=1000, max_output_tokens=500)
 
     assert isinstance(amount, Decimal)
-    assert amount > 0
+    assert amount == expected
     assert amount.as_tuple().exponent == -8
 
 

@@ -66,7 +66,11 @@ async def test_pruning_preserves_message_seq_with_zero_remap():
         survivor_b,
     ]
 
-    pruned = await manager.manage_conversation_history(history, conversation_id="conv_prune")
+    pruned = await manager.manage_conversation_history(
+        history,
+        conversation_id="conv_prune",
+        summarize_even_if_under_limit=True,
+    )
 
     # The recent tail survived; with summarization disabled a drop notice is
     # prepended, but the retained turns are the SAME dict objects carrying seqs.

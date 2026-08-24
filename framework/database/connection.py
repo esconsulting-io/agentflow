@@ -254,6 +254,29 @@ async def _healthcheck_database() -> PostgreSQLDatabase:
         return _healthcheck_database_instance
 
 
+def resolved_tenant_name() -> str | None:
+    """Resolve the tenant identity exactly as ``get_database`` does.
+
+    Request contexts carry the tenant in the ContextVar; single-tenant and
+    operational entrypoints carry it in ``TENANT`` or, for local development,
+    in the database name of ``DATABASE_URL``. Anything that must agree with
+    the storage layer about which tenant it is acting on (for example
+    tenant-namespaced cache invalidation) resolves through this one chain
+    rather than reading the ContextVar directly.
+    """
+    tenant_name = get_current_tenant() or os.getenv("TENANT")
+    if not tenant_name and local_development_features_enabled():
+        # Local/dev convenience: if TENANT isn't explicitly set, default to the
+        # database name embedded in DATABASE_URL.
+        database_url = os.getenv("DATABASE_URL", "")
+        if database_url:
+            try:
+                tenant_name = make_url(database_url).database or None
+            except (ArgumentError, ValueError):
+                tenant_name = None
+    return tenant_name
+
+
 async def get_database() -> PostgreSQLDatabase:
     """
     Get a database instance, creating it if necessary.
@@ -268,16 +291,7 @@ async def get_database() -> PostgreSQLDatabase:
     Returns:
         Initialized database instance.
     """
-    tenant_name = get_current_tenant() or os.getenv("TENANT")
-    if not tenant_name and local_development_features_enabled():
-        # Local/dev convenience: if TENANT isn't explicitly set, default to the
-        # database name embedded in DATABASE_URL.
-        database_url = os.getenv("DATABASE_URL", "")
-        if database_url:
-            try:
-                tenant_name = make_url(database_url).database or None
-            except (ArgumentError, ValueError):
-                tenant_name = None
+    tenant_name = resolved_tenant_name()
     if not tenant_name:
         raise RuntimeError(f"{_MISSING_TENANT_MESSAGE}. Set tenant via Auth0 request context or set TENANT env var.")
     tenant_name = validate_tenant_name(tenant_name)

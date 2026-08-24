@@ -15,7 +15,7 @@ from pydantic import ValidationError
 
 from framework.agents._models import LLMCallOverrides
 from framework.agents.conversation_memory import HistoryBudgetExceeded, count_message_tokens
-from framework.agents.history_rebuilder import get_sub_agent_scoped_history_cached
+from framework.agents.history_rebuilder import REASONING_PROVENANCE_KEY, get_sub_agent_scoped_history_cached
 from framework.agents.hydration_retention import evict_stale_tool_results
 from framework.agents.message_seq import SEQ_KEY, message_seq
 from framework.agents.trace_phases import TracePhase, TracePhaseRecorder, queue_trace_phase_persistence
@@ -58,7 +58,7 @@ from framework.memory.recall import (
     build_archival_recall_items,
     build_archival_recall_metadata,
 )
-from framework.models.enums import ExecutionType, MessageRole
+from framework.models.enums import CACHED_TOOL_RESULT_KEY, ExecutionType, MessageRole
 from framework.models.executable import (
     USER_INTERACTION_EVENT_TYPES,
     USER_INTERACTION_WAIT_START_EVENTS,
@@ -483,6 +483,8 @@ class _ToolCallBatch:
     request_context: RuntimeContext | None
     turn_reasoning_items: dict[str, Any] | None
     turn_reasoning_anchor_call_id: str | None
+    turn_thinking_blocks: list[dict[str, Any]] | None = None
+    turn_reasoning_provenance: dict[str, str] | None = None
     assistant_tool_turn_index: int = 0
     trace_parent_call_id: str | None = None
 
@@ -1500,6 +1502,7 @@ class ToolExecutor:
         content: str = "",
         reasoning_content: str = "",
         thinking_blocks: list[dict[str, Any]] | None = None,
+        reasoning_provenance: dict[str, str] | None = None,
         reasoning_items: dict[str, Any] | None = None,
         params: LLMCallOverrides = LLMCallOverrides(),
         mcp_use_user_credential: bool = False,
@@ -1639,14 +1642,20 @@ class ToolExecutor:
         if reasoning_content:
             assistant_msg["reasoning_content"] = reasoning_content
         if thinking_blocks:
+            if reasoning_provenance is None:
+                raise RuntimeError("Signed reasoning blocks require exact provider provenance")
             assistant_msg["thinking_blocks"] = thinking_blocks
+            # The dispatch fence trusts no message implicitly: a live same-turn
+            # message states which model signed these blocks exactly like a
+            # rebuilt one does, so a later turn on a different model drops them.
+            assistant_msg[REASONING_PROVENANCE_KEY] = reasoning_provenance
         # OpenAI encrypted reasoning payload for this turn. Carried on the
         # in-memory assistant message so a mid-run non-chained Responses
         # request (stale previous_response_id fallback) replays reasoning
         # items next to this turn's function_call items, and persisted on the
         # turn's first tool_request row so DB rebuilds round-trip it.
         turn_reasoning_items = reasoning_items or None
-        turn_reasoning_anchor_call_id = tool_calls[0].get("id") if reasoning_items else None
+        turn_reasoning_anchor_call_id = tool_calls[0].get("id") if reasoning_items or thinking_blocks else None
         if reasoning_items:
             assistant_msg["reasoning_items"] = reasoning_items
         assistant_tool_turn_index = len(context.conversation_history)
@@ -1667,6 +1676,8 @@ class ToolExecutor:
             request_context=request_context,
             turn_reasoning_items=turn_reasoning_items,
             turn_reasoning_anchor_call_id=turn_reasoning_anchor_call_id,
+            turn_thinking_blocks=thinking_blocks,
+            turn_reasoning_provenance=reasoning_provenance,
             trace_parent_call_id=trace_parent_call_id,
         )
 
@@ -2088,14 +2099,17 @@ class ToolExecutor:
                             include_retrieval_hint=retrieval_source is not None,
                             retrieval_source=retrieval_source,
                         )
+                        history_message: dict[str, Any] = {
+                            "role": MessageRole.TOOL,
+                            "tool_call_id": tool_call_id,
+                            "name": result["tool_name"],
+                            "content": content_for_history,
+                        }
+                        if isinstance(cached, dict) and cached:
+                            history_message[CACHED_TOOL_RESULT_KEY] = cached
                         self._append_history_message(
                             context,
-                            {
-                                "role": MessageRole.TOOL,
-                                "tool_call_id": tool_call_id,
-                                "name": result["tool_name"],
-                                "content": content_for_history,
-                            },
+                            history_message,
                             seq=_tool_history_seq(tool_call_id),
                         )
 
@@ -2112,10 +2126,7 @@ class ToolExecutor:
                         SEQ_KEY: min(batch.tool_request_part_seqs.values()),
                     }
 
-                evict_stale_tool_results(
-                    context.conversation_history,
-                    conversation_id=context.conversation_id,
-                )
+                evict_stale_tool_results(context.conversation_history)
                 history_rebuild_span.result["tool_result_count"] = len(batch.tool_results)
         except (Exception, asyncio.CancelledError):
             for trace_event in history_rebuild_phase_events:
@@ -2148,7 +2159,8 @@ class ToolExecutor:
             proactive_compaction = usage_pct > threshold
             if proactive_compaction:
                 logger.info(
-                    f"Context window usage at {usage_pct:.1f}%, compacting history (threshold={threshold:.1f}%)"
+                    f"Context window usage at {usage_pct:.1f}%; evaluating history compaction "
+                    f"(threshold={threshold:.1f}%)"
                 )
         # Prefer the resolved model pinned on the context (set by the owning
         # Agent in ``_run_with_history_budget_event``) so the per-call token
@@ -2224,22 +2236,7 @@ class ToolExecutor:
                 context,
             )
         elif proactive_compaction:
-            logger.warning(
-                "Proactive compaction did not schedule a background summary",
-                data={
-                    "conversation_id": context.conversation_id,
-                    "call_id": context.call_id,
-                    "root_call_id": context.root_call_id,
-                    "checkpoint_scope_key": checkpoint_scope_key,
-                },
-            )
-            yield progress_delta_event(
-                ToolProgress(
-                    phase="context_compaction",
-                    status="Context compaction completed in the current turn",
-                ),
-                context,
-            )
+            logger.warning("Context usage exceeded the compaction threshold, but no background summary was scheduled")
 
     @staticmethod
     def _append_history_message(
@@ -3171,6 +3168,11 @@ class ToolExecutor:
                     request_extra_metadata: dict[str, Any] | None = None
                     if batch.turn_reasoning_items is not None and tool_call_id == batch.turn_reasoning_anchor_call_id:
                         request_extra_metadata = {"reasoning_items": batch.turn_reasoning_items}
+                    if batch.turn_thinking_blocks and tool_call_id == batch.turn_reasoning_anchor_call_id:
+                        if request_extra_metadata is None:
+                            request_extra_metadata = {}
+                        request_extra_metadata["thinking_blocks"] = batch.turn_thinking_blocks
+                        request_extra_metadata[REASONING_PROVENANCE_KEY] = batch.turn_reasoning_provenance
                     # This call's Gemini thought signature (split out of the
                     # LiteLLM-encoded tool call id by the agent stream loop).
                     # Persisted per tool_request row so history rebuilds can
@@ -3560,7 +3562,7 @@ class ToolExecutor:
                             if dispatch_outcome.terminal_outcome is not None:
                                 cached_meta["terminal_outcome"] = dispatch_outcome.terminal_outcome
                             if cached_summary is not None:
-                                cached_meta["cached_tool_result"] = cached_summary
+                                cached_meta[CACHED_TOOL_RESULT_KEY] = cached_summary
                             # Outbox the write so it survives a process kill between
                             # tool completion and DB commit. ``terminal_part_seq`` only
                             # orders the live SSE event above; it is deliberately NOT

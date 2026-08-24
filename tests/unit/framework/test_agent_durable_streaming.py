@@ -973,6 +973,40 @@ async def test_process_chat_turn_consumes_terminal_payload_fields(monkeypatch):
     assert "".join(e.content for e in events if isinstance(e.content, str)) == "Answer."
 
 
+@pytest.mark.asyncio
+async def test_text_turn_signed_reasoning_persists_exact_provenance(monkeypatch):
+    """Visible text turns persist the same replay fence as tool-only turns."""
+    agent = Agent(name="ReasoningPersistenceAgent")
+    context = ExecutionContext(
+        call_id="call_1",
+        root_call_id="call_1",
+        conversation_id="conv_1",
+    )
+    context.active_model = "anthropic/claude-sonnet-4-20250514"
+    blocks = [{"type": "thinking", "thinking": "answer", "signature": "sig"}]
+    record_text = AsyncMock()
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.record_agent_text_segment", record_text)
+
+    await agent._complete_or_record_turn_text(
+        context=context,
+        parent_call_id=None,
+        turn_result=ChatTurnResult(
+            content="answer",
+            tool_calls=[],
+            reasoning="",
+            content_start_seq=2,
+            reasoning_start_seq=None,
+            thinking_blocks=blocks,
+        ),
+        phase="final",
+    )
+
+    assert record_text.await_args.kwargs["extra_metadata"] == {
+        "thinking_blocks": blocks,
+        "reasoning_provenance": {"model": "anthropic/claude-sonnet-4-20250514"},
+    }
+
+
 def _is_dict_sentinel_event(event: Event) -> bool:
     """True iff ``event`` carries the OLD terminal dict-sentinel content shape.
 

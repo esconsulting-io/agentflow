@@ -197,6 +197,20 @@ def is_duplicate_conversation_part_error(exc: Exception) -> bool:
     return False
 
 
+def validate_last_response_model(model: Any) -> str:
+    """Validate the model name stored alongside a persisted ``response_id``.
+
+    Module level because ``ResponseChainManager`` validates the same value on
+    the way in; a private classmethod reached from another module is a
+    contradiction, not an encapsulation.
+    """
+    if not isinstance(model, str) or not model:
+        raise ValueError("model must be a non-empty string")
+    if model != model.strip():
+        raise ValueError("model cannot include leading or trailing whitespace")
+    return model
+
+
 class ConversationService:
     """Service for managing conversations and messages."""
 
@@ -228,12 +242,6 @@ class ConversationService:
         return provider
 
     @staticmethod
-    def _last_response_provider_filter(provider: str | None) -> str | None:
-        if provider is None:
-            return None
-        return ConversationService._validate_last_response_provider(provider)
-
-    @staticmethod
     def _validate_last_response_id(response_id: Any) -> str:
         if not isinstance(response_id, str) or not response_id:
             raise ValueError("response_id must be a non-empty string")
@@ -242,15 +250,16 @@ class ConversationService:
         return response_id
 
     @staticmethod
-    def _deserialize_last_response_state(value: Any) -> tuple[str, str] | None:
+    def _deserialize_last_response_state(value: Any) -> tuple[str, str, str] | None:
         if not isinstance(value, dict):
             return None
         try:
             provider = ConversationService._validate_last_response_provider(value.get("provider"))
             response_id = ConversationService._validate_last_response_id(value.get("response_id"))
+            model = validate_last_response_model(value.get("model"))
         except ValueError:
             return None
-        return provider, response_id
+        return provider, response_id, model
 
     @staticmethod
     def _get_scoped_metadata_value(metadata: Mapping[str, Any], collection_key: str, scope_key: str) -> Any:
@@ -712,6 +721,7 @@ class ConversationService:
     @staticmethod
     async def delete_conversation(conversation_id: str) -> bool:
         """Delete a conversation and all related data."""
+        from framework.agents.history_rebuilder import invalidate_history_caches
         from framework.tools.result_cache import get_result_cache
 
         db = await get_database()
@@ -719,8 +729,10 @@ class ConversationService:
         result_cache = get_result_cache()
         for lane_conversation_id in ConversationService._agent_lab_child_conversation_ids(conversation):
             await result_cache.clear_conversation(lane_conversation_id)
+            await invalidate_history_caches(lane_conversation_id)
             await db.delete_conversation(lane_conversation_id)
         await result_cache.clear_conversation(conversation_id)
+        await invalidate_history_caches(conversation_id)
         return await db.delete_conversation(conversation_id)
 
     @staticmethod
@@ -2138,9 +2150,12 @@ class ConversationService:
     @staticmethod
     async def get_last_response_id(
         conversation_id: str,
-        provider: str | None = None,
+        provider: str,
+        model: str,
     ) -> str | None:
-        """Get the last persisted Responses API response_id for a conversation."""
+        """Get a response_id only when the persisted provider and model match exactly."""
+        requested_provider = ConversationService._validate_last_response_provider(provider)
+        requested_model = validate_last_response_model(model)
         conversation = await ConversationService.get_conversation(conversation_id)
         if not conversation:
             return None
@@ -2149,9 +2164,8 @@ class ConversationService:
         )
         if state is None:
             return None
-        stored_provider, response_id = state
-        requested_provider = ConversationService._last_response_provider_filter(provider)
-        if requested_provider is not None and stored_provider != requested_provider:
+        stored_provider, response_id, stored_model = state
+        if stored_provider != requested_provider or stored_model != requested_model:
             return None
         return response_id
 
@@ -2159,10 +2173,13 @@ class ConversationService:
     async def get_scoped_last_response_id(
         conversation_id: str,
         scope_key: str,
-        provider: str | None = None,
+        provider: str,
+        model: str,
     ) -> str | None:
-        """Get the last persisted Responses API response_id for a scoped agent history."""
+        """Get a scoped response_id only on an exact provider/model match."""
         ConversationService._validate_scope_key(scope_key)
+        requested_provider = ConversationService._validate_last_response_provider(provider)
+        requested_model = validate_last_response_model(model)
         conversation = await ConversationService.get_conversation(conversation_id)
         if not conversation:
             return None
@@ -2175,9 +2192,8 @@ class ConversationService:
         )
         if state is None:
             return None
-        stored_provider, response_id = state
-        requested_provider = ConversationService._last_response_provider_filter(provider)
-        if requested_provider is not None and stored_provider != requested_provider:
+        stored_provider, response_id, stored_model = state
+        if stored_provider != requested_provider or stored_model != requested_model:
             return None
         return response_id
 
@@ -2186,16 +2202,19 @@ class ConversationService:
         conversation_id: str,
         response_id: str,
         provider: str,
+        model: str,
     ) -> None:
         """Persist the latest Responses API response_id for a conversation."""
         response_id = ConversationService._validate_last_response_id(response_id)
         provider = ConversationService._validate_last_response_provider(provider)
+        model = validate_last_response_model(model)
         await ConversationService.update_conversation(
             conversation_id,
             metadata={
                 ConversationService.LAST_RESPONSE_ID_METADATA_KEY: {
                     "provider": provider,
                     "response_id": response_id,
+                    "model": model,
                 }
             },
             return_updated=False,
@@ -2207,11 +2226,13 @@ class ConversationService:
         scope_key: str,
         response_id: str,
         provider: str,
+        model: str,
     ) -> None:
         """Persist the latest Responses API response_id for a scoped agent history."""
         ConversationService._validate_scope_key(scope_key)
         response_id = ConversationService._validate_last_response_id(response_id)
         provider = ConversationService._validate_last_response_provider(provider)
+        model = validate_last_response_model(model)
         db = await get_database()
         await db.set_scoped_conversation_metadata(
             conversation_id=conversation_id,
@@ -2220,6 +2241,7 @@ class ConversationService:
             value={
                 "provider": provider,
                 "response_id": response_id,
+                "model": model,
             },
         )
 

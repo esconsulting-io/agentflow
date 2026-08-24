@@ -19,13 +19,17 @@ misconfiguration. Callers should either add the model to ``model_registry``
 or explicitly handle the exception.
 
 Cached-rate convention (documented on ``ModelSpec.cost_per_1k_tokens``):
-- Anthropic: ``cached`` (read) == input / 10; ``cache_write`` == input * 1.25.
-              When AgentFlow sends Anthropic's 1-hour cache TTL,
-              ``cache_write`` is billed at input * 2.
-- OpenAI:    ``cached`` == input / 10; cache creation is auto, priced at input.
-- xAI:       ``cached`` == input / 4; cache creation is auto, priced at input.
-- Google:    Gemini context-cache read pricing varies by model/tier; creation
-             is treated as input for the per-call compute path.
+- Rates are per model or route; no provider-wide multiplier is assumed.
+- ``None`` means the cache operation is unsupported by AgentFlow or its route
+  publishes no rate. A non-zero usage counter for that operation fails closed.
+- Anthropic: 5-minute writes are 1.25x input and reads are 0.1x input. 1-hour
+  writes are 2x input, applied only on top of a published ``cache_write`` rate —
+  an unpublished bucket fails closed for both TTLs, because the published rate is
+  what proves the model supports cache creation at all.
+- xAI publishes cached-read discounts but no separate cache-write operation.
+- Google Gemini implicit cache hits use the published cached-read rate. AgentFlow
+  does not create explicit cached-content resources, so cache writes are unsupported.
+- OpenRouter routes use their source-specific cache rates.
 
 Service tiers:
 - ``default`` / ``auto`` use the selected standard/long-context table.
@@ -48,11 +52,10 @@ from framework.llm.model_registry import (
     is_catalog_model,
 )
 
-PRICING_VERSION = "2026-06-25-2"
+PRICING_VERSION = "2026-08-22-2"
 
 _OPENAI_DISCOUNTED_SERVICE_TIERS = frozenset({"flex", "batch"})
 _OPENAI_KNOWN_SERVICE_TIERS = frozenset({"default", "auto", "standard", "flex", "batch", "priority"})
-_GOOGLE_KNOWN_SERVICE_TIERS = frozenset({"flex", "priority"})
 _PROVIDER_BATCH_DISCOUNT_MULTIPLIERS: dict[str, float] = {
     "anthropic": 0.5,
     "google": 0.5,
@@ -68,13 +71,13 @@ _ANTHROPIC_CACHE_WRITE_PROVIDERS = frozenset({"anthropic", "bedrock"})
 
 def _catalog_service_tier_rates(
     *,
-    selected_rates: dict[str, float],
-    standard_rates: dict[str, float],
+    selected_rates: dict[str, float | None],
+    standard_rates: dict[str, float | None],
     rate_tier: str,
     service_tier: str,
-    service_tier_rates: dict[str, dict[str, float]] | None,
-    long_context_service_tier_rates: dict[str, dict[str, float]] | None,
-) -> tuple[dict[str, float], str] | None:
+    service_tier_rates: dict[str, dict[str, float | None]] | None,
+    long_context_service_tier_rates: dict[str, dict[str, float | None]] | None,
+) -> tuple[dict[str, float | None], str] | None:
     """Return explicit catalog service-tier rates, or a safe derived long-context discount."""
     if rate_tier == "long_context":
         long_rates = long_context_service_tier_rates or {}
@@ -105,7 +108,7 @@ def _catalog_service_tier_rates(
 
 def _has_catalog_long_context_service_tier(
     service_tier: str,
-    long_context_service_tier_rates: dict[str, dict[str, float]] | None,
+    long_context_service_tier_rates: dict[str, dict[str, float | None]] | None,
 ) -> bool:
     return service_tier in (long_context_service_tier_rates or {})
 
@@ -147,21 +150,21 @@ class CostBreakdown(TypedDict):
     pricing_basis: dict[str, object]
 
 
-def _scale_rates(rates: dict[str, float], multiplier: float) -> dict[str, float]:
-    return {key: value * multiplier for key, value in rates.items()}
+def _scale_rates(rates: dict[str, float | None], multiplier: float) -> dict[str, float | None]:
+    return {key: value * multiplier if value is not None else None for key, value in rates.items()}
 
 
 def _derive_long_context_service_rates(
     *,
-    selected_rates: dict[str, float],
-    standard_rates: dict[str, float],
-    short_service_rates: dict[str, float],
-) -> dict[str, float]:
-    derived: dict[str, float] = {}
+    selected_rates: dict[str, float | None],
+    standard_rates: dict[str, float | None],
+    short_service_rates: dict[str, float | None],
+) -> dict[str, float | None]:
+    derived: dict[str, float | None] = {}
     for key, selected_value in selected_rates.items():
         standard_value = standard_rates.get(key)
         short_service_value = short_service_rates.get(key)
-        if standard_value and short_service_value is not None:
+        if standard_value is not None and short_service_value is not None and selected_value is not None:
             derived[key] = selected_value * (short_service_value / standard_value)
         else:
             derived[key] = selected_value
@@ -172,13 +175,13 @@ def _service_tier_rates(
     *,
     spec_provider: str,
     canonical_model_name: str,
-    standard_rates: dict[str, float],
-    selected_rates: dict[str, float],
+    standard_rates: dict[str, float | None],
+    selected_rates: dict[str, float | None],
     rate_tier: str,
     service_tier: str | None,
-    service_tier_rates: dict[str, dict[str, float]] | None,
-    long_context_service_tier_rates: dict[str, dict[str, float]] | None,
-) -> tuple[dict[str, float], str]:
+    service_tier_rates: dict[str, dict[str, float | None]] | None,
+    long_context_service_tier_rates: dict[str, dict[str, float | None]] | None,
+) -> tuple[dict[str, float | None], str]:
     """Return rates adjusted for provider service-tier pricing.
 
     ``selected_rates`` has already accounted for token-count tiers such as
@@ -219,22 +222,28 @@ def _service_tier_rates(
         if multiplier is not None:
             return _scale_rates(selected_rates, multiplier), "provider_batch_discount"
 
-    if spec_provider == "openai" and normalized_tier == "priority":
-        raise KeyError(f"No published OpenAI {normalized_tier!r} pricing for model: {canonical_model_name!r}")
+    raise KeyError(
+        f"No published {spec_provider!r} {normalized_tier!r} service-tier pricing for model: {canonical_model_name!r}"
+    )
 
-    if spec_provider == "google" and normalized_tier in _GOOGLE_KNOWN_SERVICE_TIERS:
-        raise KeyError(f"No published Google {normalized_tier!r} pricing for model: {canonical_model_name!r}")
 
-    if spec_provider == "xai" and normalized_tier == "priority":
-        raise KeyError(f"No published xAI {normalized_tier!r} pricing for model: {canonical_model_name!r}")
-
-    if normalized_tier not in {"default", "auto", "standard"}:
-        raise KeyError(
-            f"No published {spec_provider!r} {normalized_tier!r} service-tier pricing "
-            f"for model: {canonical_model_name!r}"
-        )
-
-    return selected_rates, "standard"
+def _require_rate(
+    rates: dict[str, float | None],
+    bucket: str,
+    *,
+    model_name: str,
+    token_count: int | None = None,
+) -> float:
+    """Return a published rate or fail closed when that bucket is used."""
+    rate = rates.get(bucket)
+    if rate is not None:
+        return rate
+    if token_count is None or token_count > 0:
+        raise KeyError(f"No published {bucket.replace('_', '-')} pricing for model: {model_name!r}")
+    # No tokens in this bucket, so the unpublished rate never applies. Zero is
+    # the cost of zero tokens, not a substitute rate — a published 0.0 returns
+    # above and stays distinguishable from an unpublished bucket.
+    return 0.0
 
 
 def compute_cost(
@@ -258,19 +267,21 @@ def compute_cost(
         input_tokens: Non-cached input tokens.
         output_tokens: Generated output tokens (reasoning billed as output).
         cached_tokens: Cached-read input tokens (discounted rate).
-        cache_write_tokens: Cache-creation input tokens (Anthropic bills at
-            1.25x input; other providers typically report 0 here).
+        cache_write_tokens: Cache-creation input tokens. The active model or
+            route must publish a cache-write rate when this is non-zero.
         cache_write_ttl: Anthropic prompt-cache TTL that produced the
             cache-write tokens. ``"1h"`` uses Anthropic's 2x input rate;
             omitted/``"5m"`` uses the model's normal ``cache_write`` bucket.
+            Both TTLs require a published ``cache_write`` rate.
 
     Returns:
         :class:`CostBreakdown` with typed ``float`` cost fields plus
         ``pricing_version``.
 
     Raises:
-        KeyError: If the model has no spec or no ``cost_per_1k_tokens`` set
-            in the registry. Fail loud — do not silently charge zero.
+        KeyError: If the model has no spec, no base pricing, or a non-zero
+            cache counter has no published rate. Fail loud — do not silently
+            charge zero.
             Provider-returned snapshot IDs are accepted only when the model
             registry declares that exact alias; adjacent unknown dates still
             fail closed even when the canonical model family has rates.
@@ -303,12 +314,25 @@ def compute_cost(
         long_context_service_tier_rates=spec.long_context_service_tier_cost_per_1k_tokens,
     )
 
-    input_cost = (input_tokens / 1000) * rates["input"]
-    output_cost = (output_tokens / 1000) * rates["output"]
-    cached_cost = (cached_tokens / 1000) * rates["cached"]
-    effective_cache_write_rate = rates["cache_write"]
+    input_rate = _require_rate(rates, "input", model_name=canonical_model_name)
+    output_rate = _require_rate(rates, "output", model_name=canonical_model_name)
+    cached_rate = _require_rate(rates, "cached", model_name=canonical_model_name, token_count=cached_tokens)
+    input_cost = (input_tokens / 1000) * input_rate
+    output_cost = (output_tokens / 1000) * output_rate
+    cached_cost = (cached_tokens / 1000) * cached_rate
+    # A published ``cache_write`` rate is the only signal that the model supports
+    # cache creation at all. The 1-hour TTL is a multiplier on that supported
+    # operation, so it fails closed on an unpublished bucket just like 5-minute.
+    cache_write_rate = _require_rate(
+        rates,
+        "cache_write",
+        model_name=canonical_model_name,
+        token_count=cache_write_tokens,
+    )
     if spec.provider in _ANTHROPIC_CACHE_WRITE_PROVIDERS and cache_write_ttl == "1h":
-        effective_cache_write_rate = rates["input"] * 2
+        effective_cache_write_rate = input_rate * 2
+    else:
+        effective_cache_write_rate = cache_write_rate
     cache_write_cost = (cache_write_tokens / 1000) * effective_cache_write_rate
     total_cost = input_cost + output_cost + cached_cost + cache_write_cost
 
@@ -351,7 +375,11 @@ def compute_cost(
             "service_tier": service_tier or "default",
             "service_tier_pricing": service_tier_pricing,
             "cache_write_ttl": cache_write_ttl or "5m",
-            "cache_write_rate_per_1k": effective_cache_write_rate,
+            # The rate that actually billed this call's cache-write tokens.
+            # ``None`` means no cache-write tokens were billed — not "the model
+            # publishes no rate", which is a property of the rate table rather
+            # than of this call.
+            "cache_write_rate_per_1k": effective_cache_write_rate if cache_write_tokens else None,
             "billable_input_tokens": billable_input_tokens,
             "long_context_token_threshold": spec.long_context_token_threshold,
             "pricing_version": pricing_version,

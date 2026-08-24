@@ -26,6 +26,7 @@ import pytest
 from app.asgi import app
 from app.endpoints import chat_preparation as prep_mod, execution as execution_module
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
+from framework.agents.conversation_memory import build_memory_checkpoint_fingerprint
 from framework.database.base import ConversationData, ConversationPartData
 from framework.execution.runtime_context import RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
@@ -86,6 +87,28 @@ def _make_part(
     )
 
 
+def test_checkpoint_window_requires_fingerprint_but_ignores_legacy_message_cap():
+    agent = SimpleNamespace(config=SimpleNamespace(keep_messages=5))
+    conversation = SimpleNamespace(
+        metadata={
+            ConversationService.MEMORY_CHECKPOINT_METADATA_KEY: {
+                "summary_text": "summary",
+                "covered_until_seq": 12,
+                # Checkpoints written before D8 Phase B may still carry this
+                # ignored key; the current reader must not depend on it.
+                "max_conversation_messages": 1,
+                "keep_messages": 5,
+                "fingerprint": build_memory_checkpoint_fingerprint(keep_messages=5).model_dump(),
+            }
+        }
+    )
+
+    assert prep_mod._resolve_checkpoint_window(agent, conversation) == (12, "summary")
+
+    conversation.metadata[ConversationService.MEMORY_CHECKPOINT_METADATA_KEY].pop("fingerprint")
+    assert prep_mod._resolve_checkpoint_window(agent, conversation) == (None, None)
+
+
 class _StubAgent(SimpleNamespace):
     """Minimal stand-in for the agent object the chat handler expects.
 
@@ -97,7 +120,6 @@ class _StubAgent(SimpleNamespace):
     name = "TestAgent"
     role = ExecutionType.AGENT
     config = SimpleNamespace(
-        max_conversation_messages=50,
         keep_messages=5,
         memory_policy=MemoryPolicy(),
     )
@@ -121,6 +143,7 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
         "cancel_active_runs_calls": [],
         "auto_skip_calls": [],
         "events": [],
+        "cleared_response_chains": [],
     }
 
     async def _override_principal() -> AuthenticatedPrincipal:
@@ -160,6 +183,9 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
 
     async def _stub_invalidate_checkpoint(conversation_id: str) -> None:
         captured["invalidated_for"].append(conversation_id)
+
+    async def _stub_clear_last_response_id(conversation_id: str) -> None:
+        captured["cleared_response_chains"].append(conversation_id)
 
     async def _stub_get_conversation_part(part_id: str):
         captured["fetched_part_ids"].append(part_id)
@@ -306,6 +332,7 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(ConversationService, "get_conversation_parts", staticmethod(_stub_get_conversation_parts))
     monkeypatch.setattr(ConversationService, "mark_parts_replaced_from_seq", staticmethod(_stub_mark_parts_replaced))
     monkeypatch.setattr(ConversationService, "invalidate_memory_checkpoint", staticmethod(_stub_invalidate_checkpoint))
+    monkeypatch.setattr(ConversationService, "clear_last_response_id", staticmethod(_stub_clear_last_response_id))
     monkeypatch.setattr(
         ConversationService,
         "reserve_conversation_part_seq_block",
@@ -576,6 +603,7 @@ def test_non_regenerate_preloads_last_response(regenerate_client) -> None:
         ConversationService.LAST_RESPONSE_ID_METADATA_KEY: {
             "provider": "openai",
             "response_id": "resp_active_123",
+            "model": "openai/gpt-5.4",
         },
     }
 
@@ -587,10 +615,28 @@ def test_non_regenerate_preloads_last_response(regenerate_client) -> None:
     assert response.status_code == 200
     assert len(captured["agent_run_calls"]) == 1
     run_kwargs = captured["agent_run_calls"][0]
-    assert run_kwargs["preloaded_last_response"] == ("openai", "resp_active_123")
+    assert run_kwargs["preloaded_last_response"] == ("openai", "resp_active_123", "openai/gpt-5.4")
     # And the regenerate cascade must not have run on a non-regenerate request.
     assert captured["marked_replaced_calls"] == []
     assert captured["auto_skip_calls"] == [
         {"conversation_id": _CONVERSATION_ID, "user_id": _auth_user().user_id},
     ]
     assert captured["events"].index("auto_skip_pending_questions") < captured["events"].index("rebuild_history")
+
+
+def test_non_regenerate_clears_legacy_response_chain_without_model(regenerate_client) -> None:
+    client, captured = regenerate_client
+    captured["conversation_metadata"] = {
+        ConversationService.LAST_RESPONSE_ID_METADATA_KEY: {
+            "provider": "openai",
+            "response_id": "resp_legacy",
+        },
+    }
+    payload = _chat_payload()
+    payload.pop("regenerate_after_user_part_id")
+
+    response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=payload)
+
+    assert response.status_code == 200
+    assert captured["cleared_response_chains"] == [_CONVERSATION_ID]
+    assert captured["agent_run_calls"][0]["preloaded_last_response"] is None

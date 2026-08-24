@@ -18,9 +18,11 @@ from typing import Annotated, Any, Literal
 from pydantic import Field
 
 from framework import ToolRuntimeContext
+from framework.agents.hydration_retention import is_active_eviction_stub
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.metrics import safe_increment
 from framework.services.conversation_service import ConversationService
 from framework.tools.result_cache import get_result_cache
 from framework.tools.result_serialization import tool_result_fits_history
@@ -153,31 +155,7 @@ async def _wait_for_execution_response(conversation_id: str, tool_call_id: str) 
         cursor = await capture_conversation_stream_wake_cursor(conversation_id)
 
 
-@tool(
-    name="get_cached_result",
-    label="Get Cached Result",
-    description=(
-        "Retrieve the full data behind a cache_id (cr_...), artifact_id (art_...), "
-        "or a tool call id from a prior response (whatever id shape your tool calls use). "
-        "Prefer cr_ or art_ ids from the tool result when present. "
-        "Never call get_cached_result in the same parallel batch as the source tool — "
-        "wait until that tool returns, then hydrate. "
-        "Use this when the summary preview is insufficient and you need the "
-        "complete dataset for analysis, or to re-hydrate an evicted tool result. "
-        "If the resolved value cannot fit completely in one tool-history result, "
-        "this raises non-retryable error_type='CachedResultTooLarge'; do not retry "
-        "the same ID. Follow the error's source-specific recovery guidance. "
-        "If a tool_call_id result is not ready, this raises retryable "
-        "error_type='ToolResultNotReady' with source and tool_call_id; "
-        "retry the same get_cached_result call."
-    ),
-    tags=["cache", "artifact", "retrieval"],
-    group="Agent Capabilities",
-    icon="circle_stack",
-    show_in_timeline=False,
-    evictable=True,
-)
-async def get_cached_result(
+async def _resolve_cached_result(
     cache_id: CacheLookupId,
     *,
     runtime: ToolRuntimeContext,
@@ -210,11 +188,13 @@ async def get_cached_result(
             raise ToolError(
                 f"Artifact '{cache_id}' not found.",
                 tool_name="get_cached_result",
+                error_type="CachedResultNotFound",
             )
         if artifact.conversation_id != conversation_id:
             raise ToolError(
                 f"Artifact '{cache_id}' not found in this conversation.",
                 tool_name="get_cached_result",
+                error_type="CachedResultNotFound",
             )
         if not isinstance(artifact.content, dict):
             raise ToolError(
@@ -237,6 +217,7 @@ async def get_cached_result(
                 "If an artifact_id (art_...) was shown alongside this cache_id, "
                 "retry with that artifact_id. Otherwise re-run the original tool.",
                 tool_name="get_cached_result",
+                error_type="CachedResultNotFound",
             )
         return _complete_result_or_raise(data, source_class="cr_")
 
@@ -261,6 +242,7 @@ async def get_cached_result(
             f"No tool or sub-agent response found for call_id '{tool_call_id}' in this conversation. "
             "Re-run the original tool to refresh the result.",
             tool_name="get_cached_result",
+            error_type="CachedResultNotFound",
         )
     request_part_type = getattr(request_part, "part_type", None)
     retrieval_source = _RESPONSE_SOURCE_BY_REQUEST_TYPE.get(request_part_type)
@@ -288,3 +270,69 @@ async def get_cached_result(
         tool_call_id=tool_call_id,
         retrieval_source=retrieval_source,
     )
+
+
+def _refetch_outcome(error: ToolError) -> str:
+    if error.error_type == "ToolResultNotReady":
+        return "not_ready"
+    if error.error_type == "CachedResultTooLarge":
+        return "too_large"
+    if error.error_type == "CachedResultNotFound":
+        return "not_found"
+    return "error"
+
+
+def _emit_refetch_outcome(outcome: str) -> None:
+    safe_increment(
+        "context_ledger.events",
+        tags=["decision:refetch", f"outcome:{outcome}"],
+        include_tenant=False,
+    )
+
+
+@tool(
+    name="get_cached_result",
+    label="Get Cached Result",
+    description=(
+        "Retrieve the full data behind a cache_id (cr_...), artifact_id (art_...), "
+        "or a tool call id from a prior response (whatever id shape your tool calls use). "
+        "Prefer cr_ or art_ ids from the tool result when present. "
+        "Never call get_cached_result in the same parallel batch as the source tool — "
+        "wait until that tool returns, then hydrate. "
+        "Use this when the summary preview is insufficient and you need the "
+        "complete dataset for analysis, or to re-hydrate an evicted tool result. "
+        "If the resolved value cannot fit completely in one tool-history result, "
+        "this raises non-retryable error_type='CachedResultTooLarge'; do not retry "
+        "the same ID. Follow the error's source-specific recovery guidance. "
+        "If a tool_call_id result is not ready, this raises retryable "
+        "error_type='ToolResultNotReady' with source and tool_call_id; "
+        "retry the same get_cached_result call."
+    ),
+    tags=["cache", "artifact", "retrieval"],
+    group="Agent Capabilities",
+    icon="circle_stack",
+    show_in_timeline=False,
+    evictable=True,
+)
+async def get_cached_result(
+    cache_id: CacheLookupId,
+    *,
+    runtime: ToolRuntimeContext,
+) -> dict[str, Any]:
+    """Retrieve full data and observe only request-scoped eviction refetches."""
+    active_refetch = is_active_eviction_stub(runtime.conversation.history, cache_id)
+
+    try:
+        result = await _resolve_cached_result(cache_id, runtime=runtime)
+    except ToolError as error:
+        if active_refetch:
+            _emit_refetch_outcome(_refetch_outcome(error))
+        raise
+    except Exception:
+        if active_refetch:
+            _emit_refetch_outcome("error")
+        raise
+    else:
+        if active_refetch:
+            _emit_refetch_outcome("success")
+        return result

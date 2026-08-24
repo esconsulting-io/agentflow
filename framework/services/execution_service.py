@@ -650,6 +650,7 @@ class ExecutionService:
             updates,
             bump_conversation_activity=True,
             bump_replay_version=stream_state != "streaming",
+            bump_structural_version=False,
         )
 
     @staticmethod

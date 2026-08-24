@@ -29,6 +29,7 @@ from config.settings import (
     DEFAULT_RETRIEVAL_TOP_K,
     GOAL_REMINDER_USER_TURN_INTERVAL,
 )
+from framework.agents.conversation_memory import MemoryCheckpoint, is_memory_checkpoint_compatible
 from framework.context.entity_resolvers import resolve_entities
 from framework.context.tool_context import (
     ensure_request_cache,
@@ -1093,7 +1094,7 @@ class ChatRunPreparation(NamedTuple):
     capability_query: str
     request_context: RuntimeContext
     conversation_history: Any
-    preloaded_last_response: tuple[str, str] | None
+    preloaded_last_response: tuple[str, str, str] | None
     should_auto_title: bool
     schedule_memory: bool
     initial_seq: int
@@ -1115,21 +1116,19 @@ def _resolve_checkpoint_window(
     try:
         conv_metadata = getattr(conversation, "metadata", None) or {}
         raw = conv_metadata.get(ConversationService.MEMORY_CHECKPOINT_METADATA_KEY)
-        if not isinstance(raw, dict) or not raw.get("summary_text"):
+        if not isinstance(raw, dict):
             return None, None
 
-        agent_cfg = agent.config
-        if (
-            raw.get("max_conversation_messages") != agent_cfg.max_conversation_messages
-            or raw.get("keep_messages") != agent_cfg.keep_messages
-        ):
+        # Read the validated model, not the raw dict it was parsed from: going
+        # back to `raw` re-derives fields whose types the model already
+        # guarantees, and lets the two disagree.
+        checkpoint = MemoryCheckpoint.model_validate(raw)
+        if not checkpoint.summary_text or checkpoint.covered_until_seq <= 0:
+            return None, None
+        if not is_memory_checkpoint_compatible(checkpoint, keep_messages=agent.config.keep_messages):
             return None, None
 
-        covered_until_seq = raw.get("covered_until_seq")
-        if not isinstance(covered_until_seq, int) or covered_until_seq <= 0:
-            return None, None
-
-        return covered_until_seq, raw["summary_text"]
+        return checkpoint.covered_until_seq, checkpoint.summary_text
     except Exception as e:  # noqa: BLE001
         logger.debug(f"Checkpoint window check failed: {e}")
         return None, None
@@ -1144,7 +1143,7 @@ async def _rebuild_chat_history_for_request(
     is_new_conversation: bool,
     origin_type: str,
     current_user: AuthenticatedPrincipal,
-) -> tuple[Any, tuple[str, str] | None, str | None]:
+) -> tuple[Any, tuple[str, str, str] | None, str | None]:
     """Rebuild history and handle regenerate-replaced-at cascades.
 
     Each returned message carries its source part seq under ``_seq``.
@@ -1223,13 +1222,19 @@ async def _rebuild_chat_history_for_request(
             await ConversationService.invalidate_memory_checkpoint(conversation_id)
             checkpoint_invalidated = True
 
-    preloaded_last_response: tuple[str, str] | None = None
+    preloaded_last_response: tuple[str, str, str] | None = None
     conversation_origin_type = getattr(conversation, "origin_type", None) or origin_type
     # On the regenerate path, ``invalidate_memory_checkpoint`` may have just
     # rewritten metadata, and the cached response id may point at a replaced turn.
     if not regenerate_after_user_part_id:
         raw_state = conversation_metadata.get(ConversationService.LAST_RESPONSE_ID_METADATA_KEY)
         preloaded_last_response = ConversationService._deserialize_last_response_state(raw_state)
+        if raw_state is not None and preloaded_last_response is None:
+            logger.warning(
+                "Clearing malformed persisted response-chain state",
+                data={"conversation_id": conversation_id},
+            )
+            await ConversationService.clear_last_response_id(conversation_id)
 
     if not is_new_conversation:
         from framework.agents.agent import Agent

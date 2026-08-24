@@ -7,6 +7,7 @@ the providers' real published prices. No live network.
 """
 
 import asyncio
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
@@ -15,6 +16,7 @@ import httpx
 import pytest
 
 from config import settings as config_settings
+from framework.billing.pricing import compute_cost
 import framework.llm.model_catalog as model_catalog
 from framework.llm.model_catalog import (
     CatalogSnapshot,
@@ -52,7 +54,6 @@ _OPENROUTER_MODELS = {
             "prompt": "0.0000002",
             "completion": "0.00000125",
             "input_cache_read": "0.00000002",
-            "input_cache_write": "0.0000002",
         },
         "context_length": 400000,
         "supported_parameters": ["top_p"],
@@ -70,7 +71,7 @@ _OPENROUTER_MODELS = {
     "positive/model": {
         "id": "positive/model",
         "name": "Positive Capability Model",
-        "pricing": {"prompt": "0.0000001", "completion": "0.0000002"},
+        "pricing": {"prompt": "0.0000001", "completion": "0.0000002", "input_cache_write": "0"},
         "context_length": 12345,
         "architecture": {"input_modalities": ["text"], "output_modalities": ["text"]},
         "supported_parameters": ["tools", "top_p"],
@@ -143,8 +144,8 @@ def test_litellm_per_token_rates_normalize_to_per_1k():
     assert rates["input"] == pytest.approx(0.005)
     assert rates["output"] == pytest.approx(0.03)
     assert rates["cached"] == pytest.approx(0.0005)
-    # OpenAI map has no cache_creation cost: cache creation is auto, priced at input.
-    assert rates["cache_write"] == pytest.approx(0.005)
+    # OpenAI publishes no cache-creation rate for this model; do not invent one.
+    assert rates["cache_write"] is None
     assert facts.context_window == 1050000
     assert facts.max_tokens == 128000
 
@@ -216,7 +217,7 @@ def test_litellm_tier_threshold_parsed_from_above_keys():
     assert tier["input"] == pytest.approx(0.01)
     assert tier["output"] == pytest.approx(0.045)
     assert tier["cached"] == pytest.approx(0.001)
-    assert tier["cache_write"] == pytest.approx(0.01)
+    assert tier["cache_write"] is None
 
 
 def test_litellm_service_tier_rates_are_parsed_from_map_keys():
@@ -233,7 +234,7 @@ def test_litellm_service_tier_rates_are_parsed_from_map_keys():
     assert service_tiers["priority"]["output"] == pytest.approx(0.009)
 
 
-def test_service_tier_cached_rate_inherits_base_cached_discount_when_missing():
+def test_service_tier_cached_rate_preserves_base_rate_when_missing():
     spec = get_code_model_spec("openai/gpt-5.5")
     entry = {
         "input_cost_per_token": 0.000005,
@@ -247,7 +248,7 @@ def test_service_tier_cached_rate_inherits_base_cached_discount_when_missing():
     assert facts is not None
     assert facts.service_tier_cost_per_1k_tokens is not None
     assert facts.service_tier_cost_per_1k_tokens["batch"]["input"] == pytest.approx(0.0025)
-    assert facts.service_tier_cost_per_1k_tokens["batch"]["cached"] == pytest.approx(0.00025)
+    assert facts.service_tier_cost_per_1k_tokens["batch"]["cached"] == pytest.approx(0.0005)
 
 
 def test_litellm_long_context_service_tier_rates_are_parsed_when_published():
@@ -261,7 +262,7 @@ def test_litellm_long_context_service_tier_rates_are_parsed_when_published():
     assert long_service_tiers["priority"]["output"] == pytest.approx(0.015)
 
 
-def test_long_context_service_tier_cached_rate_inherits_long_context_cached_discount_when_missing():
+def test_long_context_service_tier_cached_rate_preserves_base_rate_when_missing():
     spec = get_code_model_spec("openai/gpt-5.5")
     entry = {
         "input_cost_per_token": 0.000005,
@@ -278,7 +279,7 @@ def test_long_context_service_tier_cached_rate_inherits_long_context_cached_disc
     assert facts is not None
     assert facts.long_context_service_tier_cost_per_1k_tokens is not None
     assert facts.long_context_service_tier_cost_per_1k_tokens["batch"]["input"] == pytest.approx(0.005)
-    assert facts.long_context_service_tier_cost_per_1k_tokens["batch"]["cached"] == pytest.approx(0.0005)
+    assert facts.long_context_service_tier_cost_per_1k_tokens["batch"]["cached"] == pytest.approx(0.001)
 
 
 def test_tier_regex_parses_gemini_200k_threshold():
@@ -363,10 +364,24 @@ def test_openrouter_string_rates_normalize_to_per_1k():
         "input": pytest.approx(0.0002),
         "output": pytest.approx(0.00125),
         "cached": pytest.approx(0.00002),
-        "cache_write": pytest.approx(0.0002),
+        "cache_write": None,
     }
     assert facts.context_window == 400000
     assert facts.max_tokens == 128000
+
+
+def test_openrouter_explicit_zero_cache_write_rate_is_published():
+    model = json.loads(json.dumps(_OPENROUTER_MODELS["openai/gpt-5.4-nano"]))
+    model["pricing"]["input_cache_write"] = "0"
+
+    facts = model_catalog._openrouter_facts(
+        "openrouter/openai/gpt-5.4-nano",
+        get_code_model_spec("openrouter/openai/gpt-5.4-nano"),
+        {"openai/gpt-5.4-nano": model},
+    )
+
+    assert facts is not None
+    assert facts.cost_per_1k_tokens["cache_write"] == 0.0
 
 
 def test_openrouter_bad_string_rates_are_not_covered():
@@ -432,8 +447,7 @@ def test_xai_facts_override_litellm_field_by_field():
     assert rates["input"] == pytest.approx(0.003)
     assert rates["output"] == pytest.approx(0.015)
     assert rates["cached"] == pytest.approx(0.00075)
-    # xAI cache creation is auto, priced at the input rate.
-    assert rates["cache_write"] == pytest.approx(0.003)
+    assert rates["cache_write"] is None
     # Token limits stay litellm-sourced — xAI's catalog doesn't carry them.
     assert merged.context_window == litellm_facts.context_window
 
@@ -447,7 +461,7 @@ def test_xai_long_context_tier_applies():
     tier = merged.long_context_cost_per_1k_tokens
     assert tier["input"] == pytest.approx(0.0004)
     assert tier["output"] == pytest.approx(0.001)
-    assert tier["cache_write"] == pytest.approx(0.0004)
+    assert tier["cache_write"] is None
 
 
 def test_xai_entry_matches_via_alias():
@@ -590,6 +604,31 @@ def test_tier_rate_change_over_5x_rejects_model(monkeypatch):
     )
 
 
+def test_gemini_catalog_ignores_explicit_cache_write_rates():
+    raw_map = {key: dict(entry) for key, entry in _LITELLM_MAP.items()}
+    entry = raw_map["gemini/gemini-2.5-pro"]
+    entry.update(
+        {
+            "cache_creation_input_token_cost": 1.25e-06,
+            "cache_creation_input_token_cost_above_200k_tokens": 2.5e-06,
+            "cache_creation_input_token_cost_priority": 1.25e-06,
+            "cache_creation_input_token_cost_above_200k_tokens_priority": 2.5e-06,
+        }
+    )
+
+    facts = model_catalog._litellm_facts(
+        "gemini/gemini-2.5-pro",
+        get_code_model_spec("gemini/gemini-2.5-pro"),
+        raw_map,
+    )
+
+    assert facts is not None
+    assert facts.cost_per_1k_tokens["cache_write"] is None
+    assert facts.long_context_cost_per_1k_tokens["cache_write"] is None
+    assert facts.service_tier_cost_per_1k_tokens["priority"]["cache_write"] is None
+    assert facts.long_context_service_tier_cost_per_1k_tokens["priority"]["cache_write"] is None
+
+
 def test_zero_rate_rejects_model_when_code_rate_nonzero(monkeypatch):
     raw_map = {key: dict(entry) for key, entry in _LITELLM_MAP.items()}
     raw_map["claude-opus-4-6"]["input_cost_per_token"] = 0.0
@@ -597,6 +636,18 @@ def test_zero_rate_rejects_model_when_code_rate_nonzero(monkeypatch):
     snapshot = _refresh(ModelCatalogService())
     rejection = next(finding for finding in snapshot.rejected if finding["model"] == "anthropic/claude-opus-4-6")
     assert rejection["kind"] == "zero_rate"
+
+
+def test_missing_dynamic_rate_may_correct_an_active_overlay():
+    code_spec = get_code_model_spec("xai/grok-3")
+    effective_spec = replace(
+        code_spec,
+        cost_per_1k_tokens={**code_spec.cost_per_1k_tokens, "cache_write": 0.003},
+    )
+    facts = model_catalog._merge_xai_facts(code_spec, None, _XAI_MODELS[0])
+    assert facts is not None
+
+    assert model_catalog._validate_model_facts("xai/grok-3", effective_spec, facts) is None
 
 
 def test_zero_service_tier_rate_rejects_model_when_effective_rate_nonzero(monkeypatch):
@@ -679,7 +730,17 @@ def test_openrouter_source_updates_curated_and_discovers_new_catalog_models(monk
 
     assert snapshot.provenance["openrouter/openai/gpt-5.4-nano"] == "openrouter"
     assert snapshot.facts["openrouter/openai/gpt-5.4-nano"].max_tokens == 128000
-    assert get_model_spec("openrouter/openai/gpt-5.4-nano").supports_top_p is True
+    curated_spec = get_model_spec("openrouter/openai/gpt-5.4-nano")
+    assert curated_spec is not None
+    assert curated_spec.supports_top_p is True
+    assert curated_spec.cost_per_1k_tokens["cache_write"] is None
+    with pytest.raises(KeyError, match="cache-write pricing"):
+        compute_cost(
+            model_name="openrouter/openai/gpt-5.4-nano",
+            input_tokens=0,
+            output_tokens=0,
+            cache_write_tokens=1,
+        )
     discovered_id = "openrouter/not-curated/model"
     assert "openrouter/not-curated/model" not in snapshot.facts
     assert discovered_id in snapshot.discovered
@@ -703,8 +764,8 @@ def test_openrouter_source_updates_curated_and_discovers_new_catalog_models(monk
     assert spec.cost_per_1k_tokens == {
         "input": 0.0001,
         "output": 0.0002,
-        "cached": 0.0001,
-        "cache_write": 0.0001,
+        "cached": None,
+        "cache_write": None,
     }
 
     positive_id = "openrouter/positive/model"
@@ -712,6 +773,98 @@ def test_openrouter_source_updates_curated_and_discovers_new_catalog_models(monk
     assert positive_id in snapshot.discovered
     assert positive_spec is not None
     assert positive_spec.supports_top_p is True
+    assert positive_spec.cost_per_1k_tokens["cache_write"] == 0.0
+    zero_write_cost = compute_cost(
+        model_name=positive_id,
+        input_tokens=0,
+        output_tokens=0,
+        cache_write_tokens=1_000,
+    )
+    assert zero_write_cost["cache_write_cost_usd"] == 0.0
+    assert zero_write_cost["total_cost_usd"] == 0.0
+
+
+def test_openrouter_source_can_unpublish_optional_static_cache_rate(monkeypatch):
+    openrouter = {
+        "anthropic/claude-sonnet-4.6": {
+            "id": "anthropic/claude-sonnet-4.6",
+            "pricing": {
+                "prompt": "0.000003",
+                "completion": "0.000015",
+                "input_cache_read": "0.0000003",
+            },
+            "context_length": 1_000_000,
+            "top_provider": {"max_completion_tokens": 64_000},
+        }
+    }
+    _patch_sources(monkeypatch, openrouter=openrouter)
+
+    snapshot = _refresh(ModelCatalogService())
+
+    assert snapshot.provenance["openrouter/anthropic/claude-sonnet-4.6"] == "openrouter"
+    assert get_model_spec("openrouter/anthropic/claude-sonnet-4.6").cost_per_1k_tokens["cache_write"] is None
+
+
+@pytest.mark.parametrize(
+    ("route_provider", "raw_model_id"),
+    [("xai", "grok-discovered"), ("gemini", "gemini-discovered")],
+)
+def test_discovery_drops_cache_write_for_providers_without_cache_creation(route_provider, raw_model_id):
+    """xAI and Google publish no usable cache-creation operation.
+
+    Allowlisted models of these providers already carry ``cache_write: None``, so
+    a discovered sibling that picks an upstream cache-write price up would bill a
+    bucket the provider never charges.
+    """
+    discovered, rejected, _warnings = model_catalog._discover_litellm_models(
+        {
+            raw_model_id: {
+                "litellm_provider": route_provider,
+                "mode": "chat",
+                "input_cost_per_token": 0.000001,
+                "output_cost_per_token": 0.000002,
+                "cache_read_input_token_cost": 0.0000001,
+                "cache_creation_input_token_cost": 0.00000125,
+                "max_input_tokens": 128000,
+            }
+        },
+        fetched_at="2026-08-22T00:00:00+00:00",
+        static_model_ids=set(),
+    )
+
+    assert rejected == []
+    spec = next(iter(discovered.values()))
+    assert spec.cost_per_1k_tokens["cached"] == pytest.approx(0.0001)
+    assert spec.cost_per_1k_tokens["cache_write"] is None
+
+
+@pytest.mark.parametrize("missing_bucket", ["input_cost_per_token", "output_cost_per_token"])
+def test_litellm_discovery_rejects_models_without_required_prices(missing_bucket):
+    entry = {
+        "litellm_provider": "openai",
+        "mode": "chat",
+        "input_cost_per_token": 0.000001,
+        "output_cost_per_token": 0.000002,
+        "max_input_tokens": 128000,
+    }
+    del entry[missing_bucket]
+
+    discovered, rejected, _warnings = model_catalog._discover_litellm_models(
+        {"unpriced-model": entry},
+        fetched_at="2026-08-22T00:00:00+00:00",
+        static_model_ids=set(),
+    )
+
+    assert discovered == {}
+    assert rejected == [
+        {
+            "source": "litellm",
+            "model": "openai/unpriced-model",
+            "kind": "missing_price",
+            "field": "discovered",
+            "reason": "model lacks required live input/output pricing facts",
+        }
+    ]
 
 
 def test_litellm_source_discovers_new_direct_provider_models(monkeypatch):
@@ -735,6 +888,10 @@ def test_litellm_source_discovers_new_direct_provider_models(monkeypatch):
     raw_map["openrouter/example-live-model"] = {
         **raw_map["gpt-6-preview"],
         "litellm_provider": "openrouter",
+    }
+    raw_map["gemini-future"] = {
+        **raw_map["gpt-6-preview"],
+        "litellm_provider": "gemini",
     }
     _patch_sources(monkeypatch, raw_map=raw_map, openrouter={})
 
@@ -769,6 +926,9 @@ def test_litellm_source_discovers_new_direct_provider_models(monkeypatch):
         "cached": 0.0009,
         "cache_write": 0.009,
     }
+    gemini_spec = get_model_spec("gemini/gemini-future")
+    assert gemini_spec is not None
+    assert gemini_spec.cost_per_1k_tokens["cache_write"] is None
 
 
 def test_litellm_live_set_is_authoritative_and_aliases_collapse_to_one_model(monkeypatch):
@@ -1113,12 +1273,13 @@ def test_malformed_persisted_provenance_values_are_rejected(monkeypatch):
     assert "non-empty exact strings" in status["persisted_snapshot_last_error"]
 
 
-def test_malformed_persisted_rate_values_are_rejected(monkeypatch):
+@pytest.mark.parametrize(("bucket", "value"), [("input", None), ("output", None), ("input", float("inf"))])
+def test_malformed_persisted_required_rate_values_are_rejected(monkeypatch, bucket, value):
     _patch_sources(monkeypatch)
     path = Path(config_settings.MODEL_CATALOG_SNAPSHOT_PATH)
     _refresh(ModelCatalogService())
     payload = json.loads(path.read_text(encoding="utf-8"))
-    payload["snapshot"]["facts"]["openai/gpt-5.5"]["cost_per_1k_tokens"]["input"] = float("inf")
+    payload["snapshot"]["facts"]["openai/gpt-5.5"]["cost_per_1k_tokens"][bucket] = value
     path.write_text(json.dumps(payload), encoding="utf-8")
     clear_spec_overrides()
     service = ModelCatalogService()
@@ -1128,6 +1289,26 @@ def test_malformed_persisted_rate_values_are_rejected(monkeypatch):
     status = service.status()
     assert status["snapshot_active"] is False
     assert "invalid base rates" in status["persisted_snapshot_last_error"]
+
+
+def test_persisted_rate_table_missing_an_optional_bucket_is_rejected(monkeypatch):
+    """A dropped bucket is malformed, not a second spelling of "unpublished".
+
+    Billing fails closed on a ``None`` rate, so an absent key would give that
+    signal two representations — and a snapshot that lost one on the way to
+    disk would look like a supported operation with no rate.
+    """
+    _patch_sources(monkeypatch)
+    path = Path(config_settings.MODEL_CATALOG_SNAPSHOT_PATH)
+    _refresh(ModelCatalogService())
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    del payload["snapshot"]["facts"]["openai/gpt-5.5"]["cost_per_1k_tokens"]["cache_write"]
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    clear_spec_overrides()
+    service = ModelCatalogService()
+
+    assert service.load_persisted_snapshot() is False
+    assert "invalid base rates" in service.status()["persisted_snapshot_last_error"]
 
 
 def test_malformed_persisted_findings_are_rejected(monkeypatch):

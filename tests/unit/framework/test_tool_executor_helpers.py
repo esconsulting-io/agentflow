@@ -57,7 +57,7 @@ from framework.context.tool_context import (
 )
 from framework.exceptions import ToolError, ToolExecutionError
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.models.enums import ExecutionType, MessageRole
+from framework.models.enums import CACHED_TOOL_RESULT_KEY, ExecutionType, MessageRole
 from framework.models.executable import (
     USER_INTERACTION_WAIT_START_EVENTS,
     USER_INTERACTION_WAIT_TERMINAL_EVENTS,
@@ -2329,6 +2329,50 @@ class _CountingResultTool(_TerminalResultTool):
 
 
 @pytest.mark.asyncio
+async def test_tool_request_persists_signed_reasoning_with_exact_provenance(monkeypatch):
+    start_execution_part = AsyncMock(return_value=None)
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.ExecutionService.start_execution_part",
+        start_execution_part,
+    )
+    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox_1"))
+    executor = ToolExecutor(
+        tool_manager=_SingleToolManager(_TerminalResultTool(name="lookup", result={"ok": True})),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+    context = _make_context(
+        call_id="agent_call",
+        root_call_id="agent_call",
+        conversation_id="conv_reasoning",
+        verbose=True,
+    )
+    blocks = [{"type": "thinking", "thinking": "step", "signature": "sig"}]
+    provenance = {"model": "anthropic/claude-sonnet-4-20250514"}
+
+    async for _ in executor.execute(
+        tool_calls=[_tool_call("lookup", call_id="tool_1")],
+        context=context,
+        thinking_blocks=blocks,
+        reasoning_provenance=provenance,
+    ):
+        pass
+
+    assert start_execution_part.await_args.kwargs["extra_metadata"] == {
+        "thinking_blocks": blocks,
+        "reasoning_provenance": provenance,
+    }
+    # The live same-turn message states its provenance too, so the dispatch
+    # fence never has to trust an unmarked message.
+    live_assistant = next(
+        message
+        for message in context.conversation_history
+        if message.get("role") == MessageRole.ASSISTANT and "thinking_blocks" in message
+    )
+    assert live_assistant["reasoning_provenance"] == provenance
+
+
+@pytest.mark.asyncio
 async def test_repeated_identical_failed_tool_call_is_short_circuited():
     tool = _CountingRaisingTool(name="repeat_failure")
     executor = ToolExecutor(
@@ -2766,7 +2810,7 @@ async def test_get_cached_result_fitting_payload_reaches_live_tool_history_compl
     executor = _CapturingToolExecutor(
         tool_manager=_SingleToolManager(get_cached_result.get()),  # type: ignore[arg-type]
         memory_manager=ConversationMemoryManager(
-            config=MemoryConfig(max_conversation_messages=50),
+            config=MemoryConfig(),
         ),
         agent_name="TestAgent",
     )
@@ -3013,15 +3057,15 @@ async def test_cached_summary_preserves_reserved_artifact_ids(monkeypatch):
     async for _ in executor.execute(tool_calls=[_tool_call(tool.name)], context=ctx):
         pass
 
-    history_result = json.loads(
-        next(message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL)["content"]
-    )
+    tool_message = next(message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL)
+    history_result = json.loads(tool_message["content"])
     assert history_result == {
         "summary": "cached",
         "cache_id": "cache_1",
         "artifact_ids": ["art_selected"],
     }
-    assert enqueue_outbox_mock.await_args.args[1]["extra_metadata"]["cached_tool_result"] == history_result
+    assert tool_message[CACHED_TOOL_RESULT_KEY] == history_result
+    assert enqueue_outbox_mock.await_args.args[1]["extra_metadata"][CACHED_TOOL_RESULT_KEY] == history_result
 
 
 @pytest.mark.asyncio

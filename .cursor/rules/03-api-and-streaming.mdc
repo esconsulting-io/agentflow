@@ -237,7 +237,8 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
   `target_conversation_messages` to `keep_messages` in migration `0062`. The legacy alias was
   removed entirely.
 - `config.HISTORY_RECENT_TAIL_PCT` (default `0.40`) caps the recent-tail token budget as a fraction
-  of the active model's context window; models without a registered window skip the ceiling.
+  of the active model's context window; models without a registered window emit a warning and use
+  a conservative 16,000-token window so an unknown model cannot create an unbounded request.
 - Proactive compaction fires at `HISTORY_COMPACTION_THRESHOLD_PCT` (~90% of context usage) and
   emits a `system_event` conversation part with `trigger_reason` of `context_usage_threshold`,
   `reactive_context_exceeded`, or `manual_compress`. Sub-agent compaction events are scoped under

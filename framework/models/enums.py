@@ -30,6 +30,11 @@ USER_TURN_STARTED_AT_KEY = "_user_turn_started_at"
 # it like the other internal message keys.
 ACTIVE_TURN_RUNTIME_CONTEXT_KEY = "_active_turn_runtime_context"
 
+# Internal sidecar on tool messages whose content is a compact cached-result
+# summary. Hydration retention must not replace the summary because it carries
+# the durable cache reference; the LLM layer strips this sidecar before dispatch.
+CACHED_TOOL_RESULT_KEY = "cached_tool_result"
+
 # Sidecar key stamped on the system message dict by the prompt mixin when the
 # system prompt has stable prefixes followed by per-user/session-volatile text.
 # Its value is an int offset, or a tuple of int offsets, into the joined

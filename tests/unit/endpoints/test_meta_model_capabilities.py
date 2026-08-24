@@ -67,3 +67,33 @@ async def test_agent_model_selector_filters_models_without_tool_support(monkeypa
     ]
     assert "supportsSamplingParameters" not in models[0]["capabilities"]
     assert "supportsTopP" not in models[0]["capabilities"]
+
+
+async def test_model_payload_sends_unpublished_rates_as_null() -> None:
+    """An unpublished bucket is a fact about the model, not a missing field.
+
+    Billing fails closed on a ``None`` rate, so the payload states it rather
+    than dropping the key — key absence is indistinguishable from a client
+    reading an older response shape.
+    """
+    model_id = "openrouter/example/partial-pricing"
+    set_catalog_model_specs(
+        overrides={},
+        discovered={
+            model_id: ModelSpec(
+                provider="openrouter",
+                name="Partial pricing",
+                context_window=128000,
+                cost_per_1k_tokens={"input": 0.001, "output": 0.002, "cache_write": None},
+                supported_sampling_params=frozenset(),
+                released_at="2026-08-22",
+                catalog_source="openrouter",
+            )
+        },
+        snapshot_id="catalog:partial-pricing",
+    )
+
+    payload = meta._model_info_dict(model_id)
+
+    assert payload is not None
+    assert payload["costPer1kTokens"] == {"input": 0.001, "output": 0.002, "cache_write": None}

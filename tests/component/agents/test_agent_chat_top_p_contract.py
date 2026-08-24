@@ -10,6 +10,7 @@ import pytest
 
 from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
+from framework.agents.conversation_memory import ChainedContextCompactionUnsupported
 from framework.llm.litellm_service import (
     LiteLLMService,
     _BudgetReservationBundle,
@@ -132,3 +133,95 @@ async def test_agent_chat_forwards_top_p_for_an_affected_openai_responses_model(
     assert request_kwargs["model"] == "openai/gpt-5.5"
     assert request_kwargs["top_p"] == 0.8
     assert request_kwargs["_resolved_model"] is resolved_model
+
+
+@pytest.mark.asyncio
+async def test_agent_chat_rechecks_assembled_request_and_retries_once_after_compaction() -> None:
+    """The final guard must include provider-boundary content absent at turn-start."""
+    service = LiteLLMService(enable_cost_tracking=False)
+    agent = Agent(
+        name="ContextBudgetAgent",
+        llm_service=service,
+        llm_config={"model": "openai/gpt-5.4", "temperature": 1.0, "max_tokens": 20},
+        enable_reflection=False,
+        max_turns=1,
+    )
+
+    async def provider_stream():
+        yield SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(content="ok", reasoning_content=None, tool_calls=None),
+                    finish_reason="stop",
+                )
+            ],
+            model="openai/gpt-5.4",
+        )
+
+    recovered_history = [{"role": "user", "content": "short"}]
+    recovery = AsyncMock(return_value=recovered_history)
+    agent.memory_manager.reactive_recovery = recovery
+    with (
+        patch("framework.agents.conversation_memory.get_model_context_window", return_value=100),
+        patch.object(agent.memory_manager, "count_outbound_context_tokens", new=AsyncMock(side_effect=[90, 10])),
+        patch.object(service, "create_response", new=AsyncMock(return_value=provider_stream())) as request,
+    ):
+        async for _event, _payload in agent.chat(
+            messages=[{"role": "user", "content": "long"}],
+            context=ExecutionContext(call_id="context_budget", root_call_id="context_budget"),
+            params=LLMCallOverrides(model="openai/gpt-5.4", max_tokens=20),
+            system_messages=[{"role": "system", "content": "assembled instructions"}],
+            tools=[
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "lookup",
+                        "description": "Look up a value",
+                        "parameters": {"type": "object", "properties": {}},
+                    },
+                }
+            ],
+        ):
+            pass
+
+    recovery.assert_awaited_once()
+    request.assert_awaited_once()
+    request_messages = request.await_args.kwargs["messages"]
+    assert any(message.get("content") == "short" for message in request_messages)
+    assert any(message.get("content") == "assembled instructions" for message in request_messages)
+
+
+@pytest.mark.asyncio
+async def test_xai_chained_request_does_not_locally_compact_provider_owned_history() -> None:
+    """A chained xAI request must fail closed instead of compacting dead local state."""
+    service = LiteLLMService(enable_cost_tracking=False)
+    agent = Agent(
+        name="ChainedContextBudgetAgent",
+        llm_service=service,
+        llm_config={"model": "xai/grok-4", "temperature": 1.0, "max_tokens": 20},
+        enable_reflection=False,
+        max_turns=1,
+    )
+    context = ExecutionContext(call_id="xai_context_budget", root_call_id="xai_context_budget")
+    context.add_custom_metric("last_response_id", "resp_xai")
+    context.add_custom_metric("last_response_provider", "xai")
+    context.add_custom_metric("last_response_model", "xai/grok-4")
+    recovery = AsyncMock()
+    agent.memory_manager.reactive_recovery = recovery
+
+    with (
+        patch("framework.agents.conversation_memory.get_model_context_window", return_value=100),
+        patch.object(agent.memory_manager, "count_outbound_context_tokens", new=AsyncMock(return_value=90)),
+        patch.object(service, "create_response", new=AsyncMock()) as request,
+        pytest.raises(ChainedContextCompactionUnsupported, match="cannot measure or locally compact"),
+    ):
+        async for _event, _payload in agent.chat(
+            messages=[{"role": "user", "content": "pending"}],
+            context=context,
+            params=LLMCallOverrides(model="xai/grok-4", max_tokens=20),
+            system_messages=[],
+        ):
+            pass
+
+    recovery.assert_not_awaited()
+    request.assert_not_awaited()

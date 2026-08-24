@@ -154,9 +154,13 @@ def _minimal_run_state(*, execution_start: float = 0.0) -> _RunState:
     ``turn_state``, ``llmobs_handle`` (None → span close is a no-op), and
     ``execution_start`` (duration math). ``completed`` starts False so
     ``_do`` actually enters the (stubbed) turn loop."""
+
+    async def _drain_persistence() -> None:
+        return None
+
     return _RunState(
         request_context=RuntimeContext(),
-        response_chain=None,
+        response_chain=SimpleNamespace(drain_persistence=_drain_persistence),  # type: ignore[arg-type]
         executor=None,
         params=LLMCallOverrides(),
         system_messages=[],

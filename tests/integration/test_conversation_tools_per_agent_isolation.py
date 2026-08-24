@@ -362,12 +362,13 @@ async def test_search_current_conversation_recovers_a_turn_removed_from_live_his
 
         full_history = await rebuild(main_id, conversation=await ConversationService.get_conversation(main_id))
         compacted_history = await ConversationMemoryManager(
-            config=MemoryConfig(max_conversation_messages=4, keep_messages=2),
+            config=MemoryConfig(keep_messages=2),
             llm_service=_SummaryLLM(),
         ).manage_conversation_history(
             full_history,
             conversation_id=main_id,
             allow_background_checkpoint_refresh=False,
+            summarize_even_if_under_limit=True,
         )
 
         assert all("When does Acme renewal close?" not in str(message.get("content")) for message in compacted_history)

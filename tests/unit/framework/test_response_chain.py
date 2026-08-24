@@ -77,7 +77,7 @@ def test_prepare_metadata_empty_when_provider_is_none():
     ctx.add_custom_metric("last_response_id", "resp_abc")
     ctx.add_custom_metric("last_response_provider", "openai")
 
-    manager = ResponseChainManager(context=ctx, provider=None)
+    manager = ResponseChainManager(context=ctx, provider=None, model="openai/gpt-5.4")
     assert manager.prepare_metadata() == {}
 
 
@@ -85,17 +85,38 @@ def test_prepare_metadata_sets_previous_response_id_on_match():
     ctx = _make_root_context()
     ctx.add_custom_metric("last_response_id", "resp_abc")
     ctx.add_custom_metric("last_response_provider", "openai")
+    ctx.add_custom_metric("last_response_model", "openai/gpt-5.4")
 
-    manager = ResponseChainManager(context=ctx, provider="openai")
+    manager = ResponseChainManager(context=ctx, provider="openai", model="openai/gpt-5.4")
     assert manager.prepare_metadata() == {"previous_response_id": "resp_abc"}
+
+
+def test_prepare_metadata_skips_previous_response_id_for_different_model():
+    ctx = _make_root_context()
+    ctx.add_custom_metric("last_response_id", "resp_abc")
+    ctx.add_custom_metric("last_response_provider", "openai")
+    ctx.add_custom_metric("last_response_model", "openai/gpt-5.4")
+
+    manager = ResponseChainManager(context=ctx, provider="openai", model="openai/gpt-5.5")
+    assert manager.prepare_metadata() == {}
+
+
+def test_prepare_metadata_skips_legacy_state_without_model():
+    ctx = _make_root_context()
+    ctx.add_custom_metric("last_response_id", "resp_abc")
+    ctx.add_custom_metric("last_response_provider", "openai")
+
+    manager = ResponseChainManager(context=ctx, provider="openai", model="openai/gpt-5.4")
+    assert manager.prepare_metadata() == {}
 
 
 def test_prepare_metadata_rejects_malformed_response_id():
     ctx = _make_root_context()
     ctx.add_custom_metric("last_response_id", "resp_abc  ")
     ctx.add_custom_metric("last_response_provider", "openai")
+    ctx.add_custom_metric("last_response_model", "openai/gpt-5.4")
 
-    manager = ResponseChainManager(context=ctx, provider="openai")
+    manager = ResponseChainManager(context=ctx, provider="openai", model="openai/gpt-5.4")
     with pytest.raises(ValueError, match="last_response_id cannot include leading or trailing whitespace"):
         manager.prepare_metadata()
 
@@ -107,7 +128,7 @@ def test_prepare_metadata_skips_when_provider_mismatched():
     ctx.add_custom_metric("last_response_id", "resp_abc")
     ctx.add_custom_metric("last_response_provider", "xai")
 
-    manager = ResponseChainManager(context=ctx, provider="openai")
+    manager = ResponseChainManager(context=ctx, provider="openai", model="openai/gpt-5.4")
     assert manager.prepare_metadata() == {}
 
 
@@ -116,7 +137,7 @@ def test_prepare_metadata_skips_when_id_missing_or_blank():
     ctx.add_custom_metric("last_response_id", "")
     ctx.add_custom_metric("last_response_provider", "openai")
 
-    manager = ResponseChainManager(context=ctx, provider="openai")
+    manager = ResponseChainManager(context=ctx, provider="openai", model="openai/gpt-5.4")
     assert manager.prepare_metadata() == {}
 
 
@@ -130,7 +151,7 @@ async def test_record_clears_stale_response_id_for_non_chainable_provider():
     ctx = _make_root_context()
     ctx.add_custom_metric("last_response_id", "resp_stale")
     ctx.add_custom_metric("last_response_provider", "openai")
-    manager = ResponseChainManager(context=ctx, provider=None)
+    manager = ResponseChainManager(context=ctx, provider=None, model="openai/gpt-5.4")
 
     with (
         patch(
@@ -157,7 +178,7 @@ async def test_record_clears_at_most_once_per_run_for_non_chainable_provider():
     ctx = _make_root_context()
     ctx.add_custom_metric("last_response_id", "resp_stale")
     ctx.add_custom_metric("last_response_provider", "openai")
-    manager = ResponseChainManager(context=ctx, provider=None)
+    manager = ResponseChainManager(context=ctx, provider=None, model="openai/gpt-5.4")
 
     with patch(
         "framework.services.conversation_service.ConversationService.clear_last_response_id",
@@ -175,7 +196,7 @@ async def test_record_skips_clear_when_load_proved_no_persisted_id():
     """When the prechecked endpoint seam proved the row holds no id, the
     non-chaining record() issues zero clearing UPDATEs."""
     ctx = _make_root_context()
-    manager = ResponseChainManager(context=ctx, provider=None)
+    manager = ResponseChainManager(context=ctx, provider=None, model="openai/gpt-5.4")
 
     with patch(
         "framework.services.conversation_service.ConversationService.clear_last_response_id",
@@ -199,7 +220,7 @@ async def test_record_clears_once_after_provider_switch_to_non_chaining():
     # Endpoint preloaded a persisted id from the prior chaining turn.
     ctx.add_custom_metric("last_response_id", "resp_from_prior_openai_turn")
     ctx.add_custom_metric("last_response_provider", "openai")
-    manager = ResponseChainManager(context=ctx, provider=None)
+    manager = ResponseChainManager(context=ctx, provider=None, model="openai/gpt-5.4")
 
     with patch(
         "framework.services.conversation_service.ConversationService.clear_last_response_id",
@@ -215,7 +236,7 @@ async def test_record_clears_once_after_provider_switch_to_non_chaining():
 @pytest.mark.asyncio
 async def test_record_persists_new_response_id_for_root_agent():
     ctx = _make_root_context()
-    manager = ResponseChainManager(context=ctx, provider="openai")
+    manager = ResponseChainManager(context=ctx, provider="openai", model="openai/gpt-5.4")
 
     with patch(
         "framework.services.conversation_service.ConversationService.set_last_response_id",
@@ -223,15 +244,16 @@ async def test_record_persists_new_response_id_for_root_agent():
     ) as mock_set:
         await manager.record({"response_id": "resp_abc"})
 
-    mock_set.assert_awaited_once_with("conv_1", "resp_abc", "openai")
+    mock_set.assert_awaited_once_with("conv_1", "resp_abc", "openai", "openai/gpt-5.4")
     assert ctx.custom_metrics["last_response_id"] == "resp_abc"
     assert ctx.custom_metrics["last_response_provider"] == "openai"
+    assert ctx.custom_metrics["last_response_model"] == "openai/gpt-5.4"
 
 
 @pytest.mark.asyncio
 async def test_record_rejects_malformed_response_id():
     ctx = _make_root_context()
-    manager = ResponseChainManager(context=ctx, provider="openai")
+    manager = ResponseChainManager(context=ctx, provider="openai", model="openai/gpt-5.4")
 
     with pytest.raises(ValueError, match="response_id cannot include leading or trailing whitespace"):
         await manager.record({"response_id": "resp_abc "})
@@ -244,7 +266,7 @@ async def test_record_sub_agent_updates_metrics_but_skips_db():
     conversation metadata — that row belongs to the root agent.
     """
     ctx = _make_sub_agent_context()
-    manager = ResponseChainManager(context=ctx, provider="openai")
+    manager = ResponseChainManager(context=ctx, provider="openai", model="openai/gpt-5.4")
 
     with patch(
         "framework.services.conversation_service.ConversationService.set_last_response_id",
@@ -263,7 +285,7 @@ async def test_record_clears_response_id_when_missing_in_payload():
     ctx = _make_root_context()
     ctx.add_custom_metric("last_response_id", "resp_stale")
     ctx.add_custom_metric("last_response_provider", "openai")
-    manager = ResponseChainManager(context=ctx, provider="openai")
+    manager = ResponseChainManager(context=ctx, provider="openai", model="openai/gpt-5.4")
 
     with patch(
         "framework.services.conversation_service.ConversationService.clear_last_response_id",
@@ -283,7 +305,7 @@ async def test_record_swallows_persist_errors_but_still_updates_metrics():
     for the rest of the request.
     """
     ctx = _make_root_context()
-    manager = ResponseChainManager(context=ctx, provider="openai")
+    manager = ResponseChainManager(context=ctx, provider="openai", model="openai/gpt-5.4")
 
     with patch(
         "framework.services.conversation_service.ConversationService.set_last_response_id",
@@ -300,7 +322,7 @@ async def test_record_swallows_clear_errors():
     ctx = _make_root_context()
     ctx.add_custom_metric("last_response_id", "resp_stale")
     ctx.add_custom_metric("last_response_provider", "openai")
-    manager = ResponseChainManager(context=ctx, provider="openai")
+    manager = ResponseChainManager(context=ctx, provider="openai", model="openai/gpt-5.4")
 
     with patch(
         "framework.services.conversation_service.ConversationService.clear_last_response_id",
@@ -322,7 +344,7 @@ async def test_handle_stale_id_error_clears_metrics_and_persists_for_root():
     ctx = _make_root_context()
     ctx.add_custom_metric("last_response_id", "resp_stale")
     ctx.add_custom_metric("last_response_provider", "openai")
-    manager = ResponseChainManager(context=ctx, provider="openai")
+    manager = ResponseChainManager(context=ctx, provider="openai", model="openai/gpt-5.4")
 
     err = SimpleNamespace(previous_response_id="resp_stale", model="openai/gpt-5.1-mini")
 
@@ -342,7 +364,7 @@ async def test_prompt_change_clears_native_continuation_before_next_model_call()
     ctx = _make_root_context()
     ctx.add_custom_metric("last_response_id", "resp_old_prompt")
     ctx.add_custom_metric("last_response_provider", "openai")
-    manager = ResponseChainManager(context=ctx, provider="openai")
+    manager = ResponseChainManager(context=ctx, provider="openai", model="openai/gpt-5.4")
 
     with patch(
         "framework.services.conversation_service.ConversationService.clear_last_response_id",
@@ -363,11 +385,11 @@ async def test_stale_id_clear_wins_over_inflight_record_persist():
     last DB write must be the clear.
     """
     ctx = _make_root_context()
-    manager = ResponseChainManager(context=ctx, provider="openai")
+    manager = ResponseChainManager(context=ctx, provider="openai", model="openai/gpt-5.4")
 
     db_ops: list[str] = []
 
-    async def _slow_set(conversation_id, response_id, provider):  # noqa: ARG001
+    async def _slow_set(conversation_id, response_id, provider, model):  # noqa: ARG001
         # Genuinely in-flight when the stale-id clear is issued.
         await asyncio.sleep(0.05)
         db_ops.append("set")
@@ -399,12 +421,35 @@ async def test_stale_id_clear_wins_over_inflight_record_persist():
 
 
 @pytest.mark.asyncio
+async def test_terminal_drain_waits_for_inflight_response_id_persist():
+    manager = ResponseChainManager(
+        context=_make_root_context(),
+        provider="openai",
+        model="openai/gpt-5.4",
+    )
+    persisted = asyncio.Event()
+
+    async def _set(*_args):
+        await asyncio.sleep(0.01)
+        persisted.set()
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.set_last_response_id",
+        new=_set,
+    ):
+        await manager.record({"response_id": "resp_terminal"})
+        await manager.drain_persistence()
+
+    assert persisted.is_set()
+
+
+@pytest.mark.asyncio
 async def test_handle_stale_id_error_sub_agent_skips_db_clear():
     # Sub-agent scope must not clear the root conversation's persisted ID.
     ctx = _make_sub_agent_context()
     ctx.add_custom_metric("last_response_id", "resp_stale")
     ctx.add_custom_metric("last_response_provider", "openai")
-    manager = ResponseChainManager(context=ctx, provider="openai")
+    manager = ResponseChainManager(context=ctx, provider="openai", model="openai/gpt-5.4")
 
     err = SimpleNamespace(previous_response_id="resp_stale", model="openai/gpt-5.1-mini")
 
@@ -423,7 +468,7 @@ async def test_handle_stale_id_error_sub_agent_skips_db_clear():
 async def test_handle_stale_id_error_swallows_db_errors():
     ctx = _make_root_context()
     ctx.add_custom_metric("last_response_id", "resp_stale")
-    manager = ResponseChainManager(context=ctx, provider="openai")
+    manager = ResponseChainManager(context=ctx, provider="openai", model="openai/gpt-5.4")
 
     err = SimpleNamespace(previous_response_id="resp_stale", model="openai/gpt-5.1-mini")
 
@@ -449,7 +494,7 @@ async def test_load_swallows_db_errors_during_lookup():
     without a chained response_id rather than breaking the user's turn.
     """
     ctx = _make_root_context()
-    manager = ResponseChainManager(context=ctx, provider="openai")
+    manager = ResponseChainManager(context=ctx, provider="openai", model="openai/gpt-5.4")
 
     with patch(
         "framework.services.conversation_service.ConversationService.get_last_response_id",
@@ -468,7 +513,8 @@ async def test_load_swallows_db_errors_during_interrupted_turn_clear():
     ctx = _make_root_context()
     ctx.add_custom_metric("last_response_id", "resp_stale")
     ctx.add_custom_metric("last_response_provider", "openai")
-    manager = ResponseChainManager(context=ctx, provider="openai")
+    ctx.add_custom_metric("last_response_model", "openai/gpt-5.4")
+    manager = ResponseChainManager(context=ctx, provider="openai", model="openai/gpt-5.4")
 
     with patch(
         "framework.services.conversation_service.ConversationService.clear_last_response_id",

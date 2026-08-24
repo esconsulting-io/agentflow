@@ -5,7 +5,7 @@ from collections.abc import Awaitable, Callable, Collection, Sequence
 from datetime import datetime
 from inspect import isawaitable
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from sqlalchemy import and_, bindparam, func, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -31,6 +31,7 @@ from framework.database.migration_models import (
 )
 from framework.exceptions import OptimisticLockError
 from framework.logging.enhanced_logger import get_logger
+from framework.services.agent_chat_error_classifier import ERROR_CLASSIFICATION_KEYS
 from framework.services.conversation_stream_signatures import pending_execution_signature
 from framework.services.execution_contract import (
     EXECUTION_REQUEST_PART_TYPES,
@@ -47,11 +48,113 @@ from framework.services.trace_phase_payloads import (
 )
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_naive
+from framework.workflow_output import WORKFLOW_OUTPUT_METADATA_KEY
 
 logger = get_logger()
 
 
 class _ConversationPartsMixin:
+    if TYPE_CHECKING:
+        _FIELD_TO_COLUMN: dict[str, str]
+
+        def _conversation_part_update_value(self, key: str, value: Any) -> Any: ...
+
+    # Operational metadata: row bookkeeping the LLM never sees when history is
+    # replayed. Everything NOT listed here is assumed replay-visible, so a key
+    # this module has never heard of costs a snapshot rebuild rather than
+    # serving history the model has already outgrown. An allowlist of
+    # replay-visible keys had the failure the other way round: whoever adds the
+    # next replayed sidecar has no reason to visit this file, and their key
+    # would silently be classified invisible.
+    #
+    # Only the two update paths that pass ``bump_structural_version=False``
+    # (``checkpoint_assistant_message_state`` and ``complete_execution_part``)
+    # consult this, so the list covers exactly the keys those writes carry.
+    _NON_REPLAY_METADATA_KEYS = frozenset(
+        {
+            # Durable streaming checkpoint state (ExecutionService).
+            "content_type",
+            "stream_state",
+            "partial",
+            "trace_transcript",
+            "trace_phase_name",
+            # Failure classification for the error UI.
+            "is_error",
+            "error_type",
+            "error_message",
+            "error_info",
+            *ERROR_CLASSIFICATION_KEYS,
+            # Reflection bookkeeping stamped on the assistant row.
+            "reflection_outcome",
+            "reflection_attempt",
+            "reflection_attempts",
+            "reflection_max_attempts",
+            "reflection_forced_final",
+            "reflection_rejected",
+            "reflection_rejected_count",
+            "reflection_history",
+            "reflection_reason",
+            "reflection_event_persist_failed",
+            # Final-turn markers read by the timeline and workflow output, not
+            # by the history rebuilder.
+            "final_response",
+            WORKFLOW_OUTPUT_METADATA_KEY,
+            "truncated",
+            # Execution timing and outcome bookkeeping.
+            "queued_at",
+            "queued_ms",
+            "approval_requested_at",
+            "approval_wait_ms",
+            "tool_timing_ms",
+            "completed_at_source",
+            "terminal_outcome",
+            "cancelled",
+        }
+    )
+    _CANONICAL_REPLAY_COLUMNS = frozenset(
+        {
+            "part_type",
+            "seq",
+            "content",
+            "enrichment_data",
+            "call_id",
+            "parent_call_id",
+            "root_call_id",
+            "tool_name",
+            "input_data",
+            "output_data",
+            "error_info",
+            "extra_metadata",
+            "started_at",
+            "replaced_at",
+        }
+    )
+
+    def _apply_part_updates(self, row: ConversationPart, updates: dict[str, Any]) -> bool:
+        """Apply validated updates and report whether replay-visible state changed."""
+        canonical_replay_change = False
+        for key, value in updates.items():
+            column = self._FIELD_TO_COLUMN.get(key, key)
+            if not hasattr(row, column):
+                raise ValueError(f"Unknown conversation part update field {key!r}")
+            update_value = self._conversation_part_update_value(column, value)
+            current_value = getattr(row, column)
+            if column == "extra_metadata":
+                current_value = self._replay_metadata(current_value)
+                replay_value = self._replay_metadata(update_value)
+            else:
+                replay_value = update_value
+            if column in self._CANONICAL_REPLAY_COLUMNS and current_value != replay_value:
+                canonical_replay_change = True
+            setattr(row, column, update_value)
+        return canonical_replay_change
+
+    @classmethod
+    def _replay_metadata(cls, value: Any) -> dict[str, Any]:
+        if not isinstance(value, dict):
+            return {}
+        return {key: item for key, item in value.items() if key not in cls._NON_REPLAY_METADATA_KEYS}
+
     @staticmethod
     def _part_is_structural_history_write(part: ConversationPartData) -> bool:
         metadata = part.extra_metadata if isinstance(part.extra_metadata, dict) else {}
@@ -522,6 +625,7 @@ class _ConversationPartsMixin:
         *,
         bump_conversation_activity: bool = False,
         bump_replay_version: bool = True,
+        bump_structural_version: bool = True,
         session: AsyncSession | None = None,
     ) -> ConversationPartData | None:
         """Update an existing conversation part record.
@@ -529,6 +633,11 @@ class _ConversationPartsMixin:
         ``bump_conversation_activity`` refreshes the parent conversation's
         activity/replay metadata. For visible root messages this also bumps
         ``last_message_at`` for unread calculations.
+
+        ``bump_structural_version`` controls whether replay-version activity
+        invalidates the structural history snapshot. A caller may suppress
+        that invalidation for bookkeeping-only updates; a changed canonical
+        replay field still invalidates the snapshot.
         """
 
         async def _update(active_session: AsyncSession, *, commit: bool) -> ConversationPartData | None:
@@ -541,14 +650,11 @@ class _ConversationPartsMixin:
                 {"conversation_id": db_part.conversation_id},
             )
 
-            for key, value in updates.items():
-                column = self._FIELD_TO_COLUMN.get(key, key)
-                if not hasattr(db_part, column):
-                    raise ValueError(f"Unknown conversation part update field {key!r}")
-                setattr(db_part, column, self._conversation_part_update_value(column, value))
+            canonical_replay_change = self._apply_part_updates(db_part, updates)
 
             if updates.get("status") in ["completed", "failed", "cancelled"] and db_part.completed_at is None:
                 db_part.completed_at = utc_now_naive()
+            structural_bump = bump_structural_version or canonical_replay_change
             if bump_conversation_activity:
                 # Visibility is computed against the POST-setattr ORM
                 # state, so this answers "does the part look visible
@@ -568,11 +674,13 @@ class _ConversationPartsMixin:
                 # GREATEST + COALESCE-to-epoch keeps both timestamps
                 # monotonic under concurrent commits — see the same
                 # pattern in ``create_conversation_part``.
-                replay_clause = (
-                    ", replay_version = replay_version + 1, structural_version = structural_version + 1"
-                    if bump_replay_version
-                    else ""
-                )
+                replay_clause = ""
+                if bump_replay_version:
+                    replay_clause = ", replay_version = replay_version + 1"
+                    if structural_bump:
+                        replay_clause += ", structural_version = structural_version + 1"
+                elif structural_bump:
+                    replay_clause = ", structural_version = structural_version + 1"
                 await active_session.execute(
                     text(
                         "UPDATE conversations "
@@ -591,11 +699,21 @@ class _ConversationPartsMixin:
                     },
                 )
             elif bump_replay_version:
+                structural_clause = ", structural_version = structural_version + 1" if structural_bump else ""
                 await active_session.execute(
                     text(
                         "UPDATE conversations "
-                        "SET replay_version = replay_version + 1, "
-                        "    structural_version = structural_version + 1 "
+                        "SET replay_version = replay_version + 1 "
+                        f"{structural_clause} "
+                        "WHERE id = :conversation_id"
+                    ),
+                    {"conversation_id": db_part.conversation_id},
+                )
+            elif structural_bump:
+                await active_session.execute(
+                    text(
+                        "UPDATE conversations "
+                        "SET structural_version = structural_version + 1 "
                         "WHERE id = :conversation_id"
                     ),
                     {"conversation_id": db_part.conversation_id},
@@ -633,12 +751,6 @@ class _ConversationPartsMixin:
         the two operations can't leave the request marked ``completed``
         with no matching response.
         """
-
-        def _apply_part_updates(row: ConversationPart, updates: dict[str, Any]) -> None:
-            for key, value in updates.items():
-                if not hasattr(row, key):
-                    continue
-                setattr(row, key, self._conversation_part_update_value(key, value))
 
         async def _complete(active_session: AsyncSession, *, commit: bool) -> ConversationPartData | None:
             conversation_id_result = await active_session.execute(
@@ -698,7 +810,7 @@ class _ConversationPartsMixin:
                 )
                 response_values["seq"] = response_seq
 
-            _apply_part_updates(request_row, request_values)
+            canonical_replay_change = self._apply_part_updates(request_row, request_values)
             terminal_status = request_values.get("status") in ("completed", "failed", "cancelled")
             if terminal_status and request_row.completed_at is None:
                 request_row.completed_at = completed_at
@@ -710,9 +822,12 @@ class _ConversationPartsMixin:
             )
             response_row_created = response_row is None
             if response_row is not None:
-                _apply_part_updates(response_row, response_values)
+                canonical_replay_change = (
+                    self._apply_part_updates(response_row, response_values) or canonical_replay_change
+                )
                 if request_row.replaced_at is not None and response_row.replaced_at is None:
                     response_row.replaced_at = request_row.replaced_at
+                    canonical_replay_change = True
                 if response_terminal_status and response_row.completed_at is None:
                     response_row.completed_at = completed_at
             else:
@@ -742,9 +857,9 @@ class _ConversationPartsMixin:
                     feedback=None,
                     feedback_updated_at=None,
                 )
-                _apply_part_updates(response_row, response_values)
+                self._apply_part_updates(response_row, response_values)
                 if response_terminal_status and response_row.completed_at is None:
-                    _apply_part_updates(response_row, {"completed_at": completed_at})
+                    response_row.completed_at = completed_at
                 active_session.add(response_row)
 
             # Bump parent conversation's ``updated_at`` so the sidebar
@@ -752,15 +867,18 @@ class _ConversationPartsMixin:
             # sub-agent responses are never user-visible, so
             # ``last_message_at`` is intentionally left alone — that
             # column drives the SPA's unread blue-dot.
-            history_cursor_clause = (
-                "append_seq = append_seq + 1" if response_row_created else "structural_version = structural_version + 1"
-            )
+            history_cursor_clauses = [
+                "replay_version = replay_version + 1",
+            ]
+            if response_row_created:
+                history_cursor_clauses.append("append_seq = append_seq + 1")
+            if canonical_replay_change:
+                history_cursor_clauses.append("structural_version = structural_version + 1")
             await active_session.execute(
                 text(
                     "UPDATE conversations "
                     "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now), "
-                    "    replay_version = replay_version + 1, "
-                    f"    {history_cursor_clause} "
+                    f"    {', '.join(history_cursor_clauses)} "
                     "WHERE id = :conversation_id"
                 ),
                 {"now": utc_now_naive(), "conversation_id": request_row.conversation_id},
@@ -1322,12 +1440,6 @@ class _ConversationPartsMixin:
                         ConversationPart.id,
                     )
                 )
-                result = await session.execute(sub_agent_stmt)
-                prior_call_ids = [row[0] for row in result.all()]
-
-                if not prior_call_ids:
-                    return []
-
                 # Load all children of those invocations. Replaced children
                 # are filtered for the same reason as the parents above.
                 children_stmt = (
@@ -1335,7 +1447,7 @@ class _ConversationPartsMixin:
                     .where(
                         ConversationPart.conversation_id == conversation_id,
                         active_parts_filter(),
-                        ConversationPart.parent_call_id.in_(prior_call_ids),
+                        ConversationPart.parent_call_id.in_(sub_agent_stmt),
                         ConversationPart.seq < before_seq,
                     )
                     .order_by(

@@ -452,20 +452,72 @@ async def test_record_run_guardrail_evaluation_delegates_atomic_write():
 @pytest.mark.asyncio
 async def test_set_last_response_id_rejects_repaired_tokens():
     with pytest.raises(ValueError, match="response_id cannot include leading or trailing whitespace"):
-        await ConversationService.set_last_response_id("conv_1", " resp_123", "openai")
+        await ConversationService.set_last_response_id("conv_1", " resp_123", "openai", "openai/gpt-5.4")
 
     with pytest.raises(ValueError, match="provider cannot include leading or trailing whitespace"):
-        await ConversationService.set_last_response_id("conv_1", "resp_123", " openai")
+        await ConversationService.set_last_response_id("conv_1", "resp_123", " openai", "openai/gpt-5.4")
+
+
+@pytest.mark.asyncio
+async def test_set_last_response_id_persists_exact_model():
+    with patch(
+        "framework.services.conversation_service.ConversationService.update_conversation",
+        new=AsyncMock(),
+    ) as mock_update:
+        await ConversationService.set_last_response_id("conv_1", "resp_123", "openai", "openai/gpt-5.4")
+
+    mock_update.assert_awaited_once_with(
+        "conv_1",
+        metadata={
+            ConversationService.LAST_RESPONSE_ID_METADATA_KEY: {
+                "provider": "openai",
+                "response_id": "resp_123",
+                "model": "openai/gpt-5.4",
+            }
+        },
+        return_updated=False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_get_last_response_id_requires_exact_model_match():
+    conversation = SimpleNamespace(
+        metadata={
+            ConversationService.LAST_RESPONSE_ID_METADATA_KEY: {
+                "provider": "openai",
+                "response_id": "resp_123",
+                "model": "openai/gpt-5.4",
+            }
+        }
+    )
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation",
+        new=AsyncMock(return_value=conversation),
+    ):
+        assert (
+            await ConversationService.get_last_response_id("conv_1", provider="openai", model="openai/gpt-5.4")
+            == "resp_123"
+        )
+        assert (
+            await ConversationService.get_last_response_id("conv_1", provider="openai", model="openai/gpt-5.5") is None
+        )
 
 
 def test_deserialize_last_response_state_ignores_malformed_stored_values():
     for value in (
-        {"provider": " openai", "response_id": "resp_123"},
-        {"provider": "openai", "response_id": " resp_123"},
-        {"provider": "anthropic", "response_id": "resp_123"},
-        {"provider": "openai", "response_id": ""},
+        {"provider": " openai", "response_id": "resp_123", "model": "openai/gpt-5.4"},
+        {"provider": "openai", "response_id": " resp_123", "model": "openai/gpt-5.4"},
+        {"provider": "anthropic", "response_id": "resp_123", "model": "openai/gpt-5.4"},
+        {"provider": "openai", "response_id": "", "model": "openai/gpt-5.4"},
+        {"provider": "openai", "response_id": "resp_123"},
     ):
         assert ConversationService._deserialize_last_response_state(value) is None
+
+
+def test_deserialize_last_response_state_preserves_exact_model():
+    assert ConversationService._deserialize_last_response_state(
+        {"provider": "openai", "response_id": "resp_123", "model": "openai/gpt-5.4"}
+    ) == ("openai", "resp_123", "openai/gpt-5.4")
 
 
 @pytest.mark.asyncio
@@ -786,6 +838,7 @@ async def test_get_or_create_conversation_by_origin_always_creates_when_origin_i
 @pytest.mark.asyncio
 async def test_delete_conversation_removes_agent_lab_children_before_parent():
     result_cache = AsyncMock()
+    history_cache = AsyncMock()
     db = AsyncMock()
     db.get_conversation.return_value = SimpleNamespace(
         id="conv_lab",
@@ -808,11 +861,17 @@ async def test_delete_conversation_removes_agent_lab_children_before_parent():
     with (
         patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)),
         patch("framework.tools.result_cache.get_result_cache", return_value=result_cache),
+        patch("framework.agents.history_rebuilder.invalidate_history_caches", new=history_cache),
     ):
         deleted = await ConversationService.delete_conversation("conv_lab")
 
     assert deleted is True
     assert result_cache.clear_conversation.await_args_list == [
+        call("conv_lane_a"),
+        call("conv_lane_b"),
+        call("conv_lab"),
+    ]
+    assert history_cache.await_args_list == [
         call("conv_lane_a"),
         call("conv_lane_b"),
         call("conv_lab"),

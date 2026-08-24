@@ -19,8 +19,34 @@ class _Artifact:
     content: Any
 
 
-def _runtime(conversation_id: str = "conv_current"):
-    return build_tool_runtime_context(call_id="call_cached_result_test", conversation_id=conversation_id)
+def _runtime(conversation_id: str = "conv_current", history: list[dict[str, Any]] | None = None):
+    return build_tool_runtime_context(
+        call_id="call_cached_result_test",
+        conversation_id=conversation_id,
+        conversation_history=history,
+    )
+
+
+def _active_eviction_history(call_id: str) -> list[dict[str, Any]]:
+    return [
+        {
+            "role": "tool",
+            "name": "heavy_tool",
+            "tool_call_id": call_id,
+            "content": f"[Evicted heavy_tool result. To re-fetch, call get_cached_result with cache_id='{call_id}'.]",
+        }
+    ]
+
+
+def _capture_refetch_metrics(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, list[str] | None, dict[str, object]]]:
+    calls: list[tuple[str, list[str] | None, dict[str, object]]] = []
+    monkeypatch.setattr(
+        cached_result_module,
+        "safe_increment",
+        lambda metric, tags=None, **kwargs: calls.append((metric, tags, kwargs)),
+        raising=False,
+    )
+    return calls
 
 
 def _install_resolved_payload(monkeypatch, *, cache_id: str, payload: dict[str, Any]) -> None:
@@ -110,6 +136,90 @@ async def test_get_cached_result_returns_complete_fitting_payload_for_every_sour
     assert await get_cached_result(cache_id, runtime=_runtime()) == payload
 
 
+def _install_refetch_failure(monkeypatch, outcome: str) -> None:
+    """Make the resolve step fail in the way that maps to *outcome*."""
+    if outcome == "not_ready":
+
+        async def _response(_conversation_id: str, _call_id: str):
+            return SimpleNamespace(call_id="call_refetch", output_data=None, part_type="tool_response")
+
+        monkeypatch.setattr(
+            "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
+            _response,
+        )
+        return
+    if outcome == "not_found":
+
+        async def _missing(_conversation_id: str, _call_id: str):
+            return None
+
+        monkeypatch.setattr(
+            "tools.internal.cached_result.ConversationService.get_execution_request_by_call_id",
+            _missing,
+        )
+        monkeypatch.setattr(
+            "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
+            _missing,
+        )
+        return
+    if outcome == "too_large":
+        monkeypatch.setattr(result_serialization, "HISTORY_RESULT_PREVIEW_CHARS", 300)
+        _install_resolved_payload(monkeypatch, cache_id="call_refetch", payload={"text": "x" * 301})
+        return
+
+    async def _error(_conversation_id: str, _call_id: str):
+        raise RuntimeError("lookup failed")
+
+    monkeypatch.setattr(
+        "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
+        _error,
+    )
+
+
+@pytest.mark.parametrize(
+    ("outcome", "expected_error"),
+    [
+        ("not_ready", ToolError),
+        ("not_found", ToolError),
+        ("too_large", ToolError),
+        ("error", RuntimeError),
+    ],
+)
+@pytest.mark.asyncio
+async def test_active_eviction_refetch_failure_reports_its_outcome_and_propagates(monkeypatch, outcome, expected_error):
+    """Every refetch failure keeps raising, and says which kind it was.
+
+    The failure classification is what makes the ledger's refetch counter
+    readable; the `raise` after it is what keeps a provider fault from being
+    swallowed into a silent miss.
+    """
+    _install_refetch_failure(monkeypatch, outcome)
+    calls = _capture_refetch_metrics(monkeypatch)
+
+    with pytest.raises(expected_error):
+        await get_cached_result(
+            "call_refetch",
+            runtime=_runtime(history=_active_eviction_history("call_refetch")),
+        )
+
+    assert [tags[1] for _metric, tags, _kwargs in calls] == [f"outcome:{outcome}"]
+
+
+@pytest.mark.asyncio
+async def test_metrics_failure_never_changes_successful_refetch(monkeypatch):
+    _install_resolved_payload(monkeypatch, cache_id="call_metrics_down", payload={"rows": [1]})
+
+    def _metrics_failure(*_args, **_kwargs):
+        raise RuntimeError("metrics unavailable")
+
+    monkeypatch.setattr("framework.observability.metrics.MetricsClient.get", _metrics_failure)
+
+    assert await get_cached_result(
+        "call_metrics_down",
+        runtime=_runtime(history=_active_eviction_history("call_metrics_down")),
+    ) == {"rows": [1]}
+
+
 @pytest.mark.parametrize(
     ("cache_id", "source_class", "recovery_phrase"),
     [
@@ -152,6 +262,29 @@ async def test_get_cached_result_rejects_oversized_payload_for_every_source_clas
                 "event": "cached_result.too_large",
                 "data": {"source_class": source_class},
             },
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_active_eviction_too_large_emits_outcome_and_preserves_error(monkeypatch):
+    payload = {"text": "x" * 301}
+    monkeypatch.setattr(result_serialization, "HISTORY_RESULT_PREVIEW_CHARS", 300)
+    _install_resolved_payload(monkeypatch, cache_id="call_too_large", payload=payload)
+    calls = _capture_refetch_metrics(monkeypatch)
+
+    with pytest.raises(ToolError) as exc_info:
+        await get_cached_result(
+            "call_too_large",
+            runtime=_runtime(history=_active_eviction_history("call_too_large")),
+        )
+
+    assert exc_info.value.error_type == "CachedResultTooLarge"
+    assert calls == [
+        (
+            "context_ledger.events",
+            ["decision:refetch", "outcome:too_large"],
+            {"include_tenant": False},
         )
     ]
 

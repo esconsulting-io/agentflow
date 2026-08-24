@@ -319,6 +319,9 @@ async def test_models_equals_tenant_enabled_catalog_subset(client_with_stub_regi
     assert response.status_code == 200
     body = response.json()
     assert [item["id"] for item in body] == ["openai/gpt-5.4-mini"]
+    # An unpublished bucket is stated as null rather than dropped: absence
+    # cannot be told apart from a client reading an older response shape.
+    assert body[0]["costPer1kTokens"]["cache_write"] is None
     assert body[0]["assignedHelpers"] == [
         "autocomplete",
         "conversation_title",

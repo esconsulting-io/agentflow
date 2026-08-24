@@ -444,8 +444,11 @@ REFLECTION_JUDGE_REQUEST_TIMEOUT_SECONDS = 25
 # Proactive compaction threshold as a percentage of the model's context window.
 # After every LLM call, the actual provider-reported ``context_usage_percentage``
 # is compared against this threshold; on exceed, the next iteration's history
-# is compacted before the LLM call. Replaces the older 85% force-final-turn
-# escape hatch — compaction preserves continued tool use instead of cutting off.
+# enters the memory manager before the next LLM call. The threshold path opts
+# into background-first summarization when a refresh is needed; it does not
+# promise a synchronous summary on every turn. This replaces the older 85%
+# force-final-turn escape hatch — compaction preserves continued tool use
+# instead of cutting off.
 HISTORY_COMPACTION_THRESHOLD_PCT = float(os.getenv("HISTORY_COMPACTION_THRESHOLD_PCT", "90"))
 
 # Recent-tail size after compaction. Used by both the proactive trigger and
@@ -457,7 +460,8 @@ HISTORY_KEEP_MESSAGES = int(os.getenv("HISTORY_KEEP_MESSAGES", "5"))
 # active model's context window. After ``_calculate_recent_count`` produces a
 # count-based recent slice, ``fit_recent_tail_to_budget`` recursively shrinks
 # it (oldest first, with tool-boundary protection) until the slice fits this
-# token budget. Models without a registered context window skip the ceiling.
+# token budget. Unknown model windows use a conservative bounded cap and emit
+# a warning rather than allowing an uncapped tail.
 HISTORY_RECENT_TAIL_PCT = float(os.getenv("HISTORY_RECENT_TAIL_PCT", "0.40"))
 
 # Summary generation budget. ``SUMMARY_MAX_TOKENS`` caps the summarizer's

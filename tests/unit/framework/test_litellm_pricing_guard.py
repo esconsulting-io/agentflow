@@ -459,6 +459,7 @@ async def test_responses_stream_unstarted_close_releases_budget_and_finishes_spa
         patch("framework.llm.litellm_service.finish_llm_span", finish_span),
         patch("framework.llm.litellm_service.annotate_llmobs_span"),
         patch("framework.llm.litellm_service.start_span", return_value=span_context),
+        patch("framework.llm.litellm_service.get_model_context_window", return_value=128_000),
         patch("framework.llm.litellm_service._litellm_any.aresponses", new=AsyncMock(return_value=raw_stream)),
     ):
         stream = await svc.create_response(

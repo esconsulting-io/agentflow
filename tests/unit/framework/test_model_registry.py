@@ -94,14 +94,14 @@ def test_gpt_55_is_registered_with_current_limits_and_pricing() -> None:
         "input": 0.005,
         "output": 0.03,
         "cached": 0.0005,
-        "cache_write": 0.005,
+        "cache_write": None,
     }
     assert spec.long_context_token_threshold == 272_000
     assert spec.long_context_cost_per_1k_tokens == {
         "input": 0.01,
         "output": 0.045,
         "cached": 0.001,
-        "cache_write": 0.01,
+        "cache_write": None,
     }
     assert spec.supported_text_verbosity == ("low", "medium", "high")
     assert spec.supports_top_p is False
@@ -130,14 +130,14 @@ def test_gpt_55_current_api_variants_are_registered_with_exact_ids() -> None:
     assert pro.cost_per_1k_tokens == {
         "input": 0.03,
         "output": 0.18,
-        "cached": 0.003,
-        "cache_write": 0.03,
+        "cached": None,
+        "cache_write": None,
     }
     assert pro.long_context_cost_per_1k_tokens == {
         "input": 0.06,
         "output": 0.27,
-        "cached": 0.006,
-        "cache_write": 0.06,
+        "cached": None,
+        "cache_write": None,
     }
     assert pro.supports_top_p is False
 
@@ -316,7 +316,7 @@ def test_gpt_54_keeps_current_long_context_pricing() -> None:
         "input": 0.005,
         "output": 0.0225,
         "cached": 0.0005,
-        "cache_write": 0.005,
+        "cache_write": None,
     }
 
 
@@ -339,7 +339,7 @@ def test_gemini_models_use_litellm_route_ids_but_google_provider() -> None:
         "input": 0.0015,
         "output": 0.009,
         "cached": 0.00015,
-        "cache_write": 0.0015,
+        "cache_write": None,
     }
 
 
@@ -363,7 +363,7 @@ def test_current_grok_models_are_registered_with_pricing_and_reasoning() -> None
         "input": 0.00125,
         "output": 0.0025,
         "cached": 0.0002,
-        "cache_write": 0.00125,
+        "cache_write": None,
     }
     assert map_reasoning_effort_for_model("none", "xai/grok-4.3") == "none"
     assert map_reasoning_effort_for_model("high", "xai/grok-4.3") == "high"

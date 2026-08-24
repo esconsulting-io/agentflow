@@ -4,10 +4,10 @@ After every LLM call the provider-reported ``context_usage_percentage`` is
 written to the ExecutionContext. The tool turn's single history-management
 pass lives in ``ToolExecutor.execute`` (``manage_conversation_history``).
 That pass reads the metric and, when it crosses
-``HISTORY_COMPACTION_THRESHOLD_PCT`` (default 90%), emits a visible progress
-delta and routes the summary through the background-first path — instead of
-a count-based prune followed by a second, redundant synchronous compaction
-pass back in ``_dispatch_tool_calls``.
+``HISTORY_COMPACTION_THRESHOLD_PCT`` (default 90%), routes the summary through
+the background-first path. It emits progress only after an actual background
+task is scheduled; deduplicated or already-current checkpoints emit no false
+completion claim.
 
 These tests pin:
   * exactly ONE history-management invocation per tool turn (not two),
@@ -277,8 +277,9 @@ async def test_over_threshold_progress_waits_for_background_schedule_confirmatio
         and ev.content.get("type") == "tool_progress"
         and ev.content.get("phase") == "context_compaction"
     ]
-    assert len(progress_events) == 1
-    assert progress_events[0].content["status"] == "Context compaction completed in the current turn"
+    # No schedule means no progress claim: the manager may have deduplicated
+    # an in-flight refresh or found that the checkpoint is already current.
+    assert progress_events == []
 
 
 @pytest.mark.asyncio

@@ -1372,6 +1372,7 @@ class Executable(ABC):
             if not success and self.role == ExecutionType.AGENT and parent_call_id is None and context.conversation_id:
                 context.custom_metrics.pop("last_response_id", None)
                 context.custom_metrics.pop("last_response_provider", None)
+                context.custom_metrics.pop("last_response_model", None)
                 try:
                     from framework.services.conversation_service import ConversationService
 

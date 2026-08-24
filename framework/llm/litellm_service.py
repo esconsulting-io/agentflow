@@ -73,6 +73,7 @@ from config.settings import (
     DEFAULT_ENABLE_SEMANTIC_CACHE,
     DEFAULT_LLM_ACCOUNTING_DB_CONCURRENCY,
     DEFAULT_LLM_CONCURRENCY_LIMIT,
+    HISTORY_COMPACTION_THRESHOLD_PCT,
     LLM_BUDGET_RESERVATION_USD,
     LLM_RATE_LIMIT_RPM_PER_TENANT,
     LLM_RATE_LIMIT_RPM_PER_USER,
@@ -113,6 +114,7 @@ from framework.llm._prompt_cache import (
     _openai_prompt_cache_key,
     _strip_system_cache_breakpoint_offset,
     _supports_anthropic_prompt_cache,
+    _validate_anthropic_ordered_system_messages,
 )
 from framework.llm.http_client import (
     capture_request_timing,
@@ -140,6 +142,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import RetryStrategy
 from framework.models.enums import (
     ACTIVE_TURN_RUNTIME_CONTEXT_KEY,
+    CACHED_TOOL_RESULT_KEY,
     INJECTED_CONTINUATION_KEY,
     SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY,
     USER_TURN_STARTED_AT_KEY,
@@ -322,6 +325,9 @@ class ResponseMetadata(TypedDict, total=False):
       "summary", "next_call_id"}]}``. The agent persists this alongside the
       turn so a later non-chained rebuild can replay reasoning items next to
       their function_call items (see ``_messages_to_responses_input``).
+    - ``reasoning_blocks_replay_suppressed`` (output): count of messages whose
+      signed reasoning blocks were withheld because their provenance did not
+      name this exact target model.
     - ``_usage`` (output): provider-reported token usage forwarded from
       ``response.completed``; underscore-prefixed so it is treated as an
       internal channel between ``create_response`` and the streaming-metrics
@@ -341,6 +347,7 @@ class ResponseMetadata(TypedDict, total=False):
     service_tier: str
     reasoning_summary: str
     reasoning_items: dict[str, Any]
+    reasoning_blocks_replay_suppressed: int
     _usage: dict[str, int]
     _responses_terminal: dict[str, Any]
     _trace_diagnostics: dict[str, Any]
@@ -1388,12 +1395,18 @@ def _install_shared_http_client_for_request(
     return request_client
 
 
-def _litellm_token_counter(*, model: str, messages: list[dict] | None = None, text: str | None = None) -> int:
+def _litellm_token_counter(
+    *,
+    model: str,
+    messages: list[dict] | None = None,
+    text: str | None = None,
+    tools: list[dict] | None = None,
+) -> int:
     fn = getattr(_litellm_any, "token_counter", None)
     if not callable(fn):
         return 0
     if messages is not None:
-        return int(cast(Any, fn(model=model, messages=messages)))
+        return int(cast(Any, fn(model=model, messages=messages, tools=tools)))
     return int(cast(Any, fn(model=model, text=text or "")))
 
 
@@ -3719,6 +3732,9 @@ _OPTIONAL_CHAT_PARAMS_TO_PREFLIGHT: frozenset[str] = frozenset(
 )
 _LOGGED_UNSUPPORTED_PARAMS: set[tuple[str, str, str]] = set()
 
+_REASONING_PROVENANCE_KEY = "reasoning_provenance"
+_REASONING_REPLAY_SUPPRESSED_METRIC = "reasoning_blocks_replay_suppressed"
+
 
 def _record_sampling_param_omission(
     *,
@@ -3815,14 +3831,63 @@ def _strip_internal_message_keys(
     # Internal hydration-retention marker on parent-agent continuation
     # injections; never a provider field.
     message.pop(INJECTED_CONTINUATION_KEY, None)
+    message.pop(CACHED_TOOL_RESULT_KEY, None)
     # Internal user-turn timestamp marker used only while rendering live user
     # messages byte-identically to replay.
     message.pop(USER_TURN_STARTED_AT_KEY, None)
+    # Human-readable reasoning text is transcript/UI state, not a portable
+    # provider replay payload. Provider-owned signed/encrypted representations
+    # are handled separately and fenced to their exact replay contract.
+    message.pop("reasoning_content", None)
+    # Persisted Anthropic reasoning provenance is an AgentFlow replay fence,
+    # never a provider field. The thinking blocks gate consumes it first.
+    message.pop(_REASONING_PROVENANCE_KEY, None)
     # Internal marker for the request-scoped runtime-context message. Prompt-cache
     # placement needs to see it so the message is not mistaken for stable
     # history, but provider dispatch must never receive it.
     if not keep_runtime_context_marker:
         message.pop(ACTIVE_TURN_RUNTIME_CONTEXT_KEY, None)
+
+
+def _prepare_reasoning_blocks_for_dispatch(
+    message: dict[str, Any],
+    *,
+    target_model: str,
+    response_metadata: dict[str, Any],
+) -> None:
+    """Fence signed reasoning blocks to the exact model that produced them.
+
+    Anthropic's signature is bound to the emitting model, so replaying blocks
+    anywhere else is rejected. Every message carrying blocks states its
+    provenance — the live same-turn message stamps it in ``ToolExecutor`` and
+    rebuilt history stamps it (or the explicit legacy-missing marker) in
+    ``history_rebuilder`` — so an absent or non-matching marker means the blocks
+    did not come from this model, and they are dropped.
+    """
+    thinking_blocks = message.get("thinking_blocks")
+    if not isinstance(thinking_blocks, list) or not thinking_blocks:
+        return
+
+    provenance = message.get(_REASONING_PROVENANCE_KEY)
+    if (
+        extract_provider(target_model, default=None) == "anthropic"
+        and isinstance(provenance, dict)
+        and provenance.get("model") == target_model
+    ):
+        return
+
+    message.pop("thinking_blocks", None)
+    message.pop(_REASONING_PROVENANCE_KEY, None)
+    prior_count = response_metadata.get(_REASONING_REPLAY_SUPPRESSED_METRIC, 0)
+    if not isinstance(prior_count, int):
+        prior_count = 0
+    response_metadata[_REASONING_REPLAY_SUPPRESSED_METRIC] = prior_count + 1
+    if prior_count == 0:
+        logger.warning(
+            "Suppressed signed reasoning blocks before provider dispatch",
+            event="llm.reasoning_blocks_replay_suppressed",
+            data={"count": 1, "target_model": target_model},
+        )
 
 
 def _strip_runtime_context_marker(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -5473,6 +5538,11 @@ class LiteLLMService:
             nm["role"] = role
             if role != "user":
                 nm.pop("name", None)
+            _prepare_reasoning_blocks_for_dispatch(
+                nm,
+                target_model=target_model,
+                response_metadata=response_metadata,
+            )
             _strip_internal_message_keys(nm, keep_runtime_context_marker=True)
             # Responses-API-only replay payload (OpenAI encrypted reasoning).
             # History rebuilt from a conversation that previously ran on an
@@ -5498,6 +5568,7 @@ class LiteLLMService:
         # tool-heavy turns. Both helpers are no-ops for non-Anthropic providers.
         # The strip passes then drop internal cache/runtime sidecars so no
         # provider ever receives them.
+        _validate_anthropic_ordered_system_messages(normalized_messages, target_model)
         cache_tagged_messages = _apply_anthropic_prompt_cache(normalized_messages, target_model)
         cache_tagged_messages = _apply_anthropic_history_cache(cache_tagged_messages, target_model)
         cache_tagged_messages = _strip_system_cache_breakpoint_offset(cache_tagged_messages)
@@ -6842,11 +6913,20 @@ class LiteLLMService:
                 1 for item_type in output_types if item_type == _RESPONSES_FUNCTION_ITEM_TYPE
             ),
             "reasoning_item_count": sum(1 for item_type in output_types if item_type == "reasoning"),
+            "compaction_item_count": sum(1 for item_type in output_types if item_type == "compaction"),
         }
         self._extract_reasoning_from_output(output, response_metadata)
         reasoning_items = self._encrypted_reasoning_items(output)
         if reasoning_items:
             response_metadata["reasoning_items"] = {"model": model, "items": reasoning_items}
+        if response_metadata["_responses_terminal"]["compaction_item_count"]:
+            from framework.observability.metrics import safe_increment
+
+            safe_increment(
+                "context_ledger.events",
+                tags=["decision:compaction", "outcome:applied"],
+                include_tenant=False,
+            )
         # Surface provider-reported usage so _wrap_stream_with_metrics can use
         # it instead of manually counting tokens. Cache counters come from the
         # same payload: Anthropic exposes flat cache_{read,creation}_input_tokens
@@ -7379,6 +7459,11 @@ class LiteLLMService:
                 normalized_message["role"] = role
                 if role != "user" and "name" in normalized_message:
                     normalized_message.pop("name", None)
+                _prepare_reasoning_blocks_for_dispatch(
+                    normalized_message,
+                    target_model=target_model,
+                    response_metadata=response_metadata,
+                )
                 _strip_internal_message_keys(normalized_message, keep_runtime_context_marker=True)
                 normalized_messages.append(normalized_message)
 
@@ -7433,6 +7518,18 @@ class LiteLLMService:
                 "stream": stream,
                 "timeout": effective_request_timeout,
             }
+            if extract_provider(target_model) == "openai":
+                context_window = get_model_context_window(target_model)
+                if context_window is None:
+                    raise LLMProtocolError(
+                        f"OpenAI native compaction requires a known context window for {target_model}"
+                    )
+                params["context_management"] = [
+                    {
+                        "type": "compaction",
+                        "compact_threshold": int(context_window * HISTORY_COMPACTION_THRESHOLD_PCT / 100),
+                    }
+                ]
 
             if temperature is not None:
                 temperature = normalize_temperature_for_model(target_model, temperature)

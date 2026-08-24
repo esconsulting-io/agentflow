@@ -167,6 +167,7 @@ async def test_cold_start_background_returns_notice_without_blocking(monkeypatch
     pruned = await manager.manage_conversation_history(
         _stamp_seqs(history),
         conversation_id="conv_cold_bg",
+        summarize_even_if_under_limit=True,
         allow_background_cold_start=True,
     )
 
@@ -211,6 +212,7 @@ async def test_cold_start_background_opt_out_stays_synchronous(monkeypatch):
     pruned = await manager.manage_conversation_history(
         _stamp_seqs(history),
         conversation_id="conv_sync_default",
+        summarize_even_if_under_limit=True,
         # allow_background_cold_start defaults to False
     )
 
@@ -229,6 +231,7 @@ async def test_cold_start_background_noop_without_seqs(monkeypatch):
     pruned = await manager.manage_conversation_history(
         history,
         conversation_id="conv_no_seq",
+        summarize_even_if_under_limit=True,
         allow_background_cold_start=True,
     )
 
@@ -272,6 +275,7 @@ async def test_background_summarize_uses_copied_contextvars_and_conversation_con
         await manager.manage_conversation_history(
             _stamp_seqs(history),
             conversation_id="conv_bg_attribution",
+            summarize_even_if_under_limit=True,
             allow_background_cold_start=True,
         )
     finally:
@@ -312,6 +316,7 @@ async def test_background_summarize_completion_is_logged(monkeypatch):
     await manager.manage_conversation_history(
         _stamp_seqs(history),
         conversation_id="conv_bg_observable",
+        summarize_even_if_under_limit=True,
         allow_background_cold_start=True,
         root_call_id="root_bg_observable",
         trigger_reason="context_usage_threshold",
@@ -577,6 +582,7 @@ async def test_second_call_after_background_hits_checkpoint_fast_path(monkeypatc
     await manager.manage_conversation_history(
         _stamp_seqs(history),
         conversation_id="conv_second_turn",
+        summarize_even_if_under_limit=True,
         allow_background_cold_start=True,
     )
 
@@ -592,6 +598,7 @@ async def test_second_call_after_background_hits_checkpoint_fast_path(monkeypatc
     pruned = await manager.manage_conversation_history(
         _stamp_seqs(history),
         conversation_id="conv_second_turn",
+        summarize_even_if_under_limit=True,
         allow_background_cold_start=True,
     )
     # No new summarization prompt

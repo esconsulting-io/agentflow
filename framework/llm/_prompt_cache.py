@@ -37,7 +37,16 @@ from typing import Any, Mapping, Sequence
 
 from framework.llm.model_registry import get_model_provider, get_model_spec
 from framework.llm.utils import extract_provider
-from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY
+from framework.models.enums import (
+    ACTIVE_TURN_RUNTIME_CONTEXT_KEY,
+    SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY,
+    normalize_role,
+)
+
+# Providers whose LiteLLM adapter hoists system/developer messages into a
+# single provider system prefix, losing their authored position in the message
+# list. Anthropic's Messages API and Bedrock's Converse API both do.
+_ORDERED_SYSTEM_PREFIX_PROVIDERS = frozenset({"anthropic", "bedrock"})
 
 
 def _supports_anthropic_prompt_cache(model_name: str | None) -> bool:
@@ -225,18 +234,48 @@ def _is_message_user_role(msg: dict[str, Any]) -> bool:
     those are ``function_call`` / ``function_call_output`` helpers and are
     NOT user turns).
     """
-    role = msg.get("role")
-    if role is None:
-        return False
-    role_str = role.value if hasattr(role, "value") else str(role)
-    return role_str == "user"
+    return msg.get("role") is not None and normalize_role(msg["role"]) == "user"
+
+
+def _is_message_system_role(msg: Mapping[str, Any]) -> bool:
+    return msg.get("role") is not None and normalize_role(msg["role"]) in ("system", "developer")
+
+
+def _validate_anthropic_ordered_system_messages(
+    messages: list[dict[str, Any]],
+    model_name: str,
+) -> None:
+    """Reject system blocks that Anthropic's LiteLLM adapter cannot order.
+
+    LiteLLM hoists ``system``/``developer`` messages into the provider system
+    prefix. Leading system content remains ordered there; a system block after
+    a user turn cannot be represented at its authored position. The marked
+    request-scoped runtime context is the one known trailing exception.
+
+    Message ordering is a property of the provider adapter, not of prompt
+    caching, so this is gated on the provider rather than on
+    ``_supports_anthropic_prompt_cache`` — a Bedrock Claude model with caching
+    disabled still loses the block's position.
+    """
+    if extract_provider(model_name, default=None) not in _ORDERED_SYSTEM_PREFIX_PROVIDERS:
+        return
+
+    first_user_idx = next((index for index, message in enumerate(messages) if _is_message_user_role(message)), None)
+    if first_user_idx is None:
+        return
+    latest_user_idx = next(index for index in reversed(range(len(messages))) if _is_message_user_role(messages[index]))
+    for index, message in enumerate(messages[first_user_idx + 1 :], start=first_user_idx + 1):
+        if not _is_message_system_role(message):
+            continue
+        if index > latest_user_idx and message.get(ACTIVE_TURN_RUNTIME_CONTEXT_KEY) is True:
+            continue
+        raise ValueError("Anthropic provider adapter cannot preserve an ordered mid-history system/developer message")
 
 
 def _is_message_tool_role(msg: dict[str, Any]) -> bool:
     role = msg.get("role")
     if role is not None:
-        role_str = role.value if hasattr(role, "value") else str(role)
-        return role_str == "tool"
+        return normalize_role(role) == "tool"
     return msg.get("type") == "function_call_output"
 
 
@@ -344,8 +383,7 @@ def _first_system_developer_breakpoint_count(messages: Sequence[Mapping[str, Any
     """
     for msg in messages:
         role = msg.get("role")
-        role_str = role.value if hasattr(role, "value") else str(role) if role is not None else ""
-        if role_str not in ("system", "developer"):
+        if role is None or normalize_role(role) not in ("system", "developer"):
             continue
 
         marker_count = _count_cache_control_markers(msg.get("content"))
@@ -365,6 +403,7 @@ def _count_message_content_blocks(msg: dict[str, Any]) -> int:
 
     - an assistant ``tool_calls`` list → one ``tool_use`` block per call,
       plus a text block when the message also carries non-empty text content;
+    - an assistant ``thinking_blocks`` list → one thinking block per entry;
     - a ``tool`` role message (chat shape) or ``function_call_output`` item
       (Responses shape) → one ``tool_result`` block;
     - a ``function_call`` item (Responses shape) → one ``tool_use`` block;
@@ -384,6 +423,10 @@ def _count_message_content_blocks(msg: dict[str, Any]) -> int:
     tool_calls = msg.get("tool_calls")
     if isinstance(tool_calls, list):
         count += len(tool_calls)
+
+    thinking_blocks = msg.get("thinking_blocks")
+    if isinstance(thinking_blocks, list):
+        count += len(thinking_blocks)
 
     content = msg.get("content")
     if isinstance(content, str):
@@ -576,8 +619,11 @@ def _strip_system_cache_breakpoint_offset(messages: list[dict[str, Any]]) -> lis
     changed = False
     for msg in messages:
         role = msg.get("role")
-        role_str = role.value if hasattr(role, "value") else str(role) if role is not None else ""
-        if role_str in ("system", "developer") and SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY in msg:
+        if (
+            role is not None
+            and normalize_role(role) in ("system", "developer")
+            and SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY in msg
+        ):
             stripped.append(_without_cache_breakpoint_offset(msg))
             changed = True
             continue
@@ -626,8 +672,7 @@ def _apply_anthropic_prompt_cache(messages: list[dict[str, Any]], model_name: st
             updated.append(msg)
             continue
         role = msg.get("role")
-        role_str = role.value if hasattr(role, "value") else str(role) if role is not None else ""
-        if role_str not in ("system", "developer"):
+        if role is None or normalize_role(role) not in ("system", "developer"):
             updated.append(msg)
             continue
         content = msg.get("content")
@@ -793,6 +838,15 @@ def _apply_anthropic_history_cache(
     single walk: if the front breakpoint (or index 0) is reached before 18
     blocks accumulate, the front's own 20-block lookback already reaches the
     prior-turn breakpoint and no intermediate is placed.
+
+    Precondition
+    ------------
+    ``_validate_anthropic_ordered_system_messages`` has already run on this
+    list, so the only system/developer message after the first user turn is the
+    marked request-scoped runtime context. The backward walks therefore need no
+    system-role tests of their own: the leading system message is either already
+    carrying the front breakpoint (and skipped as already-marked) or has no
+    markable text at all.
 
     The returned list is a shallow copy with only the marked messages replaced
     by new dicts; the caller's list and message dicts are never mutated.

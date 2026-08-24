@@ -204,8 +204,6 @@ class _SubAgentHistorySession:
 
     async def execute(self, stmt, params=None):
         self.execute_calls.append(str(stmt))
-        if len(self.execute_calls) == 1:
-            return SimpleNamespace(all=lambda: [("sub_call_shared",)])
 
         class _Scalars:
             def all(self):
@@ -605,6 +603,46 @@ async def test_complete_execution_part_atomic_preserves_existing_response_seq_on
     assert response_row.seq == 9
     assert len(_seq_reservation_executes(captured)) == 0
     assert not [entry for entry in captured if entry.get("op") == "add"]
+    # Retrying a streamed completion only changes lifecycle fields; the
+    # canonical response content and ordering are unchanged, so the snapshot
+    # remains structurally valid.
+    assert _structural_version_executes(captured) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("field", "before", "after"),
+    [
+        ("output_data", {"partial": True}, {"final": True}),
+        ("extra_metadata", {"cached_tool_result": False}, {"cached_tool_result": True}),
+    ],
+)
+async def test_complete_execution_part_atomic_bumps_structure_for_changed_replay_data(field, before, after):
+    captured: list[dict[str, Any]] = []
+    request_row = _FakePartRow(part_id="call_content_change", conversation_id="conv_atomic")
+    request_row.part_type = "tool_request"
+    request_row.status = "running"
+    response_row = _FakePartRow(part_id="call_content_change__response", conversation_id="conv_atomic")
+    response_row.part_type = "tool_response"
+    setattr(response_row, field, before)
+    db = make_postgresql_db()
+    db._async_session_factory = _SessionFactory(
+        captured,
+        {
+            request_row.id: request_row,
+            response_row.id: response_row,
+        },
+    )
+
+    await db.complete_execution_part_atomic(
+        request_part_id=request_row.id,
+        response_part_id=response_row.id,
+        request_updates={"status": "completed"},
+        response_updates={"status": "completed", field: after},
+    )
+
+    assert getattr(response_row, field) == after
+    assert len(_structural_version_executes(captured)) == 1
 
 
 @pytest.mark.asyncio
@@ -858,7 +896,143 @@ async def test_update_conversation_part_can_skip_replay_version_bump_for_stream_
     assert "replay_version = replay_version + 1" not in str(bumps[0]["stmt"])
     assert _replay_version_executes(captured) == []
     assert _append_seq_executes(captured) == []
+    # ``bump_replay_version=False`` suppresses notification bookkeeping only;
+    # it cannot hide a canonical content change from snapshot readers.
+    assert len(_structural_version_executes(captured)) == 1
+
+
+@pytest.mark.asyncio
+async def test_terminal_stream_checkpoint_keeps_structural_version_when_content_is_unchanged():
+    captured: list[dict[str, Any]] = []
+    part_row = _FakePartRow(part_id="part_terminal", conversation_id="conv_terminal")
+    part_row.part_type = "agent_text"
+    part_row.content = "final reply"
+    db = make_postgresql_db()
+    db._async_session_factory = _SessionFactory(captured, part_row=part_row)
+
+    await db.update_conversation_part(
+        "part_terminal",
+        {
+            "content": "final reply",
+            "status": "completed",
+            "extra_metadata": {"stream_state": "completed", "partial": False},
+        },
+        bump_conversation_activity=True,
+        bump_structural_version=False,
+    )
+
+    assert len(_replay_version_executes(captured)) == 1
     assert _structural_version_executes(captured) == []
+
+
+@pytest.mark.asyncio
+async def test_unknown_extra_metadata_key_bumps_structural_version():
+    """An unrecognised metadata key must be assumed replay-visible.
+
+    Whether a key reaches the model is a property of the key, and the writer of
+    a new one has no reason to visit this module. Classifying only the known
+    operational keys as invisible means the unknown case costs a rebuild
+    instead of serving a snapshot the model has already outgrown.
+    """
+    captured: list[dict[str, Any]] = []
+    part_row = _FakePartRow(part_id="part_unknown_meta", conversation_id="conv_unknown_meta")
+    part_row.part_type = "agent_text"
+    part_row.content = "final reply"
+    part_row.extra_metadata = {"stream_state": "completed"}
+    db = make_postgresql_db()
+    db._async_session_factory = _SessionFactory(captured, part_row=part_row)
+
+    await db.update_conversation_part(
+        "part_unknown_meta",
+        {
+            "content": "final reply",
+            "extra_metadata": {"stream_state": "completed", "a_new_replayed_sidecar": {"text": "hi"}},
+        },
+        bump_conversation_activity=True,
+        bump_structural_version=False,
+    )
+
+    assert len(_structural_version_executes(captured)) == 1
+
+
+@pytest.mark.asyncio
+async def test_operational_extra_metadata_keys_keep_the_structural_snapshot():
+    """The known bookkeeping keys stay invisible so streaming stays cheap."""
+    captured: list[dict[str, Any]] = []
+    part_row = _FakePartRow(part_id="part_ops_meta", conversation_id="conv_ops_meta")
+    part_row.part_type = "agent_text"
+    part_row.content = "final reply"
+    part_row.extra_metadata = {"stream_state": "streaming", "partial": True}
+    db = make_postgresql_db()
+    db._async_session_factory = _SessionFactory(captured, part_row=part_row)
+
+    await db.update_conversation_part(
+        "part_ops_meta",
+        {
+            "content": "final reply",
+            "extra_metadata": {
+                "stream_state": "completed",
+                "partial": False,
+                "is_error": False,
+                "reflection_outcome": "accepted",
+                "final_response": True,
+                "terminal_outcome": "completed",
+                "tool_timing_ms": {"total_before_persistence": 12},
+            },
+        },
+        bump_conversation_activity=True,
+        bump_structural_version=False,
+    )
+
+    assert _structural_version_executes(captured) == []
+
+
+@pytest.mark.asyncio
+async def test_terminal_stream_checkpoint_replacement_still_bumps_structural_version():
+    captured: list[dict[str, Any]] = []
+    part_row = _FakePartRow(part_id="part_terminal_replace", conversation_id="conv_terminal_replace")
+    part_row.part_type = "agent_text"
+    part_row.content = "draft reply"
+    db = make_postgresql_db()
+    db._async_session_factory = _SessionFactory(captured, part_row=part_row)
+
+    await db.update_conversation_part(
+        "part_terminal_replace",
+        {"content": "final reply", "status": "completed"},
+        bump_conversation_activity=True,
+        bump_structural_version=False,
+    )
+
+    assert len(_replay_version_executes(captured)) == 1
+    assert len(_structural_version_executes(captured)) == 1
+
+
+@pytest.mark.asyncio
+async def test_stream_checkpoint_then_worker_restart_completion_does_not_rebump_structure():
+    """A restart can replay the terminal checkpoint after a durable partial."""
+    captured: list[dict[str, Any]] = []
+    part_row = _FakePartRow(part_id="part_restart", conversation_id="conv_restart")
+    part_row.part_type = "agent_text"
+    db = make_postgresql_db()
+    db._async_session_factory = _SessionFactory(captured, part_row=part_row)
+
+    await db.update_conversation_part(
+        "part_restart",
+        {"content": "partial", "status": "streaming"},
+        bump_conversation_activity=True,
+        bump_replay_version=False,
+        bump_structural_version=False,
+    )
+    await db.update_conversation_part(
+        "part_restart",
+        {"content": "partial", "status": "completed"},
+        bump_conversation_activity=True,
+        bump_structural_version=False,
+    )
+
+    # The partial content changed canonical history once. The replayed
+    # terminal status is lifecycle-only and must not discard the snapshot again.
+    assert len(_structural_version_executes(captured)) == 1
 
 
 @pytest.mark.asyncio
@@ -869,10 +1043,11 @@ async def test_get_sub_agent_history_filters_children_by_conversation_id():
 
     await db.get_sub_agent_history_parts("conv_target", "RecordsAgent", before_seq=10)
 
-    assert len(session.execute_calls) == 2
-    child_query = session.execute_calls[1]
+    assert len(session.execute_calls) == 1
+    child_query = session.execute_calls[0]
     assert "conversation_parts.conversation_id" in child_query
     assert "conversation_parts.parent_call_id IN" in child_query
+    assert "IN (SELECT conversation_parts.call_id" in child_query
 
 
 @pytest.mark.asyncio

@@ -80,6 +80,12 @@ _DISCOVERY_REJECTION_LIMIT = 100
 _PERSISTED_SNAPSHOT_SCHEMA_VERSION = 5
 _PERSISTED_SNAPSHOT_MAX_BYTES = 10 * 1024 * 1024
 _RATE_BUCKET_KEYS = frozenset({"input", "output", "cached", "cache_write"})
+# Providers with no cache-creation operation AgentFlow can bill: Google, because
+# AgentFlow never creates explicit cached-content resources, and xAI, which
+# publishes cached-read discounts only. Any upstream cache-write price for these
+# advertises an operation that can never occur, so it is dropped at the single
+# point where rate tables are built.
+_PROVIDERS_WITHOUT_CACHE_WRITE = frozenset({"google", "xai"})
 
 _TIER_KEY_RE = re.compile(
     r"^(input_cost_per_token|output_cost_per_token|cache_read_input_token_cost"
@@ -101,10 +107,6 @@ _OVERLAY_FIELDS = (
     "max_tokens",
 )
 
-# Providers whose models bill Anthropic-style cache-creation premiums (1.25x
-# input) — the cache_write rate must come from the map or the code registry,
-# never be guessed from the input rate.
-_ANTHROPIC_BILLED_PROVIDERS = frozenset({"anthropic", "bedrock"})
 _LITELLM_DISCOVERY_PROVIDERS = frozenset({"openai", "anthropic", "gemini", "xai", "bedrock", "openrouter"})
 _LITELLM_APP_PROVIDER_BY_ROUTE_PROVIDER = {"gemini": "google"}
 _LITELLM_CANONICAL_PREFIX_BY_PROVIDER = {
@@ -133,17 +135,17 @@ class ModelCatalogSnapshotLoadError(Exception):
 class CatalogFacts:
     """Externally sourced numeric facts for one model.
 
-    Base ``cost_per_1k_tokens`` rates are always present — a model without
-    external input/output rates is simply not covered by the snapshot. For
-    the remaining fields ``None`` means "no external value — inherit the
-    code-registry value".
+    Base input/output rates are always present — a model without external
+    input/output rates is simply not covered by the snapshot. Cache buckets
+    may be ``None`` when the source publishes no rate; billing then rejects a
+    non-zero counter for that operation instead of inventing a value.
     """
 
-    cost_per_1k_tokens: dict[str, float]
+    cost_per_1k_tokens: dict[str, float | None]
     long_context_token_threshold: int | None = None
-    long_context_cost_per_1k_tokens: dict[str, float] | None = None
-    service_tier_cost_per_1k_tokens: dict[str, dict[str, float]] | None = None
-    long_context_service_tier_cost_per_1k_tokens: dict[str, dict[str, float]] | None = None
+    long_context_cost_per_1k_tokens: dict[str, float | None] | None = None
+    service_tier_cost_per_1k_tokens: dict[str, dict[str, float | None]] | None = None
+    long_context_service_tier_cost_per_1k_tokens: dict[str, dict[str, float | None]] | None = None
     context_window: int | None = None
     max_tokens: int | None = None
 
@@ -256,9 +258,21 @@ def _finite_number_is_valid(value: Any) -> bool:
 
 
 def _rate_table_is_valid(value: Any) -> bool:
+    """A rate table states all four buckets; ``None`` is the unpublished signal.
+
+    Every table is built by ``_rate_table``, so an absent key is a malformed
+    table rather than a second way of saying "unpublished" — which matters
+    because billing fails closed on ``None`` and would otherwise have two
+    spellings to distinguish.
+    """
     if not isinstance(value, dict) or set(value) != _RATE_BUCKET_KEYS:
         return False
-    return all(_finite_number_is_valid(rate) and rate >= 0 for rate in value.values())
+    if not all(_finite_number_is_valid(value[key]) and value[key] >= 0 for key in ("input", "output")):
+        return False
+    return all(
+        value.get(key) is None or _finite_number_is_valid(value[key]) and value[key] >= 0
+        for key in ("cached", "cache_write")
+    )
 
 
 def _service_tier_table_is_valid(value: Any) -> bool:
@@ -605,6 +619,28 @@ def _xai_per_1k(value: Any) -> float | None:
     return round(float(value) / _XAI_PRICE_DIVISOR, _RATE_DECIMALS)
 
 
+def _rate_table(
+    *,
+    provider: str,
+    input_rate: float,
+    output_rate: float,
+    cached: float | None,
+    cache_write: float | None,
+) -> dict[str, float | None]:
+    """Build the one canonical four-bucket rate table.
+
+    Every rate table this module produces goes through here, so the rule that a
+    provider without a usable cache-creation operation never carries a
+    cache-write rate is stated once.
+    """
+    return {
+        "input": input_rate,
+        "output": output_rate,
+        "cached": cached,
+        "cache_write": None if provider in _PROVIDERS_WITHOUT_CACHE_WRITE else cache_write,
+    }
+
+
 def _positive_int(value: Any) -> int | None:
     if type(value) is int:
         return value if value > 0 else None
@@ -760,32 +796,22 @@ def _canonical_litellm_discovery_id(raw_model_id: str, route_provider: str) -> s
 
 
 def _rates_for_discovered_litellm_model(
-    app_provider: str,
     entry: dict[str, Any],
-) -> dict[str, float] | None:
+    *,
+    provider: str,
+) -> dict[str, float | None] | None:
     input_rate = _per_1k(entry.get("input_cost_per_token"))
     output_rate = _per_1k(entry.get("output_cost_per_token"))
     if input_rate is None or output_rate is None:
         return None
 
-    cached_rate = _per_1k(entry.get("cache_read_input_token_cost"))
-    if cached_rate is None:
-        # No published cache-read discount means bill cached input at normal
-        # input rate instead of inventing a provider-specific discount.
-        cached_rate = input_rate
-    cache_write_rate = _per_1k(entry.get("cache_creation_input_token_cost"))
-    if cache_write_rate is None:
-        supports_prompt_caching = entry.get("supports_prompt_caching") is True
-        if app_provider in _ANTHROPIC_BILLED_PROVIDERS and supports_prompt_caching:
-            return None
-        cache_write_rate = input_rate
-
-    return {
-        "input": input_rate,
-        "output": output_rate,
-        "cached": cached_rate,
-        "cache_write": cache_write_rate,
-    }
+    return _rate_table(
+        provider=provider,
+        input_rate=input_rate,
+        output_rate=output_rate,
+        cached=_per_1k(entry.get("cache_read_input_token_cost")),
+        cache_write=_per_1k(entry.get("cache_creation_input_token_cost")),
+    )
 
 
 def _discover_litellm_models(
@@ -803,7 +829,7 @@ def _discover_litellm_models(
         if not isinstance(raw_model_id, str) or not isinstance(raw_entry, dict):
             continue
         route_provider = raw_entry.get("litellm_provider")
-        if route_provider not in _LITELLM_DISCOVERY_PROVIDERS:
+        if not isinstance(route_provider, str) or route_provider not in _LITELLM_DISCOVERY_PROVIDERS:
             continue
         canonical_id = _canonical_litellm_discovery_id(raw_model_id, route_provider)
         if canonical_id is None:
@@ -826,14 +852,14 @@ def _discover_litellm_models(
             continue
 
         app_provider = _LITELLM_APP_PROVIDER_BY_ROUTE_PROVIDER.get(route_provider, route_provider)
-        rates = _rates_for_discovered_litellm_model(app_provider, raw_entry)
+        rates = _rates_for_discovered_litellm_model(raw_entry, provider=app_provider)
         if rates is None:
             _record_discovery_rejection(
                 rejected,
                 source="litellm",
                 model=canonical_id,
                 kind="missing_price",
-                reason="model lacks required live input/output/cache pricing facts",
+                reason="model lacks required live input/output pricing facts",
             )
             continue
         context_window = _positive_int(raw_entry.get("max_input_tokens"))
@@ -920,11 +946,7 @@ def _openrouter_discovered_spec(
     if input_rate is None or output_rate is None:
         return None, {"kind": "missing_price", "reason": "OpenRouter entry lacks prompt/completion rates"}
     cached_rate = _decimal_per_1k(pricing.get("input_cache_read"))
-    if cached_rate is None:
-        cached_rate = input_rate
     cache_write_rate = _decimal_per_1k(pricing.get("input_cache_write"))
-    if cache_write_rate is None:
-        cache_write_rate = input_rate
 
     top_provider = entry.get("top_provider")
     if not isinstance(top_provider, dict):
@@ -1277,11 +1299,11 @@ def _parse_litellm_tier(entry: dict[str, Any]) -> _LitellmTier | None:
 
 def _litellm_service_tier_rates(
     entry: dict[str, Any],
-    code_spec: ModelSpec,
     *,
-    base_rates: dict[str, float],
+    provider: str,
+    base_rates: dict[str, float | None],
     key_suffix: str,
-) -> dict[str, float] | None:
+) -> dict[str, float | None] | None:
     """Parse one non-context service-tier rate table from LiteLLM map keys."""
     input_rate = _per_1k(entry.get(f"input_cost_per_token_{key_suffix}"))
     output_rate = _per_1k(entry.get(f"output_cost_per_token_{key_suffix}"))
@@ -1290,28 +1312,17 @@ def _litellm_service_tier_rates(
 
     cached_rate = _per_1k(entry.get(f"cache_read_input_token_cost_{key_suffix}"))
     if cached_rate is None:
-        cached_rate = _derive_cached_rate_for_discounted_input(
-            input_rate=input_rate,
-            reference_rates=base_rates,
-        )
+        cached_rate = base_rates.get("cached")
     cache_write_rate = _per_1k(entry.get(f"cache_creation_input_token_cost_{key_suffix}"))
     if cache_write_rate is None:
-        cache_write_rate = (
-            base_rates["cache_write"] if code_spec.provider in _ANTHROPIC_BILLED_PROVIDERS else input_rate
-        )
-    return {
-        "input": input_rate,
-        "output": output_rate,
-        "cached": cached_rate,
-        "cache_write": cache_write_rate,
-    }
-
-
-def _derive_cached_rate_for_discounted_input(*, input_rate: float, reference_rates: dict[str, float]) -> float:
-    reference_input = reference_rates.get("input") or 0.0
-    if reference_input <= 0:
-        return input_rate
-    return input_rate * (reference_rates["cached"] / reference_input)
+        cache_write_rate = base_rates.get("cache_write")
+    return _rate_table(
+        provider=provider,
+        input_rate=input_rate,
+        output_rate=output_rate,
+        cached=cached_rate,
+        cache_write=cache_write_rate,
+    )
 
 
 def _parse_litellm_service_tier(
@@ -1356,18 +1367,18 @@ def _parse_litellm_service_tier(
 
 def _litellm_service_tier_tables(
     entry: dict[str, Any],
-    code_spec: ModelSpec,
     *,
-    base_rates: dict[str, float],
-    long_context_rates: dict[str, float] | None,
-) -> tuple[dict[str, dict[str, float]] | None, dict[str, dict[str, float]] | None]:
+    provider: str,
+    base_rates: dict[str, float | None],
+    long_context_rates: dict[str, float | None] | None,
+) -> tuple[dict[str, dict[str, float | None]] | None, dict[str, dict[str, float | None]] | None]:
     """Parse published service-tier pricing tables from LiteLLM metadata."""
-    service_rates: dict[str, dict[str, float]] = {}
-    long_service_rates: dict[str, dict[str, float]] = {}
+    service_rates: dict[str, dict[str, float | None]] = {}
+    long_service_rates: dict[str, dict[str, float | None]] = {}
     for service_tier, key_suffix in _SERVICE_TIER_KEY_SUFFIXES.items():
         rates = _litellm_service_tier_rates(
             entry,
-            code_spec,
+            provider=provider,
             base_rates=base_rates,
             key_suffix=key_suffix,
         )
@@ -1379,24 +1390,23 @@ def _litellm_service_tier_tables(
             continue
         tier_cached = long_tier.cached
         if tier_cached is None:
-            tier_cached = _derive_cached_rate_for_discounted_input(
-                input_rate=long_tier.input,
-                reference_rates=long_context_rates if long_context_rates is not None else base_rates,
+            tier_cached = (
+                long_context_rates.get("cached") if long_context_rates is not None else base_rates.get("cached")
             )
         tier_cache_write = long_tier.cache_write
         if tier_cache_write is None:
-            if code_spec.provider in _ANTHROPIC_BILLED_PROVIDERS:
-                tier_cache_write = (
-                    long_context_rates["cache_write"] if long_context_rates is not None else base_rates["cache_write"]
-                )
-            else:
-                tier_cache_write = long_tier.input
-        long_service_rates[service_tier] = {
-            "input": long_tier.input,
-            "output": long_tier.output,
-            "cached": tier_cached,
-            "cache_write": tier_cache_write,
-        }
+            tier_cache_write = (
+                long_context_rates.get("cache_write")
+                if long_context_rates is not None
+                else base_rates.get("cache_write")
+            )
+        long_service_rates[service_tier] = _rate_table(
+            provider=provider,
+            input_rate=long_tier.input,
+            output_rate=long_tier.output,
+            cached=tier_cached,
+            cache_write=tier_cache_write,
+        )
     return service_rates or None, long_service_rates or None
 
 
@@ -1424,18 +1434,20 @@ def _litellm_facts(canonical_id: str, code_spec: ModelSpec, raw_map: dict[str, A
 
     cached_rate = _per_1k(entry.get("cache_read_input_token_cost"))
     if cached_rate is None:
-        cached_rate = code_rates["cached"]
+        cached_rate = code_rates.get("cached")
     cache_write_rate = _per_1k(entry.get("cache_creation_input_token_cost"))
     if cache_write_rate is None:
-        # Anthropic (direct or via Bedrock) bills cache creation at a premium;
-        # never guess it from the input rate. Other providers price cache
-        # creation at the input rate.
-        cache_write_rate = (
-            code_rates["cache_write"] if code_spec.provider in _ANTHROPIC_BILLED_PROVIDERS else input_rate
-        )
+        cache_write_rate = code_rates.get("cache_write")
+    base_rates = _rate_table(
+        provider=code_spec.provider,
+        input_rate=input_rate,
+        output_rate=output_rate,
+        cached=cached_rate,
+        cache_write=cache_write_rate,
+    )
 
     threshold: int | None = None
-    tier_rates: dict[str, float] | None = None
+    tier_rates: dict[str, float | None] | None = None
     tier = _parse_litellm_tier(entry)
     if tier is not None:
         threshold = tier.threshold_tokens
@@ -1445,35 +1457,23 @@ def _litellm_facts(canonical_id: str, code_spec: ModelSpec, raw_map: dict[str, A
             tier_cached = code_tier["cached"] if code_tier is not None else cached_rate
         tier_cache_write = tier.cache_write
         if tier_cache_write is None:
-            if code_spec.provider in _ANTHROPIC_BILLED_PROVIDERS:
-                tier_cache_write = code_tier["cache_write"] if code_tier is not None else code_rates["cache_write"]
-            else:
-                tier_cache_write = tier.input
-        tier_rates = {
-            "input": tier.input,
-            "output": tier.output,
-            "cached": tier_cached,
-            "cache_write": tier_cache_write,
-        }
+            tier_cache_write = code_tier.get("cache_write") if code_tier is not None else code_rates.get("cache_write")
+        tier_rates = _rate_table(
+            provider=code_spec.provider,
+            input_rate=tier.input,
+            output_rate=tier.output,
+            cached=tier_cached,
+            cache_write=tier_cache_write,
+        )
     service_tier_rates, long_context_service_tier_rates = _litellm_service_tier_tables(
         entry,
-        code_spec,
-        base_rates={
-            "input": input_rate,
-            "output": output_rate,
-            "cached": cached_rate,
-            "cache_write": cache_write_rate,
-        },
+        provider=code_spec.provider,
+        base_rates=base_rates,
         long_context_rates=tier_rates,
     )
 
     return CatalogFacts(
-        cost_per_1k_tokens={
-            "input": input_rate,
-            "output": output_rate,
-            "cached": cached_rate,
-            "cache_write": cache_write_rate,
-        },
+        cost_per_1k_tokens=base_rates,
         long_context_token_threshold=threshold,
         long_context_cost_per_1k_tokens=tier_rates,
         service_tier_cost_per_1k_tokens=service_tier_rates,
@@ -1502,11 +1502,7 @@ def _openrouter_facts(
     if input_rate is None or output_rate is None:
         return None
     cached_rate = _decimal_per_1k(pricing.get("input_cache_read"))
-    if cached_rate is None:
-        cached_rate = input_rate
     cache_write_rate = _decimal_per_1k(pricing.get("input_cache_write"))
-    if cache_write_rate is None:
-        cache_write_rate = input_rate
     top_provider = entry.get("top_provider")
     if not isinstance(top_provider, dict):
         top_provider = {}
@@ -1515,12 +1511,13 @@ def _openrouter_facts(
     if max_tokens is None:
         max_tokens = code_spec.max_tokens
     return CatalogFacts(
-        cost_per_1k_tokens={
-            "input": input_rate,
-            "output": output_rate,
-            "cached": cached_rate,
-            "cache_write": cache_write_rate,
-        },
+        cost_per_1k_tokens=_rate_table(
+            provider=code_spec.provider,
+            input_rate=input_rate,
+            output_rate=output_rate,
+            cached=cached_rate,
+            cache_write=cache_write_rate,
+        ),
         long_context_token_threshold=None,
         long_context_cost_per_1k_tokens=None,
         service_tier_cost_per_1k_tokens=None,
@@ -1547,8 +1544,9 @@ def _merge_xai_facts(
     """Overlay xAI first-party values field-by-field onto LiteLLM-derived facts.
 
     When LiteLLM didn't cover the model, xAI alone can supply the facts as long
-    as it provides both base input and output rates. xAI cache creation is
-    auto, priced at the input rate (the convention documented in pricing.py).
+    as it provides both base input and output rates. xAI publishes cached-read
+    pricing but no separate cache-creation bucket, which ``_rate_table``
+    enforces for every table here.
 
     Returns ``facts`` itself (same object) when the entry carries nothing
     usable — the caller distinguishes "xai applied" by object identity.
@@ -1568,12 +1566,13 @@ def _merge_xai_facts(
                 return facts
             cached_rate = code_rates["cached"]
         merged = CatalogFacts(
-            cost_per_1k_tokens={
-                "input": input_rate,
-                "output": output_rate,
-                "cached": cached_rate,
-                "cache_write": input_rate,
-            },
+            cost_per_1k_tokens=_rate_table(
+                provider=code_spec.provider,
+                input_rate=input_rate,
+                output_rate=output_rate,
+                cached=cached_rate,
+                cache_write=None,
+            ),
             long_context_token_threshold=None,
             long_context_cost_per_1k_tokens=None,
             service_tier_cost_per_1k_tokens=None,
@@ -1585,7 +1584,6 @@ def _merge_xai_facts(
         rates = dict(facts.cost_per_1k_tokens)
         if input_rate is not None:
             rates["input"] = input_rate
-            rates["cache_write"] = input_rate
         if output_rate is not None:
             rates["output"] = output_rate
         if cached_rate is not None:
@@ -1599,12 +1597,13 @@ def _merge_xai_facts(
         merged = replace(
             merged,
             long_context_token_threshold=threshold,
-            long_context_cost_per_1k_tokens={
-                "input": tier_input,
-                "output": tier_output,
-                "cached": merged.cost_per_1k_tokens["cached"],
-                "cache_write": tier_input,
-            },
+            long_context_cost_per_1k_tokens=_rate_table(
+                provider=code_spec.provider,
+                input_rate=tier_input,
+                output_rate=tier_output,
+                cached=merged.cost_per_1k_tokens["cached"],
+                cache_write=None,
+            ),
         )
     return merged
 
@@ -1659,18 +1658,16 @@ def _rate_change_out_of_bounds(current: float | None, new: float) -> bool:
 
 def _validate_model_facts(
     canonical_id: str,
-    code_spec: ModelSpec,
     effective_spec: ModelSpec,
     facts: CatalogFacts,
 ) -> dict[str, Any] | None:
     """Return a rejection finding for out-of-bounds facts, or None when valid.
 
-    Comparisons run against the *currently effective* rates (active overlay if
-    present, else code) so a bad upstream value can't ratchet in via repeated
-    refreshes against a stale baseline.
+    Bounds and zero-rate checks use the currently effective rates so bad facts
+    cannot ratchet in.
     """
     new_tier_rates = facts.long_context_cost_per_1k_tokens
-    rate_tables: list[tuple[str, dict[str, float]]] = [("cost_per_1k_tokens", facts.cost_per_1k_tokens)]
+    rate_tables: list[tuple[str, dict[str, float | None]]] = [("cost_per_1k_tokens", facts.cost_per_1k_tokens)]
     if new_tier_rates is not None:
         rate_tables.append(("long_context_cost_per_1k_tokens", new_tier_rates))
     for service_tier, rates in (facts.service_tier_cost_per_1k_tokens or {}).items():
@@ -1679,28 +1676,29 @@ def _validate_model_facts(
         rate_tables.append((f"long_context_service_tier_cost_per_1k_tokens.{service_tier}", rates))
     for table_name, table in rate_tables:
         for key, value in table.items():
+            if value is None:
+                continue
             if not _finite_number_is_valid(value):
                 return _finding(canonical_id, f"{table_name}.{key}", "non_finite_rate", None, value)
             if value < 0:
                 return _finding(canonical_id, f"{table_name}.{key}", "negative_rate", None, value)
 
-    def _zero_rate_finding(
+    def _invalid_rate_transition(
         table_name: str,
-        new_table: dict[str, float],
-        current_table: dict[str, float],
+        new_table: dict[str, float | None],
+        current_table: dict[str, float | None],
     ) -> dict[str, Any] | None:
         for key, value in new_table.items():
-            current = current_table.get(key, 0)
-            if value == 0 and current > 0:
+            current = current_table.get(key)
+            if value == 0 and current is not None and current > 0:
                 return _finding(canonical_id, f"{table_name}.{key}", "zero_rate", current, 0)
         return None
 
-    code_rates = code_spec.cost_per_1k_tokens or {}
     new_rates = facts.cost_per_1k_tokens
-    if finding := _zero_rate_finding("cost_per_1k_tokens", new_rates, code_rates):
+    effective_rates = effective_spec.cost_per_1k_tokens or {}
+    if finding := _invalid_rate_transition("cost_per_1k_tokens", new_rates, effective_rates):
         return finding
 
-    effective_rates = effective_spec.cost_per_1k_tokens or {}
     for key in ("input", "output"):
         current = effective_rates.get(key)
         if _rate_change_out_of_bounds(current, new_rates[key]):
@@ -1711,7 +1709,7 @@ def _validate_model_facts(
     effective_service_rates = effective_spec.service_tier_cost_per_1k_tokens or {}
     for service_tier, rates in (facts.service_tier_cost_per_1k_tokens or {}).items():
         current_rates = effective_service_rates.get(service_tier, effective_rates)
-        if finding := _zero_rate_finding(f"service_tier_cost_per_1k_tokens.{service_tier}", rates, current_rates):
+        if finding := _invalid_rate_transition(f"service_tier_cost_per_1k_tokens.{service_tier}", rates, current_rates):
             return finding
         for key in ("input", "output"):
             current = current_rates.get(key)
@@ -1726,6 +1724,8 @@ def _validate_model_facts(
 
     effective_tier_rates = effective_spec.long_context_cost_per_1k_tokens
     if new_tier_rates is not None and effective_tier_rates is not None:
+        if finding := _invalid_rate_transition("long_context_cost_per_1k_tokens", new_tier_rates, effective_tier_rates):
+            return finding
         for key in ("input", "output"):
             current = effective_tier_rates.get(key)
             if _rate_change_out_of_bounds(current, new_tier_rates[key]):
@@ -1739,7 +1739,7 @@ def _validate_model_facts(
     effective_long_service_rates = effective_spec.long_context_service_tier_cost_per_1k_tokens or {}
     for service_tier, rates in (facts.long_context_service_tier_cost_per_1k_tokens or {}).items():
         current_rates = effective_long_service_rates.get(service_tier, effective_tier_rates or effective_rates)
-        if finding := _zero_rate_finding(
+        if finding := _invalid_rate_transition(
             f"long_context_service_tier_cost_per_1k_tokens.{service_tier}",
             rates,
             current_rates,
@@ -2106,7 +2106,7 @@ class ModelCatalogService:
             effective_spec = get_model_spec(canonical_id)
             if effective_spec is None:
                 effective_spec = code_spec
-            rejection = _validate_model_facts(canonical_id, code_spec, effective_spec, facts)
+            rejection = _validate_model_facts(canonical_id, effective_spec, facts)
             if rejection is not None:
                 rejected.append(rejection)
                 safe_increment("model_catalog.model_rejected", tags=[f"kind:{rejection['kind']}"])
