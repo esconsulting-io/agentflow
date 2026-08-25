@@ -323,6 +323,30 @@ def _strip_reserved_params_from_schema(
     return stripped
 
 
+def _build_model_parameters_schema(base_schema: dict[str, Any], *, supports_async: bool) -> dict[str, Any]:
+    """Overlay AgentFlow execution controls without weakening the tool-owned schema."""
+    schema = copy.deepcopy(base_schema)
+    properties = schema.setdefault("properties", {})
+    if isinstance(properties, dict):
+        if supports_async:
+            properties.setdefault(
+                "blocking",
+                {
+                    "type": "boolean",
+                    "description": (
+                        "Whether to wait for this tool result in the current turn. Set false to run in background."
+                    ),
+                    "default": True,
+                },
+            )
+        else:
+            properties.pop("blocking", None)
+    required = schema.get("required")
+    if isinstance(required, list):
+        schema["required"] = [name for name in required if name != "blocking"]
+    return compact_tool_schema(schema)
+
+
 @runtime_checkable
 class _AsyncCloseable(Protocol):
     def aclose(self) -> Awaitable[None]: ...
@@ -904,25 +928,7 @@ class Tool(Executable):
                 base_schema = get_parameter_schema_clean(self.args_schema, tool_name=self.name)
             except (ValueError, TypeError, RuntimeError) as e:
                 raise MalformedSchemaError(f"Failed to generate schema for tool '{self.name}': {e}") from e
-        properties = base_schema.setdefault("properties", {})
-        if isinstance(properties, dict):
-            if self.supports_async:
-                properties.setdefault(
-                    "blocking",
-                    {
-                        "type": "boolean",
-                        "description": (
-                            "Whether to wait for this tool result in the current turn. Set false to run in background."
-                        ),
-                        "default": True,
-                    },
-                )
-            else:
-                properties.pop("blocking", None)
-        required = base_schema.get("required")
-        if isinstance(required, list):
-            base_schema["required"] = [r for r in required if r != "blocking"]
-        return compact_tool_schema(base_schema)
+        return _build_model_parameters_schema(base_schema, supports_async=self.supports_async)
 
     @cached_property
     def _tool_definition(self) -> dict[str, Any]:

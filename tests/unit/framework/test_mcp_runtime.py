@@ -812,7 +812,7 @@ def test_imported_mcp_tool_index_rejects_malformed_missing_and_extra_keys(
         index_imported_mcp_tools([tool])
 
 
-def test_mcp_tool_public_schema_strips_framework_params_and_injects_blocking() -> None:
+def test_mcp_tool_public_schema_preserves_remote_params_and_injects_blocking() -> None:
     tool = McpTool(
         name="mcp_catalog_lookup",
         description="Lookup catalog",
@@ -835,11 +835,123 @@ def test_mcp_tool_public_schema_strips_framework_params_and_injects_blocking() -
 
     schema = tool.input_schema_openai
 
-    assert set(schema["properties"]) == {"query", "blocking"}
-    assert schema["required"] == ["query"]
+    assert set(schema["properties"]) == {"query", "conversation_history", "credentials", "blocking"}
+    assert schema["required"] == ["query", "conversation_history"]
     assert tool._parse_and_validate_input(
         {"query": "return policy", "conversation_history": "hidden", "credentials": {}, "blocking": False}
-    ) == {"query": "return policy"}
+    ) == {"query": "return policy", "conversation_history": "hidden", "credentials": {}}
+
+
+def test_mcp_tool_public_schema_preserves_remote_json_schema_constraints() -> None:
+    tool = McpTool(
+        name="mcp_mt_mcp_studio_list_classes",
+        description="List studio classes",
+        mcp_config=_config(
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "max_date": {
+                        "type": "string",
+                        "description": "Latest class date",
+                        "format": "date",
+                        "pattern": r"^\d{4}-\d{2}-\d{2}$",
+                    },
+                },
+                "additionalProperties": False,
+            }
+        ),
+        client=_FakeMcpClient({"content": [], "structuredContent": None, "isError": False}),
+    )
+
+    assert tool.input_schema_openai == {
+        "type": "object",
+        "properties": {
+            "max_date": {
+                "type": "string",
+                "description": "Latest class date",
+                "format": "date",
+                "pattern": r"^\d{4}-\d{2}-\d{2}$",
+            },
+        },
+        "additionalProperties": False,
+    }
+
+
+@pytest.mark.asyncio
+async def test_mcp_tool_preserves_remote_user_id_schema_and_forwards_argument(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result = {"content": [], "structuredContent": None, "isError": False}
+    fake_client = _FakeMcpClient(result)
+    server = _server(allowed_credential_scopes=("tenant",))
+    remote_user_id = str(uuid.uuid4())
+    tool = McpTool(
+        name="mcp_mt_mcp_studio_get_user",
+        description="Get a studio member's profile by ID.",
+        mcp_config=_config(
+            server_id=server.id,
+            remote_tool_name="studio_get_user",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "user_id": {"type": "string", "description": "Studio member ID"},
+                },
+                "required": ["user_id"],
+                "additionalProperties": False,
+            },
+        ),
+        require_approval=False,
+        client=fake_client,
+    )
+
+    async def _get_server(server_id: str, *, session=None):  # noqa: ANN001
+        assert server_id == server.id
+        return server
+
+    async def _get_runtime_credential(  # noqa: ANN001
+        *, server_id: str, credential_scope: str, user_id: str | None, session=None
+    ) -> McpCredentialRecord:
+        assert server_id == server.id
+        assert credential_scope == "tenant"
+        assert user_id is None
+        return McpCredentialRecord(
+            id=str(uuid.uuid4()),
+            server_id=server.id,
+            credential_scope="tenant",
+            user_id=None,
+            auth_type="none",
+            encrypted_payload=None,
+            status="active",
+        )
+
+    monkeypatch.setattr(McpService, "get_server", _get_server)
+    monkeypatch.setattr(McpService, "get_runtime_credential", _get_runtime_credential)
+
+    assert tool.input_schema_openai["properties"]["user_id"]["type"] == "string"
+    assert tool.input_schema_openai["required"] == ["user_id"]
+
+    events = [
+        event
+        async for event in tool.run(
+            input={"user_id": remote_user_id},
+            runtime=build_tool_runtime_context(
+                call_id=str(uuid.uuid4()),
+                user_id=canonical_test_user_id("mcp-caller"),
+            ),
+            stream=True,
+            verbose=False,
+        )
+    ]
+
+    assert events[-1].content["result"] == result
+    assert fake_client.calls == [
+        {
+            "arguments": {"user_id": remote_user_id},
+            "endpoint_url": "https://mcpdemo.tools/mcp",
+            "headers": {},
+            "remote_tool_name": "studio_get_user",
+        }
+    ]
 
 
 def test_mcp_user_credential_requires_background_safe_for_async(monkeypatch: pytest.MonkeyPatch) -> None:

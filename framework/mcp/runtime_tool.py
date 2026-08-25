@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import copy
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Any
 
 from jsonschema import ValidationError
@@ -39,8 +40,8 @@ from framework.tools.runtime_context import ToolRuntimeContext
 from framework.tools.tool import (
     _UNSET,
     RESERVED_TOOL_EXECUTION_PARAM_NAMES,
-    RESERVED_TOOL_PARAM_NAMES,
     Tool,
+    _build_model_parameters_schema,
     _Sentinel,
     _strip_reserved_params_from_schema,
 )
@@ -142,8 +143,9 @@ class McpTool(Tool):
         approval_config = ApprovalConfig(enabled=True, timeout_seconds=approval_timeout) if require_approval else None
         self._mcp_input_schema = _strip_reserved_params_from_schema(
             self.mcp_config.input_schema,
-            reserved_param_names=RESERVED_TOOL_PARAM_NAMES,
+            reserved_param_names=RESERVED_TOOL_EXECUTION_PARAM_NAMES,
         )
+        # MCP parameter names are remote-owned; AgentFlow reserves only its execution controls.
         super().__init__(
             name=name,
             description=description or "",
@@ -169,8 +171,14 @@ class McpTool(Tool):
             supports_async=supports_async,
             runtime_visibility=runtime_visibility,
             args_schema=self._mcp_input_schema,
+            strict_runtime_contract=True,
             timeout=float(execution_timeout),
         )
+
+    @cached_property
+    def _openai_parameters_schema(self) -> dict[str, Any]:
+        """Expose the remote JSON Schema without losing MCP-owned constraints."""
+        return _build_model_parameters_schema(self._mcp_input_schema, supports_async=self.supports_async)
 
     def _fixture_arguments(self, validated_args: dict[str, Any]) -> dict[str, Any]:
         """Hydrate MCP defaults from its JSON Schema, not the no-arg placeholder."""
@@ -185,8 +193,6 @@ class McpTool(Tool):
 
     def _parse_and_validate_input(self, input: str | dict[str, Any], **kwargs: Any) -> dict[str, Any]:
         args = dict(parse_tool_input_to_args(tool_name=self.name, raw_input=input))
-        for param_name in RESERVED_TOOL_PARAM_NAMES:
-            args.pop(param_name, None)
         validated_args = super()._parse_and_validate_input(args, **kwargs)
         schema = self._mcp_input_schema
         validator_cls = validator_for(schema)
@@ -204,8 +210,6 @@ class McpTool(Tool):
                 details={"inputs": redact_value(validated_args)},
                 execution_id=f"validate_{self.name}",
             )
-        for param_name in RESERVED_TOOL_EXECUTION_PARAM_NAMES:
-            validated_args.pop(param_name, None)
         return validated_args
 
     async def _resolve_server(self) -> McpServerRecord:
