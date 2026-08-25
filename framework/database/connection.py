@@ -404,7 +404,15 @@ async def _readiness_database() -> PostgreSQLDatabase:
 
 
 async def check_migrations_current() -> bool:
-    """Return whether core and every configured extension are at their exact heads."""
+    """Return whether the database satisfies every migration required by this code.
+
+    A revision known to this checkout but different from its head is behind or
+    divergent and is not ready. An unknown applied revision is a newer head
+    produced by a later deployment; accepting it keeps the previous task
+    revision available for ECS rolling-deployment rollback. Compatible
+    migrations must therefore remain backward-compatible with the immediately
+    previous application revision.
+    """
     try:
         plan = build_migration_plan()
         selects: list[str] = []
@@ -423,7 +431,18 @@ async def check_migrations_current() -> bool:
             applied_by_target: dict[int, set[str]] = {}
             for row in result.fetchall():
                 applied_by_target.setdefault(int(row.target_index), set()).add(str(row.version_num))
-        current = all(applied_by_target.get(index, set()) == {target.head} for index, target in enumerate(plan.targets))
+        target_status: dict[str, str] = {}
+        current = True
+        for index, target in enumerate(plan.targets):
+            applied = applied_by_target.get(index, set())
+            if applied == {target.head}:
+                target_status[target.target_id] = "current"
+                continue
+            if len(applied) == 1 and applied.isdisjoint(target.known_revisions):
+                target_status[target.target_id] = "database_ahead"
+                continue
+            target_status[target.target_id] = "mismatch"
+            current = False
         if not current:
             logger.warning(
                 "Applied migration heads do not match the running code",
@@ -433,6 +452,19 @@ async def check_migrations_current() -> bool:
                     "applied": {
                         plan.targets[index].target_id: sorted(versions) for index, versions in applied_by_target.items()
                     },
+                    "status": target_status,
+                },
+            )
+        elif any(status == "database_ahead" for status in target_status.values()):
+            logger.warning(
+                "Database migration heads are newer than the running code; readiness is preserved for rollback",
+                event="readiness.migrations_database_ahead",
+                data={
+                    "expected": {target.target_id: target.head for target in plan.targets},
+                    "applied": {
+                        plan.targets[index].target_id: sorted(versions) for index, versions in applied_by_target.items()
+                    },
+                    "status": target_status,
                 },
             )
         return current

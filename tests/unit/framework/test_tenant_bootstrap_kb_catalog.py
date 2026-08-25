@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 import json
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -186,7 +186,7 @@ async def test_guardrail_bootstrap_uses_enabled_model_for_unavailable_code_defau
 
 
 @pytest.mark.asyncio
-async def test_guardrail_bootstrap_rejects_tenant_without_enabled_guardrail_model(
+async def test_guardrail_bootstrap_preserves_declared_model_when_none_is_enabled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     definitions = [_llm_guardrail_definition("openai/gpt-5.4-mini")]
@@ -203,11 +203,16 @@ async def test_guardrail_bootstrap_rejects_tenant_without_enabled_guardrail_mode
         "framework.services.tenant_llm_service.get_available_guardrail_model_ids",
         lambda _policy: set(),
     )
+    seed = AsyncMock()
+    monkeypatch.setattr("framework.guardrails.seeding.seed_default_guardrails_for_agent", seed)
+    warning = Mock()
+    monkeypatch.setattr(tenant_bootstrap.logger, "warning", warning)
 
-    with pytest.raises(RuntimeError, match="no enabled chat model"):
-        await tenant_bootstrap._sync_guardrail_catalog(db)
+    assert await tenant_bootstrap._sync_guardrail_catalog(db) == 1
 
-    assert db.upserts == []
+    assert db.upserts[0]["default_model"] == "openai/gpt-5.4-mini"
+    seed.assert_awaited_once()
+    assert warning.call_args.kwargs["event"] == "tenant_bootstrap.guardrail_model_unavailable"
 
 
 @pytest.mark.asyncio

@@ -81,6 +81,11 @@ def test_migration_plan_is_core_first_sorted_and_does_not_register_extensions(tm
 
     assert [target.target_id for target in plan.targets] == ["core", "alpha", "beta"]
     assert [target.head for target in plan.targets[1:]] == ["alpha_0001", "beta_0001"]
+    assert plan.targets[0].head in plan.targets[0].known_revisions
+    assert [target.known_revisions for target in plan.targets[1:]] == [
+        frozenset({"alpha_0001"}),
+        frozenset({"beta_0001"}),
+    ]
     assert registrations == []
 
 
@@ -216,12 +221,13 @@ async def test_readiness_checks_all_lineages_in_one_query(
     schema = extension_migration_schema("customer")
     plan = MigrationPlan(
         targets=(
-            MigrationTarget(target_id="core", head="core_head"),
+            MigrationTarget(target_id="core", head="core_head", known_revisions=frozenset({"core_old", "core_head"})),
             MigrationTarget(
                 target_id="customer",
                 head="customer_0001",
                 versions_root=Path("/extension/versions"),
                 version_table_schema=schema,
+                known_revisions=frozenset({"customer_0001"}),
             ),
         )
     )
@@ -240,3 +246,34 @@ async def test_readiness_checks_all_lineages_in_one_query(
     assert await connection_module.check_migrations_current() is expected
     assert len(session.statements) == 1
     assert f'"{schema}"."alembic_version"' in session.statements[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("applied_head", "expected"),
+    (("core_head", True), ("future_head", True), ("core_old", False)),
+)
+async def test_readiness_accepts_newer_unknown_head_but_rejects_known_old_head(
+    monkeypatch: pytest.MonkeyPatch,
+    applied_head: str,
+    expected: bool,
+) -> None:
+    plan = MigrationPlan(
+        targets=(
+            MigrationTarget(
+                target_id="core",
+                head="core_head",
+                known_revisions=frozenset({"core_old", "core_head"}),
+            ),
+        )
+    )
+    session = _ReadinessSession([SimpleNamespace(target_index=0, version_num=applied_head)])
+    database = SimpleNamespace(async_session_factory=lambda: session)
+    monkeypatch.setattr(connection_module, "build_migration_plan", lambda: plan)
+
+    async def readiness_database():
+        return database
+
+    monkeypatch.setattr(connection_module, "_readiness_database", readiness_database)
+
+    assert await connection_module.check_migrations_current() is expected

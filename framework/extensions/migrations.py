@@ -34,6 +34,7 @@ class MigrationTarget:
     head: str
     versions_root: Path | None = None
     version_table_schema: str | None = None
+    known_revisions: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         if not isinstance(self.target_id, str) or not _EXTENSION_ID_RE.fullmatch(self.target_id):
@@ -140,14 +141,17 @@ def _extension_target(extension_id: str, versions_root: Path) -> MigrationTarget
         head=heads[0],
         versions_root=resolved_root,
         version_table_schema=extension_migration_schema(extension_id),
+        known_revisions=frozenset(revision.revision for revision in revisions),
     )
 
 
 @lru_cache(maxsize=16)
 def _build_migration_plan(module_names: tuple[str, ...]) -> MigrationPlan:
-    core_heads = tuple(ScriptDirectory.from_config(_core_config()).get_heads())
+    core_script = ScriptDirectory.from_config(_core_config())
+    core_heads = tuple(core_script.get_heads())
     if len(core_heads) != 1:
         raise ExtensionMigrationError(f"AgentFlow core must have exactly one Alembic head; found {list(core_heads)}")
+    core_revisions = frozenset(revision.revision for revision in core_script.walk_revisions())
 
     try:
         discovered = discover_extensions(module_names, raise_on_failure=True)
@@ -168,7 +172,12 @@ def _build_migration_plan(module_names: tuple[str, ...]) -> MigrationPlan:
         roots[resolved_root] = loaded.descriptor.id
         extension_targets.append(_extension_target(loaded.descriptor.id, resolved_root))
 
-    return MigrationPlan(targets=(MigrationTarget(target_id=_CORE_TARGET_ID, head=core_heads[0]), *extension_targets))
+    return MigrationPlan(
+        targets=(
+            MigrationTarget(target_id=_CORE_TARGET_ID, head=core_heads[0], known_revisions=core_revisions),
+            *extension_targets,
+        )
+    )
 
 
 def build_migration_plan(module_names: tuple[str, ...] | list[str] | None = None) -> MigrationPlan:

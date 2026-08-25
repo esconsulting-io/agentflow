@@ -707,19 +707,32 @@ async def _sync_guardrail_catalog(db: Any) -> int:
     for definition in definitions:
         default_model = definition.default_model
         if definition.evaluator_type == "llm":
-            if model_policy is None:
-                raise RuntimeError(
-                    f"Cannot bootstrap LLM guardrail {definition.slug!r}: "
-                    "the tenant has no enabled chat model that supports strict JSON-schema responses"
-                )
             try:
+                if model_policy is None:
+                    raise TenantModelPolicyError(
+                        "the tenant has no model policy from which to select a strict JSON-schema model"
+                    )
                 default_model = resolve_guardrail_model_from_policy(
                     model_policy,
                     definition.default_model,
                     tenant_id=tenant,
                 )
             except TenantModelPolicyError as exc:
-                raise RuntimeError(f"Cannot bootstrap LLM guardrail {definition.slug!r}: {exc}") from exc
+                # Catalog convergence is metadata synchronization, not guardrail
+                # execution. Preserve the code-declared model so admins can see
+                # and repair the unavailable configuration without making the
+                # entire tenant unable to start. Runtime evaluation still
+                # validates every active binding against the live tenant policy.
+                logger.warning(
+                    f"Keeping declared model for unavailable LLM guardrail {definition.slug!r}: {exc}",
+                    event="tenant_bootstrap.guardrail_model_unavailable",
+                    data={
+                        "tenant": tenant,
+                        "guardrail": definition.slug,
+                        "declared_model": definition.default_model,
+                        "error_type": type(exc).__name__,
+                    },
+                )
         await db.upsert_db_guardrail(
             id=definition.id,
             slug=definition.slug,
