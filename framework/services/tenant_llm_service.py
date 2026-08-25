@@ -852,7 +852,14 @@ class TenantLLMService:
         return TenantLLMService._validate_enabled_embedding_model_ids(models)
 
     @staticmethod
-    def _validate_helper_models(value: object) -> dict[str, str | None]:
+    def _validate_persisted_helper_models(value: object) -> dict[str, str | None]:
+        """Enforce only the shape contract on persisted assignments.
+
+        Catalog availability is enforced at write time and again at helper
+        resolution, where an unavailable model turns that helper off.
+        Re-checking the live catalog here would turn upstream availability
+        drift into a failed tenant read.
+        """
         if not isinstance(value, dict):
             raise ValueError("helper_models must be an object.")
 
@@ -863,12 +870,18 @@ class TenantLLMService:
         helper_models: dict[str, str | None] = {}
         for helper in AgentFlowLLMHelper:
             model = value[helper.value]
-            if model is None:
-                helper_models[helper.value] = None
-                continue
-            if not isinstance(model, str) or not is_agentflow_model_catalog_id(model):
-                raise ValueError(f"Unsupported AgentFlow chat model for {helper.value!r}: {model!r}.")
+            if model is not None and (not isinstance(model, str) or not model):
+                raise ValueError(f"Invalid helper model for {helper.value!r}: {model!r}.")
             helper_models[helper.value] = model
+        return helper_models
+
+    @classmethod
+    def _validate_helper_models(cls, value: object) -> dict[str, str | None]:
+        helper_models = cls._validate_persisted_helper_models(value)
+        for helper in AgentFlowLLMHelper:
+            model = helper_models[helper.value]
+            if model is not None and not is_agentflow_model_catalog_id(model):
+                raise ValueError(f"Unsupported AgentFlow chat model for {helper.value!r}: {model!r}.")
         return helper_models
 
     @classmethod
@@ -1448,7 +1461,7 @@ class TenantLLMService:
 
         state = self._model_policy_state_from_row(rows[0][:5])
         configs = [row[7] for row in rows if row[7] is not None]
-        return state, configs, self._validate_helper_models(rows[0][5]), rows[0][6]
+        return state, configs, self._validate_persisted_helper_models(rows[0][5]), rows[0][6]
 
     async def set_model_availability(
         self,

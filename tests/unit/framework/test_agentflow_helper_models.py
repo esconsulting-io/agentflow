@@ -89,6 +89,45 @@ def test_helper_is_off_instead_of_falling_back_when_its_assignment_is_unavailabl
     assert resolved is None
 
 
+async def test_persisted_helper_assignment_survives_catalog_availability_drift() -> None:
+    """A stored assignment whose model left the live catalog must not fail the
+    tenant policy read.
+
+    Availability drift turns that helper off at resolution (the tests above);
+    it must never take the tenant down. Re-validating persisted rows against
+    the moving catalog is exactly what failed every tenant bootstrap when the
+    dev OpenAI inventory stopped listing the stored autocomplete model.
+    """
+    from contextlib import asynccontextmanager
+
+    drifted = {
+        "autocomplete": "openai/model-retired-upstream",
+        "conversation_title": None,
+        "follow_up_suggestions": None,
+        "welcome_intro": None,
+    }
+    row = ("platform", [], [], [], ["bedrock/amazon.titan-embed-text-v2:0"], drifted, None, None)
+    session = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(all=lambda: [row])))
+
+    @asynccontextmanager
+    async def session_factory():
+        yield session
+
+    @asynccontextmanager
+    async def database_for_tenant(_tenant_id):
+        yield SimpleNamespace(async_session_factory=session_factory)
+
+    service = TenantLLMService()
+    service._database_for_tenant = database_for_tenant
+
+    _, _, helper_models, _ = await service._load_model_policy_inputs("tenant-a")
+
+    assert helper_models["autocomplete"] == "openai/model-retired-upstream"
+    # The write boundary keeps rejecting what the catalog does not carry.
+    with pytest.raises(ValueError, match="Unsupported AgentFlow chat model for 'autocomplete'"):
+        TenantLLMService._validate_helper_models(drifted)
+
+
 def test_follow_up_suggestions_are_off_when_the_assignment_cannot_return_strict_json() -> None:
     helper_models = default_agentflow_helper_models()
     helper_models[AgentFlowLLMHelper.FOLLOW_UP_SUGGESTIONS] = "openrouter/poolside/laguna-s-2.1"
