@@ -12,9 +12,16 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 class _Result:
-    def __init__(self, *, scalar: bool | None = None, row: dict[str, int] | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        scalar: bool | None = None,
+        row: dict[str, Any] | None = None,
+        rows: list[tuple[Any, ...]] | None = None,
+    ) -> None:
         self._scalar = scalar
         self._row = row
+        self._rows = rows
 
     def scalar_one(self) -> bool:
         assert self._scalar is not None
@@ -23,9 +30,16 @@ class _Result:
     def mappings(self) -> _Result:
         return self
 
-    def one(self) -> dict[str, int]:
+    def one(self) -> dict[str, Any]:
         assert self._row is not None
         return self._row
+
+    def all(self) -> list[tuple[Any, ...]]:
+        assert self._rows is not None
+        return self._rows
+
+
+_POLICY_ROW = {"policy_id": "default", "active_version": 3, "policy_digest": "d" * 64}
 
 
 class _Connection:
@@ -35,15 +49,21 @@ class _Connection:
         has_charge_evidence: bool,
         historical_usage_events: int = 0,
         queued_usage_writes: int = 0,
+        legacy_identity_pairs: list[tuple[str, str | None]] | None = None,
     ) -> None:
         self.has_charge_evidence = has_charge_evidence
         self.historical_usage_events = historical_usage_events
         self.queued_usage_writes = queued_usage_writes
+        self.legacy_identity_pairs = legacy_identity_pairs or []
         self.executed_sql: list[str] = []
 
-    def execute(self, statement: object) -> _Result:
+    def execute(self, statement: object, parameters: dict[str, Any] | None = None) -> _Result:
         sql = str(statement)
         self.executed_sql.append(sql)
+        if "SELECT DISTINCT tenant_name, user_id" in sql:
+            return _Result(rows=list(self.legacy_identity_pairs))
+        if "budget_policy_active" in sql:
+            return _Result(row=dict(_POLICY_ROW))
         if "historical_usage_events" in sql:
             return _Result(
                 row={
@@ -61,11 +81,13 @@ class _Op:
         has_charge_evidence: bool,
         historical_usage_events: int = 0,
         queued_usage_writes: int = 0,
+        legacy_identity_pairs: list[tuple[str, str | None]] | None = None,
     ) -> None:
         self.connection = _Connection(
             has_charge_evidence=has_charge_evidence,
             historical_usage_events=historical_usage_events,
             queued_usage_writes=queued_usage_writes,
+            legacy_identity_pairs=legacy_identity_pairs,
         )
         self.destructive_calls: list[str] = []
         self.added_columns: list[tuple[str, Any]] = []
@@ -146,23 +168,19 @@ def test_downgrade_allows_legacy_database_with_no_charge_envelope(monkeypatch: p
     assert any("DROP FUNCTION" in sql for sql in fake_op.executed_sql)
 
 
-def test_upgrade_refuses_to_strand_legacy_usage_before_any_schema_change(
+def test_upgrade_refuses_to_strand_queued_usage_writes_before_any_schema_change(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     migration = _migration()
     fake_op = _Op(
         has_charge_evidence=False,
-        historical_usage_events=2,
         queued_usage_writes=3,
     )
     monkeypatch.setattr(migration, "op", fake_op)
 
     with pytest.raises(
         RuntimeError,
-        match=(
-            r"2 historical usage event\(s\) still require budget backfill; "
-            r"3 queued usage write\(s\) still require pre-cutover drain"
-        ),
+        match=r"3 queued usage write\(s\) still require pre-cutover drain",
     ):
         migration.upgrade()
 
@@ -172,6 +190,55 @@ def test_upgrade_refuses_to_strand_legacy_usage_before_any_schema_change(
         "LOCK TABLE llm_usage_events IN SHARE ROW EXCLUSIVE MODE",
         "LOCK TABLE persistence_outbox IN SHARE ROW EXCLUSIVE MODE",
     ]
+
+
+def test_upgrade_backfills_stranded_legacy_usage_instead_of_refusing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    migration = _migration()
+    fake_op = _Op(
+        has_charge_evidence=False,
+        legacy_identity_pairs=[("acme", "auth0|user-1"), ("acme", None)],
+    )
+    monkeypatch.setattr(migration, "op", fake_op)
+
+    migration.upgrade()
+
+    backfill_sql = fake_op.connection.executed_sql
+    subjects_insert = next(sql for sql in backfill_sql if "INSERT INTO budget_subjects" in sql)
+    assert "ON CONFLICT (subject_key) DO NOTHING" in subjects_insert
+    lineage_insert = next(sql for sql in backfill_sql if "INSERT INTO budget_reporting_lineages" in sql)
+    assert "ON CONFLICT (lineage_key) DO NOTHING" in lineage_insert
+    stamp = next(sql for sql in backfill_sql if "UPDATE llm_usage_events" in sql)
+    # One set-based statement over the distinct identity pairs, null-safe on
+    # user_id, touching only rows the cutover would otherwise refuse.
+    assert "event.user_id IS NOT DISTINCT FROM identity.user_id" in stamp
+    assert "WHERE event.budget_subject_key IS NULL" in stamp
+    assert "date_trunc('month', event.created_at AT TIME ZONE 'UTC')::date" in stamp
+    capture = next(sql for sql in backfill_sql if "UPDATE budget_legacy_capture" in sql)
+    assert "processed_at IS NULL" in capture
+    # The cutover proceeded: columns and the envelope constraint were installed.
+    assert fake_op.added_columns
+    assert fake_op.constraints
+
+
+def test_frozen_legacy_identity_matches_the_framework_derivation() -> None:
+    """The migration freezes its identity derivation; this is the drift tripwire.
+
+    A framework refactor that changes subject keys, lineage keys, or the
+    context snapshot shape must not silently diverge from what 0212 stamped
+    into applied databases.
+    """
+    from framework.budget.activation import _legacy_context
+    from framework.budget.identity import canonical_budget_subject_key, canonical_reporting_lineage_key
+
+    migration = _migration()
+
+    for user_id in ("auth0|user-1", None):
+        context = _legacy_context("acme", user_id)
+        assert migration._legacy_subject_key("acme") == canonical_budget_subject_key(context)
+        assert migration._legacy_lineage_key() == canonical_reporting_lineage_key(context)
+        assert migration._legacy_context_document("acme", user_id) == context.model_dump(mode="json", by_alias=True)
 
 
 def test_upgrade_leaves_historical_rows_untouched_and_fences_every_new_write(
@@ -188,8 +255,9 @@ def test_upgrade_leaves_historical_rows_untouched_and_fences_every_new_write(
     )
     assert version_column.server_default is None
     assert fake_op.altered_columns == []
-    assert "budget_subject_key IS NULL" in fake_op.connection.executed_sql[0]
-    assert "handler = 'record_llm_usage'" in fake_op.connection.executed_sql[0]
+    drain_check = next(sql for sql in fake_op.connection.executed_sql if "queued_usage_writes" in sql)
+    assert "budget_subject_key IS NULL" in drain_check
+    assert "handler = 'record_llm_usage'" in drain_check
     assert any("CREATE FUNCTION" in sql for sql in fake_op.executed_sql)
     assert any("CREATE TRIGGER" in sql for sql in fake_op.executed_sql)
     _, _, _, constraint_options = fake_op.constraints[0]

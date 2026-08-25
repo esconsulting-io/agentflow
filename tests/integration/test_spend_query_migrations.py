@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import importlib
 import os
@@ -319,8 +319,8 @@ async def _record_usage_events(tenant: str, events: list[LlmUsageOutboxPayload])
 async def _seed_pre_cutover_usage_row(
     tenant: str,
     *,
-    usage_event_key: str,
-    user_id: str,
+    usage_event_key: str | None,
+    user_id: str | None,
     total_cost_usd: str,
     created_at: datetime,
 ) -> None:
@@ -411,6 +411,77 @@ async def _trigger_exists(tenant: str, trigger: str) -> bool:
                     {"trigger": trigger},
                 )
             )
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_0212_backfills_legacy_attribution_during_upgrade() -> None:
+    """A database carrying unattributed usage history upgrades on its own.
+
+    0212 first shipped refusing to apply while any historical row lacked
+    budget attribution, and the only backfill driver needed direct database
+    access — every deploy against a database with usage history failed. The
+    migration now stamps legacy attribution itself, set-based, before the
+    cutover; the stamped identity must match the framework derivation so the
+    rows join against the same ``budget_subjects`` the runtime writes.
+    """
+    from framework.budget.activation import _legacy_context
+    from framework.budget.identity import canonical_budget_subject_key
+
+    async for tenant in _disposable_database_at("0211_exact_provider_cost_precision"):
+        july = datetime(2026, 7, 15, 12, tzinfo=timezone.utc)
+        await _seed_pre_cutover_usage_row(
+            tenant, usage_event_key="evt-user", user_id="auth0|legacy-user", total_cost_usd="0.25", created_at=july
+        )
+        await _seed_pre_cutover_usage_row(
+            tenant, usage_event_key=None, user_id=None, total_cost_usd="0.10", created_at=july
+        )
+
+        await asyncio.to_thread(_run_alembic, tenant, "upgrade", "head")
+
+        async with tenant_context(tenant):
+            database = await get_database()
+            async with database.async_session_factory() as session:
+                rows = (
+                    (
+                        await session.execute(
+                            sa.text(
+                                """
+                                SELECT user_id, usage_event_key, budget_subject_key, budget_subject_id,
+                                       budget_period_start, budget_policy_id, budget_context_snapshot,
+                                       operation_name
+                                FROM llm_usage_events
+                                ORDER BY user_id NULLS FIRST
+                                """
+                            )
+                        )
+                    )
+                    .mappings()
+                    .all()
+                )
+                subject_rows = (
+                    (await session.execute(sa.text("SELECT subject_key, subject_id FROM budget_subjects")))
+                    .mappings()
+                    .all()
+                )
+
+        expected_subject_key = canonical_budget_subject_key(_legacy_context(tenant, None))
+        assert len(rows) == 2
+        for row in rows:
+            assert row["budget_subject_key"] == expected_subject_key
+            assert row["budget_subject_id"] == tenant
+            assert row["budget_period_start"] == date(2026, 7, 1)
+            assert row["budget_policy_id"] == "default"
+            assert row["operation_name"] == "legacy"
+        no_user, with_user = rows
+        assert no_user["usage_event_key"].startswith("legacy:")
+        assert no_user["budget_context_snapshot"] == _legacy_context(tenant, None).model_dump(
+            mode="json", by_alias=True
+        )
+        assert with_user["usage_event_key"] == "evt-user"
+        assert with_user["budget_context_snapshot"] == _legacy_context(tenant, "auth0|legacy-user").model_dump(
+            mode="json", by_alias=True
+        )
+        assert {(row["subject_key"], row["subject_id"]) for row in subject_rows} == {(expected_subject_key, tenant)}
 
 
 @pytest.mark.asyncio(loop_scope="module")

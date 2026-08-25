@@ -29,6 +29,9 @@ Create Date: 2026-08-22
 
 from __future__ import annotations
 
+import hashlib
+import json
+
 from alembic import op
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
@@ -59,10 +62,199 @@ def _lock_usage_write_paths() -> None:
     op.execute(sa.text("LOCK TABLE persistence_outbox IN SHARE ROW EXCLUSIVE MODE"))
 
 
+# The legacy-attribution identity below is frozen from
+# ``framework/budget/identity.py`` and ``framework/budget/activation.py`` at
+# the time this migration shipped, so the stamped keys join against the same
+# ``budget_subjects`` rows the runtime writes. Migrations do not import
+# framework code: the framework may refactor, but applied history must not.
+_KEY_SCHEMA_VERSION = 1
+
+
+def _canonical_digest(kind: str, value: object) -> str:
+    payload = json.dumps(
+        [_KEY_SCHEMA_VERSION, kind, value],
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _legacy_subject_key(tenant_name: str) -> str:
+    return _canonical_digest("budget_subject", ["default", "default", "tenant", tenant_name])
+
+
+def _legacy_lineage_key() -> str:
+    return _canonical_digest("budget_reporting_lineage", [])
+
+
+def _legacy_context_document(tenant_name: str, user_id: str | None) -> dict[str, object]:
+    subject = {
+        "displayName": None,
+        "provider": "default",
+        "subjectId": tenant_name,
+        "subjectType": "tenant",
+    }
+    return {
+        "allowanceOverrideScope": None,
+        "allowanceOverrideUsd": None,
+        "allowanceSourceVersion": None,
+        "attributionSubject": None,
+        "enabledGuardrailKinds": ["team", "user"],
+        "guardrailIdentity": None
+        if user_id is None
+        else {
+            "primarySubject": subject,
+            "sourceVersion": "legacy-event-v1",
+            "status": "resolved",
+            "teamIds": [],
+            "userId": user_id,
+        },
+        "overridePath": [],
+        "policyTemplateId": "default",
+        "primarySubject": subject,
+        "provider": "default",
+        "reportingLineage": [],
+    }
+
+
+def _backfill_legacy_usage_events() -> None:
+    """Attribute every pre-cutover usage row to its tenant budget subject.
+
+    The per-row identity depends only on ``(tenant_name, user_id)``, so the
+    whole backfill is one set-based UPDATE over the distinct identity pairs --
+    not the batched per-row driver whose runtime once timed the migration task
+    out. Runs under ``_lock_usage_write_paths`` so no legacy writer can append
+    between the identity scan and the UPDATE.
+    """
+    bind = op.get_bind()
+    identity_pairs = bind.execute(
+        sa.text(
+            """
+            SELECT DISTINCT tenant_name, user_id
+            FROM llm_usage_events
+            WHERE budget_subject_key IS NULL
+            """
+        )
+    ).all()
+    if not identity_pairs:
+        return
+
+    policy = (
+        bind.execute(
+            sa.text(
+                """
+                SELECT active.policy_id, active.active_version, version.policy_digest
+                FROM budget_policy_active active
+                JOIN budget_policy_versions version
+                  ON version.policy_id = active.policy_id
+                 AND version.version = active.active_version
+                WHERE active.policy_id = 'default'
+                """
+            )
+        )
+        .mappings()
+        .one()
+    )
+    subject_keys = {tenant: _legacy_subject_key(tenant) for tenant in {row[0] for row in identity_pairs}}
+    bind.execute(
+        sa.text(
+            """
+            WITH rows AS (
+                SELECT * FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS item(
+                    subject_key text, subject_id text
+                )
+            )
+            INSERT INTO budget_subjects (subject_key, provider, subject_type, subject_id)
+            SELECT subject_key, 'default', 'tenant', subject_id FROM rows
+            ON CONFLICT (subject_key) DO NOTHING
+            """
+        ),
+        {
+            "rows": json.dumps(
+                [{"subject_key": key, "subject_id": tenant} for tenant, key in sorted(subject_keys.items())],
+                separators=(",", ":"),
+            )
+        },
+    )
+    bind.execute(
+        sa.text(
+            """
+            INSERT INTO budget_reporting_lineages (lineage_key, schema_version, lineage_document)
+            VALUES (:lineage_key, 1, '[]'::jsonb)
+            ON CONFLICT (lineage_key) DO NOTHING
+            """
+        ),
+        {"lineage_key": _legacy_lineage_key()},
+    )
+    identities = [
+        {
+            "tenant_name": tenant,
+            "user_id": user_id,
+            "subject_key": subject_keys[tenant],
+            "context": _legacy_context_document(tenant, user_id),
+        }
+        for tenant, user_id in identity_pairs
+    ]
+    bind.execute(
+        sa.text(
+            """
+            WITH identity AS (
+                SELECT * FROM jsonb_to_recordset(CAST(:identities AS jsonb)) AS item(
+                    tenant_name text, user_id text, subject_key text, context jsonb
+                )
+            )
+            UPDATE llm_usage_events event
+            SET usage_event_key = COALESCE(event.usage_event_key, 'legacy:' || event.id::text),
+                budget_provider = 'default',
+                budget_subject_type = 'tenant',
+                budget_subject_id = event.tenant_name,
+                budget_subject_key = identity.subject_key,
+                attribution_provider = 'default',
+                attribution_subject_type = 'tenant',
+                attribution_subject_id = event.tenant_name,
+                attribution_subject_key = identity.subject_key,
+                budget_period_start = date_trunc('month', event.created_at AT TIME ZONE 'UTC')::date,
+                budget_policy_id = :policy_id,
+                budget_policy_version = :policy_version,
+                budget_policy_digest = :policy_digest,
+                budget_reporting_lineage = '[]'::jsonb,
+                budget_context_snapshot = identity.context,
+                requested_model_name = COALESCE(event.requested_model_name, event.model_name),
+                resolved_model_name = COALESCE(event.resolved_model_name, event.model_name),
+                served_model_name = COALESCE(event.served_model_name, event.model_name),
+                operation_name = COALESCE(event.operation_name, 'legacy')
+            FROM identity
+            WHERE event.budget_subject_key IS NULL
+              AND event.tenant_name = identity.tenant_name
+              AND event.user_id IS NOT DISTINCT FROM identity.user_id
+            """
+        ),
+        {
+            "identities": json.dumps(identities, separators=(",", ":")),
+            "policy_id": str(policy["policy_id"]),
+            "policy_version": int(policy["active_version"]),
+            "policy_digest": str(policy["policy_digest"]),
+        },
+    )
+    bind.execute(
+        sa.text(
+            """
+            UPDATE budget_legacy_capture
+            SET processed_at = now()
+            WHERE source_table = 'llm_usage_events'
+              AND processed_at IS NULL
+            """
+        )
+    )
+
+
 def _assert_safe_cutover() -> None:
-    # Hold both append paths stable through the transactional DDL so a legacy
-    # writer cannot race the precondition check and become stranded afterward.
-    _lock_usage_write_paths()
+    # The backfill above owns historical rows; what remains refusable is the
+    # queued append path. A queued write from a pre-cutover process would
+    # insert a row violating the envelope constraint after this migration, so
+    # it must drain through the old code before the cutover.
     pending = (
         op.get_bind()
         .execute(
@@ -100,6 +292,10 @@ def _assert_safe_cutover() -> None:
 
 
 def upgrade() -> None:
+    # Hold both append paths stable through the backfill and transactional DDL
+    # so a legacy writer cannot race the cutover and become stranded afterward.
+    _lock_usage_write_paths()
+    _backfill_legacy_usage_events()
     _assert_safe_cutover()
     for column in _COLUMNS:
         op.add_column("llm_usage_events", column)

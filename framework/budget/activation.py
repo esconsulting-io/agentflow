@@ -7,12 +7,10 @@ builds reporting projections, and performs one short writer-fenced cutover.
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timezone
 import hashlib
 import json
-import time
 from typing import Any
 
 import sqlalchemy as sa
@@ -44,16 +42,6 @@ class BudgetBackfillResult:
     state: str
     rows_backfilled: int = 0
     exhausted: bool = False
-
-
-@dataclass(frozen=True, slots=True)
-class BudgetBackfillProgress:
-    """Outcome of driving legacy attribution to exhaustion or a deadline."""
-
-    state: str
-    rows_backfilled: int
-    elapsed_seconds: float
-    outcome: str
 
 
 def _legacy_context(tenant_name: str, user_id: str | None) -> BudgetContext:
@@ -515,68 +503,10 @@ async def backfill_legacy_budget_usage_in_session(
     )
 
 
-async def drive_legacy_budget_backfill(
-    session_factory: Callable[[], Any],
-    *,
-    batch_size: int = MAX_ACTIVATION_BATCH_SIZE,
-    deadline_seconds: float = 1200.0,
-    on_progress: Callable[[int, float], None] | None = None,
-    progress_every: int = 25_000,
-) -> BudgetBackfillProgress:
-    """Attribute legacy usage until it is exhausted or the deadline elapses.
-
-    Returns rather than raises when the deadline is reached: the caller is a
-    deploy step, and blocking a release forever is worse than letting the
-    scheduled job finish the remainder.
-    """
-
-    if deadline_seconds <= 0:
-        raise ValueError(f"deadline_seconds must be positive, got {deadline_seconds!r}")
-    if progress_every <= 0:
-        raise ValueError(f"progress_every must be positive, got {progress_every!r}")
-    started = time.monotonic()
-    rows = 0
-    announced = 0
-    state = "unknown"
-    while True:
-        if time.monotonic() - started >= deadline_seconds:
-            return BudgetBackfillProgress(
-                state=state,
-                rows_backfilled=rows,
-                elapsed_seconds=time.monotonic() - started,
-                outcome="deadline",
-            )
-        async with session_factory() as session, session.begin():
-            result = await backfill_legacy_budget_usage_in_session(session, batch_size=batch_size)
-        state = result.state
-        rows += result.rows_backfilled
-        if on_progress is not None and rows - announced >= progress_every:
-            announced = rows
-            on_progress(rows, time.monotonic() - started)
-        if result.state == "leased":
-            # Another worker already holds the activation lease and is making
-            # the same progress; racing it would only contend on the lock.
-            return BudgetBackfillProgress(
-                state=state,
-                rows_backfilled=rows,
-                elapsed_seconds=time.monotonic() - started,
-                outcome="leased",
-            )
-        if result.exhausted:
-            return BudgetBackfillProgress(
-                state=state,
-                rows_backfilled=rows,
-                elapsed_seconds=time.monotonic() - started,
-                outcome="exhausted",
-            )
-
-
 __all__ = [
     "BudgetActivationResult",
-    "BudgetBackfillProgress",
     "BudgetBackfillResult",
     "MAX_ACTIVATION_BATCH_SIZE",
     "advance_budget_schema_activation_in_session",
     "backfill_legacy_budget_usage_in_session",
-    "drive_legacy_budget_backfill",
 ]

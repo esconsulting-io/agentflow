@@ -219,10 +219,12 @@ Application deploys are split across two repositories:
 ### Exact execution-spend cutover checks
 
 Revisions `0211_exact_provider_cost_precision` and `0212_execution_charges` are
-a strict cutover, not a rolling-compatible expand phase. Revision 0204 only
-widens cost columns to exact, unconstrained numeric values. Revision 0205 adds
-the exact-accounting columns and the `NOT VALID` contract-envelope constraint.
-Never query those columns or that constraint before 0205 has been applied.
+a strict cutover, not a rolling-compatible expand phase. Revision 0211 only
+widens cost columns to exact, unconstrained numeric values. Revision 0212 adds
+the exact-accounting columns and the `NOT VALID` contract-envelope constraint,
+after backfilling budget attribution onto every historical usage row itself,
+set-based and under locks on both usage append paths. Never query those
+columns or that constraint before 0212 has been applied.
 
 Use this order for every tenant database. Steps 1 and 2 are the quiesce-and-drain
 phase before the tenant-aware migration task; keep traffic closed from step 1
@@ -231,41 +233,20 @@ through the postflight:
 1. Stop old API replicas so no producer can enqueue more legacy usage.
 2. Keep the old worker running only long enough to drain legacy
    `record_llm_usage` items, then stop every old worker replica.
-3. Keep all writers stopped under strict maintenance and complete the legacy
-   budget-attribution backfill for historical usage. Drive it per tenant
-   database with `scripts/backfill_legacy_budget_usage.py`; the post-deploy
-   scheduled job is the only other driver and it needs a running worker, which
-   this phase does not have.
-
-   ```bash
-   # How much is left, attributing nothing:
-   uv run python scripts/backfill_legacy_budget_usage.py \
-     --database-url postgresql+asyncpg://<user>:<pass>@<host>:<port>/<tenant_db> --dry-run
-
-   # Attribute until exhausted (re-run until rows_remaining reaches zero):
-   uv run python scripts/backfill_legacy_budget_usage.py \
-     --database-url postgresql+asyncpg://<user>:<pass>@<host>:<port>/<tenant_db>
-   ```
-
-   `--database-url` defaults to `$DATABASE_URL`. The script returns when the
-   backfill is exhausted, when another holder has the activation lease, or at
-   its deadline; `status` in the JSON output says which. It never performs the
-   writer-fenced cutover — step 7's scheduled job owns that.
-4. Run the pre-0205 blocker checks below. Do not continue until both counts are
-   zero.
-5. Apply 0204 and 0205. Revision 0205 repeats both blocker checks while holding
-   table locks and refuses the cutover if work appeared after the preflight.
-6. Run the post-0205 checks below before starting the new API and worker tasks.
-7. Start the new tasks together, then repeat the contract-envelope query to
+3. Run the pre-0211 drain check below. Do not continue until the queued count
+   is zero: a queued pre-cutover write cannot be rewritten in place and would
+   violate the envelope constraint after 0212, so it must drain through the
+   old worker first. Historical rows are not a blocker — 0212 attributes them.
+4. Apply 0211 and 0212. Revision 0212 repeats the drain check while holding
+   table locks and refuses the cutover if queued work appeared after the
+   preflight.
+5. Run the post-0212 checks below before starting the new API and worker tasks.
+6. Start the new tasks together, then repeat the contract-envelope query to
    verify that new rows use contract version 1.
 
-The pre-0205 blocker checks use only columns that already exist before 0205:
+The pre-0211 drain check uses only columns that already exist before 0212:
 
 ```sql
-SELECT COUNT(*) AS historical_usage_events_requiring_backfill
-FROM llm_usage_events
-WHERE budget_subject_key IS NULL;
-
 SELECT COUNT(*) AS queued_usage_writes_requiring_drain
 FROM persistence_outbox
 WHERE handler = 'record_llm_usage'
@@ -275,9 +256,9 @@ WHERE handler = 'record_llm_usage'
   );
 ```
 
-A nonzero result is a deployment blocker. Finish the backfill or drain; do not
-rewrite usage or outbox evidence in place. After those counts are zero, run the
-tenant-aware migration task through 0205. Once it succeeds, confirm that every
+A nonzero result is a deployment blocker. Finish the drain; do not rewrite
+outbox evidence in place. After the count is zero, run the tenant-aware
+migration task through 0212. Once it succeeds, confirm that every
 cost column reports NULL precision and scale:
 
 ```sql
@@ -293,7 +274,7 @@ WHERE table_name IN (
 ORDER BY table_name, column_name;
 ```
 
-Never run the remaining checks until 0205 succeeds. Then verify its columns,
+Never run the remaining checks until 0212 succeeds. Then verify its columns,
 constraint state, and preserved historical envelope:
 
 ```sql
@@ -326,8 +307,8 @@ the migration, historical rows may still have a NULL contract version. After
 the new tasks start, only newly persisted rows are expected to add version-1
 counts. A future contract migration must be a separate reviewed change.
 
-The precision check is intentionally separate from the 0205 accounting checks:
-0204 owns numeric precision, while 0205 owns the accounting envelope. Both are
+The precision check is intentionally separate from the 0212 accounting checks:
+0211 owns numeric precision, while 0212 owns the accounting envelope. Both are
 post-migration verification; neither changes the preflight ordering.
 
 Also inspect parked provider dispatch evidence:

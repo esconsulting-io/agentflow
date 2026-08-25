@@ -22,7 +22,6 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.billing.llm_usage_writer import LlmUsageEventConflict, insert_llm_usage_event_in_session
-from framework.budget.activation import backfill_legacy_budget_usage_in_session
 from framework.database.connection import parse_database_url
 from framework.database.tenant_provisioning import TenantProvisioner
 
@@ -242,7 +241,7 @@ async def test_existing_byo_configuration_is_backfilled_to_its_legacy_contract()
             engine.dispose()
 
 
-async def test_postgres_refuses_unsafe_cutover_then_allows_legacy_backfill_and_clean_downgrade() -> None:
+async def test_postgres_refuses_undrained_cutover_then_backfills_legacy_usage_and_cleanly_downgrades() -> None:
     async with _disposable_database() as database_url:
         returncode, output = await _run_alembic(database_url, "upgrade", "0211_exact_provider_cost_precision")
         assert returncode == 0, output
@@ -280,7 +279,7 @@ async def test_postgres_refuses_unsafe_cutover_then_allows_legacy_backfill_and_c
         assert returncode != 0
         assert (
             "Cannot upgrade 0212_execution_charges safely: "
-            "1 historical usage event(s) still require budget backfill; "
+            "0 historical usage event(s) still require budget backfill; "
             "1 queued usage write(s) still require pre-cutover drain"
         ) in output
 
@@ -300,25 +299,10 @@ async def test_postgres_refuses_unsafe_cutover_then_allows_legacy_backfill_and_c
                     ).scalar_one()
                     == 0
                 )
-        finally:
-            engine.dispose()
-
-        async_url = (
-            sa.engine.make_url(database_url).set(drivername="postgresql+asyncpg").render_as_string(hide_password=False)
-        )
-        async_engine = create_async_engine(async_url)
-        sessions = async_sessionmaker(async_engine, expire_on_commit=False)
-        try:
-            async with sessions() as session, session.begin():
-                result = await backfill_legacy_budget_usage_in_session(session, batch_size=10)
-            assert result.rows_backfilled == 1
-        finally:
-            await async_engine.dispose()
-
-        engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
-        try:
-            with engine.begin() as connection:
-                assert connection.execute(
+                # The refused cutover rolled its own backfill back with it:
+                # attribution stamped by a migration that did not commit must
+                # not survive as half-applied state.
+                assert not connection.execute(
                     sa.text(
                         "SELECT budget_subject_key IS NOT NULL FROM llm_usage_events "
                         "WHERE usage_event_key = 'historical-row'"
@@ -339,6 +323,12 @@ async def test_postgres_refuses_unsafe_cutover_then_allows_legacy_backfill_and_c
         engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
         try:
             with engine.begin() as connection:
+                assert connection.execute(
+                    sa.text(
+                        "SELECT budget_subject_key IS NOT NULL FROM llm_usage_events "
+                        "WHERE usage_event_key = 'historical-row'"
+                    )
+                ).scalar_one()
                 historical_version = connection.execute(
                     sa.text(
                         "SELECT accounting_contract_version FROM llm_usage_events "
