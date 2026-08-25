@@ -423,7 +423,19 @@ async def check_migrations_current() -> bool:
             applied_by_target: dict[int, set[str]] = {}
             for row in result.fetchall():
                 applied_by_target.setdefault(int(row.target_index), set()).add(str(row.version_num))
-        return all(applied_by_target.get(index, set()) == {target.head} for index, target in enumerate(plan.targets))
+        current = all(applied_by_target.get(index, set()) == {target.head} for index, target in enumerate(plan.targets))
+        if not current:
+            logger.warning(
+                "Applied migration heads do not match the running code",
+                event="readiness.migrations_mismatch",
+                data={
+                    "expected": {target.target_id: target.head for target in plan.targets},
+                    "applied": {
+                        plan.targets[index].target_id: sorted(versions) for index, versions in applied_by_target.items()
+                    },
+                },
+            )
+        return current
     except ExtensionMigrationError as exc:
         logger.error(f"Migration readiness configuration is invalid: {exc}")
         return False

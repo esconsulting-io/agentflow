@@ -759,6 +759,21 @@ async def health_check():
     return JSONResponse(content={"status": "healthy"}, status_code=200)
 
 
+def _unready(content: dict[str, object]) -> JSONResponse:
+    """503 with the reason surfaced in logs, not just the response body.
+
+    The body only reaches the health checker that killed the task, so an
+    operator diagnosing a failed rollout could never see why replicas were
+    unready. One log line per probe while unready is bounded and cheap.
+    """
+    logger.info(
+        f"Readiness probe not ready: {content.get('reason')}",
+        event="readiness.unready",
+        data=content,
+    )
+    return JSONResponse(content=content, status_code=503)
+
+
 @app.get("/ready", response_model=ReadinessResponse, tags=["system"], summary="Readiness Probe for ALB Target Health")
 async def readiness_check():
     """200 only when the replica can actually serve chat traffic.
@@ -784,7 +799,7 @@ async def readiness_check():
     # the wrong object was assigned — that must surface as a 500, not be
     # masked into a "not ready" response.
     if application is None or not application.is_initialized():
-        return JSONResponse(content={"ready": False, "reason": "application not initialized"}, status_code=503)
+        return _unready({"ready": False, "reason": "application not initialized"})
 
     from framework.database.connection import (
         DATABASE_CONNECTIVITY_ERRORS,
@@ -801,11 +816,11 @@ async def readiness_check():
         db_ok = False
 
     if not db_ok:
-        return JSONResponse(content={"ready": False, "reason": "database unavailable"}, status_code=503)
+        return _unready({"ready": False, "reason": "database unavailable"})
 
     migrations_ok = await check_migrations_current()
     if not migrations_ok:
-        return JSONResponse(content={"ready": False, "reason": "pending migrations"}, status_code=503)
+        return _unready({"ready": False, "reason": "pending migrations"})
 
     from framework.llm.model_catalog import get_model_catalog_service
     from framework.llm.model_catalog_store import (
@@ -818,12 +833,12 @@ async def readiness_check():
         from framework.control_database import health_check_control_database
 
         if not await health_check_control_database():
-            return JSONResponse(content={"ready": False, "reason": "control database unavailable"}, status_code=503)
+            return _unready({"ready": False, "reason": "control database unavailable"})
         catalog_status = get_model_catalog_service().status()
         try:
             catalog_head = await load_model_catalog_head()
         except ModelCatalogStoreError:
-            return JSONResponse(content={"ready": False, "reason": "model catalog unavailable"}, status_code=503)
+            return _unready({"ready": False, "reason": "model catalog unavailable"})
         if (
             catalog_status.get("catalog_ready") is not True
             or catalog_status.get("snapshot_active") is not True
@@ -833,7 +848,7 @@ async def readiness_check():
             or catalog_status.get("snapshot_id") != catalog_head.snapshot_id
             or catalog_status.get("database_revision") != catalog_head.revision
         ):
-            return JSONResponse(content={"ready": False, "reason": "model catalog unavailable"}, status_code=503)
+            return _unready({"ready": False, "reason": "model catalog unavailable"})
 
     from framework.tools.sandbox.probe import customer_sandbox_required
 
@@ -841,26 +856,24 @@ async def readiness_check():
     if customer_sandbox_required() and (
         not isinstance(sandbox_readiness, dict) or sandbox_readiness.get("ready") is not True
     ):
-        return JSONResponse(
-            content={
+        return _unready(
+            {
                 "ready": False,
                 "reason": "customer toolkit sandbox unavailable",
                 "sandbox": sandbox_readiness
                 or {"ready": False, "mode": "javascript", "error": "sandbox probe not run"},
-            },
-            status_code=503,
+            }
         )
 
     tenant_readiness = application.startup_tenant_readiness()
     unready_tenants = {tenant: state for tenant, state in tenant_readiness.items() if state["ready"] is not True}
     if unready_tenants:
-        return JSONResponse(
-            content={
+        return _unready(
+            {
                 "ready": False,
                 "reason": "startup tenant unavailable",
                 "tenants": tenant_readiness,
-            },
-            status_code=503,
+            }
         )
 
     content: dict[str, object] = {"ready": True}
