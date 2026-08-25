@@ -8,7 +8,11 @@ import sqlite3
 
 import pytest
 
-from scripts.eval.failure_report.dashboard import _prefer_model_result
+from scripts.eval.failure_report.dashboard import (
+    _prefer_model_result,
+    parse_run_identifiers,
+    resolve_runs_by_id_or_tag,
+)
 from scripts.eval.failure_report.models import ModelResult, TraceSummary
 from scripts.eval.failure_report.summarizer import _extract_json
 from scripts.eval.failure_report.trace_reader import TraceReader
@@ -53,6 +57,63 @@ def test_prefer_model_result_latest_wins_on_tie() -> None:
     first = _model_result(passed=False)
     second = _model_result(passed=False)
     assert _prefer_model_result(first, second) is second
+
+
+def test_parse_run_identifiers_dedupes_and_splits_commas() -> None:
+    assert parse_run_identifiers(
+        [
+            "dashboard_one, dashboard_two",
+            "dashboard_two",
+            " run_abc ",
+        ]
+    ) == ["dashboard_one", "dashboard_two", "run_abc"]
+
+
+def _runs_db(tmp_path: Path) -> sqlite3.Connection:
+    db = sqlite3.connect(tmp_path / "runs.sqlite")
+    db.row_factory = sqlite3.Row
+    db.executescript(
+        """
+        CREATE TABLE runs (
+            id TEXT PRIMARY KEY,
+            dataset_id TEXT,
+            tag TEXT,
+            model TEXT,
+            status TEXT,
+            created_at TEXT
+        );
+        CREATE TABLE scores (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id TEXT
+        );
+        INSERT INTO runs VALUES
+            ('run_low', 'core_100', 'dashboard_gpt_5_5_low', 'openai/gpt-5.5@low', 'completed', '2026-08-24'),
+            ('run_high', 'core_100', 'dashboard_gpt_5_5_high', 'openai/gpt-5.5@high', 'completed', '2026-08-24'),
+            ('run_other', 'core_100', 'dashboard_other', 'openai/gpt-5.4@low', 'completed', '2026-08-24');
+        INSERT INTO scores (run_id) VALUES ('run_low'), ('run_high'), ('run_other');
+        """
+    )
+    return db
+
+
+def test_resolve_runs_by_id_or_tag(tmp_path: Path) -> None:
+    db = _runs_db(tmp_path)
+    resolved = resolve_runs_by_id_or_tag(
+        db,
+        "core_100",
+        ["dashboard_gpt_5_5_low", "run_high"],
+    )
+    assert set(resolved) == {"openai/gpt-5.5@low", "openai/gpt-5.5@high"}
+    assert resolved["openai/gpt-5.5@low"]["id"] == "run_low"
+    assert resolved["openai/gpt-5.5@high"]["tag"] == "dashboard_gpt_5_5_high"
+    db.close()
+
+
+def test_resolve_runs_by_id_or_tag_missing(tmp_path: Path) -> None:
+    db = _runs_db(tmp_path)
+    with pytest.raises(RuntimeError, match="missing_run"):
+        resolve_runs_by_id_or_tag(db, "core_100", ["missing_run"])
+    db.close()
 
 
 @pytest.fixture
