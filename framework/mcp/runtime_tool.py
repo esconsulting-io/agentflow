@@ -35,13 +35,12 @@ from framework.mcp.token_refresh import (
 from framework.models.approval_models import ApprovalConfig, validate_approval_timeout_seconds
 from framework.models.executable import ExecutionContext
 from framework.security.redaction import redact_text, redact_value
-from framework.tools.clean_validation import parse_tool_input_to_args
+from framework.tools.clean_validation import compact_tool_schema, parse_tool_input_to_args
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.tools.tool import (
     _UNSET,
     RESERVED_TOOL_EXECUTION_PARAM_NAMES,
     Tool,
-    _build_model_parameters_schema,
     _Sentinel,
     _strip_reserved_params_from_schema,
 )
@@ -178,7 +177,26 @@ class McpTool(Tool):
     @cached_property
     def _openai_parameters_schema(self) -> dict[str, Any]:
         """Expose the remote JSON Schema without losing MCP-owned constraints."""
-        return _build_model_parameters_schema(self._mcp_input_schema, supports_async=self.supports_async)
+        schema = copy.deepcopy(self._mcp_input_schema)
+        properties = schema.setdefault("properties", {})
+        if isinstance(properties, dict):
+            if self.supports_async:
+                properties.setdefault(
+                    "blocking",
+                    {
+                        "type": "boolean",
+                        "description": (
+                            "Whether to wait for this tool result in the current turn. Set false to run in background."
+                        ),
+                        "default": True,
+                    },
+                )
+            else:
+                properties.pop("blocking", None)
+        required = schema.get("required")
+        if isinstance(required, list):
+            schema["required"] = [name for name in required if name != "blocking"]
+        return compact_tool_schema(schema)
 
     def _fixture_arguments(self, validated_args: dict[str, Any]) -> dict[str, Any]:
         """Hydrate MCP defaults from its JSON Schema, not the no-arg placeholder."""
