@@ -117,7 +117,7 @@ _RATE_CARD_OPERATION_BY_MODEL_CATEGORY = {
     "rerank": "rerank",
 }
 _REQUIRED_RATE_CARD_METERS_BY_OPERATION = {
-    "chat_completion": frozenset({"input_tokens", "output_tokens", "cached_input_tokens", "cache_write_input_tokens"}),
+    "chat_completion": frozenset({"input_tokens", "output_tokens"}),
     "embedding": frozenset({"input_tokens"}),
 }
 LLM_KEY_MODES = {"platform", "byo"}

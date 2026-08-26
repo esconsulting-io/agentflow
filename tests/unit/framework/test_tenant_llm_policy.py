@@ -144,7 +144,15 @@ def _install_non_json_openai_model() -> str:
     return model_id
 
 
-def _chat_rate_card(*model_ids: str) -> ProviderRateCard:
+def _chat_rate_card(
+    *model_ids: str,
+    meters: tuple[str, ...] = (
+        "input_tokens",
+        "output_tokens",
+        "cached_input_tokens",
+        "cache_write_input_tokens",
+    ),
+) -> ProviderRateCard:
     return ProviderRateCard(
         rate_card_id="rate-card-openai-test",
         billing_scope_id="billing-scope-openai-test",
@@ -164,14 +172,45 @@ def _chat_rate_card(*model_ids: str) -> ProviderRateCard:
                 dimensions={},
             )
             for model_id in model_ids
+            for meter in meters
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "meters",
+    [
+        ("input_tokens", "output_tokens", "cached_input_tokens"),
+        ("input_tokens", "output_tokens"),
+    ],
+)
+def test_chat_rate_card_allows_missing_cache_meters(meters: tuple[str, ...]) -> None:
+    model_id = "openai/gpt-5.4"
+    rate_card = _chat_rate_card(model_id, meters=meters)
+
+    entries = TenantLLMService._rate_card_entries_for_model_operation(rate_card, model_id)
+
+    assert {entry.meter for entry in entries} == set(meters)
+
+
+@pytest.mark.parametrize("missing_meter", ["input_tokens", "output_tokens"])
+def test_chat_rate_card_requires_exact_input_and_output(missing_meter: str) -> None:
+    model_id = "openai/gpt-5.4"
+    rate_card = _chat_rate_card(
+        model_id,
+        meters=tuple(
+            meter
             for meter in (
                 "input_tokens",
                 "output_tokens",
                 "cached_input_tokens",
                 "cache_write_input_tokens",
             )
+            if meter != missing_meter
         ),
     )
+
+    assert TenantLLMService._rate_card_entries_for_model_operation(rate_card, model_id) == ()
 
 
 def test_default_openrouter_selection_matches_the_curated_seed() -> None:

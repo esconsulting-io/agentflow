@@ -177,6 +177,125 @@ async def test_direct_provider_charge_plan_rejects_incomplete_card_before_dispat
         )
 
 
+def _openai_charge_plan(*, cache_meters: tuple[str, ...]):
+    from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
+    from framework.llm.litellm_service import ProviderChargePlan
+
+    model = "openai/gpt-5.4-mini"
+    effective_at = datetime(2026, 8, 22, tzinfo=timezone.utc)
+    prices = {
+        "input_tokens": Decimal("0.30"),
+        "output_tokens": Decimal("1.20"),
+        "cached_input_tokens": Decimal("0.03"),
+        "cache_write_input_tokens": Decimal("0.375"),
+    }
+    card = ProviderRateCard(
+        rate_card_id="provider-rate-card:test:openai:cache-optional",
+        billing_scope_id="billing-scope-test",
+        provider="openai",
+        source="openai_pricing",
+        source_version="2026-08-22",
+        currency="USD",
+        effective_from=effective_at,
+        entries=tuple(
+            ProviderRateEntry(
+                model=model,
+                operation="chat_completion",
+                meter=meter,
+                unit="token",
+                unit_size=Decimal("1000000"),
+                unit_price=prices[meter],
+            )
+            for meter in ("input_tokens", "output_tokens", *cache_meters)
+        ),
+    )
+    return ProviderChargePlan(
+        installation_id="installation-test",
+        billing_scope_id="billing-scope-test",
+        credential_version_id="credential-version-test",
+        provider="openai",
+        operation="chat_completion",
+        effective_at=effective_at,
+        request_dimensions={},
+        rate_card=card,
+    )
+
+
+def test_missing_unused_cache_meters_keep_exact_rate_card_provenance() -> None:
+    from framework.llm.litellm_service import _cost_breakdown_for_exact_model
+
+    breakdown, used_requested_model_fallback = _cost_breakdown_for_exact_model(
+        model_name="openai/gpt-5.4-mini",
+        requested_model_name="openai/gpt-5.4-mini",
+        input_tokens=100,
+        output_tokens=50,
+        cached_tokens=0,
+        cache_write_tokens=0,
+        service_tier=None,
+        charge_plan=_openai_charge_plan(cache_meters=()),
+    )
+
+    assert used_requested_model_fallback is False
+    assert breakdown is not None
+    charge = breakdown["execution_charge"]
+    assert charge.source == "rate_card"
+    assert {line.meter for line in charge.lines} == {"input_tokens", "output_tokens"}
+
+
+@pytest.mark.parametrize(
+    ("cached_tokens", "cache_write_tokens", "expected_meter"),
+    [
+        (100, 0, "cached_input_tokens"),
+        (0, 100, "cache_write_input_tokens"),
+    ],
+)
+def test_missing_used_cache_meter_keeps_estimated_ceiling_provenance(
+    cached_tokens: int,
+    cache_write_tokens: int,
+    expected_meter: str,
+) -> None:
+    from framework.llm.litellm_service import _cost_breakdown_for_exact_model
+
+    breakdown, used_requested_model_fallback = _cost_breakdown_for_exact_model(
+        model_name="openai/gpt-5.4-mini",
+        requested_model_name="openai/gpt-5.4-mini",
+        input_tokens=100,
+        output_tokens=50,
+        cached_tokens=cached_tokens,
+        cache_write_tokens=cache_write_tokens,
+        service_tier=None,
+        charge_plan=_openai_charge_plan(cache_meters=()),
+    )
+
+    assert used_requested_model_fallback is False
+    assert breakdown is not None
+    charge = breakdown["execution_charge"]
+    assert charge.source == "estimated_ceiling"
+    assert charge.source_reference == "provider-rate-card:test:openai:cache-optional"
+    assert next(line for line in charge.lines if line.meter == expected_meter).amount > 0
+
+
+def test_published_cache_meters_keep_exact_rate_card_provenance() -> None:
+    from framework.llm.litellm_service import _cost_breakdown_for_exact_model
+
+    breakdown, used_requested_model_fallback = _cost_breakdown_for_exact_model(
+        model_name="openai/gpt-5.4-mini",
+        requested_model_name="openai/gpt-5.4-mini",
+        input_tokens=100,
+        output_tokens=50,
+        cached_tokens=25,
+        cache_write_tokens=10,
+        service_tier=None,
+        charge_plan=_openai_charge_plan(
+            cache_meters=("cached_input_tokens", "cache_write_input_tokens"),
+        ),
+    )
+
+    assert used_requested_model_fallback is False
+    assert breakdown is not None
+    assert breakdown["execution_charge"].source == "rate_card"
+
+
 async def test_chat_rejects_unresolved_rate_dimension_before_provider_dispatch(monkeypatch):
     from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
     from framework.llm import litellm_service
