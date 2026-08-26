@@ -2009,6 +2009,9 @@ async def capture_provider_charge_plan(
     if provider == BEDROCK_PROVIDER_ID:
         if rate_card is None:
             raise ModelPricingMissingError(model)
+        dispatch_spec = get_model_spec(model)
+        if dispatch_spec is None:
+            raise ModelPricingMissingError(model)
         try:
             priced_model = bedrock_pricing_model_id(model)
             standard_dimensions = {**dimensions, "long_context_tier": "standard"}
@@ -2019,7 +2022,7 @@ async def capture_provider_charge_plan(
             ]
             required_meters.extend(
                 ("cache_write_input_tokens", {**standard_dimensions, "cache_ttl": ttl})
-                for ttl in sorted(get_model_spec(priced_model).supported_prompt_cache_ttls)
+                for ttl in sorted(dispatch_spec.supported_prompt_cache_ttls)
             )
             for meter, meter_dimensions in required_meters:
                 price_provider_rate_card(

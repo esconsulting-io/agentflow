@@ -280,6 +280,79 @@ def test_bedrock_request_dimensions_defer_long_context_tier_until_usage_is_known
     }
 
 
+async def test_bedrock_profile_charge_plan_uses_dispatch_model_capabilities(monkeypatch):
+    from framework.billing.bedrock_price_list import AWS_BEDROCK_RATE_CARD_SOURCE
+    from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
+    from framework.llm import litellm_service
+
+    dispatch_model = "bedrock/us.anthropic.claude-sonnet-4-6"
+    pricing_model = "bedrock/anthropic.claude-sonnet-4-6"
+    dimensions = {
+        "routing_type": "geo",
+        "service_tier": "default",
+        "source_region": "us-west-2",
+    }
+    rate_dimensions = {**dimensions, "long_context_tier": "standard"}
+    card = ProviderRateCard(
+        rate_card_id="provider-rate-card:test:bedrock:profile",
+        billing_scope_id="billing-scope-test",
+        provider="bedrock",
+        source=AWS_BEDROCK_RATE_CARD_SOURCE,
+        source_version=(
+            "AmazonBedrockFoundationModels@2026-08-22T00:00:00Z;"
+            "pricing-page-extended-access@2025-12-01;sha256:0123456789abcdef01234567"
+        ),
+        currency="USD",
+        effective_from=datetime(2026, 8, 22, tzinfo=timezone.utc),
+        entries=tuple(
+            ProviderRateEntry(
+                model=pricing_model,
+                operation="chat_completion",
+                meter=meter,
+                unit="token",
+                unit_size=Decimal("1000000"),
+                unit_price=price,
+                dimensions=rate_dimensions,
+            )
+            for meter, price in (
+                ("input_tokens", Decimal("3.30")),
+                ("output_tokens", Decimal("16.50")),
+                ("cached_input_tokens", Decimal("0.33")),
+            )
+        ),
+    )
+    get_rate_card = AsyncMock(return_value=card)
+    monkeypatch.setattr(
+        litellm_service.config_settings,
+        "AGENTFLOW_CONTROL_DATABASE_URL",
+        "postgresql+asyncpg://control/agentflow",
+    )
+    monkeypatch.setattr(litellm_service, "get_effective_rate_card", get_rate_card)
+    monkeypatch.setattr(litellm_service, "_agentflow_execution_installation_id", lambda: "installation-test")
+
+    original_get_model_spec = litellm_service.get_model_spec
+
+    def get_dispatch_model_spec(model):
+        if model == dispatch_model:
+            return SimpleNamespace(supported_prompt_cache_ttls=frozenset())
+        if model == pricing_model:
+            return None
+        return original_get_model_spec(model)
+
+    monkeypatch.setattr(litellm_service, "get_model_spec", get_dispatch_model_spec)
+
+    plan = await litellm_service.capture_provider_charge_plan(
+        model=dispatch_model,
+        operation="chat_completion",
+        credentials=_resolved_credentials(),
+        effective_at=datetime.now(timezone.utc),
+        request_dimensions=dimensions,
+    )
+
+    assert plan.provider == "bedrock"
+    assert plan.rate_card is card
+
+
 def test_preflight_rejects_dynamic_tier_missing_from_any_mandatory_meter():
     from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
     from framework.llm.litellm_service import ModelPricingMissingError, _preflight_provider_rate_card
